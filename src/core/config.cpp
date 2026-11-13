@@ -89,6 +89,8 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "font") {
 			if (key == "size") font_size = std::max(6.0f, static_cast<float>(std::atof(value.c_str())));
 			else if (key == "path") font_path = value;
+		} else if (section == "claude") {
+			if (key == "auto_link_roots") claude_auto_link_roots = as_bool(value);
 		} else if (section == "performance") {
 			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
 		} else if (server) {
@@ -117,6 +119,7 @@ void Config::write_default(const Config& c) {
 		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"
 		"[font]\nsize = {}\n# path = \"/path/to/font.ttf\"\n\n"
 		"[performance]\nmax_file_size_kb = {}\n\n"
+		"[claude]\nauto_link_roots = true   # repositories / worktrees a session works in join the workspace\n\n"
 		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n",
 		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb));
 }

@@ -88,6 +88,8 @@ public:
 	int approval_index(std::string_view request_id) const;
 	// files the session wrote (Edit / Write / MultiEdit / NotebookEdit), in order, with counts
 	const std::vector<std::pair<std::string, int>>& edited() const { return edited_; }
+	// folders shell commands moved to or ran git in (cd X, git -C X), as written
+	const std::vector<std::string>& touched_dirs() const { return touched_dirs_; }
 	// a tool that edits files finished since the last call (the changes pane refreshes)
 	bool take_files_touched();
 	// the first prompt, shortened (a session's title)
@@ -110,6 +112,7 @@ private:
 	TurnStats last_turn_;
 	bool turn_finished_ = false, files_touched_ = false;
 	std::vector<std::pair<std::string, int>> edited_;
+	std::vector<std::string> touched_dirs_;
 	std::string title_;
 	// partial messages: the message being streamed and its blocks by content index
 	std::string stream_message_;

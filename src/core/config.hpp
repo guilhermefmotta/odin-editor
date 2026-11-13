@@ -31,6 +31,8 @@ struct Config {
 	std::string theme = "ObsidianGlass";
 	std::string font_path;
 	int max_file_size_kb = 16 * 1024;
+	// [claude] repositories / worktrees a session works in join the workspace as linked roots
+	bool claude_auto_link_roots = true;
 	std::vector<LspServerConfig> lsp_servers;
 
 	void load_file(const fs::path& path); // lays the file over the current values

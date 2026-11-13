@@ -24,6 +24,11 @@ namespace fs = std::filesystem;
 struct WorkspaceRoot {
 	fs::path path; // absolute
 	std::string name;
+	// linked by a Claude session (a worktree, another repository): shown and indexed,
+	// never written to the .ced-workspace file until kept
+	bool linked = false;
+	bool worktree = false;
+	std::string note; // who linked it ("Claude · fix the menu")
 };
 
 class WorkspaceRoots {
@@ -47,6 +52,9 @@ public:
 	fs::path absolute(std::string_view shown) const;
 
 	bool operator==(const WorkspaceRoots& other) const;
+
+	// the linked flag of a root (WorkspaceRoots is otherwise built from folders and names)
+	void mark_linked(size_t index, bool worktree, std::string note);
 
 private:
 	std::vector<WorkspaceRoot> roots_;

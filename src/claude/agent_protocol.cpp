@@ -87,6 +87,7 @@ void Conversation::clear() {
 	last_turn_ = {};
 	turn_finished_ = files_touched_ = false;
 	edited_.clear();
+	touched_dirs_.clear();
 	title_.clear();
 	stream_message_.clear();
 	stream_blocks_.clear();
@@ -123,6 +124,13 @@ int Conversation::approval_index(std::string_view request_id) const {
 }
 
 void Conversation::note_edit(const std::string& name, const Json& input) {
+	if (name == "Bash") {
+		// where commands ran: a worktree or another repository Claude works in
+		for (std::string& dir : bash_dirs(input["command"].as_string())) {
+			if (std::find(touched_dirs_.begin(), touched_dirs_.end(), dir) == touched_dirs_.end()) touched_dirs_.push_back(std::move(dir));
+		}
+		return;
+	}
 	if (!is_edit_tool(name)) return;
 	std::string path = input["file_path"].as_string();
 	if (path.empty()) path = input["notebook_path"].as_string();

@@ -45,10 +45,14 @@ public:
 	// a file path in a tool card was clicked
 	std::function<void(const std::string& path)> on_open_path;
 	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;
-	// other_pane: Mod+click)
-	std::function<void(const std::filesystem::path& path, int line, int column, bool other_pane)> on_open_location;
+	// end_line: the last line of a range ":32-36", 0 = none; other_pane: Mod+click)
+	std::function<void(const std::filesystem::path& path, int line, int column, int end_line, bool other_pane)> on_open_location;
 	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
-	void set_link_roots(std::vector<std::filesystem::path> roots) { link_roots_ = std::move(roots); }
+	void set_link_roots(std::vector<std::filesystem::path> roots) {
+		if (roots == link_roots_) return;
+		link_roots_ = std::move(roots);
+		for (Layout& l : layouts_) l.links_revision = UINT32_MAX; // looked for again where the roots changed
+	}
 
 	// text selection (drag, double / triple click, Shift+click, Mod+A); copied as markdown source
 	bool has_selection() const { return anchor_ != caret_; }
@@ -82,6 +86,7 @@ private:
 			size_t from = 0, to = 0; // source bytes
 			std::filesystem::path path;
 			int line = 0, column = 0;
+			int end_line = 0;
 		};
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
@@ -112,6 +117,8 @@ private:
 	// base: the source offset of text[0] (kNoSource: not selectable)
 	void wrap_plain(std::string_view text, size_t base, Rid font, float size, float x0, float width, Style style, std::vector<Line>& out, float& y) const;
 	float advance(Rid font, float size, std::string_view text) const;
+	// the width left for a tool card's argument on its header line
+	float tool_arg_room(const Block& block, float inner) const;
 	float line_height(Style style) const;
 	Rid font_of(Style style) const;
 	float size_of(Style style) const;

@@ -86,13 +86,27 @@ void Session::save_tabs(const fs::path& folder) {
 	if (folder.empty()) return;
 	std::error_code error;
 	fs::create_directories(tabs_file(folder).parent_path(), error);
-	files::write(tabs_file(folder), tabs_of(app_));
+	std::string text = tabs_of(app_);
+	// repositories / worktrees a Claude session linked: they come back with the workspace
+	for (const auto& l : app_.workspace().linked_roots())
+		text += std::format("linked={}|{}|{}\n", l.worktree ? 1 : 0, files::generic(l.path), l.note);
+	files::write(tabs_file(folder), text);
 }
 
 bool Session::restore_tabs(const fs::path& folder) {
 	std::string text;
 	if (folder.empty() || !files::read(tabs_file(folder), text)) return false;
 	restoring_ = true;
+	// linked roots first (their files may be among the tabs); missing ones are skipped
+	std::istringstream in(text);
+	std::string line;
+	while (std::getline(in, line)) {
+		if (!line.starts_with("linked=")) continue;
+		const std::string value = line.substr(7);
+		const size_t a = value.find('|'), b = value.find('|', a == std::string::npos ? 0 : a + 1);
+		if (a == std::string::npos || b == std::string::npos) continue;
+		app_.workspace().link_root(fs::path(value.substr(a + 1, b - a - 1)), value.substr(0, a) == "1", value.substr(b + 1));
+	}
 	const bool any = open_tabs(app_, text);
 	restoring_ = false;
 	return any;

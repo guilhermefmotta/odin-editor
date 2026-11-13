@@ -42,6 +42,7 @@ private:
 		bool populated = false;
 		Rid item = R_INVALID_ID;
 		Rid placeholder = R_INVALID_ID;
+		bool linked = false; // a root a Claude session linked (its chip stays through badge updates)
 	};
 
 	void build_children_index();

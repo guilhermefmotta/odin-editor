@@ -42,6 +42,15 @@ public:
 	void add_folder(const fs::path& path);
 	void remove_folder(size_t index);
 	bool save_workspace_as(const fs::path& file);
+	// A repository or worktree a Claude session works in, outside every root:
+	// shown and indexed as a root of its own (chip "linked" / "worktree"), not
+	// saved in the workspace file; remembered per workspace until unlinked.
+	// toplevel: its `git rev-parse --show-toplevel`. False when refused (home, a
+	// drive root, missing) or already inside a root.
+	bool link_root(const fs::path& toplevel, bool worktree, std::string note);
+	void unlink_root(size_t index);
+	// a linked root becomes a folder of the workspace (saved with it)
+	void keep_root(size_t index);
 	// asks for a folder / a workspace file (system dialogs) and opens it
 	void choose_folder();
 
@@ -81,9 +90,20 @@ public:
 
 	void touch_recent(const fs::path& path);
 	const std::vector<std::string>& recents() const { return recents_; }
+	// the linked roots, for the session file
+	struct LinkedRoot {
+		fs::path path;
+		bool worktree;
+		std::string note;
+	};
+	std::vector<LinkedRoot> linked_roots() const;
 
 private:
 	void set_roots(WorkspaceRoots roots, fs::path file, bool switching);
+	// pinned folders + linked ones, as roots
+	WorkspaceRoots compose(const std::vector<fs::path>& folders, const std::vector<std::string>& names) const;
+	void drop_missing_linked();
+	std::vector<LinkedRoot> linked_;
 	enum class Ask { Folder, OpenFile, SaveFile };
 	void ask_path(Ask kind, const std::string& prompt, std::function<void(fs::path)> done);
 	void load_recents();

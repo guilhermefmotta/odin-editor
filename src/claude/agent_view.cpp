@@ -13,13 +13,15 @@
 
 #include <algorithm>
 #include <format>
+#include <mutex>
 #include <unordered_map>
 
 namespace ed::claude {
 
 namespace {
 
-enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert };
+enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
+	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink };
 
 std::string xml_escape(std::string_view text) {
 	std::string out;
@@ -174,14 +176,16 @@ void AgentView::build() {
 		app_.docs().open(p);
 	};
 	// file names in Claude's text: clickable (claude/chat_view links)
-	chat_->set_link_roots({ session_->cwd(), repo(), app_.workspace().folder() });
-	chat_->on_open_location = [this](const fs::path& path, int line, int column, bool other_pane) {
+	update_link_roots();
+	chat_->on_open_location = [this](const fs::path& path, int line, int column, int end_line, bool other_pane) {
 		DocumentManager& docs = app_.docs();
 		if (other_pane) {
 			if (!docs.split_visible()) docs.toggle_split();
 			docs.focus_pane(1 - docs.active_pane());
 		}
-		docs.open_at(path, { std::max(0, line - 1), std::max(0, column - 1) });
+		Document* doc = docs.open_at(path, { std::max(0, line - 1), std::max(0, column - 1) });
+		// a range ":32-36": its lines selected
+		if (doc && end_line > line && line > 0) doc->select({ line - 1, 0 }, { end_line - 1, static_cast<int>(doc->line(end_line - 1).size()) });
 	};
 
 	composer_ = Rtext_editor_create(nullptr);
@@ -433,16 +437,47 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kRefresh: self->refresh_changes(); break;
 	case kReviewAll:
 		if (SessionRecord* r = self->host_.record(self->key_)) {
-			for (const ReviewFile& f : self->files_list_) r->reviewed.insert(f.path);
+			for (const ChangeGroup& g : self->groups_) {
+				for (const ReviewFile& f : g.files) r->reviewed.insert(self->review_key(g, f));
+			}
 			if (self->host_.changed) self->host_.changed(self->key_);
 			self->update_files();
 		}
 		break;
 	case kDiffAll: self->show_all_diffs(); break;
-	case kFileDiff: self->show_diff(b->path); break;
+	case kFileDiff: self->show_diff(b->group, b->path); break;
+	// the rows are rebuilt by these: the work goes to the next frame with copies
 	case kFileRevert: {
-		const std::string path = b->path; // the rows are rebuilt
-		post_ui([self, path] { self->revert(path); });
+		const std::string path = b->path;
+		const size_t group = b->group;
+		post_ui([self, group, path] { self->revert(group, path); });
+		break;
+	}
+	case kGroupToggle: {
+		if (b->group < self->groups_.size()) {
+			const std::string root = files::generic(self->groups_[b->group].root);
+			if (!self->collapsed_groups_.erase(root)) self->collapsed_groups_.insert(root);
+		}
+		post_ui([self] { self->update_files(); });
+		break;
+	}
+	case kGroupDiff: self->diff_group(b->group); break;
+	case kGroupReview: {
+		const size_t group = b->group;
+		post_ui([self, group] { self->review_group(group); });
+		break;
+	}
+	case kGroupRevert: {
+		const size_t group = b->group;
+		post_ui([self, group] { self->revert_group(group); });
+		break;
+	}
+	case kGroupLink: {
+		const size_t group = b->group;
+		post_ui([self, group] {
+			self->link_group(group);
+			self->update_files();
+		});
 		break;
 	}
 	default: break;
@@ -510,57 +545,197 @@ void AgentView::on_menu_item(Rid item, void* user_data) {
 //  Changes
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+//  Changes: every repository / worktree the session touched, and files outside git
+// ---------------------------------------------------------------------------
+
+struct AgentView::ToplevelCache {
+	std::mutex mutex;
+	std::unordered_map<std::string, std::string> map; // folder -> toplevel ("" none)
+};
+
+namespace {
+
+// `git rev-parse --show-toplevel` of a folder (of its nearest existing parent)
+fs::path toplevel_of(const fs::path& dir) {
+	std::error_code error;
+	fs::path d = dir;
+	while (!d.empty() && !fs::is_directory(d, error)) {
+		if (d == d.parent_path()) return {};
+		d = d.parent_path();
+	}
+	if (d.empty()) return {};
+	const ProcessResult r = Process::run({ "git", "rev-parse", "--show-toplevel" }, d);
+	if (!r.started || r.exit_code != 0) return {};
+	std::string out = r.out;
+	while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+	return out.empty() ? fs::path() : fs::path(out);
+}
+
+std::string trimmed(std::string s) {
+	while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+	return s;
+}
+
+// lines of an untracked file (it is all new)
+void count_untracked(const fs::path& root, ReviewFile& f) {
+	std::string text;
+	std::error_code error;
+	if (fs::file_size(root / fs::path(f.path), error) < 4u * 1024u * 1024u && files::read(root / fs::path(f.path), text)) {
+		f.added = static_cast<int>(std::count(text.begin(), text.end(), '\n')) + (text.empty() || text.back() == '\n' ? 0 : 1);
+		f.removed = 0;
+	}
+}
+
+// the changes of a repository since `base`, limited to pathspec ("." from cwd)
+std::vector<ReviewFile> changes_since(const fs::path& cwd, const fs::path& root, const std::string& base, std::string& error) {
+	const ProcessResult ns = Process::run({ "git", "diff", "--name-status", "--no-renames", "-z", base, "--", "." }, cwd);
+	const ProcessResult un = Process::run({ "git", "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "." }, cwd);
+	const ProcessResult nu = Process::run({ "git", "diff", "--numstat", "--no-renames", "-z", base, "--", "." }, cwd);
+	std::vector<ReviewFile> list = parse_changes(ns.out, un.out);
+	apply_numstat(list, nu.out);
+	for (ReviewFile& f : list) {
+		if (f.status == '?' && f.added < 0) count_untracked(root, f);
+	}
+	error = ns.started && ns.exit_code == 0 ? "" : (ns.err.empty() ? std::string("not a git repository") : trimmed(ns.err));
+	return list;
+}
+
+} // namespace
+
+bool AgentView::in_workspace(const fs::path& root) const { return app_.workspace().roots().root_of(root) >= 0; }
+
+std::string AgentView::review_key(const ChangeGroup& group, const ReviewFile& file) const {
+	if (group.own) return file.path; // as before: relative to the session's repository
+	if (group.root.empty()) return file.path;
+	return files::generic(group.root / fs::path(file.path));
+}
+
 void AgentView::refresh_changes() {
 	if (refreshing_) {
 		refresh_again_ = true;
 		return;
 	}
 	refreshing_ = true;
-	const fs::path root = repo();
+	if (!toplevels_) toplevels_ = std::make_shared<ToplevelCache>();
+	const fs::path own_root = repo();
 	const fs::path cwd = session_->cwd();
-	const std::string from = base();
+	const std::string own_base = base();
+	const SessionRecord* record = host_.record ? host_.record(key_) : nullptr;
+	const int64_t started = record ? record->started : 0;
 	const int generation = ++files_generation_;
-	// what Claude wrote, by path relative to the repository
-	auto edits = std::make_shared<std::unordered_map<std::string, int>>();
+	// what the session touched: files it edited, folders its commands ran in
+	const fs::path home = files::home();
+	std::vector<TouchedPath> touched;
+	auto edits = std::make_shared<std::unordered_map<std::string, int>>(); // absolute '/' path -> times edited
 	for (const auto& [path, n] : session_->conversation().edited()) {
-		fs::path p(path);
-		if (p.is_relative()) p = cwd / p;
-		(*edits)[files::relative_to(p, root)] += n;
+		const fs::path p = normalize_tool_path(path, cwd, home);
+		(*edits)[files::generic(p)] += n;
+		touched.push_back({ p, false });
 	}
+	for (const std::string& dir : session_->conversation().touched_dirs()) touched.push_back({ normalize_tool_path(dir, cwd, home), true });
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, root, cwd, from, generation, edits] {
-		// limited to the session's folder (a project of a monorepo); paths stay relative to the repository
-		const ProcessResult ns = Process::run({ "git", "diff", "--name-status", "--no-renames", "-z", from, "--", "." }, cwd);
-		const ProcessResult un = Process::run({ "git", "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "." }, cwd);
-		const ProcessResult nu = Process::run({ "git", "diff", "--numstat", "--no-renames", "-z", from, "--", "." }, cwd);
-		auto list = std::make_shared<std::vector<ReviewFile>>(parse_changes(ns.out, un.out));
-		apply_numstat(*list, nu.out);
-		for (ReviewFile& f : *list) {
-			if (const auto it = edits->find(f.path); it != edits->end()) f.claude_edits = it->second;
-			if (f.status == '?' && f.added < 0) {
-				std::string text;
-				std::error_code error;
-				if (fs::file_size(root / fs::path(f.path), error) < 4u * 1024u * 1024u && files::read(root / fs::path(f.path), text)) {
-					f.added = static_cast<int>(std::count(text.begin(), text.end(), '\n')) + (text.empty() || text.back() == '\n' ? 0 : 1);
-					f.removed = 0;
-				}
-			}
+	auto cache = toplevels_;
+	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache] {
+		auto groups = std::make_shared<std::vector<ChangeGroup>>();
+		// the session's own repository, limited to its folder (a project of a monorepo)
+		ChangeGroup own;
+		own.root = own_root;
+		own.own = true;
+		own.base = own_base;
+		own.name = own_root.filename().string();
+		own.files = changes_since(cwd, own_root, own_base, own.error);
+		own.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, own_root).out);
+		for (ReviewFile& f : own.files) {
+			if (const auto it = edits->find(files::generic(own_root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
 		}
-		// Claude's files first, then the rest
-		std::stable_sort(list->begin(), list->end(), [](const ReviewFile& a, const ReviewFile& b) { return (a.claude_edits > 0) > (b.claude_edits > 0); });
-		const std::string error = ns.started && ns.exit_code == 0 ? "" : (ns.err.empty() ? std::string("not a git repository") : ns.err);
-		post_ui([this, alive, generation, list, error] {
+		groups->push_back(std::move(own));
+		// the rest: other repositories, worktrees, files outside git
+		auto resolve = [&](const fs::path& dir) {
+			const std::string key = files::generic(dir);
+			{
+				std::lock_guard lock(cache->mutex);
+				if (const auto it = cache->map.find(key); it != cache->map.end()) return fs::path(it->second);
+			}
+			const fs::path root = toplevel_of(dir);
+			std::lock_guard lock(cache->mutex);
+			cache->map[key] = files::generic(root);
+			return root;
+		};
+		for (const TouchedGroup& t : group_by_root(touched, resolve)) {
+			if (!t.root.empty() && files::same_path(t.root, own_root)) continue; // the group above
+			ChangeGroup g;
+			g.root = t.root;
+			if (t.root.empty()) {
+				g.name = "Outside git";
+				for (const fs::path& p : t.files) {
+					ReviewFile f;
+					f.path = files::generic(p);
+					f.status = 'M';
+					if (const auto it = edits->find(f.path); it != edits->end()) f.claude_edits = it->second;
+					g.files.push_back(std::move(f));
+				}
+				groups->push_back(std::move(g));
+				continue;
+			}
+			// where HEAD was when the session started (a branch made during it: its branch point)
+			if (started > 0) g.base = trimmed(Process::run({ "git", "rev-list", "-1", std::format("--before=@{}", started), "HEAD" }, t.root).out);
+			if (g.base.empty()) g.base = "HEAD";
+			g.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, t.root).out);
+			// a worktree: its git folder is not the repository's common one
+			const std::string git_dir = trimmed(Process::run({ "git", "rev-parse", "--absolute-git-dir" }, t.root).out);
+			const std::string common = trimmed(Process::run({ "git", "rev-parse", "--git-common-dir" }, t.root).out);
+			std::error_code error;
+			const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
+			g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
+			g.name = g.worktree ? common_abs.parent_path().filename().string() + " · " + t.root.filename().string() : t.root.filename().string();
+			g.files = changes_since(t.root, t.root, g.base, g.error);
+			for (ReviewFile& f : g.files) {
+				if (const auto it = edits->find(files::generic(t.root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
+			}
+			groups->push_back(std::move(g));
+		}
+		for (ChangeGroup& g : *groups) {
+			// Claude's files first, then the rest
+			std::stable_sort(g.files.begin(), g.files.end(), [](const ReviewFile& a, const ReviewFile& b) { return (a.claude_edits > 0) > (b.claude_edits > 0); });
+		}
+		post_ui([this, alive, generation, groups] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			refreshing_ = false;
 			if (generation == files_generation_) {
-				files_list_ = std::move(*list);
-				if (!error.empty()) set_text(files_stats_, "Cannot read the changes: " + error.substr(0, 200));
+				groups_ = std::move(*groups);
+				// repositories / worktrees outside the workspace join it (microservices, monorepos, worktrees)
+				if (app_.config().claude_auto_link_roots) {
+					for (size_t i = 0; i < groups_.size(); ++i) {
+						if (!groups_[i].own && !groups_[i].root.empty() && !in_workspace(groups_[i].root)) link_group(i);
+					}
+				}
+				update_link_roots();
 				update_files();
 			}
 			if (std::exchange(refresh_again_, false)) refresh_changes();
 		});
 	});
+}
+
+void AgentView::update_link_roots() {
+	if (!chat_) return;
+	// where relative paths in Claude's text are looked for: its folder, its repository,
+	// every root of the workspace (linked repositories and worktrees included)
+	std::vector<fs::path> roots = { session_->cwd(), repo() };
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
+	for (const ChangeGroup& g : groups_) {
+		if (!g.root.empty()) roots.push_back(g.root);
+	}
+	chat_->set_link_roots(std::move(roots));
+}
+
+void AgentView::link_group(size_t index) {
+	if (index >= groups_.size() || groups_[index].root.empty()) return;
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	const std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
+	app_.workspace().link_root(groups_[index].root, groups_[index].worktree, "Claude · " + shorten(title.empty() ? key_ : title, 40));
 }
 
 void AgentView::update_files() {
@@ -569,68 +744,135 @@ void AgentView::update_files() {
 	file_bindings_.clear();
 	const SessionRecord* r = host_.record(key_);
 	int reviewed = 0, added = 0, removed = 0, by_claude = 0;
+	size_t total = 0;
 	constexpr size_t kMaxRows = 300; // a widget row each: past that, the counts and "Diff all"
 	size_t shown = 0;
-	for (const ReviewFile& f : files_list_) {
-		const bool done = r && r->reviewed.count(f.path);
-		reviewed += done ? 1 : 0;
-		added += std::max(0, f.added);
-		removed += std::max(0, f.removed);
-		by_claude += f.claude_edits > 0 ? 1 : 0;
-		if (++shown > kMaxRows) continue;
-		const char letter = f.status == '?' ? 'U' : f.status;
-		const char* color = f.status == 'A' || f.status == '?' ? "t-emerald" : f.status == 'D' ? "t-red" : "t-amber";
-		const std::string name = fs::path(f.path).filename().string();
-		const std::string counts = f.added < 0 ? std::string("bin") : std::format("+{}", f.added);
-		const std::string xml = std::format(
-			R"(<HBox Spacing="4" Slot.Padding="4,1">
-				<Checkbox Name="reviewed" Checked="{}" Slot.VAlign="Center" Tooltip="Reviewed"/>
-				<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="12">{}</Label>
-				<Button Name="open" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Opacity="{}">{}</Label></Button>
-				<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">{}</Label>
-				<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
-				<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
-				<Button Name="revert" Style="Flat" Tooltip="Revert this file to how it was when the session started">↺</Button>
-			</HBox>)",
-			done ? "true" : "false", color, letter, xml_escape(f.path + "\nclick: diff since the session started"), done ? "0.5" : "1",
-			xml_escape(shorten(name, 26)), f.claude_edits ? std::format("✦{}", f.claude_edits) : "", counts,
-			f.removed > 0 ? std::format("−{}", f.removed) : "");
-		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
-		if (row == R_INVALID_ID) continue;
-		Rwidget_add_child(files_, row);
-		file_bindings_.push_back({ this, kFileDiff, f.path });
-		Rbutton_set_clicked_callback(Rwidget_find(row, "open"), &AgentView::on_clicked, &file_bindings_.back());
-		file_bindings_.push_back({ this, kFileRevert, f.path });
-		Rbutton_set_clicked_callback(Rwidget_find(row, "revert"), &AgentView::on_clicked, &file_bindings_.back());
-		Binding* reviewed_binding = &file_bindings_.emplace_back(Binding{ this, -1, f.path });
-		Rcheckbox_set_changed_callback(Rwidget_find(row, "reviewed"), [](Rid, int checked, void* user_data) {
-			auto* b = static_cast<Binding*>(user_data);
-			AgentView* self = b->self;
-			if (SessionRecord* rec = self->host_.record(self->key_)) {
-				if (checked) rec->reviewed.insert(b->path);
-				else rec->reviewed.erase(b->path);
-				if (self->host_.changed) self->host_.changed(self->key_);
+	// headers when there is more than the session's own repository
+	const bool headers = groups_.size() > 1 || (groups_.size() == 1 && !groups_.front().own);
+	auto bind_button = [this](Rid row, const char* name, int what, size_t group, const std::string& path) {
+		const Rid button = Rwidget_find(row, name);
+		if (button == R_INVALID_ID) return;
+		file_bindings_.push_back({ this, what, path, group });
+		Rbutton_set_clicked_callback(button, &AgentView::on_clicked, &file_bindings_.back());
+	};
+	for (size_t gi = 0; gi < groups_.size(); ++gi) {
+		const ChangeGroup& g = groups_[gi];
+		if (g.files.empty() && !g.own && g.root.empty()) continue;
+		const bool collapsed = collapsed_groups_.count(files::generic(g.root)) > 0;
+		int g_added = 0, g_removed = 0;
+		for (const ReviewFile& f : g.files) {
+			g_added += std::max(0, f.added);
+			g_removed += std::max(0, f.removed);
+		}
+		if (headers) {
+			const bool outside = g.root.empty();
+			const bool linkable = !outside && !g.own && !in_workspace(g.root);
+			const std::string tip = outside ? std::string("Files Claude edited outside any git repository: click one to open it")
+				: files::generic(g.root) + (g.base.empty() ? std::string() : "\nsince " + g.base.substr(0, 10));
+			// two lines: the name with its actions, then branch / worktree / counts (narrow panes stay readable)
+			const std::string xml = std::format(
+				R"(<VBox Spacing="0" Slot.Padding="2,8,2,2">
+					<HBox Spacing="2">
+						<Button Name="toggle" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Class="section">{} {}</Label></Button>
+						<Button Name="link" Style="Flat" Tooltip="Show this repository in the explorer, search and quick open" Visibility="{}">Link</Button>
+						<Button Name="diff" Style="Flat" Tooltip="Diff of this group" Visibility="{}">Δ</Button>
+						<Button Name="review" Style="Flat" Tooltip="Mark this group reviewed">✓</Button>
+						<Button Name="revert" Style="Flat" Tooltip="Revert this group to how it was when the session started" Visibility="{}">↺</Button>
+					</HBox>
+					<HBox Spacing="6" Slot.Padding="22,0,0,0">
+						<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">{}</Label>
+						<Border Class="chip-violet" Padding="5,0" Slot.VAlign="Center" Visibility="{}"><Label Class="t-violet" FontSize="9">worktree</Label></Border>
+						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
+					</HBox>
+				</VBox>)",
+				xml_escape(tip), collapsed ? "▸" : "▾", xml_escape(shorten(g.name, 34)),
+				linkable ? "Visible" : "Collapsed", outside ? "Collapsed" : "Visible", outside || g.files.empty() ? "Collapsed" : "Visible",
+				xml_escape(shorten(g.branch, 30)), g.worktree ? "Visible" : "Collapsed",
+				outside ? std::format("{} file{}", g.files.size(), g.files.size() == 1 ? "" : "s") : std::format("+{} −{}", g_added, g_removed));
+			if (const Rid header = Rwidget_create_from_xml(xml.c_str(), xml.size()); header != R_INVALID_ID) {
+				Rwidget_add_child(files_, header);
+				bind_button(header, "toggle", kGroupToggle, gi, {});
+				bind_button(header, "link", kGroupLink, gi, {});
+				bind_button(header, "diff", kGroupDiff, gi, {});
+				bind_button(header, "review", kGroupReview, gi, {});
+				bind_button(header, "revert", kGroupRevert, gi, {});
 			}
-			post_ui([self] { self->update_files(); });
-		}, reviewed_binding);
+			if (!g.error.empty() && !outside) {
+				const std::string err = std::format(R"(<Label Class="dim" FontSize="10" Slot.Padding="10,0">{}</Label>)", xml_escape(shorten(g.error, 120)));
+				if (const Rid label = Rwidget_create_from_xml(err.c_str(), err.size()); label != R_INVALID_ID) Rwidget_add_child(files_, label);
+			}
+		}
+		for (const ReviewFile& f : g.files) {
+			++total;
+			const bool done = r && r->reviewed.count(review_key(g, f));
+			reviewed += done ? 1 : 0;
+			added += std::max(0, f.added);
+			removed += std::max(0, f.removed);
+			by_claude += f.claude_edits > 0 ? 1 : 0;
+			if (collapsed || ++shown > kMaxRows) continue;
+			const bool outside = g.root.empty();
+			const char letter = outside ? '~' : f.status == '?' ? 'U' : f.status;
+			const char* color = outside ? "t-cyan" : f.status == 'A' || f.status == '?' ? "t-emerald" : f.status == 'D' ? "t-red" : "t-amber";
+			const std::string name = fs::path(f.path).filename().string();
+			const std::string counts = outside ? std::string() : f.added < 0 ? std::string("bin") : std::format("+{}", f.added);
+			const std::string tip = outside ? f.path + "\nclick: open (outside git: no diff)" : f.path + "\nclick: diff since the session started";
+			const std::string xml = std::format(
+				R"(<HBox Spacing="4" Slot.Padding="{},1,4,1">
+					<Checkbox Name="reviewed" Checked="{}" Slot.VAlign="Center" Tooltip="Reviewed"/>
+					<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="12">{}</Label>
+					<Button Name="open" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Opacity="{}">{}</Label></Button>
+					<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">{}</Label>
+					<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
+					<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
+					<Button Name="revert" Style="Flat" Tooltip="Revert this file to how it was when the session started" Visibility="{}">↺</Button>
+				</HBox>)",
+				headers ? 12 : 4, done ? "true" : "false", color, letter, xml_escape(tip), done ? "0.5" : "1",
+				xml_escape(shorten(name, 26)), f.claude_edits ? std::format("✦{}", f.claude_edits) : "", counts,
+				f.removed > 0 ? std::format("−{}", f.removed) : "", outside ? "Collapsed" : "Visible");
+			const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+			if (row == R_INVALID_ID) continue;
+			Rwidget_add_child(files_, row);
+			bind_button(row, "open", kFileDiff, gi, f.path);
+			bind_button(row, "revert", kFileRevert, gi, f.path);
+			Binding* reviewed_binding = &file_bindings_.emplace_back(Binding{ this, -1, review_key(g, f), gi });
+			Rcheckbox_set_changed_callback(Rwidget_find(row, "reviewed"), [](Rid, int checked, void* user_data) {
+				auto* b = static_cast<Binding*>(user_data);
+				AgentView* self = b->self;
+				if (SessionRecord* rec = self->host_.record(self->key_)) {
+					if (checked) rec->reviewed.insert(b->path);
+					else rec->reviewed.erase(b->path);
+					if (self->host_.changed) self->host_.changed(self->key_);
+				}
+				post_ui([self] { self->update_files(); });
+			}, reviewed_binding);
+		}
 	}
 	if (shown > kMaxRows) {
 		const std::string more = std::format(R"(<Label Class="dim" Slot.Padding="8,4">… and {} more (Diff all shows every one)</Label>)", shown - kMaxRows);
 		if (const Rid label = Rwidget_create_from_xml(more.c_str(), more.size()); label != R_INVALID_ID) Rwidget_add_child(files_, label);
 	}
-	set_text(files_count_, std::to_string(files_list_.size()));
-	set_text(files_stats_, files_list_.empty() ? std::string("No change since the session started")
-		: std::format("+{} −{} · {} by Claude · {}/{} reviewed · since {}", added, removed, by_claude, reviewed, files_list_.size(),
-			base() == kEmptyTree ? std::string("the first commit") : base() == "HEAD" ? std::string("HEAD") : base().substr(0, 8)));
+	set_text(files_count_, std::to_string(total));
+	const std::string own_error = !groups_.empty() && groups_.front().own ? groups_.front().error : std::string();
+	if (total == 0 && !own_error.empty()) set_text(files_stats_, "Cannot read the changes: " + shorten(own_error, 200));
+	else
+		set_text(files_stats_, total == 0 ? std::string("No change since the session started")
+			: std::format("+{} −{} · {} by Claude · {}/{} reviewed{}", added, removed, by_claude, reviewed, total,
+				groups_.size() > 1 ? std::format(" · {} places", groups_.size()) : std::string()));
 }
 
-void AgentView::show_diff(const std::string& path) {
-	const auto it = std::find_if(files_list_.begin(), files_list_.end(), [&](const ReviewFile& f) { return f.path == path; });
-	if (it == files_list_.end()) return;
+void AgentView::show_diff(size_t group, const std::string& path) {
+	if (group >= groups_.size()) return;
+	const ChangeGroup& g = groups_[group];
+	const auto it = std::find_if(g.files.begin(), g.files.end(), [&](const ReviewFile& f) { return f.path == path; });
+	if (it == g.files.end()) return;
+	if (g.root.empty()) {
+		app_.docs().open(fs::path(path)); // outside git: the file itself
+		return;
+	}
 	const bool untracked = it->status == '?';
-	const fs::path root = repo();
-	const std::string from = base();
-	const std::string key = "claude:" + key_ + ":" + path;
+	const fs::path root = g.root;
+	const std::string from = g.base;
+	const std::string key = "claude:" + key_ + ":" + files::generic(root / fs::path(path));
 	const std::string title = "Δ " + fs::path(path).filename().string() + " ✦";
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive, root, from, path, untracked, key, title] {
@@ -649,42 +891,66 @@ void AgentView::show_diff(const std::string& path) {
 	});
 }
 
-void AgentView::show_all_diffs() {
-	const fs::path cwd = session_->cwd();
-	const fs::path root = repo();
-	const std::string from = base();
+void AgentView::diff_group(size_t index) {
+	if (index >= groups_.size() || groups_[index].root.empty()) return;
+	const ChangeGroup& g = groups_[index];
 	std::vector<std::string> untracked;
-	for (const ReviewFile& f : files_list_) {
+	for (const ReviewFile& f : g.files) {
 		if (f.status == '?' && untracked.size() < 60) untracked.push_back(f.path);
 	}
-	const std::string key = "claude:" + key_ + ":*";
+	const fs::path where = g.own ? session_->cwd() : g.root;
+	const fs::path root = g.root;
+	const std::string from = g.base;
+	const std::string key = "claude:" + key_ + ":*" + files::generic(root);
+	const std::string title = "Δ Claude · " + shorten(g.name, 30);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, cwd, root, from, untracked, key] {
-		auto text = std::make_shared<std::string>(Process::run({ "git", "diff", "--no-color", from, "--", "." }, cwd).out);
+	run_async([this, alive, where, root, from, untracked, key, title] {
+		auto text = std::make_shared<std::string>(Process::run({ "git", "diff", "--no-color", from, "--", "." }, where).out);
 		for (const std::string& path : untracked) *text += Process::run({ "git", "diff", "--no-color", "--no-index", "--", "/dev/null", path }, root).out;
-		post_ui([this, alive, text, key] {
+		post_ui([this, alive, text, key, title] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (text->empty()) {
 				app_.status("No change since the session started.");
 				return;
 			}
-			app_.git().diffs().show(key, "Δ Claude · all changes", *text);
+			app_.git().diffs().show(key, title, *text);
 		});
 	});
 }
 
-void AgentView::revert(const std::string& path) {
-	const auto it = std::find_if(files_list_.begin(), files_list_.end(), [&](const ReviewFile& f) { return f.path == path; });
-	if (it == files_list_.end()) return;
+void AgentView::show_all_diffs() {
+	// one diff per repository: the session's own first
+	for (size_t i = 0; i < groups_.size(); ++i) {
+		if (!groups_[i].root.empty() && !groups_[i].files.empty()) diff_group(i);
+	}
+	if (groups_.empty() || std::all_of(groups_.begin(), groups_.end(), [](const ChangeGroup& g) { return g.files.empty(); }))
+		app_.status("No change since the session started.");
+}
+
+void AgentView::review_group(size_t index) {
+	if (index >= groups_.size()) return;
+	if (SessionRecord* r = host_.record(key_)) {
+		for (const ReviewFile& f : groups_[index].files) r->reviewed.insert(review_key(groups_[index], f));
+		if (host_.changed) host_.changed(key_);
+		update_files();
+	}
+}
+
+void AgentView::revert(size_t group, const std::string& path) {
+	if (group >= groups_.size() || groups_[group].root.empty()) return;
+	const ChangeGroup& g = groups_[group];
+	const auto it = std::find_if(g.files.begin(), g.files.end(), [&](const ReviewFile& f) { return f.path == path; });
+	if (it == g.files.end()) return;
 	const char status = it->status;
 	const bool created = status == '?' || status == 'A';
+	const std::string where = g.own ? std::string() : std::format(" (in {})", g.name);
 	if (!confirm(app_.window(), "Revert file",
-			created ? std::format("Delete {}? It did not exist when the session started.", path)
-					: std::format("Revert {} to how it was when the session started? Its changes are lost.", path)))
+			created ? std::format("Delete {}{}? It did not exist when the session started.", path, where)
+					: std::format("Revert {}{} to how it was when the session started? Its changes are lost.", path, where)))
 		return;
-	const fs::path root = repo();
-	const std::string from = base();
+	const fs::path root = g.root;
+	const std::string from = g.base;
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive, root, from, path, created] {
 		std::string error;
@@ -701,6 +967,42 @@ void AgentView::revert(const std::string& path) {
 			if (!a || !*a) return;
 			if (!error.empty()) app_.status("Cannot revert {}: {}", path, error);
 			else app_.status("Reverted {}", path);
+			app_.docs().reload_changed();
+			app_.git().refresh();
+			refresh_changes();
+		});
+	});
+}
+
+void AgentView::revert_group(size_t index) {
+	if (index >= groups_.size() || groups_[index].root.empty() || groups_[index].files.empty()) return;
+	const ChangeGroup& g = groups_[index];
+	if (!confirm(app_.window(), "Revert changes",
+			std::format("Revert the {} file{} the session changed in {}{}? New files are deleted; nothing outside {} is touched.", g.files.size(),
+				g.files.size() == 1 ? "" : "s", g.name, g.worktree ? " (a worktree)" : "", files::generic(g.root))))
+		return;
+	const fs::path root = g.root;
+	const std::string from = g.base;
+	std::vector<std::string> tracked, created;
+	for (const ReviewFile& f : g.files) (f.status == '?' || f.status == 'A' ? created : tracked).push_back(f.path);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, root, from, tracked, created] {
+		std::string error;
+		if (!tracked.empty()) {
+			std::vector<std::string> args = { "git", "checkout", from, "--" };
+			args.insert(args.end(), tracked.begin(), tracked.end());
+			const ProcessResult r = Process::run(args, root);
+			if (r.exit_code != 0) error = r.err.empty() ? "git checkout failed" : r.err;
+		}
+		for (const std::string& path : created) {
+			std::error_code ec;
+			fs::remove(root / fs::path(path), ec);
+		}
+		post_ui([this, alive, error, root] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (!error.empty()) app_.status("Cannot revert: {}", error);
+			else app_.status("Reverted the session's changes in {}", files::generic(root));
 			app_.docs().reload_changed();
 			app_.git().refresh();
 			refresh_changes();

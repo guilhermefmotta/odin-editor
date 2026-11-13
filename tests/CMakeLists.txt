@@ -9,7 +9,9 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
-	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp)
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/link_parse.cpp)
 target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(editor_unit_tests PRIVATE raven::raven)
 if(WIN32)

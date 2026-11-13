@@ -4,6 +4,7 @@
 #include "core/files.hpp"
 
 #include <algorithm>
+#include <map>
 #include <cctype>
 #include <cstdlib>
 #include <format>
@@ -491,6 +492,101 @@ void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat) {
 			break;
 		}
 	}
+}
+
+fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const fs::path& home) {
+	std::string p(path);
+	while (!p.empty() && (p.back() == ' ' || p.back() == '\r' || p.back() == '\n')) p.pop_back();
+	if (p.empty()) return {};
+#ifdef _WIN32
+	std::replace(p.begin(), p.end(), '\\', '/');
+#else
+	// a Windows path written by a session on another machine keeps its letters; '\' is no separator here
+#endif
+	fs::path out;
+	if (p == "~") out = home;
+	else if (p.starts_with("~/") || p.starts_with("~\\")) out = home / fs::path(p.substr(2));
+	else out = fs::path(p);
+	if (out.is_relative()) out = cwd / out;
+	return out.lexically_normal();
+}
+
+std::vector<std::string> bash_dirs(std::string_view command) {
+	// words, with simple quoting ('...' and "...") and the separators ; & | ( ) as words of their own
+	std::vector<std::string> words;
+	std::string word;
+	bool any = false;
+	auto flush = [&] {
+		if (any) words.push_back(word);
+		word.clear();
+		any = false;
+	};
+	for (size_t i = 0; i < command.size(); ++i) {
+		const char c = command[i];
+		if (c == '\'' || c == '"') {
+			const size_t close = command.find(c, i + 1);
+			const size_t end = close == std::string_view::npos ? command.size() : close;
+			word.append(command.substr(i + 1, end - i - 1));
+			any = true;
+			i = end;
+		} else if (c == ' ' || c == '\t' || c == '\n') {
+			flush();
+		} else if (c == ';' || c == '&' || c == '|' || c == '(' || c == ')') {
+			flush();
+			words.emplace_back(1, c);
+		} else {
+			word += c;
+			any = true;
+		}
+	}
+	flush();
+	std::vector<std::string> dirs;
+	auto add = [&](const std::string& d) {
+		if (d.empty() || d == "-" || d.starts_with("$")) return; // cd -, cd "$X": unknown
+		if (std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
+	};
+	for (size_t i = 0; i + 1 < words.size(); ++i) {
+		if (words[i] == "cd" || words[i] == "pushd") add(words[i + 1]);
+		else if (words[i] == "git") {
+			for (size_t j = i + 1; j + 1 < words.size() && words[j].starts_with("-"); ++j) {
+				if (words[j] == "-C") {
+					add(words[j + 1]);
+					break;
+				}
+			}
+		}
+	}
+	return dirs;
+}
+
+std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched, const std::function<fs::path(const fs::path& dir)>& toplevel_of) {
+	std::vector<TouchedGroup> groups;
+	TouchedGroup outside;
+	std::map<std::string, fs::path> cache; // folder -> its repository ("" none)
+	auto root_of = [&](const fs::path& dir) {
+		const std::string key = files::generic(dir);
+		if (const auto it = cache.find(key); it != cache.end()) return it->second;
+		fs::path root = toplevel_of(dir);
+		if (!root.empty()) root = root.lexically_normal();
+		cache.emplace(key, root);
+		return root;
+	};
+	for (const TouchedPath& t : touched) {
+		const fs::path dir = t.is_dir ? t.path : t.path.parent_path();
+		const fs::path root = root_of(dir);
+		if (root.empty()) {
+			if (!t.is_dir && std::find(outside.files.begin(), outside.files.end(), t.path) == outside.files.end()) outside.files.push_back(t.path);
+			continue;
+		}
+		auto it = std::find_if(groups.begin(), groups.end(), [&](const TouchedGroup& g) { return files::same_path(g.root, root); });
+		if (it == groups.end()) {
+			groups.push_back({ root, {} });
+			it = groups.end() - 1;
+		}
+		if (!t.is_dir && std::find(it->files.begin(), it->files.end(), t.path) == it->files.end()) it->files.push_back(t.path);
+	}
+	if (!outside.files.empty()) groups.push_back(std::move(outside));
+	return groups;
 }
 
 } // namespace ed::claude

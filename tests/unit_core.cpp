@@ -9,6 +9,8 @@
 #include "git/git_model.hpp"
 #include "claude/agent_protocol.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/link_parse.hpp"
+#include "claude/text_fit.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
@@ -356,6 +358,94 @@ void test_workspace(const ed::fs::path& dir) {
 
 } // namespace
 
+// text fitting (a character = 1 unit) and the places a session touched
+void test_claude_layout() {
+	using namespace ed::claude;
+	const Measure m = [](std::string_view s) {
+		float n = 0;
+		for (unsigned char c : s) n += (c & 0xC0) != 0x80 ? 1.0f : 0.0f; // one per UTF-8 character
+		return n;
+	};
+	// a long path breaks after a separator when one is close enough
+	CHECK(fit_prefix("C:/Users/me/worktrees/project", 12, m, true) == 12);
+	CHECK(fit_prefix("C:/Users/me/worktrees/project", 14, m, true) == 12); // "C:/Users/me/"
+	CHECK(fit_prefix("abcdefghij", 4, m, true) == 4);
+	CHECK(fit_prefix("abc", 10, m, true) == 3);
+	CHECK(fit_prefix("abc", 0, m, true) == 1);
+	CHECK(fit_prefix("abc", 0, m, false) == 0);
+	CHECK(fit_prefix("çãé", 2, m, true) == 4); // two characters, four bytes
+	CHECK(ellipsize_end("git commit -m message", 10, m) == "git commi…");
+	CHECK(ellipsize_end("short", 10, m) == "short");
+	const std::string mid = ellipsize_middle("/home/me/worktrees/repo/src/menu.ts", 24, m);
+	CHECK(mid.ends_with("/menu.ts") && mid.find("…") != std::string::npos && m(mid) <= 24);
+	CHECK(ellipsize_middle("C:\\Users\\me\\dev\\docs\\plano.md", 20, m).ends_with("\\plano.md"));
+
+	const ed::fs::path home = "/home/me", cwd = "/home/me/repo";
+	CHECK(normalize_tool_path("~/worktrees/a/b.ts", cwd, home) == ed::fs::path("/home/me/worktrees/a/b.ts"));
+	CHECK(normalize_tool_path("src/x.c", cwd, home) == ed::fs::path("/home/me/repo/src/x.c"));
+	CHECK(normalize_tool_path("../other/y.c", cwd, home) == ed::fs::path("/home/me/other/y.c"));
+	const auto dirs = bash_dirs("W=~/worktrees/fin/CLOUD-1; cd \"$W\" && git -C ~/worktrees/fin/CLOUD-1 status; cd /tmp/x && pushd 'a b'");
+	CHECK(dirs.size() == 3 && dirs[0] == "~/worktrees/fin/CLOUD-1" && dirs[1] == "/tmp/x" && dirs[2] == "a b");
+
+	// grouping: two repositories (one twice), a folder, a file outside git
+	int asked = 0;
+	const auto top = [&](const ed::fs::path& d) -> ed::fs::path {
+		++asked;
+		const std::string g = d.generic_string();
+		if (g.starts_with("/r/a")) return "/r/a";
+		if (g.starts_with("/w/b")) return "/w/b";
+		return {};
+	};
+	const auto groups = group_by_root({ { "/r/a/x.c", false }, { "/notes/n.md", false }, { "/w/b/y.ts", false }, { "/r/a/z.c", false },
+		{ "/w/b", true }, { "/r/a/x.c", false } }, top);
+	CHECK(groups.size() == 3);
+	CHECK(groups[0].root == ed::fs::path("/r/a") && groups[0].files.size() == 2);
+	CHECK(groups[1].root == ed::fs::path("/w/b") && groups[1].files.size() == 1);
+	CHECK(groups[2].root.empty() && groups[2].files.size() == 1);
+	CHECK(asked == 3); // /r/a, /notes, /w/b: each folder asked once
+
+	// file links in Claude's text
+	auto one = [](std::string_view token) {
+		LinkCandidate c;
+		const bool ok = parse_link(token, c);
+		return std::make_pair(ok, c);
+	};
+	{
+		const auto [ok, c] = one("C:/Users/x/worktrees/fin/menu.ts:32-36");
+		CHECK(ok && c.path == "C:/Users/x/worktrees/fin/menu.ts" && c.line == 32 && c.end_line == 36 && c.column == 0);
+	}
+	{
+		const auto [ok, c] = one("C:\\Users\\x\\docs\\plano-CLOUD-48171.md");
+		CHECK(ok && c.path == "C:\\Users\\x\\docs\\plano-CLOUD-48171.md" && c.line == 0);
+	}
+	{
+		const auto [ok, c] = one("~/notes/a.md:69");
+		CHECK(ok && c.path == "~/notes/a.md" && c.line == 69);
+	}
+	{
+		const auto [ok, c] = one("src/app/main.cpp:12:5");
+		CHECK(ok && c.path == "src/app/main.cpp" && c.line == 12 && c.column == 5);
+	}
+	{
+		const auto [ok, c] = one("/abs/file.h#L10-L20");
+		CHECK(ok && c.path == "/abs/file.h" && c.line == 10 && c.end_line == 20);
+	}
+	{
+		const auto [ok, c] = one("CommitGraph.tsx).");
+		CHECK(ok && c.path == "CommitGraph.tsx");
+	}
+	CHECK(!one("https://example.com/a.ts").first);
+	CHECK(!one("1.5").first);
+	CHECK(!one("e.g.").first);
+	// in a sentence: the underline covers the path and its line, not the punctuation after
+	const std::string text = "- C:/Users/x/menu.ts:32-36\n- see `src/a.c`, and ~/n/b.md.";
+	const auto found = find_link_candidates(text);
+	CHECK(found.size() == 3);
+	CHECK(found.size() == 3 && text.substr(found[0].from, found[0].to - found[0].from) == "C:/Users/x/menu.ts:32-36");
+	CHECK(found.size() == 3 && text.substr(found[1].from, found[1].to - found[1].from) == "src/a.c");
+	CHECK(found.size() == 3 && text.substr(found[2].from, found[2].to - found[2].from) == "~/n/b.md");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -366,6 +456,7 @@ int main() {
 	test_git_model();
 	test_agent_protocol();
 	test_workspace(dir);
+	test_claude_layout();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

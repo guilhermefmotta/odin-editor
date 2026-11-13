@@ -14,6 +14,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,8 +65,24 @@ private:
 	void send();
 	void update_header();
 	void update_files();
-	void show_diff(const std::string& path);
-	void revert(const std::string& path);
+	// the changes pane: one group per repository / worktree the session touched, and "Outside git"
+	struct ChangeGroup {
+		fs::path root; // empty: files outside any repository
+		std::string name, branch, base, error;
+		bool own = false;      // the session's own repository
+		bool worktree = false; // a linked worktree (git worktree add)
+		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
+	};
+	void show_diff(size_t group, const std::string& path);
+	void revert(size_t group, const std::string& path);
+	void diff_group(size_t group);
+	void review_group(size_t group);
+	void revert_group(size_t group);
+	void link_group(size_t group);
+	// the key a file's "reviewed" mark is kept under in the session record
+	std::string review_key(const ChangeGroup& group, const ReviewFile& file) const;
+	bool in_workspace(const fs::path& root) const;
+	void update_link_roots();
 	void choose_model();
 	void choose_mode();
 	void sync_record();
@@ -95,9 +112,14 @@ private:
 		AgentView* self;
 		int what;         // which button
 		std::string path; // a file row's path
+		size_t group = 0; // the changes group of the row / header
 	};
 	std::deque<Binding> bindings_, file_bindings_;
-	std::vector<ReviewFile> files_list_;
+	std::vector<ChangeGroup> groups_;
+	std::set<std::string> collapsed_groups_; // roots ('/' paths; "" outside git)
+	// folder -> its `git rev-parse --show-toplevel` ("" none), shared with the workers
+	struct ToplevelCache;
+	std::shared_ptr<ToplevelCache> toplevels_;
 	int files_generation_ = 0;
 	bool refreshing_ = false, refresh_again_ = false;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

@@ -77,8 +77,17 @@ Explorer::Node* Explorer::add_node(Rid parent_item, const std::string& path, boo
 			label += "/" + leaf_of(only.path);
 		}
 	}
+	// a root a Claude session linked: a chip after its name, in violet
+	const WorkspaceRoot* linked = nullptr;
+	if (root) {
+		for (const WorkspaceRoot& r : app_.workspace().roots().list()) {
+			if (r.linked && r.name == path) linked = &r;
+		}
+	}
+	if (linked) label += linked->worktree ? "   [worktree · claude]" : "   [linked · claude]";
 	nodes_.push_back({ deepest, label, is_dir });
 	Node* node = &nodes_.back();
+	node->linked = linked != nullptr;
 	node->item = Rtree_view_add_item(tree_, parent_item, label.c_str());
 	Rtree_item_set_user_handle(node->item, node);
 	const Rid icon = is_dir ? app_.icons().get("folder") : app_.icons().for_file(label);
@@ -237,7 +246,8 @@ void Explorer::apply_badge(Node& node) {
 	}
 	float r, g, b;
 	badge_color(status, r, g, b);
-	Rtree_item_set_text_color(node.item, r, g, b, status ? 1.0f : 0.0f);
+	if (node.linked) Rtree_item_set_text_color(node.item, 0.74f, 0.76f, 1.0f, 1.0f); // a root linked by Claude
+	else Rtree_item_set_text_color(node.item, r, g, b, status ? 1.0f : 0.0f);
 	const std::string text = status && !node.is_dir ? std::format("{}   {}", node.label, status) : node.label;
 	Rtree_item_set_text(node.item, text.c_str());
 }
@@ -374,6 +384,8 @@ void Explorer::open_context_menu(float x, float y) {
 		Rmenu_add_separator(menu_);
 		add("Add Folder to Workspace...", "workspace.add_folder");
 		add("Remove Folder from Workspace...", "workspace.remove_folder");
+		add("Keep in Workspace (linked folder)", "explorer.keep_root");
+		add("Unlink (linked folder)", "explorer.unlink_root");
 		Rmenu_add_separator(menu_);
 		add("Send to Claude", "explorer.send_to_claude");
 		add("New Claude Session Here", "explorer.claude_here");
@@ -447,6 +459,26 @@ void Explorer::init() {
 	});
 	c.add("explorer.send_to_claude", "Send Selection to Claude", "", [this] {
 		if (Node* n = selected()) app_.claude().send_paths({ app_.workspace().absolute(n->path) });
+	});
+	// a root linked by a Claude session: kept as a folder of the workspace, or taken out
+	auto linked_index = [this]() -> int {
+		const Node* n = selected();
+		if (!n || !is_root(*n)) return -1;
+		const auto& list = app_.workspace().roots().list();
+		for (size_t i = 0; i < list.size(); ++i) {
+			if (list[i].name == n->path && list[i].linked) return static_cast<int>(i);
+		}
+		return -1;
+	};
+	c.add("explorer.keep_root", "Keep Linked Folder in Workspace", "", [this, linked_index] {
+		const int i = linked_index();
+		if (i < 0) app_.status("Select a linked folder (a root marked \"linked\" or \"worktree\").");
+		else app_.workspace().keep_root(static_cast<size_t>(i));
+	});
+	c.add("explorer.unlink_root", "Unlink Folder from Workspace", "", [this, linked_index] {
+		const int i = linked_index();
+		if (i < 0) app_.status("Select a linked folder (a root marked \"linked\" or \"worktree\").");
+		else app_.workspace().unlink_root(static_cast<size_t>(i));
 	});
 	c.add("explorer.copy_relative", "Copy Relative Path", "", [this] {
 		if (Node* n = selected()) Rclipboard_set_text(n->path.c_str());

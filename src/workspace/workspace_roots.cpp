@@ -43,6 +43,13 @@ WorkspaceRoots::WorkspaceRoots(const std::vector<fs::path>& folders, const std::
 	}
 }
 
+void WorkspaceRoots::mark_linked(size_t index, bool worktree, std::string note) {
+	if (index >= roots_.size()) return;
+	roots_[index].linked = true;
+	roots_[index].worktree = worktree;
+	roots_[index].note = std::move(note);
+}
+
 const fs::path& WorkspaceRoots::primary() const { return roots_.empty() ? kNone : roots_.front().path; }
 
 int WorkspaceRoots::root_of(const fs::path& path) const {

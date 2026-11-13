@@ -1,5 +1,9 @@
 #include "claude/chat_view.hpp"
 
+#include "claude/link_parse.hpp"
+#include "claude/text_fit.hpp"
+
+#include "core/files.hpp"
 #include "core/raven.hpp"
 
 #include <algorithm>
@@ -237,16 +241,19 @@ void ChatView::wrap_plain(std::string_view text, size_t base, Rid font, float si
 			const float w = advance(font, size, word);
 			if (x + w > width && x > 0.0f) finish();
 			if (w > width) {
-				// break inside the word
-				size_t k = 0;
-				while (k < word.size()) {
-					size_t next = k;
-					decode(word, next);
-					const float cw = advance(font, size, word.substr(k, next - k));
-					if (x + cw > width && x > 0.0f) finish();
-					append(word.substr(k, next - k));
-					x += cw;
-					k = next;
+				// break inside the word, after a '/' '-' '_' '.' where it can
+				const Measure measure = [&](std::string_view piece) { return advance(font, size, piece); };
+				std::string_view rest = word;
+				while (!rest.empty()) {
+					const size_t n = fit_prefix(rest, width - x, measure, x <= 0.0f);
+					if (n == 0) {
+						finish();
+						continue;
+					}
+					append(rest.substr(0, n));
+					x += measure(rest.substr(0, n));
+					rest.remove_prefix(n);
+					if (!rest.empty()) finish();
 				}
 			} else {
 				append(word);
@@ -370,22 +377,51 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 			line.quote = quote;
 			x = 0.0f;
 		};
+		// one run per style while the source is contiguous (a dropped ` or ** starts a new one)
+		auto put = [&](std::string text_piece, Style s, size_t src, float w) {
+			Run* last_run = line.runs.empty() ? nullptr : &line.runs.back();
+			if (last_run && last_run->style == s && last_run->x >= x0 + indent && last_run->src != kNoSource && src != kNoSource &&
+				last_run->src + last_run->text.size() == src) {
+				last_run->text += text_piece;
+			} else {
+				line.runs.push_back({ std::move(text_piece), s, x0 + indent + x, src });
+			}
+			x += w;
+		};
 		for (Word& w : words) {
 			if (x + w.w > avail && x > 0.0f) new_line();
-			// a word wider than the line: let it overflow (clipped), it is rare in prose
-			// one run per style while the source is contiguous (a dropped ` or ** starts a new one)
-			Run* last = line.runs.empty() ? nullptr : &line.runs.back();
-			if (last && last->style == w.style && last->x >= x0 + indent && last->src != kNoSource && last->src + last->text.size() == w.src) {
-				last->text += w.text;
-			} else {
-				line.runs.push_back({ std::move(w.text), w.style, x0 + indent + x, w.src });
+			if (w.w <= avail) {
+				put(std::move(w.text), w.style, w.src, w.w);
+				continue;
 			}
-			x += w.w;
+			// a word wider than the line (a long path, a URL): broken after a '/' '-' '_' '.' where it can
+			const Rid f = font_of(w.style);
+			const float fs = size_of(w.style);
+			const Measure measure = [&](std::string_view piece) { return advance(f, fs, piece); };
+			std::string_view rest = w.text;
+			size_t offset = 0;
+			while (!rest.empty()) {
+				const size_t n = fit_prefix(rest, avail - x, measure, x <= 0.0f);
+				if (n == 0) {
+					new_line();
+					continue;
+				}
+				const std::string_view piece = rest.substr(0, n);
+				put(std::string(piece), w.style, w.src == kNoSource ? kNoSource : w.src + offset, measure(piece));
+				rest.remove_prefix(n);
+				offset += n;
+				if (!rest.empty()) new_line();
+			}
 		}
 		new_line();
 		if (style == Style::Heading) y += 2.0f;
 		if (last) break;
 	}
+}
+
+float ChatView::tool_arg_room(const Block& b, float inner) const {
+	const std::string name = b.tool_name.empty() ? std::string("Tool") : b.tool_name;
+	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, font_size_, name) - 10.0f;
 }
 
 void ChatView::layout_block(size_t index, float width) {
@@ -434,6 +470,12 @@ void ChatView::layout_block(size_t index, float width) {
 		l.box_x = kPadX;
 		l.box_w = inner;
 		y = kToolHeader;
+		// expanded: the whole argument (a long command, a deep path), wrapped, above the result
+		if (!b.collapsed && !b.tool_arg.empty() && advance(code_font_, size_of(Style::Mono), b.tool_arg) > tool_arg_room(b, inner)) {
+			y += 4.0f;
+			wrap_plain(b.tool_arg, kNoSource, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Accent, l.lines, y);
+			y += 2.0f;
+		}
 		if (!b.collapsed && !b.result.empty()) {
 			y += 4.0f;
 			wrap_plain(b.result, 0, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
@@ -511,6 +553,12 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	width_ = width;
 	height_ = height;
 	const bool was_bottom = stick_bottom_;
+	// nothing is painted outside the conversation's own rect (the header above it stays clean)
+	Rdraw_push_clip_rect(painter, 0.0f, 0.0f, width, height);
+	struct PopClip {
+		RPainter* p;
+		~PopClip() { Rdraw_pop_clip_rect(p); }
+	} pop_clip{ painter };
 	relayout(width);
 	if (was_bottom) scroll_ = max_scroll();
 	clamp_scroll();
@@ -658,8 +706,12 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			x += advance(ui_font_, font_size_, name) + 10.0f;
 			const float right = l.box_x + l.box_w - kCardPad - 16.0f;
 			if (!b.tool_arg.empty() && right > x) {
+				// one line: "…" in the middle of a path (its file name stays), at the end of a command
+				const Measure measure = [&](std::string_view piece) { return advance(code_font_, size_of(Style::Mono), piece); };
+				const bool path_like = is_edit_tool(b.tool_name) || b.tool_name == "Read" || b.tool_name == "Glob" || b.tool_name == "Grep";
+				const std::string shown = path_like ? ellipsize_middle(b.tool_arg, right - x, measure) : ellipsize_end(b.tool_arg, right - x, measure);
 				Rdraw_push_clip_rect(painter, x, top, right - x, kToolHeader);
-				draw(code_font_, size_of(Style::Mono), x, ty + 1.0f, b.tool_arg, is_edit_tool(b.tool_name) || b.tool_name == "Read" ? kCyan : dim);
+				draw(code_font_, size_of(Style::Mono), x, ty + 1.0f, shown, is_edit_tool(b.tool_name) || b.tool_name == "Read" ? kCyan : dim);
 				Rdraw_pop_clip_rect(painter);
 				if (is_edit_tool(b.tool_name) || b.tool_name == "Read")
 					hits_.push_back({ x, top, std::min(right - x, advance(code_font_, size_of(Style::Mono), b.tool_arg)), kToolHeader, i, Action::OpenPath });
@@ -879,7 +931,7 @@ bool ChatView::handle(const REvent& event) {
 						if (on_open_path) on_open_path(b.tool_arg);
 					} else if (h.block < layouts_.size() && h.index >= 0 && static_cast<size_t>(h.index) < layouts_[h.block].links.size()) {
 						const Layout::Link& link = layouts_[h.block].links[static_cast<size_t>(h.index)];
-						if (on_open_location) on_open_location(link.path, link.line, link.column, pending_other_pane_);
+						if (on_open_location) on_open_location(link.path, link.line, link.column, link.end_line, pending_other_pane_);
 					}
 				}
 				refresh();
@@ -1154,87 +1206,6 @@ void ChatView::on_menu_item(Rid item, void* user_data) {
 
 namespace {
 
-struct Candidate {
-	size_t from = 0, to = 0; // source bytes to underline (with a :line suffix)
-	std::string path;
-	int line = 0, column = 0;
-};
-
-bool all_digits(std::string_view s) { return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; }); }
-
-// "src/app/main.cpp:42:7", "`CommitGraph.tsx`", "/abs/file.h#L10" -> path + line
-bool parse_candidate(std::string_view token, Candidate& c) {
-	while (!token.empty() && std::string_view(".,;:!?)]}>'\"").find(token.back()) != std::string_view::npos && !all_digits(token.substr(token.size() - 1)))
-		token.remove_suffix(1);
-	if (token.starts_with("@")) token.remove_prefix(1);
-	if (token.size() < 3 || token.find("://") != std::string_view::npos || token.starts_with("-")) return false;
-	std::string_view path = token;
-	if (const size_t hash = path.rfind("#L"); hash != std::string_view::npos) {
-		std::string_view n = path.substr(hash + 2);
-		if (const size_t dash = n.find('-'); dash != std::string_view::npos) n = n.substr(0, dash);
-		if (all_digits(n)) {
-			c.line = std::atoi(std::string(n).c_str());
-			path = path.substr(0, hash);
-		}
-	} else {
-		int numbers[2] = { 0, 0 };
-		int count = 0;
-		while (count < 2) {
-			const size_t colon = path.rfind(':');
-			if (colon == std::string_view::npos || !all_digits(path.substr(colon + 1))) break;
-			numbers[count++] = std::atoi(std::string(path.substr(colon + 1)).c_str());
-			path = path.substr(0, colon);
-		}
-		if (count == 1) c.line = numbers[0];
-		if (count == 2) {
-			c.line = numbers[1];
-			c.column = numbers[0];
-		}
-	}
-	while (!path.empty() && (path.back() == '.' || path.back() == ':')) path.remove_suffix(1);
-	if (path.size() < 3) return false;
-	// a path: a folder separator, or a name with an extension that has a letter
-	const size_t slash = path.find_last_of('/');
-	const size_t dot = path.rfind('.');
-	const bool has_ext = dot != std::string_view::npos && (slash == std::string_view::npos || dot > slash) && dot > 0 &&
-		dot + 1 < path.size() && path.size() - dot <= 8 &&
-		std::any_of(path.begin() + static_cast<std::ptrdiff_t>(dot + 1), path.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); }) &&
-		std::all_of(path.begin() + static_cast<std::ptrdiff_t>(dot + 1), path.end(), [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; });
-	if (!has_ext && slash == std::string_view::npos) return false;
-	if (!std::any_of(path.begin(), path.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); })) return false;
-	c.path = std::string(path);
-	c.to = c.from + token.size() - (token.starts_with("@") ? 0 : 0);
-	return true;
-}
-
-// tokens between spaces, quotes, brackets and backticks
-std::vector<Candidate> candidates_in(std::string_view text) {
-	std::vector<Candidate> out;
-	constexpr std::string_view kStops = " \t\n\r`'\"()[]{}<>,;|*";
-	size_t i = 0;
-	while (i < text.size() && out.size() < 300) {
-		while (i < text.size() && kStops.find(text[i]) != std::string_view::npos) ++i;
-		size_t j = i;
-		while (j < text.size() && kStops.find(text[j]) == std::string_view::npos) ++j;
-		if (j > i) {
-			Candidate c;
-			c.from = i + (text[i] == '@' ? 1 : 0);
-			std::string_view token = text.substr(i, j - i);
-			if (parse_candidate(token, c)) {
-				// underline what parse_candidate kept (trailing punctuation off)
-				size_t len = token.size();
-				while (len > 0 && std::string_view(".,;:!?)]}>'\"").find(token[len - 1]) != std::string_view::npos &&
-					!(token[len - 1] >= '0' && token[len - 1] <= '9'))
-					--len;
-				c.to = i + len;
-				out.push_back(std::move(c));
-			}
-		}
-		i = j;
-	}
-	return out;
-}
-
 bool is_file(const fs::path& p) {
 	std::error_code error;
 	return fs::is_regular_file(p, error);
@@ -1282,19 +1253,21 @@ void ChatView::find_links(size_t index) {
 	const Block& b = conversation_->blocks()[index];
 	l.links_revision = b.revision;
 	l.links.clear();
-	std::vector<Candidate> found = candidates_in(source_of(b));
+	std::vector<LinkCandidate> found = find_link_candidates(source_of(b));
 	if (found.empty() || link_roots_.empty()) return;
 	auto roots = link_roots_;
 	const uint32_t revision = b.revision;
 	const Conversation* conversation = conversation_;
-	run_async([this, alive = alive_, index, revision, conversation, roots = std::move(roots), found = std::move(found)]() mutable {
+	const fs::path home = files::home();
+	run_async([this, alive = alive_, index, revision, conversation, home, roots = std::move(roots), found = std::move(found)]() mutable {
 		auto links = std::make_shared<std::vector<Layout::Link>>();
-		for (Candidate& c : found) {
-			fs::path p(c.path);
-			if (c.path.starts_with("~/")) {
-				const char* home = std::getenv("HOME");
-				if (home) p = fs::path(home) / c.path.substr(2);
-			}
+		for (LinkCandidate& c : found) {
+			std::string written = c.path;
+#ifdef _WIN32
+			std::replace(written.begin(), written.end(), '\\', '/');
+#endif
+			fs::path p(written);
+			if (written.starts_with("~/") || written.starts_with("~\\")) p = home / fs::path(written.substr(2));
 			fs::path hit;
 			if (p.is_absolute()) {
 				if (is_file(p)) hit = p;
@@ -1306,11 +1279,11 @@ void ChatView::find_links(size_t index) {
 					}
 				}
 				// a bare name: look for it under the session's folder
-				if (hit.empty() && c.path.find('/') == std::string::npos && !roots.empty() && !roots.front().empty())
+				if (hit.empty() && c.path.find_first_of("/\\") == std::string::npos && !roots.empty() && !roots.front().empty())
 					hit = find_by_name(roots.front(), c.path, name_index());
 			}
 			if (hit.empty()) continue;
-			links->push_back({ c.from, c.to, hit.lexically_normal(), c.line, c.column });
+			links->push_back({ c.from, c.to, hit.lexically_normal(), c.line, c.column, c.end_line });
 		}
 		if (links->empty()) return;
 		post_ui([this, alive, index, revision, conversation, links] {

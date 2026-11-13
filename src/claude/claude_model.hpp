@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -95,6 +96,27 @@ struct ReviewFile {
 std::vector<ReviewFile> parse_changes(std::string_view name_status, std::string_view untracked);
 // adds the line counts of `git diff --numstat -z` to the files (untracked ones are counted by the caller)
 void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat);
+
+// a path from a tool call made absolute: "~/x" in the home folder, relative ones in
+// cwd, Windows separators accepted ("C:\\Users\\me\\x"); lexically normal
+fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const fs::path& home);
+// the folders a shell command moves to or runs git in: `cd X`, `pushd X`, `git -C X`
+// (quotes removed, in order, duplicates kept out)
+std::vector<std::string> bash_dirs(std::string_view command);
+
+// Places a session touched, grouped by the repository they are in (a worktree
+// is a repository of its own here): root empty = outside any repository.
+// toplevel_of(dir): `git -C dir rev-parse --show-toplevel`, empty when none; it is
+// asked once per folder. Groups keep the order of first appearance, outside last.
+struct TouchedPath {
+	fs::path path;
+	bool is_dir = false; // a folder a command ran in (no file of its own)
+};
+struct TouchedGroup {
+	fs::path root;
+	std::vector<fs::path> files; // the files touched there (absolute)
+};
+std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched, const std::function<fs::path(const fs::path& dir)>& toplevel_of);
 
 // repository root above dir (a .git folder or file), dir itself when none
 fs::path find_repo_root(const fs::path& dir);

@@ -66,6 +66,14 @@ std::string Workspace::display_name() const {
 
 void Workspace::reindex() {
 	if (roots_.empty()) return;
+	// a linked worktree that was removed since: dropped (that reindexes again)
+	{
+		std::error_code error;
+		if (std::any_of(linked_.begin(), linked_.end(), [&](const LinkedRoot& l) { return !fs::is_directory(l.path, error); })) {
+			drop_missing_linked();
+			return;
+		}
+	}
 	const int generation = ++generation_;
 	indexing_ = true;
 	run_async([this, generation, roots = roots_] {
@@ -146,11 +154,14 @@ void Workspace::add_folder(const fs::path& path) {
 	std::vector<fs::path> folders;
 	std::vector<std::string> names;
 	for (const WorkspaceRoot& r : roots_.list()) {
+		if (r.linked) continue;
 		folders.push_back(r.path);
 		names.push_back(r.name);
 	}
 	folders.push_back(absolute);
-	WorkspaceRoots next(folders, names);
+	// a linked root added by hand is kept
+	std::erase_if(linked_, [&](const LinkedRoot& l) { return files::same_path(l.path, absolute); });
+	WorkspaceRoots next = compose(folders, names);
 	if (next.size() == roots_.size()) {
 		app_.status("{} is already in the workspace", files::generic(absolute));
 		return;
@@ -163,15 +174,104 @@ void Workspace::add_folder(const fs::path& path) {
 
 void Workspace::remove_folder(size_t index) {
 	if (index >= roots_.size() || roots_.size() < 2) return;
+	if (roots_.list()[index].linked) {
+		unlink_root(index);
+		return;
+	}
 	std::vector<fs::path> folders;
 	std::vector<std::string> names;
 	for (size_t i = 0; i < roots_.size(); ++i) {
-		if (i == index) continue;
+		if (i == index || roots_.list()[i].linked) continue;
 		folders.push_back(roots_.list()[i].path);
 		names.push_back(roots_.list()[i].name);
 	}
-	set_roots(WorkspaceRoots(folders, names), file_, false);
+	if (folders.empty()) return; // the last folder of the workspace stays
+	set_roots(compose(folders, names), file_, false);
 	if (!file_.empty()) save_workspace_as(file_);
+}
+
+WorkspaceRoots Workspace::compose(const std::vector<fs::path>& folders, const std::vector<std::string>& names) const {
+	std::vector<fs::path> all = folders;
+	std::vector<std::string> all_names = names;
+	all_names.resize(folders.size());
+	for (const LinkedRoot& l : linked_) {
+		all.push_back(l.path);
+		all_names.emplace_back();
+	}
+	WorkspaceRoots roots(all, all_names);
+	for (size_t i = 0; i < roots.size(); ++i) {
+		for (const LinkedRoot& l : linked_) {
+			if (files::same_path(roots.list()[i].path, l.path)) roots.mark_linked(i, l.worktree, l.note);
+		}
+	}
+	return roots;
+}
+
+std::vector<Workspace::LinkedRoot> Workspace::linked_roots() const { return linked_; }
+
+bool Workspace::link_root(const fs::path& toplevel, bool worktree, std::string note) {
+	if (roots_.empty() || toplevel.empty()) return false;
+	std::error_code error;
+	const fs::path path = fs::weakly_canonical(toplevel, error);
+	if (error || !fs::is_directory(path, error)) return false;
+	// never a home folder or the root of a drive: a repository's own folder only
+	if (files::same_path(path, files::home()) || path == path.root_path() || !path.has_relative_path()) return false;
+	if (roots_.root_of(path) >= 0) return false; // already shown (inside a root)
+	for (const LinkedRoot& l : linked_) {
+		if (files::same_path(l.path, path)) return false;
+	}
+	linked_.push_back({ path, worktree, std::move(note) });
+	std::vector<fs::path> folders;
+	std::vector<std::string> names;
+	for (const WorkspaceRoot& r : roots_.list()) {
+		if (r.linked) continue;
+		folders.push_back(r.path);
+		names.push_back(r.name);
+	}
+	set_roots(compose(folders, names), file_, false);
+	if (!app_.session().restoring()) app_.session().save_tabs(key()); // remembered with the workspace
+	if (!app_.session().restoring()) app_.status("Linked {} to the workspace ({}): \"Keep in Workspace\" or \"Unlink\" in the explorer", path.filename().string(),
+		worktree ? "worktree" : "repository");
+	return true;
+}
+
+void Workspace::unlink_root(size_t index) {
+	if (index >= roots_.size() || !roots_.list()[index].linked) return;
+	const fs::path path = roots_.list()[index].path;
+	std::erase_if(linked_, [&](const LinkedRoot& l) { return files::same_path(l.path, path); });
+	std::vector<fs::path> folders;
+	std::vector<std::string> names;
+	for (const WorkspaceRoot& r : roots_.list()) {
+		if (r.linked) continue;
+		folders.push_back(r.path);
+		names.push_back(r.name);
+	}
+	set_roots(compose(folders, names), file_, false);
+	app_.session().save_tabs(key());
+}
+
+void Workspace::keep_root(size_t index) {
+	if (index >= roots_.size() || !roots_.list()[index].linked) return;
+	const fs::path path = roots_.list()[index].path;
+	std::erase_if(linked_, [&](const LinkedRoot& l) { return files::same_path(l.path, path); });
+	add_folder(path); // a folder of the workspace now, saved with it
+}
+
+void Workspace::drop_missing_linked() {
+	std::error_code error;
+	const size_t before = linked_.size();
+	std::erase_if(linked_, [&](const LinkedRoot& l) { return !fs::is_directory(l.path, error); });
+	if (linked_.size() == before) return;
+	// a worktree that was removed: gone without a word
+	std::vector<fs::path> folders;
+	std::vector<std::string> names;
+	for (const WorkspaceRoot& r : roots_.list()) {
+		if (r.linked) continue;
+		folders.push_back(r.path);
+		names.push_back(r.name);
+	}
+	set_roots(compose(folders, names), file_, false);
+	app_.session().save_tabs(key());
 }
 
 bool Workspace::save_workspace_as(const fs::path& file) {
@@ -180,6 +280,7 @@ bool Workspace::save_workspace_as(const fs::path& file) {
 	if (!WorkspaceFile::is_workspace_file(target)) target += WorkspaceFile::kExtension;
 	WorkspaceFile out;
 	for (const WorkspaceRoot& r : roots_.list()) {
+		if (r.linked) continue; // linked by Claude: kept out until "Keep in Workspace"
 		out.folders.push_back(r.path);
 		out.names.push_back(r.name == r.path.filename().string() ? std::string() : r.name);
 	}
@@ -203,6 +304,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 		app_.session().save_tabs(old_key);
 		if (!app_.docs().close_all()) return; // unsaved work, and the user cancelled
 	}
+	if (project_change) linked_.clear(); // the new workspace's come back with its tabs
 	roots_ = std::move(roots);
 	file_ = std::move(file);
 	// the workspace's own editor.toml (of its first folder) goes over the user's
