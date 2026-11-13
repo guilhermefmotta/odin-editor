@@ -151,7 +151,7 @@ int EditorApp::on_drop(Rid, const RDropEvent* event, void* user_data) {
 	std::error_code error;
 	for (int i = 0; i < event->path_count; ++i) {
 		const fs::path path = event->paths[i];
-		if (fs::is_directory(path, error)) self->workspace_->open_folder(path);
+		if (fs::is_directory(path, error) || WorkspaceFile::is_workspace_file(path)) self->workspace_->open_folder(path);
 		else self->docs_->open(path);
 	}
 	return R_TRUE;
@@ -203,6 +203,9 @@ int EditorApp::run_automated(int frames) {
 				Rwindow_inject_mouse_move(window_, std::strtof(args.c_str(), nullptr),
 					colon == std::string::npos ? 0.0f : std::strtof(args.c_str() + colon + 1, nullptr));
 			} else if (command == "down" || command == "up") Rwindow_inject_mouse_button(window_, R_MOUSE_LEFT, command == "down");
+			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
+			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
+			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
 			else if (command == "right") { // a right click where the pointer is
 				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_TRUE);
 				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_FALSE);
@@ -311,7 +314,7 @@ int EditorApp::run(int argc, char** argv) {
 	std::error_code error;
 	for (int i = 1; i < argc; ++i) {
 		if (argv[i][0] == '-') continue;
-		if (fs::is_directory(argv[i], error)) workspace_->open_folder(argv[i]);
+		if (fs::is_directory(argv[i], error) || WorkspaceFile::is_workspace_file(argv[i])) workspace_->open_folder(argv[i]);
 		else docs_->open(argv[i]);
 		opened = true;
 	}

@@ -258,7 +258,7 @@ bool DocumentManager::save(Document* doc, bool ask) {
 	if (ask || target.empty()) {
 		RFileDialogDesc desc{};
 		const std::string name = doc->untitled() ? doc->name() + ".txt" : doc->name();
-		const std::string folder = files::generic(app_.workspace().folder());
+		const std::string folder = files::generic(app_.workspace().current_root());
 		desc.parent = app_.window();
 		desc.title = "Save as";
 		desc.file_name = name.c_str();
@@ -487,7 +487,7 @@ void DocumentManager::zoom(float factor) {
 
 void DocumentManager::open_dialog() {
 	RFileDialogDesc desc{};
-	const std::string folder = files::generic(app_.workspace().folder());
+	const std::string folder = files::generic(app_.workspace().current_root());
 	desc.parent = app_.window();
 	desc.title = "Open files";
 	desc.directory = folder.empty() ? nullptr : folder.c_str();

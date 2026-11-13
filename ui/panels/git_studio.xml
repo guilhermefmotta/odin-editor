@@ -14,7 +14,10 @@
 		<Spacer Slot.Fill="1"/>
 		<Button Style="Flat" OnClicked="git.refresh" Tooltip="Refresh"><Image Source="../icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>
-	<Label Name="git.repo" Class="muted" Slot.Padding="14,0,10,0">No repository</Label>
+	<HBox Slot.Padding="14,0,10,0" Spacing="4">
+		<Label Name="git.repo" Class="muted" Slot.VAlign="Center" Slot.Fill="1">No repository</Label>
+		<Button Name="git.repo.pick" Style="Flat" OnClicked="git.choose_repo" Tooltip="Repository of another folder of the workspace" Visibility="Collapsed">⇄</Button>
+	</HBox>
 	<HBox Slot.Padding="10,0,10,0" Spacing="4">
 		<Button Name="git.branch" Style="Flat" OnClicked="git.checkout" Tooltip="Switch branch">—</Button>
 		<Spacer Slot.Fill="1"/>

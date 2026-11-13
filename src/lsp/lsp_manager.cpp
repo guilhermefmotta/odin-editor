@@ -225,10 +225,8 @@ const ServerSpec* LspManager::spec_for(const fs::path& path) const {
 // (Odin: _lsp_find_root); else the file's folder.
 fs::path LspManager::root_for(const fs::path& path) const {
 	const Workspace& ws = app_.workspace();
-	if (ws.has_folder()) {
-		const std::string relative = ws.relative(path);
-		if (relative != files::generic(path)) return ws.folder();
-	}
+	// the workspace root holding the file (with several roots, each is a project)
+	if (const int root = ws.roots().root_of(path); root >= 0) return ws.roots().list()[static_cast<size_t>(root)].path;
 	static constexpr const char* markers[] = { "compile_commands.json", "ols.json", "Cargo.toml", "go.mod", "pom.xml",
 		"build.gradle", "package.json", "pyproject.toml", ".git" };
 	std::error_code error;
@@ -1275,6 +1273,21 @@ bool LspManager::supports(const std::function<bool(const LspClient&)>& test) con
 // ---------------------------------------------------------------------------
 
 void LspManager::init() {
+	// another project: its servers start for its files; the old ones end, their problems go
+	app_.workspace().on_changed([this](bool switched) {
+		if (!switched) return;
+		stop_all();
+		std::erase_if(clients_, [this](const std::shared_ptr<lsp::LspClient>& client) {
+			for (const auto& [editor, state] : docs_) {
+				if (state.client == client) return false; // still serving an open file
+			}
+			return true;
+		});
+		failed_.clear();
+		diagnostics_.clear();
+		refresh_problems(false);
+		refresh_status();
+	});
 	auto& c = app_.commands();
 	auto cap = [this](bool lsp::ServerCaps::*field) {
 		return [this, field] { return supports([field](const LspClient& client) { return client.caps().*field; }); };

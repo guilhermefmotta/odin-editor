@@ -72,6 +72,15 @@ void Debugger::init() {
 		Rtab_view_add_tab(tabs, "Debug Console", console_);
 		Rtab_view_set_tab_closable(tabs, console_, R_FALSE);
 	}
+	// another workspace: its breakpoints and launch configurations
+	app_.workspace().on_changed([this](bool switched) {
+		if (!switched) return;
+		breakpoints_loaded_ = false;
+		ensure_breakpoints_loaded();
+		reload_configs();
+		refresh_breakpoint_list();
+		refresh_markers();
+	});
 	// a file opened later shows its breakpoints
 	app_.docs().on_opened([this](Document&) {
 		if (app_.workspace().folder().empty()) return;

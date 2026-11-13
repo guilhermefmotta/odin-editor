@@ -99,11 +99,13 @@ void MentionPicker::fill(const std::string& query) {
 		hide();
 		return;
 	}
-	// workspace paths -> paths relative to the session's folder (a subfolder in a monorepo)
+	// shown workspace paths -> paths relative to the session's folder: the entries
+	// below it ("api/" with several roots, "apps/web/" for a project of a monorepo)
 	std::string prefix;
-	if (!cwd_.empty() && !files::same_path(cwd_, root)) {
-		prefix = files::relative_to(cwd_, root);
-		if (prefix.empty() || prefix.starts_with("..") || prefix.front() == '/') prefix.clear(); // cwd outside: offer all
+	const int cwd_root = cwd_.empty() ? -1 : ws.roots().root_of(cwd_);
+	if (cwd_root >= 0) {
+		prefix = ws.relative(cwd_);
+		if (!ws.roots().multi() && files::same_path(cwd_, root)) prefix.clear();
 		else prefix += '/';
 	}
 	std::vector<std::string> paths;

@@ -81,6 +81,7 @@ void GitStudio::update() {
 		set_text(repo_, repo);
 		Rbutton_set_text(branch_, (st.branch.empty() ? std::string("—") : st.branch).c_str());
 	}
+	set_visible(find_widget(root_, "git.repo.pick"), app_.workspace().roots().multi());
 	const int conflicts = st.count_conflicts();
 	set_visible(conflicts_chip_, conflicts > 0);
 	set_visible(mergebar_, conflicts > 0);

@@ -100,18 +100,30 @@ void Git::run_mutation(std::vector<std::string> args, std::string what) {
 //  Status
 // ---------------------------------------------------------------------------
 
+// The folder whose repository is shown: the one chosen in Git Studio, else the
+// root of the current file (several roots may be several repositories).
+fs::path Git::target_folder() const {
+	const WorkspaceRoots& roots = app_.workspace().roots();
+	for (const WorkspaceRoot& r : roots.list()) {
+		if (!pinned_.empty() && files::same_path(r.path, pinned_)) return r.path;
+	}
+	return app_.workspace().current_root();
+}
+
+void Git::follow_current() {
+	if (!files::same_path(target_folder(), last_folder_)) refresh();
+}
+
 void Git::refresh() {
-	const fs::path folder = app_.workspace().folder();
-	if (folder != last_folder_) {
-		// another workspace: what is pending belongs to the old one
+	const fs::path folder = target_folder();
+	if (!files::same_path(folder, last_folder_)) {
+		// another repository: what is pending belongs to the old one
 		last_folder_ = folder;
 		++generation_;
 		root_.clear();
 		status_ = {};
 		commits_.clear();
 		if (history_) history_->reset();
-		if (blame_) blame_->reset();
-		if (gutter_) gutter_->reset();
 	}
 	if (folder.empty()) {
 		apply_status({}, {}, {});
@@ -330,8 +342,19 @@ void Git::init() {
 	conflicts_->init();
 	history_->init();
 
+	// another workspace: the repositories of the new one (open tabs' blame and marks go with the old)
+	app_.workspace().on_changed([this](bool switched) {
+		if (switched) {
+			pinned_.clear();
+			if (blame_) blame_->reset();
+			if (gutter_) gutter_->reset();
+		}
+		refresh();
+	});
+
 	auto& c = app_.commands();
 	auto repo = [this] { return in_repo(); };
+	c.add("git.choose_repo", "Git: Choose Repository...", "", [this] { choose_repo(); });
 	c.add("git.refresh", "Git: Refresh", "", [this] { refresh(); });
 	c.add("git.commit", "Git: Commit", "Mod+Enter", [this] {
 		if (studio_) commit(studio_->message());
@@ -367,6 +390,35 @@ void Git::init() {
 void Git::shutdown() {
 	alive_.reset();
 	queue_.clear();
+}
+
+// Several roots: which one Git Studio shows (else it follows the current file).
+void Git::choose_repo() {
+	const WorkspaceRoots& roots = app_.workspace().roots();
+	if (!roots.multi()) {
+		app_.status("The workspace has one folder.");
+		return;
+	}
+	if (repo_menu_ != R_INVALID_ID) Rwidget_destroy(repo_menu_);
+	repo_menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto add = [this](const std::string& text, size_t value) {
+		const Rid item = Rmenu_add_item(repo_menu_, text.c_str());
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(value)));
+		Rmenu_item_set_clicked_callback(item, [](Rid item, void* user_data) {
+			auto* self = static_cast<Git*>(user_data);
+			const size_t value = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
+			post_ui([self, value] {
+				const WorkspaceRoots& rs = self->app_.workspace().roots();
+				self->pinned_ = value == 0 || value > rs.size() ? fs::path() : rs.list()[value - 1].path;
+				self->refresh();
+			});
+		}, this);
+	};
+	add("Follow the current file", 0);
+	for (size_t i = 0; i < roots.size(); ++i) add(roots.list()[i].name + "   " + files::generic(roots.list()[i].path), i + 1);
+	float x = 0, y = 0;
+	Rwindow_get_mouse_position(app_.window(), &x, &y);
+	Rmenu_open(repo_menu_, app_.window(), x, y);
 }
 
 } // namespace ed

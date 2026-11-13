@@ -216,6 +216,14 @@ void AgentView::build() {
 	bind("agent.files.diff_all", kDiffAll);
 }
 
+void AgentView::detach() {
+	if (!valid()) return;
+	const DocumentManager& docs = app_.docs();
+	for (int i = 0; i < DocumentManager::kPanes; ++i) {
+		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) Rwidget_remove_child(docs.pane(i).tabs, root_);
+	}
+}
+
 void AgentView::show() {
 	if (!valid()) return;
 	const DocumentManager& docs = app_.docs();

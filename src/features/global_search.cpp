@@ -130,7 +130,7 @@ struct GlobalSearch::Job {
 	std::atomic<size_t> hits{ 0 };
 	Matcher matcher;
 	GlobList include, exclude;
-	fs::path root;
+	WorkspaceRoots roots;
 	std::uintmax_t max_size = 0;
 	std::vector<std::string> files;
 	// the text of modified open documents: what the user sees, not the disk
@@ -164,7 +164,7 @@ void GlobalSearch::run() {
 	}
 	job->include = GlobList(input_text(include_));
 	job->exclude = GlobList(input_text(exclude_));
-	job->root = ws.folder();
+	job->roots = ws.roots();
 	job->max_size = static_cast<std::uintmax_t>(std::max(0, app_.config().max_file_size_kb)) * 1024u;
 	job->files.reserve(ws.files().size());
 	for (const IndexEntry* e : ws.files()) {
@@ -202,7 +202,7 @@ void GlobalSearch::run() {
 				if (auto it = job->overrides.find(rel); it != job->overrides.end()) {
 					text = it->second;
 				} else {
-					const fs::path path = job->root / fs::path(rel);
+					const fs::path path = job->roots.absolute(rel);
 					std::error_code error;
 					const auto size = fs::file_size(path, error);
 					if (error || size == 0 || (job->max_size && size > job->max_size)) continue;
@@ -408,6 +408,16 @@ void GlobalSearch::on_activated(Rid, Rid item, void* user_data) {
 void GlobalSearch::on_changed(Rid, const char*, void* user_data) { static_cast<GlobalSearch*>(user_data)->schedule(); }
 
 void GlobalSearch::init() {
+	// results of another project are stale: gone, the query stays for the new one
+	app_.workspace().on_changed([this](bool) {
+		cancel();
+		++generation_;
+		Rtree_view_clear_items(tree_);
+		rows_.clear();
+		results_.clear();
+		hit_count_ = 0;
+		set_text(summary_, "");
+	});
 	query_ = app_.widget("gsearch.query");
 	replace_ = app_.widget("gsearch.replace");
 	include_ = app_.widget("gsearch.include");

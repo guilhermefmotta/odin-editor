@@ -193,7 +193,7 @@ int Palette::fuzzy_score(std::string_view query, std::string_view candidate, std
 struct Palette::FileSnapshot {
 	std::vector<std::string> paths;                 // relative, '/'
 	std::unordered_map<std::string, int> recent;    // relative path -> rank (0 most recent)
-	fs::path root;
+	WorkspaceRoots roots;
 };
 
 // ---------------------------------------------------------------------------
@@ -316,7 +316,7 @@ void Palette::update_files(const std::string& raw_query) {
 		auto snap = std::make_shared<FileSnapshot>();
 		snap->paths.reserve(index.size());
 		for (const IndexEntry* e : index) snap->paths.push_back(e->path);
-		snap->root = ws.folder();
+		snap->roots = ws.roots();
 		snapshot_ = std::move(snap);
 		snapshot_source_ = index.data();
 		snapshot_count_ = index.size();
@@ -391,7 +391,7 @@ void Palette::update_files(const std::string& raw_query) {
 				if (fuzzy_score(query, item.name, &positions) >= 0) item.matched = std::move(positions);
 			}
 			std::error_code error;
-			const fs::path absolute = snap->root / fs::path(path);
+			const fs::path absolute = snap->roots.absolute(path);
 			const auto size = fs::file_size(absolute, error);
 			const auto time = fs::last_write_time(absolute, error);
 			if (!error) item.meta = human_size(size) + "    " + human_age(time);

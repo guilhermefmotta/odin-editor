@@ -5,6 +5,7 @@
 #pragma once
 
 #include "app/module.hpp"
+#include "core/raven.hpp"
 #include "core/process.hpp"
 #include "git/git_model.hpp"
 
@@ -35,6 +36,10 @@ public:
 
 	// async: repository root, branch and status; updates the explorer, the status bar and Git Studio
 	void refresh();
+	// the current file moved to another root (another repository, maybe): follow it
+	void follow_current();
+	// several roots: the repository Git Studio shows
+	void choose_repo();
 	const std::string& branch() const { return status_.branch; }
 	const fs::path& repo_root() const { return root_; }
 	const gitmodel::RepoStatus& status() const { return status_; }
@@ -91,6 +96,9 @@ private:
 	bool refresh_queued_ = false, refresh_again_ = false;
 	int generation_ = 0;
 	fs::path last_folder_;
+	fs::path pinned_; // a root chosen in Git Studio; empty: follow the current file
+	Rid repo_menu_ = R_INVALID_ID;
+	fs::path target_folder() const;
 	// worker results check it before touching the module after shutdown
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 

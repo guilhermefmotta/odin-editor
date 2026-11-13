@@ -54,6 +54,7 @@ private:
 	Node* selected() const;
 	std::string target_folder() const; // where "new file" goes
 	void new_entry(bool folder);
+	bool is_root(const Node& node) const;
 	void rename_selected();
 	void delete_selected();
 	void collapse_all();

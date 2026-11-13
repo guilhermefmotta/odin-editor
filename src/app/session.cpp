@@ -68,8 +68,13 @@ void Session::save() {
 	std::string out;
 	Workspace& ws = app_.workspace();
 	if (ws.has_folder()) {
-		out += "folder=" + files::generic(ws.folder()) + "\n";
-		save_tabs(ws.folder());
+		if (!ws.file().empty()) {
+			out += "workspace=" + files::generic(ws.file()) + "\n";
+		} else {
+			// a plain folder, or roots not saved in a file yet: all of them
+			for (const WorkspaceRoot& r : ws.roots().list()) out += "folder=" + files::generic(r.path) + "\n";
+		}
+		save_tabs(ws.key());
 	}
 	const KeymapMode mode = app_.keymap().mode();
 	out += std::format("keymap={}\n", mode == KeymapMode::Vim ? "vim" : mode == KeymapMode::Emacs ? "emacs" : "default");
@@ -104,8 +109,13 @@ void Session::restore() {
 		const size_t eq = line.find('=');
 		if (eq == std::string::npos) continue;
 		const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
-		if (key == "folder" && fs::is_directory(value, error)) {
-			app_.workspace().open_folder(value); // reopens that workspace's tabs
+		if (key == "workspace" && fs::exists(value, error)) {
+			app_.workspace().open_workspace_file(value); // reopens that workspace's tabs
+			folder = app_.workspace().has_folder();
+		} else if (key == "folder" && fs::is_directory(value, error)) {
+			// the first one opens the workspace, the next ones are added to it
+			if (!folder) app_.workspace().open_folder(value);
+			else app_.workspace().add_folder(value);
 			folder = app_.workspace().has_folder();
 		} else if (key == "keymap") {
 			app_.keymap().set_mode(value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default);

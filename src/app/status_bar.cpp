@@ -54,7 +54,7 @@ void StatusBar::refresh() {
 	const fs::path& folder = app_.workspace().folder();
 
 	// header: folder › dirs › file
-	set_text(header_crumbs_, folder.empty() ? std::string(EditorApp::kName) : folder.filename().string() + " ›");
+	set_text(header_crumbs_, folder.empty() ? std::string(EditorApp::kName) : app_.workspace().display_name() + " ›");
 	if (doc && !doc->untitled()) {
 		// at most the last three parts (a file outside the workspace has an absolute path)
 		std::string relative = app_.workspace().relative(doc->path());
@@ -72,7 +72,7 @@ void StatusBar::refresh() {
 	}
 
 	// toolbar chips
-	set_text(tb_folder_, folder.empty() ? "no folder" : folder.filename().string());
+	set_text(tb_folder_, folder.empty() ? "no folder" : app_.workspace().display_name());
 	set_text(tb_file_, doc ? doc->name() : "no file");
 	set_text(tb_dirty_, doc && doc->modified() ? "●" : "");
 
@@ -99,6 +99,7 @@ void StatusBar::refresh() {
 	last_editor_ = R_INVALID_ID;
 	refresh_position();
 	app_.lsp().refresh_status(); // the server of the document in front
+	app_.git().follow_current(); // its repository, with several roots
 	app_.find().refresh_highlights(); // another tab in front: its matches
 }
 

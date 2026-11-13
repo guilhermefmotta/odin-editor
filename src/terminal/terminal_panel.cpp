@@ -34,7 +34,7 @@ void TerminalPanel::shutdown() {
 
 fs::path TerminalPanel::default_cwd() const {
 	const Workspace& ws = app_.workspace();
-	return ws.has_folder() ? ws.folder() : files::home();
+	return ws.has_folder() ? ws.current_root() : files::home(); // the project of the current file
 }
 
 TerminalView* TerminalPanel::find(Rid terminal) const {

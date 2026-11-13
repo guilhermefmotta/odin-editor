@@ -85,10 +85,8 @@ void ClaudeSessions::init() {
 
 	auto& c = app_.commands();
 	c.add("claude.toggle", "Claude: Show Agent", "Mod+Alt+J", [this] { toggle(); });
-	c.add("claude.new", "Claude: New Agent Session", "", [this] {
-		const fs::path& folder = app_.workspace().folder();
-		new_session(folder.empty() ? repo() : folder);
-	});
+	// in the folder of the current file (several roots: its root), else the first one
+	c.add("claude.new", "Claude: New Agent Session", "", [this] { new_session(app_.workspace().current_root()); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
@@ -135,14 +133,7 @@ void ClaudeSessions::init() {
 		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) send_paths({ doc->path() });
 	});
 
-	app_.workspace().on_indexed([this] {
-		// a workspace was (re)opened: its history
-		static fs::path last;
-		if (app_.workspace().folder() != last) {
-			last = app_.workspace().folder();
-			scan_history();
-		}
-	});
+	app_.workspace().on_changed([this](bool switched) { workspace_changed(switched); });
 	refresh_list();
 }
 
@@ -173,11 +164,34 @@ void ClaudeSessions::build_panel() {
 //  Sessions
 // ---------------------------------------------------------------------------
 
+// the repository of the current root, found on disk (git's status may still be on its way)
 fs::path ClaudeSessions::repo() const {
-	const fs::path& root = app_.git().repo_root();
-	if (!root.empty()) return root;
-	const fs::path& folder = app_.workspace().folder();
+	const fs::path& folder = app_.workspace().current_root();
 	return folder.empty() ? fs::path() : claude::find_repo_root(folder);
+}
+
+bool ClaudeSessions::in_workspace(const std::string& repo_path, const std::string& cwd) const {
+	const WorkspaceRoots& roots = app_.workspace().roots();
+	if (roots.empty()) return true;
+	if (!cwd.empty() && roots.root_of(fs::path(cwd)) >= 0) return true;
+	for (const WorkspaceRoot& r : roots.list()) {
+		if (!repo_path.empty() && files::same_path(claude::find_repo_root(r.path), fs::path(repo_path))) return true;
+	}
+	return false;
+}
+
+// Another workspace: the agent tabs of the old one leave the panes (their sessions
+// keep running and come back from the list), the list shows the new one's sessions.
+void ClaudeSessions::workspace_changed(bool switched) {
+	if (switched) {
+		for (const auto& v : views_) {
+			const SessionRecord* r = record(v->key());
+			if (r && !in_workspace(r->repo, r->cwd)) v->detach();
+		}
+		selected_key_.clear();
+	}
+	refresh_list();
+	scan_history();
 }
 
 SessionRecord* ClaudeSessions::record(const std::string& key) {
@@ -297,13 +311,14 @@ void ClaudeSessions::close_view(const std::string& key) {
 // The header bell / Mod+Alt+J: the session of this workspace (the last one opened), or a new one.
 void ClaudeSessions::toggle() {
 	for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
-		if ((*it)->valid()) {
+		const SessionRecord* r = record((*it)->key());
+		if ((*it)->valid() && r && in_workspace(r->repo, r->cwd)) {
 			(*it)->show();
 			(*it)->focus_composer();
 			return;
 		}
 	}
-	const fs::path& folder = app_.workspace().folder();
+	const fs::path& folder = app_.workspace().current_root();
 	if (folder.empty()) {
 		app_.layout().reveal_sidebar(SidebarPage::Claude);
 		return;
@@ -340,17 +355,20 @@ void ClaudeSessions::attention(const std::string& key) {
 
 // Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl), off the UI thread.
 void ClaudeSessions::scan_history() {
-	const fs::path root = repo();
-	const fs::path& folder = app_.workspace().folder();
-	if (root.empty() && folder.empty()) return;
-	// the repository and the workspace folder (a project of a monorepo) have folders of their own
+	if (app_.workspace().roots().empty()) return;
+	// each root and its repository (a project of a monorepo) have folders of their own
 	std::vector<std::pair<fs::path, fs::path>> dirs; // projects dir, cwd
-	if (!root.empty()) dirs.emplace_back(claude::projects_dir(root), root);
-	if (!folder.empty() && folder != root) dirs.emplace_back(claude::projects_dir(folder), folder);
-	const std::string repo_path = files::generic(root.empty() ? folder : root);
-	run_async([this, dirs, repo_path] {
+	auto add = [&](const fs::path& cwd) {
+		if (std::none_of(dirs.begin(), dirs.end(), [&](const auto& d) { return files::same_path(d.second, cwd); }))
+			dirs.emplace_back(claude::projects_dir(cwd), cwd);
+	};
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) {
+		add(claude::find_repo_root(r.path));
+		add(r.path);
+	}
+	run_async([this, dirs] {
 		struct Found {
-			std::string id, title, transcript, cwd;
+			std::string id, title, transcript, cwd, repo;
 			int64_t mtime = 0;
 		};
 		auto found = std::make_shared<std::vector<Found>>();
@@ -362,6 +380,7 @@ void ClaudeSessions::scan_history() {
 				f.id = entry.path().stem().string();
 				f.transcript = files::generic(entry.path());
 				f.cwd = files::generic(cwd);
+				f.repo = files::generic(claude::find_repo_root(cwd));
 				f.mtime = file_seconds(entry.path());
 				f.title = claude::scan_transcript(read_head(entry.path(), 256 * 1024), 400).title;
 				found->push_back(std::move(f));
@@ -369,7 +388,7 @@ void ClaudeSessions::scan_history() {
 		}
 		std::sort(found->begin(), found->end(), [](const Found& a, const Found& b) { return a.mtime > b.mtime; });
 		if (found->size() > 60) found->resize(60);
-		post_ui([this, found, repo_path] {
+		post_ui([this, found] {
 			for (const Found& f : *found) {
 				auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
 				if (it != records_.end()) {
@@ -381,7 +400,7 @@ void ClaudeSessions::scan_history() {
 				}
 				SessionRecord r;
 				r.key = "h-" + f.id;
-				r.repo = repo_path;
+				r.repo = f.repo;
 				r.cwd = f.cwd;
 				r.claude_id = f.id;
 				r.title = f.title;
@@ -511,22 +530,31 @@ void ClaudeSessions::notify(const std::string& title, const std::string& body) {
 //  Panel
 // ---------------------------------------------------------------------------
 
+// The status bar counts every running session (one of another project may ask for
+// you); the panel counts the open workspace's.
 void ClaudeSessions::update_status_bar() {
 	int working = 0, waiting = 0, open = 0;
+	int here_open = 0, here_working = 0, here_waiting = 0;
+	auto count = [&](const SessionRecord* r, bool is_working, bool is_waiting) {
+		++open;
+		working += is_working ? 1 : 0;
+		waiting += is_waiting ? 1 : 0;
+		if (r && in_workspace(r->repo, r->cwd)) {
+			++here_open;
+			here_working += is_working ? 1 : 0;
+			here_waiting += is_waiting ? 1 : 0;
+		}
+	};
 	for (const auto& v : views_) {
 		if (!v->valid()) continue;
-		++open;
 		const auto s = v->session().state();
-		if (s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting) ++working;
-		else if (s == claude::AgentSession::State::Waiting) ++waiting;
+		count(record(v->key()), s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting,
+			s == claude::AgentSession::State::Waiting);
 	}
 	for (const Live& l : live_) {
 		if (l.exited) continue;
-		++open;
-		if (const SessionRecord* r = record(l.key)) {
-			if (r->status == Status::Working) ++working;
-			else if (r->status == Status::Waiting) ++waiting;
-		}
+		const SessionRecord* r = record(l.key);
+		count(r, r && r->status == Status::Working, r && r->status == Status::Waiting);
 	}
 	std::string text;
 	if (waiting) text = std::format("✦ Claude needs you ({})", waiting);
@@ -534,8 +562,10 @@ void ClaudeSessions::update_status_bar() {
 	else if (open) text = "✦ Claude idle";
 	app_.status_bar().set_claude(text);
 	if (summary_ != R_INVALID_ID) {
-		set_text(summary_, records_.empty() ? std::string("No session yet: New starts Claude Code in this folder.")
-											: std::format("{} open · {} working · {} waiting", open, working, waiting));
+		const int other = open - here_open;
+		std::string summary = std::format("{} open · {} working · {} waiting", here_open, here_working, here_waiting);
+		if (other > 0) summary += std::format(" · {} in other projects", other);
+		set_text(summary_, records_.empty() ? std::string("No session yet: New starts Claude Code in this folder.") : summary);
 	}
 }
 
@@ -544,10 +574,9 @@ void ClaudeSessions::refresh_list() {
 	if (list_ == R_INVALID_ID) return;
 	Rwidget_clear_children(list_);
 	row_bindings_.clear();
-	const std::string current_repo = files::generic(repo());
 	std::vector<SessionRecord*> shown;
 	for (auto& r : records_) {
-		if (current_repo.empty() || r.repo == current_repo) shown.push_back(&r);
+		if (in_workspace(r.repo, r.cwd)) shown.push_back(&r);
 	}
 	auto running = [this](const SessionRecord* r) {
 		const claude::AgentView* v = view_of(r->key);
@@ -604,11 +633,13 @@ void ClaudeSessions::send_paths(std::vector<fs::path> paths) {
 	if (paths.empty()) return;
 	std::vector<std::string> keys;
 	for (const auto& v : views_) {
-		if (v->valid()) keys.push_back(v->key());
+		const SessionRecord* r = record(v->key());
+		if (v->valid() && r && in_workspace(r->repo, r->cwd)) keys.push_back(v->key());
 	}
 	if (keys.empty()) {
-		// none open: a new session in the workspace, with the mention ready
-		const fs::path& folder = app_.workspace().folder();
+		// none open: a new session where the first path is, with the mention ready
+		const int root = app_.workspace().roots().root_of(paths.front());
+		const fs::path& folder = root >= 0 ? app_.workspace().roots().list()[static_cast<size_t>(root)].path : app_.workspace().current_root();
 		if (folder.empty()) {
 			app_.status("Claude: open a folder first.");
 			return;

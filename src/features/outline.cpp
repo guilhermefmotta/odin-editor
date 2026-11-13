@@ -808,18 +808,18 @@ void Outline::goto_definition() {
 	for (const IndexEntry* e : ws.files()) {
 		if (ext.empty() || std::find(exts.begin(), exts.end(), ext_of(e->path)) != exts.end()) paths.push_back(e->path);
 	}
-	const fs::path root = ws.folder();
+	const WorkspaceRoots roots = ws.roots();
 	const fs::path current = doc->path();
 	const std::string language = doc->language();
 	const int generation = ++definition_generation_;
 	app_.status("Looking for {}...", word);
-	run_async([this, word, paths = std::move(paths), root, current, language, generation, local = std::move(local)]() mutable {
+	run_async([this, word, paths = std::move(paths), roots, current, language, generation, local = std::move(local)]() mutable {
 		constexpr size_t kMaxResults = 50;
 		auto results = std::make_shared<std::vector<Definition>>(std::move(local));
 		std::string text;
 		for (const std::string& relative : paths) {
 			if (results->size() >= kMaxResults) break;
-			const fs::path path = root / fs::path(relative);
+			const fs::path path = roots.absolute(relative);
 			if (!current.empty() && files::same_path(path, current)) continue;
 			if (!files::read(path, text) || text.size() > 8u * 1024u * 1024u) continue;
 			// cheap reject before parsing
@@ -872,7 +872,7 @@ void Outline::find_references() {
 		if (ext == ".ts" || ext == ".js" || ext == ".tsx" || ext == ".jsx") exts = { ".ts", ".js", ".tsx", ".jsx" };
 		for (const IndexEntry* e : ws.files()) {
 			if (!ext.empty() && std::find(exts.begin(), exts.end(), ext_of(e->path)) == exts.end()) continue;
-			const fs::path path = ws.folder() / fs::path(e->path);
+			const fs::path path = ws.absolute(e->path);
 			if (app_.docs().find_path(path)) continue; // already in the list, with its edits
 			sources->push_back({ path, {} });
 		}

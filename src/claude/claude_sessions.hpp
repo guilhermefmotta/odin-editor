@@ -43,6 +43,10 @@ public:
 	void send_paths(std::vector<fs::path> paths);
 	// a new agent session running in a folder (a project of a monorepo)
 	void new_session(const fs::path& cwd);
+	// a session or folder belongs to the open workspace: under one of its roots, or
+	// the repository one of them is in (a project of a monorepo)
+	bool in_workspace(const std::string& repo, const std::string& cwd) const;
+	void workspace_changed(bool switched);
 
 private:
 	// a session continued in a terminal (the TUI)

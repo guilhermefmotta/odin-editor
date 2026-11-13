@@ -9,6 +9,7 @@
 #include "git/git_model.hpp"
 #include "claude/agent_protocol.hpp"
 #include "claude/claude_model.hpp"
+#include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
 #include <string>
@@ -312,6 +313,47 @@ void test_agent_protocol() {
 	}
 }
 
+void test_workspace(const ed::fs::path& dir) {
+	using ed::fs::path;
+	const path a = dir / "ws" / "api", b = dir / "ws" / "web", c = dir / "other" / "api";
+	// one root: paths as always
+	const ed::WorkspaceRoots one({ a });
+	CHECK(!one.multi());
+	CHECK(one.relative(a / "src" / "main.rs") == "src/main.rs");
+	CHECK(ed::files::same_path(one.absolute("src/main.rs"), a / "src" / "main.rs"));
+	// several: the root's name first; two "api" folders get distinct names
+	const ed::WorkspaceRoots three({ a, b, c });
+	CHECK(three.size() == 3 && three.multi());
+	CHECK(three.list()[2].name == "api (2)");
+	CHECK(three.relative(b / "app" / "page.tsx") == "web/app/page.tsx");
+	CHECK(three.relative(c / "x.go") == "api (2)/x.go");
+	CHECK(ed::files::same_path(three.absolute("web/app/page.tsx"), b / "app" / "page.tsx"));
+	CHECK(ed::files::same_path(three.absolute("api (2)/x.go"), c / "x.go"));
+	CHECK(three.root_of(b / "deep" / "file") == 1);
+	CHECK(three.root_of(dir / "elsewhere") == -1);
+	CHECK(three.relative(dir / "ws" / "apix" / "f") == ed::files::generic(dir / "ws" / "apix" / "f")); // a prefix is not a parent
+	// the same folder twice is one root
+	CHECK(ed::WorkspaceRoots({ a, a }).size() == 1);
+	// workspace file: relative paths resolve next to it, names kept, round trip
+	const auto parsed = ed::WorkspaceFile::parse(R"({"folders":[{"path":"api"},{"path":"../other/api","name":"legacy"},"web"]})", dir / "ws");
+	CHECK(parsed && parsed->folders.size() == 3);
+	CHECK(parsed && ed::files::same_path(parsed->folders[1], c) && parsed->names[1] == "legacy");
+	CHECK(parsed && ed::files::same_path(parsed->folders[2], b));
+	CHECK(!ed::WorkspaceFile::parse("{}", dir));
+	CHECK(!ed::WorkspaceFile::parse("not json", dir));
+	if (parsed) {
+		const path file = dir / "ws" / "mono.ced-workspace";
+		std::error_code error;
+		ed::fs::create_directories(file.parent_path(), error);
+		CHECK(parsed->save(file));
+		const auto again = ed::WorkspaceFile::load(file);
+		CHECK(again && again->folders.size() == 3 && ed::files::same_path(again->folders[1], c) && again->names[1] == "legacy");
+		std::string text;
+		CHECK(ed::files::read(file, text) && text.find("\"api\"") != std::string::npos); // written relative
+	}
+	CHECK(ed::WorkspaceFile::is_workspace_file("x/mono.ced-workspace") && !ed::WorkspaceFile::is_workspace_file("x/mono.json"));
+}
+
 } // namespace
 
 int main() {
@@ -323,6 +365,7 @@ int main() {
 	test_json();
 	test_git_model();
 	test_agent_protocol();
+	test_workspace(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

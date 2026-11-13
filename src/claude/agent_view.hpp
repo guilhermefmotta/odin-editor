@@ -46,6 +46,8 @@ public:
 	bool valid() const;
 	// shows the tab (adding it to the active pane when it is not in one)
 	void show();
+	// takes the tab out of the panes; the session keeps running (another workspace is open)
+	void detach();
 	void focus_composer();
 	// starts Claude now (a new session: its models and permission mode show at once)
 	void start_now();

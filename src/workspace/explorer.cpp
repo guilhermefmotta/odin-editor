@@ -63,8 +63,10 @@ void Explorer::build_children_index() {
 Explorer::Node* Explorer::add_node(Rid parent_item, const std::string& path, bool is_dir) {
 	std::string deepest = path;
 	std::string label = leaf_of(path);
+	// a root of a multi-folder workspace: its own row, never merged with its child
+	const bool root = app_.workspace().roots().multi() && path.find('/') == std::string::npos;
 	// a folder whose only child is a folder: one row, "a/b/c"
-	if (is_dir && !Workspace::skipped_dir(label)) {
+	if (is_dir && !root && !Workspace::skipped_dir(label)) {
 		const auto& entries = app_.workspace().entries();
 		for (;;) {
 			const auto it = children_.find(deepest);
@@ -127,7 +129,7 @@ void Explorer::check_expanded() {
 
 void Explorer::rebuild() {
 	Workspace& ws = app_.workspace();
-	set_text(root_label_, ws.has_folder() ? ws.folder().filename().string() : "No folder");
+	set_text(root_label_, ws.display_name());
 	set_text(branch_label_, app_.git().branch());
 	// remember what was open
 	std::vector<std::string> open_folders;
@@ -144,6 +146,12 @@ void Explorer::rebuild() {
 		return;
 	}
 	add_children(nullptr, R_INVALID_ID, "");
+	// several roots: each one starts open
+	if (ws.roots().multi()) {
+		for (const WorkspaceRoot& r : ws.roots().list()) {
+			if (std::find(open_folders.begin(), open_folders.end(), r.name) == open_folders.end()) open_folders.insert(open_folders.begin(), r.name);
+		}
+	}
 	for (const auto& path : open_folders) {
 		// folders were opened top-down, so parents come first
 		if (auto it = by_path_.find(path); it != by_path_.end()) {
@@ -280,9 +288,18 @@ void Explorer::new_entry(bool folder) {
 	if (!folder) app_.docs().open(path);
 }
 
+// a root of a multi-folder workspace (renaming or deleting it would touch the project itself)
+bool Explorer::is_root(const Node& node) const {
+	return app_.workspace().roots().multi() && node.path.find('/') == std::string::npos;
+}
+
 void Explorer::rename_selected() {
 	Node* node = selected();
 	if (!node) return;
+	if (is_root(*node)) {
+		app_.status("{} is a folder of the workspace: \"Remove Folder from Workspace\" takes it out.", node->path);
+		return;
+	}
 	const auto name = prompt_text(app_.window(), "Rename", node->path, leaf_of(node->path));
 	if (!name || name->empty() || *name == leaf_of(node->path)) return;
 	const std::string parent = parent_of(node->path);
@@ -319,6 +336,10 @@ void Explorer::rename_selected() {
 void Explorer::delete_selected() {
 	Node* node = selected();
 	if (!node) return;
+	if (is_root(*node)) {
+		app_.status("{} is a folder of the workspace: \"Remove Folder from Workspace\" takes it out.", node->path);
+		return;
+	}
 	if (!confirm(app_.window(), "Delete", "Delete " + node->path + (node->is_dir ? " and everything in it?" : "?"))) return;
 	const fs::path path = app_.workspace().absolute(node->path);
 	std::error_code error;
@@ -350,6 +371,9 @@ void Explorer::open_context_menu(float x, float y) {
 		add("Copy Path", "explorer.copy_path");
 		add("Copy Relative Path", "explorer.copy_relative");
 		add("Search in Folder", "explorer.search_here");
+		Rmenu_add_separator(menu_);
+		add("Add Folder to Workspace...", "workspace.add_folder");
+		add("Remove Folder from Workspace...", "workspace.remove_folder");
 		Rmenu_add_separator(menu_);
 		add("Send to Claude", "explorer.send_to_claude");
 		add("New Claude Session Here", "explorer.claude_here");
