@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A Claude Code agent tab (src/claude/agent_view.cpp): the conversation
+  (painted by ChatView into "agent.chat"), the composer (a TextEditor put into
+  "agent.composer"), and the files the session changed with their diffs.
+  Enter sends, Shift+Enter is a new line, Esc stops the turn.
+  The buttons get their callbacks in code: one tab per session.
+-->
+<VBox Name="agent.root" Spacing="0">
+	<HBox Spacing="8" Slot.Padding="12,8,10,8">
+		<Label Class="t-violet" FontSize="16" Slot.VAlign="Center">✦</Label>
+		<VBox Slot.VAlign="Center" Spacing="0" Slot.Fill="1">
+			<Label Name="agent.title" TextSize="14">New session</Label>
+			<Label Name="agent.cwd" Class="dim"/>
+		</VBox>
+		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
+			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
+		</Border>
+		<Button Name="agent.model" Style="Flat" Tooltip="Model (click to choose)">model</Button>
+		<Button Name="agent.mode" Style="Flat" Tooltip="Permission mode (click to choose)">mode</Button>
+		<Button Name="agent.terminal" Style="Flat" Tooltip="Continue this session in a terminal (claude --resume)"><Image Source="../icons/terminal.svg" TintText="true" Width="15" Height="15"/></Button>
+	</HBox>
+	<Separator/>
+	<Splitter Name="agent.split" Slot.Fill="1" MinPaneSize="220">
+		<Splitter Orientation="Vertical" Slot.Fill="3" MinPaneSize="70">
+			<!-- the @file suggestions float over the bottom of the conversation, right above the composer -->
+			<Overlay Slot.Fill="6">
+				<VBox Name="agent.chat"/>
+				<Border Name="agent.mentions.box" Class="overlay" Padding="4" Visibility="Collapsed"
+					Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
+					<ListView Name="agent.mentions" MinHeight="150" MaxHeight="200"/>
+				</Border>
+			</Overlay>
+			<VBox Slot.Fill="1" Spacing="6" Slot.Padding="14,8,14,10">
+				<Border Class="plate" Padding="2" Slot.Fill="1">
+					<VBox Name="agent.composer" Slot.Fill="1"/>
+				</Border>
+				<HBox Spacing="6">
+					<Label Name="agent.hint" Class="dim" Slot.VAlign="Center" Slot.Fill="1">Enter to send · Shift+Enter new line · Esc stops</Label>
+					<Button Name="agent.mention" Style="Flat" Tooltip="Mention the current file (@path)">@ file</Button>
+					<Button Name="agent.stop" Style="Flat" Tooltip="Stop the turn (Esc)">Stop</Button>
+					<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>
+				</HBox>
+			</VBox>
+		</Splitter>
+		<VBox Slot.Fill="1" Spacing="6">
+			<HBox Slot.Padding="12,10,8,0" Spacing="6">
+				<Label Class="section" Slot.VAlign="Center">CHANGES</Label>
+				<Border Class="chip-cyan" Padding="6,1" Slot.VAlign="Center">
+					<Label Name="agent.files.count" Class="t-cyan" FontSize="10">0</Label>
+				</Border>
+				<Spacer Slot.Fill="1"/>
+				<Button Name="agent.files.refresh" Style="Flat" Tooltip="Read the changes again"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
+			</HBox>
+			<Label Name="agent.files.stats" Class="dim" Slot.Padding="12,0,12,0" Wrap="true">No change yet</Label>
+			<WrapBox Spacing="4" Slot.Padding="8,0">
+				<Button Name="agent.files.review_all" Style="Flat" Tooltip="Mark every file reviewed">Review all</Button>
+				<Button Name="agent.files.diff_all" Style="Flat" Tooltip="One diff of every change">Diff all</Button>
+			</WrapBox>
+			<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,8">
+				<VBox Name="agent.files" Spacing="1"/>
+			</ScrollBox>
+		</VBox>
+	</Splitter>
+</VBox>

@@ -1,0 +1,124 @@
+#include "core/config.hpp"
+
+#include "core/files.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <format>
+#include <string_view>
+
+namespace ed {
+
+namespace {
+
+std::string_view trim(std::string_view s) {
+	while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+	while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+	return s;
+}
+
+// a string, number or bool, without quotes or trailing comment
+std::string scalar(std::string_view raw) {
+	raw = trim(raw);
+	if (!raw.empty() && raw.front() == '"') {
+		const size_t close = raw.find('"', 1);
+		return std::string(raw.substr(1, close == std::string_view::npos ? std::string_view::npos : close - 1));
+	}
+	if (const size_t hash = raw.find('#'); hash != std::string_view::npos) raw = trim(raw.substr(0, hash));
+	return std::string(raw);
+}
+
+// ["a", "b"]
+std::vector<std::string> array(std::string_view raw) {
+	std::vector<std::string> items;
+	raw = trim(raw);
+	if (raw.empty() || raw.front() != '[') return items;
+	size_t i = 1;
+	while (i < raw.size()) {
+		const size_t open = raw.find('"', i);
+		if (open == std::string_view::npos) break;
+		const size_t close = raw.find('"', open + 1);
+		if (close == std::string_view::npos) break;
+		items.emplace_back(raw.substr(open + 1, close - open - 1));
+		i = close + 1;
+	}
+	return items;
+}
+
+bool as_bool(const std::string& v) { return v == "true" || v == "1"; }
+
+} // namespace
+
+void Config::load_file(const fs::path& path) {
+	std::string text;
+	if (!files::read(path, text)) return;
+	std::string section;
+	LspServerConfig* server = nullptr;
+	size_t start = 0;
+	while (start <= text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos) end = text.size();
+		std::string_view line = trim(std::string_view(text).substr(start, end - start));
+		start = end + 1;
+		if (line.empty() || line.front() == '#') continue;
+		if (line.front() == '[') {
+			const bool table_array = line.size() > 1 && line[1] == '[';
+			const size_t close = line.find(']');
+			section = std::string(line.substr(table_array ? 2 : 1, close == std::string_view::npos ? 0 : close - (table_array ? 2 : 1)));
+			server = nullptr;
+			if (table_array && section == "lsp.servers") {
+				lsp_servers.emplace_back();
+				server = &lsp_servers.back();
+			}
+			continue;
+		}
+		const size_t eq = line.find('=');
+		if (eq == std::string_view::npos) continue;
+		const std::string key(trim(line.substr(0, eq)));
+		const std::string_view raw = line.substr(eq + 1);
+		const std::string value = scalar(raw);
+		if (section.empty()) {
+			if (key == "theme") theme = value;
+		} else if (section == "editor") {
+			if (key == "tab_size") tab_size = std::max(1, std::atoi(value.c_str()));
+			else if (key == "use_spaces") use_spaces = as_bool(value);
+			else if (key == "line_numbers") line_numbers = as_bool(value);
+			else if (key == "word_wrap") word_wrap = as_bool(value);
+			else if (key == "keymap_mode") keymap = value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default;
+		} else if (section == "font") {
+			if (key == "size") font_size = std::max(6.0f, static_cast<float>(std::atof(value.c_str())));
+			else if (key == "path") font_path = value;
+		} else if (section == "performance") {
+			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
+		} else if (server) {
+			if (key == "id") server->id = value;
+			else if (key == "name") server->name = value;
+			else if (key == "command") server->command = value;
+			else if (key == "args") server->args = array(raw);
+			else if (key == "languages") server->languages = array(raw);
+			else if (key == "enabled") server->enabled = as_bool(value);
+			else if (key == "priority") server->priority = std::atoi(value.c_str());
+		}
+	}
+}
+
+fs::path Config::user_file() { return files::config_dir() / "editor.toml"; }
+
+void Config::write_default(const Config& c) {
+	const fs::path path = user_file();
+	std::error_code error;
+	if (fs::exists(path, error)) return;
+	const char* keymap = c.keymap == KeymapMode::Vim ? "vim" : c.keymap == KeymapMode::Emacs ? "emacs" : "default";
+	files::write(path, std::format(
+		"# Custom Editor settings (same format as the Odin editor's editor.toml)\n"
+		"theme = \"{}\"\n\n"
+		"[editor]\ntab_size = {}\nuse_spaces = {}\nline_numbers = {}\nword_wrap = {}\n"
+		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"
+		"[font]\nsize = {}\n# path = \"/path/to/font.ttf\"\n\n"
+		"[performance]\nmax_file_size_kb = {}\n\n"
+		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n",
+		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb));
+}
+
+} // namespace ed

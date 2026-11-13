@@ -1,0 +1,553 @@
+#include "core/process.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdlib>
+#include <filesystem>
+#include <cwchar>
+#include <mutex>
+#include <thread>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
+
+namespace ed {
+
+#ifdef _WIN32
+
+namespace {
+
+std::wstring widen(std::string_view s) {
+	if (s.empty()) return {};
+	const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+	std::wstring w(static_cast<size_t>(n), L'\0');
+	MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+	return w;
+}
+
+// one argument, quoted the way CommandLineToArgvW reads it
+void append_quoted(std::wstring& line, const std::wstring& arg) {
+	if (!line.empty()) line += L' ';
+	if (!arg.empty() && arg.find_first_of(L" \t\"") == std::wstring::npos) {
+		line += arg;
+		return;
+	}
+	line += L'"';
+	size_t backslashes = 0;
+	for (wchar_t c : arg) {
+		if (c == L'\\') {
+			backslashes++;
+			continue;
+		}
+		if (c == L'"') line.append(backslashes * 2 + 1, L'\\');
+		else line.append(backslashes, L'\\');
+		backslashes = 0;
+		line += c;
+	}
+	line.append(backslashes * 2, L'\\');
+	line += L'"';
+}
+
+std::wstring command_line(const std::vector<std::string>& argv) {
+	std::wstring line;
+	for (const auto& a : argv) append_quoted(line, widen(a));
+	return line;
+}
+
+std::wstring environment_block(const std::vector<std::string>& extra) {
+	std::wstring block;
+	if (wchar_t* env = GetEnvironmentStringsW()) {
+		for (const wchar_t* p = env; *p; p += wcslen(p) + 1) block.append(p).push_back(L'\0');
+		FreeEnvironmentStringsW(env);
+	}
+	for (const auto& e : extra) block.append(widen(e)).push_back(L'\0');
+	block.push_back(L'\0');
+	return block;
+}
+
+std::wstring env_var(const wchar_t* name) {
+	const DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
+	if (n == 0) return {};
+	std::wstring value(n, L'\0');
+	value.resize(GetEnvironmentVariableW(name, value.data(), n));
+	return value;
+}
+
+std::vector<std::wstring> split(const std::wstring& list, wchar_t separator) {
+	std::vector<std::wstring> parts;
+	size_t start = 0;
+	while (start <= list.size()) {
+		size_t end = list.find(separator, start);
+		if (end == std::wstring::npos) end = list.size();
+		if (end > start) parts.push_back(list.substr(start, end - start));
+		start = end + 1;
+	}
+	return parts;
+}
+
+bool is_file(const std::wstring& path) {
+	const DWORD attributes = GetFileAttributesW(path.c_str());
+	return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::wstring lower(std::wstring s) {
+	for (wchar_t& c : s) c = static_cast<wchar_t>(towlower(c));
+	return s;
+}
+
+// argv[0] as a file: PATH x PATHEXT, the way cmd.exe finds a command
+std::wstring find_program(const std::wstring& name) {
+	if (name.find_first_of(L"\\/:") != std::wstring::npos) return name; // a path already
+	std::wstring pathext = env_var(L"PATHEXT");
+	if (pathext.empty()) pathext = L".COM;.EXE;.BAT;.CMD";
+	const std::vector<std::wstring> exts = split(pathext, L';');
+	const bool has_ext = name.find(L'.') != std::wstring::npos;
+	for (std::wstring dir : split(env_var(L"PATH"), L';')) {
+		if (dir.size() > 1 && dir.front() == L'"' && dir.back() == L'"') dir = dir.substr(1, dir.size() - 2);
+		if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
+		if (has_ext && is_file(dir + name)) return dir + name;
+		for (const std::wstring& ext : exts) {
+			if (is_file(dir + name + ext)) return dir + name + ext;
+		}
+	}
+	return {};
+}
+
+std::string narrow(const std::wstring& w) {
+	if (w.empty()) return {};
+	const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+	std::string s(static_cast<size_t>(n), '\0');
+	WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+	return s;
+}
+
+struct Pipes {
+	HANDLE in_read = nullptr, in_write = nullptr, out_read = nullptr, out_write = nullptr, err_read = nullptr, err_write = nullptr;
+};
+
+bool make_pipe(HANDLE& read, HANDLE& write, bool parent_reads) {
+	SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+	if (!CreatePipe(&read, &write, &sa, 0)) return false;
+	SetHandleInformation(parent_reads ? read : write, HANDLE_FLAG_INHERIT, 0);
+	return true;
+}
+
+bool start(const std::vector<std::string>& argv, const fs::path& cwd, Pipes& pipes, PROCESS_INFORMATION& info,
+	const std::vector<std::string>& extra_env, bool separate_err) {
+	if (!make_pipe(pipes.in_read, pipes.in_write, false) || !make_pipe(pipes.out_read, pipes.out_write, true)) return false;
+	if (separate_err && !make_pipe(pipes.err_read, pipes.err_write, true)) return false;
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdInput = pipes.in_read;
+	si.hStdOutput = pipes.out_write;
+	si.hStdError = separate_err ? pipes.err_write : pipes.out_write;
+	std::wstring line = Process::windows_command_line(argv);
+	std::wstring env = environment_block(extra_env);
+	const std::wstring dir = cwd.empty() ? std::wstring() : cwd.wstring();
+	const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+		env.data(), dir.empty() ? nullptr : dir.c_str(), &si, &info);
+	CloseHandle(pipes.in_read);
+	CloseHandle(pipes.out_write);
+	if (pipes.err_write) CloseHandle(pipes.err_write);
+	return ok != 0;
+}
+
+void drain(HANDLE handle, std::string& out) {
+	char buffer[16384];
+	DWORD read = 0;
+	while (ReadFile(handle, buffer, sizeof(buffer), &read, nullptr) && read > 0) out.append(buffer, read);
+}
+
+} // namespace
+
+ProcessResult Process::run(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input) {
+	ProcessResult result;
+	Pipes pipes;
+	PROCESS_INFORMATION info{};
+	if (argv.empty() || !start(argv, cwd, pipes, info, {}, true)) return result;
+	result.started = true;
+	std::thread writer([&] {
+		DWORD written = 0;
+		if (!input.empty()) WriteFile(pipes.in_write, input.data(), static_cast<DWORD>(input.size()), &written, nullptr);
+		CloseHandle(pipes.in_write);
+	});
+	std::thread errors([&] { drain(pipes.err_read, result.err); });
+	drain(pipes.out_read, result.out);
+	writer.join();
+	errors.join();
+	WaitForSingleObject(info.hProcess, INFINITE);
+	DWORD code = 0;
+	GetExitCodeProcess(info.hProcess, &code);
+	result.exit_code = static_cast<int>(code);
+	CloseHandle(pipes.out_read);
+	CloseHandle(pipes.err_read);
+	CloseHandle(info.hThread);
+	CloseHandle(info.hProcess);
+	return result;
+}
+
+namespace {
+
+class Win32Process final : public Process {
+public:
+	~Win32Process() override {
+		terminate();
+		if (reader_.joinable()) reader_.join();
+		if (pipes_.in_write) CloseHandle(pipes_.in_write);
+		if (err_reader_.joinable()) err_reader_.join();
+		if (pipes_.out_read) CloseHandle(pipes_.out_read);
+		if (pipes_.err_read) CloseHandle(pipes_.err_read);
+		if (info_.hProcess) CloseHandle(info_.hProcess);
+		if (info_.hThread) CloseHandle(info_.hThread);
+	}
+	bool launch(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
+		std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit,
+		std::function<void(std::string_view)> on_stderr) {
+		const bool separate = static_cast<bool>(on_stderr);
+		if (!start(argv, cwd, pipes_, info_, env, separate)) return false;
+		running_ = true;
+		if (separate) {
+			err_reader_ = std::thread([this, on_stderr = std::move(on_stderr)] {
+				char buffer[8192];
+				DWORD read = 0;
+				while (ReadFile(pipes_.err_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) on_stderr(std::string_view(buffer, read));
+			});
+		}
+		reader_ = std::thread([this, on_output = std::move(on_output), on_exit = std::move(on_exit)] {
+			char buffer[16384];
+			DWORD read = 0;
+			while (ReadFile(pipes_.out_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) on_output(std::string_view(buffer, read));
+			WaitForSingleObject(info_.hProcess, INFINITE);
+			DWORD code = 0;
+			GetExitCodeProcess(info_.hProcess, &code);
+			running_ = false;
+			if (on_exit) on_exit(static_cast<int>(code));
+		});
+		return true;
+	}
+	bool write(std::string_view data) override {
+		std::lock_guard lock(write_mutex_);
+		DWORD written = 0;
+		return running_ && WriteFile(pipes_.in_write, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
+	}
+	void terminate() override {
+		if (running_ && info_.hProcess) TerminateProcess(info_.hProcess, 1);
+	}
+	bool running() const override { return running_; }
+
+private:
+	Pipes pipes_;
+	PROCESS_INFORMATION info_{};
+	std::thread reader_, err_reader_;
+	std::atomic<bool> running_{ false };
+	std::mutex write_mutex_;
+};
+
+} // namespace
+
+std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, const fs::path& cwd,
+	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env,
+	std::function<void(std::string_view)> on_stderr) {
+	auto process = std::make_unique<Win32Process>();
+	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
+	return process;
+}
+
+#else // POSIX
+
+namespace {
+
+// Pipes are close-on-exec from birth: two children spawned at the same time
+// from two threads must not inherit each other's pipe ends (a `git diff`
+// whose stdout write end leaked into a long-lived child never reaches EOF).
+// The child gets its own ends through dup2, which clears the flag.
+int make_pipe(int fds[2]) {
+#if defined(__linux__)
+	return pipe2(fds, O_CLOEXEC);
+#else
+	if (pipe(fds) != 0) return -1;
+	fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+	fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+	return 0;
+#endif
+}
+
+std::vector<char*> c_strings(const std::vector<std::string>& strings) {
+	std::vector<char*> out;
+	out.reserve(strings.size() + 1);
+	for (const auto& s : strings) out.push_back(const_cast<char*>(s.c_str()));
+	out.push_back(nullptr);
+	return out;
+}
+
+std::vector<std::string> environment_with(const std::vector<std::string>& extra) {
+	std::vector<std::string> env;
+	for (char** e = environ; e && *e; ++e) env.emplace_back(*e);
+	for (const auto& e : extra) env.push_back(e);
+	return env;
+}
+
+// posix_spawn with the child's cwd set (posix_spawn_file_actions_addchdir_np where
+// available; otherwise through /bin/sh "cd").
+pid_t spawn_child(const std::vector<std::string>& argv, const fs::path& cwd, int in_fd, int out_fd, int err_fd,
+	const std::vector<std::string>& extra_env, const int* close_fds, int close_count) {
+	posix_spawn_file_actions_t actions;
+	posix_spawn_file_actions_init(&actions);
+	posix_spawn_file_actions_adddup2(&actions, in_fd, 0);
+	posix_spawn_file_actions_adddup2(&actions, out_fd, 1);
+	posix_spawn_file_actions_adddup2(&actions, err_fd, 2);
+	for (int i = 0; i < close_count; ++i) posix_spawn_file_actions_addclose(&actions, close_fds[i]);
+	std::vector<std::string> args = argv;
+#if defined(__APPLE__)
+	// the macOS 26 SDK deprecates the _np name for the POSIX 2024 one, which older
+	// systems (the deployment target is 13.3) do not have: keep the _np one
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+	if (!cwd.empty()) posix_spawn_file_actions_addchdir_np(&actions, cwd.c_str());
+#pragma clang diagnostic pop
+#elif defined(__GLIBC__) && defined(__GLIBC_PREREQ) && __GLIBC_PREREQ(2, 29)
+	if (!cwd.empty()) posix_spawn_file_actions_addchdir_np(&actions, cwd.c_str());
+#else
+	if (!cwd.empty()) {
+		std::string script = "cd \"$0\" && exec \"$@\"";
+		args.insert(args.begin(), { "/bin/sh", "-c", script, cwd.string() });
+	}
+#endif
+	const std::vector<std::string> env = environment_with(extra_env);
+	auto c_args = c_strings(args);
+	auto c_env = c_strings(env);
+	pid_t pid = -1;
+	posix_spawnattr_t attributes;
+	posix_spawnattr_init(&attributes);
+#if defined(__APPLE__)
+	// macOS: every descriptor not given by the file actions is closed in the
+	// child (pipe() and fcntl() above are two steps another thread can fall between)
+	posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
+	const int error = posix_spawnp(&pid, c_args[0], &actions, &attributes, c_args.data(), c_env.data());
+	posix_spawnattr_destroy(&attributes);
+	posix_spawn_file_actions_destroy(&actions);
+	return error == 0 ? pid : -1;
+}
+
+int wait_exit(pid_t pid) {
+	int status = 0;
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+	if (WIFEXITED(status)) return WEXITSTATUS(status);
+	return -1;
+}
+
+} // namespace
+
+ProcessResult Process::run(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input) {
+	ProcessResult result;
+	int in[2], out[2], err[2];
+	if (argv.empty() || make_pipe(in) || make_pipe(out) || make_pipe(err)) return result;
+	const int close_fds[] = { in[1], out[0], err[0] };
+	const pid_t pid = spawn_child(argv, cwd, in[0], out[1], err[1], {}, close_fds, 3);
+	close(in[0]);
+	close(out[1]);
+	close(err[1]);
+	if (pid < 0) {
+		close(in[1]);
+		close(out[0]);
+		close(err[0]);
+		return result;
+	}
+	result.started = true;
+	// feed stdin and read both pipes without deadlocking on a full one
+	signal(SIGPIPE, SIG_IGN);
+	size_t written = 0;
+	if (input.empty()) {
+		close(in[1]);
+		in[1] = -1;
+	} else {
+		fcntl(in[1], F_SETFL, O_NONBLOCK);
+	}
+	char buffer[16384];
+	bool out_open = true, err_open = true;
+	while (out_open || err_open) {
+		pollfd fds[3];
+		int n = 0;
+		if (out_open) fds[n++] = { out[0], POLLIN, 0 };
+		if (err_open) fds[n++] = { err[0], POLLIN, 0 };
+		if (in[1] >= 0) fds[n++] = { in[1], POLLOUT, 0 };
+		if (poll(fds, static_cast<nfds_t>(n), -1) < 0) {
+			if (errno == EINTR) continue;
+			break;
+		}
+		for (int i = 0; i < n; ++i) {
+			if (!fds[i].revents) continue;
+			if (fds[i].fd == in[1]) {
+				const ssize_t w = ::write(in[1], input.data() + written, input.size() - written);
+				if (w > 0) written += static_cast<size_t>(w);
+				if (w < 0 && errno != EAGAIN) written = input.size();
+				if (written >= input.size()) {
+					close(in[1]);
+					in[1] = -1;
+				}
+				continue;
+			}
+			const ssize_t r = read(fds[i].fd, buffer, sizeof(buffer));
+			if (r > 0) (fds[i].fd == out[0] ? result.out : result.err).append(buffer, static_cast<size_t>(r));
+			else if (r == 0 || errno != EINTR) {
+				if (fds[i].fd == out[0]) out_open = false;
+				else err_open = false;
+			}
+		}
+	}
+	if (in[1] >= 0) close(in[1]);
+	close(out[0]);
+	close(err[0]);
+	result.exit_code = wait_exit(pid);
+	return result;
+}
+
+namespace {
+
+class PosixProcess final : public Process {
+public:
+	~PosixProcess() override {
+		terminate();
+		if (reader_.joinable()) reader_.join();
+		if (err_reader_.joinable()) err_reader_.join();
+		if (in_ >= 0) close(in_);
+	}
+	bool launch(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
+		std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit,
+		std::function<void(std::string_view)> on_stderr) {
+		int in[2], out[2], err[2] = { -1, -1 };
+		const bool separate = static_cast<bool>(on_stderr);
+		if (make_pipe(in) || make_pipe(out) || (separate && make_pipe(err))) return false;
+		const int close_fds[] = { in[1], out[0], err[0] };
+		pid_ = spawn_child(argv, cwd, in[0], out[1], separate ? err[1] : out[1], env, close_fds, separate ? 3 : 2);
+		close(in[0]);
+		close(out[1]);
+		if (separate) close(err[1]);
+		if (pid_ < 0) {
+			close(in[1]);
+			close(out[0]);
+			if (separate) close(err[0]);
+			return false;
+		}
+		if (separate) {
+			err_reader_ = std::thread([fd = err[0], on_stderr = std::move(on_stderr)] {
+				char buffer[8192];
+				for (;;) {
+					const ssize_t r = read(fd, buffer, sizeof(buffer));
+					if (r > 0) on_stderr(std::string_view(buffer, static_cast<size_t>(r)));
+					else if (r == 0 || errno != EINTR) break;
+				}
+				close(fd);
+			});
+		}
+		signal(SIGPIPE, SIG_IGN);
+		in_ = in[1];
+		running_ = true;
+		reader_ = std::thread([this, fd = out[0], on_output = std::move(on_output), on_exit = std::move(on_exit)] {
+			char buffer[16384];
+			for (;;) {
+				const ssize_t r = read(fd, buffer, sizeof(buffer));
+				if (r > 0) on_output(std::string_view(buffer, static_cast<size_t>(r)));
+				else if (r == 0 || errno != EINTR) break;
+			}
+			close(fd);
+			const int code = wait_exit(pid_);
+			running_ = false;
+			if (on_exit) on_exit(code);
+		});
+		return true;
+	}
+	bool write(std::string_view data) override {
+		std::lock_guard lock(write_mutex_);
+		size_t done = 0;
+		while (running_ && done < data.size()) {
+			const ssize_t w = ::write(in_, data.data() + done, data.size() - done);
+			if (w < 0) {
+				if (errno == EINTR) continue;
+				return false;
+			}
+			done += static_cast<size_t>(w);
+		}
+		return done == data.size();
+	}
+	void terminate() override {
+		if (running_ && pid_ > 0) kill(pid_, SIGTERM);
+	}
+	bool running() const override { return running_; }
+
+private:
+	pid_t pid_ = -1;
+	int in_ = -1;
+	std::thread reader_, err_reader_;
+	std::atomic<bool> running_{ false };
+	std::mutex write_mutex_;
+};
+
+} // namespace
+
+std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, const fs::path& cwd,
+	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env,
+	std::function<void(std::string_view)> on_stderr) {
+	auto process = std::make_unique<PosixProcess>();
+	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
+	return process;
+}
+
+#endif
+
+#ifdef _WIN32
+
+std::wstring Process::windows_command_line(const std::vector<std::string>& argv) {
+	if (argv.empty()) return {};
+	const std::wstring found = find_program(widen(argv[0]));
+	std::vector<std::string> resolved = argv;
+	if (!found.empty()) resolved[0] = narrow(found);
+	const std::wstring inner = command_line(resolved);
+	const std::wstring ext = found.empty() ? std::wstring() : lower(std::filesystem::path(found).extension().wstring());
+	if (ext != L".cmd" && ext != L".bat") return inner;
+	// cmd.exe /s /c "<line>": /s drops the outer quotes and keeps the ones inside
+	std::wstring comspec = env_var(L"COMSPEC");
+	if (comspec.empty()) comspec = L"cmd.exe";
+	std::wstring line;
+	append_quoted(line, comspec);
+	return line + L" /d /s /c \"" + inner + L"\"";
+}
+
+std::string Process::which(const std::string& program) {
+	const std::wstring found = find_program(widen(program));
+	return found == widen(program) && !is_file(found) ? std::string() : narrow(found);
+}
+
+#else
+
+std::string Process::which(const std::string& program) {
+	if (program.find('/') != std::string::npos) return access(program.c_str(), X_OK) == 0 ? program : std::string();
+	const char* path = std::getenv("PATH");
+	std::string_view list = path ? path : "/usr/bin:/bin";
+	while (!list.empty()) {
+		const size_t colon = list.find(':');
+		const std::string dir(list.substr(0, colon));
+		list = colon == std::string_view::npos ? std::string_view() : list.substr(colon + 1);
+		if (dir.empty()) continue;
+		const std::string candidate = dir + "/" + program;
+		if (access(candidate.c_str(), X_OK) == 0) return candidate;
+	}
+	return {};
+}
+
+#endif
+
+} // namespace ed

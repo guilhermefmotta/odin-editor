@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Quick open / command palette (layout/editor_workspace_ctrl_p_quick_open_overlay).
+  Built by src/features/palette.cpp, opened as a popup centered near the top.
+  Dragged by its header, status and footer rows (core/draggable).
+  The result rows are made in code from a pool (see Palette::build).
+-->
+<Border Name="pal.root" Class="overlay" Padding="0" Width="800">
+	<VBox>
+		<HBox Name="pal.header" Spacing="12" Slot.Padding="18,14,14,14">
+			<Image Name="pal.icon" Width="22" Height="22" Slot.VAlign="Center"/>
+			<TextInput Name="pal.input" Placeholder="Search files by name" Slot.Fill="1" Metric.ControlHeight="34"/>
+			<Border Class="chip" Padding="8,3" Slot.VAlign="Center"><Label FontSize="11" Class="muted">ESC</Label></Border>
+		</HBox>
+		<Separator/>
+		<HBox Name="pal.status" Spacing="10" Slot.Padding="16,7">
+			<Label Name="pal.count" Class="t-cyan" FontSize="12" Slot.VAlign="Center">● 0 matches</Label>
+			<Label Name="pal.title" Class="muted" FontSize="12" Slot.VAlign="Center">Recent files priority</Label>
+			<Spacer Slot.Fill="1"/>
+			<Border Class="chip" Padding="5,1" Slot.VAlign="Center"><Label FontSize="10">↑↓</Label></Border>
+			<Label Class="muted" FontSize="12" Slot.VAlign="Center">navigate</Label>
+			<Border Class="chip" Padding="5,1" Slot.VAlign="Center"><Label FontSize="10">↵</Label></Border>
+			<Label Class="muted" FontSize="12" Slot.VAlign="Center">open</Label>
+			<Border Class="chip" Padding="5,1" Slot.VAlign="Center"><Label FontSize="10">Tab</Label></Border>
+			<Label Class="muted" FontSize="12" Slot.VAlign="Center">preview</Label>
+		</HBox>
+		<Separator/>
+		<ScrollBox Name="pal.list" Slot.Padding="8,6">
+			<VBox Name="pal.rows" Spacing="2"/>
+		</ScrollBox>
+		<Label Name="pal.empty" Class="muted" Slot.Padding="18,14" Visibility="Collapsed">No match</Label>
+		<Separator/>
+		<HBox Name="pal.footer" Spacing="6" Slot.Padding="16,7">
+			<Label Name="pal.hint" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center">Tip: Prefix with : for line number, @ for symbols, &gt; for commands</Label>
+			<Label Class="t-cyan" FontSize="12" Slot.VAlign="Center">Quick Open</Label>
+		</HBox>
+	</VBox>
+</Border>

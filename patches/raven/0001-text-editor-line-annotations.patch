@@ -1,0 +1,173 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index 309f663..fa54157 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -313,6 +313,14 @@ extern "C" {
+ 	 */
+ 	RAVEN_API void Rtext_editor_add_marker(Rid editor, int line, int from_column, int to_column, RMarkerKind kind, const char* message);
+ 	RAVEN_API void Rtext_editor_clear_markers(Rid editor);
++	/**
++	 * @brief Texts in a column at the left of the line numbers, one per line
++	 * (git blame, coverage...). They follow their lines while the text is
++	 * edited; inserted lines have none. `colors` (0xRRGGBB, 0: the dim text
++	 * color) may be NULL. `width_chars` is the width of the column in
++	 * characters of the font. NULL or a count of 0 removes the column.
++	 */
++	RAVEN_API void Rtext_editor_set_line_annotations(Rid editor, const char* const* texts, const uint32_t* colors, int count, int width_chars);
+ 	RAVEN_API int Rtext_editor_get_marker_count(Rid editor);
+ 
+ 	/* ---- colors ---- */
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index ffc1437..2318145 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -100,6 +100,12 @@ typedef struct rvn_text_editor_t {
+ 	uint32_t marker_cap;
+ 	/** The tooltip of the widget is the message of a marker. */
+ 	int marker_tip;
++	/** Texts in a column left of the line numbers, one per line (Rtext_editor_set_line_annotations). */
++	char** annotations;
++	uint32_t* annotation_colors;
++	uint32_t annotation_count;
++	uint32_t annotation_cap;
++	int annotation_chars;
+ 	/** The list of proposals (a popup of the window), created on first use. */
+ 	rvn_widget_t* complete;
+ 	RCompletionCallback completion_callback;
+@@ -160,8 +166,10 @@ typedef struct rvn_ed_metrics_t {
+ 	float line_height;
+ 	float space;
+ 	float tab;
+-	/** Width of the margin of the line numbers, 0 without it. */
++	/** Width of the margin of the line numbers (and of the annotations), 0 without it. */
+ 	float gutter;
++	/** Width of the column of the annotations, at the left of the margin; 0 without them. */
++	float annotation;
+ 	/** Where the text is drawn, in the widget. */
+ 	rvn_rect_t area;
+ 	float bar;
+@@ -406,6 +414,25 @@ static rvn_ed_pos_t rvn_ed_replace(rvn_text_editor_t* ed, rvn_ed_pos_t from, rvn
+ 		}
+ 	}
+ 
++	/* the annotations follow their lines too; the lines inserted have none */
++	if (ed->annotation_count > (uint32_t)from.line + 1) {
++		uint32_t removed = (uint32_t)rvn_mini(to.line, (int)ed->annotation_count - 1) - (uint32_t)from.line;
++		uint32_t added = (uint32_t)(pieces - 1), k, rest;
++		for (k = 1; k <= removed; k++) rvn_free(ed->annotations[from.line + k]);
++		rest = ed->annotation_count - (uint32_t)from.line - 1 - removed;
++		if (added > removed) {
++			RVN_ARRAY_RESERVE(ed->annotations, ed->annotation_cap, ed->annotation_count + added - removed);
++			ed->annotation_colors = (uint32_t*)rvn_realloc(ed->annotation_colors, sizeof(uint32_t) * ed->annotation_cap);
++		}
++		memmove(ed->annotations + from.line + 1 + added, ed->annotations + from.line + 1 + removed, sizeof(char*) * rest);
++		memmove(ed->annotation_colors + from.line + 1 + added, ed->annotation_colors + from.line + 1 + removed, sizeof(uint32_t) * rest);
++		for (k = 1; k <= added; k++) {
++			ed->annotations[from.line + k] = NULL;
++			ed->annotation_colors[from.line + k] = 0;
++		}
++		ed->annotation_count = ed->annotation_count + added - removed;
++	}
++
+ 	/* what follows the range on its last line is kept aside, and put back after the new text */
+ 	tail_length = ed->lines[to.line].length - to.column;
+ 	tail = rvn_strndup(ed->lines[to.line].text + to.column, (size_t)tail_length);
+@@ -538,11 +565,16 @@ static void rvn_ed_metrics(const rvn_text_editor_t* ed, rvn_ed_metrics_t* m) {
+ 	m->bar = rvn_widget_metric(widget, R_METRIC_SCROLLBAR_SIZE);
+ 
+ 	m->gutter = 0.0f;
++	m->annotation = 0.0f;
+ 	if (ed->line_numbers) {
+ 		digit = rvn_text_width(m->font, m->size, "0", 1);
+ 		for (count = ed->line_count; count >= 10; count /= 10) digits++;
+ 		m->gutter = ceilf(digit * (float)rvn_maxi(digits, 2) + 18.0f);
+ 	}
++	if (ed->annotation_chars > 0) {
++		m->annotation = ceilf(rvn_text_width(m->font, m->size * 0.9f, "0", 1) * (float)ed->annotation_chars + 16.0f);
++		m->gutter += m->annotation + (ed->line_numbers ? 0.0f : 6.0f);
++	}
+ 	m->area.x = m->gutter + RVN_ED_PAD_X;
+ 	m->area.y = RVN_ED_PAD_Y;
+ 	/* with word wrap the room of the scrollbar is always kept: the text does not flow again when it appears */
+@@ -985,9 +1017,27 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 	last_row = (uint32_t)rvn_maxf(0.0f, (scroll_y + m.area.h) / m.line_height) + 1;
+ 	if (last_row > ed->total_rows) last_row = ed->total_rows;
+ 
++	/* column of the annotations (git blame...), left of the line numbers */
++	if (m.annotation > 0.0f) {
++		rvn_paint_push_clip(painter, rvn_rect(1.0f, 1.0f, m.annotation, rect.h - 2.0f));
++		rvn_paint_rect(painter, rvn_rect(1.0f, 1.0f, m.annotation - 1.0f, rect.h - 2.0f), rvn_color_fade(rvn_widget_color(widget, R_COLOR_SEPARATOR), 0.35f));
++		for (row = first_row; row < last_row; row++) {
++			int line, line_row;
++			const char* note;
++			rvn_ed_locate_row(ed, row, &line, &line_row);
++			if (line_row != 0 || (uint32_t)line >= ed->annotation_count) continue;
++			note = ed->annotations[line];
++			if (!note || !note[0]) continue;
++			rvn_paint_text_in(painter, m.font_id, m.size * 0.9f,
++				rvn_rect(8.0f, m.area.y + (float)row * m.line_height - scroll_y, m.annotation - 14.0f, m.line_height), 0.0f, note, -1,
++				ed->annotation_colors[line] ? rvn_hex(ed->annotation_colors[line], 255) : dim);
++		}
++		rvn_paint_pop_clip(painter);
++	}
++
+ 	/* margin of the line numbers */
+ 	if (ed->line_numbers) {
+-		rvn_paint_push_clip(painter, rvn_rect(1.0f, 1.0f, m.gutter, rect.h - 2.0f));
++		rvn_paint_push_clip(painter, rvn_rect(1.0f + m.annotation, 1.0f, m.gutter - m.annotation, rect.h - 2.0f));
+ 		rvn_paint_rect(painter, rvn_rect(m.gutter - 1.0f, 4.0f, 1.0f, rect.h - 8.0f), rvn_widget_color(widget, R_COLOR_SEPARATOR));
+ 		for (row = first_row; row < last_row; row++) {
+ 			int line, line_row;
+@@ -996,12 +1046,12 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 			if (line_row != 0) continue;
+ 			snprintf(number, sizeof(number), "%d", line + 1);
+ 			rvn_paint_text_in(painter, m.font_id, m.size,
+-				rvn_rect(0.0f, m.area.y + (float)row * m.line_height - scroll_y, m.gutter - 9.0f, m.line_height), 1.0f, number, -1,
++				rvn_rect(m.annotation, m.area.y + (float)row * m.line_height - scroll_y, m.gutter - m.annotation - 9.0f, m.line_height), 1.0f, number, -1,
+ 				line == ed->caret.line ? text : dim);
+ 			/* a dot in the margin of the lines that have a marker */
+ 			for (marker = 0; marker < ed->marker_count; marker++) {
+ 				if (ed->markers[marker].line != line) continue;
+-				rvn_paint_box(painter, rvn_rect(4.0f, m.area.y + (float)row * m.line_height - scroll_y + m.line_height * 0.5f - 3.0f, 6.0f, 6.0f),
++				rvn_paint_box(painter, rvn_rect(m.annotation + 4.0f, m.area.y + (float)row * m.line_height - scroll_y + m.line_height * 0.5f - 3.0f, 6.0f, 6.0f),
+ 					3.0f, rvn_ed_marker_color(ed->markers[marker].kind, widget), 0.0f, 0);
+ 				break;
+ 			}
+@@ -2405,6 +2455,9 @@ static void rvn_text_editor_destroy(rvn_widget_t* widget) {
+ 	rvn_free(ed->language_name);
+ 	for (i = 0; i < ed->marker_count; i++) rvn_free(ed->markers[i].message);
+ 	rvn_free(ed->markers);
++	for (i = 0; i < ed->annotation_count; i++) rvn_free(ed->annotations[i]);
++	rvn_free(ed->annotations);
++	rvn_free(ed->annotation_colors);
+ 	if (ed->complete) rvn_widget_destroy(ed->complete);
+ }
+ 
+@@ -2845,6 +2898,27 @@ void Rtext_editor_clear_markers(Rid id) {
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
++void Rtext_editor_set_line_annotations(Rid id, const char* const* texts, const uint32_t* colors, int count, int width_chars) {
++	uint32_t i;
++	RVN_EDITOR_VOID(ed, id);
++	for (i = 0; i < ed->annotation_count; i++) rvn_free(ed->annotations[i]);
++	ed->annotation_count = 0;
++	if (!texts || count <= 0 || width_chars <= 0) {
++		ed->annotation_chars = 0;
++	} else {
++		RVN_ARRAY_RESERVE(ed->annotations, ed->annotation_cap, (uint32_t)count);
++		ed->annotation_colors = (uint32_t*)rvn_realloc(ed->annotation_colors, sizeof(uint32_t) * ed->annotation_cap);
++		for (i = 0; i < (uint32_t)count; i++) {
++			ed->annotations[i] = texts[i] && texts[i][0] ? rvn_strdup(texts[i]) : NULL;
++			ed->annotation_colors[i] = colors ? colors[i] : 0;
++		}
++		ed->annotation_count = (uint32_t)count;
++		ed->annotation_chars = width_chars;
++	}
++	(void)widget;
++	rvn_ed_relayout(ed);
++}
++
+ int Rtext_editor_get_marker_count(Rid id) {
+ 	RVN_EDITOR(ed, id, 0);
+ 	return (int)ed->marker_count;

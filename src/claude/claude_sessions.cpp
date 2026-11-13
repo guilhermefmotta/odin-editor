@@ -1,0 +1,677 @@
+#include "claude/claude_sessions.hpp"
+
+#include "app/editor_app.hpp"
+#include "app/layout.hpp"
+#include "app/status_bar.hpp"
+#include "core/command_registry.hpp"
+#include "core/files.hpp"
+#include "core/process.hpp"
+#include "editor/document_manager.hpp"
+#include "git/git.hpp"
+#include "terminal/terminal_panel.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <set>
+
+namespace ed {
+
+using claude::SessionRecord;
+using claude::Status;
+
+namespace {
+
+int64_t now_seconds() {
+	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+std::string ago(int64_t when) {
+	const int64_t d = now_seconds() - when;
+	if (when <= 0) return "";
+	if (d < 60) return "just now";
+	if (d < 3600) return std::format("{}m ago", d / 60);
+	if (d < 86400) return std::format("{}h ago", d / 3600);
+	return std::format("{}d ago", d / 86400);
+}
+
+std::string xml_escape(std::string_view text) {
+	std::string out;
+	for (char c : text) {
+		switch (c) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		default: out += c;
+		}
+	}
+	return out;
+}
+
+int64_t file_seconds(const fs::path& path) {
+	std::error_code error;
+	const auto t = fs::last_write_time(path, error);
+	if (error) return 0;
+	const auto sys = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::file_clock::to_sys(t));
+	return sys.time_since_epoch().count();
+}
+
+// reads at most `limit` bytes (the head of a long transcript is enough for its title)
+std::string read_head(const fs::path& path, size_t limit) {
+	std::string text;
+	if (!files::read(path, text)) return {};
+	if (text.size() > limit) text.resize(limit);
+	return text;
+}
+
+} // namespace
+
+ClaudeSessions::ClaudeSessions(EditorApp& app) : Module(app) {}
+ClaudeSessions::~ClaudeSessions() = default;
+
+// ---------------------------------------------------------------------------
+//  Setup
+// ---------------------------------------------------------------------------
+
+void ClaudeSessions::init() {
+	dir_ = files::config_dir() / "claude";
+	records_ = claude::load_records(dir_ / "sessions.tsv");
+	build_panel();
+
+	auto& c = app_.commands();
+	c.add("claude.toggle", "Claude: Show Agent", "Mod+Alt+J", [this] { toggle(); });
+	c.add("claude.new", "Claude: New Agent Session", "", [this] {
+		const fs::path& folder = app_.workspace().folder();
+		new_session(folder.empty() ? repo() : folder);
+	});
+	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
+		if (SessionRecord* r = selected()) open_view(*r, false);
+	});
+	c.add("claude.resume", "Claude: Resume Selected Session", "", [this] {
+		if (SessionRecord* r = selected()) open_view(*r, false);
+	});
+	c.add("claude.transcript", "Claude: Show Transcript", "", [this] {
+		if (SessionRecord* r = selected()) open_view(*r, false);
+	});
+	c.add("claude.review", "Claude: Review Changes", "", [this] {
+		if (SessionRecord* r = selected()) open_view(*r, false);
+	});
+	c.add("claude.terminal", "Claude: Open Selected Session in Terminal", "", [this] {
+		if (SessionRecord* r = selected()) open_in_terminal(r->key);
+	});
+	c.add("claude.stop", "Claude: Stop Session", "", [this] { stop_selected(); });
+	// the approval waiting in the most recent session (keyboard, palette)
+	auto answer = [this](claude::Block::Answer a) {
+		for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
+			claude::Conversation& conv = (*it)->session().conversation();
+			for (size_t i = 0; i < conv.size(); ++i) {
+				const claude::Block& b = conv.blocks()[i];
+				if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) {
+					(*it)->session().answer(i, a);
+					return;
+				}
+			}
+		}
+		app_.status("Claude: nothing waits for an approval.");
+	};
+	c.add("claude.diff_all", "Claude: Diff of the Session's Changes", "", [this] {
+		for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
+			if ((*it)->valid()) {
+				(*it)->show_all_diffs();
+				return;
+			}
+		}
+	});
+	c.add("claude.allow", "Claude: Allow Once", "", [answer] { answer(claude::Block::Answer::Allowed); });
+	c.add("claude.allow_always", "Claude: Always Allow", "", [answer] { answer(claude::Block::Answer::AlwaysAllowed); });
+	c.add("claude.deny", "Claude: Deny", "", [answer] { answer(claude::Block::Answer::Denied); });
+	c.add("claude.refresh", "Claude: Refresh Sessions", "", [this] { scan_history(); });
+	c.add("claude.send_file", "Claude: Send Current File to Session", "", [this] {
+		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) send_paths({ doc->path() });
+	});
+
+	app_.workspace().on_indexed([this] {
+		// a workspace was (re)opened: its history
+		static fs::path last;
+		if (app_.workspace().folder() != last) {
+			last = app_.workspace().folder();
+			scan_history();
+		}
+	});
+	refresh_list();
+}
+
+void ClaudeSessions::shutdown() {
+	poll_timer_.cancel();
+	save_timer_.cancel();
+	for (auto& r : records_) r.status = Status::Stopped;
+	save();
+	views_.clear(); // ends the processes
+	for (const Live& l : live_) {
+		std::error_code error;
+		fs::remove(l.status_file, error);
+	}
+}
+
+void ClaudeSessions::build_panel() {
+	const Rid page = app_.widget("sb.claude");
+	if (page == R_INVALID_ID) return;
+	const std::string path = files::generic(app_.ui_dir() / "panels" / "claude.xml");
+	panel_ = Rwidget_create_from_xml_file(path.c_str());
+	if (panel_ == R_INVALID_ID) return;
+	Rslot_set_fill(Rwidget_add_child(page, panel_), 1.0f);
+	list_ = Rwidget_find(panel_, "claude.list");
+	summary_ = Rwidget_find(panel_, "claude.summary");
+}
+
+// ---------------------------------------------------------------------------
+//  Sessions
+// ---------------------------------------------------------------------------
+
+fs::path ClaudeSessions::repo() const {
+	const fs::path& root = app_.git().repo_root();
+	if (!root.empty()) return root;
+	const fs::path& folder = app_.workspace().folder();
+	return folder.empty() ? fs::path() : claude::find_repo_root(folder);
+}
+
+SessionRecord* ClaudeSessions::record(const std::string& key) {
+	for (auto& r : records_) {
+		if (r.key == key) return &r;
+	}
+	return nullptr;
+}
+
+SessionRecord* ClaudeSessions::selected() {
+	if (SessionRecord* r = record(selected_key_)) return r;
+	app_.status("Claude: select a session first.");
+	return nullptr;
+}
+
+void ClaudeSessions::save() const { claude::save_records(dir_ / "sessions.tsv", records_); }
+
+claude::AgentView* ClaudeSessions::view_of(const std::string& key) {
+	for (auto& v : views_) {
+		if (v->key() == key) return v.get();
+	}
+	return nullptr;
+}
+
+void ClaudeSessions::new_session(const fs::path& cwd) {
+	if (cwd.empty()) {
+		app_.status("Claude: open a folder first.");
+		return;
+	}
+	const fs::path root = claude::find_repo_root(cwd);
+	SessionRecord fresh;
+	fresh.key = std::format("{}-{}", now_seconds(), ++counter_);
+	fresh.repo = files::generic(root);
+	fresh.cwd = files::generic(cwd);
+	fresh.started = fresh.updated = now_seconds();
+	records_.insert(records_.begin(), std::move(fresh));
+	SessionRecord& r = records_.front();
+	const std::string key = r.key;
+	selected_key_ = key;
+	// the base of the changes pane: HEAD now
+	run_async([this, key, root] {
+		const ProcessResult result = Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD" }, root);
+		std::string rev = result.exit_code == 0 ? result.out : "";
+		while (!rev.empty() && (rev.back() == '\n' || rev.back() == '\r')) rev.pop_back();
+		post_ui([this, key, rev] {
+			if (SessionRecord* rec = record(key); rec && rec->base_rev.empty()) {
+				rec->base_rev = rev.empty() ? claude::kEmptyTree : rev;
+				save();
+				if (claude::AgentView* v = view_of(key)) v->refresh_changes();
+			}
+		});
+	});
+	open_view(*record(key), true);
+	save();
+	refresh_list();
+}
+
+claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
+	selected_key_ = r.key;
+	if (claude::AgentView* v = view_of(r.key); v && v->valid()) {
+		v->show();
+		v->focus_composer();
+		refresh_list();
+		return v;
+	}
+	close_view(r.key);
+	if (Live* l = live_of(r.key); l && app_.terminal().alive(l->terminal)) {
+		// the TUI holds it: two processes on one session would fight
+		app_.terminal().show(l->terminal);
+		app_.status("Claude: this session runs in a terminal; stop it there to open it here.");
+		return nullptr;
+	}
+	claude::AgentView::Host host;
+	host.record = [this](const std::string& key) { return record(key); };
+	host.changed = [this](const std::string& key) {
+		if (SessionRecord* rec = record(key)) rec->updated = now_seconds();
+		// many changes per second while streaming: one save, one list
+		save_timer_.start(0.4, false, [this] {
+			save();
+			refresh_list();
+		});
+		update_status_bar();
+	};
+	host.attention = [this](const std::string& key) { attention(key); };
+	host.closed = [this](const std::string& key) {
+		close_view(key);
+		refresh_list();
+	};
+	host.open_terminal = [this](const std::string& key) { open_in_terminal(key); };
+	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
+	claude::AgentView* v = views_.back().get();
+	if (!v->valid()) {
+		views_.pop_back();
+		app_.status("Claude: cannot build the agent view.");
+		return nullptr;
+	}
+	v->show();
+	if (start) v->start_now();
+	else {
+		// a saved session: what was said, then the next message resumes it
+		fs::path transcript = r.transcript;
+		if (transcript.empty() && !r.claude_id.empty())
+			transcript = claude::projects_dir(r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd)) / (r.claude_id + ".jsonl");
+		if (!transcript.empty()) v->load_transcript(transcript);
+	}
+	v->focus_composer();
+	refresh_list();
+	return v;
+}
+
+void ClaudeSessions::close_view(const std::string& key) {
+	std::erase_if(views_, [&](const std::unique_ptr<claude::AgentView>& v) { return v->key() == key; });
+	if (SessionRecord* r = record(key)) r->status = Status::Stopped;
+	update_status_bar();
+}
+
+// The header bell / Mod+Alt+J: the session of this workspace (the last one opened), or a new one.
+void ClaudeSessions::toggle() {
+	for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
+		if ((*it)->valid()) {
+			(*it)->show();
+			(*it)->focus_composer();
+			return;
+		}
+	}
+	const fs::path& folder = app_.workspace().folder();
+	if (folder.empty()) {
+		app_.layout().reveal_sidebar(SidebarPage::Claude);
+		return;
+	}
+	new_session(folder);
+}
+
+void ClaudeSessions::stop_selected() {
+	SessionRecord* r = selected();
+	if (!r) return;
+	if (claude::AgentView* v = view_of(r->key)) v->session().stop();
+	if (Live* l = live_of(r->key)) {
+		app_.terminal().close(l->terminal);
+		l->exited = true;
+	}
+	r->status = Status::Stopped;
+	r->updated = now_seconds();
+	save();
+	refresh_list();
+}
+
+void ClaudeSessions::attention(const std::string& key) {
+	const SessionRecord* r = record(key);
+	claude::AgentView* v = view_of(key);
+	if (!r || !v) return;
+	const bool waiting = v->session().state() == claude::AgentSession::State::Waiting;
+	const std::string name = r->title.empty() ? fs::path(r->repo).filename().string() : r->title;
+	if (waiting) app_.status("Claude ({}) asks for permission", name);
+	else app_.status("Claude ({}) finished", name);
+	// a desktop notification only when the editor is not in front
+	if (!Rwindow_is_active(app_.window())) notify("Claude: " + fs::path(r->cwd.empty() ? r->repo : r->cwd).filename().string(),
+		waiting ? "Claude asks for permission" : "Claude finished the turn");
+}
+
+// Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl), off the UI thread.
+void ClaudeSessions::scan_history() {
+	const fs::path root = repo();
+	const fs::path& folder = app_.workspace().folder();
+	if (root.empty() && folder.empty()) return;
+	// the repository and the workspace folder (a project of a monorepo) have folders of their own
+	std::vector<std::pair<fs::path, fs::path>> dirs; // projects dir, cwd
+	if (!root.empty()) dirs.emplace_back(claude::projects_dir(root), root);
+	if (!folder.empty() && folder != root) dirs.emplace_back(claude::projects_dir(folder), folder);
+	const std::string repo_path = files::generic(root.empty() ? folder : root);
+	run_async([this, dirs, repo_path] {
+		struct Found {
+			std::string id, title, transcript, cwd;
+			int64_t mtime = 0;
+		};
+		auto found = std::make_shared<std::vector<Found>>();
+		for (const auto& [dir, cwd] : dirs) {
+			std::error_code error;
+			for (const auto& entry : fs::directory_iterator(dir, error)) {
+				if (entry.path().extension() != ".jsonl") continue;
+				Found f;
+				f.id = entry.path().stem().string();
+				f.transcript = files::generic(entry.path());
+				f.cwd = files::generic(cwd);
+				f.mtime = file_seconds(entry.path());
+				f.title = claude::scan_transcript(read_head(entry.path(), 256 * 1024), 400).title;
+				found->push_back(std::move(f));
+			}
+		}
+		std::sort(found->begin(), found->end(), [](const Found& a, const Found& b) { return a.mtime > b.mtime; });
+		if (found->size() > 60) found->resize(60);
+		post_ui([this, found, repo_path] {
+			for (const Found& f : *found) {
+				auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
+				if (it != records_.end()) {
+					if (it->title.empty()) it->title = f.title;
+					if (it->transcript.empty()) it->transcript = f.transcript;
+					if (it->cwd.empty()) it->cwd = f.cwd;
+					it->updated = std::max(it->updated, f.mtime);
+					continue;
+				}
+				SessionRecord r;
+				r.key = "h-" + f.id;
+				r.repo = repo_path;
+				r.cwd = f.cwd;
+				r.claude_id = f.id;
+				r.title = f.title;
+				r.transcript = f.transcript;
+				r.started = r.updated = f.mtime;
+				r.history = true;
+				records_.push_back(std::move(r));
+			}
+			refresh_list();
+		});
+	});
+}
+
+// ---------------------------------------------------------------------------
+//  Terminal sessions (the interactive TUI, followed through the hooks)
+// ---------------------------------------------------------------------------
+
+ClaudeSessions::Live* ClaudeSessions::live_of(const std::string& key) {
+	for (auto& l : live_) {
+		if (l.key == key && !l.exited) return &l;
+	}
+	return nullptr;
+}
+
+void ClaudeSessions::open_in_terminal(const std::string& key) {
+	SessionRecord* r = record(key);
+	if (!r) return;
+	if (Live* l = live_of(key); l && app_.terminal().alive(l->terminal)) {
+		app_.terminal().show(l->terminal);
+		return;
+	}
+	if (claude::AgentView* v = view_of(key)) {
+		// one process per session: the tab lets go of it
+		if (r->claude_id.empty()) r->claude_id = v->session().session_id();
+		close_view(key);
+	}
+	if (!claude::prepare_hook_files(dir_)) {
+		app_.status("Claude: cannot write the hook files in {}", files::generic(dir_));
+		return;
+	}
+	const fs::path cwd = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
+	const fs::path status_file = dir_ / "state" / (key + ".status");
+	std::error_code error;
+	fs::remove(status_file, error);
+	const auto argv = claude::launch_argv(claude::settings_path(dir_), r->claude_id);
+	const std::vector<std::string> env = { std::string(claude::kStatusEnv) + "=" + files::generic(status_file) };
+	const Rid terminal = app_.terminal().open("claude · " + cwd.filename().string(), argv, cwd, env);
+	if (terminal == R_INVALID_ID) {
+		app_.status("Claude: cannot start Claude Code.");
+		return;
+	}
+	std::erase_if(live_, [&](const Live& l) { return l.key == key; });
+	live_.push_back({ key, terminal, status_file });
+	r->history = false;
+	r->updated = now_seconds();
+	poll_timer_.start(0.25, true, [this] { poll(); });
+	save();
+	refresh_list();
+}
+
+void ClaudeSessions::poll() {
+	bool any_alive = false, changed = false;
+	for (Live& l : live_) {
+		if (l.exited) continue;
+		SessionRecord* r = record(l.key);
+		if (!r) {
+			l.exited = true;
+			continue;
+		}
+		std::error_code error;
+		const auto mtime = fs::last_write_time(l.status_file, error);
+		if (!error) {
+			const auto size = fs::file_size(l.status_file, error);
+			if (!error && (mtime != l.mtime || size != l.size)) {
+				l.mtime = mtime;
+				l.size = size;
+				std::string text;
+				claude::HookPayload payload;
+				if (files::read(l.status_file, text) && claude::parse_hook_payload(text, payload)) {
+					const Status before = r->status;
+					apply(*r, payload);
+					changed = true;
+					if (r->status == Status::Waiting && before != Status::Waiting && !app_.terminal().showing(l.terminal))
+						notify("Claude: " + fs::path(r->repo).filename().string(), r->message.empty() ? "Claude is waiting for your input" : r->message);
+				}
+			}
+		}
+		if (!app_.terminal().alive(l.terminal)) {
+			l.exited = true;
+			r->status = Status::Stopped;
+			r->updated = now_seconds();
+			changed = true;
+			continue;
+		}
+		any_alive = true;
+	}
+	if (changed) {
+		save();
+		refresh_list();
+	}
+	if (!any_alive) poll_timer_.cancel(); // nothing to watch: no wake-ups
+}
+
+void ClaudeSessions::apply(SessionRecord& r, const claude::HookPayload& p) {
+	if (!p.session_id.empty()) r.claude_id = p.session_id;
+	if (!p.transcript_path.empty()) r.transcript = files::generic(fs::path(p.transcript_path));
+	// Claude edited files: open tabs follow the disk, badges follow git
+	const bool edits = (p.event == "PostToolUse" && (claude::is_edit_tool(p.tool_name) || p.tool_name == "Bash")) || p.event == "Stop";
+	if (edits) {
+		app_.docs().reload_changed();
+		app_.git().refresh();
+		if (p.tool_name == "Write" || p.tool_name == "Bash") app_.workspace().reindex();
+	}
+	Status next;
+	if (!claude::event_status(p, next)) return;
+	if (next == Status::Waiting && !p.message.empty()) r.message = p.message;
+	r.status = next;
+	r.updated = now_seconds();
+}
+
+void ClaudeSessions::notify(const std::string& title, const std::string& body) {
+	const auto argv = claude::notify_argv(title, body);
+	run_async([argv] { Process::run(argv, {}); });
+}
+
+// ---------------------------------------------------------------------------
+//  Panel
+// ---------------------------------------------------------------------------
+
+void ClaudeSessions::update_status_bar() {
+	int working = 0, waiting = 0, open = 0;
+	for (const auto& v : views_) {
+		if (!v->valid()) continue;
+		++open;
+		const auto s = v->session().state();
+		if (s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting) ++working;
+		else if (s == claude::AgentSession::State::Waiting) ++waiting;
+	}
+	for (const Live& l : live_) {
+		if (l.exited) continue;
+		++open;
+		if (const SessionRecord* r = record(l.key)) {
+			if (r->status == Status::Working) ++working;
+			else if (r->status == Status::Waiting) ++waiting;
+		}
+	}
+	std::string text;
+	if (waiting) text = std::format("✦ Claude needs you ({})", waiting);
+	else if (working) text = std::format("✦ Claude working{}", working > 1 ? std::format(" ({})", working) : "");
+	else if (open) text = "✦ Claude idle";
+	app_.status_bar().set_claude(text);
+	if (summary_ != R_INVALID_ID) {
+		set_text(summary_, records_.empty() ? std::string("No session yet: New starts Claude Code in this folder.")
+											: std::format("{} open · {} working · {} waiting", open, working, waiting));
+	}
+}
+
+void ClaudeSessions::refresh_list() {
+	update_status_bar();
+	if (list_ == R_INVALID_ID) return;
+	Rwidget_clear_children(list_);
+	row_bindings_.clear();
+	const std::string current_repo = files::generic(repo());
+	std::vector<SessionRecord*> shown;
+	for (auto& r : records_) {
+		if (current_repo.empty() || r.repo == current_repo) shown.push_back(&r);
+	}
+	auto running = [this](const SessionRecord* r) {
+		const claude::AgentView* v = view_of(r->key);
+		return (v && v->valid()) || live_of(r->key) != nullptr;
+	};
+	// open first, then the most recent
+	std::stable_sort(shown.begin(), shown.end(), [&](SessionRecord* a, SessionRecord* b) {
+		const bool la = running(a), lb = running(b);
+		if (la != lb) return la;
+		return a->updated > b->updated;
+	});
+	for (SessionRecord* r : shown) {
+		const bool open = running(r);
+		const char* dot_class = !open ? (r->history ? "t-violet" : "dim")
+						: r->status == Status::Working ? "t-emerald" : r->status == Status::Waiting ? "t-amber" : "t-cyan";
+		const std::string state = open ? (r->status == Status::Working ? "working" : r->status == Status::Waiting ? "needs you" : "open")
+									   : (r->history ? "history" : "saved");
+		const std::string title = r->title.empty() ? (r->claude_id.empty() ? "New session" : "Session " + r->claude_id.substr(0, 8)) : r->title;
+		// where it runs, for monorepos: the folder below the repository
+		std::string where;
+		if (!r->cwd.empty() && r->cwd != r->repo) where = files::relative_to(fs::path(r->cwd), fs::path(r->repo)) + " · ";
+		const std::string detail = std::format("{}{} · {}", where, state, ago(r->updated));
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Class="{}"><HBox Spacing="8" Slot.Padding="2,2">
+				<Label Class="{}" Slot.VAlign="Center" FontSize="14">●</Label>
+				<VBox Slot.Fill="1"><Label FontSize="12">{}</Label><Label Class="dim">{}</Label></VBox>
+			</HBox></Button>)",
+			r->key == selected_key_ ? "active" : "", dot_class, xml_escape(title), xml_escape(detail));
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(list_, row);
+		row_bindings_.push_back({ this, r->key });
+		Rbutton_set_clicked_callback(row, &ClaudeSessions::on_row_clicked, &row_bindings_.back());
+		const std::string tip = (r->cwd.empty() ? r->repo : r->cwd) + (r->claude_id.empty() ? "" : "\nsession " + r->claude_id) + "\nclick: open";
+		Rwidget_set_tooltip(row, tip.c_str());
+	}
+}
+
+void ClaudeSessions::on_row_clicked(Rid, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	ClaudeSessions* self = b->self;
+	const std::string key = b->key; // the rows are rebuilt
+	self->selected_key_ = key;
+	post_ui([self, key] {
+		if (SessionRecord* r = self->record(key)) self->open_view(*r, false);
+	});
+}
+
+// ---------------------------------------------------------------------------
+//  Sending files to a session
+// ---------------------------------------------------------------------------
+
+void ClaudeSessions::send_paths(std::vector<fs::path> paths) {
+	if (paths.empty()) return;
+	std::vector<std::string> keys;
+	for (const auto& v : views_) {
+		if (v->valid()) keys.push_back(v->key());
+	}
+	if (keys.empty()) {
+		// none open: a new session in the workspace, with the mention ready
+		const fs::path& folder = app_.workspace().folder();
+		if (folder.empty()) {
+			app_.status("Claude: open a folder first.");
+			return;
+		}
+		new_session(folder);
+		if (!views_.empty()) send_to(views_.back()->key(), paths);
+		return;
+	}
+	if (keys.size() == 1) {
+		send_to(keys.front(), paths);
+		return;
+	}
+	// several (monorepo: one per project): which one
+	send_pending_ = std::move(paths);
+	send_keys_ = std::move(keys);
+	if (send_menu_ != R_INVALID_ID) Rwidget_destroy(send_menu_);
+	send_menu_ = Rwidget_create(R_WIDGET_MENU);
+	for (size_t i = 0; i < send_keys_.size(); ++i) {
+		const SessionRecord* r = record(send_keys_[i]);
+		if (!r) continue;
+		std::string title = r->title.empty() ? std::string("New session") : r->title;
+		if (title.size() > 48) title = title.substr(0, 45) + "...";
+		const std::string where = fs::path(r->cwd.empty() ? r->repo : r->cwd).filename().string();
+		const std::string text = std::format("{}  ·  {}", where, title);
+		const Rid item = Rmenu_add_item(send_menu_, text.c_str());
+		Rmenu_item_set_clicked_callback(item, &ClaudeSessions::on_send_clicked, this);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(i + 1)));
+	}
+	int width = 0, height = 0;
+	Rwindow_get_size(app_.window(), &width, &height);
+	Rmenu_open(send_menu_, app_.window(), static_cast<float>(width) * 0.5f - 220.0f, 120.0f);
+	app_.status("Send to which Claude session?");
+}
+
+void ClaudeSessions::on_send_clicked(Rid item, void* user_data) {
+	auto* self = static_cast<ClaudeSessions*>(user_data);
+	const auto index = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
+	if (index == 0 || index > self->send_keys_.size()) return;
+	const std::string key = self->send_keys_[index - 1];
+	auto paths = std::move(self->send_pending_);
+	self->send_pending_.clear();
+	// the menu closes after this: focus the composer on the next frame
+	post_ui([self, key, paths = std::move(paths)] { self->send_to(key, paths); });
+}
+
+void ClaudeSessions::send_to(const std::string& key, const std::vector<fs::path>& paths) {
+	claude::AgentView* v = view_of(key);
+	const SessionRecord* r = record(key);
+	if (!v || !r) {
+		app_.status("That Claude session was closed.");
+		return;
+	}
+	// "@src/app/main.cpp @docs/ ": Claude Code reads mentions relative to where it runs
+	const fs::path cwd = v->session().cwd();
+	std::string text;
+	for (const fs::path& path : paths) {
+		std::string rel = files::relative_to(path, cwd);
+		if (rel.empty() || rel.starts_with("..")) rel = files::generic(path); // outside its folder
+		std::error_code error;
+		if (fs::is_directory(path, error) && !rel.ends_with('/')) rel += '/';
+		if (rel.find(' ') != std::string::npos) rel = '"' + rel + '"';
+		text += '@' + rel + ' ';
+	}
+	v->show();
+	v->insert_mention(text);
+	app_.status("Added {} to the Claude composer", paths.size() == 1 ? paths.front().filename().string() : std::format("{} items", paths.size()));
+}
+
+} // namespace ed

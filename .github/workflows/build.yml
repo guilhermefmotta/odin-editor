@@ -1,0 +1,108 @@
+name: build
+
+# Windows (MSVC), macOS (arm64 .app with MoltenVK) and Linux (GCC, X11 +
+# runtime-loaded Wayland). Unit tests run everywhere; the paste stress test
+# needs a GPU and is skipped here (ctest -LE gpu) — run it locally.
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: linux-x64, os: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # LF as committed: the patches over third_party/raven apply byte for byte
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # X11 headers for Raven; Wayland and Vulkan are loaded at run time
+          sudo apt-get install -y --no-install-recommends libx11-dev ninja-build g++-13
+          echo "CC=gcc-13" >> "$GITHUB_ENV"
+          echo "CXX=g++-13" >> "$GITHUB_ENV"
+
+      - name: Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install molten-vk ninja
+
+      - name: Configure
+        run: |
+          EXTRA=()
+          case "$RUNNER_OS" in
+            Linux)   EXTRA+=(-G Ninja) ;;
+            # std::format with floating point needs macOS 13.3 in libc++
+            macOS)   EXTRA+=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3) ;;
+            Windows) EXTRA+=(-A x64) ;;
+          esac
+          cmake -S . -B build "${EXTRA[@]}" -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DEDITOR_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config $BUILD_TYPE --parallel
+
+      - name: Unit tests
+        run: ctest --test-dir build -C $BUILD_TYPE -LE gpu --output-on-failure
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/package_macos.sh build dist
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/package_linux.sh build dist
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/package_windows.ps1 -Build build -Out dist -Config $env:BUILD_TYPE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: custom_editor-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/*.zip
+            artifacts/**/*.tar.gz

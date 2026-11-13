@@ -1,0 +1,496 @@
+#include "claude/claude_model.hpp"
+
+#include "core/json.hpp"
+#include "core/files.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <format>
+#include <sstream>
+
+namespace ed::claude {
+
+const char* status_label(Status status) {
+	switch (status) {
+	case Status::Working: return "working";
+	case Status::Waiting: return "waiting for you";
+	default: return "stopped";
+	}
+}
+
+bool parse_hook_payload(std::string_view text, HookPayload& out) {
+	const Json v = Json::parse(text).value_or(Json());
+	if (!v.is_object() || v["hook_event_name"].as_string().empty()) return false;
+	out.session_id = v["session_id"].as_string();
+	out.cwd = v["cwd"].as_string();
+	out.event = v["hook_event_name"].as_string();
+	out.notification_type = v["notification_type"].as_string();
+	out.message = v["message"].as_string();
+	out.tool_name = v["tool_name"].as_string();
+	out.transcript_path = v["transcript_path"].as_string();
+	return true;
+}
+
+bool event_status(const HookPayload& p, Status& status) {
+	const std::string& e = p.event;
+	if (e == "UserPromptSubmit" || e == "PreToolUse" || e == "PostToolUse" || e == "SubagentStart") {
+		status = Status::Working;
+		return true;
+	}
+	if (e == "Notification") {
+		static constexpr std::string_view waiting[] = { "", "permission_prompt", "idle_prompt", "elicitation_dialog",
+			"elicitation_url_dialog", "agent_needs_input" };
+		if (std::find(std::begin(waiting), std::end(waiting), p.notification_type) == std::end(waiting)) return false;
+		status = Status::Waiting;
+		return true;
+	}
+	if (e == "Stop" || e == "SessionEnd" || e == "SessionStart") {
+		status = Status::Stopped;
+		return true;
+	}
+	return false;
+}
+
+// ---------------------------------------------------------------------------
+//  Persistence: one tab-separated line per field set; tabs / newlines escaped
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string escape(std::string_view s) {
+	std::string out;
+	for (char c : s) {
+		if (c == '\t') out += "\\t";
+		else if (c == '\n') out += "\\n";
+		else if (c == '\r') continue;
+		else if (c == '\\') out += "\\\\";
+		else out += c;
+	}
+	return out;
+}
+
+std::string unescape(std::string_view s) {
+	std::string out;
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] != '\\' || i + 1 >= s.size()) {
+			out += s[i];
+			continue;
+		}
+		const char n = s[++i];
+		out += n == 't' ? '\t' : n == 'n' ? '\n' : n;
+	}
+	return out;
+}
+
+std::vector<std::string> split_tabs(const std::string& line) {
+	std::vector<std::string> fields;
+	size_t start = 0;
+	for (;;) {
+		const size_t tab = line.find('\t', start);
+		fields.push_back(unescape(std::string_view(line).substr(start, tab == std::string::npos ? std::string::npos : tab - start)));
+		if (tab == std::string::npos) break;
+		start = tab + 1;
+	}
+	return fields;
+}
+
+const char* status_key(Status s) { return s == Status::Working ? "working" : s == Status::Waiting ? "waiting" : "stopped"; }
+Status status_from(const std::string& s) { return s == "working" ? Status::Working : s == "waiting" ? Status::Waiting : Status::Stopped; }
+
+} // namespace
+
+std::vector<SessionRecord> load_records(const fs::path& file) {
+	std::vector<SessionRecord> records;
+	std::string text;
+	if (!files::read(file, text)) return records;
+	std::istringstream in(text);
+	std::string line;
+	while (std::getline(in, line)) {
+		const auto f = split_tabs(line);
+		if (f.size() >= 11 && f[0] == "session") {
+			SessionRecord r;
+			r.key = f[1];
+			r.repo = f[2];
+			r.claude_id = f[3];
+			r.base_rev = f[4];
+			r.status = status_from(f[5]);
+			r.started = std::atoll(f[6].c_str());
+			r.updated = std::atoll(f[7].c_str());
+			r.title = f[8];
+			r.message = f[9];
+			r.transcript = f[10];
+			if (f.size() >= 14) {
+				r.cwd = f[11];
+				r.model = f[12];
+				r.mode = f[13];
+			}
+			// a session cannot still be working after the editor was closed
+			if (r.status != Status::Stopped) r.status = Status::Stopped;
+			records.push_back(std::move(r));
+		} else if (f.size() >= 2 && f[0] == "reviewed" && !records.empty()) {
+			records.back().reviewed.insert(f[1]);
+		}
+	}
+	return records;
+}
+
+void save_records(const fs::path& file, const std::vector<SessionRecord>& records) {
+	std::string out = "# Custom Editor - Claude Code sessions (generated)\n";
+	for (const auto& r : records) {
+		if (r.history && r.reviewed.empty()) continue; // found on disk: nothing of ours to keep
+		out += std::format("session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", escape(r.key), escape(r.repo), escape(r.claude_id),
+			escape(r.base_rev), status_key(r.status), r.started, r.updated, escape(r.title), escape(r.message), escape(r.transcript),
+			escape(r.cwd), escape(r.model), escape(r.mode));
+		for (const auto& path : r.reviewed) out += "reviewed\t" + escape(path) + "\n";
+	}
+	files::write(file, out);
+}
+
+// ---------------------------------------------------------------------------
+//  Generated files
+// ---------------------------------------------------------------------------
+
+std::string sh_quote(std::string_view s) {
+	std::string out = "'";
+	for (char c : s) {
+		if (c == '\'') out += "'\\''";
+		else out += c;
+	}
+	return out + "'";
+}
+
+namespace {
+
+constexpr const char* kHookEvents[] = { "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop", "SessionEnd" };
+
+constexpr const char* kScriptSh = R"(#!/bin/sh
+# Generated by custom_editor (Claude sessions, ADR 0015). Do not edit.
+# Copies the Claude Code hook payload (stdin) into the session status file
+# named by $CUSTOM_EDITOR_CLAUDE_STATUS; a no-op outside editor-started sessions.
+# Prints nothing (UserPromptSubmit output would reach Claude's context), exits 0.
+f="${CUSTOM_EDITOR_CLAUDE_STATUS:-}"
+if [ -z "$f" ]; then cat >/dev/null 2>&1; exit 0; fi
+tmp="$f.$$.tmp"
+if cat > "$tmp" 2>/dev/null; then mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp"; fi
+exit 0
+)";
+
+constexpr const char* kScriptPs = R"(# Generated by custom_editor (Claude sessions, ADR 0015). Do not edit.
+$f = $env:CUSTOM_EDITOR_CLAUDE_STATUS
+$in = [Console]::In.ReadToEnd()
+if ($f) {
+  $tmp = "$f.$PID.tmp"
+  try { [IO.File]::WriteAllText($tmp, $in); Move-Item -Force $tmp $f } catch {}
+}
+exit 0
+)";
+
+std::string hook_command(const fs::path& dir) {
+#ifdef _WIN32
+	return std::format("powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"", files::generic(dir / "status-hook.ps1"));
+#else
+	return "sh " + sh_quote(files::generic(dir / "status-hook.sh"));
+#endif
+}
+
+} // namespace
+
+fs::path settings_path(const fs::path& dir) { return dir / "claude-hooks.json"; }
+
+bool prepare_hook_files(const fs::path& dir) {
+	std::error_code error;
+	fs::create_directories(dir / "state", error);
+#ifdef _WIN32
+	if (!files::write(dir / "status-hook.ps1", kScriptPs)) return false;
+#else
+	if (!files::write(dir / "status-hook.sh", kScriptSh)) return false;
+	(void)kScriptPs;
+#endif
+	const std::string command = Json::quote(hook_command(dir));
+	std::string settings = "{\n  \"hooks\": {\n";
+	for (size_t i = 0; i < std::size(kHookEvents); ++i) {
+		const std::string_view event = kHookEvents[i];
+		const bool tools = event == "PreToolUse" || event == "PostToolUse";
+		settings += std::format("    \"{}\": [{{{}\"hooks\": [{{\"type\": \"command\", \"timeout\": 10,\n      \"command\": {}}}]}}]{}\n",
+			event, tools ? "\"matcher\": \"*\", " : "", command, i + 1 < std::size(kHookEvents) ? "," : "");
+	}
+	settings += "  }\n}\n";
+	return files::write(settings_path(dir), settings);
+}
+
+std::vector<std::string> command_words(const std::string& command) {
+	std::vector<std::string> words;
+	size_t i = 0;
+	while (i < command.size()) {
+		while (i < command.size() && command[i] == ' ') ++i;
+		const size_t end = std::min(command.find(' ', i), command.size());
+		if (end > i) words.push_back(command.substr(i, end - i));
+		i = end;
+	}
+	if (words.empty()) words.push_back("claude");
+	return words;
+}
+
+std::vector<std::string> launch_argv(const fs::path& settings, std::string_view resume_id) {
+	const char* override_cmd = std::getenv(kCommandEnv);
+	const std::string cmd = override_cmd && *override_cmd ? override_cmd : "claude";
+	// run directly: PATH comes from core/environment, PATHEXT lookup from Process (Windows)
+	std::vector<std::string> argv = command_words(cmd);
+	argv.insert(argv.end(), { "--settings", files::generic(settings) });
+	if (!resume_id.empty()) {
+		argv.emplace_back("--resume");
+		argv.emplace_back(resume_id);
+	}
+	return argv;
+}
+
+std::vector<std::string> notify_argv(std::string_view title, std::string_view body) {
+	auto clean = [](std::string_view s, char quote) {
+		std::string out;
+		for (char c : s) {
+			if (c == '\n' || c == '\r') out += ' ';
+			else if (quote == '"' && (c == '"' || c == '\\')) {
+				out += '\\';
+				out += c;
+			} else if (quote == '\'' && c == '\'') out += "''";
+			else out += c;
+		}
+		return out;
+	};
+#if defined(__APPLE__)
+	return { "osascript", "-e", std::format("display notification \"{}\" with title \"{}\"", clean(body, '"'), clean(title, '"')) };
+#elif defined(_WIN32)
+	const std::string ps = std::format(
+		"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
+		"$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
+		"$x = $t.GetElementsByTagName('text'); $x.Item(0).AppendChild($t.CreateTextNode('{}')) > $null; "
+		"$x.Item(1).AppendChild($t.CreateTextNode('{}')) > $null; "
+		"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
+		clean(title, '\''), clean(body, '\''));
+	return { "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps };
+#else
+	return { "notify-send", "-a", "custom_editor", std::string(title), std::string(body) };
+#endif
+}
+
+// ---------------------------------------------------------------------------
+//  Claude Code's transcripts
+// ---------------------------------------------------------------------------
+
+fs::path projects_dir(const fs::path& repo) {
+	std::string slug = files::generic(repo);
+	for (char& c : slug) {
+		if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
+	}
+	return files::home() / ".claude" / "projects" / slug;
+}
+
+namespace {
+
+std::string shorten(std::string_view text, size_t max) {
+	std::string one;
+	for (char c : text) one += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+	if (one.size() > max) {
+		size_t cut = max;
+		while (cut > 0 && (static_cast<unsigned char>(one[cut]) & 0xC0) == 0x80) --cut; // not inside a character
+		one = one.substr(0, cut) + "…";
+	}
+	return one;
+}
+
+std::string time_of(const Json& line) {
+	const std::string& ts = line["timestamp"].as_string(); // 2026-11-13T01:29:05.123Z
+	return ts.size() >= 16 ? ts.substr(11, 5) : "";
+}
+
+// the text of a message content: a string, or the text blocks of a list
+std::string text_of(const Json& content) {
+	if (content.is_string()) return content.as_string();
+	std::string out;
+	for (const auto& block : content.items()) {
+		if (block["type"].as_string() == "text") {
+			if (!out.empty()) out += "\n\n";
+			out += block["text"].as_string();
+		}
+	}
+	return out;
+}
+
+bool is_edit_tool(const std::string& name) {
+	return name == "Edit" || name == "Write" || name == "MultiEdit" || name == "NotebookEdit";
+}
+
+std::string tool_summary(const Json& block, const fs::path& repo) {
+	const std::string& name = block["name"].as_string();
+	const Json& input = block["input"];
+	std::string arg;
+	if (const std::string& p = input["file_path"].as_string(); !p.empty()) arg = repo.empty() ? p : files::relative_to(p, repo);
+	else if (const std::string& n = input["notebook_path"].as_string(); !n.empty()) arg = n;
+	else if (const std::string& c = input["command"].as_string(); !c.empty()) arg = shorten(c, 160);
+	else if (const std::string& q = input["pattern"].as_string(); !q.empty()) arg = q;
+	else if (const std::string& u = input["url"].as_string(); !u.empty()) arg = u;
+	else if (const std::string& d = input["description"].as_string(); !d.empty()) arg = shorten(d, 120);
+	return arg.empty() ? std::format("**⚙ {}**", name) : std::format("**⚙ {}** `{}`", name, arg);
+}
+
+std::string result_text(const Json& block) {
+	const Json& content = block["content"];
+	if (content.is_string()) return content.as_string();
+	return text_of(content);
+}
+
+void collect_edit(const Json& block, TranscriptInfo& info) {
+	if (!is_edit_tool(block["name"].as_string())) return;
+	std::string path = block["input"]["file_path"].as_string();
+	if (path.empty()) path = block["input"]["notebook_path"].as_string();
+	if (!path.empty()) info.edited_files.push_back(path);
+}
+
+template <class Fn>
+void for_each_line(std::string_view jsonl, size_t max_lines, Fn&& fn) {
+	size_t start = 0, count = 0;
+	while (start < jsonl.size() && count < max_lines) {
+		size_t end = jsonl.find('\n', start);
+		if (end == std::string_view::npos) end = jsonl.size();
+		const std::string_view line = jsonl.substr(start, end - start);
+		start = end + 1;
+		if (line.empty()) continue;
+		++count;
+		const Json v = Json::parse(line).value_or(Json());
+		if (v.is_object()) fn(v);
+	}
+}
+
+} // namespace
+
+TranscriptInfo scan_transcript(std::string_view jsonl, size_t max_lines) {
+	TranscriptInfo info;
+	for_each_line(jsonl, max_lines, [&](const Json& v) {
+		const std::string& type = v["type"].as_string();
+		const Json& content = v["message"]["content"];
+		if (type == "user" && info.title.empty() && !v["isMeta"].as_bool()) {
+			const std::string text = text_of(content);
+			if (!text.empty() && text.front() != '<') info.title = shorten(text, 90);
+		} else if (type == "assistant") {
+			for (const auto& block : content.items()) {
+				if (block["type"].as_string() == "tool_use") collect_edit(block, info);
+			}
+		}
+	});
+	return info;
+}
+
+std::string render_transcript(std::string_view jsonl, TranscriptInfo* info, const fs::path& repo) {
+	TranscriptInfo local;
+	TranscriptInfo& meta = info ? *info : local;
+	std::string out;
+	for_each_line(jsonl, static_cast<size_t>(-1), [&](const Json& v) {
+		const std::string& type = v["type"].as_string();
+		const Json& content = v["message"]["content"];
+		const std::string when = time_of(v);
+		if (type == "summary") {
+			out += std::format("> **Summary:** {}\n\n", v["summary"].as_string());
+		} else if (type == "user") {
+			if (v["isMeta"].as_bool()) return;
+			// a user line holds either a prompt or the results of tools
+			bool results = false;
+			for (const auto& block : content.items()) {
+				if (block["type"].as_string() != "tool_result") continue;
+				results = true;
+				const std::string text = result_text(block);
+				std::string excerpt;
+				size_t lines = 0, pos = 0;
+				while (pos < text.size() && lines < 12) {
+					size_t nl = text.find('\n', pos);
+					if (nl == std::string::npos) nl = text.size();
+					excerpt += shorten(std::string_view(text).substr(pos, nl - pos), 200) + "\n";
+					pos = nl + 1;
+					++lines;
+				}
+				if (pos < text.size()) excerpt += "…\n";
+				out += std::format("{}\n```\n{}```\n\n", block["is_error"].as_bool() ? "↳ *error*" : "↳ *result*", excerpt);
+			}
+			if (results) return;
+			const std::string text = text_of(content);
+			if (text.empty() || text.front() == '<') return; // command output wrappers
+			if (meta.title.empty()) meta.title = shorten(text, 90);
+			out += std::format("## You{}\n\n{}\n\n", when.empty() ? "" : "  ·  " + when, text);
+		} else if (type == "assistant") {
+			std::string body;
+			for (const auto& block : content.items()) {
+				const std::string& kind = block["type"].as_string();
+				if (kind == "text") body += block["text"].as_string() + "\n\n";
+				else if (kind == "tool_use") {
+					collect_edit(block, meta);
+					body += tool_summary(block, repo) + "\n\n";
+				}
+			}
+			if (body.empty()) return;
+			out += std::format("## Claude{}\n\n{}", when.empty() ? "" : "  ·  " + when, body);
+		}
+	});
+	if (out.empty()) out = "*This transcript is empty.*\n";
+	return out;
+}
+
+// ---------------------------------------------------------------------------
+//  Review
+// ---------------------------------------------------------------------------
+
+std::vector<ReviewFile> parse_changes(std::string_view name_status, std::string_view untracked) {
+	std::vector<ReviewFile> out;
+	auto split0 = [](std::string_view s) {
+		std::vector<std::string_view> parts;
+		size_t start = 0;
+		while (start < s.size()) {
+			size_t end = s.find('\0', start);
+			if (end == std::string_view::npos) end = s.size();
+			parts.push_back(s.substr(start, end - start));
+			start = end + 1;
+		}
+		return parts;
+	};
+	const auto ns = split0(name_status);
+	for (size_t i = 0; i + 1 < ns.size(); i += 2) {
+		if (ns[i].empty()) break;
+		out.push_back({ std::string(ns[i + 1]), ns[i][0] });
+	}
+	for (const auto path : split0(untracked)) {
+		if (!path.empty()) out.push_back({ std::string(path), '?' });
+	}
+	std::sort(out.begin(), out.end(), [](const ReviewFile& a, const ReviewFile& b) { return a.path < b.path; });
+	return out;
+}
+
+fs::path find_repo_root(const fs::path& dir) {
+	std::error_code error;
+	for (fs::path cur = dir; !cur.empty(); cur = cur.parent_path()) {
+		if (fs::exists(cur / ".git", error)) return cur;
+		if (cur == cur.parent_path()) break;
+	}
+	return dir;
+}
+
+void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat) {
+	// "added\tremoved\tpath\0" ("-\t-\t" for binary files)
+	size_t start = 0;
+	while (start < numstat.size()) {
+		size_t end = numstat.find('\0', start);
+		if (end == std::string_view::npos) end = numstat.size();
+		const std::string_view record = numstat.substr(start, end - start);
+		start = end + 1;
+		const size_t t1 = record.find('\t');
+		const size_t t2 = t1 == std::string_view::npos ? t1 : record.find('\t', t1 + 1);
+		if (t2 == std::string_view::npos) continue;
+		const std::string_view a = record.substr(0, t1), r = record.substr(t1 + 1, t2 - t1 - 1), path = record.substr(t2 + 1);
+		for (ReviewFile& f : files) {
+			if (f.path != path) continue;
+			f.added = a == "-" ? -1 : std::atoi(std::string(a).c_str());
+			f.removed = r == "-" ? -1 : std::atoi(std::string(r).c_str());
+			break;
+		}
+	}
+}
+
+} // namespace ed::claude

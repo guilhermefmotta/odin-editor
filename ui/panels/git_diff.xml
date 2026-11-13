@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A diff tab (src/git/diff_view.cpp), layout/git_diff_conflict_resolver.
+  The lines are painted by a LinePane put in "diff.body".
+  Keys on the diff: S stage, U unstage, X discard (the hunk under the cursor,
+  or the selected lines), N / P next / previous hunk, Enter opens the file there.
+-->
+<VBox Name="diff.root" Spacing="0">
+	<HBox Spacing="6" Slot.Padding="10,6,10,6">
+		<Label Name="diff.title" TextSize="14" Slot.VAlign="Center">Diff</Label>
+		<Border Class="chip" Padding="6,1" Slot.VAlign="Center">
+			<Label Name="diff.mode" FontSize="10" Class="muted">UNSTAGED</Label>
+		</Border>
+		<Label Name="diff.added" FontSize="11" Class="t-emerald" Slot.VAlign="Center"/>
+		<Label Name="diff.removed" FontSize="11" Class="t-red" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Name="diff.hint" Class="dim" Slot.VAlign="Center"/>
+		<Button Name="diff.stage" Style="Flat" OnClicked="git.stage_hunk" Tooltip="Stage the hunk under the cursor, or the selected lines (S)">Stage Hunk</Button>
+		<Button Name="diff.unstage" Style="Flat" OnClicked="git.unstage_hunk" Tooltip="Unstage the hunk under the cursor, or the selected lines (U)">Unstage Hunk</Button>
+		<Button Name="diff.discard" Style="Flat" OnClicked="git.discard_hunk" Tooltip="Discard the hunk under the cursor, or the selected lines (X)">Discard</Button>
+		<Button Style="Flat" OnClicked="git.diff_open_file" Tooltip="Open the file at this line (Enter)">Open File</Button>
+		<Button Style="Flat" OnClicked="git.diff_reload" Tooltip="Refresh"><Image Source="../icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
+	</HBox>
+	<VBox Name="diff.body" Slot.Fill="1"/>
+</VBox>

@@ -1,0 +1,125 @@
+#include "app/status_bar.hpp"
+
+#include "app/editor_app.hpp"
+#include "core/files.hpp"
+#include "core/raven.hpp"
+#include "editor/document_manager.hpp"
+#include "editor/keymap.hpp"
+#include "features/find_widget.hpp"
+#include "features/outline.hpp"
+#include "git/git.hpp"
+#include "lsp/lsp_manager.hpp"
+#include "workspace/workspace.hpp"
+
+#include <format>
+
+namespace ed {
+
+void StatusBar::init() {
+	header_crumbs_ = app_.widget("header.crumbs");
+	header_file_ = app_.widget("header.file");
+	badge_lsp_ = app_.widget("badge.lsp");
+	badge_mode_ = app_.widget("badge.mode");
+	tb_folder_ = app_.widget("tb.folder");
+	tb_file_ = app_.widget("tb.file");
+	tb_dirty_ = app_.widget("tb.dirty");
+	tb_symbol_ = app_.widget("tb.symbol");
+	branch_ = app_.widget("status.branch");
+	position_ = app_.widget("status.position");
+	lsp_ = app_.widget("status.lsp");
+	message_ = app_.widget("status.message");
+	claude_ = app_.widget("status.claude");
+	language_ = app_.widget("status.language");
+	indent_ = app_.widget("status.indent");
+	// the keys shown on buttons follow the platform (⌘ on macOS)
+	set_text(app_.widget("header.quick.keys"), CommandRegistry::display("Mod+P"));
+	set_text(app_.widget("tb.palette.keys"), CommandRegistry::display("Mod+Shift+P"));
+	set_text(app_.widget("gsearch.keys"), CommandRegistry::display("Mod+Shift+F"));
+}
+
+void StatusBar::set_message(const std::string& text) { set_text(message_, text); }
+
+void StatusBar::set_lsp(const std::string& text, bool ok) {
+	set_text(lsp_, text);
+	// the header badge only has room for the server name ("clangd: Connected" -> "clangd")
+	std::string badge = text.substr(0, text.find(':'));
+	if (badge.size() > 16) badge = badge.substr(0, 15) + "…";
+	set_text(badge_lsp_, (ok ? "● " : "○ ") + badge);
+}
+
+void StatusBar::set_claude(const std::string& text) { set_text(claude_, text); }
+
+void StatusBar::refresh() {
+	DocumentManager& docs = app_.docs();
+	Document* doc = docs.current();
+	const fs::path& folder = app_.workspace().folder();
+
+	// header: folder › dirs › file
+	set_text(header_crumbs_, folder.empty() ? std::string(EditorApp::kName) : folder.filename().string() + " ›");
+	if (doc && !doc->untitled()) {
+		// at most the last three parts (a file outside the workspace has an absolute path)
+		std::string relative = app_.workspace().relative(doc->path());
+		size_t cut = relative.size();
+		for (int parts = 0; parts < 3 && cut != std::string::npos && cut > 0; ++parts) cut = relative.rfind('/', cut - 1);
+		if (cut != std::string::npos && cut > 0) relative = "…" + relative.substr(cut);
+		std::string crumbs;
+		for (char c : relative) {
+			if (c == '/') crumbs += " › ";
+			else crumbs += c;
+		}
+		set_text(header_file_, crumbs);
+	} else {
+		set_text(header_file_, doc ? doc->title() : "");
+	}
+
+	// toolbar chips
+	set_text(tb_folder_, folder.empty() ? "no folder" : folder.filename().string());
+	set_text(tb_file_, doc ? doc->name() : "no file");
+	set_text(tb_dirty_, doc && doc->modified() ? "●" : "");
+
+	// window title
+	const std::string title = doc ? doc->title() + " - " + EditorApp::kName : std::string(EditorApp::kName);
+	Rwindow_set_title(app_.window(), title.c_str());
+
+	// status bar
+	const std::string language = doc ? doc->language() : "";
+	set_text(language_, doc ? (language.empty() ? "Plain Text" : language) : "");
+	const Config& c = app_.config();
+	set_text(indent_, doc ? std::format("{}: {}", c.use_spaces ? "Spaces" : "Tabs", c.tab_size) : "");
+	const std::string branch = app_.git().branch();
+	set_text(branch_, branch.empty() ? "no repo" : branch);
+
+	// keymap badge and pane states
+	const std::string mode = app_.keymap().label();
+	set_text(badge_mode_, mode);
+	for (int i = 0; i < DocumentManager::kPanes; ++i) {
+		const Pane& pane = docs.pane(i);
+		const int count = Rtab_view_get_tab_count(pane.tabs);
+		set_text(pane.info, std::format("{} file{}", count, count == 1 ? "" : "s"));
+		set_text(pane.mode, mode);
+		set_class(pane.box, "active", i == docs.active_pane());
+	}
+	last_editor_ = R_INVALID_ID;
+	refresh_position();
+	app_.lsp().refresh_status(); // the server of the document in front
+	app_.find().refresh_highlights(); // another tab in front: its matches
+}
+
+void StatusBar::refresh_position() {
+	Document* doc = app_.docs().current();
+	if (!doc) {
+		if (last_editor_ != R_INVALID_ID) set_text(position_, "");
+		last_editor_ = R_INVALID_ID;
+		return;
+	}
+	const TextPos pos = doc->cursor();
+	if (doc->editor() == last_editor_ && pos.line == last_line_ && pos.column == last_column_) return;
+	last_editor_ = doc->editor();
+	last_line_ = pos.line;
+	last_column_ = pos.column;
+	set_text(position_, std::format("Ln {}, Col {} (UTF-8)", pos.line + 1, pos.column + 1));
+	const std::string symbol = app_.outline().symbol_at_line(pos.line);
+	set_text(tb_symbol_, symbol.empty() ? "" : ":: " + symbol);
+}
+
+} // namespace ed

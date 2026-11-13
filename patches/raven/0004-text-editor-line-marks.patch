@@ -1,0 +1,119 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index ab2f003..07e07f0 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -135,6 +135,14 @@ typedef enum RToken{
+ 	R_TOKEN_LINK
+ }RToken;
+ 
++/** The shape of a line mark (Rtext_editor_set_line_marks). */
++typedef enum RLineMarkShape{
++	/** A bar along the line (added, modified). */
++	R_LINE_MARK_BAR = 1,
++	/** A wedge at the top of the line: lines were removed just above it. */
++	R_LINE_MARK_REMOVED = 2
++}RLineMarkShape;
++
+ /** What a marker says about the text it underlines. */
+ typedef enum RMarkerKind{
+ 	R_MARKER_ERROR = 0x0350,
+@@ -328,6 +336,14 @@ extern "C" {
+ 	 * again when the text changes. NULL or a count of 0 removes them.
+ 	 */
+ 	RAVEN_API void Rtext_editor_set_highlights(Rid editor, const int* ranges, int count, float r, float g, float b, float a);
++	/**
++	 * @brief A mark per line in the margin of the line numbers (the changes
++	 * since a version of the file). Each entry is 0 (none) or
++	 * (shape << 24) | 0xRRGGBB, shape an RLineMarkShape. They follow their
++	 * lines while the text is edited; inserted lines have none until set
++	 * again. NULL or a count of 0 removes them.
++	 */
++	RAVEN_API void Rtext_editor_set_line_marks(Rid editor, const uint32_t* marks, int count);
+ 	RAVEN_API int Rtext_editor_get_marker_count(Rid editor);
+ 
+ 	/* ---- colors ---- */
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index e2fa369..d88ab28 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -106,6 +106,10 @@ typedef struct rvn_text_editor_t {
+ 	uint32_t annotation_count;
+ 	uint32_t annotation_cap;
+ 	int annotation_chars;
++	/** A mark per line in the margin (Rtext_editor_set_line_marks): 0xSSRRGGBB, SS the shape. */
++	uint32_t* line_marks;
++	uint32_t line_mark_count;
++	uint32_t line_mark_cap;
+ 	/** Ranges painted behind the text (search results), sorted by line (Rtext_editor_set_highlights). */
+ 	struct { int line, from, to; } *highlights;
+ 	uint32_t highlight_count;
+@@ -438,6 +442,16 @@ static rvn_ed_pos_t rvn_ed_replace(rvn_text_editor_t* ed, rvn_ed_pos_t from, rvn
+ 		ed->annotation_count = ed->annotation_count + added - removed;
+ 	}
+ 
++	/* the line marks follow their lines as well; inserted lines have none until set again */
++	if (ed->line_mark_count > (uint32_t)from.line + 1) {
++		uint32_t removed = (uint32_t)rvn_mini(to.line, (int)ed->line_mark_count - 1) - (uint32_t)from.line;
++		uint32_t added = (uint32_t)(pieces - 1), k, rest = ed->line_mark_count - (uint32_t)from.line - 1 - removed;
++		if (added > removed) RVN_ARRAY_RESERVE(ed->line_marks, ed->line_mark_cap, ed->line_mark_count + added - removed);
++		memmove(ed->line_marks + from.line + 1 + added, ed->line_marks + from.line + 1 + removed, sizeof(uint32_t) * rest);
++		for (k = 1; k <= added; k++) ed->line_marks[from.line + k] = 0;
++		ed->line_mark_count = ed->line_mark_count + added - removed;
++	}
++
+ 	/* what follows the range on its last line is kept aside, and put back after the new text */
+ 	tail_length = ed->lines[to.line].length - to.column;
+ 	tail = rvn_strndup(ed->lines[to.line].text + to.column, (size_t)tail_length);
+@@ -1053,6 +1067,26 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 			rvn_paint_text_in(painter, m.font_id, m.size,
+ 				rvn_rect(m.annotation, m.area.y + (float)row * m.line_height - scroll_y, m.gutter - m.annotation - 9.0f, m.line_height), 1.0f, number, -1,
+ 				line == ed->caret.line ? text : dim);
++			/* the mark of the line (changes since a version: a bar, or a wedge where lines were removed) */
++			if ((uint32_t)line < ed->line_mark_count && ed->line_marks[line]) {
++				uint32_t mark = ed->line_marks[line];
++				rvn_color_t color = rvn_hex(mark & 0xFFFFFFu, 255);
++				float y0 = m.area.y + (float)row * m.line_height - scroll_y, h = m.line_height;
++				int next_line, next_row;
++				uint32_t r2 = row + 1;
++				/* a wrapped line: the bar covers all its rows */
++				while (r2 < last_row) {
++					rvn_ed_locate_row(ed, r2, &next_line, &next_row);
++					if (next_line != line) break;
++					h += m.line_height;
++					r2++;
++				}
++				if ((mark >> 24) == R_LINE_MARK_REMOVED) {
++					rvn_paint_box(painter, rvn_rect(m.gutter - 7.0f, y0 - 3.0f, 6.0f, 6.0f), 1.0f, color, 0.0f, 0);
++				} else {
++					rvn_paint_box(painter, rvn_rect(m.gutter - 5.0f, y0 + 1.0f, 3.0f, h - 2.0f), 1.0f, color, 0.0f, 0);
++				}
++			}
+ 			/* a dot in the margin of the lines that have a marker */
+ 			for (marker = 0; marker < ed->marker_count; marker++) {
+ 				if (ed->markers[marker].line != line) continue;
+@@ -2480,6 +2514,7 @@ static void rvn_text_editor_destroy(rvn_widget_t* widget) {
+ 	for (i = 0; i < ed->annotation_count; i++) rvn_free(ed->annotations[i]);
+ 	rvn_free(ed->annotations);
+ 	rvn_free(ed->annotation_colors);
++	rvn_free(ed->line_marks);
+ 	rvn_free(ed->highlights);
+ 	if (ed->complete) rvn_widget_destroy(ed->complete);
+ }
+@@ -2959,6 +2994,17 @@ void Rtext_editor_set_highlights(Rid id, const int* ranges, int count, float r,
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
++void Rtext_editor_set_line_marks(Rid id, const uint32_t* marks, int count) {
++	RVN_EDITOR_VOID(ed, id);
++	ed->line_mark_count = 0;
++	if (marks && count > 0) {
++		RVN_ARRAY_RESERVE(ed->line_marks, ed->line_mark_cap, (uint32_t)count);
++		memcpy(ed->line_marks, marks, sizeof(uint32_t) * (size_t)count);
++		ed->line_mark_count = (uint32_t)count;
++	}
++	rvn_widget_invalidate_paint(widget);
++}
++
+ int Rtext_editor_get_marker_count(Rid id) {
+ 	RVN_EDITOR(ed, id, 0);
+ 	return (int)ed->marker_count;

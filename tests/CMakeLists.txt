@@ -1,0 +1,31 @@
+# Unit tests of the core: pure code, no window, no GPU (run in CI on every platform).
+add_executable(editor_unit_tests
+	unit_core.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config.cpp
+	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp)
+target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_unit_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_unit_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_unit_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_core COMMAND editor_unit_tests)
+
+# Paste stress test: needs a window and a Vulkan driver, so it is labelled "gpu"
+# (CI runs `ctest -LE gpu`). Locally: ctest -L gpu, or run perf_paste directly.
+add_executable(perf_paste perf_paste.cpp)
+target_link_libraries(perf_paste PRIVATE raven::raven)
+target_compile_definitions(perf_paste PRIVATE EDITOR_FONT_DIR="${PROJECT_SOURCE_DIR}/ui/fonts")
+if(MSVC)
+	target_compile_options(perf_paste PRIVATE /W4 /utf-8)
+endif()
+add_test(NAME perf_paste COMMAND perf_paste)
+set_tests_properties(perf_paste PROPERTIES LABELS gpu TIMEOUT 600)

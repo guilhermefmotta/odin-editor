@@ -1,0 +1,436 @@
+#include "claude/agent_protocol.hpp"
+
+#include "claude/claude_model.hpp"
+#include "core/files.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <format>
+
+namespace ed::claude {
+
+namespace {
+
+// one line, at most `max` bytes (never inside a character)
+std::string one_line(std::string_view text, size_t max) {
+	std::string out;
+	out.reserve(std::min(text.size(), max + 4));
+	for (char c : text) {
+		out += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+		if (out.size() >= max) break;
+	}
+	if (out.size() >= max && text.size() > max) {
+		size_t cut = max;
+		while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) --cut;
+		out.resize(cut);
+		out += "…";
+	}
+	return out;
+}
+
+// the head of a tool's output: a few lines, a few hundred bytes
+std::string preview(std::string_view text) {
+	constexpr size_t kMaxBytes = 1200;
+	constexpr int kMaxLines = 12;
+	size_t end = 0;
+	int lines = 0;
+	while (end < text.size() && end < kMaxBytes && lines < kMaxLines) {
+		if (text[end] == '\n') ++lines;
+		++end;
+	}
+	std::string out(text.substr(0, end));
+	while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
+	if (end < text.size()) out += "\n…";
+	return out;
+}
+
+std::string text_of(const Json& content) {
+	if (content.is_string()) return content.as_string();
+	std::string out;
+	for (const Json& item : content.items()) {
+		if (item["type"].as_string() == "text") {
+			if (!out.empty()) out += '\n';
+			out += item["text"].as_string();
+		}
+	}
+	return out;
+}
+
+// prompts the CLI writes itself (slash commands, caveats, meta): not the user's words
+bool hidden_user_text(std::string_view text) {
+	return text.starts_with("<command-") || text.starts_with("<local-command") || text.starts_with("Caveat:") ||
+		text.starts_with("<system-reminder>");
+}
+
+std::string humanize_tokens(int64_t n) {
+	if (n >= 1000000) return std::format("{:.1f}M", static_cast<double>(n) / 1e6);
+	if (n >= 1000) return std::format("{:.1f}k", static_cast<double>(n) / 1e3);
+	return std::to_string(n);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+//  Conversation
+// ---------------------------------------------------------------------------
+
+Block& Conversation::push(Block::Kind kind) {
+	Block& b = blocks_.emplace_back();
+	b.kind = kind;
+	b.collapsed = kind == Block::Kind::Tool || kind == Block::Kind::Thinking;
+	return b;
+}
+
+void Conversation::clear() {
+	blocks_.clear();
+	info_ = {};
+	last_turn_ = {};
+	turn_finished_ = files_touched_ = false;
+	edited_.clear();
+	title_.clear();
+	stream_message_.clear();
+	stream_blocks_.clear();
+	stream_tool_input_.clear();
+}
+
+void Conversation::add_user(std::string text) {
+	if (title_.empty()) title_ = one_line(text, 80);
+	Block& b = push(Block::Kind::User);
+	b.text = std::move(text);
+}
+
+void Conversation::add_notice(std::string text, bool error) {
+	Block& b = push(error ? Block::Kind::Error : Block::Kind::Notice);
+	b.text = std::move(text);
+}
+
+bool Conversation::take_turn_finished() { return std::exchange(turn_finished_, false); }
+bool Conversation::take_files_touched() { return std::exchange(files_touched_, false); }
+
+int Conversation::find_tool(std::string_view id) const {
+	if (id.empty()) return -1;
+	for (size_t i = blocks_.size(); i-- > 0;) {
+		if (blocks_[i].kind == Block::Kind::Tool && blocks_[i].tool_id == id) return static_cast<int>(i);
+	}
+	return -1;
+}
+
+int Conversation::approval_index(std::string_view request_id) const {
+	for (size_t i = blocks_.size(); i-- > 0;) {
+		if (blocks_[i].kind == Block::Kind::Approval && blocks_[i].request_id == request_id) return static_cast<int>(i);
+	}
+	return -1;
+}
+
+void Conversation::note_edit(const std::string& name, const Json& input) {
+	if (!is_edit_tool(name)) return;
+	std::string path = input["file_path"].as_string();
+	if (path.empty()) path = input["notebook_path"].as_string();
+	if (path.empty()) return;
+	for (auto& [p, n] : edited_) {
+		if (p == path) {
+			++n;
+			return;
+		}
+	}
+	edited_.emplace_back(std::move(path), 1);
+}
+
+std::string Conversation::argument(std::string_view name, const Json& input) const {
+	std::string arg = tool_argument(name, input);
+	const std::string& cwd = info_.cwd;
+	if (!cwd.empty() && arg.size() > cwd.size() + 1 && arg.starts_with(cwd) && arg[cwd.size()] == '/') arg = arg.substr(cwd.size() + 1);
+	return arg;
+}
+
+bool Conversation::apply_line(std::string_view text) {
+	// the login shell may print before Claude starts: only objects count
+	while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
+	if (text.empty() || text.front() != '{') return false;
+	const auto value = Json::parse(text);
+	return value && value->is_object() && apply(*value);
+}
+
+bool Conversation::apply(const Json& line) {
+	const std::string& type = line["type"].as_string();
+	if (type == "system") {
+		if (line["subtype"].as_string() == "init") {
+			info_.session_id = line["session_id"].as_string();
+			info_.model = line["model"].as_string();
+			info_.permission_mode = line["permissionMode"].as_string();
+			info_.cwd = line["cwd"].as_string();
+		}
+		return false; // hooks and the rest: not shown
+	}
+	if (type == "stream_event") apply_stream_event(line["event"]);
+	else if (type == "assistant") apply_assistant(line["message"]);
+	else if (type == "user") apply_user(line);
+	else if (type == "result") apply_result(line);
+	else if (type == "control_request") apply_control_request(line);
+	else if (type == "summary") {
+		Block& b = push(Block::Kind::Notice);
+		b.text = "Summary: " + line["summary"].as_string();
+	}
+	else return false;
+	if (!line["session_id"].as_string().empty() && info_.session_id.empty()) info_.session_id = line["session_id"].as_string();
+	return true;
+}
+
+void Conversation::apply_stream_event(const Json& event) {
+	const std::string& type = event["type"].as_string();
+	if (type == "message_start") {
+		stream_message_ = event["message"]["id"].as_string();
+		stream_blocks_.clear();
+		stream_tool_input_.clear();
+		return;
+	}
+	const int index = event["index"].as_int(-1);
+	if (type == "content_block_start") {
+		const Json& cb = event["content_block"];
+		const std::string& kind = cb["type"].as_string();
+		Block* b = nullptr;
+		if (kind == "text") b = &push(Block::Kind::Text);
+		else if (kind == "thinking") b = &push(Block::Kind::Thinking);
+		else if (kind == "tool_use") {
+			b = &push(Block::Kind::Tool);
+			b->tool_name = cb["name"].as_string();
+			b->tool_id = cb["id"].as_string();
+		}
+		if (!b) return;
+		b->message_id = stream_message_;
+		b->streamed = true;
+		++b->revision;
+		stream_blocks_[index] = blocks_.size() - 1;
+		return;
+	}
+	const auto it = stream_blocks_.find(index);
+	if (it == stream_blocks_.end() || it->second >= blocks_.size()) return;
+	Block& b = blocks_[it->second];
+	if (type == "content_block_delta") {
+		const Json& delta = event["delta"];
+		const std::string& dt = delta["type"].as_string();
+		if (dt == "text_delta") b.text += delta["text"].as_string();
+		else if (dt == "thinking_delta") b.text += delta["thinking"].as_string();
+		else if (dt == "input_json_delta") {
+			std::string& partial = stream_tool_input_[index];
+			partial += delta["partial_json"].as_string();
+			// the argument shows as soon as it parses (file_path comes first)
+			if (b.tool_arg.empty()) {
+				if (const auto input = Json::parse(partial)) b.tool_arg = argument(b.tool_name, *input);
+			}
+		} else return;
+		++b.revision;
+	}
+}
+
+void Conversation::apply_assistant(const Json& message) {
+	const std::string& id = message["id"].as_string();
+	for (const Json& item : message["content"].items()) {
+		const std::string& kind = item["type"].as_string();
+		if (kind == "tool_use") {
+			const std::string& tool_id = item["id"].as_string();
+			int at = find_tool(tool_id);
+			if (at < 0) {
+				push(Block::Kind::Tool);
+				at = static_cast<int>(blocks_.size() - 1);
+			}
+			Block& b = blocks_[static_cast<size_t>(at)];
+			b.tool_name = item["name"].as_string();
+			b.tool_id = tool_id;
+			b.tool_arg = argument(b.tool_name, item["input"]);
+			b.input_json = item["input"].dump();
+			b.streamed = false;
+			b.message_id = id;
+			++b.revision;
+			note_edit(b.tool_name, item["input"]);
+			continue;
+		}
+		if (kind != "text" && kind != "thinking") continue;
+		const Block::Kind want = kind == "text" ? Block::Kind::Text : Block::Kind::Thinking;
+		std::string text = kind == "text" ? item["text"].as_string() : item["thinking"].as_string();
+		// the block that streamed it, if any: the whole text replaces the deltas
+		Block* target = nullptr;
+		if (!id.empty()) {
+			for (Block& b : blocks_) {
+				if (b.streamed && b.kind == want && b.message_id == id) {
+					target = &b;
+					break;
+				}
+			}
+		}
+		if (!target) {
+			if (text.empty()) continue;
+			target = &push(want);
+			target->message_id = id;
+		}
+		target->text = std::move(text);
+		target->streamed = false;
+		++target->revision;
+	}
+}
+
+void Conversation::apply_user(const Json& line) {
+	const Json& content = line["message"]["content"];
+	if (content.is_string()) {
+		// a transcript's prompt (the live stream does not echo the user's turn)
+		if (line["isMeta"].as_bool() || hidden_user_text(content.as_string())) return;
+		add_user(content.as_string());
+		return;
+	}
+	for (const Json& item : content.items()) {
+		const std::string& kind = item["type"].as_string();
+		if (kind == "text") {
+			const std::string& text = item["text"].as_string();
+			if (!line["isMeta"].as_bool() && !hidden_user_text(text)) add_user(text);
+		} else if (kind == "tool_result") {
+			const int at = find_tool(item["tool_use_id"].as_string());
+			if (at < 0) continue;
+			Block& b = blocks_[static_cast<size_t>(at)];
+			const bool failed = item["is_error"].as_bool();
+			b.state = failed ? Block::State::Failed : Block::State::Done;
+			b.result = preview(text_of(item["content"]));
+			if (failed) b.collapsed = false; // errors are worth seeing
+			++b.revision;
+			if (!failed && is_edit_tool(b.tool_name)) files_touched_ = true;
+			if (!failed && b.tool_name == "Bash") files_touched_ = true; // a command may write files too
+		}
+	}
+}
+
+void Conversation::apply_result(const Json& line) {
+	TurnStats s;
+	s.error = line["is_error"].as_bool() || (line["subtype"].as_string() != "success" && !line["subtype"].as_string().empty());
+	s.turns = line["num_turns"].as_int();
+	s.seconds = line["duration_ms"].as_number() / 1000.0;
+	s.cost_usd = line["total_cost_usd"].as_number();
+	const Json& usage = line["usage"];
+	s.input_tokens = static_cast<int64_t>(usage["input_tokens"].as_number() + usage["cache_read_input_tokens"].as_number() +
+		usage["cache_creation_input_tokens"].as_number());
+	s.output_tokens = static_cast<int64_t>(usage["output_tokens"].as_number());
+	last_turn_ = s;
+	turn_finished_ = true;
+	// tools still "running" when the turn ended (interrupted): stopped
+	for (Block& b : blocks_) {
+		if (b.kind == Block::Kind::Tool && b.state == Block::State::Running) {
+			b.state = Block::State::Failed;
+			if (b.result.empty()) b.result = "(interrupted)";
+			++b.revision;
+		}
+		if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending) {
+			b.answer = Block::Answer::Expired;
+			++b.revision;
+		}
+	}
+	Block& b = push(s.error ? Block::Kind::Error : Block::Kind::Result);
+	b.text = format_turn(s);
+	if (s.error && !line["result"].as_string().empty()) b.text += "\n" + line["result"].as_string();
+	else if (s.error && !line["errors"].items().empty()) b.text += "\n" + line["errors"][size_t{ 0 }].as_string();
+}
+
+void Conversation::apply_control_request(const Json& line) {
+	const Json& request = line["request"];
+	if (request["subtype"].as_string() != "can_use_tool") return;
+	Block& b = push(Block::Kind::Approval);
+	b.request_id = line["request_id"].as_string();
+	b.tool_name = request["tool_name"].as_string();
+	b.tool_arg = argument(b.tool_name, request["input"]);
+	b.input_json = request["input"].dump();
+	b.suggestions_json = request["permission_suggestions"].is_array() ? request["permission_suggestions"].dump() : "";
+	b.tool_id = request["tool_use_id"].as_string();
+	std::string why = request["decision_reason"].as_string();
+	if (why.empty()) why = request["blocked_path"].as_string();
+	b.text = why;
+	b.collapsed = false;
+}
+
+// ---------------------------------------------------------------------------
+//  Lines for stdin
+// ---------------------------------------------------------------------------
+
+std::string user_message_line(std::string_view text) {
+	Json line = Json::object({ { "type", "user" },
+		{ "message", Json::object({ { "role", "user" }, { "content", Json(text) } }) },
+		{ "parent_tool_use_id", Json() } });
+	return line.dump() + "\n";
+}
+
+std::string control_request_line(std::string_view request_id, Json request) {
+	Json line = Json::object({ { "type", "control_request" }, { "request_id", Json(request_id) }, { "request", std::move(request) } });
+	return line.dump() + "\n";
+}
+
+std::string permission_response_line(std::string_view request_id, bool allow, std::string_view input_json,
+	std::string_view suggestions_json, bool always, std::string_view deny_message) {
+	Json answer = Json::object();
+	if (allow) {
+		answer.set("behavior", "allow");
+		answer.set("updatedInput", Json::parse(input_json).value_or(Json::object()));
+		if (always && !suggestions_json.empty()) {
+			if (auto suggestions = Json::parse(suggestions_json)) answer.set("updatedPermissions", std::move(*suggestions));
+		}
+	} else {
+		answer.set("behavior", "deny");
+		answer.set("message", Json(deny_message.empty() ? std::string_view("The user denied this in the editor.") : deny_message));
+	}
+	Json line = Json::object({ { "type", "control_response" },
+		{ "response", Json::object({ { "subtype", "success" }, { "request_id", Json(request_id) }, { "response", std::move(answer) } }) } });
+	return line.dump() + "\n";
+}
+
+// ---------------------------------------------------------------------------
+//  Helpers
+// ---------------------------------------------------------------------------
+
+bool is_edit_tool(std::string_view name) {
+	return name == "Edit" || name == "Write" || name == "MultiEdit" || name == "NotebookEdit";
+}
+
+std::string tool_argument(std::string_view name, const Json& input) {
+	(void)name;
+	for (const char* key : { "file_path", "notebook_path", "path" }) {
+		if (const std::string& p = input[key].as_string(); !p.empty()) return p;
+	}
+	if (const std::string& c = input["command"].as_string(); !c.empty()) return one_line(c, 160);
+	if (const std::string& p = input["pattern"].as_string(); !p.empty()) return one_line(p, 120);
+	if (const std::string& u = input["url"].as_string(); !u.empty()) return u;
+	if (const std::string& q = input["query"].as_string(); !q.empty()) return one_line(q, 120);
+	if (const std::string& d = input["description"].as_string(); !d.empty()) return one_line(d, 120);
+	if (const std::string& p = input["prompt"].as_string(); !p.empty()) return one_line(p, 120);
+	return {};
+}
+
+std::string format_turn(const TurnStats& s) {
+	std::string out = s.error ? "✕ Turn failed" : "✓ Done";
+	if (s.turns > 0) out += std::format(" · {} turn{}", s.turns, s.turns == 1 ? "" : "s");
+	if (s.seconds > 0.0) out += s.seconds >= 60.0 ? std::format(" · {}m {:02}s", static_cast<int>(s.seconds) / 60, static_cast<int>(s.seconds) % 60)
+											   : std::format(" · {:.1f} s", s.seconds);
+	if (s.cost_usd > 0.0) out += std::format(" · ${:.4f}", s.cost_usd);
+	if (s.input_tokens || s.output_tokens) out += std::format(" · {} in / {} out", humanize_tokens(s.input_tokens), humanize_tokens(s.output_tokens));
+	return out;
+}
+
+std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode) {
+	const char* override_cmd = std::getenv(kCommandEnv);
+	const std::string cmd = override_cmd && *override_cmd ? override_cmd : "claude";
+	std::vector<std::string> args = { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+		"--include-partial-messages", "--permission-prompt-tool", "stdio" };
+	if (!resume_id.empty()) {
+		args.emplace_back("--resume");
+		args.emplace_back(resume_id);
+	}
+	if (!model.empty()) {
+		args.emplace_back("--model");
+		args.emplace_back(model);
+	}
+	if (!permission_mode.empty()) {
+		args.emplace_back("--permission-mode");
+		args.emplace_back(permission_mode);
+	}
+	// run directly: the PATH of the login shell is already ours (core/environment),
+	// and on Windows Process finds claude.exe / claude.cmd through PATHEXT
+	std::vector<std::string> argv = command_words(cmd);
+	argv.insert(argv.end(), args.begin(), args.end());
+	return argv;
+}
+
+} // namespace ed::claude

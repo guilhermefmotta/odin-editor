@@ -1,0 +1,97 @@
+// The open documents and the two editor panes (each a TabView in documents mode).
+#pragma once
+
+#include "app/module.hpp"
+#include "core/raven.hpp"
+#include "editor/document.hpp"
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace ed {
+
+struct Pane {
+	Rid box = R_INVALID_ID, tabs = R_INVALID_ID, state = R_INVALID_ID;
+	Rid info = R_INVALID_ID, cursors = R_INVALID_ID, mode = R_INVALID_ID;
+};
+
+class DocumentManager : public Module {
+public:
+	static constexpr int kPanes = 2;
+
+	using Module::Module;
+	void init() override;
+
+	Document* current() const;
+	Document* find_path(const fs::path& path) const;
+	Document* find_editor(Rid editor) const;
+	const std::vector<std::unique_ptr<Document>>& all() const { return docs_; }
+
+	Document* create_untitled();
+	Document* open(const fs::path& path);
+	// opens with the cursor at pos, selecting `length` bytes of the line when > 0
+	Document* open_at(const fs::path& path, TextPos pos, int length = 0);
+	// called when a file is opened or a document gets a path (save as)
+	// every input event of the window: Mod held over a word underlines it as a link
+	void link_hover(const REvent& event);
+	void on_opened(std::function<void(Document&)> listener) { opened_listeners_.push_back(std::move(listener)); }
+	bool save(Document* doc, bool ask);
+	bool save_all();
+	bool close(Document* doc);
+	bool close_all();
+	bool any_modified() const;
+	void reload_from_disk(Document& doc);
+	// files edited by other programs (Claude, git, a build): re-reads the
+	// unmodified ones, warns about the ones with unsaved edits
+	void reload_changed();
+
+	void cycle_tabs(int step);
+	void focus_pane(int pane);
+	void toggle_split();
+	int active_pane() const { return active_pane_; }
+	bool split_visible() const { return split_visible_; }
+	const Pane& pane(int index) const { return panes_[static_cast<size_t>(index)]; }
+
+	// the editor options (numbers, wrap, tabs, font, zoom) on every document
+	void apply_options();
+	void apply_options(Document& doc);
+	void update_title(Document& doc);
+	// a path changed in the explorer (to == nullptr: deleted)
+	void path_renamed(const fs::path& from, const fs::path* to);
+
+private:
+	void notify_opened(Document& doc);
+	std::vector<std::function<void(Document&)>> opened_listeners_;
+	Rid jump_click_ = R_INVALID_ID; // the editor a Mod+click started in
+	// the pointer over an editor (window units) and the link shown, for link_hover
+	Rid hover_editor_ = R_INVALID_ID, link_editor_ = R_INVALID_ID;
+	float hover_x_ = 0, hover_y_ = 0;
+	void show_link(bool mod_down);
+	Document* create(int pane, std::string_view text, int untitled_number = 0);
+	void show(Document& doc);
+	bool confirm_close(Document& doc);
+	void forget(Document& doc);
+	void after_typing();
+	void delete_line();
+	void move_lines(int direction);
+	void zoom(float factor);
+	void open_dialog();
+
+	static void on_changed(Rid editor, void* user_data);
+	static int on_editor_event(Rid editor, const REvent* event, void* user_data);
+	static void on_zoom(Rid editor, float zoom, void* user_data);
+	static int on_tab_close(Rid tab_view, int index, Rid content, void* user_data);
+	static void on_tab_changed(Rid tab_view, int index, void* user_data);
+
+	std::vector<std::unique_ptr<Document>> docs_;
+	std::array<Pane, kPanes> panes_{};
+	int active_pane_ = 0;
+	bool split_visible_ = false;
+	int untitled_counter_ = 0;
+	int loading_ = 0;     // > 0 while the program changes editors itself
+	Timer typing_timer_;  // debounced work after typing (outline, LSP)
+};
+
+} // namespace ed

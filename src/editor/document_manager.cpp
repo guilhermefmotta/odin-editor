@@ -1,0 +1,645 @@
+#include "editor/document_manager.hpp"
+
+#include "app/editor_app.hpp"
+#include "core/files.hpp"
+#include "editor/keymap.hpp"
+#include "features/find_widget.hpp"
+#include "features/outline.hpp"
+#include "git/change_gutter.hpp"
+#include "git/git.hpp"
+#include "lsp/lsp_manager.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+#include <cctype>
+
+namespace ed {
+
+namespace {
+
+const RFileFilter kFilters[] = {
+	{ "Text and code", "*.txt;*.md;*.c;*.h;*.cpp;*.hpp;*.cc;*.odin;*.zig;*.rs;*.go;*.py;*.js;*.ts;*.java;*.cs;*.json;*.toml;*.xml;*.html;*.css;*.glsl;*.frag;*.vert" },
+	{ "All files", "*" },
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+//  Lookup
+// ---------------------------------------------------------------------------
+
+Document* DocumentManager::find_editor(Rid editor) const {
+	for (const auto& doc : docs_) {
+		if (doc->editor() == editor) return doc.get();
+	}
+	return nullptr;
+}
+
+Document* DocumentManager::find_path(const fs::path& path) const {
+	for (const auto& doc : docs_) {
+		if (!doc->untitled() && files::same_path(doc->path(), path)) return doc.get();
+	}
+	return nullptr;
+}
+
+Document* DocumentManager::current() const {
+	const Pane& pane = panes_[static_cast<size_t>(active_pane_)];
+	const int index = Rtab_view_get_active(pane.tabs);
+	if (index < 0) return nullptr;
+	return find_editor(Rtab_view_get_tab(pane.tabs, index));
+}
+
+bool DocumentManager::any_modified() const {
+	return std::any_of(docs_.begin(), docs_.end(), [](const auto& doc) { return doc->modified(); });
+}
+
+void DocumentManager::update_title(Document& doc) {
+	const std::string title = doc.title();
+	Rtab_view_set_tab_title(panes_[static_cast<size_t>(doc.pane())].tabs, doc.editor(), title.c_str());
+}
+
+// ---------------------------------------------------------------------------
+//  Editor callbacks
+// ---------------------------------------------------------------------------
+
+void DocumentManager::after_typing() {
+	app_.outline().refresh();
+	app_.find().refresh_highlights(); // search results follow the edit
+	if (Document* doc = current()) {
+		app_.lsp().did_change(*doc);
+		app_.git().gutter().document_changed(*doc); // changed-line marks
+	}
+}
+
+void DocumentManager::on_changed(Rid editor, void* user_data) {
+	auto* self = static_cast<DocumentManager*>(user_data);
+	Document* doc = self->find_editor(editor);
+	if (!doc || self->loading_) return;
+	if (!doc->modified()) {
+		doc->set_modified(true);
+		self->update_title(*doc);
+		self->app_.refresh_chrome();
+	}
+	// once typing pauses, not once per key
+	self->typing_timer_.start(0.35, false, [self] { self->after_typing(); });
+}
+
+int DocumentManager::on_editor_event(Rid editor, const REvent* event, void* user_data) {
+	auto* self = static_cast<DocumentManager*>(user_data);
+	Document* doc = self->find_editor(editor);
+	if (doc && event->type == R_EVENT_MOUSE_DOWN && doc->pane() != self->active_pane_) self->focus_pane(doc->pane());
+	// Mod+click (Cmd on macOS, Ctrl elsewhere): go to definition; Mod+Alt+click: implementation.
+	// The press moved the caret to the word; the release jumps (after Raven is done with it).
+#ifdef __APPLE__
+	constexpr Ruint kJumpMod = R_MOD_SUPER;
+#else
+	constexpr Ruint kJumpMod = R_MOD_CTRL;
+#endif
+	if (doc && event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT) {
+		self->jump_click_ = (event->modifiers & kJumpMod) && !(event->modifiers & R_MOD_SHIFT) ? editor : R_INVALID_ID;
+	}
+	// once per click: the release can reach the editor more than once (bubbling)
+	if (doc && event->type == R_EVENT_MOUSE_UP && event->button == R_MOUSE_LEFT && self->jump_click_ == editor) {
+		self->jump_click_ = R_INVALID_ID;
+		const bool implementation = (event->modifiers & R_MOD_ALT) != 0;
+		EditorApp* app = &self->app_;
+		post_ui([app, implementation] { app->commands().run(implementation ? "lsp.implementation" : "outline.goto_definition"); });
+		return R_FALSE;
+	}
+	if (event->type != R_EVENT_KEY_DOWN && event->type != R_EVENT_TEXT) return R_FALSE;
+	return doc && self->app_.keymap().editor_event(*doc, *event) ? R_TRUE : R_FALSE;
+}
+
+void DocumentManager::on_zoom(Rid, float zoom, void* user_data) {
+	auto* self = static_cast<DocumentManager*>(user_data);
+	self->app_.config().zoom = zoom;
+	self->apply_options();
+}
+
+void DocumentManager::apply_options(Document& doc) {
+	const Config& c = app_.config();
+	const Rid e = doc.editor();
+	Rtext_editor_set_line_numbers(e, c.line_numbers);
+	Rtext_editor_set_word_wrap(e, c.word_wrap);
+	Rtext_editor_set_tab_size(e, c.tab_size);
+	Rtext_editor_set_tab_inserts_spaces(e, c.use_spaces);
+	Rtext_editor_set_zoomable(e, R_TRUE);
+	if (Rid font = app_.code_font(); font != R_INVALID_ID) Rtext_editor_set_font(e, font, c.font_size);
+	if (c.zoom > 0.0f && Rtext_editor_get_zoom(e) != c.zoom) Rtext_editor_set_zoom(e, c.zoom);
+}
+
+void DocumentManager::apply_options() {
+	for (auto& doc : docs_) apply_options(*doc);
+}
+
+// ---------------------------------------------------------------------------
+//  Creating and opening
+// ---------------------------------------------------------------------------
+
+Document* DocumentManager::create(int pane, std::string_view text, int untitled_number) {
+	auto doc = std::make_unique<Document>(pane, untitled_number);
+	++loading_;
+	if (!text.empty()) doc->set_text(text);
+	--loading_;
+	apply_options(*doc);
+	Rtext_editor_set_changed_callback(doc->editor(), &DocumentManager::on_changed, this);
+	Rtext_editor_set_zoom_callback(doc->editor(), &DocumentManager::on_zoom, this);
+	Rwidget_set_event_callback(doc->editor(), &DocumentManager::on_editor_event, this);
+	const std::string title = doc->title();
+	Rtab_view_add_tab(panes_[static_cast<size_t>(pane)].tabs, title.c_str(), doc->editor());
+	docs_.push_back(std::move(doc));
+	return docs_.back().get();
+}
+
+void DocumentManager::show(Document& doc) {
+	if (doc.pane() != active_pane_) focus_pane(doc.pane());
+	Rtab_view_show_tab(panes_[static_cast<size_t>(doc.pane())].tabs, doc.editor());
+	doc.focus();
+	app_.refresh_chrome();
+	app_.outline().refresh();
+}
+
+Document* DocumentManager::create_untitled() {
+	Document* doc = create(active_pane_, {}, ++untitled_counter_);
+	show(*doc);
+	return doc;
+}
+
+Document* DocumentManager::open(const fs::path& requested) {
+	std::error_code error;
+	fs::path path = fs::weakly_canonical(requested, error);
+	if (error) path = requested;
+	if (Document* doc = find_path(path)) {
+		show(*doc);
+		return doc;
+	}
+	if (fs::is_directory(path, error)) {
+		app_.workspace().open_folder(path);
+		return nullptr;
+	}
+	const auto size = fs::file_size(path, error);
+	const int limit = app_.config().max_file_size_kb;
+	if (!error && limit > 0 && size > static_cast<std::uintmax_t>(limit) * 1024u) {
+		app_.status("{} is larger than max_file_size_kb ({} KB).", path.filename().string(), limit);
+		return nullptr;
+	}
+	std::string text;
+	if (!files::read(path, text)) {
+		app_.status("Cannot read {}", files::generic(path));
+		return nullptr;
+	}
+	Document* doc = create(active_pane_, text);
+	doc->set_path(path);
+	doc->remember_disk_state();
+	update_title(*doc);
+	show(*doc);
+	app_.workspace().touch_recent(path);
+	notify_opened(*doc);
+	app_.status("Opened {}", app_.workspace().relative(path));
+	return doc;
+}
+
+Document* DocumentManager::open_at(const fs::path& path, TextPos pos, int length) {
+	app_.outline().jump_push();
+	Document* doc = open(path);
+	if (!doc) return nullptr;
+	if (length > 0) doc->select(pos, { pos.line, pos.column + length });
+	else doc->set_cursor(pos);
+	doc->scroll_to_line(pos.line);
+	doc->focus();
+	return doc;
+}
+
+void DocumentManager::reload_from_disk(Document& doc) {
+	std::string text;
+	if (doc.untitled() || !files::read(doc.path(), text)) return;
+	const TextPos pos = doc.cursor();
+	++loading_;
+	doc.set_text(text);
+	--loading_;
+	doc.set_cursor(pos);
+	doc.remember_disk_state();
+	doc.set_modified(false);
+	update_title(doc);
+	app_.outline().refresh();
+	app_.lsp().did_change(doc);
+	app_.git().gutter().document_changed(doc);
+}
+
+void DocumentManager::reload_changed() {
+	int reloaded = 0;
+	std::string conflict;
+	for (const auto& doc : docs_) {
+		if (doc->untitled() || !doc->changed_on_disk()) continue;
+		if (doc->modified()) {
+			conflict = doc->name();
+			doc->remember_disk_state(); // warn once per change
+			continue;
+		}
+		reload_from_disk(*doc);
+		++reloaded;
+	}
+	if (!conflict.empty()) app_.status("{} changed on disk and has unsaved edits (File: Reload to take the disk version)", conflict);
+	else if (reloaded == 1) app_.status("Reloaded a file changed on disk");
+	else if (reloaded > 1) app_.status("Reloaded {} files changed on disk", reloaded);
+}
+
+// ---------------------------------------------------------------------------
+//  Saving and closing
+// ---------------------------------------------------------------------------
+
+bool DocumentManager::save(Document* doc, bool ask) {
+	if (!doc) return false;
+	fs::path target = doc->path();
+	if (ask || target.empty()) {
+		RFileDialogDesc desc{};
+		const std::string name = doc->untitled() ? doc->name() + ".txt" : doc->name();
+		const std::string folder = files::generic(app_.workspace().folder());
+		desc.parent = app_.window();
+		desc.title = "Save as";
+		desc.file_name = name.c_str();
+		desc.directory = folder.empty() ? nullptr : folder.c_str();
+		desc.filters = kFilters;
+		desc.filter_count = 2;
+		const char* chosen = Rfile_dialog_save(&desc);
+		if (!chosen) return false;
+		target = chosen;
+	}
+	if (!files::write(target, doc->text())) {
+		app_.status("Cannot write {}", files::generic(target));
+		return false;
+	}
+	if (target != doc->path()) {
+		doc->set_path(target);
+		app_.workspace().touch_recent(target);
+		notify_opened(*doc);
+	}
+	doc->remember_disk_state();
+	doc->set_modified(false);
+	update_title(*doc);
+	app_.lsp().did_save(*doc);
+	app_.git().refresh();
+	app_.refresh_chrome();
+	app_.status("Saved {}", app_.workspace().relative(target));
+	return true;
+}
+
+bool DocumentManager::save_all() {
+	bool ok = true;
+	for (auto& doc : docs_) {
+		if (doc->modified() && !doc->untitled()) ok &= save(doc.get(), false);
+	}
+	return ok;
+}
+
+bool DocumentManager::confirm_close(Document& doc) {
+	if (!doc.modified()) return true;
+	const std::string text = "Save the changes to " + doc.name() + "?";
+	const RMessageResult result = Rmessage_box(app_.window(), "Unsaved changes", text.c_str(), R_MESSAGE_YES_NO_CANCEL);
+	if (result == R_MESSAGE_RESULT_YES) return save(&doc, false);
+	return result == R_MESSAGE_RESULT_NO;
+}
+
+void DocumentManager::forget(Document& doc) {
+	app_.lsp().did_close(doc);
+	std::erase_if(docs_, [&](const auto& d) { return d.get() == &doc; });
+}
+
+bool DocumentManager::close(Document* doc) {
+	if (!doc || !confirm_close(*doc)) return false;
+	Rwidget_destroy(doc->editor());
+	forget(*doc);
+	app_.refresh_chrome();
+	app_.outline().refresh();
+	return true;
+}
+
+bool DocumentManager::close_all() {
+	while (!docs_.empty()) {
+		if (!close(docs_.back().get())) return false;
+	}
+	return true;
+}
+
+int DocumentManager::on_tab_close(Rid, int, Rid content, void* user_data) {
+	auto* self = static_cast<DocumentManager*>(user_data);
+	Document* doc = self->find_editor(content);
+	if (!doc) return R_TRUE;
+	if (!self->confirm_close(*doc)) return R_FALSE;
+	self->forget(*doc);
+	// the tab view deletes the page after this returns
+	post_ui([self] {
+		self->app_.refresh_chrome();
+		self->app_.outline().refresh();
+	});
+	return R_TRUE;
+}
+
+void DocumentManager::on_tab_changed(Rid tab_view, int, void* user_data) {
+	auto* self = static_cast<DocumentManager*>(user_data);
+	if (self->loading_) return;
+	for (int i = 0; i < kPanes; ++i) {
+		if (self->panes_[static_cast<size_t>(i)].tabs == tab_view) self->active_pane_ = i;
+	}
+	self->app_.refresh_chrome();
+	self->app_.outline().refresh();
+}
+
+// ---------------------------------------------------------------------------
+//  Panes and tabs
+// ---------------------------------------------------------------------------
+
+void DocumentManager::focus_pane(int pane) {
+	if (pane < 0 || pane >= kPanes || (pane == 1 && !split_visible_)) return;
+	active_pane_ = pane;
+	if (Document* doc = current()) doc->focus();
+	app_.refresh_chrome();
+	app_.outline().refresh();
+}
+
+void DocumentManager::toggle_split() {
+	if (!split_visible_) {
+		Document* front = current();
+		split_visible_ = true;
+		set_visible(panes_[1].box, true);
+		active_pane_ = 1;
+		// the new pane starts with a second view of the file in front (Odin: Ctrl+W)
+		if (front && !front->untitled()) {
+			Document* copy = create(1, front->text());
+			copy->set_path(front->path());
+			copy->set_modified(front->modified());
+			copy->remember_disk_state();
+			update_title(*copy);
+			show(*copy);
+		}
+		app_.status("Split editor.");
+	} else {
+		// fold the second pane: its tabs move back to the first
+		std::vector<Document*> moving;
+		for (auto& doc : docs_) {
+			if (doc->pane() == 1) moving.push_back(doc.get());
+		}
+		for (Document* doc : moving) {
+			Document* twin = nullptr;
+			for (auto& other : docs_) {
+				if (other.get() != doc && other->pane() == 0 && !doc->untitled() && files::same_path(other->path(), doc->path())) twin = other.get();
+			}
+			if (twin && !doc->modified()) {
+				Rwidget_destroy(doc->editor());
+				forget(*doc);
+				continue;
+			}
+			Rwidget_remove_child(panes_[1].tabs, doc->editor());
+			doc->set_pane(0);
+			const std::string title = doc->title();
+			Rtab_view_add_tab(panes_[0].tabs, title.c_str(), doc->editor());
+		}
+		split_visible_ = false;
+		set_visible(panes_[1].box, false);
+		active_pane_ = 0;
+		app_.status("Closed the split.");
+	}
+	app_.refresh_chrome();
+}
+
+void DocumentManager::cycle_tabs(int step) {
+	const Pane& pane = panes_[static_cast<size_t>(active_pane_)];
+	const int count = Rtab_view_get_tab_count(pane.tabs);
+	if (count <= 1) return;
+	const int index = ((Rtab_view_get_active(pane.tabs) + step) % count + count) % count;
+	Rtab_view_set_active(pane.tabs, index);
+	if (Document* doc = current()) doc->focus();
+}
+
+void DocumentManager::path_renamed(const fs::path& from, const fs::path* to) {
+	const std::string prefix = files::generic(from);
+	for (auto& doc : docs_) {
+		if (doc->untitled()) continue;
+		const std::string path = files::generic(doc->path());
+		if (path.compare(0, prefix.size(), prefix) != 0 || (path.size() > prefix.size() && path[prefix.size()] != '/')) continue;
+		if (to) {
+			// the server knew it by its old URI
+			app_.lsp().did_close(*doc);
+			doc->set_path(fs::path(files::generic(*to) + path.substr(prefix.size())));
+			notify_opened(*doc);
+		} else {
+			doc->set_modified(true); // deleted: the text stays, unsaved
+		}
+		update_title(*doc);
+	}
+	app_.refresh_chrome();
+}
+
+// ---------------------------------------------------------------------------
+//  Editing commands (Odin keys: Ctrl+D delete line, Shift+Alt+Up/Down move)
+// ---------------------------------------------------------------------------
+
+void DocumentManager::delete_line() {
+	Document* doc = current();
+	if (!doc) return;
+	TextRange range;
+	if (!doc->selection(range)) range.from = range.to = doc->cursor();
+	const int first = range.from.line, last = range.to.line, count = doc->line_count();
+	if (last + 1 < count) doc->replace({ { first, 0 }, { last + 1, 0 } }, "");
+	else if (first > 0) doc->replace({ { first - 1, static_cast<int>(doc->line(first - 1).size()) }, { last, static_cast<int>(doc->line(last).size()) } }, "");
+	else doc->replace({ { 0, 0 }, { last, static_cast<int>(doc->line(last).size()) } }, "");
+	doc->set_cursor({ std::min(first, doc->line_count() - 1), 0 });
+}
+
+void DocumentManager::move_lines(int direction) {
+	Document* doc = current();
+	if (!doc) return;
+	const TextPos caret = doc->cursor();
+	TextRange range;
+	const bool has_selection = doc->selection(range);
+	if (!has_selection) range.from = range.to = caret;
+	else if (range.to.column == 0 && range.to.line > range.from.line) range.to.line--;
+	const int first = range.from.line, last = range.to.line, count = doc->line_count();
+	if ((direction < 0 && first == 0) || (direction > 0 && last + 1 >= count)) return;
+	const int a = direction < 0 ? first - 1 : first;
+	const int b = direction < 0 ? last : last + 1;
+	std::string block;
+	auto append = [&](int line, bool newline) {
+		block += doc->line(line);
+		if (newline) block += '\n';
+	};
+	if (direction < 0) {
+		for (int i = first; i <= last; ++i) append(i, true);
+		append(a, false);
+	} else {
+		append(b, true);
+		for (int i = first; i <= last; ++i) append(i, i < last);
+	}
+	doc->replace({ { a, 0 }, { b, static_cast<int>(doc->line(b).size()) } }, block);
+	if (has_selection) doc->select({ first + direction, 0 }, { last + direction + 1, 0 });
+	else doc->set_cursor({ caret.line + direction, caret.column });
+}
+
+void DocumentManager::zoom(float factor) {
+	float& z = app_.config().zoom;
+	z = factor == 0.0f ? 1.0f : std::clamp((z > 0.0f ? z : 1.0f) * factor, 0.5f, 3.0f);
+	apply_options();
+}
+
+void DocumentManager::open_dialog() {
+	RFileDialogDesc desc{};
+	const std::string folder = files::generic(app_.workspace().folder());
+	desc.parent = app_.window();
+	desc.title = "Open files";
+	desc.directory = folder.empty() ? nullptr : folder.c_str();
+	desc.filters = kFilters;
+	desc.filter_count = 2;
+	desc.flags = R_FILE_DIALOG_MULTIPLE;
+	if (!Rfile_dialog_open(&desc)) return;
+	std::vector<std::string> chosen;
+	for (int i = 0; i < Rfile_dialog_get_result_count(); ++i) chosen.emplace_back(Rfile_dialog_get_result(i));
+	for (const auto& path : chosen) open(path);
+}
+
+void DocumentManager::init() {
+	static const char* const names[kPanes][6] = {
+		{ "pane0", "pane0.tabs", "pane0.state", "pane0.info", "pane0.cursors", "pane0.mode" },
+		{ "pane1", "pane1.tabs", "pane1.state", "pane1.info", "pane1.cursors", "pane1.mode" },
+	};
+	for (int i = 0; i < kPanes; ++i) {
+		Pane& pane = panes_[static_cast<size_t>(i)];
+		pane.box = app_.widget(names[i][0]);
+		pane.tabs = app_.widget(names[i][1]);
+		pane.state = app_.widget(names[i][2]);
+		pane.info = app_.widget(names[i][3]);
+		pane.cursors = app_.widget(names[i][4]);
+		pane.mode = app_.widget(names[i][5]);
+		Rtab_view_set_close_callback(pane.tabs, &DocumentManager::on_tab_close, this);
+		Rtab_view_set_changed_callback(pane.tabs, &DocumentManager::on_tab_changed, this);
+	}
+
+	auto& c = app_.commands();
+	auto with_doc = [this](void (*fn)(Document&)) {
+		return [this, fn] {
+			if (Document* doc = current()) fn(*doc);
+		};
+	};
+	c.add("file.new", "New File", "Mod+N", [this] { create_untitled(); });
+	c.add("file.open", "Open File...", "Mod+Alt+P", [this] { open_dialog(); });
+	c.add("file.save", "Save", "Mod+S", [this] { save(current(), false); });
+	c.add("file.save_as", "Save As...", "Mod+Shift+S", [this] { save(current(), true); });
+	c.add("file.save_all", "Save All", "Mod+Alt+S", [this] { save_all(); });
+	c.add("file.close", "Close Tab", "Mod+F4", [this] { close(current()); });
+	c.add("file.reload", "Reload File From Disk", "", [this] {
+		Document* doc = current();
+		if (!doc || doc->untitled()) return;
+		if (doc->modified() && Rmessage_box(app_.window(), "Reload", "Discard the changes and read the file again?", R_MESSAGE_OK_CANCEL) != R_MESSAGE_RESULT_OK) return;
+		reload_from_disk(*doc);
+	});
+	c.add("file.copy_path", "Copy Path", "", [this] {
+		if (Document* doc = current(); doc && !doc->untitled()) {
+			Rclipboard_set_text(files::generic(doc->path()).c_str());
+			app_.status("Copied {}", files::generic(doc->path()));
+		}
+	});
+	c.add("tab.next", "Next Tab", "Mod+PgDn", [this] { cycle_tabs(1); });
+	c.add("tab.prev", "Previous Tab", "Mod+PgUp", [this] { cycle_tabs(-1); });
+	c.add("pane.split", "Split Vertical", "Mod+W", [this] { toggle_split(); });
+	c.add("pane.close", "Close Split", "Mod+Shift+W", [this] { if (split_visible_) toggle_split(); });
+	c.add("pane.next", "Next Pane", "Mod+O", [this] { if (split_visible_) focus_pane(1 - active_pane_); });
+	c.add("view.numbers", "Toggle Line Numbers", "Mod+Shift+L", [this] {
+		app_.config().line_numbers = !app_.config().line_numbers;
+		apply_options();
+	});
+	c.add("view.wrap", "Toggle Word Wrap", "Alt+Z", [this] {
+		app_.config().word_wrap = !app_.config().word_wrap;
+		apply_options();
+	});
+	c.add("view.zoom_in", "Zoom In", "Mod+=", [this] { zoom(1.1f); });
+	c.add("view.zoom_out", "Zoom Out", "Mod+-", [this] { zoom(1.0f / 1.1f); });
+	c.add("view.zoom_reset", "Reset Zoom", "Mod+0", [this] { zoom(0.0f); });
+	c.add("view.markdown", "Toggle Markdown Preview", "Mod+Shift+V", with_doc([](Document& d) {
+		Rtext_editor_set_markdown(d.editor(), !Rtext_editor_get_markdown(d.editor()));
+	}));
+	c.add("edit.delete_line", "Delete Line", "Mod+D", [this] { delete_line(); });
+	c.add("edit.move_up", "Move Line Up", "Shift+Alt+Up", [this] { move_lines(-1); });
+	c.add("edit.move_down", "Move Line Down", "Shift+Alt+Down", [this] { move_lines(1); });
+	c.add("edit.undo", "Undo", "", with_doc([](Document& d) { Rtext_editor_undo(d.editor()); }));
+	c.add("edit.redo", "Redo", "", with_doc([](Document& d) { Rtext_editor_redo(d.editor()); }));
+	c.add("edit.select_all", "Select All", "", with_doc([](Document& d) { Rtext_editor_select_all(d.editor()); }));
+	c.add("edit.complete", "Trigger Completion", "Ctrl+Space", with_doc([](Document& d) { Rtext_editor_show_completions(d.editor()); }));
+}
+
+void DocumentManager::notify_opened(Document& doc) {
+	app_.lsp().did_open(doc);
+	app_.git().gutter().document_changed(doc);
+	for (const auto& listener : opened_listeners_) listener(doc);
+}
+
+// ---------------------------------------------------------------------------
+//  Mod + hover: the word under the pointer as a link
+// ---------------------------------------------------------------------------
+
+namespace {
+#ifdef __APPLE__
+constexpr Ruint kLinkMod = R_MOD_SUPER;
+#else
+constexpr Ruint kLinkMod = R_MOD_CTRL;
+#endif
+
+bool is_ident(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || static_cast<unsigned char>(c) >= 0x80; }
+} // namespace
+
+void DocumentManager::link_hover(const REvent& event) {
+	switch (event.type) {
+	case R_EVENT_MOUSE_MOVE: {
+		// which editor is under the pointer (the target is the deepest widget there)
+		hover_editor_ = find_editor(event.target) ? event.target : R_INVALID_ID;
+		hover_x_ = event.x;
+		hover_y_ = event.y;
+		show_link((event.modifiers & kLinkMod) && !(event.modifiers & R_MOD_SHIFT));
+		break;
+	}
+	case R_EVENT_KEY_DOWN:
+	case R_EVENT_KEY_UP:
+		show_link((event.modifiers & kLinkMod) && !(event.modifiers & R_MOD_SHIFT) && event.type == R_EVENT_KEY_DOWN &&
+			(event.key == R_KEY_LEFT_SUPER || event.key == R_KEY_RIGHT_SUPER || event.key == R_KEY_LEFT_CTRL || event.key == R_KEY_RIGHT_CTRL));
+		break;
+	case R_EVENT_MOUSE_LEAVE:
+		if (event.target == hover_editor_) hover_editor_ = R_INVALID_ID;
+		show_link(false);
+		break;
+	default: break;
+	}
+}
+
+void DocumentManager::show_link(bool mod_down) {
+	auto clear = [this] {
+		if (link_editor_ != R_INVALID_ID && Rwidget_is_valid(link_editor_)) {
+			Rtext_editor_set_link(link_editor_, -1, 0, 0);
+			Rwidget_set_cursor(link_editor_, R_CURSOR_IBEAM);
+		}
+		link_editor_ = R_INVALID_ID;
+	};
+	if (!mod_down || hover_editor_ == R_INVALID_ID || !Rwidget_is_valid(hover_editor_)) {
+		clear();
+		return;
+	}
+	float x = 0, y = 0, w = 0, h = 0;
+	Rwidget_get_rect(hover_editor_, &x, &y, &w, &h);
+	int line = 0, column = 0;
+	if (!Rtext_editor_get_position_at(hover_editor_, hover_x_ - x, hover_y_ - y, &line, &column)) {
+		clear();
+		return;
+	}
+	const char* text = Rtext_editor_get_line(hover_editor_, line);
+	const std::string_view l = text ? text : "";
+	int from = std::min(column, static_cast<int>(l.size())), to = from;
+	while (from > 0 && is_ident(l[static_cast<size_t>(from - 1)])) --from;
+	while (to < static_cast<int>(l.size()) && is_ident(l[static_cast<size_t>(to)])) ++to;
+	if (to <= from || std::isdigit(static_cast<unsigned char>(l[static_cast<size_t>(from)]))) {
+		clear();
+		return;
+	}
+	if (link_editor_ != hover_editor_) clear();
+	link_editor_ = hover_editor_;
+	Rtext_editor_set_link(hover_editor_, line, from, to);
+	Rwidget_set_cursor(hover_editor_, R_CURSOR_HAND);
+}
+
+} // namespace ed

@@ -1,0 +1,333 @@
+#include "app/editor_app.hpp"
+
+#include "app/layout.hpp"
+#include "app/session.hpp"
+#include "app/status_bar.hpp"
+#include "claude/claude_sessions.hpp"
+#include "core/draggable.hpp"
+#include "core/assets.hpp"
+#include "core/environment.hpp"
+#include "core/files.hpp"
+#include "debug/debugger.hpp"
+#include "editor/document_manager.hpp"
+#include "editor/keymap.hpp"
+#include "features/find_widget.hpp"
+#include "features/global_search.hpp"
+#include "features/outline.hpp"
+#include "features/palette.hpp"
+#include "git/git.hpp"
+#include "lsp/lsp_manager.hpp"
+#include "terminal/terminal_panel.hpp"
+#include "workspace/explorer.hpp"
+#include "workspace/workspace.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace ed {
+
+namespace {
+
+void on_raven_error(RError code, RSeverity severity, const char* detail) {
+	std::fprintf(stderr, "[Raven] %s (%s): %s\n", Rerror_to_string(code), Rseverity_to_string(severity), detail);
+}
+
+} // namespace
+
+EditorApp::EditorApp() = default;
+EditorApp::~EditorApp() = default;
+
+Rid EditorApp::widget(const char* name) const { return find_widget(window_, name); }
+
+void EditorApp::status(const std::string& text) {
+	if (status_bar_) status_bar_->set_message(text);
+}
+
+void EditorApp::refresh_chrome() {
+	if (status_bar_) status_bar_->refresh();
+}
+
+void EditorApp::quit() {
+	session_->save();
+	if (!docs_->close_all()) return;
+	Rquit(0);
+}
+
+void EditorApp::find_paths() {
+	const fs::path exe = files::executable_dir();
+	std::error_code error;
+#ifdef EDITOR_UI_DIR
+	// Debug builds read the interface from the source tree: saving it reloads the window
+	if (fs::is_directory(EDITOR_UI_DIR, error)) {
+		ui_dir_ = EDITOR_UI_DIR;
+		return;
+	}
+#endif
+	// the copy compiled into the executable, mounted where a ui/ folder beside it would be
+	ui_dir_ = exe / "ui";
+	embedded_ui_ = true; // mounted once Raven runs
+}
+
+void EditorApp::load_theme_and_fonts() {
+	const std::string theme_path = files::generic(ui_dir_ / "themes" / "obsidian_glass.xml");
+	if (Rtheme_load(theme_path.c_str())) Rtheme_use(config_.theme.c_str());
+
+	// the code font of the design (JetBrains Mono) when installed, else the bundled Fira Code
+	std::vector<fs::path> candidates;
+	if (!config_.font_path.empty()) candidates.emplace_back(config_.font_path);
+#ifdef __APPLE__
+	candidates.push_back(files::home() / "Library/Fonts/JetBrainsMonoNerdFont-Regular.ttf");
+	candidates.push_back(files::home() / "Library/Fonts/JetBrainsMono-Regular.ttf");
+	candidates.emplace_back("/Library/Fonts/JetBrainsMono-Regular.ttf");
+#elif defined(_WIN32)
+	if (const char* local = std::getenv("LOCALAPPDATA")) candidates.push_back(fs::path(local) / "Microsoft/Windows/Fonts/JetBrainsMono-Regular.ttf");
+	candidates.emplace_back("C:/Windows/Fonts/JetBrainsMono-Regular.ttf");
+#else
+	candidates.push_back(files::home() / ".local/share/fonts/JetBrainsMono-Regular.ttf");
+	candidates.emplace_back("/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf");
+	candidates.emplace_back("/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf");
+#endif
+	candidates.push_back(ui_dir_ / "fonts" / "FiraCode-Regular.ttf");
+	std::error_code error;
+	for (const auto& path : candidates) {
+		if (!assets::exists(path)) continue;
+		code_font_ = Rfont_create_from_file(files::generic(path).c_str());
+		if (code_font_ != R_INVALID_ID) break;
+	}
+	if (code_font_ == R_INVALID_ID) code_font_ = Rfont_get_monospace();
+
+	// symbols missing from the UI and code fonts (⌘ ⇧ ⌥ ↵ ↑↓ …)
+	const fs::path symbols[] = {
+#ifdef __APPLE__
+		"/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+#elif defined(_WIN32)
+		"C:/Windows/Fonts/seguisym.ttf",
+#else
+		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+		"/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+#endif
+	};
+	for (const auto& path : symbols) {
+		if (!fs::exists(path, error)) continue;
+		const Rid fallback = Rfont_create_from_file(files::generic(path).c_str());
+		if (fallback == R_INVALID_ID) continue;
+		Rfont_set_fallback(Rfont_get_default(), fallback);
+		if (code_font_ != Rfont_get_default()) Rfont_set_fallback(code_font_, fallback);
+		break;
+	}
+
+	icons_.load(ui_dir_ / "icons");
+}
+
+void EditorApp::register_commands() {
+	commands_.add("file.quit", "Exit", "Mod+Q", [this] { quit(); });
+	commands_.add("settings.open", "Open Settings (editor.toml)", "Mod+,", [this] {
+		Config::write_default(config_);
+		docs_->open(Config::user_file());
+	});
+	auto theme = [this](const char* name) {
+		return [this, name] {
+			Rtheme_use(name);
+			config_.theme = name;
+		};
+	};
+	commands_.add("theme.obsidian", "Theme: Obsidian Glass", "", theme("ObsidianGlass"));
+	commands_.add("theme.dark", "Theme: Raven Dark", "", theme("RavenDark"));
+	commands_.add("theme.light", "Theme: Raven Light", "", theme("RavenLight"));
+	commands_.add("theme.glass", "Theme: Raven Glass Dark", "", theme("RavenGlassDark"));
+}
+
+int EditorApp::on_close(Rid, void* user_data) {
+	auto* self = static_cast<EditorApp*>(user_data);
+	self->session_->save();
+	if (!self->docs_->close_all()) return R_FALSE;
+	Rquit(0);
+	return R_TRUE;
+}
+
+int EditorApp::on_drop(Rid, const RDropEvent* event, void* user_data) {
+	auto* self = static_cast<EditorApp*>(user_data);
+	if (event->phase != R_DROP_DROPPED) return event->path_count > 0 ? R_TRUE : R_FALSE;
+	std::error_code error;
+	for (int i = 0; i < event->path_count; ++i) {
+		const fs::path path = event->paths[i];
+		if (fs::is_directory(path, error)) self->workspace_->open_folder(path);
+		else self->docs_->open(path);
+	}
+	return R_TRUE;
+}
+
+// Once per drawn frame; frames happen only on events, so this costs nothing at rest.
+// macOS gives arrows, Home/End, F-keys... a character in the private use area
+// (NSUpArrowFunctionKey = U+F700...) and Raven passes it on as typed text: text
+// fields would insert it.
+int EditorApp::on_window_event(Rid, const REvent* event, void* user_data) {
+	if (Draggable::on_window_event(*event)) return R_TRUE; // a panel dragged by its header
+	// Cmd / Ctrl held over a word: it shows as a link (Mod+click goes to its definition)
+	if (auto* app = static_cast<EditorApp*>(user_data); app && app->docs_) app->docs_->link_hover(*event);
+	if (event->type != R_EVENT_TEXT) return R_FALSE;
+	const unsigned cp = event->codepoint;
+	return cp >= 0xF700 && cp <= 0xF8FF ? R_TRUE : R_FALSE;
+}
+
+void EditorApp::on_frame(double, void* user_data) {
+	auto* app = static_cast<EditorApp*>(user_data);
+	app->status_bar_->refresh_position();
+	// back from another program: what it changed on disk shows up (no polling)
+	const bool active = Rwindow_is_active(app->window_) != 0;
+	if (active && !app->window_active_) {
+		app->docs_->reload_changed();
+		app->git_->refresh();
+	}
+	app->window_active_ = active;
+}
+
+// EDITOR_FRAMES=N [EDITOR_CAPTURE=shot.ppm]: renders N frames, saves the last, exits (CI, screenshots).
+int EditorApp::run_automated(int frames) {
+	// EDITOR_RUN="cmd.a,cmd.b": commands run halfway through (tests drive the UI this way);
+	// "wait" in the list holds the rest back 30 frames (for what loads asynchronously),
+	// "type:text" types into the focused field, "key:Enter" presses a key, "move:x:y" / "down" / "up" drive the mouse
+	const char* run = std::getenv("EDITOR_RUN");
+	std::string_view list = run ? std::string_view(run) : std::string_view();
+	int next_run = frames / 2;
+	for (int i = 0; i < frames && Ris_running(); ++i) {
+		while (!list.empty() && i >= next_run) {
+			const size_t comma = list.find(',');
+			const std::string_view command = list.substr(0, comma);
+			list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
+			if (command == "wait") next_run = i + 30;
+			else if (command.starts_with("type:")) Rwindow_inject_text(window_, std::string(command.substr(5)).c_str()); // into the focused field
+			else if (command.starts_with("move:")) { // move:x:y, the pointer in window units
+				const std::string args(command.substr(5));
+				const size_t colon = args.find(':');
+				Rwindow_inject_mouse_move(window_, std::strtof(args.c_str(), nullptr),
+					colon == std::string::npos ? 0.0f : std::strtof(args.c_str() + colon + 1, nullptr));
+			} else if (command == "down" || command == "up") Rwindow_inject_mouse_button(window_, R_MOUSE_LEFT, command == "down");
+			else if (command == "hold:Mod" || command == "release:Mod") { // a modifier held across clicks (Mod+click)
+#ifdef __APPLE__
+				Rwindow_inject_key(window_, R_KEY_LEFT_SUPER, command == "hold:Mod", command == "hold:Mod" ? R_MOD_SUPER : 0);
+#else
+				Rwindow_inject_key(window_, R_KEY_LEFT_CTRL, command == "hold:Mod", command == "hold:Mod" ? R_MOD_CTRL : 0);
+#endif
+			}
+			else if (command.starts_with("key:")) { // key:Enter, key:Shift+Enter (the names of the keymap)
+				RKey key;
+				Ruint modifiers;
+				if (CommandRegistry::parse(command.substr(4), key, modifiers)) {
+					Rwindow_inject_key(window_, key, R_TRUE, modifiers);
+					Rwindow_inject_key(window_, key, R_FALSE, modifiers);
+				}
+			}
+			else commands_.run(command);
+		}
+		Rwindow_request_redraw(window_);
+		Rwait_frame(0.01);
+	}
+	if (const char* capture = std::getenv("EDITOR_CAPTURE")) {
+		int width = 0, height = 0;
+		if (uint8_t* pixels = Rwindow_capture(window_, &width, &height)) {
+			if (FILE* file = std::fopen(capture, "wb")) {
+				std::fprintf(file, "P6\n%d %d\n255\n", width, height);
+				for (int p = 0; p < width * height; ++p) std::fwrite(pixels + p * 4, 1, 3, file);
+				std::fclose(file);
+			}
+			Rpixels_free(pixels);
+		}
+	}
+	RFrameStats stats{};
+	Rwindow_get_frame_stats(window_, &stats);
+	std::printf("last frame: %u widgets, %u draw calls, paint %.2f ms, render %.2f ms\n", stats.widget_count, stats.draw_call_count,
+		stats.paint_ms, stats.render_ms);
+	return 0;
+}
+
+int EditorApp::run(int argc, char** argv) {
+	find_paths();
+	config_.load_file(Config::user_file());
+
+	environment::prepare(); // PATH of the login shell, the Vulkan library on macOS
+
+	RInitDesc desc{};
+	desc.backend = R_BACKEND_VULKAN;
+	desc.app_name = "custom_editor";
+	Rerror_set_callback(on_raven_error);
+	if (!Rinit_ex(&desc)) {
+		environment::fatal("Custom Editor cannot start: no Vulkan driver was found.\n\n"
+#ifdef _WIN32
+			"Install or update the graphics driver (NVIDIA, AMD or Intel): Vulkan comes with it."
+#elif defined(__APPLE__)
+			"Install MoltenVK (brew install molten-vk) or use the .app, which carries it."
+#else
+			"Install the Vulkan loader and driver of your GPU (e.g. libvulkan1 mesa-vulkan-drivers)."
+#endif
+		);
+		return 1;
+	}
+	if (embedded_ui_) assets::mount(ui_dir_);
+	load_theme_and_fonts();
+
+	const std::string layout = files::generic(ui_dir_ / "workspace.xml");
+	window_ = Rwindow_create_from_xml_file(layout.c_str());
+	if (window_ == R_INVALID_ID) {
+		Rshutdown();
+		return 1;
+	}
+
+	layout_ = std::make_unique<Layout>(*this);
+	status_bar_ = std::make_unique<StatusBar>(*this);
+	keymap_ = std::make_unique<Keymap>(*this);
+	docs_ = std::make_unique<DocumentManager>(*this);
+	workspace_ = std::make_unique<Workspace>(*this);
+	explorer_ = std::make_unique<Explorer>(*this);
+	outline_ = std::make_unique<Outline>(*this);
+	find_ = std::make_unique<FindWidget>(*this);
+	global_search_ = std::make_unique<GlobalSearch>(*this);
+	palette_ = std::make_unique<Palette>(*this);
+	git_ = std::make_unique<Git>(*this);
+	terminal_ = std::make_unique<TerminalPanel>(*this);
+	claude_ = std::make_unique<ClaudeSessions>(*this);
+	lsp_ = std::make_unique<LspManager>(*this);
+	debugger_ = std::make_unique<Debugger>(*this);
+	session_ = std::make_unique<Session>(*this);
+	modules_ = { layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
+		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
+		lsp_.get(), debugger_.get(), session_.get() };
+
+	register_commands();
+	for (Module* module : modules_) module->init();
+	commands_.register_shortcuts(window_);
+
+	Rwindow_set_close_callback(window_, &EditorApp::on_close, this);
+	Rwindow_set_drop_callback(window_, &EditorApp::on_drop, this);
+	Rset_frame_callback(&EditorApp::on_frame, this);
+	Rwindow_set_event_hook(window_, &EditorApp::on_window_event, this);
+
+	// arguments: a folder becomes the workspace, files open as tabs; nothing: the last session
+	bool opened = false;
+	std::error_code error;
+	for (int i = 1; i < argc; ++i) {
+		if (argv[i][0] == '-') continue;
+		if (fs::is_directory(argv[i], error)) workspace_->open_folder(argv[i]);
+		else docs_->open(argv[i]);
+		opened = true;
+	}
+	if (!opened) session_->restore();
+	layout_->apply_responsive();
+	refresh_chrome();
+
+	int code = 0;
+	if (const char* frames = std::getenv("EDITOR_FRAMES")) {
+		code = run_automated(std::atoi(frames));
+	} else {
+		// sleeps until something happens: no frame is drawn for nothing
+		while (Rwait_frame(-1.0)) {
+		}
+		session_->save();
+	}
+
+	for (auto it = modules_.rbegin(); it != modules_.rend(); ++it) (*it)->shutdown();
+	Rshutdown();
+	return code;
+}
+
+} // namespace ed

@@ -1,0 +1,330 @@
+// Unit tests of src/core: key parsing and display, editor.toml, files, child processes, JSON,
+// and the pure models (git, Claude's stream-json protocol).
+// No window and no GPU: runs in CI on Windows, macOS and Linux.
+#include "core/command_registry.hpp"
+#include "core/config.hpp"
+#include "core/files.hpp"
+#include "core/json.hpp"
+#include "core/process.hpp"
+#include "git/git_model.hpp"
+#include "claude/agent_protocol.hpp"
+#include "claude/claude_model.hpp"
+
+#include <cstdio>
+#include <string>
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(condition)                                                                  \
+	do {                                                                                  \
+		++g_checks;                                                                       \
+		if (!(condition)) {                                                               \
+			++g_failures;                                                                 \
+			std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+		}                                                                                 \
+	} while (0)
+
+ed::fs::path temp_dir() {
+	ed::fs::path dir = ed::fs::temp_directory_path() / "custom_editor_unit_tests";
+	std::error_code error;
+	ed::fs::remove_all(dir, error);
+	ed::fs::create_directories(dir, error);
+	return dir;
+}
+
+void test_keys() {
+	RKey key{};
+	Ruint mods = 0;
+	CHECK(ed::CommandRegistry::parse("Mod+Shift+P", key, mods));
+	CHECK(key == R_KEY_P);
+#ifdef __APPLE__
+	CHECK(mods == (R_MOD_SUPER | R_MOD_SHIFT));
+	CHECK(ed::CommandRegistry::display("Mod+Shift+P") == "⌘⇧P");
+#else
+	CHECK(mods == (R_MOD_CTRL | R_MOD_SHIFT));
+	CHECK(ed::CommandRegistry::display("Mod+Shift+P") == "Ctrl+Shift+P");
+#endif
+	CHECK(ed::CommandRegistry::parse("F12", key, mods) && key == R_KEY_F12 && mods == 0);
+	CHECK(ed::CommandRegistry::parse("Ctrl+`", key, mods) && key == R_KEY_GRAVE && mods == R_MOD_CTRL);
+	CHECK(ed::CommandRegistry::parse("Shift+Alt+Down", key, mods) && key == R_KEY_DOWN && mods == (R_MOD_SHIFT | R_MOD_ALT));
+	CHECK(ed::CommandRegistry::parse("Mod+=", key, mods) && key == R_KEY_EQUAL);
+	CHECK(ed::CommandRegistry::parse("Mod+;", key, mods) && key == R_KEY_SEMICOLON);
+	CHECK(!ed::CommandRegistry::parse("Mod+Nope", key, mods));
+	CHECK(!ed::CommandRegistry::parse("Mod+Shift", key, mods));
+}
+
+void test_config(const ed::fs::path& dir) {
+	const ed::fs::path file = dir / "editor.toml";
+	CHECK(ed::files::write(file,
+		"theme = \"gruvbox\"  # comment\n"
+		"[editor]\ntab_size = 2\nuse_spaces = true\nword_wrap = true\nkeymap_mode = \"vim\"\n"
+		"[font]\nsize = 16\n"
+		"[performance]\nmax_file_size_kb = 512\n"
+		"[[lsp.servers]]\nid = \"clangd\"\ncommand = \"clangd\"\nargs = [\"--background-index\"]\nlanguages = [\"c\", \"cpp\"]\n"
+		"[[lsp.servers]]\nid = \"ols\"\ncommand = \"ols\"\nenabled = false\n"));
+	ed::Config config;
+	config.load_file(file);
+	CHECK(config.theme == "gruvbox");
+	CHECK(config.tab_size == 2);
+	CHECK(config.use_spaces);
+	CHECK(config.word_wrap);
+	CHECK(config.keymap == ed::KeymapMode::Vim);
+	CHECK(config.font_size == 16.0f);
+	CHECK(config.max_file_size_kb == 512);
+	CHECK(config.lsp_servers.size() == 2);
+	if (config.lsp_servers.size() == 2) {
+		CHECK(config.lsp_servers[0].id == "clangd");
+		CHECK(config.lsp_servers[0].args.size() == 1 && config.lsp_servers[0].args[0] == "--background-index");
+		CHECK(config.lsp_servers[0].languages.size() == 2);
+		CHECK(!config.lsp_servers[1].enabled);
+	}
+	// a missing file changes nothing
+	ed::Config untouched;
+	untouched.load_file(dir / "missing.toml");
+	CHECK(untouched.tab_size == 4);
+}
+
+void test_files(const ed::fs::path& root) {
+	const ed::fs::path dir = root / "files";
+	std::error_code made;
+	ed::fs::create_directories(dir, made);
+	std::string text;
+	const std::string payload = std::string("line one\nline two\r\n") + std::string(100000, 'x');
+	CHECK(ed::files::write(dir / "a.txt", payload));
+	CHECK(ed::files::read(dir / "a.txt", text) && text == payload);
+	CHECK(!ed::files::read(dir / "does-not-exist.txt", text));
+
+	std::error_code error;
+	ed::fs::create_directories(dir / "Zeta", error);
+	ed::fs::create_directories(dir / "alpha", error);
+	ed::files::write(dir / "Beta.c", "");
+	const auto entries = ed::files::list(dir);
+	CHECK(entries.size() == 4);
+	if (entries.size() != 4) {
+		for (const auto& e : entries) std::fprintf(stderr, "  entry: %s\n", e.path().filename().string().c_str());
+	}
+	if (entries.size() == 4) {
+		// folders first, then by name, case-insensitive
+		CHECK(entries[0].path().filename() == "alpha");
+		CHECK(entries[1].path().filename() == "Zeta");
+		CHECK(entries[2].path().filename() == "a.txt");
+		CHECK(entries[3].path().filename() == "Beta.c");
+	}
+	CHECK(ed::files::relative_to(dir / "src" / "main.cpp", dir) == "src/main.cpp");
+	CHECK(ed::files::relative_to("/elsewhere/x.c", dir) == "/elsewhere/x.c");
+	CHECK(ed::files::name_of("a/b/c.txt") == "c.txt");
+	CHECK(ed::files::name_of("a\\b\\c.txt") == "c.txt");
+	CHECK(!ed::files::executable_dir().empty());
+	CHECK(!ed::files::home().empty());
+}
+
+void test_process(const ed::fs::path& dir) {
+	// cmake is on PATH wherever this test is built
+	const ed::ProcessResult echo = ed::Process::run({ "cmake", "-E", "echo", "hello world" }, dir);
+	CHECK(echo.started);
+	CHECK(echo.exit_code == 0);
+	CHECK(echo.out.find("hello world") != std::string::npos);
+
+	const ed::ProcessResult fails = ed::Process::run({ "cmake", "-E", "false" }, dir);
+	CHECK(fails.started && fails.exit_code != 0);
+
+	// cwd is honoured: create a file relative to it
+	const ed::ProcessResult touch = ed::Process::run({ "cmake", "-E", "touch", "made_by_child.txt" }, dir);
+	CHECK(touch.exit_code == 0);
+	std::error_code error;
+	CHECK(ed::fs::exists(dir / "made_by_child.txt", error));
+
+	const ed::ProcessResult missing = ed::Process::run({ "definitely-not-a-command-1234" }, dir);
+	CHECK(!missing.started || missing.exit_code != 0);
+}
+
+void test_json() {
+	using ed::Json;
+	// parse / dump roundtrip (objects keep insertion order)
+	const std::string text = R"({"b":1,"a":[true,false,null,-2.5,"x"],"o":{"k":"v"},"big":1234567890123})";
+	const auto doc = Json::parse(text);
+	CHECK(doc.has_value());
+	CHECK(doc && doc->dump() == text);
+	CHECK(doc && (*doc)["b"].as_int() == 1);
+	CHECK(doc && (*doc)["a"].size() == 5);
+	CHECK(doc && (*doc)["a"][3].as_number() == -2.5);
+	CHECK(doc && (*doc)["a"].at(4).as_string() == "x");
+	CHECK(doc && (*doc)["o"]["k"].as_string() == "v");
+	CHECK(doc && (*doc)["missing"]["deeper"].is_null());
+	CHECK(doc && (*doc)["b"].as_string().empty());
+	CHECK(doc && (*doc)["a"][99].is_null());
+
+	// whitespace, escapes
+	const auto esc = Json::parse(" { \"s\" : \"a\\\"b\\\\c\\/d\\n\\t\" } ");
+	CHECK(esc && (*esc)["s"].as_string() == "a\"b\\c/d\n\t");
+	CHECK(Json::quote("a\"b\n\x01") == "\"a\\\"b\\n\\u0001\"");
+
+	// \uXXXX: BMP, surrogate pair, lone surrogates become U+FFFD
+	const auto bmp = Json::parse(R"("\u00e9\u4e2d")");
+	CHECK(bmp && bmp->as_string() == "\xC3\xA9\xE4\xB8\xAD");
+	const auto pair = Json::parse(R"("\ud83d\ude00")");
+	CHECK(pair && pair->as_string() == "\xF0\x9F\x98\x80");
+	const auto lone = Json::parse(R"("\ud83dx\ude00\ud83d\u0041")");
+	CHECK(lone && lone->as_string() == "\xEF\xBF\xBDx\xEF\xBF\xBD\xEF\xBF\xBD" "A");
+	const auto raw = Json::parse("\"caf\xC3\xA9\"");
+	CHECK(raw && raw->dump() == "\"caf\xC3\xA9\"");
+
+	// malformed input gives nullopt
+	for (const char* bad : { "", "{", "[1,2", "{\"a\" 1}", "{\"a\":}", "tru", "nul", "\"open", "[1,]", "1 2", "{}x",
+			"\"\\q\"", "\"\\u12\"", "-", "1e" }) {
+		const bool rejected = !Json::parse(bad).has_value();
+		CHECK(rejected);
+		if (!rejected) std::fprintf(stderr, "  accepted: %s\n", bad);
+	}
+	std::string deep(1000, '[');
+	CHECK(!Json::parse(deep + std::string(1000, ']')).has_value());
+
+	// builders: member() creates (null becomes an object), set() replaces in place
+	Json args;
+	args.member("source").set("path", "/a.c");
+	args.member("source").set("name", "a.c");
+	args.set("line", 3);
+	args.set("line", 4);
+	args.member("list").push(1).push("two");
+	CHECK(args.dump() == R"({"source":{"path":"/a.c","name":"a.c"},"line":4,"list":[1,"two"]})");
+	Json number = 5;
+	number.member("x") = true;
+	CHECK(number.dump() == R"({"x":true})");
+	const Json& read = args;
+	CHECK(read["nope"].is_null() && !read.has("nope"));
+	CHECK(Json(0.5).dump() == "0.5" && Json(-0.0).dump() == "0" && Json(1e300).dump() == "1e+300");
+}
+
+// history graph lanes, stash / tag lists, whole-file blame
+void test_git_model() {
+	using namespace ed::gitmodel;
+	// M merges F into B; F branches from A:   M -> B -> A, M -> F -> A
+	const std::string log =
+		"m\x1f" "b f\x1f" "m1\x1f" "HEAD -> main\x1f" "Ann\x1f" "1 day ago\x1f" "merge\x1e\n"
+		"f\x1f" "a\x1f" "f1\x1f" "feature\x1f" "Bob\x1f" "2 days ago\x1f" "feat\x1e\n"
+		"b\x1f" "a\x1f" "b1\x1f" "\x1f" "Ann\x1f" "3 days ago\x1f" "main work\x1e\n"
+		"a\x1f" "\x1f" "a1\x1f" "tag: v1\x1f" "Ann\x1f" "4 days ago\x1f" "root\x1e";
+	const auto commits = parse_graph_log(log);
+	CHECK(commits.size() == 4);
+	CHECK(commits[0].parents.size() == 2 && commits[0].refs == "HEAD -> main" && commits[3].parents.empty());
+	const auto rows = layout_graph(commits);
+	CHECK(rows.size() == 4);
+	CHECK(rows[0].lane == 0);
+	CHECK(rows[1].lane == 1);        // f waits in the lane the merge opened
+	CHECK(rows[2].lane == 0);        // b continues the first parent's lane
+	CHECK(rows[3].lane == 0);        // a: both lanes join
+	int joins = 0;
+	for (const auto& e : rows[3].upper) joins += e.to_lane == 0;
+	CHECK(joins == 2);
+	CHECK(rows[0].width == 2);
+	bool merge_edge = false;
+	for (const auto& e : rows[0].lower) merge_edge = merge_edge || (e.from_lane == -1 && e.to_lane == 1);
+	CHECK(merge_edge);
+
+	const auto stashes = parse_stashes("stash@{0}\x1fOn main: wip\x1f" "2 hours ago\nstash@{1}\x1fWIP on main: x\x1f" "3 days ago\n");
+	CHECK(stashes.size() == 2 && stashes[1].ref == "stash@{1}" && stashes[0].message == "On main: wip");
+	const auto tags = parse_tags("v1.1\x1ftag\x1frelease\x1f" "1 day ago\nv1.0\x1f" "commit\x1f" "feat\x1f" "2 days ago\n");
+	CHECK(tags.size() == 2 && tags[0].annotated && !tags[1].annotated && tags[1].name == "v1.0");
+
+	const std::string h1(40, 'a'), h0(40, '0');
+	const std::string porcelain =
+		h1 + " 1 1 2\nauthor Ann\nauthor-time 1700000000\nsummary first\nfilename a.txt\n\tline 1\n" +
+		h1 + " 2 2\n\tline 2\n" +
+		h0 + " 3 3 1\nauthor Not Committed Yet\nauthor-time 1700000100\nsummary Version of a.txt from a.txt\n\tnew\n";
+	const auto blame = parse_blame(porcelain);
+	CHECK(blame.commits.size() == 2);
+	CHECK(blame.line_commit.size() == 3);
+	CHECK(blame.line_commit[0] == 0 && blame.line_commit[1] == 0 && blame.line_commit[2] == 1);
+	CHECK(blame.commits[0].author == "Ann" && blame.commits[0].summary == "first" && blame.commits[0].time == 1700000000);
+}
+
+// Claude Code's stream-json: deltas, whole messages, tools, approvals, the result
+void test_agent_protocol() {
+	using ed::claude::Block;
+	ed::claude::Conversation c;
+	auto feed = [&](const char* line) { return c.apply_line(line); };
+	CHECK(!feed(R"({"type":"system","subtype":"init","session_id":"s1","cwd":"/r","model":"claude-opus-5-5","permissionMode":"manual"})"));
+	CHECK(c.info().session_id == "s1" && c.info().cwd == "/r" && c.info().permission_mode == "manual");
+	CHECK(!feed("not json: a login shell said hello"));
+	c.add_user("fix the bug");
+	CHECK(c.title() == "fix the bug" && c.size() == 1);
+	// streamed text, then the whole message replaces the deltas (no duplicate block)
+	feed(R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})");
+	feed(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}})");
+	feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}})");
+	feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}}})");
+	CHECK(c.size() == 2 && c.blocks()[1].text == "Hello" && c.blocks()[1].streamed);
+	feed(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Hello there"}]}})");
+	CHECK(c.size() == 2 && c.blocks()[1].text == "Hello there" && !c.blocks()[1].streamed);
+	// a tool: its argument relative to the session's folder, then its result
+	feed(R"({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"Edit"}}})");
+	feed(R"({"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"file_path\":\"/r/src/a.c\"}"}}})");
+	CHECK(c.size() == 3 && c.blocks()[2].kind == Block::Kind::Tool && c.blocks()[2].tool_arg == "src/a.c");
+	feed(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/r/src/a.c","old_string":"a","new_string":"b"}}]}})");
+	CHECK(c.size() == 3 && c.blocks()[2].state == Block::State::Running);
+	CHECK(c.edited().size() == 1 && c.edited()[0].first == "/r/src/a.c");
+	// an approval card, answered with the input sent back
+	feed(R"({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/r/src/a.c"},"tool_use_id":"t1","permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}})");
+	CHECK(c.approval_index("q1") == 3 && c.blocks()[3].tool_arg == "src/a.c");
+	const std::string allow = ed::claude::permission_response_line("q1", true, c.blocks()[3].input_json, c.blocks()[3].suggestions_json, true);
+	const auto parsed = ed::Json::parse(allow);
+	CHECK(parsed && (*parsed)["type"].as_string() == "control_response");
+	CHECK(parsed && (*parsed)["response"]["request_id"].as_string() == "q1");
+	CHECK(parsed && (*parsed)["response"]["response"]["behavior"].as_string() == "allow");
+	CHECK(parsed && (*parsed)["response"]["response"]["updatedInput"]["file_path"].as_string() == "/r/src/a.c");
+	CHECK(parsed && (*parsed)["response"]["response"]["updatedPermissions"].size() == 1);
+	const auto deny = ed::Json::parse(ed::claude::permission_response_line("q1", false, "{}", "", false));
+	CHECK(deny && (*deny)["response"]["response"]["behavior"].as_string() == "deny" && !(*deny)["response"]["response"]["message"].as_string().empty());
+	// the tool's result: done, and files were touched
+	feed(R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok\nline 2"}]}})");
+	CHECK(c.blocks()[2].state == Block::State::Done && c.blocks()[2].result == "ok\nline 2");
+	CHECK(c.take_files_touched() && !c.take_files_touched());
+	// the end of the turn: stats, pending approvals expire
+	feed(R"({"type":"result","subtype":"success","num_turns":2,"duration_ms":12400,"total_cost_usd":0.0123,"usage":{"input_tokens":1000,"cache_read_input_tokens":11300,"output_tokens":845}})");
+	CHECK(c.take_turn_finished() && !c.take_turn_finished());
+	CHECK(c.last_turn().turns == 2 && c.last_turn().input_tokens == 12300 && c.last_turn().output_tokens == 845);
+	CHECK(c.blocks().back().kind == Block::Kind::Result);
+	CHECK(c.blocks().back().text == "✓ Done · 2 turns · 12.4 s · $0.0123 · 12.3k in / 845 out");
+	CHECK(c.blocks()[3].answer == Block::Answer::Expired);
+	// a transcript: the user's prompt is a plain string; meta and command lines are hidden
+	ed::claude::Conversation t;
+	t.apply_line(R"({"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}})");
+	t.apply_line(R"({"type":"user","isMeta":true,"message":{"role":"user","content":"Caveat: ..."}})");
+	t.apply_line(R"({"type":"user","message":{"role":"user","content":"hello"}})");
+	t.apply_line(R"({"type":"assistant","message":{"id":"x","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"u","name":"Bash","input":{"command":"ls -la"}}]}})");
+	CHECK(t.size() == 3 && t.title() == "hello" && t.blocks()[2].tool_arg == "ls -la");
+	// stdin lines
+	const auto user = ed::Json::parse(ed::claude::user_message_line("say \"hi\"\n"));
+	CHECK(user && (*user)["type"].as_string() == "user" && (*user)["message"]["content"].as_string() == "say \"hi\"\n");
+	const auto interrupt = ed::Json::parse(ed::claude::control_request_line("r9", ed::Json::object({ { "subtype", "interrupt" } })));
+	CHECK(interrupt && (*interrupt)["request_id"].as_string() == "r9" && (*interrupt)["request"]["subtype"].as_string() == "interrupt");
+	// numstat on the changes list
+	std::vector<ed::claude::ReviewFile> files = ed::claude::parse_changes(std::string("M\0a.c\0A\0b.c\0", 12), std::string("u.txt\0", 6));
+	ed::claude::apply_numstat(files, std::string("3\t1\ta.c\0-\t-\tb.c\0", 16));
+	CHECK(files.size() == 3);
+	for (const auto& f : files) {
+		if (f.path == "a.c") CHECK(f.added == 3 && f.removed == 1 && f.status == 'M');
+		if (f.path == "b.c") CHECK(f.added == -1 && f.status == 'A');
+		if (f.path == "u.txt") CHECK(f.status == '?');
+	}
+}
+
+} // namespace
+
+int main() {
+	const ed::fs::path dir = temp_dir();
+	test_keys();
+	test_config(dir);
+	test_files(dir);
+	test_process(dir);
+	test_json();
+	test_git_model();
+	test_agent_protocol();
+	std::error_code error;
+	ed::fs::remove_all(dir, error);
+	std::printf("%d checks, %d failures\n", g_checks, g_failures);
+	return g_failures == 0 ? 0 : 1;
+}

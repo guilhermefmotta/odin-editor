@@ -1,0 +1,137 @@
+// Claude Code's headless protocol, the pure part (no widgets, no process):
+//
+//   claude -p --input-format stream-json --output-format stream-json --verbose
+//          --include-partial-messages --permission-prompt-tool stdio
+//
+// stdout is one JSON object per line: "system" (init, hooks), "stream_event"
+// (partial message chunks: text and thinking deltas, tool input), "assistant"
+// and "user" messages (whole content blocks, tool results), "result" (end of a
+// turn: cost, tokens, duration) and "control_request" (Claude asks the host:
+// can_use_tool). stdin takes "user" messages and the host's "control_request"
+// (initialize, interrupt, set_permission_mode, set_model) and
+// "control_response" (the answer to can_use_tool).
+//
+// A Conversation turns those lines (and the lines of a saved .jsonl
+// transcript, which have the same "user" / "assistant" shape) into the blocks
+// the chat view paints.
+#pragma once
+
+#include "core/json.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace ed::claude {
+
+namespace fs = std::filesystem;
+
+struct Block {
+	enum class Kind : uint8_t { User, Text, Thinking, Tool, Approval, Result, Notice, Error };
+	enum class State : uint8_t { Running, Done, Failed };
+	enum class Answer : uint8_t { Pending, Allowed, AlwaysAllowed, Denied, Expired };
+
+	Kind kind = Kind::Text;
+	std::string text;      // markdown (text, thinking, user), the result line, a notice
+	// tools
+	std::string tool_name; // "Edit"
+	std::string tool_arg;  // "src/app/main.cpp", "git status"
+	std::string tool_id;
+	std::string result;    // the head of the tool's output
+	State state = State::Running;
+	bool collapsed = true;
+	// approvals (can_use_tool)
+	std::string request_id;
+	std::string input_json;       // the tool input, sent back as updatedInput
+	std::string suggestions_json; // permission_suggestions, sent back for "always"
+	Answer answer = Answer::Pending;
+	// streaming bookkeeping
+	std::string message_id;
+	bool streamed = false; // filled by deltas, waiting for its whole message
+	// bumped on every change: the view re-lays the block out
+	uint32_t revision = 0;
+};
+
+struct SessionInfo {
+	std::string session_id, model, permission_mode, cwd;
+};
+
+struct TurnStats {
+	bool error = false;
+	int turns = 0;
+	double seconds = 0.0, cost_usd = 0.0;
+	int64_t input_tokens = 0, output_tokens = 0;
+};
+
+class Conversation {
+public:
+	// one line of the stream or of a transcript; returns true when blocks changed
+	bool apply(const Json& line);
+	bool apply_line(std::string_view text);
+
+	const std::vector<Block>& blocks() const { return blocks_; }
+	Block& block(size_t index) { return blocks_[index]; }
+	size_t size() const { return blocks_.size(); }
+	// the user's own message, shown at once (the stream does not echo it)
+	void add_user(std::string text);
+	void add_notice(std::string text, bool error = false);
+	void clear();
+
+	const SessionInfo& info() const { return info_; }
+	const TurnStats& last_turn() const { return last_turn_; }
+	// a "result" arrived since the last call (the turn is over)
+	bool take_turn_finished();
+	// the approval block of a control request, -1 when none
+	int approval_index(std::string_view request_id) const;
+	// files the session wrote (Edit / Write / MultiEdit / NotebookEdit), in order, with counts
+	const std::vector<std::pair<std::string, int>>& edited() const { return edited_; }
+	// a tool that edits files finished since the last call (the changes pane refreshes)
+	bool take_files_touched();
+	// the first prompt, shortened (a session's title)
+	const std::string& title() const { return title_; }
+
+private:
+	Block& push(Block::Kind kind);
+	void apply_stream_event(const Json& event);
+	void apply_assistant(const Json& message);
+	void apply_user(const Json& line);
+	void apply_result(const Json& line);
+	void apply_control_request(const Json& line);
+	void note_edit(const std::string& name, const Json& input);
+	int find_tool(std::string_view id) const;
+	// a tool's argument, paths shown relative to where the session runs
+	std::string argument(std::string_view name, const Json& input) const;
+
+	std::vector<Block> blocks_;
+	SessionInfo info_;
+	TurnStats last_turn_;
+	bool turn_finished_ = false, files_touched_ = false;
+	std::vector<std::pair<std::string, int>> edited_;
+	std::string title_;
+	// partial messages: the message being streamed and its blocks by content index
+	std::string stream_message_;
+	std::unordered_map<int, size_t> stream_blocks_;
+	std::unordered_map<int, std::string> stream_tool_input_;
+};
+
+// ---- lines the host writes on stdin ----
+std::string user_message_line(std::string_view text);
+std::string control_request_line(std::string_view request_id, Json request);
+// the answer to can_use_tool
+std::string permission_response_line(std::string_view request_id, bool allow, std::string_view input_json,
+	std::string_view suggestions_json, bool always, std::string_view deny_message = {});
+
+// "src/app/main.cpp", "git status -s", "**/*.cpp": what a tool works on, for its card
+std::string tool_argument(std::string_view name, const Json& input);
+bool is_edit_tool(std::string_view name);
+// "✓ 3 turns · 12.4 s · $0.0123 · 12.3k in / 845 out"
+std::string format_turn(const TurnStats& stats);
+
+// the argv that starts a headless session (through the login shell on Unix, so
+// `claude` is found on the PATH the user's profile sets); CUSTOM_EDITOR_CLAUDE_CMD overrides `claude`
+std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode);
+
+} // namespace ed::claude

@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Debugger sidebar page (layout/dap_debugger_runtime_inspector). Filled by
+  src/debug/debugger.cpp; the actions are its commands (debug.*).
+-->
+<VBox Spacing="6">
+	<HBox Slot.Padding="14,12,10,4" Spacing="6">
+		<Label Class="section" Slot.VAlign="Center">DEBUGGER</Label>
+		<Border Name="debug.state.box" Class="chip" Padding="6,1" Slot.VAlign="Center">
+			<Label Name="debug.state" FontSize="10">IDLE</Label>
+		</Border>
+		<Label Name="debug.location" Class="muted" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+	</HBox>
+	<HBox Spacing="6" Slot.Padding="14,0">
+		<ComboBox Name="debug.config" Slot.Fill="1" Tooltip="Launch configuration ([[launch]] in editor.toml or .custom_editor/launch.toml)"/>
+		<Button Name="debug.start" Style="Primary" OnClicked="debug.continue" Tooltip="Start / Continue (F5)">▶ Start</Button>
+	</HBox>
+	<Label Name="debug.adapter" Class="dim" Slot.Padding="14,0">adapter: —</Label>
+	<WrapBox Spacing="2" Slot.Padding="10,0">
+		<Button Style="Flat" OnClicked="debug.continue" Tooltip="Continue (F5)">▶ F5</Button>
+		<Button Style="Flat" OnClicked="debug.pause" Tooltip="Pause (F6)">‖ F6</Button>
+		<Button Style="Flat" OnClicked="debug.next" Tooltip="Step Over (F10)">↷ F10</Button>
+		<Button Style="Flat" OnClicked="debug.step_in" Tooltip="Step Into (F11)">↓ F11</Button>
+		<Button Style="Flat" OnClicked="debug.step_out" Tooltip="Step Out (Shift+F11)">↑ ⇧F11</Button>
+		<Button Style="Flat" OnClicked="debug.restart" Tooltip="Restart (Mod+Shift+F5)">Restart</Button>
+		<Button Style="Flat" OnClicked="debug.stop" Tooltip="Stop (Shift+F5)">■ Stop</Button>
+	</WrapBox>
+	<Separator/>
+	<Splitter Orientation="Vertical" Slot.Fill="1" MinPaneSize="60">
+		<VBox Slot.Fill="1">
+			<HBox Slot.Padding="14,6,14,2">
+				<Label Class="section" Slot.Fill="1">CALL STACK</Label>
+				<Label Name="debug.frames.count" Class="dim"/>
+			</HBox>
+			<TreeView Name="debug.stack" Slot.Fill="1" Slot.Padding="6,0"/>
+		</VBox>
+		<TabView Name="debug.tabs" Slot.Fill="2">
+			<VBox Slot.Title="Variables">
+				<TreeView Name="debug.vars" Slot.Fill="1"/>
+			</VBox>
+			<VBox Slot.Title="Watch" Spacing="4">
+				<TextInput Name="debug.watch.input" Placeholder="Add expression..." OnCommitted="debug.watch_add" Slot.Padding="4"/>
+				<TreeView Name="debug.watch" Slot.Fill="1"/>
+				<HBox Spacing="4" Slot.Padding="4">
+					<Spacer Slot.Fill="1"/>
+					<Button Style="Flat" OnClicked="debug.watch_remove">Remove</Button>
+				</HBox>
+			</VBox>
+			<VBox Slot.Title="Breakpoints" Spacing="4">
+				<ListView Name="debug.breakpoints" Slot.Fill="1"/>
+				<HBox Spacing="4" Slot.Padding="4">
+					<Label Name="debug.breakpoints.count" Class="dim" Slot.Fill="1" Slot.VAlign="Center"/>
+					<Button Style="Flat" OnClicked="debug.clear_breakpoints">Clear all</Button>
+				</HBox>
+			</VBox>
+		</TabView>
+	</Splitter>
+</VBox>

@@ -1,0 +1,90 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index ac338dd..c57dfc4 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -348,6 +348,17 @@ extern "C" {
+ 	 * again. NULL or a count of 0 removes them.
+ 	 */
+ 	RAVEN_API void Rtext_editor_set_line_marks(Rid editor, const uint32_t* marks, int count);
++	/**
++	 * @brief One range of a line drawn as a link (underlined in the accent
++	 * color), e.g. the word under the pointer while Ctrl / Cmd is held.
++	 * A line below 0 removes it.
++	 */
++	RAVEN_API void Rtext_editor_set_link(Rid editor, int line, int from_column, int to_column);
++	/**
++	 * @brief The text position under a point of the editor (x, y relative to
++	 * the widget, as REvent.local_x / local_y). R_FALSE over the margin.
++	 */
++	RAVEN_API int Rtext_editor_get_position_at(Rid editor, float x, float y, int* line, int* column);
+ 	RAVEN_API int Rtext_editor_get_marker_count(Rid editor);
+ 
+ 	/* ---- colors ---- */
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index b3388bb..4e033b1 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -110,6 +110,8 @@ typedef struct rvn_text_editor_t {
+ 	uint32_t* line_marks;
+ 	uint32_t line_mark_count;
+ 	uint32_t line_mark_cap;
++	/** A range drawn as a link (Rtext_editor_set_link): Ctrl/Cmd + hover; line < 0 for none. */
++	int link_line, link_from, link_to;
+ 	/** Ranges painted behind the text (search results), sorted by line (Rtext_editor_set_highlights). */
+ 	struct { int line, from, to; } *highlights;
+ 	uint32_t highlight_count;
+@@ -1150,6 +1152,15 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 				rvn_color_fade(rvn_ed_marker_color(R_MARKER_EXECUTION, widget), 0.16f));
+ 			break;
+ 		}
++		/* the link range: an underline in the accent color */
++		if (line == ed->link_line) {
++			int from = rvn_maxi(rvn_mini(ed->link_from, l->length), begin), to = rvn_mini(rvn_mini(ed->link_to, l->length), end);
++			if (to > from) {
++				float x0 = rvn_ed_advance(&m, l->text, begin, from, 0.0f);
++				float x1 = rvn_ed_advance(&m, l->text, from, to, x0);
++				rvn_paint_rect(painter, rvn_rect(m.area.x + x0 - scroll_x, y + m.line_height - 3.0f, x1 - x0, 1.5f), rvn_widget_color(widget, R_COLOR_ACCENT));
++			}
++		}
+ 		/* highlighted ranges on this row (binary search for the first one of the line) */
+ 		if (ed->highlight_count) {
+ 			uint32_t lo = 0, hi = ed->highlight_count;
+@@ -2516,6 +2527,7 @@ static void rvn_text_editor_init(rvn_widget_t* widget) {
+ 	ed->rows_dirty = R_TRUE;
+ 	rvn_ed_lines_insert(ed, 0, 1);
+ 	widget->cursor = R_CURSOR_IBEAM;
++	ed->link_line = -1;
+ }
+ 
+ static void rvn_text_editor_destroy(rvn_widget_t* widget) {
+@@ -3029,6 +3041,30 @@ void Rtext_editor_set_line_marks(Rid id, const uint32_t* marks, int count) {
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
++void Rtext_editor_set_link(Rid id, int line, int from_column, int to_column) {
++	RVN_EDITOR_VOID(ed, id);
++	if (line < 0 || to_column <= from_column) line = -1;
++	if (ed->link_line == line && ed->link_from == from_column && ed->link_to == to_column) return;
++	ed->link_line = line;
++	ed->link_from = from_column;
++	ed->link_to = to_column;
++	rvn_widget_invalidate_paint(widget);
++}
++
++int Rtext_editor_get_position_at(Rid id, float x, float y, int* line, int* column) {
++	rvn_ed_metrics_t m;
++	rvn_ed_pos_t pos;
++	RVN_EDITOR(ed, id, R_FALSE);
++	rvn_ed_metrics(ed, &m);
++	(void)widget;
++	if (x < m.area.x || y < m.area.y) return R_FALSE;
++	pos = rvn_ed_point_pos(ed, &m, x - m.area.x + ed->hbar.offset, y - m.area.y + ed->vbar.offset);
++	/* past the end of the text of the line: nothing there */
++	if (line) *line = pos.line;
++	if (column) *column = pos.column;
++	return R_TRUE;
++}
++
+ int Rtext_editor_get_marker_count(Rid id) {
+ 	RVN_EDITOR(ed, id, 0);
+ 	return (int)ed->marker_count;

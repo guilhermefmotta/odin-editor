@@ -1,0 +1,90 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index fa54157..ab2f003 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -321,6 +321,13 @@ extern "C" {
+ 	 * characters of the font. NULL or a count of 0 removes the column.
+ 	 */
+ 	RAVEN_API void Rtext_editor_set_line_annotations(Rid editor, const char* const* texts, const uint32_t* colors, int count, int width_chars);
++	/**
++	 * @brief Ranges painted behind the text in one color (the results of a
++	 * search). `ranges` holds `count` triples (line, from_column, to_column),
++	 * columns in bytes, sorted by line. They do not follow edits: set them
++	 * again when the text changes. NULL or a count of 0 removes them.
++	 */
++	RAVEN_API void Rtext_editor_set_highlights(Rid editor, const int* ranges, int count, float r, float g, float b, float a);
+ 	RAVEN_API int Rtext_editor_get_marker_count(Rid editor);
+ 
+ 	/* ---- colors ---- */
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index 2318145..e2fa369 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -106,6 +106,11 @@ typedef struct rvn_text_editor_t {
+ 	uint32_t annotation_count;
+ 	uint32_t annotation_cap;
+ 	int annotation_chars;
++	/** Ranges painted behind the text (search results), sorted by line (Rtext_editor_set_highlights). */
++	struct { int line, from, to; } *highlights;
++	uint32_t highlight_count;
++	uint32_t highlight_cap;
++	rvn_color_t highlight_color;
+ 	/** The list of proposals (a popup of the window), created on first use. */
+ 	rvn_widget_t* complete;
+ 	RCompletionCallback completion_callback;
+@@ -1087,6 +1092,23 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 			rvn_paint_rect(painter, rvn_rect(m.gutter + 1.0f, y, rect.w - m.gutter - 2.0f, m.line_height),
+ 				rvn_color_fade(rvn_widget_color(widget, R_COLOR_ROW_HOVERED), 0.6f));
+ 		}
++		/* highlighted ranges on this row (binary search for the first one of the line) */
++		if (ed->highlight_count) {
++			uint32_t lo = 0, hi = ed->highlight_count;
++			while (lo < hi) {
++				uint32_t mid = (lo + hi) / 2;
++				if (ed->highlights[mid].line < line) lo = mid + 1; else hi = mid;
++			}
++			for (; lo < ed->highlight_count && ed->highlights[lo].line == line; lo++) {
++				int from = rvn_maxi(rvn_mini(ed->highlights[lo].from, l->length), begin);
++				int to = rvn_mini(rvn_mini(ed->highlights[lo].to, l->length), end);
++				float x0, x1;
++				if (to <= from) continue;
++				x0 = rvn_ed_advance(&m, l->text, begin, from, 0.0f);
++				x1 = rvn_ed_advance(&m, l->text, from, to, x0);
++				rvn_paint_box(painter, rvn_rect(m.area.x + x0 - scroll_x, y, x1 - x0, m.line_height), 2.0f, ed->highlight_color, 0.0f, 0);
++			}
++		}
+ 		/* the part of the selection that lies on this row */
+ 		if (has_selection && line >= sel_min.line && line <= sel_max.line) {
+ 			int from = line == sel_min.line ? rvn_maxi(sel_min.column, begin) : begin;
+@@ -2458,6 +2480,7 @@ static void rvn_text_editor_destroy(rvn_widget_t* widget) {
+ 	for (i = 0; i < ed->annotation_count; i++) rvn_free(ed->annotations[i]);
+ 	rvn_free(ed->annotations);
+ 	rvn_free(ed->annotation_colors);
++	rvn_free(ed->highlights);
+ 	if (ed->complete) rvn_widget_destroy(ed->complete);
+ }
+ 
+@@ -2919,6 +2942,23 @@ void Rtext_editor_set_line_annotations(Rid id, const char* const* texts, const u
+ 	rvn_ed_relayout(ed);
+ }
+ 
++void Rtext_editor_set_highlights(Rid id, const int* ranges, int count, float r, float g, float b, float a) {
++	int i;
++	RVN_EDITOR_VOID(ed, id);
++	ed->highlight_count = 0;
++	if (ranges && count > 0) {
++		RVN_ARRAY_RESERVE(ed->highlights, ed->highlight_cap, (uint32_t)count);
++		for (i = 0; i < count; i++) {
++			ed->highlights[i].line = ranges[i * 3];
++			ed->highlights[i].from = ranges[i * 3 + 1];
++			ed->highlights[i].to = ranges[i * 3 + 2];
++		}
++		ed->highlight_count = (uint32_t)count;
++	}
++	ed->highlight_color = rvn_rgba(r, g, b, a);
++	rvn_widget_invalidate_paint(widget);
++}
++
+ int Rtext_editor_get_marker_count(Rid id) {
+ 	RVN_EDITOR(ed, id, 0);
+ 	return (int)ed->marker_count;

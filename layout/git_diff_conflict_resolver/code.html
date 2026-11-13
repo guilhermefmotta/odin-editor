@@ -1,0 +1,516 @@
+<!DOCTYPE html><html class="dark" lang="en"><head><meta charset="utf-8"><meta content="width=device-width, initial-scale=1.0" name="viewport"><meta content="web_dashboard" name="shell-type"><link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;family=JetBrains+Mono:wght@100..900&amp;display=swap" rel="stylesheet"><style>@layer base{html,body{margin:0;padding:0;}body{overscroll-behavior:none;}main>:first-child{margin-top:0!important;}main>:last-child{margin-bottom:0!important;}}::-webkit-scrollbar{display:none;}</style><script src="https://cdn.tailwindcss.com"></script><script id="tailwind-config">tailwind.config={darkMode:"class",theme:{extend:{colors:{"on-tertiary-fixed-variant":"#005137","surface-dim":"#121319","on-background":"#e3e1eb","on-primary-fixed-variant":"#004c69","on-primary":"#00354a","tertiary-fixed":"#68fcbf","surface-bright":"#383940","on-tertiary-container":"#004e35","on-secondary-fixed-variant":"#2f3aa3","on-tertiary":"#003825","on-primary-container":"#004965","on-primary-fixed":"#001e2c","surface":"#121319","outline":"#87929a","on-secondary":"#131e8c","surface-container-high":"#292930","on-tertiary-fixed":"#002114","primary-container":"#38bdf8","surface-container-low":"#1a1b22","tertiary":"#4ee6aa","primary-fixed-dim":"#7bd0ff","surface-container-highest":"#34343b","inverse-surface":"#e3e1eb","on-error-container":"#ffdad6","background":"#121319","surface-container":"#1e1f26","error":"#ffb4ab","surface-container-lowest":"#0d0e14","on-error":"#690005","error-container":"#93000a","tertiary-container":"#22c990","tertiary-fixed-dim":"#45dfa4","on-secondary-container":"#a8afff","on-surface-variant":"#bdc8d1","on-secondary-fixed":"#000767","secondary-fixed":"#e0e0ff","primary-fixed":"#c4e7ff","surface-variant":"#34343b","secondary-fixed-dim":"#bdc2ff","inverse-on-surface":"#2f3037","surface-tint":"#7bd0ff","outline-variant":"#3e484f","primary":"#8ed5ff","on-surface":"#e3e1eb","secondary":"#bdc2ff","inverse-primary":"#00668a","secondary-container":"#2f3aa3"},borderRadius:{"DEFAULT":"0.125rem","lg":"0.25rem","xl":"0.5rem","full":"0.75rem"},spacing:{"margin":"1rem","space-sm":"0.5rem","gutter":"0.75rem","gutter-dense":"0.5rem","space-xs":"0.25rem","space-lg":"1rem","space-md":"0.75rem","space-xl":"1.5rem"},fontFamily:{"label-md":["JetBrains Mono"],"title-md":["Inter"],"headline-lg":["Inter"],"code-md":["JetBrains Mono"],"code-sm":["JetBrains Mono"],"headline-md":["Inter"],"body-md":["Inter"],"body-sm":["Inter"],"body-lg":["Inter"],"headline-sm":["Inter"],"label-sm":["JetBrains Mono"],"code-lg":["JetBrains Mono"]},fontSize:{"label-md":["11px",{"lineHeight":"14px","letterSpacing":"0.02em","fontWeight":"500"}],"title-md":["15px",{"lineHeight":"20px","letterSpacing":"-0.01em","fontWeight":"500"}],"headline-lg":["32px",{"lineHeight":"40px","letterSpacing":"-0.025em","fontWeight":"600"}],"code-md":["12.5px",{"lineHeight":"18px","fontWeight":"400"}],"code-sm":["11px",{"lineHeight":"16px","fontWeight":"400"}],"headline-md":["24px",{"lineHeight":"32px","letterSpacing":"-0.02em","fontWeight":"600"}],"body-md":["13px",{"lineHeight":"18px","fontWeight":"400"}],"body-sm":["11px",{"lineHeight":"16px","fontWeight":"400"}],"body-lg":["14px",{"lineHeight":"22px","letterSpacing":"-0.005em","fontWeight":"400"}],"headline-sm":["18px",{"lineHeight":"24px","letterSpacing":"-0.015em","fontWeight":"500"}],"label-sm":["10px",{"lineHeight":"12px","letterSpacing":"0.04em","fontWeight":"500"}],"code-lg":["14px",{"lineHeight":"22px","letterSpacing":"-0.01em","fontWeight":"400"}]}}}}</script></head><body class="bg-surface-container-lowest text-on-surface font-body-md text-body-md select-none"><header class="fixed top-0 left-0 right-0 h-14 z-50 bg-surface-container-lowest/80 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.4)]"><div class="h-14 w-full px-space-lg flex items-center justify-between gap-space-md"><div class="flex items-center gap-space-lg shrink-0"><div class="flex items-center gap-space-xs"><div class="w-3 h-3 rounded-full bg-error/80"></div><div class="w-3 h-3 rounded-full bg-tertiary-container/80"></div><div class="w-3 h-3 rounded-full bg-primary/80"></div></div><div class="flex items-center gap-space-xs text-on-surface-variant font-code-sm text-code-sm"><span class="material-symbols-outlined text-[16px]">terminal</span><span>odin-raylib-ide</span><span class="text-outline">›</span><span>engine</span><span class="text-outline">›</span><span class="text-primary font-code-md text-code-md">render_pipeline.odin</span></div></div><div class="flex-1 max-w-xl mx-auto flex items-center justify-center"><button class="w-full max-w-md h-8 px-space-md rounded-xl bg-surface-container/60 backdrop-blur-md flex items-center justify-between text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-all shadow-[0_0_12px_rgba(0,0,0,0.2)]"><div class="flex items-center gap-space-sm"><span class="material-symbols-outlined text-[16px]">search</span><span class="font-body-sm text-body-sm">Quick Switcher / Symbols</span></div><kbd class="px-space-xs rounded bg-surface-container-highest font-label-sm text-label-sm text-on-surface-variant">⌘K</kbd></button></div><div class="flex items-center gap-space-md shrink-0"><div class="flex items-center gap-space-xs px-space-sm py-space-xs rounded-full bg-surface-container-low"><div class="w-2 h-2 rounded-full bg-tertiary shadow-[0_0_8px_rgba(78,230,170,0.8)]"></div><span class="font-label-sm text-label-sm text-tertiary">60 FPS • Vulkan</span></div><div class="px-space-sm py-space-xs rounded-full bg-secondary-container/60 text-secondary font-label-sm text-label-sm">NORMAL</div><div class="flex items-center gap-space-xs text-on-surface-variant"><button class="w-8 h-8 rounded-lg hover:bg-surface-container hover:text-on-surface flex items-center justify-center transition-colors"><span class="material-symbols-outlined text-[18px]">vertical_split</span></button><button class="w-8 h-8 rounded-lg hover:bg-surface-container hover:text-on-surface flex items-center justify-center transition-colors"><span class="material-symbols-outlined text-[18px]">notifications</span></button><button class="w-8 h-8 rounded-lg hover:bg-surface-container hover:text-on-surface flex items-center justify-center transition-colors"><span class="material-symbols-outlined text-[18px]">settings</span></button></div><div class="w-8 h-8 rounded-full bg-primary flex items-center justify-center"><span class="material-symbols-outlined text-on-primary text-[18px]">person</span></div></div></div></header><aside class="fixed left-0 top-14 bottom-8 w-64 z-40 bg-surface-container-lowest/70 backdrop-blur-2xl flex flex-col justify-between py-space-md shadow-[0_8px_32px_-4px_rgba(0,0,0,0.6)]"><div class="flex flex-col gap-space-sm px-space-md"><div class="px-space-sm py-space-xs flex items-center justify-between text-outline-variant"><span class="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant">Workspace</span><span class="font-code-sm text-code-sm text-primary">ODIN 0.13</span></div><nav class="flex flex-col gap-space-xs" data-active-classes="bg-primary-container text-on-primary-container rounded-lg font-title-md"><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="editor-workspace" href="#"><span class="material-symbols-outlined text-[18px]">code</span><span class="font-body-md text-body-md">Editor Workspace</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="dap-debugger" href="#"><span class="material-symbols-outlined text-[18px]">bug_report</span><span class="font-body-md text-body-md">DAP Debugger</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="raylib-viewport" href="#"><span class="material-symbols-outlined text-[18px]">view_in_ar</span><span class="font-body-md text-body-md">Raylib Viewport</span></a><a aria-current="page" class="flex items-center gap-space-md px-space-md py-space-sm transition-all bg-primary-container text-on-primary-container rounded-lg font-title-md" data-path="git-studio" href="#"><span class="material-symbols-outlined text-[18px]">fork_right</span><span class="font-body-md text-body-md">Git Studio</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="lsp-and-diagnostics" href="#"><span class="material-symbols-outlined text-[18px]">memory</span><span class="font-body-md text-body-md">LSP &amp; Diagnostics</span></a><a class="flex items-center gap-space-md px-space-md py-space-sm rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface transition-all" data-path="compiler-and-output" href="#"><span class="material-symbols-outlined text-[18px]">terminal</span><span class="font-body-md text-body-md">Compiler &amp; Output</span></a></nav></div><div class="px-space-md flex flex-col gap-space-xs"><div class="p-space-sm rounded-lg bg-surface-container-low/80 flex flex-col gap-space-xs"><div class="flex items-center justify-between text-on-surface-variant font-label-sm text-label-sm"><span>RAYLIB V5.0</span><span class="text-tertiary">READY</span></div><div class="w-full h-1 bg-surface-container-highest rounded-full overflow-hidden"><div class="w-3/4 h-full bg-primary rounded-full"></div></div></div></div></aside><div class="pl-64"><main class="relative pt-14 pb-8 w-full bg-surface-container-lowest min-h-screen"><div class="flex flex-col w-full text-on-surface">
+<div class="relative w-full p-space-md flex flex-col gap-gutter">
+<!-- Ambient Backdrop Gradient Flares -->
+<div class="absolute -top-12 left-1/4 w-96 h-96 bg-primary/10 rounded-full blur-[128px] pointer-events-none -z-10"></div>
+<div class="absolute top-1/3 right-10 w-80 h-80 bg-secondary/10 rounded-full blur-[140px] pointer-events-none -z-10"></div>
+<div class="absolute bottom-10 left-1/3 w-[32rem] h-64 bg-tertiary/5 rounded-full blur-[160px] pointer-events-none -z-10"></div>
+<!-- Main Workspace Split Grid -->
+<div class="grid grid-cols-12 gap-gutter items-start">
+<!-- LEFT GLASS SIDEBAR: GIT STAGING & WORKING TREE -->
+<aside class="col-span-12 xl:col-span-4 lg:col-span-5 flex flex-col gap-space-md">
+<!-- Quick Git Summary Header Card -->
+<div class="p-space-md rounded-2xl bg-surface-container-low/50 backdrop-blur-2xl shadow-[0_8px_32px_rgba(0,0,0,0.5),0_0_15px_rgba(56,189,248,0.12)] flex items-center justify-between">
+<div class="flex items-center gap-space-sm min-w-0">
+<div class="w-8 h-8 rounded-xl bg-primary/15 flex items-center justify-center text-primary shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
+<span class="material-symbols-outlined text-[18px]">fork_right</span>
+</div>
+<div class="flex flex-col min-w-0">
+<div class="flex items-center gap-space-xs">
+<span class="font-headline-sm text-headline-sm text-on-surface truncate">Git Studio</span>
+<span class="px-space-xs py-0.5 rounded-full bg-error/20 text-error font-label-sm text-label-sm">1 Conflict</span>
+</div>
+<span class="font-code-sm text-code-sm text-on-surface-variant truncate">Repo: odin-raylib-engine</span>
+</div>
+</div>
+<div class="flex items-center gap-1 shrink-0">
+<button class="w-7 h-7 rounded-lg bg-surface-container-high/60 hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors" title="Fetch Remote (F)">
+<span class="material-symbols-outlined text-[15px]">sync</span>
+</button>
+<button class="w-7 h-7 rounded-lg bg-surface-container-high/60 hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-colors" title="Stash Changes (Z)">
+<span class="material-symbols-outlined text-[15px]">inventory_2</span>
+</button>
+</div>
+</div>
+<!-- Working Tree Categories -->
+<div class="p-space-md rounded-2xl bg-surface-container-low/75 backdrop-blur-2xl shadow-xl flex flex-col gap-space-md">
+<!-- Category 1: Conflicts / Attention Needed -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between px-space-xs py-1 text-error font-label-md text-label-md uppercase tracking-wider">
+<span class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[14px]">warning</span>
+                Unmerged Paths (1)
+              </span>
+<span class="font-code-sm text-code-sm">Manual Fix</span>
+</div>
+<!-- Active Conflict File Item -->
+<div class="group relative p-space-sm rounded-xl bg-error-container/30 hover:bg-error-container/45 transition-all shadow-md flex items-center justify-between cursor-pointer">
+<div class="flex items-center gap-space-sm min-w-0">
+<span class="material-symbols-outlined text-error text-[18px] shrink-0">rule</span>
+<div class="flex flex-col min-w-0">
+<span class="font-body-md text-body-md font-medium text-error truncate">src/raylib_bridge.odin</span>
+<span class="font-code-sm text-code-sm text-error/80 truncate">Both modified • Line 142</span>
+</div>
+</div>
+<div class="flex items-center gap-1 shrink-0">
+<span class="px-space-xs py-0.5 rounded bg-surface-container-lowest/80 text-error font-label-sm text-label-sm">U</span>
+<span class="px-space-xs py-0.5 rounded bg-error text-on-error font-label-sm text-label-sm shadow-[0_0_8px_rgba(255,180,171,0.5)]">RESOLVE</span>
+</div>
+</div>
+</div>
+<!-- Category 2: Staged Changes -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between px-space-xs py-1 text-tertiary font-label-md text-label-md uppercase tracking-wider">
+<span class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[14px]">task_alt</span>
+                Staged Changes (3)
+              </span>
+<button class="text-on-surface-variant hover:text-on-surface text-label-sm font-label-sm lowercase transition-colors">unstage all</button>
+</div>
+<div class="flex flex-col gap-1.5">
+<!-- Item 1 -->
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/60 hover:bg-surface-container-high transition-all flex items-center justify-between group">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-tertiary text-[16px]">check_circle</span>
+<span class="font-code-sm text-code-sm text-on-surface truncate">core/font_atlas_cache.odin</span>
+</div>
+<div class="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+<span class="font-code-sm text-code-sm text-tertiary">+148</span>
+<span class="px-1 py-0.5 rounded bg-surface-container-highest font-label-sm text-label-sm text-on-surface-variant">U</span>
+</div>
+</div>
+<!-- Item 2 -->
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/60 hover:bg-surface-container-high transition-all flex items-center justify-between group">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-tertiary text-[16px]">check_circle</span>
+<span class="font-code-sm text-code-sm text-on-surface truncate">shaders/sdf_text_frag.glsl</span>
+</div>
+<div class="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+<span class="font-code-sm text-code-sm text-tertiary">+42</span>
+<span class="px-1 py-0.5 rounded bg-surface-container-highest font-label-sm text-label-sm text-on-surface-variant">U</span>
+</div>
+</div>
+<!-- Item 3 -->
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/60 hover:bg-surface-container-high transition-all flex items-center justify-between group">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-tertiary text-[16px]">check_circle</span>
+<span class="font-code-sm text-code-sm text-on-surface truncate">build.bat</span>
+</div>
+<div class="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+<span class="font-code-sm text-code-sm text-tertiary">+3</span>
+<span class="px-1 py-0.5 rounded bg-surface-container-highest font-label-sm text-label-sm text-on-surface-variant">U</span>
+</div>
+</div>
+</div>
+</div>
+<!-- Category 3: Modified Files (Unstaged) -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between px-space-xs py-1 text-primary font-label-md text-label-md uppercase tracking-wider">
+<span class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[14px]">edit_note</span>
+                Modified (5)
+              </span>
+<button class="text-on-surface-variant hover:text-on-surface text-label-sm font-label-sm lowercase transition-colors">stage all</button>
+</div>
+<div class="flex flex-col gap-1.5">
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/40 hover:bg-surface-container-high transition-all flex items-center justify-between group">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-primary text-[16px]">difference</span>
+<span class="font-code-sm text-code-sm text-on-surface truncate">render/pipeline.odin</span>
+</div>
+<div class="flex items-center gap-1">
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-primary-container hover:text-on-primary-container font-label-sm text-label-sm text-on-surface-variant transition-colors" title="Diff file">D</button>
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-tertiary-container hover:text-on-tertiary-container font-label-sm text-label-sm text-on-surface-variant transition-colors" title="Stage file">S</button>
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-error hover:text-on-error font-label-sm text-label-sm text-on-surface-variant transition-colors" title="Discard">X</button>
+</div>
+</div>
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/40 hover:bg-surface-container-high transition-all flex items-center justify-between group">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-primary text-[16px]">difference</span>
+<span class="font-code-sm text-code-sm text-on-surface truncate">ui/glass_inspector.odin</span>
+</div>
+<div class="flex items-center gap-1">
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-primary-container hover:text-on-primary-container font-label-sm text-label-sm text-on-surface-variant transition-colors">D</button>
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-tertiary-container hover:text-on-tertiary-container font-label-sm text-label-sm text-on-surface-variant transition-colors">S</button>
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-error hover:text-on-error font-label-sm text-label-sm text-on-surface-variant transition-colors">X</button>
+</div>
+</div>
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/40 hover:bg-surface-container-high transition-all flex items-center justify-between group">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-primary text-[16px]">difference</span>
+<span class="font-code-sm text-code-sm text-on-surface truncate">deps/raylib_bindings.odin</span>
+</div>
+<div class="flex items-center gap-1">
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-primary-container hover:text-on-primary-container font-label-sm text-label-sm text-on-surface-variant transition-colors">D</button>
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-tertiary-container hover:text-on-tertiary-container font-label-sm text-label-sm text-on-surface-variant transition-colors">S</button>
+<button class="px-1.5 py-0.5 rounded bg-surface-container-highest hover:bg-error hover:text-on-error font-label-sm text-label-sm text-on-surface-variant transition-colors">X</button>
+</div>
+</div>
+</div>
+</div>
+<!-- Category 4: Untracked Files -->
+<div class="flex flex-col gap-space-xs">
+<div class="flex items-center justify-between px-space-xs py-1 text-on-surface-variant font-label-md text-label-md uppercase tracking-wider">
+<span class="flex items-center gap-space-xs">
+<span class="material-symbols-outlined text-[14px]">fiber_new</span>
+                Untracked (2)
+              </span>
+<span class="font-code-sm text-code-sm">.gitignore</span>
+</div>
+<div class="flex flex-col gap-1.5">
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/30 hover:bg-surface-container-high transition-all flex items-center justify-between">
+<span class="font-code-sm text-code-sm text-on-surface-variant truncate">assets/fonts/inter_msdf.png</span>
+<span class="px-1.5 py-0.5 rounded bg-surface-container-highest font-label-sm text-label-sm text-on-surface-variant">S Track</span>
+</div>
+<div class="p-space-xs px-space-sm rounded-xl bg-surface-container/30 hover:bg-surface-container-high transition-all flex items-center justify-between">
+<span class="font-code-sm text-code-sm text-on-surface-variant truncate">assets/fonts/inter_msdf.json</span>
+<span class="px-1.5 py-0.5 rounded bg-surface-container-highest font-label-sm text-label-sm text-on-surface-variant">S Track</span>
+</div>
+</div>
+</div>
+</div>
+<!-- Glass Commit Box Card -->
+<div class="p-space-md rounded-2xl bg-surface-container/85 backdrop-blur-2xl shadow-2xl flex flex-col gap-space-sm">
+<!-- Active Branch Pill -->
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-xs px-space-sm py-1 rounded-full bg-secondary-container/50 text-secondary">
+<span class="material-symbols-outlined text-[14px]">merge_type</span>
+<span class="font-code-sm text-code-sm font-medium">feature/gpu-text-atlas</span>
+</div>
+<div class="flex items-center gap-1 text-on-surface-variant font-label-sm text-label-sm">
+<span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span>
+<span>3 staged</span>
+</div>
+</div>
+<!-- Commit Message Area -->
+<div class="relative">
+<textarea class="w-full p-space-sm rounded-xl bg-surface-container-lowest/80 text-on-surface font-code-sm text-code-sm placeholder:text-outline-variant outline-none focus:ring-1 focus:ring-primary-container resize-none transition-all shadow-inner" placeholder="feat(renderer): integrate msdf atlas cache into raylib batch pipeline
+
+Closes issue #88 with dynamic subpixel glyph packing." rows="3"></textarea>
+<span class="absolute bottom-2 right-2 text-outline-variant font-label-sm text-label-sm">68/72</span>
+</div>
+<!-- Action Footnotes and Commit Button -->
+<div class="flex items-center justify-between pt-1">
+<div class="flex items-center gap-1.5 text-on-surface-variant font-label-sm text-label-sm">
+<kbd class="px-1.5 py-0.5 rounded bg-surface-container-highest text-on-surface">⌘Enter</kbd>
+<span>Quick commit</span>
+</div>
+<button class="px-space-md py-space-sm rounded-xl bg-primary-container/20 hover:bg-primary-container/30 text-primary hover:text-on-primary-container font-label-md text-label-md flex items-center gap-space-xs shadow-[0_0_16px_rgba(56,189,248,0.25)] transition-all active:scale-95">
+<span>Commit Changes</span>
+<span class="material-symbols-outlined text-[15px]">keyboard_return</span>
+</button>
+</div>
+</div>
+</aside>
+<!-- MAIN CENTRAL WORKSPACE: CONFLICT RESOLUTION & DIFF -->
+<section class="col-span-12 xl:col-span-8 lg:col-span-7 flex flex-col gap-space-md">
+<!-- TOP CONFLICT NAVIGATION BAR -->
+<div class="p-space-md rounded-2xl bg-surface-container/75 backdrop-blur-2xl shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-space-sm">
+<div class="flex items-center gap-space-md flex-wrap">
+<div class="w-9 h-9 rounded-xl bg-error/20 flex items-center justify-center text-error shadow-[0_0_14px_rgba(255,180,171,0.35)] shrink-0">
+<span class="material-symbols-outlined text-[20px]">merge</span>
+</div>
+<div class="flex flex-col">
+<div class="flex items-center gap-space-sm flex-wrap">
+<span class="font-headline-sm text-headline-sm text-on-surface">Conflict 1 of 1</span>
+<span class="font-code-md text-code-md text-primary font-medium">src/raylib_bridge.odin</span>
+</div>
+<div class="flex items-center gap-space-xs font-code-sm text-code-sm text-on-surface-variant">
+<span>Branch:</span>
+<span class="px-2 py-0.5 rounded-full bg-surface-container-high text-secondary">HEAD (feature/gpu-text-atlas)</span>
+<span class="text-outline">vs</span>
+<span class="px-2 py-0.5 rounded-full bg-surface-container-high text-tertiary">origin/main</span>
+</div>
+</div>
+</div>
+<!-- Quick Hunk Jumpers -->
+<div class="flex items-center gap-space-xs self-end md:self-auto">
+<button class="px-space-sm py-space-xs rounded-xl bg-surface-container-high hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface flex items-center gap-space-xs font-label-md text-label-md transition-colors" title="Previous conflict">
+<span class="material-symbols-outlined text-[16px]">arrow_upward</span>
+<span>Prev [P]</span>
+</button>
+<button class="px-space-sm py-space-xs rounded-xl bg-surface-container-high hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface flex items-center gap-space-xs font-label-md text-label-md transition-colors" title="Next conflict">
+<span>Next [N]</span>
+<span class="material-symbols-outlined text-[16px]">arrow_downward</span>
+</button>
+</div>
+</div>
+<!-- FLOATING ACTION RESOLUTION BAR -->
+<div class="sticky top-16 z-20 mx-auto w-full max-w-2xl -mt-2">
+<div class="p-space-xs rounded-2xl bg-surface-container-highest/80 backdrop-blur-2xl shadow-[0_12px_36px_-4px_rgba(0,0,0,0.7)] flex items-center justify-between gap-1">
+<!-- Accept Ours -->
+<button class="flex-1 px-space-sm py-space-xs rounded-xl bg-primary-container/20 hover:bg-primary-container/35 text-primary flex items-center justify-center gap-space-xs font-label-md text-label-md transition-all shadow-[0_0_14px_rgba(56,189,248,0.4)] active:scale-95">
+<kbd class="px-1 rounded bg-primary-container/30 text-on-primary-fixed font-code-sm">A</kbd>
+<span class="truncate">Accept Ours</span>
+</button>
+<!-- Accept Theirs -->
+<button class="flex-1 px-space-sm py-space-xs rounded-xl bg-secondary-container/40 hover:bg-secondary-container/60 text-secondary flex items-center justify-center gap-space-xs font-label-md text-label-md transition-all shadow-[0_0_14px_rgba(189,194,255,0.4)] active:scale-95">
+<kbd class="px-1 rounded bg-secondary-container text-secondary-fixed font-code-sm">B</kbd>
+<span class="truncate">Accept Theirs</span>
+</button>
+<!-- Accept Both -->
+<button class="px-space-sm py-space-xs rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface flex items-center justify-center gap-space-xs font-label-md text-label-md transition-all active:scale-95">
+<kbd class="px-1 rounded bg-surface-container-highest text-on-surface-variant font-code-sm">O</kbd>
+<span class="truncate">Accept Both</span>
+</button>
+<!-- Undo -->
+<button class="w-8 h-8 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface flex items-center justify-center transition-all" title="Undo Decision (U)">
+<span class="material-symbols-outlined text-[16px]">undo</span>
+</button>
+<div class="h-5 w-px bg-outline-variant/50"></div>
+<!-- Write & Stage -->
+<button class="px-space-md py-space-xs rounded-xl bg-tertiary-container/30 hover:bg-tertiary-container/50 text-tertiary font-label-md text-label-md flex items-center gap-space-xs shadow-[0_0_16px_rgba(78,230,170,0.5)] transition-all active:scale-95">
+<kbd class="px-1 rounded bg-tertiary-container/40 text-on-tertiary-fixed font-code-sm">W</kbd>
+<span class="truncate font-semibold">Write &amp; Stage</span>
+</button>
+</div>
+</div>
+<!-- SIDE-BY-SIDE DIFF CANVAS -->
+<div class="rounded-2xl bg-surface-container-lowest/60 backdrop-blur-2xl shadow-2xl overflow-hidden flex flex-col">
+<!-- Pane Headers -->
+<div class="grid grid-cols-2 bg-surface-container/60">
+<!-- Left Header: Ours / Current Branch -->
+<div class="p-space-sm px-space-md flex items-center justify-between bg-primary-container/5">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-primary text-[18px]">terminal</span>
+<span class="font-body-md text-body-md font-medium text-primary">Ours (feature/gpu-text-atlas)</span>
+</div>
+<div class="flex items-center gap-space-xs shrink-0">
+<span class="px-space-xs py-0.5 rounded-full bg-surface-container-high font-code-sm text-code-sm text-on-surface-variant">@karl • 2h ago</span>
+</div>
+</div>
+<!-- Right Header: Theirs / Incoming Branch -->
+<div class="p-space-sm px-space-md flex items-center justify-between bg-secondary-container/10">
+<div class="flex items-center gap-space-xs min-w-0">
+<span class="material-symbols-outlined text-secondary text-[18px]">cloud_sync</span>
+<span class="font-body-md text-body-md font-medium text-secondary">Theirs (origin/main)</span>
+</div>
+<div class="flex items-center gap-space-xs shrink-0">
+<span class="px-space-xs py-0.5 rounded-full bg-surface-container-high font-code-sm text-code-sm text-on-surface-variant">@niklas • 1d ago</span>
+</div>
+</div>
+</div>
+<!-- Code Canvas Grid -->
+<div class="grid grid-cols-2 divide-x divide-outline-variant/10 font-code-md text-code-md overflow-x-auto leading-relaxed">
+<!-- LEFT COLUMN: OURS -->
+<div class="flex flex-col bg-surface-container-lowest/60">
+<!-- Context Line 139 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">139</span>
+<span class="text-on-surface-variant"><span class="text-secondary">package</span> raylib_bridge</span>
+</div>
+<!-- Context Line 140 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">140</span>
+<span class="text-on-surface-variant"></span>
+</div>
+<!-- Context Line 141 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">141</span>
+<span class="text-on-surface-variant"><span class="text-primary">render_text_batch</span> :: <span class="text-secondary">proc</span>(ctx: ^EngineContext, text: <span class="text-tertiary">string</span>) {</span>
+</div>
+<!-- CONFLICT SECTION (OURS) -->
+<div class="bg-primary/10 flex flex-col py-1 shadow-[0_0_12px_rgba(56,189,248,0.2)]">
+<div class="flex items-center justify-between px-space-sm py-0.5 bg-primary/20 text-primary font-label-sm text-label-sm shadow-[0_1px_8px_rgba(56,189,248,0.35)]">
+<span class="flex items-center gap-1">
+<span class="material-symbols-outlined text-[13px]">arrow_downward</span>
+                    &lt;&lt;&lt;&lt;&lt;&lt;&lt; HEAD: Local GPU Cache
+                  </span>
+<button class="px-space-xs rounded bg-primary-container text-on-primary-container font-label-sm hover:opacity-90 shadow-[0_0_8px_rgba(56,189,248,0.4)]">Keep This</button>
+</div>
+<div class="flex items-start bg-primary-container/15 hover:bg-primary-container/25 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-primary font-code-sm select-none font-semibold">142</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-outline-variant">// GPU Texture Atlas direct binding with fallback</span>
+</div>
+</div>
+<div class="flex items-start bg-primary-container/15 hover:bg-primary-container/25 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-primary font-code-sm select-none font-semibold">143</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-on-surface">atlas := get_or_allocate_msdf_atlas(^ctx.renderer, 4096)</span>
+</div>
+</div>
+<div class="flex items-start bg-primary-container/15 hover:bg-primary-container/25 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-primary font-code-sm select-none font-semibold">144</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-on-surface">rl.SetShaderValueTexture(ctx.font_shader, ctx.loc_atlas, atlas.tex_id)</span>
+</div>
+</div>
+<div class="flex items-start bg-primary-container/15 hover:bg-primary-container/25 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-primary font-code-sm select-none font-semibold">145</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-on-surface">rl.DrawTextPro(atlas.font, text, ctx.cursor_pos, {0,0}, 0, 16.0, 1.0, rl.RAYWHITE)</span>
+</div>
+</div>
+<!-- Spacer representation to align with longer RHS -->
+<div class="h-6 bg-surface-container-lowest/40 opacity-40"></div>
+<div class="h-6 bg-surface-container-lowest/40 opacity-40"></div>
+</div>
+<!-- Context Line 146 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">146</span>
+<span class="text-on-surface-variant">}</span>
+</div>
+<!-- Context Line 147 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">147</span>
+<span class="text-on-surface-variant"></span>
+</div>
+<!-- Context Line 148 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">148</span>
+<span class="text-on-surface-variant"><span class="text-secondary">proc</span> <span class="text-primary">flush_text_quads</span>(ctx: ^EngineContext) {</span>
+</div>
+</div>
+<!-- RIGHT COLUMN: THEIRS -->
+<div class="flex flex-col bg-surface-container-lowest/60">
+<!-- Context Line 139 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">139</span>
+<span class="text-on-surface-variant"><span class="text-secondary">package</span> raylib_bridge</span>
+</div>
+<!-- Context Line 140 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">140</span>
+<span class="text-on-surface-variant"></span>
+</div>
+<!-- Context Line 141 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">141</span>
+<span class="text-on-surface-variant"><span class="text-primary">render_text_batch</span> :: <span class="text-secondary">proc</span>(ctx: ^EngineContext, text: <span class="text-tertiary">string</span>) {</span>
+</div>
+<!-- CONFLICT SECTION (THEIRS) -->
+<div class="bg-secondary/10 flex flex-col py-1 shadow-[0_0_12px_rgba(189,194,255,0.2)]">
+<div class="flex items-center justify-between px-space-sm py-0.5 bg-secondary/20 text-secondary font-label-sm text-label-sm shadow-[0_1px_8px_rgba(189,194,255,0.35)]">
+<span class="flex items-center gap-1">
+<span class="material-symbols-outlined text-[13px]">arrow_downward</span>
+                    ======= origin/main: Legacy CPU Glyph Queue
+                  </span>
+<button class="px-space-xs rounded bg-secondary text-on-secondary font-label-sm hover:opacity-90 shadow-[0_0_8px_rgba(189,194,255,0.4)]">Keep This</button>
+</div>
+<div class="flex items-start bg-secondary-container/20 hover:bg-secondary-container/30 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-secondary font-code-sm select-none font-semibold">142</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-outline-variant">// Synchronous CPU software rasterizer fallback</span>
+</div>
+</div>
+<div class="flex items-start bg-secondary-container/20 hover:bg-secondary-container/30 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-secondary font-code-sm select-none font-semibold">143</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-on-surface">glyphs := slice_string_to_codepoints(text)</span>
+</div>
+</div>
+<div class="flex items-start bg-secondary-container/20 hover:bg-secondary-container/30 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-secondary font-code-sm select-none font-semibold">144</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-secondary">for</span> cp in glyphs {
+                  </div>
+</div>
+<div class="flex items-start bg-secondary-container/20 hover:bg-secondary-container/30 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-secondary font-code-sm select-none font-semibold">145</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-on-surface">&nbsp;&nbsp;rl.DrawTextCodepoint(ctx.default_font, cp, ctx.cursor_pos, 16.0, rl.WHITE)</span>
+</div>
+</div>
+<div class="flex items-start bg-secondary-container/20 hover:bg-secondary-container/30 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-secondary font-code-sm select-none font-semibold">146</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-on-surface">}</span>
+</div>
+</div>
+<div class="flex items-start bg-secondary-container/20 hover:bg-secondary-container/30 px-space-xs py-0.5 transition-colors">
+<span class="w-10 text-right pr-space-sm text-secondary font-code-sm select-none font-semibold">147</span>
+<div class="flex-1 pl-space-xs min-w-0">
+<span class="text-outline-variant">delete(glyphs)</span>
+</div>
+</div>
+</div>
+<!-- Context Line 148 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">148</span>
+<span class="text-on-surface-variant">}</span>
+</div>
+<!-- Context Line 149 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">149</span>
+<span class="text-on-surface-variant"></span>
+</div>
+<!-- Context Line 150 -->
+<div class="flex items-start hover:bg-surface-container/30 px-space-xs py-0.5">
+<span class="w-10 text-right pr-space-sm text-outline-variant font-code-sm select-none">150</span>
+<span class="text-on-surface-variant"><span class="text-secondary">proc</span> <span class="text-primary">flush_text_quads</span>(ctx: ^EngineContext) {</span>
+</div>
+</div>
+</div>
+<!-- Inline Blame Meta Drawer -->
+<div class="p-space-sm px-space-md bg-surface-container-low/80 flex items-center justify-between text-on-surface-variant font-body-sm text-body-sm">
+<div class="flex items-center gap-space-md min-w-0">
+<span class="flex items-center gap-1 text-primary">
+<span class="material-symbols-outlined text-[15px]">commit</span>
+<span>commit a4f8b91</span>
+</span></div>
+<span class="truncate">"perf(core): accelerate batch rendering using 4096 texture page"</span>
+</div>
+<div class="flex items-center gap-space-xs shrink-0 font-code-sm text-code-sm">
+<span class="w-2 h-2 rounded-full bg-tertiary shadow-[0_0_8px_rgba(78,230,170,0.8)]"></span>
+<span>Clean Merge Feasible</span>
+</div>
+</div>
+</section></div>
+<!-- RESOLUTION PREVIEW CARD -->
+<div class="p-space-md rounded-2xl bg-surface-container/70 backdrop-blur-xl shadow-xl flex flex-col gap-space-sm">
+<div class="flex items-center justify-between">
+<div class="flex items-center gap-space-sm">
+<span class="material-symbols-outlined text-tertiary text-[18px]">visibility</span>
+<span class="font-title-md text-title-md text-on-surface">Target File Preview (Result After Choice)</span>
+</div>
+<span class="font-label-sm text-label-sm px-space-xs py-0.5 rounded bg-surface-container-highest text-on-surface-variant">Previewing: Accept Ours</span>
+</div>
+<div class="p-space-sm rounded-xl bg-surface-container-lowest font-code-sm text-code-sm text-on-surface/90 overflow-x-auto">
+<pre class="leading-relaxed"><code><span class="text-secondary">proc</span>(ctx: ^EngineContext, text: <span class="text-tertiary">string</span>) {
+    <span class="text-outline-variant">// GPU Texture Atlas direct binding with fallback</span>
+    atlas := get_or_allocate_msdf_atlas(^ctx.renderer, 4096)
+    rl.SetShaderValueTexture(ctx.font_shader, ctx.loc_atlas, atlas.tex_id)
+    rl.DrawTextPro(atlas.font, text, ctx.cursor_pos, {0,0}, 0, 16.0, 1.0, rl.RAYWHITE)
+}</code></pre>
+</div>
+</div>
+</div>
+<!-- BOTTOM STATUS STRIP: METRICS & ENGINE GIT TELEMETRY -->
+<div class="mt-space-xs p-space-sm px-space-md rounded-2xl bg-surface-container/70 backdrop-blur-xl shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-space-sm">
+<!-- AST Diff Engine Metrics -->
+<div class="flex items-center gap-space-md flex-wrap font-label-md text-label-md text-on-surface-variant">
+<div class="flex items-center gap-1.5 text-on-surface">
+<span class="material-symbols-outlined text-primary text-[16px]">account_tree</span>
+<span>Odin AST Diff:</span>
+<span class="text-primary font-code-sm">1 block divergence</span>
+</div>
+<div class="flex items-center gap-1">
+<span>Semantic Safety:</span>
+<span class="text-tertiary font-medium">100% Type-checked</span>
+</div>
+<div class="flex items-center gap-1">
+<span>Hunk 1/1</span>
+<span class="text-outline">|</span>
+<span>+4 lines, -6 lines</span>
+</div>
+</div>
+<!-- Sync Status & Thread Health -->
+<div class="flex items-center gap-space-md shrink-0 font-label-md text-label-md">
+<!-- Thread Status -->
+<div class="flex items-center gap-space-xs text-on-surface-variant">
+<div class="w-2 h-2 rounded-full bg-tertiary shadow-[0_0_8px_rgba(78,230,170,0.8)]"></div>
+<span>ols-git-indexer (0.4ms)</span>
+</div>
+<!-- Sync Pill -->
+<div class="flex items-center gap-space-xs px-space-sm py-0.5 rounded-full bg-primary-container/20 text-primary">
+<span class="material-symbols-outlined text-[14px]">cloud_done</span>
+<span>Synced with origin/main</span>
+</div>
+</div>
+</div>
+</div>
+</main></div><footer class="fixed bottom-0 left-0 right-0 h-8 z-50 bg-surface-container-lowest/90 backdrop-blur-xl shadow-[0_-1px_6px_rgba(0,0,0,0.5)]"><div class="h-8 w-full px-space-md flex items-center justify-between gap-space-md"><div class="flex items-center gap-space-lg text-on-surface-variant font-label-sm text-label-sm"><div class="flex items-center gap-space-xs hover:text-on-surface transition-colors cursor-pointer"><span class="material-symbols-outlined text-[14px]">fork_right</span><span>main*</span></div><div class="flex items-center gap-space-xs"><span>Ln 142, Col 28</span><span>(UTF-8)</span></div><div class="flex items-center gap-space-xs text-tertiary"><div class="w-1.5 h-1.5 rounded-full bg-tertiary animate-pulse"></div><span>OLS: Connected</span></div></div><div class="flex items-center gap-space-lg text-on-surface-variant font-label-sm text-label-sm"><div class="flex items-center gap-space-xs"><span>VRAM: 412 MB / 8 GB</span><div class="w-12 h-1.5 bg-surface-container-highest rounded-full overflow-hidden"><div class="w-2/5 h-full bg-primary-container rounded-full"></div></div></div><div class="flex items-center gap-space-xs text-primary"><span>SYNC: 16.6ms [OK]</span></div></div></div></footer>
+
+</body></html>

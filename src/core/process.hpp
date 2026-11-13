@@ -1,0 +1,52 @@
+// Child processes with pipes, portable (POSIX posix_spawn / Win32 CreateProcess).
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ed {
+
+namespace fs = std::filesystem;
+
+struct ProcessResult {
+	bool started = false;
+	int exit_code = -1;
+	std::string out, err;
+};
+
+class Process {
+public:
+	// Runs to completion and collects stdout / stderr. Blocks: call it from a
+	// worker thread (run_async). argv[0] is looked up in PATH.
+	static ProcessResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input = {});
+
+	// A long-running child with stdin / stdout pipes (language servers, debug
+	// adapters). Output arrives on a reader thread through `on_output`; call
+	// post_ui from there to touch the interface. With `on_stderr`, stderr has a
+	// pipe and reader of its own (required for framed protocols such as LSP);
+	// without it, stderr is merged into stdout.
+	static std::unique_ptr<Process> spawn(const std::vector<std::string>& argv, const fs::path& cwd,
+		std::function<void(std::string_view chunk)> on_output, std::function<void(int exit_code)> on_exit,
+		const std::vector<std::string>& extra_env = {}, std::function<void(std::string_view chunk)> on_stderr = {});
+
+	// the full path of a program found in PATH (Windows: with PATHEXT), empty when it is not there
+	static std::string which(const std::string& program);
+#ifdef _WIN32
+	// The command line CreateProcessW runs for argv: argv[0] without a folder is
+	// looked up in PATH with the extensions of PATHEXT (git -> git.exe, claude ->
+	// claude.cmd from npm), and a .cmd / .bat goes through cmd.exe /d /s /c
+	// (CreateProcess cannot start them). Used by the terminal's ConPTY too.
+	static std::wstring windows_command_line(const std::vector<std::string>& argv);
+#endif
+
+	virtual ~Process() = default;
+	virtual bool write(std::string_view data) = 0;
+	virtual void terminate() = 0;
+	virtual bool running() const = 0;
+};
+
+} // namespace ed

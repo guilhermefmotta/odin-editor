@@ -1,0 +1,88 @@
+// One headless Claude Code process talking stream-json (see agent_protocol.hpp).
+//
+// The reader thread only splits stdout into lines and queues them; the UI
+// thread drains the queue once per frame (one post_ui for any number of
+// lines), so a fast stream of deltas costs one layout and one paint per frame.
+#pragma once
+
+#include "claude/agent_protocol.hpp"
+#include "core/process.hpp"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ed::claude {
+
+struct ModelChoice {
+	std::string value, label, resolved; // "opus", "Opus 5.5", "claude-opus-5-5"
+};
+
+class AgentSession {
+public:
+	enum class State { Idle, Starting, Working, Waiting, Exited };
+
+	AgentSession(std::string key, fs::path cwd);
+	~AgentSession();
+	AgentSession(const AgentSession&) = delete;
+	AgentSession& operator=(const AgentSession&) = delete;
+
+	const std::string& key() const { return key_; }
+	const fs::path& cwd() const { return cwd_; }
+	Conversation& conversation() { return conversation_; }
+	const Conversation& conversation() const { return conversation_; }
+	State state() const { return state_; }
+	bool running() const { return process_ && process_->running(); }
+	// Claude Code's session id (from init), or the one given to resume
+	std::string session_id() const;
+	void set_resume_id(std::string id) { resume_id_ = std::move(id); }
+
+	const std::string& model() const { return model_; }
+	const std::string& permission_mode() const { return mode_; }
+	const std::vector<ModelChoice>& models() const { return models_; }
+	void set_model(std::string model);
+	void set_permission_mode(std::string mode);
+
+	// starts the process (resuming the session when it has an id); true when it runs
+	bool start();
+	// starts the process when needed (resuming the session), then sends the turn
+	bool send(const std::string& text);
+	void interrupt();
+	void stop();
+	// the answer to an approval block (can_use_tool)
+	void answer(size_t block, Block::Answer answer);
+	// the stderr of the process (its last few KB), for errors
+	const std::string& errors() const { return errors_; }
+
+	// UI thread: blocks changed (repaint), the state changed, a turn ended,
+	// a tool wrote files, an approval is waiting
+	std::function<void()> on_changed;
+	std::function<void()> on_state;
+	std::function<void()> on_turn_finished;
+	std::function<void()> on_files_touched;
+	std::function<void()> on_approval;
+
+private:
+	struct Inbox;
+	void drain();
+	void handle(std::string_view line);
+	void set_state(State state);
+	void write(const std::string& line);
+	std::string next_request_id();
+
+	std::string key_;
+	fs::path cwd_;
+	std::string resume_id_, model_, mode_;
+	std::vector<ModelChoice> models_;
+	std::unique_ptr<Process> process_;
+	std::shared_ptr<Inbox> inbox_;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	Conversation conversation_;
+	State state_ = State::Idle;
+	std::string errors_;
+	std::string init_request_;
+	int request_counter_ = 0;
+};
+
+} // namespace ed::claude

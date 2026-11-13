@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Claude Code sessions (sidebar page 4). Filled by src/claude/claude_sessions.cpp:
+  claude.list holds one row per session; a click opens it as an agent tab
+  (ui/panels/claude_agent.xml): the conversation, approvals, the changed files.
+-->
+<VBox Spacing="6">
+	<HBox Slot.Padding="14,12,10,2" Spacing="4">
+		<Label Class="section" Slot.Fill="1" Slot.VAlign="Center">CLAUDE AGENT</Label>
+		<Button Style="Primary" OnClicked="claude.new" Tooltip="A new Claude Code session in this folder">New</Button>
+		<Button Style="Flat" OnClicked="claude.refresh" Tooltip="Read the session history again"><Image Source="../icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
+	</HBox>
+	<Label Name="claude.summary" Class="dim" Slot.Padding="14,0,14,4" Wrap="true">No session yet</Label>
+	<ScrollBox Slot.Fill="1" Slot.Padding="6,0">
+		<VBox Name="claude.list" Spacing="2"/>
+	</ScrollBox>
+	<WrapBox Spacing="4" Slot.Padding="10,4,10,10">
+		<Button OnClicked="claude.open" Tooltip="Open the selected session as a tab">Open</Button>
+		<Button Style="Flat" OnClicked="claude.terminal" Tooltip="Continue the selected session in a terminal (the TUI)">Terminal</Button>
+		<Button Style="Flat" OnClicked="claude.stop" Tooltip="Stop the selected session">Stop</Button>
+	</WrapBox>
+</VBox>

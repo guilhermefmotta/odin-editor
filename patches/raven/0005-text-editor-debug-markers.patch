@@ -1,0 +1,98 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index 07e07f0..ac338dd 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -147,7 +147,11 @@ typedef enum RLineMarkShape{
+ typedef enum RMarkerKind{
+ 	R_MARKER_ERROR = 0x0350,
+ 	R_MARKER_WARNING,
+-	R_MARKER_INFO
++	R_MARKER_INFO,
++	/** A debugger breakpoint: a red dot in the margin, nothing under the text. */
++	R_MARKER_BREAKPOINT,
++	/** Where a debugger stopped: the whole line tinted, a mark in the margin. */
++	R_MARKER_EXECUTION
+ }RMarkerKind;
+ 
+ 
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index d88ab28..b3388bb 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -986,7 +986,9 @@ static void rvn_ed_paint_text(RPainter* painter, const rvn_ed_metrics_t* m, cons
+ static rvn_color_t rvn_ed_marker_color(RMarkerKind kind, const rvn_widget_t* widget) {
+ 	switch (kind) {
+ 		case R_MARKER_ERROR: return rvn_widget_color(widget, R_COLOR_DANGER);
+-		case R_MARKER_WARNING: return rvn_widget_color(widget, R_COLOR_WARNING);
++		case R_MARKER_WARNING:
++		case R_MARKER_EXECUTION: return rvn_widget_color(widget, R_COLOR_WARNING);
++		case R_MARKER_BREAKPOINT: return rvn_widget_color(widget, R_COLOR_DANGER);
+ 		default: return rvn_widget_color(widget, R_COLOR_ACCENT);
+ 	}
+ }
+@@ -1087,12 +1089,27 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 					rvn_paint_box(painter, rvn_rect(m.gutter - 5.0f, y0 + 1.0f, 3.0f, h - 2.0f), 1.0f, color, 0.0f, 0);
+ 				}
+ 			}
+-			/* a dot in the margin of the lines that have a marker */
+-			for (marker = 0; marker < ed->marker_count; marker++) {
+-				if (ed->markers[marker].line != line) continue;
+-				rvn_paint_box(painter, rvn_rect(m.annotation + 4.0f, m.area.y + (float)row * m.line_height - scroll_y + m.line_height * 0.5f - 3.0f, 6.0f, 6.0f),
+-					3.0f, rvn_ed_marker_color(ed->markers[marker].kind, widget), 0.0f, 0);
+-				break;
++			/* a dot in the margin of the lines that have a marker; a breakpoint's is
++			 * larger, the debugger's current line gets a bar over it */
++			{
++				float cy = m.area.y + (float)row * m.line_height - scroll_y + m.line_height * 0.5f;
++				int dot = R_FALSE, breakpoint = R_FALSE, execution = R_FALSE;
++				for (marker = 0; marker < ed->marker_count; marker++) {
++					const rvn_ed_marker_t* mk = &ed->markers[marker];
++					if (mk->line != line) continue;
++					if (mk->kind == R_MARKER_BREAKPOINT) breakpoint = R_TRUE;
++					else if (mk->kind == R_MARKER_EXECUTION) execution = R_TRUE;
++					else if (!dot) {
++						dot = R_TRUE;
++						rvn_paint_box(painter, rvn_rect(m.annotation + 4.0f, cy - 3.0f, 6.0f, 6.0f), 3.0f, rvn_ed_marker_color(mk->kind, widget), 0.0f, 0);
++					}
++				}
++				if (breakpoint) {
++					rvn_paint_box(painter, rvn_rect(m.annotation + 3.0f, cy - 4.5f, 9.0f, 9.0f), 4.5f, rvn_ed_marker_color(R_MARKER_BREAKPOINT, widget), 0.0f, 0);
++				}
++				if (execution) {
++					rvn_paint_box(painter, rvn_rect(m.annotation + 2.0f, cy - 2.0f, 12.0f, 4.0f), 2.0f, rvn_ed_marker_color(R_MARKER_EXECUTION, widget), 0.0f, 0);
++				}
+ 			}
+ 		}
+ 		rvn_paint_pop_clip(painter);
+@@ -1126,6 +1143,13 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 			rvn_paint_rect(painter, rvn_rect(m.gutter + 1.0f, y, rect.w - m.gutter - 2.0f, m.line_height),
+ 				rvn_color_fade(rvn_widget_color(widget, R_COLOR_ROW_HOVERED), 0.6f));
+ 		}
++		/* the line where a debugger stopped: tinted from edge to edge */
++		for (marker = 0; marker < ed->marker_count; marker++) {
++			if (ed->markers[marker].line != line || ed->markers[marker].kind != R_MARKER_EXECUTION) continue;
++			rvn_paint_rect(painter, rvn_rect(m.gutter + 1.0f, y, rect.w - m.gutter - 2.0f, m.line_height),
++				rvn_color_fade(rvn_ed_marker_color(R_MARKER_EXECUTION, widget), 0.16f));
++			break;
++		}
+ 		/* highlighted ranges on this row (binary search for the first one of the line) */
+ 		if (ed->highlight_count) {
+ 			uint32_t lo = 0, hi = ed->highlight_count;
+@@ -1183,7 +1207,7 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 			int from, to;
+ 			float x0, x1, wave;
+ 			rvn_color_t color;
+-			if (mark->line != line) continue;
++			if (mark->line != line || mark->kind == R_MARKER_BREAKPOINT || mark->kind == R_MARKER_EXECUTION) continue;
+ 			from = rvn_clampi(mark->from, begin, end);
+ 			to = mark->to < 0 ? end : rvn_clampi(mark->to, begin, end);
+ 			if (to < from || (mark->from >= end && end > begin && line_row + 1 < l->row_count)) continue;
+@@ -2926,7 +2950,7 @@ void Rtext_editor_set_auto_pairs(Rid id, int enabled) {
+ void Rtext_editor_add_marker(Rid id, int line, int from_column, int to_column, RMarkerKind kind, const char* message) {
+ 	rvn_ed_marker_t* marker;
+ 	RVN_EDITOR_VOID(ed, id);
+-	if (kind < R_MARKER_ERROR || kind > R_MARKER_INFO) {
++	if (kind < R_MARKER_ERROR || kind > R_MARKER_EXECUTION) {
+ 		rvn_error(R_ERROR_INVALID_ENUM, R_SEVERITY_ERROR, "Rtext_editor_add_marker: invalid kind");
+ 		return;
+ 	}

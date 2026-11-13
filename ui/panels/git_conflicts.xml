@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Three-pane merge resolver (src/git/conflict_view.cpp), layout/git_diff_conflict_resolver:
+  ours | result | theirs, side by side in a splitter (each pane can be resized).
+  The side panes are painted by LinePanes put in "conflict.ours.host" / "conflict.theirs.host";
+  the result is an editable TextEditor.
+  Keys: F7 / Shift+F7 next / previous conflict, Alt+Left take ours, Alt+Right take theirs,
+  Alt+Down take both, Mod+S save and stage. In the side panes: » takes that side, × ignores it.
+-->
+<VBox Name="conflict.root" Spacing="0">
+	<HBox Spacing="6" Slot.Padding="10,6,10,6">
+		<Label Name="conflict.title" TextSize="14" Slot.VAlign="Center">Merge</Label>
+		<Border Class="chip" Padding="6,1" Slot.VAlign="Center">
+			<Label Name="conflict.progress" FontSize="10" Class="t-amber">0 / 0 resolved</Label>
+		</Border>
+		<Label Name="conflict.position" Class="muted" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Button Style="Flat" OnClicked="merge.prev" Tooltip="Previous conflict (Shift+F7)">Prev</Button>
+		<Button Style="Flat" OnClicked="merge.next" Tooltip="Next conflict (F7)">Next</Button>
+		<Button Style="Flat" OnClicked="merge.use_ours_file" Tooltip="Take the whole file from our side (git checkout --ours) and stage it">Use Ours File</Button>
+		<Button Style="Flat" OnClicked="merge.use_theirs_file" Tooltip="Take the whole file from their side (git checkout --theirs) and stage it">Use Theirs File</Button>
+		<Button Style="Primary" OnClicked="merge.save" Tooltip="Write the result and stage it (Mod+S)">Save &amp; Stage</Button>
+	</HBox>
+	<Splitter Name="conflict.split" Slot.Fill="1" MinPaneSize="140">
+		<VBox Slot.Fill="1" Spacing="0">
+			<HBox Spacing="6" Slot.Padding="10,4,6,4">
+				<Label Name="conflict.ours.label" Class="t-cyan" Slot.VAlign="Center" Slot.Fill="1">Ours</Label>
+				<Button Style="Flat" OnClicked="merge.accept_all_ours" Tooltip="Take our side for every conflict left">Take All</Button>
+			</HBox>
+			<VBox Name="conflict.ours.host" Slot.Fill="1"/>
+		</VBox>
+		<VBox Slot.Fill="1.2" Spacing="0">
+			<HBox Spacing="4" Slot.Padding="10,4,6,4">
+				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">RESULT</Label>
+				<Button Style="Flat" OnClicked="merge.accept_ours" Tooltip="Take ours for this conflict (Alt+Left)">Ours</Button>
+				<Button Style="Flat" OnClicked="merge.accept_both" Tooltip="Take ours, then theirs below (Alt+Down)">Both</Button>
+				<Button Style="Flat" OnClicked="merge.accept_theirs" Tooltip="Take theirs for this conflict (Alt+Right)">Theirs</Button>
+			</HBox>
+			<TextEditor Name="conflict.result" LineNumbers="true" Slot.Fill="1"/>
+		</VBox>
+		<VBox Slot.Fill="1" Spacing="0">
+			<HBox Spacing="6" Slot.Padding="10,4,6,4">
+				<Label Name="conflict.theirs.label" Class="t-violet" Slot.VAlign="Center" Slot.Fill="1">Theirs</Label>
+				<Button Style="Flat" OnClicked="merge.accept_all_theirs" Tooltip="Take their side for every conflict left">Take All</Button>
+			</HBox>
+			<VBox Name="conflict.theirs.host" Slot.Fill="1"/>
+		</VBox>
+	</Splitter>
+</VBox>

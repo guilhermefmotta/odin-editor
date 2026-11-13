@@ -1,0 +1,102 @@
+// A read-only view of lines painted by hand (a Raven Custom widget), for diffs
+// and the two sides of a merge: whole-line tints, up to two gutters of line
+// numbers, a sign column, clickable action glyphs, changed-word highlights and
+// row selection with the mouse and the keyboard. Only the visible rows are
+// painted, so a diff of 100k lines costs the same per frame as one of 10.
+#pragma once
+
+#include <Raven.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace ed {
+
+class LinePane {
+public:
+	enum class Tint : uint8_t { None, Added, Removed, Hunk, Header, Ours, Theirs, Resolved, Muted };
+
+	struct Row {
+		std::string text;            // tabs already expanded
+		int old_no = 0, new_no = 0;  // 1-based line numbers; 0 leaves the gutter empty
+		char sign = 0;               // '+', '-' or 0, drawn between the gutters and the text
+		Tint tint = Tint::None;
+		int tag = -1;                // what the row belongs to (hunk, conflict), for the owner
+		std::string actions;         // up to 2 clickable glyphs at the left edge ("»×")
+		int mark_from = -1, mark_to = -1; // bytes of text emphasized (the words that changed)
+	};
+
+	LinePane(Rid font, float font_size);
+	~LinePane();
+	LinePane(const LinePane&) = delete;
+	LinePane& operator=(const LinePane&) = delete;
+
+	Rid widget() const { return widget_; }
+	void set_gutters(int count) { gutters_ = count; }
+	// keeps room for action glyphs even while no row has one
+	void set_action_column(bool on) { action_column_ = on; }
+	// keep_view: the cursor and the scroll stay where they were (a refresh)
+	void set_rows(std::vector<Row> rows, bool keep_view);
+	const std::vector<Row>& rows() const { return rows_; }
+	Row& row(int index) { return rows_[static_cast<size_t>(index)]; }
+	// the same rows changed in place (tints, actions): call redraw() after
+	std::vector<Row>& edit_rows() { return rows_; }
+	void redraw() const;
+
+	int cursor() const { return cursor_; }
+	// inclusive, ordered; from == to when one row is selected
+	void selection(int& from, int& to) const;
+	bool has_range() const { return anchor_ != cursor_; }
+	void set_cursor(int row, bool extend = false);
+	// scrolls so the row is in view; `place` 0..1 puts it at that height of the view
+	void reveal(int row, float place = -1.0f);
+	float top() const { return scroll_y_ / line_h_; } // first visible row, fractional
+	void set_top(float row);
+	std::string selected_text() const;
+
+	// the owner sees the keys first (true: handled)
+	std::function<bool(const REvent&)> on_key;
+	// a glyph of `actions` was clicked: row and index of the glyph
+	std::function<void(int row, int action)> on_action;
+	std::function<void(int row)> on_activate; // double click, Enter
+	std::function<void()> on_cursor;
+	std::function<void()> on_scroll; // the user scrolled (to move other panes along)
+	std::function<void()> on_destroyed;
+
+private:
+	static void on_paint(Rid widget, RPainter* painter, float width, float height, void* user_data);
+	static int on_event(Rid widget, const REvent* event, void* user_data);
+	static void on_destroy(Rid widget, void* user_data);
+	void paint(RPainter* painter, float width, float height);
+	bool handle(const REvent& event);
+	bool handle_key(const REvent& event);
+	int row_at(float y) const;
+	void scroll_by(float dx, float dy, bool from_user);
+	void clamp_scroll();
+	float gutter_width() const;
+	float actions_width() const;
+	float max_scroll_y() const;
+	float max_scroll_x() const;
+
+	Rid widget_ = R_INVALID_ID;
+	Rid font_ = R_INVALID_ID;
+	float font_size_ = 13.0f;
+	float cell_w_ = 8.0f, line_h_ = 18.0f, text_h_ = 14.0f;
+	int gutters_ = 2;
+	int digits_ = 1;
+	int max_cols_ = 0;
+	bool any_actions_ = false, action_column_ = false;
+
+	std::vector<Row> rows_;
+	int cursor_ = 0, anchor_ = 0;
+	float scroll_x_ = 0.0f, scroll_y_ = 0.0f;
+	float width_ = 0.0f, height_ = 0.0f; // of the last paint
+	bool selecting_ = false, dragging_thumb_ = false;
+	float thumb_grab_ = 0.0f;
+	int pending_row_ = -1; // reveal() before the first paint (the height is not known yet)
+	float pending_place_ = -1.0f;
+};
+
+} // namespace ed

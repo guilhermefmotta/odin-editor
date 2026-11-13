@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Obsidian Glass (layout/obsidian_glass/DESIGN.md): dark frosted plates over
+  a deep indigo-slate field. Cyan = focus/cursor, violet = structure/active
+  tabs, emerald = healthy status.
+-->
+<Theme Name="ObsidianGlass" Look="RavenDark" Dark="true" Accent="#38BDF8" Material="Solid"
+	Wallpaper="#090A10,#0F111A,#0B1620">
+	<Colors
+		Window="#0B0C12" Panel="#11131C" Border="#FFFFFF14" Text="#E3E1EB"
+		TextDisabled="#5B6270" TextPlaceholder="#6B7280"
+		Accent="#38BDF8" AccentHovered="#7DD3FC" AccentPressed="#0EA5E9" AccentText="#00354A"
+		Control="#FFFFFF08" ControlHovered="#FFFFFF12" ControlPressed="#FFFFFF1A" ControlBorder="#FFFFFF14"
+		Input="#090A10C0" Focus="#38BDF8" Selection="#38BDF833" RowHovered="#FFFFFF0A"
+		Track="#1E1F26" Handle="#34343B" HandleHovered="#3E484F" Separator="#FFFFFF12"
+		Header="#11131C" HeaderHovered="#1A1B22" TabActive="#FFFFFF0D"
+		Popup="#141826F0" PopupBorder="#FFFFFF24" Shadow="#00000099"
+		Tooltip="#1E1F26" TooltipText="#E3E1EB" Switch="#38BDF8"
+		Success="#34D399" Warning="#FBBF24" Danger="#FFB4AB" Link="#8ED5FF" Code="#E3E1EB"/>
+	<Metrics FontSize="13" CornerRadius="4" ControlHeight="28" PaddingX="10" PaddingY="5"
+		Spacing="6" RowHeight="26" Indent="16" SplitterSize="8" PopupRadius="8" ScrollbarSize="8"/>
+	<Syntax Keyword="#BDC2FF" Type="#7DD3FC" Function="#8ED5FF" String="#4EE6AA" Number="#68FCBF"
+		Comment="#5B6577" Punctuation="#94A3B8" Directive="#F0ABFC" Tag="#BDC2FF" Attribute="#7DD3FC"
+		Heading="#8ED5FF" Strong="#E3E1EB" Emphasis="#BDC8D1" Link="#38BDF8"/>
+
+	<!-- plates: work panels (L1) -->
+	<Style Class="plate" Background="#0F111AA6" Panel="#0F111AA6" BorderColor="#FFFFFF12" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="sidebar" Background="#0D0E14E6" Panel="#0D0E14E6" BorderColor="#FFFFFF0F" BorderWidth="1"/>
+	<Style Class="activitybar" Background="#0B0C12" Panel="#0B0C12"/>
+	<Style Class="statusbar" Background="#0B0C12" Panel="#0B0C12"/>
+
+	<!-- floating overlays (L2) -->
+	<Style Class="overlay" Background="#141826EB" Panel="#141826EB" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="8"
+		ShadowColor="#00000099" ShadowSize="32"/>
+
+	<!-- section titles -->
+	<Style Widget="Label" Class="section" Text="#BDC8D1" FontSize="12"/>
+	<Style Widget="Label" Class="muted" Text="#87929A" FontSize="12"/>
+	<Style Widget="Label" Class="dim" Text="#5B6270" FontSize="11"/>
+
+	<!-- chips and badges -->
+	<Style Class="chip" Background="#FFFFFF08" Panel="#FFFFFF08" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-violet" Background="#818CF81F" Panel="#818CF81F" BorderColor="#818CF840" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-emerald" Background="#34D39926" Panel="#34D39926" BorderColor="#34D3994D" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-cyan" Background="#38BDF826" Panel="#38BDF826" BorderColor="#38BDF866" BorderWidth="1" CornerRadius="4"/>
+	<Style Widget="Label" Class="t-cyan" Text="#38BDF8"/>
+	<Style Widget="Label" Class="t-violet" Text="#BDC2FF"/>
+	<Style Widget="Label" Class="t-emerald" Text="#34D399"/>
+	<Style Widget="Label" Class="t-amber" Text="#FBBF24"/>
+	<Style Widget="Label" Class="t-red" Text="#FFB4AB"/>
+
+	<!-- buttons -->
+	<Style Widget="Button" Background="#FFFFFF08" Foreground="#94A3B8" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Widget="Button" State="Hovered" Background="#FFFFFF12" Foreground="#F8FAFC"/>
+	<Style Widget="Button" State="Flat" Background="None" BorderColor="None" Foreground="#94A3B8"/>
+	<Style Widget="Button" State="Flat Hovered" Background="#FFFFFF0F" Foreground="#F8FAFC"/>
+	<Style Widget="Button" State="Primary" Background="#38BDF826" BorderColor="#38BDF866" Foreground="#38BDF8"/>
+	<Style Widget="Button" State="Primary Hovered" Background="#38BDF840" Foreground="#8ED5FF"/>
+	<Style Widget="Button" Class="active" Background="#818CF82E" BorderColor="#818CF866" Foreground="#E0E0FF"/>
+	<Style Widget="Button" Class="activity" CornerRadius="8" Foreground="#87929A"/>
+	<Style Widget="Button" Class="activity active" Background="#38BDF81F" BorderColor="#38BDF859" Foreground="#38BDF8"/>
+	<Style Widget="Button" Class="quick" Background="#FFFFFF0A" BorderColor="#FFFFFF14" Foreground="#BDC8D1" CornerRadius="8"/>
+
+	<!-- inputs -->
+	<Style Widget="TextInput" Background="#090A10C0" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Widget="TextInput" State="Focused" BorderColor="#38BDF8"/>
+
+	<!-- tabs: violet top accent on the active one -->
+	<Style Widget="TabView" Part="Header" Background="None"/>
+	<Style Widget="TabView" Part="Tab" State="Selected" Background="#FFFFFF0D" Foreground="#E3E1EB"/>
+	<Style Widget="TabView" Part="Tab" Foreground="#87929A"/>
+	<Style Widget="TabView" Part="Indicator" Background="#818CF8"/>
+
+	<!-- trees and lists -->
+	<Style Part="Indicator" Background="#38BDF8"/>
+	<Style Widget="TreeView" Part="Item" State="Selected" Background="#38BDF81A" BorderColor="#38BDF859"/>
+	<Style Widget="ListView" Part="Item" State="Selected" Background="#38BDF81A" BorderColor="#38BDF859"/>
+	<Style Part="ScrollThumb" Background="#FFFFFF1F"/>
+</Theme>

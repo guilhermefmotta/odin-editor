@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Custom Editor - workspace window (layout/editor_workspace_*).
+
+  Regions, by Name (src/ modules fill them):
+    header        breadcrumb, quick switcher, status badges           main.c
+    activity      the left icon rail, switches "sidebar"              main.c
+    sidebar       Switcher: 0 explorer, 1 search, 2 git, 3 debug,
+                  4 claude                                             explorer.c, global_search.c,
+                                                                       git.c, debug.c, claude.c
+    toolbar       file chips, command palette, keymap mode, splits    main.c
+    panes         two editor panes (pane0, pane1), each a TabView     documents.c
+    findwidget    the Ctrl+F overlay over the panes                    find.c
+    bottom        terminal / problems / output                         terminal.c, lsp.c
+    outline.panel symbols of the current file (right)                  outline.c
+    statusbar                                                          main.c
+
+  Shortcuts are registered from C (keymap.c): Cmd on macOS, Ctrl elsewhere.
+  Saving this file in a Debug build reloads the window.
+-->
+<Window Title="Custom Editor" Width="1440" Height="900" MinWidth="640" MinHeight="420"
+	CustomHeader="true">
+	<VBox>
+		<!-- ================================================================ header -->
+		<HeaderBar Name="header" ButtonSide="Left" Buttons="All" Title=" ">
+			<HBox Spacing="6" Slot.VAlign="Center" Slot.Padding="8,0">
+				<Image Source="icons/terminal.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center" Opacity="0.8"/>
+				<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Custom Editor</Label>
+				<Label Name="header.file" Slot.VAlign="Center" Class="t-cyan"/>
+			</HBox>
+			<Button Name="header.quick" Class="quick" Slot.HAlign="Center" Slot.VAlign="Center" Width="460"
+				OnClicked="palette.files" Tooltip="Quick open (files, :line, @symbol, &gt;command)">
+				<HBox Spacing="8" Slot.Padding="6,0">
+					<Image Source="icons/search.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/>
+					<Label Slot.Fill="1" Slot.VAlign="Center">Quick Switcher / Symbols</Label>
+					<Label Name="header.quick.keys" Class="dim" Slot.VAlign="Center">⌘K</Label>
+				</HBox>
+			</Button>
+			<HBox Spacing="6" Slot.HAlign="Right" Slot.VAlign="Center" Slot.Padding="8,0">
+				<Border Name="badge.lsp.box" Class="chip-emerald" Padding="8,3" Slot.VAlign="Center">
+					<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
+				</Border>
+				<Border Class="chip-violet" Padding="8,3" Slot.VAlign="Center">
+					<Label Name="badge.mode" Class="t-violet" FontSize="11">NORMAL</Label>
+				</Border>
+				<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
+				<Button Name="header.bell" Style="Flat" OnClicked="claude.toggle" Tooltip="Claude sessions"><Image Source="icons/bell.svg" TintText="true" Width="17" Height="17"/></Button>
+				<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings (editor.toml)"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
+			</HBox>
+		</HeaderBar>
+
+		<HBox Slot.Fill="1">
+			<!-- ============================================================ activity rail -->
+			<Border Name="activity" Class="activitybar" Padding="8,10">
+				<VBox Spacing="10">
+					<Button Name="act.explorer" Class="activity active" Style="Flat" Width="44" Height="40" OnClicked="sidebar.explorer" Tooltip="Explorer"><Image Source="icons/code.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.search" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.search" Tooltip="Search in files"><Image Source="icons/search.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.git" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.git" Tooltip="Git Studio"><Image Source="icons/git.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.debug" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.debug" Tooltip="Debugger"><Image Source="icons/bug.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.claude" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.claude" Tooltip="Claude Code sessions"><Image Source="icons/sparkle.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.terminal" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="terminal.toggle" Tooltip="Terminal"><Image Source="icons/terminal.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Spacer Slot.Fill="1"/>
+					<Button Name="act.build" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="build.run" Tooltip="Build"><Image Source="icons/check.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.settings" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/puzzle.svg" TintText="true" Width="20" Height="20"/></Button>
+				</VBox>
+			</Border>
+
+			<Splitter Name="main.split" Slot.Fill="1" MinPaneSize="160">
+				<!-- ======================================================== sidebar -->
+				<Border Name="sidebar.box" Class="sidebar" Slot.Fill="1">
+					<Switcher Name="sidebar" Index="0">
+						<!-- 0: explorer -->
+						<VBox Name="sb.explorer">
+							<HBox Slot.Padding="14,12,10,6" Spacing="4">
+								<Label Class="section" Slot.VAlign="Center">PROJECT FILES</Label>
+								<Spacer Slot.Fill="1"/>
+								<Button Style="Flat" OnClicked="explorer.new_file" Tooltip="New file"><Image Source="icons/file_plus.svg" TintText="true" Width="16" Height="16"/></Button>
+								<Button Style="Flat" OnClicked="explorer.new_folder" Tooltip="New folder"><Image Source="icons/folder_plus.svg" TintText="true" Width="16" Height="16"/></Button>
+								<Button Style="Flat" OnClicked="explorer.refresh" Tooltip="Refresh"><Image Source="icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
+								<Button Style="Flat" OnClicked="explorer.collapse" Tooltip="Collapse all"><Image Source="icons/collapse.svg" TintText="true" Width="16" Height="16"/></Button>
+							</HBox>
+							<HBox Slot.Padding="14,2,14,8" Spacing="6">
+								<Image Source="icons/files.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/>
+								<Label Name="explorer.root" Slot.Fill="1" Slot.VAlign="Center">No folder</Label>
+								<Label Name="explorer.branch" Class="dim" Slot.VAlign="Center"/>
+							</HBox>
+							<TextInput Name="explorer.filter" Placeholder="Filter files (name / ext)..." Slot.Padding="14,0,14,8"/>
+							<Separator/>
+							<Splitter Orientation="Vertical" Slot.Fill="1" MinPaneSize="60">
+								<TreeView Name="explorer" Slot.Fill="3"/>
+								<VBox Name="outline.mini.box" Slot.Fill="1">
+									<HBox Slot.Padding="14,8,14,4">
+										<Label Class="section" Slot.Fill="1">OUTLINE / SYMBOLS</Label>
+										<Label Name="outline.mini.file" Class="dim"/>
+									</HBox>
+									<TreeView Name="outline.mini" Slot.Fill="1"/>
+								</VBox>
+							</Splitter>
+						</VBox>
+
+						<!-- 1: search in files -->
+						<VBox Name="sb.search" Spacing="6">
+							<HBox Slot.Padding="14,12,10,4" Spacing="4">
+								<Label Class="section" Slot.Fill="1" Slot.VAlign="Center">SEARCH &amp; REPLACE</Label>
+								<Button Style="Flat" OnClicked="gsearch.run" Tooltip="Search again"><Image Source="icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
+								<Button Style="Flat" OnClicked="gsearch.collapse" Tooltip="Collapse results"><Image Source="icons/collapse.svg" TintText="true" Width="16" Height="16"/></Button>
+							</HBox>
+							<HBox Spacing="4" Slot.Padding="14,0">
+								<TextInput Name="gsearch.query" Placeholder="Search" Slot.Fill="1" OnCommitted="gsearch.run"/>
+								<Button Name="gsearch.case" Style="Flat" OnClicked="gsearch.toggle_case" Tooltip="Match case">Aa</Button>
+								<Button Name="gsearch.word" Style="Flat" OnClicked="gsearch.toggle_word" Tooltip="Whole word">ab</Button>
+								<Button Name="gsearch.regex" Style="Flat" OnClicked="gsearch.toggle_regex" Tooltip="Regular expression">.*</Button>
+							</HBox>
+							<HBox Spacing="4" Slot.Padding="14,0">
+								<TextInput Name="gsearch.replace" Placeholder="Replace" Slot.Fill="1"/>
+								<Button Style="Primary" OnClicked="gsearch.replace_all" Tooltip="Replace in all files">All</Button>
+							</HBox>
+							<Label Class="dim" Slot.Padding="14,4,14,0">FILES TO INCLUDE</Label>
+							<TextInput Name="gsearch.include" Placeholder="*.c, src/**" Slot.Padding="14,0"/>
+							<Label Class="dim" Slot.Padding="14,4,14,0">FILES TO EXCLUDE</Label>
+							<TextInput Name="gsearch.exclude" Placeholder="build/**, .git/**" Slot.Padding="14,0"/>
+							<HBox Slot.Padding="14,4">
+								<Label Name="gsearch.summary" Class="t-cyan" Slot.Fill="1">No results</Label>
+								<Label Class="dim" Name="gsearch.keys">Ctrl+Shift+F</Label>
+							</HBox>
+							<TreeView Name="gsearch.results" Slot.Fill="1" Slot.Padding="6,0"/>
+						</VBox>
+
+						<!-- 2: git studio -->
+						<VBox Name="sb.git"/>
+						<!-- 3: debugger -->
+						<VBox Name="sb.debug"/>
+						<!-- 4: claude sessions -->
+						<VBox Name="sb.claude"/>
+					</Switcher>
+				</Border>
+
+				<!-- ======================================================== center -->
+				<VBox Name="center" Slot.Fill="4" Spacing="10" Slot.Padding="12,12,6,8">
+					<!-- toolbar plate -->
+					<Border Name="toolbar" Class="plate" Padding="8,6">
+						<HBox Spacing="8">
+							<Border Class="chip" Padding="8,4" Slot.VAlign="Center">
+								<Label Name="tb.folder" FontSize="12">—</Label>
+							</Border>
+							<Label Class="dim" Slot.VAlign="Center">/</Label>
+							<Border Class="chip" Padding="8,4" Slot.VAlign="Center">
+								<HBox Spacing="6">
+									<Label Name="tb.file" FontSize="12">no file</Label>
+									<Label Name="tb.dirty" Class="t-emerald" FontSize="10" Slot.VAlign="Center"/>
+								</HBox>
+							</Border>
+							<Label Name="tb.symbol" Class="muted" Slot.VAlign="Center" Slot.Fill="1"/>
+							<Button Name="tb.palette" Style="Primary" OnClicked="palette.commands" Tooltip="Command palette">
+								<HBox Spacing="8" Slot.Padding="4,0">
+									<Image Source="icons/command.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center"/>
+									<Label Slot.VAlign="Center">Command Palette</Label>
+									<Border Class="chip" Padding="5,1" Slot.VAlign="Center"><Label Name="tb.palette.keys" FontSize="10">⌘⇧P</Label></Border>
+								</HBox>
+							</Button>
+							<HBox Name="tb.modes" Spacing="2" Slot.VAlign="Center">
+								<Button Name="mode.default" Style="Flat" Class="active" OnClicked="keymap.default">NORMAL</Button>
+								<Button Name="mode.vim" Style="Flat" OnClicked="keymap.vim">VIM</Button>
+								<Button Name="mode.emacs" Style="Flat" OnClicked="keymap.emacs">EMACS</Button>
+							</HBox>
+							<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
+							<Button Style="Flat" OnClicked="view.outline" Tooltip="Toggle outline panel"><Image Source="icons/sidebar_right.svg" TintText="true" Width="17" Height="17"/></Button>
+						</HBox>
+					</Border>
+
+					<Splitter Name="center.hsplit" Slot.Fill="1" MinPaneSize="160">
+						<!-- editor area + bottom panel -->
+						<Splitter Name="center.split" Orientation="Vertical" Slot.Fill="4" MinPaneSize="80">
+							<Overlay Slot.Fill="3">
+								<Splitter Name="panes" MinPaneSize="200">
+									<Border Name="pane0" Class="plate" Slot.Fill="1">
+										<VBox>
+											<TabView Name="pane0.tabs" Documents="true" Slot.Fill="1"/>
+											<Border Name="pane0.status" Padding="12,6">
+												<HBox Spacing="14">
+													<Label Name="pane0.state" Class="t-emerald" FontSize="12"/>
+													<Label Name="pane0.info" Class="muted" FontSize="12" Slot.Fill="1"/>
+													<Label Name="pane0.cursors" Class="muted" FontSize="12"/>
+													<Border Class="chip-violet" Padding="6,1"><Label Name="pane0.mode" Class="t-violet" FontSize="10">EDIT</Label></Border>
+												</HBox>
+											</Border>
+										</VBox>
+									</Border>
+									<Border Name="pane1" Class="plate" Slot.Fill="1" Visibility="Collapsed">
+										<VBox>
+											<TabView Name="pane1.tabs" Documents="true" Slot.Fill="1"/>
+											<Border Name="pane1.status" Padding="12,6">
+												<HBox Spacing="14">
+													<Label Name="pane1.state" Class="t-emerald" FontSize="12"/>
+													<Label Name="pane1.info" Class="muted" FontSize="12" Slot.Fill="1"/>
+													<Label Name="pane1.cursors" Class="muted" FontSize="12"/>
+													<Border Class="chip-violet" Padding="6,1"><Label Name="pane1.mode" Class="t-violet" FontSize="10">EDIT</Label></Border>
+												</HBox>
+											</Border>
+										</VBox>
+									</Border>
+								</Splitter>
+
+								<!-- Ctrl+F overlay -->
+								<Border Name="findwidget" Class="overlay" Padding="8" Visibility="Collapsed"
+									Slot.HAlign="Right" Slot.VAlign="Top" Slot.Padding="0,44,24,0">
+									<VBox Spacing="6">
+										<HBox Spacing="4">
+											<TextInput Name="find.text" Placeholder="Find" Width="240" OnCommitted="find.next"/>
+											<Label Name="find.count" Class="t-cyan" FontSize="11" Slot.VAlign="Center" MinWidth="54">0 of 0</Label>
+											<Button Style="Flat" OnClicked="find.prev" Tooltip="Previous (Shift+Enter)"><Image Source="icons/up.svg" TintText="true" Width="15" Height="15"/></Button>
+											<Button Style="Flat" OnClicked="find.next" Tooltip="Next (Enter)"><Image Source="icons/down.svg" TintText="true" Width="15" Height="15"/></Button>
+											<Button Name="find.case" Style="Flat" OnClicked="find.toggle_case" Tooltip="Match case">Aa</Button>
+											<Button Name="find.word" Style="Flat" OnClicked="find.toggle_word" Tooltip="Whole word">ab</Button>
+											<Button Name="find.regex" Style="Flat" OnClicked="find.toggle_regex" Tooltip="Regular expression">.*</Button>
+											<Button Style="Flat" OnClicked="find.hide" Tooltip="Close (Esc)"><Image Source="icons/close.svg" TintText="true" Width="15" Height="15"/></Button>
+										</HBox>
+										<HBox Name="find.replace.row" Spacing="4">
+											<TextInput Name="find.replace" Placeholder="Replace" Width="240" OnCommitted="find.replace"/>
+											<Button OnClicked="find.replace" Tooltip="Replace this match">Replace</Button>
+											<Button Style="Primary" OnClicked="find.replace_all" Tooltip="Replace all">Replace All</Button>
+										</HBox>
+									</VBox>
+								</Border>
+
+								<!-- go to line -->
+								<Border Name="gotowidget" Class="overlay" Padding="8" Visibility="Collapsed"
+									Slot.HAlign="Center" Slot.VAlign="Top" Slot.Padding="0,44,0,0">
+									<HBox Spacing="6">
+										<Label Slot.VAlign="Center" Class="muted">Go to line</Label>
+										<TextInput Name="goto.line" Placeholder="line[:column]" Width="160" OnCommitted="goto.go"/>
+									</HBox>
+								</Border>
+							</Overlay>
+
+							<!-- bottom panel: terminal, problems, output -->
+							<Border Name="bottom" Class="plate" Slot.Fill="1" Visibility="Collapsed">
+								<TabView Name="bottom.tabs" Documents="true"/>
+							</Border>
+						</Splitter>
+
+						<!-- ==================================================== outline (right) -->
+						<Border Name="outline.panel" Class="plate" Slot.Fill="1" Padding="10">
+							<VBox Spacing="8">
+								<HBox Spacing="8">
+									<Image Source="icons/outline.svg" TintText="true" Width="17" Height="17" Slot.VAlign="Center"/>
+									<Label Class="section" Slot.VAlign="Center">OUTLINE</Label>
+									<Spacer Slot.Fill="1"/>
+									<Border Class="chip" Padding="6,2" Slot.VAlign="Center"><Label Name="outline.count" FontSize="10">0 SYM</Label></Border>
+									<Button Style="Flat" OnClicked="view.outline" Tooltip="Close"><Image Source="icons/close.svg" TintText="true" Width="14" Height="14"/></Button>
+								</HBox>
+								<TextInput Name="outline.filter" Placeholder="Filter symbols (:struct, :proc)..."/>
+								<HBox Spacing="2">
+									<Button Name="outline.k.all" Style="Flat" Class="active" OnClicked="outline.kind_all">All</Button>
+									<Button Name="outline.k.types" Style="Flat" OnClicked="outline.kind_types">Types</Button>
+									<Button Name="outline.k.funcs" Style="Flat" OnClicked="outline.kind_funcs">Procs</Button>
+									<Button Name="outline.k.consts" Style="Flat" OnClicked="outline.kind_consts">Enums</Button>
+								</HBox>
+								<TreeView Name="outline" Slot.Fill="1"/>
+							</VBox>
+						</Border>
+					</Splitter>
+				</VBox>
+			</Splitter>
+		</HBox>
+
+		<!-- ================================================================ status bar -->
+		<Border Name="statusbar" Class="statusbar" Padding="14,5">
+			<HBox Spacing="16">
+				<Image Source="icons/git.svg" TintText="true" Width="14" Height="14" Slot.VAlign="Center"/>
+				<Label Name="status.branch" FontSize="12" Slot.VAlign="Center">no repo</Label>
+				<Label Name="status.position" FontSize="12" Slot.VAlign="Center">Ln 1, Col 1 (UTF-8)</Label>
+				<Label Name="status.lsp" Class="t-emerald" FontSize="12" Slot.VAlign="Center"/>
+				<Label Name="status.message" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center"/>
+				<Label Name="status.claude" Class="t-violet" FontSize="12" Slot.VAlign="Center"/>
+				<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+				<Label Name="status.indent" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+			</HBox>
+		</Border>
+	</VBox>
+</Window>

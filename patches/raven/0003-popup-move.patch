@@ -1,0 +1,65 @@
+diff --git a/include/raven/raven_dialogs.h b/include/raven/raven_dialogs.h
+index 13ad6e7..4e6f66f 100644
+--- a/include/raven/raven_dialogs.h
++++ b/include/raven/raven_dialogs.h
+@@ -141,6 +141,12 @@ extern "C" {
+ 	RAVEN_API void Rpopup_open(Rid window, Rid content, float x, float y, RDialogClosedCallback closed, void* user_data);
+ 	/** @brief Closes the popup that contains a widget (the content or anything inside it). */
+ 	RAVEN_API void Rpopup_close(Rid widget, int result);
++	/**
++	 * @brief Moves a popup or a dialog that is shown (dragging it by its header).
++	 * A popup: its top-left corner goes to x, y (window coordinates). A dialog:
++	 * x, y are its offset from the center of the window. Both stay inside the window.
++	 */
++	RAVEN_API void Rpopup_move(Rid content, float x, float y);
+ 	/** @return R_TRUE while the widget is shown as a popup. */
+ 	RAVEN_API int Rpopup_is_open(Rid content);
+ 
+diff --git a/src/widget/window.c b/src/widget/window.c
+index 6de6119..e0785db 100644
+--- a/src/widget/window.c
++++ b/src/widget/window.c
+@@ -615,7 +615,10 @@ static void rvn_window_layout_popup(rvn_window_t* window, rvn_popup_t* popup) {
+ 			float room = RVN_DIALOG_MARGIN + RVN_DIALOG_PADDING;
+ 			width = rvn_minf(desired.x, rvn_maxf(area.x - room * 2.0f, 40.0f));
+ 			height = rvn_minf(desired.y, rvn_maxf(area.y - room * 2.0f, 40.0f));
+-			rvn_widget_arrange(popup->root, floorf((area.x - width) * 0.5f), floorf((area.y - height) * 0.5f), width, height);
++			/* centered, moved by the anchor (Rpopup_move), kept inside the window */
++			x = rvn_clampf(floorf((area.x - width) * 0.5f) + popup->anchor.x, room, rvn_maxf(room, area.x - width - room));
++			y = rvn_clampf(floorf((area.y - height) * 0.5f) + popup->anchor.y, room, rvn_maxf(room, area.y - height - room));
++			rvn_widget_arrange(popup->root, floorf(x), floorf(y), width, height);
+ 			return;
+ 		}
+ 		case RVN_POPUP_BELOW:
+diff --git a/src/widgets/dialogs.c b/src/widgets/dialogs.c
+index 310acea..63bd78a 100644
+--- a/src/widgets/dialogs.c
++++ b/src/widgets/dialogs.c
+@@ -175,6 +175,27 @@ void Rpopup_close(Rid id, int result) {
+ 	}
+ }
+ 
++void Rpopup_move(Rid id, float x, float y) {
++	rvn_window_t* window;
++	uint32_t i;
++	RVN_WIDGET_VOID(widget, id, 0);
++	window = widget->window;
++	if (!window) return;
++	for (i = 0; i < window->popup_count; i++) {
++		rvn_popup_t* popup = &window->popups[i];
++		if (popup->root != widget) continue;
++		if (popup->placement == RVN_POPUP_DIALOG) {
++			popup->anchor.x = x;
++			popup->anchor.y = y;
++		} else {
++			popup->placement = RVN_POPUP_AT;
++			popup->anchor = rvn_rect(x, y, 0.0f, 0.0f);
++		}
++		rvn_widget_invalidate_layout(widget);
++		return;
++	}
++}
++
+ int Rpopup_is_open(Rid id) {
+ 	RVN_WIDGET(widget, id, 0, R_FALSE);
+ 	return (widget->flags & RVN_WF_POPUP) != 0;

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Branch picker popup (src/git/git_studio.cpp): type to filter, Enter checks out. -->
+<Border Name="git.branches" Class="overlay" Padding="8" Width="360" Height="380">
+	<VBox Spacing="6">
+		<Label Class="section">SWITCH BRANCH</Label>
+		<TextInput Name="git.branches.filter" Placeholder="Filter branches..." OnCommitted="git.branches.choose"/>
+		<ListView Name="git.branches.list" Slot.Fill="1"/>
+	</VBox>
+</Border>

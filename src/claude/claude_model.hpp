@@ -1,0 +1,103 @@
+// Claude Code sessions: the pure part (no widgets), ported from
+// claude_sessions_model.odin and review_mode_model.odin (ADR 0015).
+//
+// A session runs `claude --settings <dir>/claude-hooks.json` in the repository
+// root. That settings file holds ONLY the editor's status hooks (Claude Code
+// merges --settings with the user's settings, so the user's own hooks keep
+// working and ~/.claude is never touched). Every hook runs the generated
+// status-hook script, which copies the hook's JSON payload (stdin) into the
+// file named by $CUSTOM_EDITOR_CLAUDE_STATUS, set only in the environment of
+// terminals this editor starts:
+//
+//   UserPromptSubmit / PreToolUse / PostToolUse / SubagentStart -> Working
+//   Notification (permission / idle / input)                    -> Waiting
+//   Stop / SessionEnd / SessionStart, the process exiting       -> Stopped
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ed::claude {
+
+namespace fs = std::filesystem;
+
+inline constexpr const char* kStatusEnv = "CUSTOM_EDITOR_CLAUDE_STATUS";
+inline constexpr const char* kCommandEnv = "CUSTOM_EDITOR_CLAUDE_CMD"; // overrides `claude` (a wrapper, a fake for tests)
+// the override split on spaces ("python3 fake.py"); "claude" alone otherwise
+std::vector<std::string> command_words(const std::string& command);
+
+enum class Status { Stopped, Working, Waiting };
+const char* status_label(Status status);
+
+struct HookPayload {
+	std::string session_id, cwd, event, notification_type, message, tool_name, transcript_path;
+};
+bool parse_hook_payload(std::string_view text, HookPayload& out);
+// the status an event leads to; false when it does not change the status
+bool event_status(const HookPayload& payload, Status& status);
+
+// A session the editor knows: started here (live while its terminal runs),
+// or found in Claude Code's history of the repository (~/.claude/projects).
+struct SessionRecord {
+	std::string key;        // ours: "<time>-<n>"; history entries: "h-<claude id>"
+	std::string repo;       // repository root ('/' separators)
+	std::string claude_id;  // Claude Code's session_id (from the hooks or the transcript file name)
+	std::string base_rev;   // HEAD when the session started; "" = unknown (the empty tree)
+	std::string title;      // the first prompt, shortened
+	std::string message;    // the last notification
+	std::string transcript; // the .jsonl path, when known
+	Status status = Status::Stopped;
+	int64_t started = 0, updated = 0; // seconds since the epoch
+	bool history = false;   // found on disk, not started by this editor
+	std::set<std::string> reviewed;
+	// the agent view: where Claude runs (a project of a monorepo), its model and permission mode
+	std::string cwd, model, mode;
+};
+
+// sessions.tsv in the editor's claude folder (one record per line, reviewed files after it)
+std::vector<SessionRecord> load_records(const fs::path& file);
+void save_records(const fs::path& file, const std::vector<SessionRecord>& records);
+
+// ---- generated files ----
+// writes claude-hooks.json and the status-hook script into dir (every run, so they match the build)
+bool prepare_hook_files(const fs::path& dir);
+fs::path settings_path(const fs::path& dir);
+// argv that starts Claude Code with the editor's settings (and --resume <id> when given);
+// on Unix through the user's login shell, so `claude` is found on the PATH their profile sets
+std::vector<std::string> launch_argv(const fs::path& settings, std::string_view resume_id);
+// desktop notification command of the platform (osascript, notify-send, PowerShell toast)
+std::vector<std::string> notify_argv(std::string_view title, std::string_view body);
+
+// ---- Claude Code's own files ----
+// ~/.claude/projects/<cwd with every non-alphanumeric character as '-'>
+fs::path projects_dir(const fs::path& repo);
+struct TranscriptInfo {
+	std::string title;                     // first user prompt
+	std::vector<std::string> edited_files; // file_path of Edit / Write / MultiEdit / NotebookEdit, in order
+};
+// reads a .jsonl transcript: Markdown for a read-only viewer, plus what it touched
+std::string render_transcript(std::string_view jsonl, TranscriptInfo* info, const fs::path& repo = {});
+TranscriptInfo scan_transcript(std::string_view jsonl, size_t max_lines);
+
+// ---- review ----
+inline constexpr const char* kEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+struct ReviewFile {
+	std::string path; // relative to the repository
+	char status = 'M'; // 'M', 'A', 'D', 'T', '?' (untracked)
+	int claude_edits = 0; // times the transcript edited it
+	int added = -1, removed = -1; // lines (-1: binary or unknown)
+};
+// `git diff --name-status --no-renames -z` + `git ls-files --others --exclude-standard -z`, sorted
+std::vector<ReviewFile> parse_changes(std::string_view name_status, std::string_view untracked);
+// adds the line counts of `git diff --numstat -z` to the files (untracked ones are counted by the caller)
+void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat);
+
+// repository root above dir (a .git folder or file), dir itself when none
+fs::path find_repo_root(const fs::path& dir);
+std::string sh_quote(std::string_view s);
+
+} // namespace ed::claude

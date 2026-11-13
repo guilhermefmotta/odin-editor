@@ -1,0 +1,109 @@
+// Claude Code sessions (port of claude_sessions*.odin and review_mode*.odin,
+// branch 17-claude-sessions, ADR 0015), now driven directly.
+//
+// A session is an agent tab (claude/agent_view.hpp): Claude Code runs headless
+// (stream-json on its stdin / stdout), the editor paints the conversation,
+// answers its permission requests with approval cards and lists the files it
+// changed with their diffs. One session per tab; several can run at once, each
+// in its own folder (the projects of a monorepo).
+//
+// Sessions are saved (sessions.tsv in the editor's claude folder) next to the
+// ones Claude Code keeps in ~/.claude/projects/<folder>/; any of them opens as
+// a tab (its transcript rendered) and the next message resumes it. "Open in
+// Terminal" still runs the interactive TUI (`claude --resume <id>`) in a
+// terminal tab, its status followed by the editor's hooks.
+#pragma once
+
+#include "app/module.hpp"
+#include "claude/agent_view.hpp"
+#include "claude/claude_model.hpp"
+#include "core/raven.hpp"
+
+#include <Raven.h>
+
+#include <deque>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ed {
+
+namespace fs = std::filesystem;
+
+class ClaudeSessions : public Module {
+public:
+	explicit ClaudeSessions(EditorApp& app);
+	~ClaudeSessions() override;
+	void init() override;
+	void shutdown() override;
+
+	// "@path" mentions of files / folders put in a session's composer (relative
+	// to where it runs): straight in with one open session, a menu to pick with several
+	void send_paths(std::vector<fs::path> paths);
+	// a new agent session running in a folder (a project of a monorepo)
+	void new_session(const fs::path& cwd);
+
+private:
+	// a session continued in a terminal (the TUI)
+	struct Live {
+		std::string key;
+		Rid terminal = R_INVALID_ID;
+		fs::path status_file;
+		fs::file_time_type mtime{};
+		std::uintmax_t size = 0;
+		bool exited = false;
+	};
+	struct Binding {
+		ClaudeSessions* self;
+		std::string key;
+	};
+
+	// sessions
+	fs::path repo() const;
+	claude::SessionRecord* record(const std::string& key);
+	claude::SessionRecord* selected();
+	void save() const;
+	void scan_history();
+	claude::AgentView* view_of(const std::string& key);
+	claude::AgentView* open_view(claude::SessionRecord& record, bool start);
+	void close_view(const std::string& key);
+	void toggle();
+	void stop_selected();
+	void attention(const std::string& key);
+
+	// terminal sessions
+	Live* live_of(const std::string& key);
+	void open_in_terminal(const std::string& key);
+	void poll();
+	void apply(claude::SessionRecord& record, const claude::HookPayload& payload);
+	void notify(const std::string& title, const std::string& body);
+
+	// panel
+	void build_panel();
+	void refresh_list();
+	void update_status_bar();
+	static void on_row_clicked(Rid button, void* user_data);
+
+	// send_paths with several sessions: the menu and what it sends
+	void send_to(const std::string& key, const std::vector<fs::path>& paths);
+	static void on_send_clicked(Rid item, void* user_data);
+
+	fs::path dir_; // ~/.config/custom_editor/claude
+	std::vector<claude::SessionRecord> records_;
+	std::vector<std::unique_ptr<claude::AgentView>> views_;
+	std::vector<Live> live_;
+	std::string selected_key_;
+	int counter_ = 0;
+	Timer poll_timer_;
+	Timer save_timer_;
+
+	Rid send_menu_ = R_INVALID_ID;
+	std::vector<fs::path> send_pending_;
+	std::vector<std::string> send_keys_;
+
+	Rid panel_ = R_INVALID_ID, list_ = R_INVALID_ID, summary_ = R_INVALID_ID;
+	std::deque<Binding> row_bindings_;
+};
+
+} // namespace ed

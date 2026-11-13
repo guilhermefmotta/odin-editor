@@ -1,0 +1,1325 @@
+#include "claude/chat_view.hpp"
+
+#include "core/raven.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <format>
+#include <mutex>
+#include <system_error>
+
+namespace ed::claude {
+
+namespace {
+
+#ifdef __APPLE__
+constexpr Ruint kMod = R_MOD_SUPER;
+#else
+constexpr Ruint kMod = R_MOD_CTRL;
+#endif
+
+struct Rgba {
+	float r = 0, g = 0, b = 0, a = 0;
+};
+constexpr Rgba kGreen{ 0.204f, 0.827f, 0.600f, 1.0f };
+constexpr Rgba kRed{ 0.973f, 0.443f, 0.443f, 1.0f };
+constexpr Rgba kAmber{ 0.984f, 0.749f, 0.141f, 1.0f };
+constexpr Rgba kCyan{ 0.220f, 0.741f, 0.973f, 1.0f };
+constexpr Rgba kViolet{ 0.741f, 0.761f, 1.0f, 1.0f };
+Rgba fade(Rgba c, float a) { return { c.r, c.g, c.b, a }; }
+
+constexpr float kPadX = 22.0f;      // left and right margin of the conversation
+constexpr float kGap = 12.0f;       // between blocks
+constexpr float kCardPad = 10.0f;   // inside cards and bubbles
+constexpr float kToolHeader = 28.0f;
+constexpr float kButtonH = 26.0f;
+
+uint32_t decode(std::string_view s, size_t& i) {
+	const unsigned char c = static_cast<unsigned char>(s[i++]);
+	if (c < 0x80) return c;
+	int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+	uint32_t cp = c & (0x3F >> extra);
+	while (extra-- > 0 && i < s.size()) cp = (cp << 6) | (static_cast<unsigned char>(s[i++]) & 0x3F);
+	return cp;
+}
+
+// `code` and **strong** inside a line; the markers are dropped
+template <class Fn>
+void inline_runs(std::string_view line, Fn&& emit) {
+	size_t i = 0, start = 0;
+	auto flush = [&](size_t end) {
+		if (end > start) emit(line.substr(start, end - start), 0);
+	};
+	while (i < line.size()) {
+		if (line[i] == '`') {
+			const size_t close = line.find('`', i + 1);
+			if (close != std::string_view::npos && close > i + 1) {
+				flush(i);
+				emit(line.substr(i + 1, close - i - 1), 1);
+				i = start = close + 1;
+				continue;
+			}
+		} else if (line[i] == '*' && i + 1 < line.size() && line[i + 1] == '*') {
+			const size_t close = line.find("**", i + 2);
+			if (close != std::string_view::npos && close > i + 2) {
+				flush(i);
+				emit(line.substr(i + 2, close - i - 2), 2);
+				i = start = close + 2;
+				continue;
+			}
+		}
+		++i;
+	}
+	flush(line.size());
+}
+
+std::string_view trim_left(std::string_view s) {
+	while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+	return s;
+}
+
+const char* tool_glyph(Block::State state) {
+	switch (state) {
+	case Block::State::Running: return "●";
+	case Block::State::Done: return "✓";
+	case Block::State::Failed: return "✕";
+	}
+	return "●";
+}
+
+} // namespace
+
+ChatView::ChatView(Rid ui_font, Rid code_font, float font_size)
+	: ui_font_(ui_font != R_INVALID_ID ? ui_font : Rfont_get_default()),
+	  code_font_(code_font != R_INVALID_ID ? code_font : Rfont_get_monospace()), font_size_(font_size) {
+	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
+	Rwidget_set_focusable(widget_, R_TRUE);
+	Rcustom_set_paint_callback(widget_, &ChatView::on_paint, this);
+	Rwidget_set_event_callback(widget_, &ChatView::on_event, this);
+	Rwidget_set_destroy_callback(widget_, &ChatView::on_destroy, this);
+}
+
+ChatView::~ChatView() {
+	*alive_ = false; // link checks still running drop their result
+	if (widget_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(widget_)) {
+		Rcustom_set_paint_callback(widget_, nullptr, nullptr);
+		Rwidget_set_event_callback(widget_, nullptr, nullptr);
+		Rwidget_set_destroy_callback(widget_, nullptr, nullptr);
+	}
+}
+
+void ChatView::on_destroy(Rid, void* user_data) { static_cast<ChatView*>(user_data)->widget_ = R_INVALID_ID; }
+
+void ChatView::set_conversation(Conversation* conversation) {
+	conversation_ = conversation;
+	layouts_.clear();
+	offsets_.clear();
+	selected_ = -1;
+	stick_bottom_ = true;
+	refresh();
+}
+
+void ChatView::refresh() {
+	if (widget_ != R_INVALID_ID) Rwidget_invalidate(widget_);
+}
+
+void ChatView::set_placeholder(std::string text) {
+	placeholder_ = std::move(text);
+	refresh();
+}
+
+void ChatView::scroll_to_bottom() {
+	stick_bottom_ = true;
+	refresh();
+}
+
+// ---------------------------------------------------------------------------
+//  Measuring and wrapping
+// ---------------------------------------------------------------------------
+
+Rid ChatView::font_of(Style style) const { return style == Style::Code || style == Style::Mono ? code_font_ : ui_font_; }
+
+float ChatView::size_of(Style style) const {
+	switch (style) {
+	case Style::Heading: return font_size_ + 3.0f;
+	case Style::Code:
+	case Style::Mono: return font_size_ - 1.0f;
+	case Style::Dim: return font_size_ - 1.0f;
+	default: return font_size_;
+	}
+}
+
+float ChatView::line_height(Style style) const { return std::ceil(size_of(style) * 1.5f); }
+
+float ChatView::advance(Rid font, float size, std::string_view text) const {
+	const uint64_t key = (static_cast<uint64_t>(font) << 16) ^ static_cast<uint64_t>(size * 16.0f);
+	Advances& table = advances_[key];
+	auto measure = [&](uint32_t cp) {
+		// the width of a glyph alone: "x?x" - "xx" (spaces measure as nothing by themselves)
+		char buf[8] = { 'x' };
+		size_t n = 1;
+		if (cp < 0x80) buf[n++] = static_cast<char>(cp);
+		else if (cp < 0x800) {
+			buf[n++] = static_cast<char>(0xC0 | (cp >> 6));
+			buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+		} else if (cp < 0x10000) {
+			buf[n++] = static_cast<char>(0xE0 | (cp >> 12));
+			buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+			buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+		} else {
+			buf[n++] = static_cast<char>(0xF0 | (cp >> 18));
+			buf[n++] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+			buf[n++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+			buf[n++] = static_cast<char>(0x80 | (cp & 0x3F));
+		}
+		buf[n++] = 'x';
+		buf[n] = 0;
+		float with = 0.0f, without = 0.0f, h = 0.0f;
+		Rfont_measure_text(font, size, buf, &with, &h);
+		Rfont_measure_text(font, size, "xx", &without, &h);
+		return std::max(0.0f, with - without);
+	};
+	float w = 0.0f;
+	size_t i = 0;
+	while (i < text.size()) {
+		const uint32_t cp = decode(text, i);
+		if (cp < 128) {
+			float& a = table.ascii[cp];
+			if (a <= 0.0f) a = cp < 32 ? 0.0001f : measure(cp);
+			w += a;
+		} else {
+			auto it = table.other.find(cp);
+			if (it == table.other.end()) it = table.other.emplace(cp, measure(cp)).first;
+			w += it->second;
+		}
+	}
+	return w;
+}
+
+// plain text in one style: words wrap at the width, a word longer than the line breaks anywhere
+void ChatView::wrap_plain(std::string_view text, size_t base, Rid font, float size, float x0, float width, Style style, std::vector<Line>& out,
+	float& y) const {
+	const float lh = line_height(style);
+	auto src_of = [&](const char* p) { return base == kNoSource ? kNoSource : base + static_cast<size_t>(p - text.data()); };
+	size_t start = 0;
+	while (start <= text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string_view::npos) end = text.size();
+		std::string_view para = text.substr(start, end - start);
+		Line line;
+		line.y = y;
+		line.h = lh;
+		std::string current;
+		size_t current_src = src_of(para.data());
+		float x = 0.0f;
+		size_t i = 0;
+		auto append = [&](std::string_view piece) {
+			if (current.empty()) current_src = src_of(piece.data());
+			current.append(piece);
+		};
+		auto finish = [&] {
+			line.runs.push_back({ std::move(current), style, x0, current_src });
+			out.push_back(std::move(line));
+			y += lh;
+			line = Line{};
+			line.y = y;
+			line.h = lh;
+			current.clear();
+			current_src = src_of(para.data() + std::min(i, para.size()));
+			x = 0.0f;
+		};
+		while (i < para.size()) {
+			size_t j = i;
+			while (j < para.size() && para[j] != ' ') ++j;
+			while (j < para.size() && para[j] == ' ') ++j;
+			std::string_view word = para.substr(i, j - i);
+			const float w = advance(font, size, word);
+			if (x + w > width && x > 0.0f) finish();
+			if (w > width) {
+				// break inside the word
+				size_t k = 0;
+				while (k < word.size()) {
+					size_t next = k;
+					decode(word, next);
+					const float cw = advance(font, size, word.substr(k, next - k));
+					if (x + cw > width && x > 0.0f) finish();
+					append(word.substr(k, next - k));
+					x += cw;
+					k = next;
+				}
+			} else {
+				append(word);
+				x += w;
+			}
+			i = j;
+		}
+		finish();
+		if (end == text.size()) break;
+		start = end + 1;
+	}
+}
+
+void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style base, std::vector<Line>& out, float& y) const {
+	bool in_code = false;
+	size_t start = 0;
+	bool previous_blank = true;
+	while (start <= text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string_view::npos) end = text.size();
+		std::string_view raw = text.substr(start, end - start);
+		const bool last = end == text.size();
+		start = end + 1;
+		const std::string_view trimmed = trim_left(raw);
+		if (trimmed.starts_with("```")) {
+			in_code = !in_code;
+			y += 4.0f;
+			if (last) break;
+			continue;
+		}
+		if (in_code || (trimmed.starts_with("|") && trimmed.size() > 1)) {
+			std::vector<Line> code;
+			wrap_plain(raw, static_cast<size_t>(raw.data() - text.data()), code_font_, size_of(Style::Code), x0 + 10.0f, width - 20.0f,
+				in_code ? Style::Code : Style::Mono, code, y);
+			for (Line& l : code) {
+				l.code = in_code;
+				for (Run& r : l.runs) r.style = Style::Mono;
+				out.push_back(std::move(l));
+			}
+			previous_blank = false;
+			if (last) break;
+			continue;
+		}
+		if (trimmed.empty()) {
+			if (!previous_blank) y += 7.0f;
+			previous_blank = true;
+			if (last) break;
+			continue;
+		}
+		previous_blank = false;
+
+		// block kind: heading, bullet, numbered, quote, paragraph
+		Style style = base;
+		float indent = 0.0f;
+		std::string prefix;
+		std::string_view body = trimmed;
+		bool quote = false;
+		if (body.starts_with("#")) {
+			size_t n = 0;
+			while (n < body.size() && body[n] == '#') ++n;
+			if (n < body.size() && body[n] == ' ') {
+				body.remove_prefix(n + 1);
+				style = Style::Heading;
+				y += 4.0f;
+			}
+		} else if (body.starts_with("- ") || body.starts_with("* ") || body.starts_with("+ ")) {
+			body.remove_prefix(2);
+			prefix = "•";
+			indent = 16.0f + static_cast<float>(raw.size() - trimmed.size()) * 4.0f;
+		} else if (body.size() > 2 && std::isdigit(static_cast<unsigned char>(body[0]))) {
+			size_t n = 0;
+			while (n < body.size() && std::isdigit(static_cast<unsigned char>(body[n]))) ++n;
+			if (n + 1 < body.size() && (body[n] == '.' || body[n] == ')') && body[n + 1] == ' ') {
+				prefix = std::string(body.substr(0, n + 1));
+				body.remove_prefix(n + 2);
+				indent = 22.0f;
+			}
+		} else if (body.starts_with(">")) {
+			body.remove_prefix(1);
+			body = trim_left(body);
+			quote = true;
+			style = Style::Dim;
+			indent = 12.0f;
+		}
+
+		// words with their style, wrapped over the width
+		struct Word {
+			std::string text;
+			Style style;
+			float w;
+			size_t src;
+		};
+		std::vector<Word> words;
+		inline_runs(body, [&](std::string_view part, int kind) {
+			const Style s = kind == 1 ? Style::Code : kind == 2 ? Style::Strong : style;
+			size_t i = 0;
+			while (i < part.size()) {
+				size_t j = i;
+				while (j < part.size() && part[j] != ' ') ++j;
+				while (j < part.size() && part[j] == ' ') ++j;
+				std::string w(part.substr(i, j - i));
+				const float width_of = advance(font_of(s), size_of(s), w);
+				words.push_back({ std::move(w), s, width_of, static_cast<size_t>(part.data() + i - text.data()) });
+				i = j;
+			}
+		});
+		const float lh = line_height(style);
+		Line line;
+		line.y = y;
+		line.h = lh;
+		line.quote = quote;
+		if (!prefix.empty()) line.runs.push_back({ prefix, Style::Dim, x0 + indent - 14.0f });
+		float x = 0.0f;
+		const float avail = std::max(40.0f, width - indent);
+		auto new_line = [&] {
+			out.push_back(std::move(line));
+			y += lh;
+			line = Line{};
+			line.y = y;
+			line.h = lh;
+			line.quote = quote;
+			x = 0.0f;
+		};
+		for (Word& w : words) {
+			if (x + w.w > avail && x > 0.0f) new_line();
+			// a word wider than the line: let it overflow (clipped), it is rare in prose
+			// one run per style while the source is contiguous (a dropped ` or ** starts a new one)
+			Run* last = line.runs.empty() ? nullptr : &line.runs.back();
+			if (last && last->style == w.style && last->x >= x0 + indent && last->src != kNoSource && last->src + last->text.size() == w.src) {
+				last->text += w.text;
+			} else {
+				line.runs.push_back({ std::move(w.text), w.style, x0 + indent + x, w.src });
+			}
+			x += w.w;
+		}
+		new_line();
+		if (style == Style::Heading) y += 2.0f;
+		if (last) break;
+	}
+}
+
+void ChatView::layout_block(size_t index, float width) {
+	const Block& b = conversation_->blocks()[index];
+	Layout& l = layouts_[index];
+	l.revision = b.revision;
+	l.width = width;
+	l.collapsed = b.collapsed;
+	l.lines.clear();
+	const float inner = std::max(80.0f, width - 2.0f * kPadX);
+	float y = 0.0f;
+	switch (b.kind) {
+	case Block::Kind::User: {
+		const float max_w = std::min(inner * 0.82f, 720.0f);
+		std::vector<Line> lines;
+		float yy = kCardPad;
+		wrap_markdown(b.text, 0.0f, max_w - 2.0f * kCardPad, Style::Normal, lines, yy);
+		float widest = 0.0f;
+		for (const Line& line : lines) {
+			for (const Run& r : line.runs) widest = std::max(widest, r.x + advance(font_of(r.style), size_of(r.style), r.text));
+		}
+		l.box_w = std::min(max_w, widest + 2.0f * kCardPad + 2.0f);
+		l.box_x = width - kPadX - l.box_w;
+		for (Line& line : lines) {
+			for (Run& r : line.runs) r.x += l.box_x + kCardPad;
+		}
+		l.lines = std::move(lines);
+		y = yy + kCardPad;
+		break;
+	}
+	case Block::Kind::Text:
+		if (b.text.empty()) {
+			wrap_markdown("…", kPadX, inner, Style::Normal, l.lines, y);
+			for (Line& line : l.lines) {
+				for (Run& r : line.runs) r.src = kNoSource;
+			}
+		} else {
+			wrap_markdown(b.text, kPadX, inner, Style::Normal, l.lines, y);
+		}
+		break;
+	case Block::Kind::Thinking:
+		y = 22.0f;
+		if (!b.collapsed) wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), kPadX + 14.0f, inner - 14.0f, Style::Dim, l.lines, y);
+		break;
+	case Block::Kind::Tool:
+		l.box_x = kPadX;
+		l.box_w = inner;
+		y = kToolHeader;
+		if (!b.collapsed && !b.result.empty()) {
+			y += 4.0f;
+			wrap_plain(b.result, 0, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
+			y += 8.0f;
+		}
+		break;
+	case Block::Kind::Approval: {
+		l.box_x = kPadX;
+		l.box_w = inner;
+		y = kCardPad;
+		Line head;
+		head.y = y;
+		head.h = line_height(Style::Normal);
+		head.runs.push_back({ "Allow Claude to use ", Style::Normal, kPadX + kCardPad });
+		head.runs.push_back({ b.tool_name.empty() ? std::string("a tool") : b.tool_name, Style::Strong,
+			kPadX + kCardPad + advance(ui_font_, font_size_, "Allow Claude to use ") });
+		l.lines.push_back(std::move(head));
+		y += line_height(Style::Normal);
+		if (!b.tool_arg.empty()) wrap_plain(b.tool_arg, 0, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
+		if (!b.text.empty()) wrap_plain(b.text, b.tool_arg.size() + 1, ui_font_, size_of(Style::Dim), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Dim, l.lines, y);
+		y += 8.0f + kButtonH + kCardPad;
+		break;
+	}
+	case Block::Kind::Result:
+	case Block::Kind::Notice:
+		wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), kPadX, inner, Style::Dim, l.lines, y);
+		break;
+	case Block::Kind::Error:
+		wrap_plain(b.text, 0, ui_font_, font_size_, kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Error, l.lines, y);
+		l.box_x = kPadX;
+		l.box_w = inner;
+		y += 6.0f;
+		break;
+	}
+	l.height = std::ceil(y);
+}
+
+void ChatView::relayout(float width) {
+	if (!conversation_) {
+		layouts_.clear();
+		offsets_.clear();
+		return;
+	}
+	const size_t n = conversation_->size();
+	if (layouts_.size() > n) layouts_.clear(); // the conversation was replaced
+	layouts_.resize(n);
+	for (size_t i = 0; i < n; ++i) {
+		const Block& b = conversation_->blocks()[i];
+		const Layout& l = layouts_[i];
+		if (l.revision != b.revision || l.width != width || l.collapsed != b.collapsed)
+			layout_block(i, width);
+	}
+	offsets_.resize(n + 1);
+	float y = 16.0f;
+	for (size_t i = 0; i < n; ++i) {
+		offsets_[i] = y;
+		y += layouts_[i].height + kGap;
+	}
+	offsets_[n] = y + 8.0f;
+}
+
+float ChatView::max_scroll() const { return std::max(0.0f, content_height() - height_); }
+
+void ChatView::clamp_scroll() { scroll_ = std::clamp(scroll_, 0.0f, max_scroll()); }
+
+// ---------------------------------------------------------------------------
+//  Painting
+// ---------------------------------------------------------------------------
+
+void ChatView::on_paint(Rid, RPainter* painter, float width, float height, void* user_data) {
+	static_cast<ChatView*>(user_data)->paint(painter, width, height);
+}
+
+void ChatView::paint(RPainter* painter, float width, float height) {
+	width_ = width;
+	height_ = height;
+	const bool was_bottom = stick_bottom_;
+	relayout(width);
+	if (was_bottom) scroll_ = max_scroll();
+	clamp_scroll();
+	hits_.clear();
+
+	Rgba text, dim, bg, accent, panel;
+	Rwidget_get_color(widget_, R_COLOR_TEXT, &text.r, &text.g, &text.b, &text.a);
+	Rwidget_get_color(widget_, R_COLOR_TEXT_PLACEHOLDER, &dim.r, &dim.g, &dim.b, &dim.a);
+	Rwidget_get_color(widget_, R_COLOR_INPUT, &bg.r, &bg.g, &bg.b, &bg.a);
+	Rwidget_get_color(widget_, R_COLOR_ACCENT, &accent.r, &accent.g, &accent.b, &accent.a);
+	Rwidget_get_color(widget_, R_COLOR_PANEL, &panel.r, &panel.g, &panel.b, &panel.a);
+	auto rect = [&](float x, float y, float w, float h, float radius, Rgba c) {
+		if (c.a > 0.0f) Rdraw_rect(painter, x, y, w, h, radius, c.r, c.g, c.b, c.a);
+	};
+	auto outline = [&](float x, float y, float w, float h, float radius, Rgba c) {
+		Rdraw_rect_outline(painter, x, y, w, h, radius, 1.0f, c.r, c.g, c.b, c.a);
+	};
+	auto draw = [&](Rid font, float size, float x, float y, const std::string& s, Rgba c) {
+		if (!s.empty()) Rdraw_text(painter, font, size, x, y, s.c_str(), c.r, c.g, c.b, c.a);
+	};
+	auto color_of = [&](Style s) {
+		switch (s) {
+		case Style::Strong: return Rgba{ 1, 1, 1, 0.98f };
+		case Style::Code: return kCyan;
+		case Style::Dim: return dim;
+		case Style::Heading: return Rgba{ 1, 1, 1, 1 };
+		case Style::Accent: return accent;
+		case Style::Error: return kRed;
+		case Style::Mono: return fade(text, 0.86f);
+		default: return text;
+		}
+	};
+	Rgba selection;
+	Rwidget_get_color(widget_, R_COLOR_SELECTION, &selection.r, &selection.g, &selection.b, &selection.a);
+	const Pos sel_from = std::min(anchor_, caret_), sel_to = std::max(anchor_, caret_);
+	const bool any_selection = anchor_ != caret_;
+	// the lines of a block: the selection behind, the text, the file links underlined
+	auto draw_lines = [&](const Layout& l, float top, size_t index) {
+		size_t from = 0, to = 0;
+		const bool selected_here = any_selection && index >= sel_from.block && index <= sel_to.block;
+		if (selected_here) {
+			from = index == sel_from.block ? sel_from.offset : 0;
+			to = index == sel_to.block ? sel_to.offset : kNoSource;
+		}
+		for (const Line& line : l.lines) {
+			const float y = top + line.y;
+			if (y + line.h < 0.0f || y > height) continue;
+			if (line.code) rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, Rgba{ 1, 1, 1, 0.04f });
+			if (line.quote) rect(kPadX + 2.0f, y + 2.0f, 2.5f, line.h - 4.0f, 1.0f, fade(dim, 0.6f));
+			for (const Run& r : line.runs) {
+				if (r.src == kNoSource) continue;
+				const size_t end = r.src + r.text.size();
+				// a selected empty line shows a sliver, as editors do
+				if (selected_here && r.text.empty() && r.src >= from && r.src < to) {
+					rect(r.x, y, 5.0f, line.h, 0.0f, selection);
+					continue;
+				}
+				if (!selected_here || end <= from || r.src >= to) continue;
+				const size_t a = std::max(from, r.src) - r.src, b = std::min(to, end) - r.src;
+				const Rid font = font_of(r.style);
+				const float size = size_of(r.style);
+				const float x0 = r.x + advance(font, size, std::string_view(r.text).substr(0, a));
+				const float x1 = x0 + advance(font, size, std::string_view(r.text).substr(a, b - a));
+				rect(x0, y, std::max(2.0f, x1 - x0), line.h, 2.0f, selection);
+			}
+			for (const Run& r : line.runs) {
+				const float size = size_of(r.style);
+				const float dy = std::floor((line.h - size * 1.2f) * 0.5f);
+				draw(font_of(r.style), size, r.x, y + dy, r.text, color_of(r.style));
+			}
+			if (l.links.empty()) continue;
+			for (const Run& r : line.runs) {
+				if (r.src == kNoSource || r.text.empty()) continue;
+				const size_t end = r.src + r.text.size();
+				for (size_t k = 0; k < l.links.size(); ++k) {
+					const Layout::Link& link = l.links[k];
+					if (link.to <= r.src || link.from >= end) continue;
+					const size_t a = std::max(link.from, r.src) - r.src, b = std::min(link.to, end) - r.src;
+					const Rid font = font_of(r.style);
+					const float size = size_of(r.style);
+					const float x0 = r.x + advance(font, size, std::string_view(r.text).substr(0, a));
+					float x1 = x0 + advance(font, size, std::string_view(r.text).substr(a, b - a));
+					// no underline under the trailing space of a word
+					if (b > a && r.text[b - 1] == ' ') x1 -= advance(font, size, " ");
+					const bool hot = hover_link_block_ == static_cast<int>(index) && hover_link_ == static_cast<int>(k);
+					const float uy = y + std::floor((line.h + size * 1.2f) * 0.5f) - 1.0f;
+					Rdraw_line(painter, x0, uy, x1, uy, hot ? 1.5f : 1.0f, kCyan.r, kCyan.g, kCyan.b, hot ? 0.95f : 0.45f);
+					hits_.push_back({ x0, y, std::max(4.0f, x1 - x0), line.h, index, Action::OpenLink, static_cast<int>(k) });
+				}
+			}
+		}
+	};
+
+	rect(0, 0, width, height, 0.0f, bg);
+	if (!conversation_ || conversation_->size() == 0) {
+		const std::string& hint = placeholder_.empty() ? std::string("Ask Claude to change something.") : placeholder_;
+		const float w = advance(ui_font_, font_size_ + 1.0f, hint);
+		draw(ui_font_, font_size_ + 1.0f, std::max(kPadX, (width - w) * 0.5f), height * 0.42f, hint, dim);
+		return;
+	}
+
+	// the first block on screen (binary search over the tops)
+	const auto& blocks = conversation_->blocks();
+	size_t first = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, scroll_) - offsets_.begin());
+	first = first > 0 ? first - 1 : 0;
+	for (size_t i = first; i < blocks.size(); ++i) {
+		const float top = offsets_[i] - scroll_;
+		if (top > height) break;
+		const Block& b = blocks[i];
+		if (!b.streamed && layouts_[i].links_revision != b.revision &&
+			(b.kind == Block::Kind::Text || b.kind == Block::Kind::User || b.kind == Block::Kind::Tool))
+			find_links(i); // on screen and complete: which names are files
+		const Layout& l = layouts_[i];
+		const bool selected = static_cast<int>(i) == selected_;
+		switch (b.kind) {
+		case Block::Kind::User:
+			rect(l.box_x, top, l.box_w, l.height, 12.0f, fade(accent, selected && !any_selection ? 0.24f : 0.14f));
+			outline(l.box_x, top, l.box_w, l.height, 12.0f, fade(accent, 0.30f));
+			draw_lines(l, top, i);
+			hits_.push_back({ l.box_x, top, l.box_w, l.height, i, Action::Select });
+			break;
+		case Block::Kind::Text:
+			if (selected && !any_selection) rect(kPadX - 8.0f, top - 4.0f, width - 2.0f * kPadX + 16.0f, l.height + 8.0f, 6.0f, Rgba{ 1, 1, 1, 0.03f });
+			draw_lines(l, top, i);
+			hits_.push_back({ 0, top, width, l.height, i, Action::Select });
+			break;
+		case Block::Kind::Thinking: {
+			const std::string head = std::string(b.collapsed ? "▸ " : "▾ ") + (b.streamed ? "Thinking…" : "Thought");
+			draw(ui_font_, size_of(Style::Dim), kPadX, top + 3.0f, "✻", kViolet);
+			draw(ui_font_, size_of(Style::Dim), kPadX + 16.0f, top + 3.0f, head, dim);
+			hits_.push_back({ kPadX, top, 160.0f, 22.0f, i, Action::Toggle });
+			if (!b.collapsed) draw_lines(l, top, i);
+			break;
+		}
+		case Block::Kind::Tool: {
+			const Rgba state = b.state == Block::State::Running ? kAmber : b.state == Block::State::Done ? kGreen : kRed;
+			rect(l.box_x, top, l.box_w, l.height, 8.0f, Rgba{ 1, 1, 1, hover_ == static_cast<int>(i) ? 0.055f : 0.035f });
+			outline(l.box_x, top, l.box_w, l.height, 8.0f, Rgba{ 1, 1, 1, 0.08f });
+			const float ty = top + std::floor((kToolHeader - font_size_ * 1.2f) * 0.5f);
+			float x = l.box_x + kCardPad;
+			draw(ui_font_, font_size_, x, ty, tool_glyph(b.state), state);
+			x += 18.0f;
+			const std::string name = b.tool_name.empty() ? std::string("Tool") : b.tool_name;
+			draw(ui_font_, font_size_, x, ty, name, Rgba{ 1, 1, 1, 0.95f });
+			x += advance(ui_font_, font_size_, name) + 10.0f;
+			const float right = l.box_x + l.box_w - kCardPad - 16.0f;
+			if (!b.tool_arg.empty() && right > x) {
+				Rdraw_push_clip_rect(painter, x, top, right - x, kToolHeader);
+				draw(code_font_, size_of(Style::Mono), x, ty + 1.0f, b.tool_arg, is_edit_tool(b.tool_name) || b.tool_name == "Read" ? kCyan : dim);
+				Rdraw_pop_clip_rect(painter);
+				if (is_edit_tool(b.tool_name) || b.tool_name == "Read")
+					hits_.push_back({ x, top, std::min(right - x, advance(code_font_, size_of(Style::Mono), b.tool_arg)), kToolHeader, i, Action::OpenPath });
+			}
+			if (!b.result.empty()) draw(ui_font_, font_size_, l.box_x + l.box_w - kCardPad - 10.0f, ty, b.collapsed ? "▸" : "▾", dim);
+			hits_.push_back({ l.box_x, top, l.box_w, kToolHeader, i, Action::Toggle });
+			if (!b.collapsed && !l.lines.empty()) {
+				rect(l.box_x + 1.0f, top + kToolHeader, l.box_w - 2.0f, 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
+				Rdraw_push_clip_rect(painter, l.box_x, top, l.box_w, l.height);
+				draw_lines(l, top, i);
+				Rdraw_pop_clip_rect(painter);
+			}
+			break;
+		}
+		case Block::Kind::Approval: {
+			const bool pending = b.answer == Block::Answer::Pending;
+			rect(l.box_x, top, l.box_w, l.height, 10.0f, fade(kAmber, pending ? 0.08f : 0.03f));
+			outline(l.box_x, top, l.box_w, l.height, 10.0f, fade(kAmber, pending ? 0.55f : 0.18f));
+			draw_lines(l, top, i);
+			const float by = top + l.height - kCardPad - kButtonH;
+			float bx = l.box_x + kCardPad;
+			if (pending) {
+				struct Button {
+					const char* label;
+					Action action;
+					bool primary;
+				};
+				for (const Button& button : { Button{ "Allow once", Action::Allow, true }, Button{ "Always allow", Action::Always, false },
+						 Button{ "Deny", Action::Deny, false } }) {
+					const float w = advance(ui_font_, font_size_, button.label) + 24.0f;
+					rect(bx, by, w, kButtonH, 6.0f, button.primary ? fade(accent, 0.85f) : Rgba{ 1, 1, 1, 0.07f });
+					if (!button.primary) outline(bx, by, w, kButtonH, 6.0f, Rgba{ 1, 1, 1, 0.14f });
+					draw(ui_font_, font_size_, bx + 12.0f, by + std::floor((kButtonH - font_size_ * 1.2f) * 0.5f), button.label,
+						button.primary ? Rgba{ 0.03f, 0.05f, 0.08f, 1.0f } : text);
+					hits_.push_back({ bx, by, w, kButtonH, i, button.action });
+					bx += w + 8.0f;
+				}
+			} else {
+				const char* said = b.answer == Block::Answer::Allowed ? "✓ Allowed once"
+					: b.answer == Block::Answer::AlwaysAllowed ? "✓ Always allowed"
+					: b.answer == Block::Answer::Denied ? "✕ Denied" : "· Expired";
+				const Rgba c = b.answer == Block::Answer::Denied ? kRed : b.answer == Block::Answer::Expired ? dim : kGreen;
+				draw(ui_font_, font_size_, bx, by + 4.0f, said, c);
+			}
+			break;
+		}
+		case Block::Kind::Result:
+			rect(kPadX, top - kGap * 0.5f, width - 2.0f * kPadX, 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
+			draw_lines(l, top, i);
+			break;
+		case Block::Kind::Notice:
+			draw_lines(l, top, i);
+			break;
+		case Block::Kind::Error:
+			rect(l.box_x, top - 4.0f, l.box_w, l.height + 4.0f, 8.0f, fade(kRed, 0.08f));
+			outline(l.box_x, top - 4.0f, l.box_w, l.height + 4.0f, 8.0f, fade(kRed, 0.35f));
+			draw_lines(l, top, i);
+			break;
+		}
+	}
+
+	// scroll bar
+	const float max = max_scroll();
+	if (max > 0.0f) {
+		const float content = content_height();
+		const float thumb_h = std::max(28.0f, height * height / content);
+		const float thumb_y = scroll_ / max * (height - thumb_h);
+		Rdraw_rect(painter, width - 8.0f, thumb_y + 2.0f, 5.0f, thumb_h - 4.0f, 2.5f, text.r, text.g, text.b, dragging_thumb_ ? 0.45f : 0.2f);
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  Input
+// ---------------------------------------------------------------------------
+
+int ChatView::on_event(Rid, const REvent* event, void* user_data) {
+	return static_cast<ChatView*>(user_data)->handle(*event) ? R_TRUE : R_FALSE;
+}
+
+bool ChatView::handle(const REvent& event) {
+	if (!conversation_) return false;
+	auto hit_at = [&](float x, float y) -> const Hit* {
+		// the most specific region (buttons and links come after the block's own region)
+		const Hit* found = nullptr;
+		for (const Hit& h : hits_) {
+			if (x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h) {
+				if (!found || h.action != Action::Select || found->action == Action::Select) found = &h;
+			}
+		}
+		return found;
+	};
+	const bool mod = (event.modifiers & kMod) != 0;
+	switch (event.type) {
+	case R_EVENT_MOUSE_DOWN: {
+		if (event.button == R_MOUSE_RIGHT) {
+			Rwidget_focus(widget_);
+			open_context_menu(event);
+			return true;
+		}
+		if (event.button != R_MOUSE_LEFT) return false;
+		Rwidget_focus(widget_);
+		const float max = max_scroll();
+		if (max > 0.0f && event.local_x > width_ - 12.0f) {
+			dragging_thumb_ = true;
+			const float thumb_h = std::max(28.0f, height_ * height_ / content_height());
+			const float thumb_y = scroll_ / max * (height_ - thumb_h);
+			thumb_grab_ = event.local_y - thumb_y;
+			if (thumb_grab_ < 0.0f || thumb_grab_ > thumb_h) thumb_grab_ = thumb_h * 0.5f;
+			return true;
+		}
+		const Hit* h = hit_at(event.local_x, event.local_y);
+		pending_open_ = false;
+		if (h && h->action != Action::Select && h->action != Action::OpenPath && h->action != Action::OpenLink) {
+			// buttons: act at once, no selection
+			Block& b = conversation_->block(h->block);
+			switch (h->action) {
+			case Action::Toggle:
+				if (!(b.kind == Block::Kind::Tool && b.result.empty())) {
+					b.collapsed = !b.collapsed;
+					stick_bottom_ = false;
+				}
+				break;
+			case Action::Allow:
+				if (on_answer) on_answer(h->block, Block::Answer::Allowed);
+				break;
+			case Action::Always:
+				if (on_answer) on_answer(h->block, Block::Answer::AlwaysAllowed);
+				break;
+			case Action::Deny:
+				if (on_answer) on_answer(h->block, Block::Answer::Denied);
+				break;
+			default: break;
+			}
+			refresh();
+			return true;
+		}
+		if (h && (h->action == Action::OpenPath || h->action == Action::OpenLink)) {
+			// opened on release, unless the mouse drags (then it selects)
+			pending_ = *h;
+			pending_open_ = true;
+			pending_other_pane_ = mod; // Mod held when pressed: the other pane
+		}
+		const Pos at = pos_at(event.local_x, event.local_y);
+		selected_ = h ? static_cast<int>(h->block) : static_cast<int>(at.block);
+		if (event.modifiers & R_MOD_SHIFT) {
+			caret_ = at;
+		} else if (event.clicks >= 3) {
+			select_line(at);
+		} else if (event.clicks == 2) {
+			select_word(at);
+		} else {
+			anchor_ = caret_ = at;
+		}
+		selecting_ = true;
+		dragged_ = false;
+		press_x_ = event.local_x;
+		press_y_ = event.local_y;
+		refresh();
+		return true;
+	}
+	case R_EVENT_MOUSE_MOVE: {
+		if (dragging_thumb_) {
+			const float max = max_scroll();
+			const float thumb_h = std::max(28.0f, height_ * height_ / std::max(1.0f, content_height()));
+			const float track = std::max(1.0f, height_ - thumb_h);
+			scroll_ = std::clamp((event.local_y - thumb_grab_) / track * max, 0.0f, max);
+			stick_bottom_ = scroll_ >= max - 2.0f;
+			refresh();
+			return true;
+		}
+		if (selecting_) {
+			if (!dragged_ && std::abs(event.local_x - press_x_) + std::abs(event.local_y - press_y_) > 4.0f) dragged_ = true;
+			if (dragged_) {
+				pending_open_ = false;
+				// past the top or bottom edge: the view follows
+				if (event.local_y < 0.0f) scroll_ += event.local_y * 0.5f;
+				else if (event.local_y > height_) scroll_ += (event.local_y - height_) * 0.5f;
+				clamp_scroll();
+				stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+				const Pos at = pos_at(event.local_x, std::clamp(event.local_y, 0.0f, height_ - 1.0f));
+				if (at != caret_) {
+					caret_ = at;
+					refresh();
+				}
+			}
+			return true;
+		}
+		const Hit* h = hit_at(event.local_x, event.local_y);
+		const bool clickable = h && h->action != Action::Select;
+		Rwidget_set_cursor(widget_, clickable ? R_CURSOR_HAND : (h ? R_CURSOR_IBEAM : R_CURSOR_ARROW));
+		const int over = h && conversation_->blocks()[h->block].kind == Block::Kind::Tool ? static_cast<int>(h->block) : -1;
+		const int link_block = h && h->action == Action::OpenLink ? static_cast<int>(h->block) : -1;
+		const int link = h && h->action == Action::OpenLink ? h->index : -1;
+		if (over != hover_ || link_block != hover_link_block_ || link != hover_link_) {
+			hover_ = over;
+			hover_link_block_ = link_block;
+			hover_link_ = link;
+			refresh();
+		}
+		return false;
+	}
+	case R_EVENT_MOUSE_UP:
+		if (dragging_thumb_) {
+			dragging_thumb_ = false;
+			refresh();
+			return true;
+		}
+		if (selecting_) {
+			selecting_ = false;
+			if (pending_open_ && !dragged_) {
+				pending_open_ = false;
+				anchor_ = caret_; // a click on a link is not a selection
+				const Hit h = pending_;
+				if (h.block < conversation_->size()) {
+					const Block& b = conversation_->blocks()[h.block];
+					if (h.action == Action::OpenPath) {
+						if (on_open_path) on_open_path(b.tool_arg);
+					} else if (h.block < layouts_.size() && h.index >= 0 && static_cast<size_t>(h.index) < layouts_[h.block].links.size()) {
+						const Layout::Link& link = layouts_[h.block].links[static_cast<size_t>(h.index)];
+						if (on_open_location) on_open_location(link.path, link.line, link.column, pending_other_pane_);
+					}
+				}
+				refresh();
+			}
+			return true;
+		}
+		return false;
+	case R_EVENT_MOUSE_WHEEL: {
+		const float unit = event.wheel_precise ? 48.0f : line_height(Style::Normal) * 3.0f;
+		scroll_ -= event.wheel_y * unit;
+		clamp_scroll();
+		stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+		refresh();
+		return true;
+	}
+	case R_EVENT_KEY_DOWN: {
+		const float page = std::max(40.0f, height_ - 60.0f);
+		switch (event.key) {
+		case R_KEY_PAGE_UP: scroll_ -= page; break;
+		case R_KEY_PAGE_DOWN: scroll_ += page; break;
+		case R_KEY_UP: scroll_ -= 40.0f; break;
+		case R_KEY_DOWN: scroll_ += 40.0f; break;
+		case R_KEY_HOME: scroll_ = 0.0f; break;
+		case R_KEY_END: scroll_ = max_scroll(); break;
+		case R_KEY_A:
+			if (!mod) return false;
+			select_all();
+			return true;
+		case R_KEY_C:
+			if (!mod) return false;
+			if (has_selection()) {
+				copy_selection();
+				return true;
+			}
+			if (selected_ >= 0 && static_cast<size_t>(selected_) < conversation_->size()) {
+				const Block& b = conversation_->blocks()[static_cast<size_t>(selected_)];
+				const std::string copy = b.kind == Block::Kind::Tool ? b.tool_arg + "\n" + b.result : source_of(b);
+				Rclipboard_set_text(copy.c_str());
+				return true;
+			}
+			return false;
+		case R_KEY_ESCAPE:
+			if (!has_selection()) return false;
+			anchor_ = caret_;
+			refresh();
+			return true;
+		default: return false;
+		}
+		clamp_scroll();
+		stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+		refresh();
+		return true;
+	}
+	default: return false;
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  Selection
+// ---------------------------------------------------------------------------
+
+std::string ChatView::source_of(const Block& block) {
+	switch (block.kind) {
+	case Block::Kind::Tool: return block.result;
+	case Block::Kind::Approval: return block.tool_arg + "\n" + block.text;
+	default: return block.text;
+	}
+}
+
+// the source byte under a point of the widget (the nearest one)
+ChatView::Pos ChatView::pos_at(float x, float y) const {
+	Pos pos;
+	if (!conversation_ || layouts_.empty() || offsets_.size() < 2) return pos;
+	const float cy = y + scroll_;
+	const size_t n = layouts_.size();
+	size_t i = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, cy) - offsets_.begin());
+	i = i > 0 ? i - 1 : 0;
+	i = std::min(i, n - 1);
+	pos.block = i;
+	const Layout& l = layouts_[i];
+	const float ly = cy - offsets_[i];
+	// selectable lines only
+	const Line* first = nullptr;
+	const Line* last = nullptr;
+	const Line* hit = nullptr;
+	for (const Line& line : l.lines) {
+		const bool selectable = std::any_of(line.runs.begin(), line.runs.end(), [](const Run& r) { return r.src != kNoSource; });
+		if (!selectable) continue;
+		if (!first) first = &line;
+		last = &line;
+		if (!hit && ly < line.y + line.h) hit = &line;
+	}
+	if (!first) return pos; // nothing to select in this block: its start
+	if (!hit) {
+		// below the text: its end
+		for (auto r = last->runs.rbegin(); r != last->runs.rend(); ++r) {
+			if (r->src != kNoSource) {
+				pos.offset = r->src + r->text.size();
+				break;
+			}
+		}
+		return pos;
+	}
+	const Run* previous = nullptr;
+	for (const Run& r : hit->runs) {
+		if (r.src == kNoSource) continue;
+		if (x < r.x) {
+			pos.offset = previous ? previous->src + previous->text.size() : r.src;
+			if (!previous) return pos;
+			return pos;
+		}
+		const Rid font = font_of(r.style);
+		const float size = size_of(r.style);
+		float cx = r.x;
+		size_t k = 0;
+		const std::string_view text(r.text);
+		while (k < text.size()) {
+			size_t next = k;
+			decode(text, next);
+			const float w = advance(font, size, text.substr(k, next - k));
+			if (x < cx + w * 0.5f) {
+				pos.offset = r.src + k;
+				return pos;
+			}
+			cx += w;
+			k = next;
+		}
+		previous = &r;
+	}
+	if (previous) {
+		// past the end of the line: before its trailing space, so the next line starts a new one
+		size_t end = previous->src + previous->text.size();
+		if (!previous->text.empty() && previous->text.back() == ' ') --end;
+		pos.offset = end;
+	}
+	return pos;
+}
+
+namespace {
+bool word_byte(unsigned char c) { return std::isalnum(c) || c == '_' || c >= 0x80; }
+} // namespace
+
+void ChatView::select_word(Pos at) {
+	const std::string source = source_of(conversation_->blocks()[at.block]);
+	size_t from = std::min(at.offset, source.size()), to = from;
+	while (from > 0 && word_byte(static_cast<unsigned char>(source[from - 1]))) --from;
+	while (to < source.size() && word_byte(static_cast<unsigned char>(source[to]))) ++to;
+	anchor_ = { at.block, from };
+	caret_ = { at.block, to };
+}
+
+void ChatView::select_line(Pos at) {
+	const std::string source = source_of(conversation_->blocks()[at.block]);
+	const size_t offset = std::min(at.offset, source.size());
+	const size_t from = offset == 0 ? 0 : (source.rfind('\n', offset - 1) == std::string::npos ? 0 : source.rfind('\n', offset - 1) + 1);
+	size_t to = source.find('\n', offset);
+	if (to == std::string::npos) to = source.size();
+	anchor_ = { at.block, from };
+	caret_ = { at.block, to };
+}
+
+void ChatView::select_all() {
+	if (!conversation_ || conversation_->size() == 0) return;
+	const size_t last = conversation_->size() - 1;
+	anchor_ = { 0, 0 };
+	caret_ = { last, source_of(conversation_->blocks()[last]).size() };
+	refresh();
+}
+
+std::string ChatView::selected_text() const {
+	if (!conversation_ || !has_selection()) return {};
+	const Pos from = std::min(anchor_, caret_), to = std::max(anchor_, caret_);
+	std::string out;
+	for (size_t i = from.block; i <= to.block && i < conversation_->size(); ++i) {
+		const Block& b = conversation_->blocks()[i];
+		const std::string source = source_of(b);
+		const size_t a = i == from.block ? std::min(from.offset, source.size()) : 0;
+		const size_t z = i == to.block ? std::min(to.offset, source.size()) : source.size();
+		std::string piece;
+		// a whole tool card says what ran
+		if (b.kind == Block::Kind::Tool && a == 0 && i != to.block) piece = b.tool_name + (b.tool_arg.empty() ? "" : " " + b.tool_arg) + (z > a ? "\n" : "");
+		if (z > a) piece += source.substr(a, z - a);
+		if (piece.empty()) continue;
+		if (!out.empty()) out += "\n\n";
+		out += piece;
+	}
+	return out;
+}
+
+void ChatView::copy_selection() const {
+	const std::string text = selected_text();
+	if (!text.empty()) Rclipboard_set_text(text.c_str());
+}
+
+namespace {
+enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll };
+
+// the fenced code block around a source offset: its content, without the ``` lines
+bool code_block_at(std::string_view text, size_t offset, std::string& out) {
+	size_t start = 0, open_content = std::string_view::npos;
+	while (start <= text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string_view::npos) end = text.size();
+		const std::string_view line = trim_left(text.substr(start, end - start));
+		if (line.starts_with("```")) {
+			if (open_content == std::string_view::npos) {
+				open_content = end + 1;
+			} else {
+				if (offset >= open_content && offset <= start) {
+					out = std::string(text.substr(open_content, start > open_content ? start - open_content - 1 : 0));
+					return true;
+				}
+				open_content = std::string_view::npos;
+			}
+		}
+		if (end == text.size()) break;
+		start = end + 1;
+	}
+	return false;
+}
+} // namespace
+
+void ChatView::open_context_menu(const REvent& event) {
+	menu_at_ = pos_at(event.local_x, event.local_y);
+	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+	menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto add = [this](const char* text, MenuItem id, bool enabled) {
+		const Rid item = Rmenu_add_item(menu_, text);
+		Rmenu_item_set_clicked_callback(item, &ChatView::on_menu_item, this);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(id)));
+		Rwidget_set_enabled(item, enabled ? R_TRUE : R_FALSE);
+	};
+	std::string code;
+	const bool in_code = menu_at_.block < conversation_->size() && conversation_->blocks()[menu_at_.block].kind == Block::Kind::Text &&
+		code_block_at(conversation_->blocks()[menu_at_.block].text, menu_at_.offset, code);
+	add("Copy", kMenuCopy, has_selection());
+	add("Copy Message", kMenuCopyMessage, menu_at_.block < conversation_->size());
+	add("Copy Code Block", kMenuCopyCode, in_code);
+	Rmenu_add_separator(menu_);
+	add("Select All", kMenuSelectAll, true);
+	Rmenu_open(menu_, event.window, event.x, event.y);
+}
+
+void ChatView::on_menu_item(Rid item, void* user_data) {
+	auto* self = static_cast<ChatView*>(user_data);
+	if (!self->conversation_) return;
+	const auto id = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
+	const Pos at = self->menu_at_;
+	switch (id) {
+	case kMenuCopy: self->copy_selection(); break;
+	case kMenuCopyMessage:
+		if (at.block < self->conversation_->size()) {
+			const Block& b = self->conversation_->blocks()[at.block];
+			const std::string text = b.kind == Block::Kind::Tool ? b.tool_name + " " + b.tool_arg + "\n" + b.result : source_of(b);
+			Rclipboard_set_text(text.c_str());
+		}
+		break;
+	case kMenuCopyCode:
+		if (at.block < self->conversation_->size()) {
+			std::string code;
+			if (code_block_at(self->conversation_->blocks()[at.block].text, at.offset, code)) Rclipboard_set_text(code.c_str());
+		}
+		break;
+	case kMenuSelectAll: self->select_all(); break;
+	default: break;
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  File links
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct Candidate {
+	size_t from = 0, to = 0; // source bytes to underline (with a :line suffix)
+	std::string path;
+	int line = 0, column = 0;
+};
+
+bool all_digits(std::string_view s) { return !s.empty() && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; }); }
+
+// "src/app/main.cpp:42:7", "`CommitGraph.tsx`", "/abs/file.h#L10" -> path + line
+bool parse_candidate(std::string_view token, Candidate& c) {
+	while (!token.empty() && std::string_view(".,;:!?)]}>'\"").find(token.back()) != std::string_view::npos && !all_digits(token.substr(token.size() - 1)))
+		token.remove_suffix(1);
+	if (token.starts_with("@")) token.remove_prefix(1);
+	if (token.size() < 3 || token.find("://") != std::string_view::npos || token.starts_with("-")) return false;
+	std::string_view path = token;
+	if (const size_t hash = path.rfind("#L"); hash != std::string_view::npos) {
+		std::string_view n = path.substr(hash + 2);
+		if (const size_t dash = n.find('-'); dash != std::string_view::npos) n = n.substr(0, dash);
+		if (all_digits(n)) {
+			c.line = std::atoi(std::string(n).c_str());
+			path = path.substr(0, hash);
+		}
+	} else {
+		int numbers[2] = { 0, 0 };
+		int count = 0;
+		while (count < 2) {
+			const size_t colon = path.rfind(':');
+			if (colon == std::string_view::npos || !all_digits(path.substr(colon + 1))) break;
+			numbers[count++] = std::atoi(std::string(path.substr(colon + 1)).c_str());
+			path = path.substr(0, colon);
+		}
+		if (count == 1) c.line = numbers[0];
+		if (count == 2) {
+			c.line = numbers[1];
+			c.column = numbers[0];
+		}
+	}
+	while (!path.empty() && (path.back() == '.' || path.back() == ':')) path.remove_suffix(1);
+	if (path.size() < 3) return false;
+	// a path: a folder separator, or a name with an extension that has a letter
+	const size_t slash = path.find_last_of('/');
+	const size_t dot = path.rfind('.');
+	const bool has_ext = dot != std::string_view::npos && (slash == std::string_view::npos || dot > slash) && dot > 0 &&
+		dot + 1 < path.size() && path.size() - dot <= 8 &&
+		std::any_of(path.begin() + static_cast<std::ptrdiff_t>(dot + 1), path.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); }) &&
+		std::all_of(path.begin() + static_cast<std::ptrdiff_t>(dot + 1), path.end(), [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; });
+	if (!has_ext && slash == std::string_view::npos) return false;
+	if (!std::any_of(path.begin(), path.end(), [](char ch) { return std::isalpha(static_cast<unsigned char>(ch)); })) return false;
+	c.path = std::string(path);
+	c.to = c.from + token.size() - (token.starts_with("@") ? 0 : 0);
+	return true;
+}
+
+// tokens between spaces, quotes, brackets and backticks
+std::vector<Candidate> candidates_in(std::string_view text) {
+	std::vector<Candidate> out;
+	constexpr std::string_view kStops = " \t\n\r`'\"()[]{}<>,;|*";
+	size_t i = 0;
+	while (i < text.size() && out.size() < 300) {
+		while (i < text.size() && kStops.find(text[i]) != std::string_view::npos) ++i;
+		size_t j = i;
+		while (j < text.size() && kStops.find(text[j]) == std::string_view::npos) ++j;
+		if (j > i) {
+			Candidate c;
+			c.from = i + (text[i] == '@' ? 1 : 0);
+			std::string_view token = text.substr(i, j - i);
+			if (parse_candidate(token, c)) {
+				// underline what parse_candidate kept (trailing punctuation off)
+				size_t len = token.size();
+				while (len > 0 && std::string_view(".,;:!?)]}>'\"").find(token[len - 1]) != std::string_view::npos &&
+					!(token[len - 1] >= '0' && token[len - 1] <= '9'))
+					--len;
+				c.to = i + len;
+				out.push_back(std::move(c));
+			}
+		}
+		i = j;
+	}
+	return out;
+}
+
+bool is_file(const fs::path& p) {
+	std::error_code error;
+	return fs::is_regular_file(p, error);
+}
+
+// a bare name ("CommitGraph.tsx") somewhere under a folder: a bounded walk, cached per name
+struct NameIndex {
+	std::mutex mutex;
+	std::unordered_map<std::string, fs::path> found; // name -> path ("" = looked, absent)
+};
+
+fs::path find_by_name(const fs::path& root, const std::string& name, NameIndex& cache) {
+	{
+		std::lock_guard lock(cache.mutex);
+		if (const auto it = cache.found.find(root.string() + "|" + name); it != cache.found.end()) return it->second;
+	}
+	fs::path best;
+	std::error_code error;
+	size_t seen = 0;
+	for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, error);
+		 !error && it != fs::recursive_directory_iterator() && seen < 60000; it.increment(error), ++seen) {
+		const fs::path& p = it->path();
+		const std::string file = p.filename().string();
+		if (it->is_directory(error)) {
+			if (file == ".git" || file == "node_modules" || file == "target" || file == "build" || file == "dist" || file == ".venv" || file.starts_with(".cache"))
+				it.disable_recursion_pending();
+			continue;
+		}
+		if (file == name && (best.empty() || p.string().size() < best.string().size())) best = p;
+	}
+	std::lock_guard lock(cache.mutex);
+	cache.found[root.string() + "|" + name] = best;
+	return best;
+}
+
+NameIndex& name_index() {
+	static NameIndex index;
+	return index;
+}
+
+} // namespace
+
+void ChatView::find_links(size_t index) {
+	Layout& l = layouts_[index];
+	const Block& b = conversation_->blocks()[index];
+	l.links_revision = b.revision;
+	l.links.clear();
+	std::vector<Candidate> found = candidates_in(source_of(b));
+	if (found.empty() || link_roots_.empty()) return;
+	auto roots = link_roots_;
+	const uint32_t revision = b.revision;
+	const Conversation* conversation = conversation_;
+	run_async([this, alive = alive_, index, revision, conversation, roots = std::move(roots), found = std::move(found)]() mutable {
+		auto links = std::make_shared<std::vector<Layout::Link>>();
+		for (Candidate& c : found) {
+			fs::path p(c.path);
+			if (c.path.starts_with("~/")) {
+				const char* home = std::getenv("HOME");
+				if (home) p = fs::path(home) / c.path.substr(2);
+			}
+			fs::path hit;
+			if (p.is_absolute()) {
+				if (is_file(p)) hit = p;
+			} else {
+				for (const fs::path& root : roots) {
+					if (!root.empty() && is_file(root / p)) {
+						hit = root / p;
+						break;
+					}
+				}
+				// a bare name: look for it under the session's folder
+				if (hit.empty() && c.path.find('/') == std::string::npos && !roots.empty() && !roots.front().empty())
+					hit = find_by_name(roots.front(), c.path, name_index());
+			}
+			if (hit.empty()) continue;
+			links->push_back({ c.from, c.to, hit.lexically_normal(), c.line, c.column });
+		}
+		if (links->empty()) return;
+		post_ui([this, alive, index, revision, conversation, links] {
+			if (!*alive || conversation != conversation_ || index >= layouts_.size() || index >= conversation_->size()) return;
+			if (conversation_->blocks()[index].revision != revision) return;
+			layouts_[index].links = std::move(*links);
+			refresh();
+		});
+	});
+}
+
+} // namespace ed::claude

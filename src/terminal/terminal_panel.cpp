@@ -1,0 +1,132 @@
+#include "terminal/terminal_panel.hpp"
+
+#include "app/editor_app.hpp"
+#include "app/layout.hpp"
+#include "core/files.hpp"
+#include "core/raven.hpp"
+#include "terminal/terminal_view.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+
+namespace ed {
+
+TerminalPanel::~TerminalPanel() = default;
+
+void TerminalPanel::init() {
+	auto& c = app_.commands();
+	c.add("terminal.toggle", "Toggle Terminal", "Ctrl+`", [this] { toggle(); });
+	c.add("terminal.new", "New Terminal", "Ctrl+Shift+`", [this] { open("", {}, default_cwd()); });
+	c.add("terminal.copy", "Terminal: Copy Selection", "", [this] {
+		const int index = Rtab_view_get_active(app_.layout().bottom_tabs());
+		if (TerminalView* view = find(Rtab_view_get_tab(app_.layout().bottom_tabs(), index))) view->copy_selection();
+	});
+	c.add("terminal.paste", "Terminal: Paste", "", [this] {
+		const int index = Rtab_view_get_active(app_.layout().bottom_tabs());
+		if (TerminalView* view = find(Rtab_view_get_tab(app_.layout().bottom_tabs(), index))) view->paste_clipboard();
+	});
+}
+
+void TerminalPanel::shutdown() {
+	// joins the I/O threads and hangs the children up
+	views_.clear();
+}
+
+fs::path TerminalPanel::default_cwd() const {
+	const Workspace& ws = app_.workspace();
+	return ws.has_folder() ? ws.folder() : files::home();
+}
+
+TerminalView* TerminalPanel::find(Rid terminal) const {
+	for (const auto& e : views_) {
+		if (e.view->widget() == terminal) return e.view.get();
+	}
+	return nullptr;
+}
+
+bool TerminalPanel::exists(Rid terminal) const { return terminal != R_INVALID_ID && find(terminal) != nullptr; }
+
+bool TerminalPanel::alive(Rid terminal) const {
+	const TerminalView* view = find(terminal);
+	return view && view->alive();
+}
+
+void TerminalPanel::toggle() {
+	Layout& layout = app_.layout();
+	if (layout.bottom_visible()) {
+		layout.show_bottom(false);
+		return;
+	}
+	if (views_.empty()) {
+		open("", {}, default_cwd());
+		return;
+	}
+	layout.show_bottom(true);
+	const int index = Rtab_view_get_active(layout.bottom_tabs());
+	if (index >= 0) Rwidget_focus(Rtab_view_get_tab(layout.bottom_tabs(), index));
+}
+
+Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>& command, const fs::path& cwd,
+	const std::vector<std::string>& env) {
+	auto view = std::make_shared<TerminalView>(app_.code_font(), std::max(11.0f, app_.config().font_size - 1.0f));
+	if (!view->start(command, cwd, env)) {
+		app_.status("Cannot start {}", command.empty() ? std::string("the shell") : command.front());
+		return R_INVALID_ID;
+	}
+	const Rid widget = view->widget();
+	std::string name = title;
+	if (name.empty()) name = files::name_of(command.empty() ? Pty::default_shell().front() : command.front());
+	views_.push_back({ view, name });
+	view->set_on_change([this, widget] {
+		if (TerminalView* v = find(widget)) update_title(*v);
+	});
+	view->set_on_destroyed([this, widget] {
+		std::erase_if(views_, [&](const Entry& e) { return e.view->widget() == widget || e.view->widget() == R_INVALID_ID; });
+		if (views_.empty()) app_.layout().show_bottom(false);
+	});
+	const Rid tabs = app_.layout().bottom_tabs();
+	Rtab_view_add_tab(tabs, name.c_str(), widget);
+	app_.layout().show_bottom(true);
+	Rtab_view_show_tab(tabs, widget);
+	Rwidget_focus(widget);
+	return widget;
+}
+
+void TerminalPanel::update_title(TerminalView& view) {
+	const auto it = std::find_if(views_.begin(), views_.end(), [&](const Entry& e) { return e.view.get() == &view; });
+	if (it == views_.end()) return;
+	std::string text = it->title;
+	if (!view.title().empty() && it->title.find("claude") == std::string::npos) text = view.title();
+	if (!view.alive()) text += "  (exited)";
+	Rtab_view_set_tab_title(app_.layout().bottom_tabs(), view.widget(), text.c_str());
+}
+
+void TerminalPanel::show(Rid terminal) {
+	if (!exists(terminal)) return;
+	app_.layout().show_bottom(true);
+	Rtab_view_show_tab(app_.layout().bottom_tabs(), terminal);
+	Rwidget_focus(terminal);
+}
+
+bool TerminalPanel::showing(Rid terminal) const {
+	if (!exists(terminal) || !app_.layout().bottom_visible()) return false;
+	const Rid tabs = app_.layout().bottom_tabs();
+	return Rtab_view_get_tab(tabs, Rtab_view_get_active(tabs)) == terminal;
+}
+
+void TerminalPanel::close(Rid terminal) {
+	if (!exists(terminal)) return;
+	// the destroy callback of the view removes it from views_
+	Rwidget_destroy(terminal);
+}
+
+bool TerminalPanel::paste(Rid terminal, std::string_view text) {
+	TerminalView* view = find(terminal);
+	if (!view || !view->alive()) return false;
+	view->terminal().paste(text);
+	show(terminal);
+	Rwidget_focus(view->widget());
+	return true;
+}
+
+} // namespace ed

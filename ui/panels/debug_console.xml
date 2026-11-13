@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Debug console (bottom panel tab): adapter output, and expressions evaluated in the current frame. -->
+<VBox Spacing="4">
+	<TextEditor Name="debug.console.out" ReadOnly="true" LineNumbers="false" Slot.Fill="1"/>
+	<HBox Spacing="6" Slot.Padding="6,0,6,6">
+		<Label Class="t-cyan" Slot.VAlign="Center">›</Label>
+		<TextInput Name="debug.console.in" Placeholder="Evaluate in the current frame (Enter)" Slot.Fill="1" OnCommitted="debug.console_eval"/>
+		<Button Style="Flat" OnClicked="debug.console_clear">Clear</Button>
+	</HBox>
+</VBox>

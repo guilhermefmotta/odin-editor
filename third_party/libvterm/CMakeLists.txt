@@ -1,0 +1,15 @@
+# libvterm 0.3.3 (MIT, see LICENSE): the terminal emulator behind the
+# editor's embedded terminal. Built as a small static library.
+file(GLOB VTERM_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+add_library(vterm STATIC ${VTERM_SOURCES})
+target_include_directories(vterm PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+set_target_properties(vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+	target_compile_options(vterm PRIVATE /w)
+else()
+	target_compile_options(vterm PRIVATE -w)
+endif()
+# forkpty lives in libutil on Linux and the BSDs (libc on macOS)
+if(UNIX AND NOT APPLE)
+	target_link_libraries(vterm INTERFACE util)
+endif()

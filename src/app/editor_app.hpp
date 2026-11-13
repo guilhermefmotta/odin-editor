@@ -1,0 +1,125 @@
+// The application: Raven, the workspace window and the modules that fill it.
+#pragma once
+
+#include "core/command_registry.hpp"
+#include "core/config.hpp"
+#include "core/ui_kit.hpp"
+
+#include <Raven.h>
+
+#include <filesystem>
+#include <format>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ed {
+
+namespace fs = std::filesystem;
+
+class Module;
+class Layout;
+class StatusBar;
+class Keymap;
+class DocumentManager;
+class Workspace;
+class Explorer;
+class Outline;
+class FindWidget;
+class GlobalSearch;
+class Palette;
+class Git;
+class TerminalPanel;
+class ClaudeSessions;
+class LspManager;
+class Debugger;
+class Session;
+
+class EditorApp {
+public:
+	static constexpr const char* kName = "Custom Editor";
+
+	EditorApp();
+	~EditorApp();
+
+	int run(int argc, char** argv);
+
+	Rid window() const { return window_; }
+	Config& config() { return config_; }
+	CommandRegistry& commands() { return commands_; }
+	const fs::path& ui_dir() const { return ui_dir_; }
+	Rid code_font() const { return code_font_; }
+	const Icons& icons() const { return icons_; }
+
+	Layout& layout() { return *layout_; }
+	StatusBar& status_bar() { return *status_bar_; }
+	Keymap& keymap() { return *keymap_; }
+	DocumentManager& docs() { return *docs_; }
+	Workspace& workspace() { return *workspace_; }
+	Explorer& explorer() { return *explorer_; }
+	Outline& outline() { return *outline_; }
+	FindWidget& find() { return *find_; }
+	GlobalSearch& global_search() { return *global_search_; }
+	Palette& palette() { return *palette_; }
+	Git& git() { return *git_; }
+	TerminalPanel& terminal() { return *terminal_; }
+	ClaudeSessions& claude() { return *claude_; }
+	LspManager& lsp() { return *lsp_; }
+	Debugger& debugger() { return *debugger_; }
+	Session& session() { return *session_; }
+
+	// a widget of the window by name (reports a missing one)
+	Rid widget(const char* name) const;
+
+	// the message in the status bar
+	void status(const std::string& text);
+	template <class... Args>
+	void status(std::format_string<Args...> format, Args&&... args) {
+		status(std::format(format, std::forward<Args>(args)...));
+	}
+
+	// header, toolbar, status bar and pane states follow the current document
+	void refresh_chrome();
+
+	void quit();
+
+private:
+	void find_paths();
+	void load_theme_and_fonts();
+	void register_commands();
+	static int on_close(Rid window, void* user_data);
+	static int on_drop(Rid target, const RDropEvent* event, void* user_data);
+	static void on_frame(double delta_seconds, void* user_data);
+	static int on_window_event(Rid window, const REvent* event, void* user_data);
+	int run_automated(int frames);
+
+	Rid window_ = R_INVALID_ID;
+	bool window_active_ = true;
+	Rid code_font_ = R_INVALID_ID;
+	Icons icons_;
+	Config config_;
+	CommandRegistry commands_;
+	fs::path ui_dir_;
+	bool embedded_ui_ = false;
+
+	// in init order; shut down in reverse
+	std::vector<Module*> modules_;
+	std::unique_ptr<Layout> layout_;
+	std::unique_ptr<StatusBar> status_bar_;
+	std::unique_ptr<Keymap> keymap_;
+	std::unique_ptr<DocumentManager> docs_;
+	std::unique_ptr<Workspace> workspace_;
+	std::unique_ptr<Explorer> explorer_;
+	std::unique_ptr<Outline> outline_;
+	std::unique_ptr<FindWidget> find_;
+	std::unique_ptr<GlobalSearch> global_search_;
+	std::unique_ptr<Palette> palette_;
+	std::unique_ptr<Git> git_;
+	std::unique_ptr<TerminalPanel> terminal_;
+	std::unique_ptr<ClaudeSessions> claude_;
+	std::unique_ptr<LspManager> lsp_;
+	std::unique_ptr<Debugger> debugger_;
+	std::unique_ptr<Session> session_;
+};
+
+} // namespace ed

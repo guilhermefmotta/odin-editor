@@ -1,0 +1,166 @@
+// The conversation of an agent session, painted by hand (a Raven Custom
+// widget): user bubbles, assistant text with light Markdown (headings, lists,
+// quotes, fenced code, `inline code`, **strong**), collapsible thinking and
+// tool cards, approval cards with their buttons, the result line of each turn.
+//
+// Every block keeps its layout (wrapped lines) until its text or the width
+// changes, and the blocks' heights are summed once, so a frame only lays out
+// the block that is streaming and paints the blocks on screen: a session of
+// thousands of messages costs the same per frame as a short one.
+#pragma once
+
+#include "claude/agent_protocol.hpp"
+
+#include <Raven.h>
+
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace ed::claude {
+
+class ChatView {
+public:
+	ChatView(Rid ui_font, Rid code_font, float font_size);
+	~ChatView();
+	ChatView(const ChatView&) = delete;
+	ChatView& operator=(const ChatView&) = delete;
+
+	Rid widget() const { return widget_; }
+	void set_conversation(Conversation* conversation);
+	// the blocks changed (streaming): lays out what changed, keeps the bottom in view when it was
+	void refresh();
+	void set_placeholder(std::string text);
+	void scroll_to_bottom();
+
+	// the user answered an approval card
+	std::function<void(size_t block, Block::Answer answer)> on_answer;
+	// a file path in a tool card was clicked
+	std::function<void(const std::string& path)> on_open_path;
+	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;
+	// other_pane: Mod+click)
+	std::function<void(const std::filesystem::path& path, int line, int column, bool other_pane)> on_open_location;
+	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
+	void set_link_roots(std::vector<std::filesystem::path> roots) { link_roots_ = std::move(roots); }
+
+	// text selection (drag, double / triple click, Shift+click, Mod+A); copied as markdown source
+	bool has_selection() const { return anchor_ != caret_; }
+	std::string selected_text() const;
+	void select_all();
+
+private:
+	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono };
+	static constexpr size_t kNoSource = static_cast<size_t>(-1);
+	struct Run {
+		std::string text;
+		Style style = Style::Normal;
+		float x = 0.0f;
+		size_t src = kNoSource; // byte offset of text in the block's source (kNoSource: decoration)
+	};
+	struct Line {
+		std::vector<Run> runs;
+		float y = 0.0f, h = 0.0f;
+		bool code = false;  // a line of a fenced block: tinted background
+		bool quote = false; // a bar at the left
+	};
+	struct Layout {
+		uint32_t revision = UINT32_MAX;
+		float width = -1.0f;
+		bool collapsed = false;
+		float height = 0.0f;
+		float box_x = 0.0f, box_w = 0.0f; // the card or bubble around the lines
+		std::vector<Line> lines;
+		// file references found in the source (kept across re-layouts of the same revision)
+		struct Link {
+			size_t from = 0, to = 0; // source bytes
+			std::filesystem::path path;
+			int line = 0, column = 0;
+		};
+		std::vector<Link> links;
+		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
+	};
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink };
+	struct Hit {
+		float x, y, w, h;
+		size_t block;
+		Action action;
+		int index = -1; // OpenLink: the link
+	};
+	// a place in the conversation: a block and a byte of its source
+	struct Pos {
+		size_t block = 0, offset = 0;
+		auto operator<=>(const Pos&) const = default;
+	};
+
+	static void on_paint(Rid widget, RPainter* painter, float width, float height, void* user_data);
+	static int on_event(Rid widget, const REvent* event, void* user_data);
+	static void on_destroy(Rid widget, void* user_data);
+	void paint(RPainter* painter, float width, float height);
+	bool handle(const REvent& event);
+
+	// layout
+	void relayout(float width);
+	void layout_block(size_t index, float width);
+	void wrap_markdown(std::string_view text, float x0, float width, Style base, std::vector<Line>& out, float& y) const;
+	// base: the source offset of text[0] (kNoSource: not selectable)
+	void wrap_plain(std::string_view text, size_t base, Rid font, float size, float x0, float width, Style style, std::vector<Line>& out, float& y) const;
+	float advance(Rid font, float size, std::string_view text) const;
+	float line_height(Style style) const;
+	Rid font_of(Style style) const;
+	float size_of(Style style) const;
+	float content_height() const { return offsets_.empty() ? 0.0f : offsets_.back(); }
+	void clamp_scroll();
+	float max_scroll() const;
+
+	// selection
+	static std::string source_of(const Block& block);
+	Pos pos_at(float x, float y) const;
+	void select_word(Pos at);
+	void select_line(Pos at);
+	void copy_selection() const;
+	void open_context_menu(const REvent& event);
+	static void on_menu_item(Rid item, void* user_data);
+	// links: candidates of a block's source checked on a worker, the result kept per revision
+	void find_links(size_t block);
+
+	Rid widget_ = R_INVALID_ID;
+	Rid ui_font_ = R_INVALID_ID, code_font_ = R_INVALID_ID;
+	float font_size_ = 13.0f;
+	Conversation* conversation_ = nullptr;
+	std::vector<Layout> layouts_;
+	std::vector<float> offsets_; // top of each block, plus the end
+	std::vector<Hit> hits_;
+	std::string placeholder_;
+	float width_ = 0.0f, height_ = 0.0f;
+	float scroll_ = 0.0f;
+	bool stick_bottom_ = true;
+	bool dragging_thumb_ = false;
+	float thumb_grab_ = 0.0f;
+	int selected_ = -1;
+	int hover_ = -1;
+	int hover_link_block_ = -1, hover_link_ = -1;
+	Pos anchor_, caret_;
+	bool selecting_ = false, dragged_ = false;
+	float press_x_ = 0.0f, press_y_ = 0.0f;
+	Hit pending_{}; // a link or path pressed: opened on release when the mouse did not drag
+	bool pending_open_ = false, pending_other_pane_ = false;
+	Pos menu_at_;
+	Rid menu_ = R_INVALID_ID;
+	std::vector<std::filesystem::path> link_roots_;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	// glyph advances per (font, size): ASCII in an array, the rest in a map
+	struct Advances {
+		std::array<float, 128> ascii{};
+		std::unordered_map<uint32_t, float> other;
+	};
+	mutable std::unordered_map<uint64_t, Advances> advances_;
+};
+
+} // namespace ed::claude
