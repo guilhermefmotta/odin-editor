@@ -54,8 +54,11 @@ int64_t file_seconds(const fs::path& path) {
 	std::error_code error;
 	const auto t = fs::last_write_time(path, error);
 	if (error) return 0;
-	const auto sys = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::file_clock::to_sys(t));
-	return sys.time_since_epoch().count();
+	// file_clock -> system_clock through "now" on both clocks (file_clock::to_sys is
+	// missing from MSVC, clock_cast from older libc++); a second of precision is enough
+	const auto sys = std::chrono::system_clock::now() +
+		std::chrono::duration_cast<std::chrono::system_clock::duration>(t - fs::file_time_type::clock::now());
+	return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
 }
 
 // reads at most `limit` bytes (the head of a long transcript is enough for its title)
