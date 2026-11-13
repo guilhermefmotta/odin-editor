@@ -69,6 +69,8 @@ private:
 	Rid hover_editor_ = R_INVALID_ID, link_editor_ = R_INVALID_ID;
 	float hover_x_ = 0, hover_y_ = 0;
 	void show_link(bool mod_down);
+	void open_context_menu(Document& doc, const REvent& event);
+	Rid context_menu_ = R_INVALID_ID;
 	Document* create(int pane, std::string_view text, int untitled_number = 0);
 	void show(Document& doc);
 	bool confirm_close(Document& doc);

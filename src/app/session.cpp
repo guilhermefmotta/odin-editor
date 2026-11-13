@@ -18,48 +18,101 @@ namespace ed {
 
 namespace {
 fs::path session_file() { return files::config_dir() / "session.txt"; }
+
+fs::path tabs_file(const fs::path& folder) {
+	return files::config_dir() / "workspaces" / std::format("{:016x}.txt", std::hash<std::string>{}(files::generic(folder)));
 }
 
-void Session::save() {
+std::string tabs_of(EditorApp& app) {
 	std::string out;
-	Workspace& ws = app_.workspace();
-	if (ws.has_folder()) out += "folder=" + files::generic(ws.folder()) + "\n";
-	const KeymapMode mode = app_.keymap().mode();
-	out += std::format("keymap={}\n", mode == KeymapMode::Vim ? "vim" : mode == KeymapMode::Emacs ? "emacs" : "default");
-	for (const auto& doc : app_.docs().all()) {
+	for (const auto& doc : app.docs().all()) {
 		if (doc->untitled()) continue;
 		const TextPos pos = doc->cursor();
 		out += std::format("file={}|{}|{}|{}\n", doc->pane(), pos.line, pos.column, files::generic(doc->path()));
 	}
-	if (Document* doc = app_.docs().current(); doc && !doc->untitled()) out += "active=" + files::generic(doc->path()) + "\n";
+	if (Document* doc = app.docs().current(); doc && !doc->untitled()) out += "active=" + files::generic(doc->path()) + "\n";
+	return out;
+}
+
+// file= / active= lines: opens them; true when there was any
+bool open_tabs(EditorApp& app, const std::string& text) {
+	std::istringstream in(text);
+	std::string line, active;
+	std::error_code error;
+	bool any = false;
+	while (std::getline(in, line)) {
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos) continue;
+		const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+		if (key == "file") {
+			int pane = 0, l = 0, c = 0;
+			char path[4096] = {};
+			if (std::sscanf(value.c_str(), "%d|%d|%d|%4095[^\n]", &pane, &l, &c, path) == 4 && fs::exists(path, error)) {
+				// the second pane is not restored yet: everything opens in the first
+				if (Document* doc = app.docs().open(path)) {
+					doc->set_cursor({ l, c });
+					doc->scroll_to_line(l);
+					any = true;
+				}
+			}
+		} else if (key == "active") {
+			active = value;
+		}
+	}
+	if (!active.empty() && fs::exists(active, error)) app.docs().open(active);
+	return any;
+}
+} // namespace
+
+void Session::save() {
+	std::string out;
+	Workspace& ws = app_.workspace();
+	if (ws.has_folder()) {
+		out += "folder=" + files::generic(ws.folder()) + "\n";
+		save_tabs(ws.folder());
+	}
+	const KeymapMode mode = app_.keymap().mode();
+	out += std::format("keymap={}\n", mode == KeymapMode::Vim ? "vim" : mode == KeymapMode::Emacs ? "emacs" : "default");
+	out += tabs_of(app_); // files without a workspace
 	files::write(session_file(), out);
+}
+
+void Session::save_tabs(const fs::path& folder) {
+	if (folder.empty()) return;
+	std::error_code error;
+	fs::create_directories(tabs_file(folder).parent_path(), error);
+	files::write(tabs_file(folder), tabs_of(app_));
+}
+
+bool Session::restore_tabs(const fs::path& folder) {
+	std::string text;
+	if (folder.empty() || !files::read(tabs_file(folder), text)) return false;
+	restoring_ = true;
+	const bool any = open_tabs(app_, text);
+	restoring_ = false;
+	return any;
 }
 
 void Session::restore() {
 	std::string text;
 	if (!files::read(session_file(), text)) return;
 	std::istringstream in(text);
-	std::string line, active;
+	std::string line;
 	std::error_code error;
+	bool folder = false;
 	while (std::getline(in, line)) {
 		const size_t eq = line.find('=');
 		if (eq == std::string::npos) continue;
 		const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
-		if (key == "folder" && fs::is_directory(value, error)) app_.workspace().open_folder(value);
-		else if (key == "keymap") app_.keymap().set_mode(value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default);
-		else if (key == "file") {
-			int pane = 0, l = 0, c = 0;
-			char path[4096] = {};
-			if (std::sscanf(value.c_str(), "%d|%d|%d|%4095[^\n]", &pane, &l, &c, path) == 4 && fs::exists(path, error)) {
-				// the second pane is not restored yet: everything opens in the first
-				if (Document* doc = app_.docs().open(path)) {
-					doc->set_cursor({ l, c });
-					doc->scroll_to_line(l);
-				}
-			}
-		} else if (key == "active") active = value;
+		if (key == "folder" && fs::is_directory(value, error)) {
+			app_.workspace().open_folder(value); // reopens that workspace's tabs
+			folder = app_.workspace().has_folder();
+		} else if (key == "keymap") {
+			app_.keymap().set_mode(value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default);
+		}
 	}
-	if (!active.empty() && fs::exists(active, error)) app_.docs().open(active);
+	// no workspace, or one saved before tabs were kept per workspace: the list in session.txt
+	if (!folder || app_.docs().all().empty()) open_tabs(app_, text);
 }
 
 } // namespace ed

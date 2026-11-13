@@ -56,6 +56,133 @@ RLanguageDesc go() {
 	return d;
 }
 
+RLanguageDesc dart() {
+	RLanguageDesc d{};
+	d.name = "Dart";
+	d.extensions = "dart";
+	d.keywords =
+		"abstract as assert async await base break case catch class const continue covariant default deferred do "
+		"dynamic else enum export extends extension external factory final finally for Function get hide if implements "
+		"import in interface is late library mixin new on operator part required rethrow return sealed set show static "
+		"super switch sync this throw try typedef var void when while with yield";
+	d.types =
+		"int double num bool String List Map Set Iterable Future Stream Object Never Null Record Type Symbol "
+		"Duration DateTime Uri RegExp StringBuffer Completer Widget BuildContext State StatelessWidget StatefulWidget "
+		"print";
+	d.constants = "true false null";
+	d.line_comment = "//";
+	d.block_comment_start = "/*";
+	d.block_comment_end = "*/";
+	d.string_quotes = "\"'";
+	d.multiline_strings = "\"\"\" '''";
+	d.annotation = "@";
+	d.flags = R_LANGUAGE_NESTED_COMMENTS;
+	return d;
+}
+
+RLanguageDesc kotlin() {
+	RLanguageDesc d{};
+	d.name = "Kotlin";
+	d.extensions = "kt;kts";
+	d.keywords =
+		"as break class continue do else for fun if in interface is object package return super this throw try "
+		"typealias typeof val var when while by catch constructor delegate dynamic field file finally get import init "
+		"param property receiver set setparam where actual abstract annotation companion const crossinline data enum "
+		"expect external final infix inline inner internal lateinit noinline open operator out override private "
+		"protected public reified sealed suspend tailrec vararg value";
+	d.types = "Int Long Short Byte Double Float Boolean Char String Unit Any Nothing Array List MutableList Map "
+		"MutableMap Set MutableSet Pair Triple println print listOf mapOf setOf mutableListOf mutableMapOf";
+	d.constants = "true false null";
+	d.line_comment = "//";
+	d.block_comment_start = "/*";
+	d.block_comment_end = "*/";
+	d.string_quotes = "\"'";
+	d.multiline_strings = "\"\"\"";
+	d.annotation = "@";
+	d.flags = R_LANGUAGE_NESTED_COMMENTS | R_LANGUAGE_CHAR_LITERALS;
+	return d;
+}
+
+RLanguageDesc swift() {
+	RLanguageDesc d{};
+	d.name = "Swift";
+	d.extensions = "swift";
+	d.keywords =
+		"associatedtype class deinit enum extension fileprivate func import init inout internal let open operator "
+		"private precedencegroup protocol public rethrows static struct subscript typealias var break case catch "
+		"continue default defer do else fallthrough for guard if in repeat return throw switch where while as is "
+		"try throws async await actor some any self Self super mutating nonmutating override final lazy weak unowned "
+		"convenience required optional indirect";
+	d.types = "Int Int8 Int16 Int32 Int64 UInt Double Float Bool String Character Array Dictionary Set Optional "
+		"Result Error Void Never AnyObject print";
+	d.constants = "true false nil";
+	d.line_comment = "//";
+	d.block_comment_start = "/*";
+	d.block_comment_end = "*/";
+	d.string_quotes = "\"";
+	d.multiline_strings = "\"\"\"";
+	d.directive = "#";
+	d.annotation = "@";
+	d.flags = R_LANGUAGE_NESTED_COMMENTS;
+	return d;
+}
+
+RLanguageDesc php() {
+	RLanguageDesc d{};
+	d.name = "PHP";
+	d.extensions = "php;phtml";
+	d.keywords =
+		"abstract and as break callable case catch class clone const continue declare default do echo else elseif "
+		"empty enddeclare endfor endforeach endif endswitch endwhile enum extends final finally fn for foreach function "
+		"global goto if implements include include_once instanceof insteadof interface isset list match namespace new "
+		"or print private protected public readonly require require_once return static switch throw trait try unset use "
+		"var while xor yield";
+	d.types = "int float bool string array object mixed void iterable self parent";
+	d.constants = "true false null";
+	d.line_comment = "//";
+	d.block_comment_start = "/*";
+	d.block_comment_end = "*/";
+	d.string_quotes = "\"'";
+	d.annotation = "#[";
+	d.flags = R_LANGUAGE_IGNORE_CASE;
+	return d;
+}
+
+RLanguageDesc ruby() {
+	RLanguageDesc d{};
+	d.name = "Ruby";
+	d.extensions = "rb;rake;gemspec";
+	d.keywords =
+		"alias and begin break case class def defined? do else elsif end ensure for if in module next not or redo "
+		"rescue retry return self super then undef unless until when while yield require require_relative include "
+		"extend attr_accessor attr_reader attr_writer private protected public lambda proc puts";
+	d.types = "Integer Float String Array Hash Symbol Proc Object Class Module Struct";
+	d.constants = "true false nil";
+	d.line_comment = "#";
+	d.string_quotes = "\"'";
+	return d;
+}
+
+RLanguageDesc sql() {
+	RLanguageDesc d{};
+	d.name = "SQL";
+	d.extensions = "sql";
+	d.keywords =
+		"select from where insert into values update set delete create table drop alter add column index view join "
+		"inner left right outer full on as and or not null is in exists between like group by order having limit "
+		"offset union all distinct primary key foreign references default unique check constraint begin commit "
+		"rollback transaction case when then else end returning with recursive";
+	d.types = "int integer bigint smallint text varchar char boolean bool date timestamp real float numeric decimal "
+		"serial uuid json jsonb blob";
+	d.constants = "true false";
+	d.line_comment = "--";
+	d.block_comment_start = "/*";
+	d.block_comment_end = "*/";
+	d.string_quotes = "'";
+	d.flags = R_LANGUAGE_IGNORE_CASE;
+	return d;
+}
+
 RLanguageDesc toml() {
 	RLanguageDesc d{};
 	d.name = "TOML";
@@ -121,7 +248,7 @@ void register_languages() {
 	static bool done = false;
 	if (done) return;
 	done = true;
-	for (const RLanguageDesc& d : { odin(), go(), toml(), lua(), shell(), yaml(), batch() }) {
+	for (const RLanguageDesc& d : { odin(), go(), dart(), kotlin(), swift(), php(), ruby(), sql(), toml(), lua(), shell(), yaml(), batch() }) {
 		RLanguageDesc existing{};
 		if (!Rlanguage_get(d.name, &existing)) Rlanguage_register(&d);
 	}

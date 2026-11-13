@@ -203,6 +203,10 @@ int EditorApp::run_automated(int frames) {
 				Rwindow_inject_mouse_move(window_, std::strtof(args.c_str(), nullptr),
 					colon == std::string::npos ? 0.0f : std::strtof(args.c_str() + colon + 1, nullptr));
 			} else if (command == "down" || command == "up") Rwindow_inject_mouse_button(window_, R_MOUSE_LEFT, command == "down");
+			else if (command == "right") { // a right click where the pointer is
+				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_TRUE);
+				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_FALSE);
+			}
 			else if (command == "hold:Mod" || command == "release:Mod") { // a modifier held across clicks (Mod+click)
 #ifdef __APPLE__
 				Rwindow_inject_key(window_, R_KEY_LEFT_SUPER, command == "hold:Mod", command == "hold:Mod" ? R_MOD_SUPER : 0);

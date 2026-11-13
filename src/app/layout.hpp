@@ -40,7 +40,7 @@ private:
 	Rid sidebar_ = R_INVALID_ID, sidebar_box_ = R_INVALID_ID, outline_panel_ = R_INVALID_ID;
 	Rid bottom_ = R_INVALID_ID, bottom_tabs_ = R_INVALID_ID;
 	SidebarPage page_ = SidebarPage::Explorer;
-	bool sidebar_wanted_ = true, outline_wanted_ = true;
+	bool sidebar_wanted_ = true, outline_wanted_ = false; // the right outline: off (the sidebar has one)
 	bool sidebar_visible_ = true, outline_visible_ = true, bottom_visible_ = false;
 };
 

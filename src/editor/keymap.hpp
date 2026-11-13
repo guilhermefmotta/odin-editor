@@ -35,9 +35,12 @@ public:
 	KeymapMode mode() const;
 	bool editor_event(Document& doc, const REvent& event);
 	std::string label() const;
+	// the pane footer's button: "VIM · INSERT", "EMACS", "DEFAULT"
+	std::string footer_label() const;
 
 private:
 	void refresh_buttons();
+	Rid menu_ = R_INVALID_ID;
 	std::unique_ptr<KeymapLayer> vim_, emacs_;
 };
 

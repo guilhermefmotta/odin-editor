@@ -1,6 +1,7 @@
 #include "workspace/workspace.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/session.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/raven.hpp"
@@ -75,6 +76,12 @@ void Workspace::open_folder(const fs::path& path) {
 		app_.status("Not a folder: {}", files::generic(path));
 		return;
 	}
+	// another workspace: its tabs replace this one's (kept for when it is opened again)
+	const bool switching = !folder_.empty() && !files::same_path(folder_, absolute);
+	if (switching) {
+		app_.session().save_tabs(folder_);
+		if (!app_.docs().close_all()) return; // unsaved work, and the user cancelled
+	}
 	folder_ = absolute;
 	// the workspace's own editor.toml goes over the user's
 	if (fs::exists(folder_ / "editor.toml", error)) {
@@ -87,6 +94,7 @@ void Workspace::open_folder(const fs::path& path) {
 	app_.explorer().rebuild();
 	reindex();
 	app_.git().refresh();
+	app_.session().restore_tabs(folder_);
 	app_.refresh_chrome();
 	app_.status("Opened {}", files::generic(folder_));
 }

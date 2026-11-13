@@ -95,6 +95,10 @@ int DocumentManager::on_editor_event(Rid editor, const REvent* event, void* user
 #else
 	constexpr Ruint kJumpMod = R_MOD_CTRL;
 #endif
+	if (doc && event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_RIGHT) {
+		self->open_context_menu(*doc, *event);
+		return R_TRUE;
+	}
 	if (doc && event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT) {
 		self->jump_click_ = (event->modifiers & kJumpMod) && !(event->modifiers & R_MOD_SHIFT) ? editor : R_INVALID_ID;
 	}
@@ -531,6 +535,22 @@ void DocumentManager::init() {
 		if (doc->modified() && Rmessage_box(app_.window(), "Reload", "Discard the changes and read the file again?", R_MESSAGE_OK_CANCEL) != R_MESSAGE_RESULT_OK) return;
 		reload_from_disk(*doc);
 	});
+	c.add("edit.copy", "Copy", "", [this] {
+		if (Document* doc = current(); doc && !doc->selected_text().empty()) Rclipboard_set_text(doc->selected_text().c_str());
+	});
+	c.add("edit.cut", "Cut", "", [this] {
+		Document* doc = current();
+		if (!doc) return;
+		const std::string text = doc->selected_text();
+		if (text.empty()) return;
+		Rclipboard_set_text(text.c_str());
+		doc->insert("");
+	});
+	c.add("edit.paste", "Paste", "", [this] {
+		Document* doc = current();
+		const char* text = Rclipboard_get_text();
+		if (doc && text && *text) doc->insert(text);
+	});
 	c.add("file.copy_path", "Copy Path", "", [this] {
 		if (Document* doc = current(); doc && !doc->untitled()) {
 			Rclipboard_set_text(files::generic(doc->path()).c_str());
@@ -640,6 +660,59 @@ void DocumentManager::show_link(bool mod_down) {
 	link_editor_ = hover_editor_;
 	Rtext_editor_set_link(hover_editor_, line, from, to);
 	Rwidget_set_cursor(hover_editor_, R_CURSOR_HAND);
+}
+
+// ---------------------------------------------------------------------------
+//  Right click in an editor: navigation, refactoring, git, clipboard
+// ---------------------------------------------------------------------------
+
+void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
+	// the caret goes where the click was, unless it was inside the selection
+	int line = 0, column = 0;
+	if (Rtext_editor_get_position_at(doc.editor(), event.local_x, event.local_y, &line, &column)) {
+		TextRange range;
+		const TextPos at{ line, column };
+		if (!doc.selection(range) || at < range.from || range.to < at) doc.set_cursor(at);
+	}
+	doc.focus();
+	if (context_menu_ != R_INVALID_ID) Rwidget_destroy(context_menu_);
+	context_menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto add = [this](Rid menu, const char* text, const char* action) {
+		const Rid item = Rmenu_add_item(menu, text);
+		Rwidget_set_action(item, action);
+		// the shortcut beside it, from the command registry
+		if (const Command* c = app_.commands().find(action); c && !c->keys.empty()) {
+			RKey key;
+			Ruint mods;
+			if (CommandRegistry::parse(c->keys, key, mods)) Rmenu_item_set_shortcut(item, key, mods);
+		}
+	};
+	const Rid m = context_menu_;
+	add(m, "Go to Definition", "outline.goto_definition");
+	add(m, "Go to Implementation", "lsp.implementation");
+	add(m, "Go to Type Definition", "lsp.type_definition");
+	add(m, "Find References", "outline.references");
+	add(m, "Go to Symbol in File...", "outline.focus");
+	Rmenu_add_separator(m);
+	const Rid refactor = Rmenu_add_menu(m, "Refactor");
+	add(refactor, "Rename Symbol...", "lsp.rename");
+	add(refactor, "Code Actions...", "lsp.code_actions");
+	add(refactor, "Format Document", "lsp.format");
+	add(refactor, "Show Hover", "lsp.hover");
+	const Rid git = Rmenu_add_menu(m, "Git");
+	add(git, "Toggle Blame", "git.blame_toggle");
+	add(git, "Blame This Line", "git.blame_line");
+	add(git, "Show Commit of This Line", "git.blame_commit");
+	add(git, "Diff of This File", "git.diff_file");
+	add(git, "History", "git.history");
+	Rmenu_add_separator(m);
+	add(m, "Cut", "edit.cut");
+	add(m, "Copy", "edit.copy");
+	add(m, "Paste", "edit.paste");
+	Rmenu_add_separator(m);
+	add(m, "Send to Claude", "claude.send_file");
+	add(m, "Copy Path", "file.copy_path");
+	Rmenu_open(m, app_.window(), event.x, event.y);
 }
 
 } // namespace ed

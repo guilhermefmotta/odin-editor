@@ -19,7 +19,6 @@ void StatusBar::init() {
 	header_crumbs_ = app_.widget("header.crumbs");
 	header_file_ = app_.widget("header.file");
 	badge_lsp_ = app_.widget("badge.lsp");
-	badge_mode_ = app_.widget("badge.mode");
 	tb_folder_ = app_.widget("tb.folder");
 	tb_file_ = app_.widget("tb.file");
 	tb_dirty_ = app_.widget("tb.dirty");
@@ -90,13 +89,11 @@ void StatusBar::refresh() {
 	set_text(branch_, branch.empty() ? "no repo" : branch);
 
 	// keymap badge and pane states
-	const std::string mode = app_.keymap().label();
-	set_text(badge_mode_, mode);
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		const Pane& pane = docs.pane(i);
 		const int count = Rtab_view_get_tab_count(pane.tabs);
 		set_text(pane.info, std::format("{} file{}", count, count == 1 ? "" : "s"));
-		set_text(pane.mode, mode);
+		set_text(pane.mode, app_.keymap().footer_label());
 		set_class(pane.box, "active", i == docs.active_pane());
 	}
 	last_editor_ = R_INVALID_ID;

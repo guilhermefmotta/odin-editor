@@ -40,9 +40,6 @@
 				<Border Name="badge.lsp.box" Class="chip-emerald" Padding="8,3" Slot.VAlign="Center">
 					<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
 				</Border>
-				<Border Class="chip-violet" Padding="8,3" Slot.VAlign="Center">
-					<Label Name="badge.mode" Class="t-violet" FontSize="11">NORMAL</Label>
-				</Border>
 				<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
 				<Button Name="header.bell" Style="Flat" OnClicked="claude.toggle" Tooltip="Claude sessions"><Image Source="icons/bell.svg" TintText="true" Width="17" Height="17"/></Button>
 				<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings (editor.toml)"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
@@ -159,12 +156,8 @@
 								</HBox>
 							</Button>
 							<HBox Name="tb.modes" Spacing="2" Slot.VAlign="Center">
-								<Button Name="mode.default" Style="Flat" Class="active" OnClicked="keymap.default">NORMAL</Button>
-								<Button Name="mode.vim" Style="Flat" OnClicked="keymap.vim">VIM</Button>
-								<Button Name="mode.emacs" Style="Flat" OnClicked="keymap.emacs">EMACS</Button>
 							</HBox>
 							<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
-							<Button Style="Flat" OnClicked="view.outline" Tooltip="Toggle outline panel"><Image Source="icons/sidebar_right.svg" TintText="true" Width="17" Height="17"/></Button>
 						</HBox>
 					</Border>
 
@@ -181,7 +174,7 @@
 													<Label Name="pane0.state" Class="t-emerald" FontSize="12"/>
 													<Label Name="pane0.info" Class="muted" FontSize="12" Slot.Fill="1"/>
 													<Label Name="pane0.cursors" Class="muted" FontSize="12"/>
-													<Border Class="chip-violet" Padding="6,1"><Label Name="pane0.mode" Class="t-violet" FontSize="10">EDIT</Label></Border>
+													<Button Name="pane0.mode" Style="Flat" Class="chip-violet" OnClicked="keymap.menu" Tooltip="Keymap: Default, Vim or Emacs">EDIT</Button>
 												</HBox>
 											</Border>
 										</VBox>
@@ -194,7 +187,7 @@
 													<Label Name="pane1.state" Class="t-emerald" FontSize="12"/>
 													<Label Name="pane1.info" Class="muted" FontSize="12" Slot.Fill="1"/>
 													<Label Name="pane1.cursors" Class="muted" FontSize="12"/>
-													<Border Class="chip-violet" Padding="6,1"><Label Name="pane1.mode" Class="t-violet" FontSize="10">EDIT</Label></Border>
+													<Button Name="pane1.mode" Style="Flat" Class="chip-violet" OnClicked="keymap.menu" Tooltip="Keymap: Default, Vim or Emacs">EDIT</Button>
 												</HBox>
 											</Border>
 										</VBox>

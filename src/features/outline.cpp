@@ -1052,11 +1052,27 @@ void Outline::init() {
 	c.add("outline.kind_types", "Outline: Types", "", [this] { set_kind_filter(KindFilter::Types); });
 	c.add("outline.kind_funcs", "Outline: Procedures", "", [this] { set_kind_filter(KindFilter::Funcs); });
 	c.add("outline.kind_consts", "Outline: Enums & Constants", "", [this] { set_kind_filter(KindFilter::Consts); });
-	c.add("outline.focus", "Outline: Symbols in File", "Mod+Shift+O", [this] {
-		app_.layout().show_outline(true);
-		refresh();
-		Rwidget_focus(filter_);
-		Rtext_input_select_all(filter_);
+	// the symbols of the file in the modal (filter, Enter jumps), no side panel needed
+	c.add("outline.focus", "Go to Symbol in File", "Mod+Shift+O", [this] {
+		Document* doc = app_.docs().current();
+		if (!doc) return;
+		std::vector<lsp::Location> rows;
+		for (const Symbol& s : parse(doc->text(), doc->language())) {
+			lsp::Location row;
+			row.path = doc->path();
+			row.line = s.line;
+			const std::string_view l = doc->line(s.line);
+			const size_t at = l.find(s.name);
+			row.column = at == std::string_view::npos ? 0 : static_cast<int>(at);
+			row.length = static_cast<int>(s.name.size());
+			row.text = std::string(s.depth > 0 ? "    " : "") + s.name + (s.detail.empty() ? "" : "  ·  " + s.detail);
+			rows.push_back(std::move(row));
+		}
+		if (rows.empty()) {
+			app_.status("No symbols in {}.", doc->name());
+			return;
+		}
+		app_.lsp().peek("Symbols", doc->name(), std::move(rows));
 	});
 	c.add("outline.goto_definition", "Go to Definition", "F12", [this] { goto_definition(); });
 	c.add("outline.references", "Find References", "Shift+F12", [this] { find_references(); });

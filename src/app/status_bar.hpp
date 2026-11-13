@@ -23,7 +23,7 @@ public:
 	void set_claude(const std::string& text);
 
 private:
-	Rid header_crumbs_{}, header_file_{}, badge_lsp_{}, badge_mode_{};
+	Rid header_crumbs_{}, header_file_{}, badge_lsp_{};
 	Rid tb_folder_{}, tb_file_{}, tb_dirty_{}, tb_symbol_{};
 	Rid branch_{}, position_{}, lsp_{}, message_{}, claude_{}, language_{}, indent_{};
 	Rid last_editor_ = R_INVALID_ID;
