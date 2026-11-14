@@ -32,7 +32,7 @@ void StatusBar::init() {
 	indent_ = app_.widget("status.indent");
 	// the keys shown on buttons follow the platform (⌘ on macOS)
 	set_text(app_.widget("header.quick.keys"), CommandRegistry::display("Mod+P"));
-	set_text(app_.widget("tb.palette.keys"), CommandRegistry::display("Mod+Shift+P"));
+	set_text(app_.widget("header.commands.keys"), CommandRegistry::display("Mod+Shift+P"));
 	set_text(app_.widget("gsearch.keys"), CommandRegistry::display("Mod+Shift+F"));
 }
 

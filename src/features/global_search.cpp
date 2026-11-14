@@ -154,6 +154,10 @@ void GlobalSearch::run() {
 	auto job = std::make_shared<Job>();
 	job->generation = generation;
 	job->matcher = Matcher(searched_query_, options_);
+	if (!ws.searches_anything()) {
+		set_text(summary_, Workspace::kNothingSearched);
+		return;
+	}
 	if (searched_query_.empty() || !ws.has_folder()) {
 		set_text(summary_, ws.has_folder() ? "No results" : "Open a folder to search");
 		return;

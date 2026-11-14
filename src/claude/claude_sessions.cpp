@@ -6,10 +6,12 @@
 #include "core/command_registry.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
+#include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/explorer.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -138,6 +140,7 @@ void ClaudeSessions::init() {
 }
 
 void ClaudeSessions::shutdown() {
+	*alive_ = false;
 	poll_timer_.cancel();
 	save_timer_.cancel();
 	for (auto& r : records_) r.status = Status::Stopped;
@@ -192,6 +195,7 @@ void ClaudeSessions::workspace_changed(bool switched) {
 	}
 	refresh_list();
 	scan_history();
+	update_working();
 }
 
 SessionRecord* ClaudeSessions::record(const std::string& key) {
@@ -281,6 +285,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 		refresh_list();
 	};
 	host.open_terminal = [this](const std::string& key) { open_in_terminal(key); };
+	host.groups_changed = [this](const std::string&) { update_working(); };
 	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
 	claude::AgentView* v = views_.back().get();
 	if (!v->valid()) {
@@ -571,6 +576,7 @@ void ClaudeSessions::update_status_bar() {
 
 void ClaudeSessions::refresh_list() {
 	update_status_bar();
+	update_working(); // the status dots of the explorer's "Claude" group
 	if (list_ == R_INVALID_ID) return;
 	Rwidget_clear_children(list_);
 	row_bindings_.clear();
@@ -706,6 +712,127 @@ void ClaudeSessions::send_to(const std::string& key, const std::vector<fs::path>
 	v->show();
 	v->insert_mention(text);
 	app_.status("Added {} to the Claude composer", paths.size() == 1 ? paths.front().filename().string() : std::format("{} items", paths.size()));
+}
+
+// ---------------------------------------------------------------------------
+//  What the sessions work in (the explorer's "Claude" group)
+// ---------------------------------------------------------------------------
+
+void ClaudeSessions::update_working() {
+	std::vector<WorkingProject> out;
+	WorkingProject outside;
+	outside.name = "Outside git";
+	auto busier = [](Status a, Status b) {
+		auto rank = [](Status s) { return s == Status::Waiting ? 2 : s == Status::Working ? 1 : 0; };
+		return rank(a) >= rank(b) ? a : b;
+	};
+	const WorkspaceRoots& roots = app_.workspace().roots();
+	// newest sessions first
+	std::vector<std::pair<int64_t, claude::AgentView*>> order;
+	for (const auto& v : views_) {
+		const SessionRecord* r = record(v->key());
+		if (r && in_workspace(r->repo, r->cwd)) order.emplace_back(r->updated, v.get());
+	}
+	std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	for (const auto& [updated, v] : order) {
+		const SessionRecord* r = record(v->key());
+		const Status status = r ? r->status : Status::Stopped;
+		const auto& groups = v->groups();
+		for (size_t gi = 0; gi < groups.size(); ++gi) {
+			const auto& g = groups[gi];
+			if (g.own) continue; // the session's own repository: a root already
+			if (g.root.empty()) {
+				for (const claude::ReviewFile& f : g.files) {
+					const fs::path p(f.path);
+					if (std::none_of(outside.outside.begin(), outside.outside.end(), [&](const fs::path& o) { return files::same_path(o, p); }))
+						outside.outside.push_back(p);
+				}
+				outside.status = busier(outside.status, status);
+				if (outside.session.empty()) outside.session = v->key();
+				continue;
+			}
+			// a folder of the workspace already (a root, or inside one): shown there
+			if (!g.worktree && roots.root_of(g.root) >= 0) continue;
+			auto it = std::find_if(out.begin(), out.end(), [&](const WorkingProject& w) { return files::same_path(w.root, g.root); });
+			if (it == out.end()) {
+				WorkingProject w;
+				w.root = g.root;
+				w.name = g.name;
+				w.branch = g.branch;
+				w.worktree = g.worktree;
+				w.session = v->key();
+				w.group = gi;
+				out.push_back(std::move(w));
+				it = out.end() - 1;
+			}
+			it->status = busier(it->status, status);
+			// counts of the newest session that saw it
+			if (it->session == v->key()) {
+				it->changed = static_cast<int>(g.files.size());
+				it->added = it->removed = 0;
+				for (const claude::ReviewFile& f : g.files) {
+					it->added += std::max(0, f.added);
+					it->removed += std::max(0, f.removed);
+				}
+			}
+		}
+	}
+	if (!outside.outside.empty()) {
+		outside.changed = static_cast<int>(outside.outside.size());
+		out.push_back(std::move(outside));
+	}
+	// nothing new (the list refreshes many times a second while a session streams)
+	auto same = [](const WorkingProject& a, const WorkingProject& b) {
+		return a.root == b.root && a.name == b.name && a.branch == b.branch && a.worktree == b.worktree && a.added == b.added &&
+			a.removed == b.removed && a.changed == b.changed && a.status == b.status && a.session == b.session && a.group == b.group &&
+			a.outside == b.outside;
+	};
+	if (out.size() == working_.size() && std::equal(out.begin(), out.end(), working_.begin(), same)) return;
+	working_ = std::move(out);
+	std::vector<fs::path> extra;
+	for (const WorkingProject& w : working_) {
+		if (!w.root.empty()) extra.push_back(w.root);
+	}
+	app_.workspace().set_claude_roots(std::move(extra));
+	app_.explorer().refresh_claude();
+}
+
+void ClaudeSessions::diff_project(const WorkingProject& project) {
+	if (claude::AgentView* v = view_of(project.session)) v->diff_group(project.group);
+}
+
+void ClaudeSessions::keep_project(const WorkingProject& project) {
+	if (project.root.empty()) return;
+	app_.workspace().add_folder(project.root); // a folder of the workspace: out of the group
+	update_working();
+}
+
+void ClaudeSessions::remove_worktree(const WorkingProject& project) {
+	if (!project.worktree || project.root.empty()) return;
+	if (!confirm(app_.window(), "Remove Worktree", "Remove the worktree " + files::generic(project.root) +
+		" (git worktree remove)? Uncommitted changes there make git refuse.")) return;
+	const fs::path root = project.root;
+	std::weak_ptr<bool> alive = alive_;
+	app_.status("Removing worktree {}...", root.filename().string());
+	run_async([this, alive, root] {
+		const ProcessResult r = Process::run({ "git", "worktree", "remove", files::generic(root) }, root.parent_path());
+		post_ui([this, alive, root, r] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (r.exit_code != 0) {
+				app_.status("git worktree remove: {}", r.err.empty() ? std::string("failed") : r.err.substr(0, r.err.find('\n')));
+				return;
+			}
+			app_.status("Removed worktree {}", root.filename().string());
+			working_.erase(std::remove_if(working_.begin(), working_.end(), [&](const WorkingProject& w) { return files::same_path(w.root, root); }), working_.end());
+			std::vector<fs::path> extra;
+			for (const WorkingProject& w : working_) {
+				if (!w.root.empty()) extra.push_back(w.root);
+			}
+			app_.workspace().set_claude_roots(std::move(extra));
+			app_.explorer().refresh_claude();
+		});
+	});
 }
 
 } // namespace ed

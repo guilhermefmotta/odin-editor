@@ -373,26 +373,6 @@ void test_workspace(const ed::fs::path& dir) {
 		CHECK(main_loc && wt_loc && ed::files::same_path(main_loc->common_dir, wt_loc->common_dir)); // same repository
 		CHECK(other_loc && main_loc && !ed::files::same_path(other_loc->common_dir, main_loc->common_dir));
 		CHECK(!ed::git_location(dir / "nowhere"));
-		// the linked worktree nests in its repository's root; the other repository stays top-level
-		ed::WorkspaceRoots roots({ repo, wt, other });
-		roots.mark_linked(1, true, "Claude");
-		roots.mark_linked(2, false, "Claude");
-		roots.nest_worktrees();
-		CHECK(roots.list()[1].parent == 0 && roots.list()[1].branch == "fix/logs");
-		CHECK(roots.list()[1].name == "crab \xE2\x8E\x87 main-logs");
-		CHECK(roots.list()[2].parent == -1);
-		CHECK(roots.multi()); // crab + service
-		CHECK(roots.relative(wt / "src" / "a.rs") == "crab \xE2\x8E\x87 main-logs/src/a.rs");
-		CHECK(ed::files::same_path(roots.absolute("crab \xE2\x8E\x87 main-logs/src/a.rs"), wt / "src" / "a.rs"));
-		// one root and its worktree: the root keeps plain paths
-		ed::WorkspaceRoots single({ repo, wt });
-		single.mark_linked(1, true, "Claude");
-		single.nest_worktrees();
-		CHECK(!single.multi());
-		CHECK(single.relative(repo / "src" / "main.rs") == "src/main.rs");
-		CHECK(single.relative(wt / "x.rs") == "crab \xE2\x8E\x87 main-logs/x.rs");
-		CHECK(ed::files::same_path(single.absolute("src/main.rs"), repo / "src" / "main.rs"));
-		CHECK(ed::files::same_path(single.absolute("crab \xE2\x8E\x87 main-logs/x.rs"), wt / "x.rs"));
 	}
 }
 

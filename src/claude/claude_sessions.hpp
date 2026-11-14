@@ -48,6 +48,24 @@ public:
 	bool in_workspace(const std::string& repo, const std::string& cwd) const;
 	void workspace_changed(bool switched);
 
+	// What the sessions of this workspace work in outside its roots, for the
+	// explorer's "Claude" group: worktrees (of the workspace's repositories or
+	// others), other repositories, and the files they edited outside any git.
+	struct WorkingProject {
+		fs::path root;                    // empty: "Outside git"
+		std::string name, branch;
+		bool worktree = false;
+		int added = 0, removed = 0, changed = 0;
+		claude::Status status = claude::Status::Stopped; // the busiest session in it
+		std::string session;              // a session working in it (for Diff all)
+		size_t group = 0;                 // that session's changes group
+		std::vector<fs::path> outside;    // "Outside git": the files
+	};
+	const std::vector<WorkingProject>& working_projects() const { return working_; }
+	void diff_project(const WorkingProject& project);
+	void keep_project(const WorkingProject& project);
+	void remove_worktree(const WorkingProject& project);
+
 private:
 	// a session continued in a terminal (the TUI)
 	struct Live {
@@ -75,6 +93,10 @@ private:
 	void toggle();
 	void stop_selected();
 	void attention(const std::string& key);
+	// recomputes working_ from the open sessions' change groups; the explorer and the index follow
+	void update_working();
+	std::vector<WorkingProject> working_;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
 	// terminal sessions
 	Live* live_of(const std::string& key);

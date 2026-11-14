@@ -23,26 +23,30 @@
 	<VBox>
 		<!-- ================================================================ header -->
 		<HeaderBar Name="header" ButtonSide="Left" Buttons="All" Title=" ">
-			<HBox Spacing="6" Slot.VAlign="Center" Slot.Padding="8,0">
-				<Image Source="icons/terminal.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center" Opacity="0.8"/>
-				<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Custom Editor</Label>
-				<Label Name="header.file" Slot.VAlign="Center" Class="t-cyan"/>
-			</HBox>
-			<Button Name="header.quick" Class="quick" Slot.HAlign="Center" Slot.VAlign="Center" Width="460"
-				OnClicked="palette.files" Tooltip="Quick open (files, :line, @symbol, &gt;command)">
-				<HBox Spacing="8" Slot.Padding="6,0">
-					<Image Source="icons/search.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/>
-					<Label Slot.Fill="1" Slot.VAlign="Center">Quick Switcher / Symbols</Label>
-					<Label Name="header.quick.keys" Class="dim" Slot.VAlign="Center">⌘K</Label>
+			<!-- left and right take equal room: the quick switcher sits in the middle -->
+			<HBox Slot.Fill="1" Slot.VAlign="Center">
+				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0">
+					<Image Source="icons/terminal.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center" Opacity="0.8"/>
+					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Custom Editor</Label>
+					<Label Name="header.file" Slot.VAlign="Center" Class="t-cyan"/>
 				</HBox>
-			</Button>
-			<HBox Spacing="6" Slot.HAlign="Right" Slot.VAlign="Center" Slot.Padding="8,0">
-				<Border Name="badge.lsp.box" Class="chip-emerald" Padding="8,3" Slot.VAlign="Center">
-					<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
-				</Border>
-				<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
-				<Button Name="header.bell" Style="Flat" OnClicked="claude.toggle" Tooltip="Claude sessions"><Image Source="icons/bell.svg" TintText="true" Width="17" Height="17"/></Button>
-				<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings (editor.toml)"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
+				<Button Name="header.quick" Class="quick" Slot.VAlign="Center" Width="460"
+					OnClicked="palette.files" Tooltip="Quick open: files, :line, @symbol; &gt; for commands">
+					<HBox Spacing="8" Slot.Padding="6,0">
+						<Image Source="icons/search.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/>
+						<Label Slot.Fill="1" Slot.VAlign="Center">Quick Switcher / Symbols</Label>
+						<Label Name="header.quick.keys" Class="dim" Slot.VAlign="Center">⌘P</Label>
+						<Label Name="header.commands.keys" Class="dim" Slot.VAlign="Center">⌘⇧P</Label>
+					</HBox>
+				</Button>
+				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0">
+					<Spacer Slot.Fill="1"/>
+					<Border Name="badge.lsp.box" Class="chip-emerald" Padding="8,3" Slot.VAlign="Center">
+						<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
+					</Border>
+					<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
+					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings (editor.toml)"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
+				</HBox>
 			</HBox>
 		</HeaderBar>
 
@@ -54,7 +58,7 @@
 					<Button Name="act.search" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.search" Tooltip="Search in files"><Image Source="icons/search.svg" TintText="true" Width="20" Height="20"/></Button>
 					<Button Name="act.git" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.git" Tooltip="Git Studio"><Image Source="icons/git.svg" TintText="true" Width="20" Height="20"/></Button>
 					<Button Name="act.debug" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.debug" Tooltip="Debugger"><Image Source="icons/bug.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.claude" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.claude" Tooltip="Claude Code sessions"><Image Source="icons/sparkle.svg" TintText="true" Width="20" Height="20"/></Button>
+					<Button Name="act.claude" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="claude.activity" Tooltip="Claude: sessions and the agent (Mod+Alt+J)"><Image Source="icons/sparkle.svg" TintText="true" Width="20" Height="20"/></Button>
 					<Button Name="act.terminal" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="terminal.toggle" Tooltip="Terminal"><Image Source="icons/terminal.svg" TintText="true" Width="20" Height="20"/></Button>
 					<Spacer Slot.Fill="1"/>
 					<Button Name="act.build" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="build.run" Tooltip="Build"><Image Source="icons/check.svg" TintText="true" Width="20" Height="20"/></Button>
@@ -83,16 +87,49 @@
 							</HBox>
 							<TextInput Name="explorer.filter" Placeholder="Filter files (name / ext)..." Slot.Padding="14,0,14,8"/>
 							<Separator/>
-							<Splitter Orientation="Vertical" Slot.Fill="1" MinPaneSize="60">
-								<TreeView Name="explorer" Slot.Fill="3"/>
-								<VBox Name="outline.mini.box" Slot.Fill="1">
-									<HBox Slot.Padding="14,8,14,4">
-										<Label Class="section" Slot.Fill="1">OUTLINE / SYMBOLS</Label>
-										<Label Name="outline.mini.file" Class="dim"/>
+							<!-- sections: each resizable, a click on its header collapses it to the strip below -->
+							<Splitter Name="explorer.sections" Orientation="Vertical" Slot.Fill="1" MinPaneSize="60">
+								<VBox Name="sec.files" Slot.Fill="3">
+									<HBox Name="sec.files.bar" Spacing="4" Slot.Padding="6,6,10,2">
+										<Button Name="sec.files.toggle" Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.files.label" Class="section">▾  FILE EXPLORER</Label></Button>
+										<Label Name="sec.files.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Checkbox Name="sec.files.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+									</HBox>
+									<TreeView Name="explorer" Slot.Fill="1"/>
+								</VBox>
+								<VBox Name="sec.ai" Slot.Fill="2">
+									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
+										<Button Name="sec.ai.toggle" Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.ai.label" Class="section">▾  AI SESSIONS</Label></Button>
+										<Label Name="sec.ai.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Checkbox Name="sec.ai.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+									</HBox>
+									<TreeView Name="ai.tree" Slot.Fill="1"/>
+								</VBox>
+								<VBox Name="sec.outline" Slot.Fill="1">
+									<HBox Name="sec.outline.bar" Spacing="4" Slot.Padding="6,6,10,2">
+										<Button Name="sec.outline.toggle" Style="Flat" OnClicked="explorer.section.outline" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.outline.label" Class="section">▾  OUTLINE / SYMBOLS</Label></Button>
+										<Label Name="sec.outline.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Label Name="outline.mini.file" Class="dim" Slot.VAlign="Center"/>
 									</HBox>
 									<TreeView Name="outline.mini" Slot.Fill="1"/>
 								</VBox>
 							</Splitter>
+							<VBox Name="explorer.strip">
+								<HBox Name="sec.files.strip" Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
+									<Button Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.files.label2" Class="section">▸  FILE EXPLORER</Label></Button>
+									<Label Name="sec.files.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Checkbox Name="sec.files.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+								</HBox>
+								<HBox Name="sec.ai.strip" Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
+									<Button Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.ai.label2" Class="section">▸  AI SESSIONS</Label></Button>
+									<Label Name="sec.ai.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Checkbox Name="sec.ai.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+								</HBox>
+								<HBox Name="sec.outline.strip" Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
+									<Button Style="Flat" OnClicked="explorer.section.outline" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.outline.label2" Class="section">▸  OUTLINE / SYMBOLS</Label></Button>
+									<Label Name="sec.outline.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+								</HBox>
+							</VBox>
 						</VBox>
 
 						<!-- 1: search in files -->
@@ -148,13 +185,6 @@
 								</HBox>
 							</Border>
 							<Label Name="tb.symbol" Class="muted" Slot.VAlign="Center" Slot.Fill="1"/>
-							<Button Name="tb.palette" Style="Primary" OnClicked="palette.commands" Tooltip="Command palette">
-								<HBox Spacing="8" Slot.Padding="4,0">
-									<Image Source="icons/command.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center"/>
-									<Label Slot.VAlign="Center">Command Palette</Label>
-									<Border Class="chip" Padding="5,1" Slot.VAlign="Center"><Label Name="tb.palette.keys" FontSize="10">⌘⇧P</Label></Border>
-								</HBox>
-							</Button>
 							<HBox Name="tb.modes" Spacing="2" Slot.VAlign="Center">
 							</HBox>
 							<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>

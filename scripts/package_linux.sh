@@ -17,12 +17,14 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp "$BUILD/custom_editor" "$STAGE/"
 strip "$STAGE/custom_editor" 2>/dev/null || true
+cp "$ROOT/assets/icon.png" "$STAGE/custom-editor.png"
 cat > "$STAGE/custom-editor.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Custom Editor
 Comment=Code editor
 Exec=custom_editor %F
+Icon=custom-editor
 Terminal=false
 Categories=Development;TextEditor;
 DESKTOP

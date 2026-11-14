@@ -474,10 +474,7 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	}
 	case kGroupLink: {
 		const size_t group = b->group;
-		post_ui([self, group] {
-			self->link_group(group);
-			self->update_files();
-		});
+		post_ui([self, group] { self->keep_group(group); });
 		break;
 	}
 	default: break;
@@ -705,14 +702,9 @@ void AgentView::refresh_changes() {
 			refreshing_ = false;
 			if (generation == files_generation_) {
 				groups_ = std::move(*groups);
-				// repositories / worktrees outside the workspace join it (microservices, monorepos, worktrees)
-				if (app_.config().claude_auto_link_roots) {
-					for (size_t i = 0; i < groups_.size(); ++i) {
-						if (!groups_[i].own && !groups_[i].root.empty() && !in_workspace(groups_[i].root)) link_group(i);
-					}
-				}
 				update_link_roots();
 				update_files();
+				if (host_.groups_changed) host_.groups_changed(key_); // the sidebar's WORKING ON tree
 			}
 			if (std::exchange(refresh_again_, false)) refresh_changes();
 		});
@@ -729,13 +721,20 @@ void AgentView::update_link_roots() {
 		if (!g.root.empty()) roots.push_back(g.root);
 	}
 	chat_->set_link_roots(std::move(roots));
+	// the composer's @mentions offer what the session works in outside the workspace
+	if (mentions_) {
+		std::vector<fs::path> extra;
+		for (const ChangeGroup& g : groups_) {
+			if (!g.root.empty() && !g.own && !in_workspace(g.root)) extra.push_back(g.root);
+		}
+		mentions_->set_extra_roots(std::move(extra));
+	}
 }
 
-void AgentView::link_group(size_t index) {
-	if (index >= groups_.size() || groups_[index].root.empty()) return;
-	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
-	const std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
-	app_.workspace().link_root(groups_[index].root, groups_[index].worktree, "Claude · " + shorten(title.empty() ? key_ : title, 40));
+void AgentView::keep_group(size_t index) {
+	if (index >= groups_.size() || groups_[index].root.empty() || in_workspace(groups_[index].root)) return;
+	app_.workspace().add_folder(groups_[index].root);
+	update_files();
 }
 
 void AgentView::update_files() {
@@ -774,7 +773,7 @@ void AgentView::update_files() {
 				R"(<VBox Spacing="0" Slot.Padding="2,8,2,2">
 					<HBox Spacing="2">
 						<Button Name="toggle" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Class="section">{} {}</Label></Button>
-						<Button Name="link" Style="Flat" Tooltip="Show this repository in the explorer, search and quick open" Visibility="{}">Link</Button>
+						<Button Name="link" Style="Flat" Tooltip="Keep in Workspace: a folder of the explorer, search and quick open" Visibility="{}">Keep</Button>
 						<Button Name="diff" Style="Flat" Tooltip="Diff of this group" Visibility="{}">Δ</Button>
 						<Button Name="review" Style="Flat" Tooltip="Mark this group reviewed">✓</Button>
 						<Button Name="revert" Style="Flat" Tooltip="Revert this group to how it was when the session started" Visibility="{}">↺</Button>

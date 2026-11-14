@@ -30,6 +30,7 @@ for candidate in "${MOLTENVK_DYLIB:-}" /opt/homebrew/opt/molten-vk/lib/libMolten
 done
 
 VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null || echo 0.1.0)"
+cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -44,6 +45,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundleVersion</key><string>$VERSION</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>CFBundleIconFile</key><string>icon</string>
 </dict>
 </plist>
 PLIST

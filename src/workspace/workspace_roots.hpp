@@ -24,16 +24,6 @@ namespace fs = std::filesystem;
 struct WorkspaceRoot {
 	fs::path path; // absolute
 	std::string name;
-	// linked by a Claude session (a worktree, another repository): shown and indexed,
-	// never written to the .ced-workspace file until kept
-	bool linked = false;
-	bool worktree = false;
-	std::string note; // who linked it ("Claude · fix the menu")
-	// a worktree of a repository that is already a root: shown inside that root
-	// ("⎇ worktrees") rather than as a project of its own; -1 for a top-level root
-	int parent = -1;
-	std::string branch; // a nested worktree's branch ("fix/xyz"), "" when detached
-	std::string folder; // a nested worktree's own folder name ("main-logs")
 };
 
 // Where a folder's git data is, read from the files git keeps (no git process):
@@ -57,10 +47,8 @@ public:
 	const std::vector<WorkspaceRoot>& list() const { return roots_; }
 	bool empty() const { return roots_.empty(); }
 	size_t size() const { return roots_.size(); }
-	// several projects side by side (nested worktrees do not count: one root with
-	// worktrees still shows plain "src/main.c" paths for that root)
+	// several projects side by side
 	bool multi() const;
-	bool nested(size_t index) const { return index < roots_.size() && roots_[index].parent >= 0; }
 	const fs::path& primary() const;
 
 	// the root holding a path (the deepest one), -1 outside all of them
@@ -72,12 +60,6 @@ public:
 	fs::path absolute(std::string_view shown) const;
 
 	bool operator==(const WorkspaceRoots& other) const;
-
-	// the linked flag of a root (WorkspaceRoots is otherwise built from folders and names)
-	void mark_linked(size_t index, bool worktree, std::string note);
-	// linked worktrees of a repository that is also a root move inside that root,
-	// named "<root> ⎇ <folder>" (reads each root's git files: cheap, no process)
-	void nest_worktrees();
 
 private:
 	std::vector<WorkspaceRoot> roots_;

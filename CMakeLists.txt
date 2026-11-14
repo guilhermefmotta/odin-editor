@@ -76,7 +76,7 @@ if(WIN32)
 	endif()
 	# UTF-8 as the process code page (paths with accents through narrow strings,
 	# getenv, std::filesystem), per-monitor DPI, long paths
-	target_sources(editor PRIVATE src/app/custom_editor.manifest)
+	target_sources(editor PRIVATE src/app/custom_editor.manifest src/app/custom_editor.rc)
 elseif(UNIX AND NOT APPLE)
 	# runs on other distributions than the one it was built on
 	target_link_options(editor PRIVATE -static-libstdc++ -static-libgcc)

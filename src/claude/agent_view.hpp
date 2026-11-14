@@ -35,6 +35,17 @@ public:
 		std::function<void(const std::string& key)> attention; // an approval waits / a turn ended
 		std::function<void(const std::string& key)> closed;    // the tab was closed
 		std::function<void(const std::string& key)> open_terminal;
+		std::function<void(const std::string& key)> groups_changed; // the places the session works in changed
+	};
+
+	// one group per repository / worktree the session touched, and "Outside git"
+	// (the agent tab's Changes pane and the sidebar's WORKING ON tree)
+	struct ChangeGroup {
+		fs::path root; // empty: files outside any repository
+		std::string name, branch, base, error;
+		bool own = false;      // the session's own repository
+		bool worktree = false; // a linked worktree (git worktree add)
+		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
 	};
 
 	AgentView(EditorApp& app, Host host, const SessionRecord& record);
@@ -59,26 +70,20 @@ public:
 	void refresh_changes();
 	// one diff tab of everything the session changed
 	void show_all_diffs();
+	const std::vector<ChangeGroup>& groups() const { return groups_; }
+	void show_diff(size_t group, const std::string& path);
+	void diff_group(size_t group);
+	// a repository / worktree the session works in becomes a folder of the workspace
+	void keep_group(size_t group);
 
 private:
 	void build();
 	void send();
 	void update_header();
 	void update_files();
-	// the changes pane: one group per repository / worktree the session touched, and "Outside git"
-	struct ChangeGroup {
-		fs::path root; // empty: files outside any repository
-		std::string name, branch, base, error;
-		bool own = false;      // the session's own repository
-		bool worktree = false; // a linked worktree (git worktree add)
-		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
-	};
-	void show_diff(size_t group, const std::string& path);
 	void revert(size_t group, const std::string& path);
-	void diff_group(size_t group);
 	void review_group(size_t group);
 	void revert_group(size_t group);
-	void link_group(size_t group);
 	// the key a file's "reviewed" mark is kept under in the session record
 	std::string review_key(const ChangeGroup& group, const ReviewFile& file) const;
 	bool in_workspace(const fs::path& root) const;

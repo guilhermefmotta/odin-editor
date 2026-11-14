@@ -310,6 +310,8 @@ void Palette::update() {
 void Palette::update_files(const std::string& raw_query) {
 	set_text(title_, "Recent files priority");
 	const Workspace& ws = app_.workspace();
+	// both "Search" checkboxes of the explorer off: say so rather than "No match"
+	set_text(empty_, ws.searches_anything() ? "No match" : Workspace::kNothingSearched);
 	const auto& index = ws.files();
 	// the worker reads a copy: the index may be replaced by a rescan meanwhile
 	if (!snapshot_ || snapshot_source_ != static_cast<const void*>(index.data()) || snapshot_count_ != index.size()) {
@@ -409,6 +411,7 @@ void Palette::update_files(const std::string& raw_query) {
 
 void Palette::update_commands(const std::string& query) {
 	set_text(title_, "Commands");
+	set_text(empty_, "No match");
 	struct Hit {
 		int score;
 		const Command* command;
@@ -445,6 +448,7 @@ void Palette::update_commands(const std::string& query) {
 
 void Palette::update_line(const std::string& query) {
 	set_text(title_, "Go to line");
+	set_text(empty_, "No match");
 	items_.clear();
 	Document* doc = app_.docs().current();
 	if (doc) {
@@ -472,6 +476,7 @@ void Palette::update_line(const std::string& query) {
 
 void Palette::update_symbols(const std::string& query) {
 	set_text(title_, "Symbols in file");
+	set_text(empty_, "No match");
 	items_.clear();
 	struct Hit {
 		int score;

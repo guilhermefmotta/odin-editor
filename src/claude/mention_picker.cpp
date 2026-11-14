@@ -111,10 +111,16 @@ void MentionPicker::fill(const std::string& query) {
 	std::vector<std::string> paths;
 	paths.reserve(ws.entries().size());
 	for (const IndexEntry& e : ws.entries()) {
+		if (e.root < 0) continue; // the Claude group's projects: below, always
 		if (!prefix.empty() && (e.path.size() <= prefix.size() || e.path.compare(0, prefix.size(), prefix) != 0)) continue;
 		std::string rel = e.path.substr(prefix.size());
 		if (e.is_dir) rel += '/';
 		paths.push_back(std::move(rel));
+	}
+	for (const fs::path& extra : extra_roots_) {
+		const auto it = extra_files_.find(files::generic(extra));
+		if (it == extra_files_.end()) continue; // still being scanned: it fills in when done
+		paths.insert(paths.end(), it->second->begin(), it->second->end());
 	}
 	std::vector<std::string> open;
 	for (const auto& doc : app_.docs().all()) {
@@ -147,6 +153,38 @@ void MentionPicker::fill(const std::string& query) {
 			if (*alive && generation == generation_) show(std::move(*ranked));
 		});
 	});
+}
+
+void MentionPicker::set_extra_roots(std::vector<fs::path> roots) {
+	extra_roots_ = std::move(roots);
+	for (const fs::path& root : extra_roots_) {
+		const std::string key = files::generic(root);
+		if (extra_files_.count(key) || scanning_.count(key)) continue;
+		scanning_.insert(key);
+		run_async([this, alive = alive_, root, key] {
+			auto list = std::make_shared<std::vector<std::string>>();
+			// depth-first, the workspace's skipped folders left out, bounded
+			std::vector<std::pair<fs::path, int>> stack = { { root, 0 } };
+			while (!stack.empty() && list->size() < kSyncLimit) {
+				auto [dir, depth] = stack.back();
+				stack.pop_back();
+				for (const auto& entry : files::list(dir)) {
+					const std::string name = entry.path().filename().string();
+					if (name == ".git" || name == ".DS_Store") continue;
+					std::error_code error;
+					const bool is_dir = entry.is_directory(error);
+					list->push_back(files::generic(entry.path()) + (is_dir ? "/" : ""));
+					if (is_dir && depth < 32 && !Workspace::skipped_dir(name)) stack.emplace_back(entry.path(), depth + 1);
+				}
+			}
+			post_ui([this, alive, key, list] {
+				if (!*alive) return;
+				scanning_.erase(key);
+				extra_files_[key] = list;
+				if (visible_) update(); // the list open while it was read: refreshed
+			});
+		});
+	}
 }
 
 void MentionPicker::hide() {

@@ -120,6 +120,11 @@ void EditorApp::load_theme_and_fonts() {
 }
 
 void EditorApp::register_commands() {
+	// the ✦ of the activity rail: the Claude page of the sidebar and the agent of this workspace
+	commands_.add("claude.activity", "Claude: Sessions and Agent", "", [this] {
+		layout_->reveal_sidebar(SidebarPage::Claude);
+		commands_.run("claude.toggle");
+	});
 	commands_.add("file.quit", "Exit", "Mod+Q", [this] { quit(); });
 	commands_.add("settings.open", "Open Settings (editor.toml)", "Mod+,", [this] {
 		Config::write_default(config_);
@@ -278,6 +283,14 @@ int EditorApp::run(int argc, char** argv) {
 	if (window_ == R_INVALID_ID) {
 		Rshutdown();
 		return 1;
+	}
+	// the icon of the window (Linux taskbars; Windows takes the .exe's, macOS the bundle's)
+	if (std::string png; assets::read(ui_dir_ / "app_icon.png", png)) {
+		int w = 0, h = 0;
+		if (uint8_t* rgba = Rimage_decode(png.data(), png.size(), &w, &h)) {
+			Rwindow_set_icon(window_, rgba, w, h);
+			Rpixels_free(rgba);
+		}
 	}
 
 	layout_ = std::make_unique<Layout>(*this);

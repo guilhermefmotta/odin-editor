@@ -12,7 +12,9 @@
 #include <Raven.h>
 
 #include <filesystem>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,9 @@ public:
 	bool handle_key(const REvent& event);
 	bool visible() const { return visible_; }
 	void hide();
+	// the repositories / worktrees the session works in outside the workspace: offered
+	// too (absolute paths), whether or not they are in the workspace's search
+	void set_extra_roots(std::vector<fs::path> roots);
 
 private:
 	struct Token {
@@ -52,6 +57,10 @@ private:
 	Token token_;
 	std::vector<std::string> shown_; // paths relative to cwd_ ('/' at the end of folders)
 	int generation_ = 0;
+	std::vector<fs::path> extra_roots_;
+	// their files ('/' paths, folders end with '/'), scanned once per root on a worker
+	std::map<std::string, std::shared_ptr<const std::vector<std::string>>> extra_files_;
+	std::set<std::string> scanning_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

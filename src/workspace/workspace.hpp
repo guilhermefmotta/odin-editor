@@ -9,6 +9,7 @@
 #include "core/raven.hpp"
 #include "workspace/workspace_roots.hpp"
 
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -23,7 +24,7 @@ struct IndexEntry {
 	std::string path; // as shown: relative to its root, "root-name/..." with several roots; '/' separators
 	bool is_dir = false;
 	int depth = 0;
-	int root = 0; // index in Workspace::roots()
+	int root = 0; // index in Workspace::roots(); -1: a project of the explorer's "Claude" group
 };
 
 class Workspace : public Module {
@@ -42,15 +43,6 @@ public:
 	void add_folder(const fs::path& path);
 	void remove_folder(size_t index);
 	bool save_workspace_as(const fs::path& file);
-	// A repository or worktree a Claude session works in, outside every root:
-	// shown and indexed as a root of its own (chip "linked" / "worktree"), not
-	// saved in the workspace file; remembered per workspace until unlinked.
-	// toplevel: its `git rev-parse --show-toplevel`. False when refused (home, a
-	// drive root, missing) or already inside a root.
-	bool link_root(const fs::path& toplevel, bool worktree, std::string note);
-	void unlink_root(size_t index);
-	// a linked root becomes a folder of the workspace (saved with it)
-	void keep_root(size_t index);
 	// asks for a folder / a workspace file (system dialogs) and opens it
 	void choose_folder();
 
@@ -72,6 +64,21 @@ public:
 	std::string relative(const fs::path& path) const { return roots_.relative(path); }
 	fs::path absolute(std::string_view relative_path) const { return roots_.absolute(relative_path); }
 
+	// The repositories / worktrees Claude sessions work in outside the roots (the
+	// explorer's AI SESSIONS). Indexed too; their entries have absolute paths and root -1.
+	void set_claude_roots(std::vector<fs::path> roots);
+	const std::vector<fs::path>& claude_roots() const { return claude_roots_; }
+
+	// What quick open, search in files, references and go to definition look in
+	// (files()): one switch per scope, the explorer's "Search" checkboxes.
+	// The workspace's folders are in by default, Claude's projects out.
+	enum class Scope { Folders, Claude, Count };
+	void set_searched(Scope scope, bool included);
+	bool searched(Scope scope) const { return searched_[static_cast<size_t>(scope)]; }
+	bool searches_anything() const;
+	// for search UIs when nothing is included
+	static constexpr const char* kNothingSearched = "No folders included in search: check \"Search\" in the Explorer";
+
 	// after the workspace changed (another project, or a root added / removed);
 	// switched: another project (the tabs were replaced)
 	void on_changed(std::function<void(bool switched)> listener) { changed_listeners_.push_back(std::move(listener)); }
@@ -81,7 +88,7 @@ public:
 	bool indexing() const { return indexing_; }
 	// folders and files, depth-first, folders before files; skipped folders not descended
 	const std::vector<IndexEntry>& entries() const { return entries_; }
-	// files only (for quick open, search in files)
+	// the files searched (quick open, search in files): the scopes checked in the explorer
 	const std::vector<const IndexEntry*>& files() const { return files_; }
 	void on_indexed(std::function<void()> listener) { listeners_.push_back(std::move(listener)); }
 
@@ -90,20 +97,8 @@ public:
 
 	void touch_recent(const fs::path& path);
 	const std::vector<std::string>& recents() const { return recents_; }
-	// the linked roots, for the session file
-	struct LinkedRoot {
-		fs::path path;
-		bool worktree;
-		std::string note;
-	};
-	std::vector<LinkedRoot> linked_roots() const;
-
 private:
 	void set_roots(WorkspaceRoots roots, fs::path file, bool switching);
-	// pinned folders + linked ones, as roots
-	WorkspaceRoots compose(const std::vector<fs::path>& folders, const std::vector<std::string>& names) const;
-	void drop_missing_linked();
-	std::vector<LinkedRoot> linked_;
 	enum class Ask { Folder, OpenFile, SaveFile };
 	void ask_path(Ask kind, const std::string& prompt, std::function<void(fs::path)> done);
 	void load_recents();
@@ -112,6 +107,9 @@ private:
 
 	WorkspaceRoots roots_;
 	fs::path file_;
+	std::vector<fs::path> claude_roots_;
+	std::array<bool, static_cast<size_t>(Scope::Count)> searched_{ true, false };
+	void rebuild_files(); // files() from entries() and the scopes searched
 	std::vector<std::function<void(bool)>> changed_listeners_;
 	std::vector<IndexEntry> entries_;
 	std::vector<const IndexEntry*> files_;

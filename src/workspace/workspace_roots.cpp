@@ -43,16 +43,7 @@ WorkspaceRoots::WorkspaceRoots(const std::vector<fs::path>& folders, const std::
 	}
 }
 
-void WorkspaceRoots::mark_linked(size_t index, bool worktree, std::string note) {
-	if (index >= roots_.size()) return;
-	roots_[index].linked = true;
-	roots_[index].worktree = worktree;
-	roots_[index].note = std::move(note);
-}
-
-bool WorkspaceRoots::multi() const {
-	return std::count_if(roots_.begin(), roots_.end(), [](const WorkspaceRoot& r) { return r.parent < 0; }) > 1;
-}
+bool WorkspaceRoots::multi() const { return roots_.size() > 1; }
 
 namespace {
 
@@ -103,33 +94,6 @@ std::optional<GitLocation> git_location(const fs::path& toplevel) {
 	return out;
 }
 
-void WorkspaceRoots::nest_worktrees() {
-	std::vector<std::optional<GitLocation>> where(roots_.size());
-	for (size_t i = 0; i < roots_.size(); ++i) {
-		roots_[i].parent = -1;
-		where[i] = git_location(roots_[i].path);
-	}
-	for (size_t i = 0; i < roots_.size(); ++i) {
-		WorkspaceRoot& r = roots_[i];
-		if (!r.linked || !where[i] || !where[i]->worktree) continue;
-		// the root that is the main checkout (or any non-worktree root) of the same repository
-		for (size_t j = 0; j < roots_.size(); ++j) {
-			if (j == i || !where[j] || where[j]->worktree) continue;
-			if (!files::same_path(where[j]->common_dir, where[i]->common_dir)) continue;
-			r.parent = static_cast<int>(j);
-			r.worktree = true;
-			r.branch = where[i]->branch;
-			r.folder = r.path.filename().string();
-			std::string base = roots_[j].name + " \xE2\x8E\x87 " + r.folder; // "git-crab ⎇ main-logs"
-			std::string name = base;
-			for (int n = 2; std::any_of(roots_.begin(), roots_.end(), [&](const WorkspaceRoot& o) { return &o != &r && o.name == name; }); ++n)
-				name = std::format("{} ({})", base, n);
-			r.name = name;
-			break;
-		}
-	}
-}
-
 const fs::path& WorkspaceRoots::primary() const { return roots_.empty() ? kNone : roots_.front().path; }
 
 int WorkspaceRoots::root_of(const fs::path& path) const {
@@ -149,9 +113,7 @@ int WorkspaceRoots::root_of(const fs::path& path) const {
 std::string WorkspaceRoots::relative(const fs::path& path) const {
 	if (roots_.empty()) return files::generic(path);
 	const int root = root_of(path);
-	// a nested worktree's files always carry its name: "git-crab ⎇ main-logs/src/x"
-	const bool nested_root = root >= 0 && roots_[static_cast<size_t>(root)].parent >= 0;
-	if (!multi() && !nested_root) return files::relative_to(path, roots_.front().path);
+	if (!multi()) return files::relative_to(path, roots_.front().path);
 	if (root < 0) return files::generic(path);
 	const WorkspaceRoot& r = roots_[static_cast<size_t>(root)];
 	const std::string rel = files::relative_to(path, r.path);
@@ -162,10 +124,6 @@ fs::path WorkspaceRoots::absolute(std::string_view shown) const {
 	if (roots_.empty()) return fs::path(std::string(shown));
 	const size_t slash = shown.find('/');
 	const std::string_view head = shown.substr(0, slash);
-	for (const WorkspaceRoot& r : roots_) {
-		if (r.parent < 0 || r.name != head) continue;
-		return slash == std::string_view::npos ? r.path : r.path / fs::path(std::string(shown.substr(slash + 1)));
-	}
 	if (!multi()) return roots_.front().path / fs::path(std::string(shown));
 	for (const WorkspaceRoot& r : roots_) {
 		if (r.name != head) continue;
