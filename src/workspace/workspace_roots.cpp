@@ -50,6 +50,86 @@ void WorkspaceRoots::mark_linked(size_t index, bool worktree, std::string note) 
 	roots_[index].note = std::move(note);
 }
 
+bool WorkspaceRoots::multi() const {
+	return std::count_if(roots_.begin(), roots_.end(), [](const WorkspaceRoot& r) { return r.parent < 0; }) > 1;
+}
+
+namespace {
+
+std::string first_line(const fs::path& file) {
+	std::string text;
+	if (!files::read(file, text)) return {};
+	const size_t end = text.find_first_of("\r\n");
+	return end == std::string::npos ? text : text.substr(0, end);
+}
+
+std::string trim(std::string s) {
+	while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+	size_t a = 0;
+	while (a < s.size() && (s[a] == ' ' || s[a] == '\t')) ++a;
+	return s.substr(a);
+}
+
+} // namespace
+
+std::optional<GitLocation> git_location(const fs::path& toplevel) {
+	std::error_code error;
+	const fs::path dot_git = toplevel / ".git";
+	GitLocation out;
+	if (fs::is_directory(dot_git, error)) {
+		out.git_dir = fs::weakly_canonical(dot_git, error);
+		out.common_dir = out.git_dir;
+	} else if (fs::is_regular_file(dot_git, error)) {
+		// "gitdir: /repo/.git/worktrees/name" (relative to the checkout when not absolute)
+		std::string line = first_line(dot_git);
+		if (line.rfind("gitdir:", 0) != 0) return std::nullopt;
+		fs::path gitdir(trim(line.substr(7)));
+		if (gitdir.is_relative()) gitdir = toplevel / gitdir;
+		out.git_dir = fs::weakly_canonical(gitdir, error);
+		const std::string common = trim(first_line(out.git_dir / "commondir"));
+		if (common.empty()) {
+			out.common_dir = out.git_dir; // a submodule-style .git file: its own repository
+		} else {
+			fs::path c(common);
+			if (c.is_relative()) c = out.git_dir / c;
+			out.common_dir = fs::weakly_canonical(c, error);
+			out.worktree = true;
+		}
+	} else {
+		return std::nullopt;
+	}
+	const std::string head = trim(first_line(out.git_dir / "HEAD"));
+	if (head.rfind("ref: refs/heads/", 0) == 0) out.branch = head.substr(16);
+	return out;
+}
+
+void WorkspaceRoots::nest_worktrees() {
+	std::vector<std::optional<GitLocation>> where(roots_.size());
+	for (size_t i = 0; i < roots_.size(); ++i) {
+		roots_[i].parent = -1;
+		where[i] = git_location(roots_[i].path);
+	}
+	for (size_t i = 0; i < roots_.size(); ++i) {
+		WorkspaceRoot& r = roots_[i];
+		if (!r.linked || !where[i] || !where[i]->worktree) continue;
+		// the root that is the main checkout (or any non-worktree root) of the same repository
+		for (size_t j = 0; j < roots_.size(); ++j) {
+			if (j == i || !where[j] || where[j]->worktree) continue;
+			if (!files::same_path(where[j]->common_dir, where[i]->common_dir)) continue;
+			r.parent = static_cast<int>(j);
+			r.worktree = true;
+			r.branch = where[i]->branch;
+			r.folder = r.path.filename().string();
+			std::string base = roots_[j].name + " \xE2\x8E\x87 " + r.folder; // "git-crab ⎇ main-logs"
+			std::string name = base;
+			for (int n = 2; std::any_of(roots_.begin(), roots_.end(), [&](const WorkspaceRoot& o) { return &o != &r && o.name == name; }); ++n)
+				name = std::format("{} ({})", base, n);
+			r.name = name;
+			break;
+		}
+	}
+}
+
 const fs::path& WorkspaceRoots::primary() const { return roots_.empty() ? kNone : roots_.front().path; }
 
 int WorkspaceRoots::root_of(const fs::path& path) const {
@@ -68,8 +148,10 @@ int WorkspaceRoots::root_of(const fs::path& path) const {
 
 std::string WorkspaceRoots::relative(const fs::path& path) const {
 	if (roots_.empty()) return files::generic(path);
-	if (!multi()) return files::relative_to(path, roots_.front().path);
 	const int root = root_of(path);
+	// a nested worktree's files always carry its name: "git-crab ⎇ main-logs/src/x"
+	const bool nested_root = root >= 0 && roots_[static_cast<size_t>(root)].parent >= 0;
+	if (!multi() && !nested_root) return files::relative_to(path, roots_.front().path);
 	if (root < 0) return files::generic(path);
 	const WorkspaceRoot& r = roots_[static_cast<size_t>(root)];
 	const std::string rel = files::relative_to(path, r.path);
@@ -78,9 +160,13 @@ std::string WorkspaceRoots::relative(const fs::path& path) const {
 
 fs::path WorkspaceRoots::absolute(std::string_view shown) const {
 	if (roots_.empty()) return fs::path(std::string(shown));
-	if (!multi()) return roots_.front().path / fs::path(std::string(shown));
 	const size_t slash = shown.find('/');
 	const std::string_view head = shown.substr(0, slash);
+	for (const WorkspaceRoot& r : roots_) {
+		if (r.parent < 0 || r.name != head) continue;
+		return slash == std::string_view::npos ? r.path : r.path / fs::path(std::string(shown.substr(slash + 1)));
+	}
+	if (!multi()) return roots_.front().path / fs::path(std::string(shown));
 	for (const WorkspaceRoot& r : roots_) {
 		if (r.name != head) continue;
 		return slash == std::string_view::npos ? r.path : r.path / fs::path(std::string(shown.substr(slash + 1)));

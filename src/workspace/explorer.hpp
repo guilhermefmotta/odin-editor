@@ -43,10 +43,17 @@ private:
 		Rid item = R_INVALID_ID;
 		Rid placeholder = R_INVALID_ID;
 		bool linked = false; // a root a Claude session linked (its chip stays through badge updates)
+		int worktree = -1;          // a nested worktree: its index in Workspace::roots()
+		int worktree_group = -1;    // the "⎇ worktrees" row: the index of the root it belongs to
 	};
 
 	void build_children_index();
 	void add_children(Node* parent, Rid parent_item, const std::string& folder);
+	// the "⎇ worktrees" row of a root (its index), first among its children; none without worktrees
+	void add_worktree_group(Rid parent_item, int root);
+	// the root index of a node that is a nested worktree or its group row, -1 otherwise
+	int selected_worktree() const;
+	int selected_worktree_group() const;
 	Node* add_node(Rid parent_item, const std::string& path, bool is_dir);
 	void populate(Node* node);
 	void check_expanded();

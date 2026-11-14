@@ -4,11 +4,14 @@
 #include "app/layout.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
+#include "core/raven.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "features/global_search.hpp"
 #include "git/git.hpp"
 #include "lsp/lsp_manager.hpp"
+#include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -63,8 +66,15 @@ void Explorer::build_children_index() {
 Explorer::Node* Explorer::add_node(Rid parent_item, const std::string& path, bool is_dir) {
 	std::string deepest = path;
 	std::string label = leaf_of(path);
-	// a root of a multi-folder workspace: its own row, never merged with its child
-	const bool root = app_.workspace().roots().multi() && path.find('/') == std::string::npos;
+	// a root of a multi-folder workspace (or a nested worktree): its own row, never merged with its child
+	int nested = -1;
+	if (path.find('/') == std::string::npos) {
+		const auto& list = app_.workspace().roots().list();
+		for (size_t i = 0; i < list.size(); ++i) {
+			if (list[i].parent >= 0 && list[i].name == path) nested = static_cast<int>(i);
+		}
+	}
+	const bool root = (app_.workspace().roots().multi() && path.find('/') == std::string::npos) || nested >= 0;
 	// a folder whose only child is a folder: one row, "a/b/c"
 	if (is_dir && !root && !Workspace::skipped_dir(label)) {
 		const auto& entries = app_.workspace().entries();
@@ -84,10 +94,17 @@ Explorer::Node* Explorer::add_node(Rid parent_item, const std::string& path, boo
 			if (r.linked && r.name == path) linked = &r;
 		}
 	}
-	if (linked) label += linked->worktree ? "   [worktree · claude]" : "   [linked · claude]";
+	if (nested >= 0) {
+		// inside its repository's root: "main-logs  (fix/xyz)"
+		const WorkspaceRoot& r = app_.workspace().roots().list()[static_cast<size_t>(nested)];
+		label = r.folder + (r.branch.empty() ? std::string("  (detached)") : "  (" + r.branch + ")");
+	} else if (linked) {
+		label += linked->worktree ? "   [worktree · claude]" : "   [linked · claude]";
+	}
 	nodes_.push_back({ deepest, label, is_dir });
 	Node* node = &nodes_.back();
 	node->linked = linked != nullptr;
+	node->worktree = nested;
 	node->item = Rtree_view_add_item(tree_, parent_item, label.c_str());
 	Rtree_item_set_user_handle(node->item, node);
 	const Rid icon = is_dir ? app_.icons().get("folder") : app_.icons().for_file(label);
@@ -108,13 +125,40 @@ Explorer::Node* Explorer::add_node(Rid parent_item, const std::string& path, boo
 }
 
 void Explorer::add_children(Node*, Rid parent_item, const std::string& folder) {
+	const WorkspaceRoots& roots = app_.workspace().roots();
+	// a root with nested worktrees: their row first (one top-level root: at the top of the tree)
+	for (size_t i = 0; i < roots.size(); ++i) {
+		if (roots.nested(i)) continue;
+		const bool here = roots.multi() ? folder == roots.list()[i].name : (folder.empty() && i == 0);
+		if (here) add_worktree_group(parent_item, static_cast<int>(i));
+	}
 	const auto it = children_.find(folder);
 	if (it == children_.end()) return;
 	const auto& entries = app_.workspace().entries();
 	for (int index : it->second) {
 		const IndexEntry& e = entries[static_cast<size_t>(index)];
+		// nested worktrees live in their group row, not at the top level
+		if (folder.empty() && e.root >= 0 && roots.nested(static_cast<size_t>(e.root))) continue;
 		add_node(parent_item, e.path, e.is_dir);
 	}
+}
+
+void Explorer::add_worktree_group(Rid parent_item, int root) {
+	const auto& list = app_.workspace().roots().list();
+	std::vector<size_t> worktrees;
+	for (size_t i = 0; i < list.size(); ++i) {
+		if (list[i].parent == root) worktrees.push_back(i);
+	}
+	if (worktrees.empty()) return;
+	const std::string label = std::format("worktrees   {}", worktrees.size()); // the git icon marks it
+	nodes_.push_back({ "\x01worktrees/" + list[static_cast<size_t>(root)].name, label, true, true });
+	Node* group = &nodes_.back();
+	group->worktree_group = root;
+	group->item = Rtree_view_add_item(tree_, parent_item, label.c_str());
+	Rtree_item_set_user_handle(group->item, group);
+	Rtree_item_set_text_color(group->item, 0.74f, 0.76f, 1.0f, 1.0f);
+	if (Rid icon = app_.icons().get("git"); icon != R_INVALID_ID) Rtree_item_set_icon(group->item, icon, 0, 0, 1, 1);
+	for (size_t i : worktrees) add_node(group->item, list[i].name, true);
 }
 
 void Explorer::populate(Node* node) {
@@ -158,6 +202,7 @@ void Explorer::rebuild() {
 	// several roots: each one starts open
 	if (ws.roots().multi()) {
 		for (const WorkspaceRoot& r : ws.roots().list()) {
+			if (r.parent >= 0) continue; // nested worktrees start closed, inside their group
 			if (std::find(open_folders.begin(), open_folders.end(), r.name) == open_folders.end()) open_folders.insert(open_folders.begin(), r.name);
 		}
 	}
@@ -246,7 +291,8 @@ void Explorer::apply_badge(Node& node) {
 	}
 	float r, g, b;
 	badge_color(status, r, g, b);
-	if (node.linked) Rtree_item_set_text_color(node.item, 0.74f, 0.76f, 1.0f, 1.0f); // a root linked by Claude
+	if (node.worktree_group >= 0) return; // the "⎇ worktrees" row keeps its text
+	if (node.linked || node.worktree >= 0) Rtree_item_set_text_color(node.item, 0.74f, 0.76f, 1.0f, 1.0f); // a root linked by Claude
 	else Rtree_item_set_text_color(node.item, r, g, b, status ? 1.0f : 0.0f);
 	const std::string text = status && !node.is_dir ? std::format("{}   {}", node.label, status) : node.label;
 	Rtree_item_set_text(node.item, text.c_str());
@@ -300,6 +346,7 @@ void Explorer::new_entry(bool folder) {
 
 // a root of a multi-folder workspace (renaming or deleting it would touch the project itself)
 bool Explorer::is_root(const Node& node) const {
+	if (node.worktree >= 0 || node.worktree_group >= 0) return true;
 	return app_.workspace().roots().multi() && node.path.find('/') == std::string::npos;
 }
 
@@ -369,28 +416,56 @@ void Explorer::collapse_all() {
 }
 
 void Explorer::open_context_menu(float x, float y) {
-	if (menu_ == R_INVALID_ID) {
-		menu_ = Rwidget_create(R_WIDGET_MENU);
-		auto add = [this](const char* text, const char* action) { Rwidget_set_action(Rmenu_add_item(menu_, text), action); };
-		add("New File...", "explorer.new_file");
-		add("New Folder...", "explorer.new_folder");
-		Rmenu_add_separator(menu_);
-		add("Rename...", "explorer.rename");
-		add("Delete", "explorer.delete");
+	// built for what was clicked: a nested worktree, the "⎇ worktrees" row, or a file / folder
+	if (menu_ != R_INVALID_ID) Rwidget_destroy(menu_);
+	menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto add = [this](const char* text, const char* action) { Rwidget_set_action(Rmenu_add_item(menu_, text), action); };
+	if (selected_worktree_group() >= 0) {
+		add("Show All Worktrees", "explorer.worktrees_all");
+		Rmenu_open(menu_, app_.window(), x, y);
+		return;
+	}
+	if (selected_worktree() >= 0) {
+		add("Open in Terminal", "explorer.worktree_terminal");
+		add("New Claude Session Here", "explorer.claude_here");
 		Rmenu_add_separator(menu_);
 		add("Copy Path", "explorer.copy_path");
-		add("Copy Relative Path", "explorer.copy_relative");
 		add("Search in Folder", "explorer.search_here");
 		Rmenu_add_separator(menu_);
-		add("Add Folder to Workspace...", "workspace.add_folder");
-		add("Remove Folder from Workspace...", "workspace.remove_folder");
-		add("Keep in Workspace (linked folder)", "explorer.keep_root");
-		add("Unlink (linked folder)", "explorer.unlink_root");
-		Rmenu_add_separator(menu_);
-		add("Send to Claude", "explorer.send_to_claude");
-		add("New Claude Session Here", "explorer.claude_here");
+		add("Keep in Workspace", "explorer.keep_root");
+		add("Unlink", "explorer.unlink_root");
+		add("Remove Worktree...", "explorer.worktree_remove");
+		Rmenu_open(menu_, app_.window(), x, y);
+		return;
 	}
+	add("New File...", "explorer.new_file");
+	add("New Folder...", "explorer.new_folder");
+	Rmenu_add_separator(menu_);
+	add("Rename...", "explorer.rename");
+	add("Delete", "explorer.delete");
+	Rmenu_add_separator(menu_);
+	add("Copy Path", "explorer.copy_path");
+	add("Copy Relative Path", "explorer.copy_relative");
+	add("Search in Folder", "explorer.search_here");
+	Rmenu_add_separator(menu_);
+	add("Add Folder to Workspace...", "workspace.add_folder");
+	add("Remove Folder from Workspace...", "workspace.remove_folder");
+	add("Keep in Workspace (linked folder)", "explorer.keep_root");
+	add("Unlink (linked folder)", "explorer.unlink_root");
+	Rmenu_add_separator(menu_);
+	add("Send to Claude", "explorer.send_to_claude");
+	add("New Claude Session Here", "explorer.claude_here");
 	Rmenu_open(menu_, app_.window(), x, y);
+}
+
+int Explorer::selected_worktree() const {
+	const Node* n = selected();
+	return n ? n->worktree : -1;
+}
+
+int Explorer::selected_worktree_group() const {
+	const Node* n = selected();
+	return n ? n->worktree_group : -1;
 }
 
 // ---------------------------------------------------------------------------
@@ -409,7 +484,8 @@ void Explorer::on_activated(Rid, Rid item, void* user_data) {
 	}
 }
 
-void Explorer::on_context(Rid, Rid, float x, float y, void* user_data) {
+void Explorer::on_context(Rid tree, Rid item, float x, float y, void* user_data) {
+	if (item != R_INVALID_ID) Rtree_view_set_selected_item(tree, item); // the menu is about what was clicked
 	static_cast<Explorer*>(user_data)->open_context_menu(x, y);
 }
 
@@ -470,6 +546,59 @@ void Explorer::init() {
 		}
 		return -1;
 	};
+	// nested worktrees (inside their repository's root)
+	c.add("explorer.worktree_terminal", "Open Worktree in Terminal", "", [this] {
+		const int i = selected_worktree();
+		if (i < 0) return;
+		const WorkspaceRoot& r = app_.workspace().roots().list()[static_cast<size_t>(i)];
+		app_.terminal().open(r.folder, {}, r.path);
+	});
+	c.add("explorer.worktree_remove", "Remove Worktree...", "", [this] {
+		const int i = selected_worktree();
+		if (i < 0) return;
+		const WorkspaceRoot r = app_.workspace().roots().list()[static_cast<size_t>(i)];
+		const auto& list = app_.workspace().roots().list();
+		const fs::path repo = r.parent >= 0 && static_cast<size_t>(r.parent) < list.size() ? list[static_cast<size_t>(r.parent)].path : r.path;
+		if (!confirm(app_.window(), "Remove worktree", "Remove the worktree " + r.folder + " (" + files::generic(r.path) +
+			")? Its folder is deleted; the branch stays.")) return;
+		app_.status("Removing worktree {}...", r.folder);
+		run_async([this, repo, path = r.path, folder = r.folder] {
+			const ProcessResult result = Process::run({ "git", "worktree", "remove", files::generic(path) }, repo);
+			post_ui([this, result, folder] {
+				if (result.exit_code != 0) {
+					std::string why = result.err.empty() ? result.out : result.err;
+					while (!why.empty() && (why.back() == '\n' || why.back() == '\r')) why.pop_back();
+					app_.status("Cannot remove worktree {}: {}", folder, why);
+					return;
+				}
+				app_.status("Removed worktree {}", folder);
+				app_.workspace().reindex(); // its folder is gone: it drops out of the workspace
+				app_.git().refresh();
+			});
+		});
+	});
+	c.add("explorer.worktrees_all", "Show All Worktrees", "", [this] {
+		const int root = selected_worktree_group();
+		if (root < 0) return;
+		const fs::path repo = app_.workspace().roots().list()[static_cast<size_t>(root)].path;
+		run_async([this, repo] {
+			const ProcessResult result = Process::run({ "git", "worktree", "list", "--porcelain" }, repo);
+			std::vector<fs::path> paths;
+			size_t start = 0;
+			while (start < result.out.size()) {
+				size_t end = result.out.find('\n', start);
+				if (end == std::string::npos) end = result.out.size();
+				const std::string line = result.out.substr(start, end - start);
+				if (line.rfind("worktree ", 0) == 0) paths.emplace_back(line.substr(9));
+				start = end + 1;
+			}
+			post_ui([this, paths] {
+				int added = 0;
+				for (const fs::path& p : paths) added += app_.workspace().link_root(p, true, "git worktree") ? 1 : 0;
+				app_.status(added ? std::format("{} more worktree{} shown", added, added == 1 ? "" : "s") : std::string("Every worktree is shown"));
+			});
+		});
+	});
 	c.add("explorer.keep_root", "Keep Linked Folder in Workspace", "", [this, linked_index] {
 		const int i = linked_index();
 		if (i < 0) app_.status("Select a linked folder (a root marked \"linked\" or \"worktree\").");

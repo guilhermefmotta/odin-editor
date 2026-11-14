@@ -57,11 +57,13 @@ const fs::path& Workspace::current_root() const {
 
 std::string Workspace::display_name() const {
 	if (roots_.empty()) return "No folder";
+	// projects only: worktrees nested in a root are not counted
+	const size_t projects = static_cast<size_t>(std::count_if(roots_.list().begin(), roots_.list().end(), [](const WorkspaceRoot& r) { return r.parent < 0; }));
 	if (!file_.empty()) {
 		std::string name = file_.stem().string();
-		return roots_.multi() ? std::format("{} ({} folders)", name, roots_.size()) : name;
+		return roots_.multi() ? std::format("{} ({} folders)", name, projects) : name;
 	}
-	return roots_.multi() ? std::format("{} +{}", roots_.list().front().name, roots_.size() - 1) : roots_.list().front().name;
+	return roots_.multi() ? std::format("{} +{}", roots_.list().front().name, projects - 1) : roots_.list().front().name;
 }
 
 void Workspace::reindex() {
@@ -80,7 +82,7 @@ void Workspace::reindex() {
 		auto result = std::make_shared<std::vector<IndexEntry>>();
 		for (size_t i = 0; i < roots.size(); ++i) {
 			const WorkspaceRoot& r = roots.list()[i];
-			if (roots.multi()) {
+			if (roots.multi() || r.parent >= 0) {
 				// one top-level folder per root, named as the root
 				result->push_back({ r.name, true, 0, static_cast<int>(i) });
 				scan(r.path, "", r.name + "/", 1, static_cast<int>(i), *result);
@@ -204,6 +206,7 @@ WorkspaceRoots Workspace::compose(const std::vector<fs::path>& folders, const st
 			if (files::same_path(roots.list()[i].path, l.path)) roots.mark_linked(i, l.worktree, l.note);
 		}
 	}
+	roots.nest_worktrees(); // worktrees of a root's repository go inside that root
 	return roots;
 }
 

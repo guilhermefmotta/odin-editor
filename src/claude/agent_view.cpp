@@ -688,7 +688,7 @@ void AgentView::refresh_changes() {
 			std::error_code error;
 			const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
 			g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
-			g.name = g.worktree ? common_abs.parent_path().filename().string() + " · " + t.root.filename().string() : t.root.filename().string();
+			g.name = g.worktree ? common_abs.parent_path().filename().string() + " \xE2\x8E\x87 " + t.root.filename().string() : t.root.filename().string(); // "git-crab ⎇ main-logs"
 			g.files = changes_since(t.root, t.root, g.base, g.error);
 			for (ReviewFile& f : g.files) {
 				if (const auto it = edits->find(files::generic(t.root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;

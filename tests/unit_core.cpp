@@ -354,6 +354,46 @@ void test_workspace(const ed::fs::path& dir) {
 		CHECK(ed::files::read(file, text) && text.find("\"api\"") != std::string::npos); // written relative
 	}
 	CHECK(ed::WorkspaceFile::is_workspace_file("x/mono.ced-workspace") && !ed::WorkspaceFile::is_workspace_file("x/mono.json"));
+
+	// git files without git: a repository, a worktree of it (relative commondir), an unrelated repository
+	{
+		std::error_code error;
+		const path repo = dir / "git" / "crab", wt = dir / "trees" / "main-logs", other = dir / "git" / "service";
+		ed::fs::create_directories(repo / ".git" / "worktrees" / "main-logs", error);
+		ed::fs::create_directories(other / ".git", error);
+		ed::fs::create_directories(wt, error);
+		ed::files::write(repo / ".git" / "HEAD", "ref: refs/heads/main\n");
+		ed::files::write(other / ".git" / "HEAD", "ref: refs/heads/dev\n");
+		ed::files::write(repo / ".git" / "worktrees" / "main-logs" / "HEAD", "ref: refs/heads/fix/logs\n");
+		ed::files::write(repo / ".git" / "worktrees" / "main-logs" / "commondir", "../..\n");
+		ed::files::write(wt / ".git", "gitdir: " + ed::files::generic(repo / ".git" / "worktrees" / "main-logs") + "\n");
+		const auto main_loc = ed::git_location(repo), wt_loc = ed::git_location(wt), other_loc = ed::git_location(other);
+		CHECK(main_loc && !main_loc->worktree && main_loc->branch == "main");
+		CHECK(wt_loc && wt_loc->worktree && wt_loc->branch == "fix/logs");
+		CHECK(main_loc && wt_loc && ed::files::same_path(main_loc->common_dir, wt_loc->common_dir)); // same repository
+		CHECK(other_loc && main_loc && !ed::files::same_path(other_loc->common_dir, main_loc->common_dir));
+		CHECK(!ed::git_location(dir / "nowhere"));
+		// the linked worktree nests in its repository's root; the other repository stays top-level
+		ed::WorkspaceRoots roots({ repo, wt, other });
+		roots.mark_linked(1, true, "Claude");
+		roots.mark_linked(2, false, "Claude");
+		roots.nest_worktrees();
+		CHECK(roots.list()[1].parent == 0 && roots.list()[1].branch == "fix/logs");
+		CHECK(roots.list()[1].name == "crab \xE2\x8E\x87 main-logs");
+		CHECK(roots.list()[2].parent == -1);
+		CHECK(roots.multi()); // crab + service
+		CHECK(roots.relative(wt / "src" / "a.rs") == "crab \xE2\x8E\x87 main-logs/src/a.rs");
+		CHECK(ed::files::same_path(roots.absolute("crab \xE2\x8E\x87 main-logs/src/a.rs"), wt / "src" / "a.rs"));
+		// one root and its worktree: the root keeps plain paths
+		ed::WorkspaceRoots single({ repo, wt });
+		single.mark_linked(1, true, "Claude");
+		single.nest_worktrees();
+		CHECK(!single.multi());
+		CHECK(single.relative(repo / "src" / "main.rs") == "src/main.rs");
+		CHECK(single.relative(wt / "x.rs") == "crab \xE2\x8E\x87 main-logs/x.rs");
+		CHECK(ed::files::same_path(single.absolute("src/main.rs"), repo / "src" / "main.rs"));
+		CHECK(ed::files::same_path(single.absolute("crab \xE2\x8E\x87 main-logs/x.rs"), wt / "x.rs"));
+	}
 }
 
 } // namespace
