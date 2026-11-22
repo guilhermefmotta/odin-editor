@@ -1,0 +1,226 @@
+#include "core/modal_panel.hpp"
+
+#include "core/draggable.hpp"
+#include "core/raven.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+
+namespace ed {
+
+std::vector<ModalPanel*> ModalPanel::all_;
+ModalPanel* ModalPanel::resizing_ = nullptr;
+
+namespace {
+
+constexpr float kTop = 40.0f;      // below the top of the editor area
+constexpr float kMinWidth = 380.0f, kMinHeight = 240.0f;
+
+std::string xml_escape(const std::string& text) {
+	std::string out;
+	for (char c : text) {
+		switch (c) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		default: out += c;
+		}
+	}
+	return out;
+}
+
+bool usable(Rid widget) { return widget != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(widget); }
+
+} // namespace
+
+ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string& title, const std::string& icon,
+	const std::string& content_name)
+	: overlay_(overlay) {
+	std::string upper = title;
+	std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+	const std::string icons = xml_escape(ui_dir) + "/icons/";
+	const std::string xml = std::format(
+		R"xml(<Border Class="overlay" Padding="0" Visibility="Collapsed" Slot.HAlign="Center" Slot.VAlign="Top" Slot.Padding="0,{0},0,0">
+			<VBox>
+				<HBox Name="modal.header" Spacing="8" Slot.Padding="12,8,8,6">
+					<Image Source="{1}{2}.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center"/>
+					<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">{3}</Label>
+					<Button Name="modal.pin" Style="Flat" Tooltip="Pin: keep it open while you work"><Image Source="{1}pin.svg" TintText="true" Width="14" Height="14"/></Button>
+					<Button Name="modal.close" Style="Flat" Tooltip="Close (Esc)"><Image Source="{1}close.svg" TintText="true" Width="13" Height="13"/></Button>
+				</HBox>
+				<Separator/>
+				<VBox Name="{4}" Slot.Fill="1"/>
+				<HBox Height="12">
+					<Spacer Slot.Fill="1"/>
+					<Border Name="modal.grip" Width="16" Height="12" Tooltip="Drag to resize"><Label Class="dim" FontSize="9">◢</Label></Border>
+				</HBox>
+			</VBox>
+		</Border>)xml",
+		kTop, icons, xml_escape(icon), xml_escape(upper), xml_escape(content_name));
+	box_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (box_ == R_INVALID_ID) return;
+	if (overlay_ != R_INVALID_ID) Rwidget_add_child(overlay_, box_);
+	content_ = find_widget(box_, content_name.c_str());
+	pin_ = find_widget(box_, "modal.pin");
+	close_ = find_widget(box_, "modal.close");
+	grip_ = find_widget(box_, "modal.grip");
+	Rbutton_set_clicked_callback(pin_, &ModalPanel::on_button, this);
+	Rbutton_set_clicked_callback(close_, &ModalPanel::on_button, this);
+	Rwidget_set_hit_testable(grip_, R_TRUE);
+	Rwidget_set_cursor(grip_, R_CURSOR_RESIZE_NWSE);
+	Rwidget_set_event_callback(grip_, &ModalPanel::on_grip_event, this);
+	drag_ = std::make_unique<Draggable>(Draggable::Kind::Overlay, box_, std::initializer_list<Rid>{ find_widget(box_, "modal.header") },
+		Draggable::Home{ R_HALIGN_CENTER, R_VALIGN_TOP, 0.0f, kTop, 0.0f, 0.0f });
+	all_.push_back(this);
+}
+
+ModalPanel::~ModalPanel() {
+	std::erase(all_, this);
+	if (resizing_ == this) resizing_ = nullptr;
+}
+
+void ModalPanel::apply_size() {
+	float ox = 0, oy = 0, ow = 0, oh = 0;
+	Rwidget_get_rect(overlay_, &ox, &oy, &ow, &oh);
+	if (!sized_ && ow > 0.0f) {
+		// first time: most of the editor area, never huge on a wide screen
+		width_ = std::min(ow * 0.78f, 1180.0f);
+		height_ = std::min(oh * 0.82f, 860.0f);
+		sized_ = true;
+	}
+	if (ow > 0.0f) {
+		width_ = std::clamp(width_, std::min(kMinWidth, ow), std::max(kMinWidth, ow - 16.0f));
+		height_ = std::clamp(height_, std::min(kMinHeight, oh), std::max(kMinHeight, oh - kTop - 8.0f));
+	}
+	if (width_ > 0.0f && height_ > 0.0f) Rwidget_set_size(box_, width_, height_);
+}
+
+void ModalPanel::raise() {
+	// the last child of an overlay is drawn on top
+	Rwidget_remove_child(overlay_, box_);
+	Rwidget_add_child(overlay_, box_);
+}
+
+void ModalPanel::open(bool pin) {
+	if (box_ == R_INVALID_ID) return;
+	// one unpinned panel at a time: the one open gives way
+	for (ModalPanel* other : all_) {
+		if (other != this && other->visible_ && !other->pinned_) other->close();
+	}
+	if (!visible_) {
+		const Rid focused = Rwindow_get_focused_widget(Rwidget_get_window(box_));
+		focus_back_ = contains(focused) ? R_INVALID_ID : focused;
+	}
+	if (pin) set_pinned(true);
+	apply_size();
+	raise();
+	set_visible(box_, true);
+	visible_ = true;
+	drag_->restore();
+	if (on_open) on_open();
+}
+
+void ModalPanel::close() {
+	if (!visible_) return;
+	visible_ = false;
+	if (resizing_ == this) resizing_ = nullptr;
+	set_visible(box_, false);
+	if (usable(focus_back_)) Rwidget_focus(focus_back_);
+	focus_back_ = R_INVALID_ID;
+}
+
+void ModalPanel::toggle() {
+	if (visible_) close();
+	else open();
+}
+
+void ModalPanel::set_pinned(bool pinned) {
+	pinned_ = pinned;
+	set_class(pin_, "active", pinned);
+	Rwidget_set_attribute(pin_, "Tooltip", pinned ? "Unpin: close it like any modal" : "Pin: keep it open while you work");
+}
+
+bool ModalPanel::contains(Rid widget) const {
+	for (Rid w = widget; w != R_INVALID_ID; w = Rwidget_get_parent(w)) {
+		if (w == box_) return true;
+	}
+	return false;
+}
+
+bool ModalPanel::any_visible() {
+	return std::any_of(all_.begin(), all_.end(), [](const ModalPanel* m) { return m->visible_; });
+}
+
+void ModalPanel::on_button(Rid button, void* user_data) {
+	auto* self = static_cast<ModalPanel*>(user_data);
+	if (button == self->close_) {
+		self->close();
+	} else if (button == self->pin_) {
+		// unpinned: a plain modal again (Esc or a click outside closes it)
+		self->set_pinned(!self->pinned_);
+	}
+}
+
+int ModalPanel::on_grip_event(Rid, const REvent* event, void* user_data) {
+	auto* self = static_cast<ModalPanel*>(user_data);
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_LEFT) return R_FALSE;
+	resizing_ = self;
+	self->grab_x_ = event->x;
+	self->grab_y_ = event->y;
+	self->start_w_ = self->width_;
+	self->start_h_ = self->height_;
+	return R_TRUE;
+}
+
+bool ModalPanel::on_window_event(Rid window, const REvent& event) {
+	if (resizing_) {
+		ModalPanel* self = resizing_;
+		if (!usable(self->box_)) {
+			resizing_ = nullptr;
+			return false;
+		}
+		if (event.type == R_EVENT_MOUSE_MOVE) {
+			if (!Rwindow_is_mouse_button_down(window, R_MOUSE_LEFT)) {
+				resizing_ = nullptr;
+				return false;
+			}
+			self->width_ = self->start_w_ + (event.x - self->grab_x_);
+			self->height_ = self->start_h_ + (event.y - self->grab_y_);
+			self->apply_size();
+			return true;
+		}
+		if (event.type == R_EVENT_MOUSE_UP && event.button == R_MOUSE_LEFT) {
+			resizing_ = nullptr;
+			return true;
+		}
+	}
+	if (event.type == R_EVENT_KEY_DOWN && event.key == R_KEY_ESCAPE && !Rwindow_has_popup(window)) {
+		// Esc closes the panel that has the keyboard, else the unpinned one in front
+		// (a pinned panel stays unless it has the keyboard: Esc belongs to the editor then)
+		const Rid focused = Rwindow_get_focused_widget(window);
+		for (auto it = all_.rbegin(); it != all_.rend(); ++it) {
+			if ((*it)->visible_ && (*it)->contains(focused)) {
+				(*it)->close();
+				return true;
+			}
+		}
+		for (ModalPanel* m : all_) {
+			if (m->visible_ && !m->pinned_) {
+				m->close();
+				return true;
+			}
+		}
+		return false;
+	}
+	if (event.type == R_EVENT_MOUSE_DOWN && !Rwindow_has_popup(window)) {
+		// a click outside closes the unpinned panel (pinned ones stay)
+		for (ModalPanel* m : all_) {
+			if (m->visible_ && !m->pinned_ && !m->contains(event.target)) m->close();
+		}
+	}
+	return false;
+}
+
+} // namespace ed

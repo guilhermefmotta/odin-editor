@@ -62,7 +62,7 @@ void GitHistory::init() {
 	auto repo = [this] { return git_.in_repo(); };
 	for (int i = 0; i < 3; ++i) c.add(view_action(i), "", "", [this, i] { show_view(i); });
 	c.add("git.history", "Git: Show History", "", [this] {
-		app_.layout().reveal_sidebar(SidebarPage::Git);
+		app_.layout().open_panel(ToolPanel::Git);
 		show_view(0);
 		if (!graph_) return;
 		Rwidget_focus(graph_->widget());

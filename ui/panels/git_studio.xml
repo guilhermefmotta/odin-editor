@@ -5,9 +5,7 @@
   X discard, D / Enter diff (or resolve a conflict).
 -->
 <VBox Name="git.studio" Spacing="6">
-	<HBox Slot.Padding="14,12,10,2" Spacing="6">
-		<Image Source="../icons/git.svg" TintText="true" Width="17" Height="17" Slot.VAlign="Center"/>
-		<Label Class="section" Slot.VAlign="Center">GIT STUDIO</Label>
+	<HBox Slot.Padding="14,8,10,2" Spacing="6">
 		<Border Name="git.conflicts.chip" Class="chip" Padding="6,1" Slot.VAlign="Center" Visibility="Collapsed">
 			<Label Name="git.conflicts" Class="t-red" FontSize="10">0 Conflicts</Label>
 		</Border>

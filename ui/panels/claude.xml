@@ -5,8 +5,8 @@
   (ui/panels/claude_agent.xml): the conversation, approvals, the changed files.
 -->
 <VBox Spacing="6">
-	<HBox Slot.Padding="14,12,10,2" Spacing="4">
-		<Label Class="section" Slot.Fill="1" Slot.VAlign="Center">CLAUDE AGENT</Label>
+	<HBox Slot.Padding="14,8,10,2" Spacing="4">
+		<Spacer Slot.Fill="1"/>
 		<Button Style="Primary" OnClicked="claude.new" Tooltip="A new Claude Code session in this folder">New</Button>
 		<Button Style="Flat" OnClicked="claude.refresh" Tooltip="Read the session history again"><Image Source="../icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
 	</HBox>

@@ -313,7 +313,7 @@ void ClaudeSessions::close_view(const std::string& key) {
 	update_status_bar();
 }
 
-// The header bell / Mod+Alt+J: the session of this workspace (the last one opened), or a new one.
+// Mod+Alt+J: the session of this workspace (the last one opened), or a new one.
 void ClaudeSessions::toggle() {
 	for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
 		const SessionRecord* r = record((*it)->key());
@@ -325,7 +325,7 @@ void ClaudeSessions::toggle() {
 	}
 	const fs::path& folder = app_.workspace().current_root();
 	if (folder.empty()) {
-		app_.layout().reveal_sidebar(SidebarPage::Claude);
+		app_.layout().open_panel(ToolPanel::Claude);
 		return;
 	}
 	new_session(folder);

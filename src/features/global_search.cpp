@@ -378,7 +378,7 @@ void GlobalSearch::schedule() {
 }
 
 void GlobalSearch::search_for(const std::string& text, bool whole_word) {
-	app_.layout().reveal_sidebar(SidebarPage::Search);
+	app_.layout().open_panel(ToolPanel::Search);
 	options_.whole_word = whole_word;
 	refresh_buttons();
 	Rtext_input_set_text(query_, text.c_str());

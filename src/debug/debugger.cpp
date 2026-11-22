@@ -476,7 +476,8 @@ void Debugger::on_stopped(const Json& body) {
 	const std::string reason = body["reason"].as_string();
 	const std::string description = body["description"].as_string();
 	app_.status("Paused: {}", description.empty() ? reason : description);
-	app_.layout().reveal_sidebar(SidebarPage::Debug);
+	// paused: the debugger floats pinned over the editor until unpinned or closed
+	app_.layout().open_panel(ToolPanel::Debug, true);
 	load_threads_and_stack(stopped_thread_);
 }
 

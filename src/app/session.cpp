@@ -6,6 +6,7 @@
 #include "app/session.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/layout.hpp"
 #include "core/files.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -94,6 +95,8 @@ void Session::save_tabs(const fs::path& folder) {
 		app_.workspace().searched(Workspace::Scope::Claude) ? 1 : 0);
 	// the explorer's sections: collapsed, sizes
 	text += "explorer_sections=" + app_.explorer().sections_state() + "\n";
+	// the explorer panel: shown or folded (Mod+B)
+	text += std::format("explorer_visible={}\n", app_.layout().explorer_wanted() ? 1 : 0);
 	files::write(tabs_file(folder), text);
 }
 
@@ -110,6 +113,9 @@ bool Session::restore_tabs(const fs::path& folder) {
 	if (const size_t at = text.find("explorer_sections="); at != std::string::npos) {
 		const size_t end = text.find('\n', at);
 		app_.explorer().apply_sections_state(std::string_view(text).substr(at + 18, end == std::string::npos ? std::string::npos : end - at - 18));
+	}
+	if (const size_t at = text.find("explorer_visible="); at != std::string::npos && at + 17 < text.size()) {
+		app_.layout().show_explorer(text[at + 17] == '1');
 	}
 	const bool any = open_tabs(app_, text);
 	restoring_ = false;

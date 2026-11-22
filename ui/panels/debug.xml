@@ -4,8 +4,7 @@
   src/debug/debugger.cpp; the actions are its commands (debug.*).
 -->
 <VBox Spacing="6">
-	<HBox Slot.Padding="14,12,10,4" Spacing="6">
-		<Label Class="section" Slot.VAlign="Center">DEBUGGER</Label>
+	<HBox Slot.Padding="14,8,10,4" Spacing="6">
 		<Border Name="debug.state.box" Class="chip" Padding="6,1" Slot.VAlign="Center">
 			<Label Name="debug.state" FontSize="10">IDLE</Label>
 		</Border>

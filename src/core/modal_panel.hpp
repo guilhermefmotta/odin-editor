@@ -1,0 +1,70 @@
+// A tool view (Search, Git Studio, Debugger, Claude sessions) shown as a modal
+// over the editor panes instead of a docked sidebar page.
+//
+// Opened by a command (the palette, a shortcut); Esc or a click outside closes
+// it. The pin button keeps it floating over the editor while you work: a
+// pinned panel ignores clicks outside, is moved by its header (core/draggable)
+// and resized from its bottom-right corner. Only one unpinned panel is open
+// at a time; pinned ones stay. Position, size and pin are remembered while
+// the application runs. Modules fill content() as they filled their sidebar page.
+#pragma once
+
+#include <Raven.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ed {
+
+class Draggable;
+
+class ModalPanel {
+public:
+	// overlay: where it floats (the Overlay over the editor panes); content_name:
+	// the name of its content box, so app.widget(content_name) finds it
+	ModalPanel(Rid overlay, const std::string& ui_dir, const std::string& title, const std::string& icon,
+		const std::string& content_name);
+	~ModalPanel();
+	ModalPanel(const ModalPanel&) = delete;
+	ModalPanel& operator=(const ModalPanel&) = delete;
+
+	Rid content() const { return content_; }
+	bool visible() const { return visible_; }
+	bool pinned() const { return pinned_; }
+
+	void open(bool pin = false);
+	void close();
+	void toggle();
+	void set_pinned(bool pinned);
+
+	// after it is shown (focus a field, refresh what it shows)
+	std::function<void()> on_open;
+
+	// from the window event hook: resize drags, Esc, clicks outside; R_TRUE when taken
+	static bool on_window_event(Rid window, const REvent& event);
+	static bool any_visible();
+
+private:
+	bool contains(Rid widget) const;
+	void raise();
+	void apply_size();
+	static void on_button(Rid button, void* user_data);
+	static int on_grip_event(Rid grip, const REvent* event, void* user_data);
+
+	Rid overlay_ = R_INVALID_ID, box_ = R_INVALID_ID, content_ = R_INVALID_ID;
+	Rid pin_ = R_INVALID_ID, close_ = R_INVALID_ID, grip_ = R_INVALID_ID;
+	std::unique_ptr<Draggable> drag_;
+	bool visible_ = false, pinned_ = false, sized_ = false;
+	float width_ = 0.0f, height_ = 0.0f;
+	Rid focus_back_ = R_INVALID_ID;
+
+	// the resize in progress
+	float grab_x_ = 0.0f, grab_y_ = 0.0f, start_w_ = 0.0f, start_h_ = 0.0f;
+
+	static std::vector<ModalPanel*> all_;
+	static ModalPanel* resizing_;
+};
+
+} // namespace ed

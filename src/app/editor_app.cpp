@@ -5,6 +5,7 @@
 #include "app/status_bar.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/draggable.hpp"
+#include "core/modal_panel.hpp"
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
@@ -120,11 +121,8 @@ void EditorApp::load_theme_and_fonts() {
 }
 
 void EditorApp::register_commands() {
-	// the ✦ of the activity rail: the Claude page of the sidebar and the agent of this workspace
-	commands_.add("claude.activity", "Claude: Sessions and Agent", "", [this] {
-		layout_->reveal_sidebar(SidebarPage::Claude);
-		commands_.run("claude.toggle");
-	});
+	// (an old id: the Claude sessions modal)
+	commands_.add("claude.activity", "", "", [this] { layout_->open_panel(ToolPanel::Claude); });
 	commands_.add("file.quit", "Exit", "Mod+Q", [this] { quit(); });
 	commands_.add("settings.open", "Open Settings (editor.toml)", "Mod+,", [this] {
 		Config::write_default(config_);
@@ -166,8 +164,9 @@ int EditorApp::on_drop(Rid, const RDropEvent* event, void* user_data) {
 // macOS gives arrows, Home/End, F-keys... a character in the private use area
 // (NSUpArrowFunctionKey = U+F700...) and Raven passes it on as typed text: text
 // fields would insert it.
-int EditorApp::on_window_event(Rid, const REvent* event, void* user_data) {
+int EditorApp::on_window_event(Rid window, const REvent* event, void* user_data) {
 	if (Draggable::on_window_event(*event)) return R_TRUE; // a panel dragged by its header
+	if (ModalPanel::on_window_event(window, *event)) return R_TRUE; // resizing, Esc, a click outside
 	// Cmd / Ctrl held over a word: it shows as a link (Mod+click goes to its definition)
 	if (auto* app = static_cast<EditorApp*>(user_data); app && app->docs_) app->docs_->link_hover(*event);
 	if (event->type != R_EVENT_TEXT) return R_FALSE;

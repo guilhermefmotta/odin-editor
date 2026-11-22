@@ -4,10 +4,10 @@
 
   Regions, by Name (src/ modules fill them):
     header        breadcrumb, quick switcher, status badges           main.c
-    activity      the left icon rail, switches "sidebar"              main.c
-    sidebar       Switcher: 0 explorer, 1 search, 2 git, 3 debug,
-                  4 claude                                             explorer.c, global_search.c,
-                                                                       git.c, debug.c, claude.c
+    sidebar.box   the explorer panel (FILE EXPLORER / AI SESSIONS / OUTLINE),
+                  toggled with Mod+B                                   explorer.cpp
+    (Search, Git Studio, Debugger and Claude sessions are modals over the
+     editor: core/modal_panel.cpp, ui/panels/search.xml...)
     toolbar       file chips, command palette, keymap mode, splits    main.c
     panes         two editor panes (pane0, pane1), each a TabView     documents.c
     findwidget    the Ctrl+F overlay over the panes                    find.c
@@ -51,26 +51,9 @@
 		</HeaderBar>
 
 		<HBox Slot.Fill="1">
-			<!-- ============================================================ activity rail -->
-			<Border Name="activity" Class="activitybar" Padding="8,10">
-				<VBox Spacing="10">
-					<Button Name="act.explorer" Class="activity active" Style="Flat" Width="44" Height="40" OnClicked="sidebar.explorer" Tooltip="Explorer"><Image Source="icons/code.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.search" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.search" Tooltip="Search in files"><Image Source="icons/search.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.git" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.git" Tooltip="Git Studio"><Image Source="icons/git.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.debug" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="sidebar.debug" Tooltip="Debugger"><Image Source="icons/bug.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.claude" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="claude.activity" Tooltip="Claude: sessions and the agent (Mod+Alt+J)"><Image Source="icons/sparkle.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.terminal" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="terminal.toggle" Tooltip="Terminal"><Image Source="icons/terminal.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Spacer Slot.Fill="1"/>
-					<Button Name="act.build" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="build.run" Tooltip="Build"><Image Source="icons/check.svg" TintText="true" Width="20" Height="20"/></Button>
-					<Button Name="act.settings" Class="activity" Style="Flat" Width="44" Height="40" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/puzzle.svg" TintText="true" Width="20" Height="20"/></Button>
-				</VBox>
-			</Border>
-
 			<Splitter Name="main.split" Slot.Fill="1" MinPaneSize="160">
 				<!-- ======================================================== sidebar -->
 				<Border Name="sidebar.box" Class="sidebar" Slot.Fill="1">
-					<Switcher Name="sidebar" Index="0">
-						<!-- 0: explorer -->
 						<VBox Name="sb.explorer">
 							<HBox Slot.Padding="14,12,10,6" Spacing="4">
 								<Label Class="section" Slot.VAlign="Center">PROJECT FILES</Label>
@@ -132,41 +115,6 @@
 							</VBox>
 						</VBox>
 
-						<!-- 1: search in files -->
-						<VBox Name="sb.search" Spacing="6">
-							<HBox Slot.Padding="14,12,10,4" Spacing="4">
-								<Label Class="section" Slot.Fill="1" Slot.VAlign="Center">SEARCH &amp; REPLACE</Label>
-								<Button Style="Flat" OnClicked="gsearch.run" Tooltip="Search again"><Image Source="icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
-								<Button Style="Flat" OnClicked="gsearch.collapse" Tooltip="Collapse results"><Image Source="icons/collapse.svg" TintText="true" Width="16" Height="16"/></Button>
-							</HBox>
-							<HBox Spacing="4" Slot.Padding="14,0">
-								<TextInput Name="gsearch.query" Placeholder="Search" Slot.Fill="1" OnCommitted="gsearch.run"/>
-								<Button Name="gsearch.case" Style="Flat" OnClicked="gsearch.toggle_case" Tooltip="Match case">Aa</Button>
-								<Button Name="gsearch.word" Style="Flat" OnClicked="gsearch.toggle_word" Tooltip="Whole word">ab</Button>
-								<Button Name="gsearch.regex" Style="Flat" OnClicked="gsearch.toggle_regex" Tooltip="Regular expression">.*</Button>
-							</HBox>
-							<HBox Spacing="4" Slot.Padding="14,0">
-								<TextInput Name="gsearch.replace" Placeholder="Replace" Slot.Fill="1"/>
-								<Button Style="Primary" OnClicked="gsearch.replace_all" Tooltip="Replace in all files">All</Button>
-							</HBox>
-							<Label Class="dim" Slot.Padding="14,4,14,0">FILES TO INCLUDE</Label>
-							<TextInput Name="gsearch.include" Placeholder="*.c, src/**" Slot.Padding="14,0"/>
-							<Label Class="dim" Slot.Padding="14,4,14,0">FILES TO EXCLUDE</Label>
-							<TextInput Name="gsearch.exclude" Placeholder="build/**, .git/**" Slot.Padding="14,0"/>
-							<HBox Slot.Padding="14,4">
-								<Label Name="gsearch.summary" Class="t-cyan" Slot.Fill="1">No results</Label>
-								<Label Class="dim" Name="gsearch.keys">Ctrl+Shift+F</Label>
-							</HBox>
-							<TreeView Name="gsearch.results" Slot.Fill="1" Slot.Padding="6,0"/>
-						</VBox>
-
-						<!-- 2: git studio -->
-						<VBox Name="sb.git"/>
-						<!-- 3: debugger -->
-						<VBox Name="sb.debug"/>
-						<!-- 4: claude sessions -->
-						<VBox Name="sb.claude"/>
-					</Switcher>
 				</Border>
 
 				<!-- ======================================================== center -->

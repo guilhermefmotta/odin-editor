@@ -1,31 +1,44 @@
-// The regions of the workspace: activity rail, sidebar pages, outline panel,
-// bottom panel. Every panel sits in a splitter (resizable); the responsive
-// rules hide the outline, then the sidebar, on narrow windows (DESIGN.md:
-// "the inspector collapses on compact screens"). What the user turned off
-// stays off.
+// The regions of the workspace: the explorer panel (left, resizable, Mod+B),
+// the editor panes, the bottom panel, and the tool views shown as modals over
+// the editor (core/modal_panel): Search, Git Studio, Debugger, Claude sessions.
+// Every docked panel sits in a splitter; on narrow windows the explorer folds
+// (what the user turned off stays off).
 #pragma once
 
 #include "app/module.hpp"
+#include "core/modal_panel.hpp"
 
 #include <Raven.h>
 
+#include <array>
+#include <memory>
+
 namespace ed {
 
-enum class SidebarPage { Explorer = 0, Search = 1, Git = 2, Debug = 3, Claude = 4 };
+// the tool views, each a modal over the editor
+enum class ToolPanel { Search = 0, Git = 1, Debug = 2, Claude = 3 };
 
 class Layout : public Module {
 public:
-	using Module::Module;
+	explicit Layout(EditorApp& app);
+	~Layout() override;
 	void init() override;
 
-	void show_sidebar(SidebarPage page); // a second click on the page in front hides the sidebar
-	void reveal_sidebar(SidebarPage page); // shows the page, never hides
-	void toggle_sidebar();
+	// the modal of a tool view; open() also runs what refreshes it
+	ModalPanel& panel(ToolPanel which) { return *panels_[static_cast<size_t>(which)]; }
+	void open_panel(ToolPanel which, bool pin = false);
+	void toggle_panel(ToolPanel which);
+
+	// the explorer panel
+	void show_explorer(bool visible);
+	void toggle_explorer() { show_explorer(!explorer_wanted_); }
+	bool explorer_visible() const { return explorer_visible_; }
+	bool explorer_wanted() const { return explorer_wanted_; }
+
 	void show_outline(bool visible);
 	bool outline_visible() const { return outline_visible_; }
 	void show_bottom(bool visible);
 	bool bottom_visible() const { return bottom_visible_; }
-	SidebarPage sidebar_page() const { return page_; }
 	Rid bottom_tabs() const { return bottom_tabs_; }
 
 	// the widths at which panels fold
@@ -35,13 +48,12 @@ public:
 
 private:
 	static void on_resize(Rid window, int width, int height, void* user_data);
-	void update_activity_buttons();
 
-	Rid sidebar_ = R_INVALID_ID, sidebar_box_ = R_INVALID_ID, outline_panel_ = R_INVALID_ID;
+	Rid sidebar_box_ = R_INVALID_ID, outline_panel_ = R_INVALID_ID;
 	Rid bottom_ = R_INVALID_ID, bottom_tabs_ = R_INVALID_ID;
-	SidebarPage page_ = SidebarPage::Explorer;
-	bool sidebar_wanted_ = true, outline_wanted_ = false; // the right outline: off (the sidebar has one)
-	bool sidebar_visible_ = true, outline_visible_ = true, bottom_visible_ = false;
+	std::array<std::unique_ptr<ModalPanel>, 4> panels_;
+	bool explorer_wanted_ = true, outline_wanted_ = false; // the right outline: off (the explorer has one)
+	bool explorer_visible_ = true, outline_visible_ = true, bottom_visible_ = false;
 };
 
 } // namespace ed

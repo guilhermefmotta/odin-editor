@@ -299,12 +299,12 @@ void Explorer::init() {
 	});
 	c.add("explorer.reveal", "Reveal Current File in Explorer", "", [this] {
 		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
-			app_.layout().reveal_sidebar(SidebarPage::Explorer);
+			app_.layout().show_explorer(true);
 			set_collapsed(kFiles, false, true);
 			reveal(app_.workspace().relative(doc->path()));
 		}
 	});
-	c.add("explorer.search_here", "Search in Folder", "", [this] { app_.commands().run("sidebar.search"); });
+	c.add("explorer.search_here", "Search in Folder", "", [this] { app_.commands().run("search.show"); });
 
 	// sections
 	c.add("explorer.section.files", "Explorer: Toggle File Explorer Section", "", [this] { set_collapsed(kFiles, !sections_[kFiles].collapsed, true); });
