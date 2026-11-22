@@ -388,8 +388,13 @@ void GlobalSearch::search_for(const std::string& text, bool whole_word) {
 void GlobalSearch::focus() {
 	if (Document* doc = app_.docs().current()) {
 		TextRange range;
+		// the selection (one line, trimmed) becomes the query and runs at once, as Find does;
+		// without one the last query stays, selected so typing replaces it
 		if (doc->selection(range) && range.from.line == range.to.line) {
-			const std::string selected = doc->selected_text();
+			std::string selected = doc->selected_text();
+			const size_t first = selected.find_first_not_of(" \t");
+			const size_t last = selected.find_last_not_of(" \t\r");
+			selected = first == std::string::npos ? std::string() : selected.substr(first, last - first + 1);
 			if (!selected.empty() && selected.size() < 200) {
 				Rtext_input_set_text(query_, selected.c_str());
 				run();
