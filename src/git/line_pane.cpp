@@ -397,6 +397,9 @@ bool LinePane::handle(const REvent& event) {
 		const float unit = event.wheel_precise ? 48.0f : line_h_ * 3.0f;
 		float dx = -event.wheel_x * unit, dy = -event.wheel_y * unit;
 		if (event.modifiers & R_MOD_SHIFT) std::swap(dx, dy);
+		// one axis at a time: a trackpad swipe is never straight, and the text would wobble
+		if (std::fabs(dx) > std::fabs(dy)) dy = 0.0f;
+		else dx = 0.0f;
 		scroll_by(dx, dy, true);
 		return true;
 	}

@@ -1,0 +1,53 @@
+diff --git a/src/widgets/common.c b/src/widgets/common.c
+index ee31f07..ea2bc72 100644
+--- a/src/widgets/common.c
++++ b/src/widgets/common.c
+@@ -509,10 +509,7 @@ int rvn_scrollbar_wheel(rvn_scrollbar_t* bar, float delta) {
+ 		if (rvn_scrollbar_set(bar, bar->offset + whole)) return R_TRUE;
+ 	}
+ 	bar->wheel_rest = 0.0f;
+-	/* nowhere to go: the push becomes speed, and the spring brings the content back */
+-	if (rvn_scrollbar_needed(bar) && bar->shown.started) {
+-		rvn_spring_kick(&bar->shown, rvn_clampf(delta * 9.0f, -1400.0f, 1400.0f));
+-	}
++	/* nowhere to go: the content stays put (no rubber band; it reads as jitter while reviewing) */
+ 	return R_FALSE;
+ }
+ 
+@@ -531,9 +528,7 @@ int rvn_scrollbar_pan(rvn_scrollbar_t* bar, float delta, int coasting) {
+ 	if (delta == 0.0f) return R_FALSE;
+ 	if (!rvn_scrollbar_needed(bar) || (delta < 0.0f && bar->offset <= 0.0f) || (delta > 0.0f && bar->offset >= max)) {
+ 		bar->pan_rest = 0.0f;
+-		if (coasting && rvn_scrollbar_needed(bar) && bar->shown.started) {
+-			rvn_spring_kick(&bar->shown, rvn_clampf(delta * 40.0f, -1400.0f, 1400.0f));
+-		}
++		(void)coasting; /* no bounce at the ends */
+ 		return R_FALSE;
+ 	}
+ 	wanted = bar->pan_rest + delta;
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index 4e033b1..9a44106 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -2411,8 +2411,19 @@ static int rvn_text_editor_event(rvn_widget_t* widget, const REvent* event) {
+ 			if ((event->modifiers & R_MOD_SHIFT) && !ed->wrap) {
+ 				changed = rvn_scrollbar_wheel(&ed->hbar, -event->wheel_y * m.space * 12.0f);
+ 			} else {
+-				changed = rvn_scrollbar_wheel(&ed->vbar, -event->wheel_y * m.line_height * 3.0f);
+-				if (event->wheel_x != 0.0f && !ed->wrap) changed |= rvn_scrollbar_wheel(&ed->hbar, -event->wheel_x * m.space * 12.0f);
++				float wx = ed->wrap ? 0.0f : event->wheel_x, wy = event->wheel_y;
++				/* one axis at a time: a swipe is never perfectly straight, and the other
++				 * axis moving with it makes the text wobble */
++				if (fabsf(wx) > fabsf(wy)) wy = 0.0f;
++				else wx = 0.0f;
++				if (event->wheel_precise) {
++					/* a trackpad: the text follows the fingers (48 units a line of the wheel) */
++					changed = rvn_scrollbar_wheel(&ed->vbar, -wy * 48.0f);
++					changed |= rvn_scrollbar_wheel(&ed->hbar, -wx * 48.0f);
++				} else {
++					changed = rvn_scrollbar_wheel(&ed->vbar, -wy * m.line_height * 3.0f);
++					changed |= rvn_scrollbar_wheel(&ed->hbar, -wx * m.space * 12.0f);
++				}
+ 			}
+ 			rvn_widget_invalidate_paint(widget);
+ 			/* at the end of its range, the wheel goes to what contains the editor */
