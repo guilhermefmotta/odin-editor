@@ -80,6 +80,7 @@ private:
 		std::shared_ptr<lsp::LspClient> client;
 		int version = 1;
 		size_t synced_hash = 0;
+		int semantic_generation = 0; // a newer request makes older answers stale
 	};
 
 	struct Diagnostic {
@@ -115,6 +116,8 @@ private:
 	// diagnostics
 	void publish_diagnostics(lsp::LspClient& client, const Json& params);
 	void apply_markers(DocState& state);
+	// names colored by kind from the server (semantic tokens), decoded on a worker
+	void request_semantic_tokens(DocState& state);
 	void refresh_problems(bool reveal);
 
 	// features

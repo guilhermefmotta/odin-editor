@@ -4,6 +4,7 @@
 #include "app/layout.hpp"
 #include "app/status_bar.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
@@ -243,6 +244,30 @@ fs::path LspManager::root_for(const fs::path& path) const {
 	return best.empty() ? path.parent_path() : best;
 }
 
+namespace {
+// the global TypeScript package next to the language server (npm -g puts both in
+// lib/node_modules; Windows: in the npm folder itself)
+fs::path global_typescript(const std::string& server_command) {
+	std::error_code error;
+	const fs::path exe = fs::weakly_canonical(fs::path(server_command), error);
+	if (exe.empty()) return {};
+	for (fs::path dir = exe.parent_path(); !dir.empty() && dir != dir.root_path(); dir = dir.parent_path()) {
+		for (const fs::path& candidate : { dir / "node_modules" / "typescript", dir / "lib" / "node_modules" / "typescript" }) {
+			if (fs::exists(candidate / "package.json", error)) return candidate;
+		}
+	}
+	return {};
+}
+
+// "7.0.2" -> 7
+int major_version(const fs::path& package_dir) {
+	std::string text;
+	if (!files::read(package_dir / "package.json", text)) return 0;
+	const auto parsed = Json::parse(text);
+	return parsed ? std::atoi((*parsed)["version"].as_string().c_str()) : 0;
+}
+} // namespace
+
 std::shared_ptr<LspClient> LspManager::client_for(const fs::path& path) {
 	const ServerSpec* found = spec_for(path);
 	if (!found) return nullptr;
@@ -255,11 +280,24 @@ std::shared_ptr<LspClient> LspManager::client_for(const fs::path& path) {
 	}
 	const std::string key = key_of(spec.id, root);
 	if (failed_.contains(key)) return nullptr;
+	// typescript-language-server needs a TypeScript; without one in the project it gives
+	// up ("Could not find a valid TypeScript installation"): point it at a global one
+	// (TypeScript 7 has no tsserver.js: its own `tsc --lsp -stdio` is the server then)
+	Json init_options;
+	if (spec.id == "typescript-language-server") {
+		const fs::path typescript = global_typescript(spec.command.front());
+		std::error_code ts_error;
+		if (!typescript.empty() && major_version(typescript) >= 7 && !Process::which("tsc").empty()) {
+			spec.command = { Process::which("tsc"), "--lsp", "-stdio" };
+		} else if (!typescript.empty() && fs::exists(typescript / "lib" / "tsserver.js", ts_error)) {
+			init_options = Json::object({ { "tsserver", Json::object({ { "path", files::generic(typescript / "lib" / "tsserver.js") } }) } });
+		}
+	}
 	const fs::path log = files::config_dir() / "lsp-logs" / (spec.id + ".log");
 	auto client = std::make_shared<LspClient>(spec, root, log);
 	wire(*client);
 	// the first start of a server with a broken install should not repeat on every file
-	if (!client->start()) {
+	if (!client->start(init_options)) {
 		failed_.insert(key);
 		app_.status("{} could not start ({}).", spec.name, spec.command.front());
 		clients_.push_back(client); // kept for the log
@@ -292,6 +330,10 @@ void LspManager::wire(LspClient& client) {
 			else app_.status("{} failed: {}.{}", c.spec().name, why, fix);
 		} else if (c.state() == ClientState::Ready) {
 			app_.status("{} ready{}.", c.spec().name, c.server_version().empty() ? "" : " (" + c.server_version() + ")");
+			// the documents opened while it started: their names in color now
+			for (auto& [editor, state] : docs_) {
+				if (state.client.get() == &c) request_semantic_tokens(state);
+			}
 		}
 		refresh_status();
 	});
@@ -395,6 +437,37 @@ void LspManager::open_in_client(DocState& state) {
 	state.synced_hash = std::hash<std::string_view>{}(text);
 	state.client->notify("textDocument/didOpen", Json::object({ { "textDocument", Json::object({
 		{ "uri", state.uri }, { "languageId", state.language_id }, { "version", state.version }, { "text", std::string(text) } }) } }));
+	request_semantic_tokens(state);
+}
+
+// textDocument/semanticTokens/full: 5 numbers per token, relative to the one before
+// (line delta, start delta, length, type, modifiers). Decoded on a worker into
+// (line, from, to, RToken) for the editor, which draws them over the language's colors.
+void LspManager::request_semantic_tokens(DocState& state) {
+	if (!state.client || state.client->state() != ClientState::Ready || !state.client->caps().semantic_tokens) return;
+	const int generation = ++state.semantic_generation;
+	const int version = state.version;
+	const Rid editor = state.doc->editor();
+	state.client->request("textDocument/semanticTokens/full", Json::object({ { "textDocument", Json::object({ { "uri", state.uri } }) } }),
+		[this, editor, generation, version](const Json& result, const Json& error) {
+			DocState* s = state_of(editor);
+			if (!error.is_null() || !s || !s->client || s->semantic_generation != generation) return;
+			const auto& caps = s->client->caps();
+			auto data = std::make_shared<Json>(result["data"]);
+			auto types = std::make_shared<std::vector<std::string>>(caps.semantic_types);
+			auto modifiers = std::make_shared<std::vector<std::string>>(caps.semantic_modifiers);
+			auto text = std::make_shared<std::string>(s->doc->text());
+			const bool utf8 = caps.utf8;
+			run_async([this, editor, generation, version, data, types, modifiers, text, utf8] {
+				auto spans = std::make_shared<std::vector<int>>(lsp::decode_semantic_tokens(*data, *types, *modifiers, *text, utf8));
+				post_ui([this, editor, generation, version, spans] {
+					DocState* s = state_of(editor);
+					// a newer request, or the text changed since: these columns are stale
+					if (!s || s->semantic_generation != generation || s->version != version || !Rwidget_is_valid(editor)) return;
+					Rtext_editor_set_token_spans(editor, spans->empty() ? nullptr : spans->data(), static_cast<int>(spans->size() / 4));
+				});
+			});
+		});
 }
 
 void LspManager::sync(DocState& state) {
@@ -440,6 +513,7 @@ void LspManager::did_change(Document& doc) {
 	DocState* state = state_of(doc.editor());
 	if (!state || !state->client) return;
 	sync(*state);
+	request_semantic_tokens(*state); // after the typing pause (DocumentManager debounces)
 	// signature help / completion after a trigger character
 	const TextPos pos = doc.cursor();
 	const std::string_view line = doc.line(pos.line);

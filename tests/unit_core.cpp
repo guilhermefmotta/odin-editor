@@ -11,6 +11,7 @@
 #include "claude/claude_model.hpp"
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
+#include "lsp/lsp_util.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
@@ -466,6 +467,33 @@ void test_claude_layout() {
 	CHECK(found.size() == 3 && text.substr(found[2].from, found[2].to - found[2].from) == "~/n/b.md");
 }
 
+// semantic tokens: relative positions, the legend, UTF-16 columns, kinds left to the language
+void test_semantic_tokens() {
+	const std::vector<std::string> types = { "keyword", "function", "parameter", "variable", "property", "class" };
+	const std::vector<std::string> mods = { "declaration", "readonly" };
+	// line 0: "fn run(x)" ; line 2: "  é.len MAX" (é is 2 UTF-8 bytes, 1 UTF-16 unit)
+	const std::string text = "fn run(x)\n\n  \xC3\xA9.len MAX\n";
+	ed::Json data = ed::Json::array();
+	for (int v : { 0, 0, 2, 0, 0,   // fn: keyword -> left out
+			   0, 3, 3, 1, 1,         // run: function
+			   0, 4, 1, 2, 0,         // x: parameter
+			   2, 4, 3, 4, 0,         // len: property, after "  é." = 4 UTF-16 units
+			   0, 4, 3, 3, 2 })       // MAX: readonly variable in capitals -> constant
+		data.push(v);
+	const std::vector<int> out = ed::lsp::decode_semantic_tokens(data, types, mods, text, false);
+	CHECK(out.size() == 16);
+	if (out.size() == 16) {
+		CHECK(out[0] == 0 && out[1] == 3 && out[2] == 6 && out[3] == R_TOKEN_FUNCTION);
+		CHECK(out[4] == 0 && out[5] == 7 && out[6] == 8 && out[7] == R_TOKEN_PARAMETER);
+		CHECK(out[8] == 2 && out[9] == 5 && out[10] == 8 && out[11] == R_TOKEN_PROPERTY);
+		CHECK(out[12] == 2 && out[13] == 9 && out[14] == 12 && out[15] == R_TOKEN_CONSTANT);
+	}
+	// an unknown type index, a token past the end of its line: dropped
+	ed::Json bad = ed::Json::array();
+	for (int v : { 0, 0, 3, 99, 0, 5, 0, 4, 1, 0 }) bad.push(v);
+	CHECK(ed::lsp::decode_semantic_tokens(bad, types, mods, text, false).empty());
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -477,6 +505,7 @@ int main() {
 	test_agent_protocol();
 	test_workspace(dir);
 	test_claude_layout();
+	test_semantic_tokens();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

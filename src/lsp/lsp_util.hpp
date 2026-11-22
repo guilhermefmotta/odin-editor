@@ -54,6 +54,12 @@ private:
 
 // {"line","character"} -> line / byte column
 LineColumn position_from_json(const Json& position, const LineSource& lines, bool utf8);
+// semanticTokens data -> (line, from_byte, to_byte, RToken) quadruples for
+// Rtext_editor_set_token_spans; tokens of kinds the editor colors itself
+// (keywords, strings, comments, numbers, operators) are left out
+std::vector<int> decode_semantic_tokens(const Json& data, const std::vector<std::string>& types,
+	const std::vector<std::string>& modifiers, std::string_view text, bool utf8);
+
 Json position_to_json(int line, int byte_column, std::string_view line_text, bool utf8);
 
 std::vector<TextEdit> edits_from_json(const Json& edits, const LineSource& lines, bool utf8);

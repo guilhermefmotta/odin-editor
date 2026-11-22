@@ -1,0 +1,337 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index c57dfc4..7b25289 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -132,7 +132,21 @@ typedef enum RToken{
+ 	R_TOKEN_HEADING,
+ 	R_TOKEN_STRONG,
+ 	R_TOKEN_EMPHASIS,
+-	R_TOKEN_LINK
++	R_TOKEN_LINK,
++	/** A field or property: after `.`, `->`, `?.` (or from a language server). */
++	R_TOKEN_PROPERTY,
++	/** A local or global variable (a language server tells). */
++	R_TOKEN_VARIABLE,
++	/** A parameter of a function (a language server tells). */
++	R_TOKEN_PARAMETER,
++	/** A constant: an ALL_CAPS name, an enum member. */
++	R_TOKEN_CONSTANT,
++	/** A function called on a value: `.name(`. */
++	R_TOKEN_METHOD,
++	/** A namespace or module: what comes before `::`. */
++	R_TOKEN_NAMESPACE,
++	/** A macro (a language server tells, or `name!` in Rust). */
++	R_TOKEN_MACRO
+ }RToken;
+ 
+ /** The shape of a line mark (Rtext_editor_set_line_marks). */
+@@ -359,6 +373,15 @@ extern "C" {
+ 	 * the widget, as REvent.local_x / local_y). R_FALSE over the margin.
+ 	 */
+ 	RAVEN_API int Rtext_editor_get_position_at(Rid editor, float x, float y, int* line, int* column);
++	/**
++	 * @brief Kinds of token given from outside (a language server's semantic
++	 * tokens), drawn over the colors of the language. `spans` holds `count`
++	 * quadruples (line, from_column, to_column, RToken), columns in bytes,
++	 * sorted by line then column. Comments and strings keep their color.
++	 * They follow their lines while the text is edited; the lines edited lose
++	 * theirs until set again. NULL or a count of 0 removes them.
++	 */
++	RAVEN_API void Rtext_editor_set_token_spans(Rid editor, const int* spans, int count);
+ 	RAVEN_API int Rtext_editor_get_marker_count(Rid editor);
+ 
+ 	/* ---- colors ---- */
+diff --git a/src/core/context.h b/src/core/context.h
+index ab96e3d..627af64 100644
+--- a/src/core/context.h
++++ b/src/core/context.h
+@@ -111,7 +111,7 @@ typedef struct rvn_style_match_t {
+ #define RVN_MOTION_SMOOTH  1
+ 
+ /** Number of kinds of token of the text editor (rvn_token_t in widgets/common.h). */
+-#define RVN_THEME_TOKENS 16
++#define RVN_THEME_TOKENS 32
+ 
+ typedef struct rvn_theme_t {
+ 	/** Name of a named theme; NULL for the theme in use (its name is g_rvn.theme_name). */
+diff --git a/src/widget/theme.c b/src/widget/theme.c
+index 5d40501..c7eff76 100644
+--- a/src/widget/theme.c
++++ b/src/widget/theme.c
+@@ -479,7 +479,9 @@ static const struct { const char* name; rvn_token_t token; } g_token_names[] = {
+ 	{ "Keyword", RVN_TOKEN_KEYWORD }, { "Tag", RVN_TOKEN_TAG }, { "Attribute", RVN_TOKEN_ATTRIBUTE },
+ 	{ "Punctuation", RVN_TOKEN_PUNCTUATION }, { "Directive", RVN_TOKEN_PREPROCESSOR }, { "Type", RVN_TOKEN_TYPE },
+ 	{ "Function", RVN_TOKEN_FUNCTION }, { "Heading", RVN_TOKEN_HEADING }, { "Strong", RVN_TOKEN_STRONG },
+-	{ "Emphasis", RVN_TOKEN_EMPHASIS }, { "Link", RVN_TOKEN_LINK }
++	{ "Emphasis", RVN_TOKEN_EMPHASIS }, { "Link", RVN_TOKEN_LINK }, { "Property", RVN_TOKEN_PROPERTY },
++	{ "Variable", RVN_TOKEN_VARIABLE }, { "Parameter", RVN_TOKEN_PARAMETER }, { "Constant", RVN_TOKEN_CONSTANT },
++	{ "Method", RVN_TOKEN_METHOD }, { "Namespace", RVN_TOKEN_NAMESPACE }, { "Macro", RVN_TOKEN_MACRO }
+ };
+ 
+ static int rvn_token_by_name(const char* name, rvn_token_t* token) {
+diff --git a/src/widgets/common.h b/src/widgets/common.h
+index 07845fc..a32e12c 100644
+--- a/src/widgets/common.h
++++ b/src/widgets/common.h
+@@ -335,6 +335,14 @@ typedef enum rvn_token_t {
+ 	RVN_TOKEN_STRONG,
+ 	RVN_TOKEN_EMPHASIS,
+ 	RVN_TOKEN_LINK,
++	/* names, by what they are */
++	RVN_TOKEN_PROPERTY,
++	RVN_TOKEN_VARIABLE,
++	RVN_TOKEN_PARAMETER,
++	RVN_TOKEN_CONSTANT,
++	RVN_TOKEN_METHOD,
++	RVN_TOKEN_NAMESPACE,
++	RVN_TOKEN_MACRO,
+ 	RVN_TOKEN_COUNT
+ } rvn_token_t;
+ 
+diff --git a/src/widgets/syntax.c b/src/widgets/syntax.c
+index 2d1dd2a..571f861 100644
+--- a/src/widgets/syntax.c
++++ b/src/widgets/syntax.c
+@@ -168,6 +168,57 @@ static int rvn_lex_multiline_end(const rvn_lexer_t* lexer, const rvn_language_t*
+ 	return -1;
+ }
+ 
++/*
++ * What a name that is neither a keyword nor a type of the language is, from
++ * what surrounds it (no parsing: cheap guesses that hold for most code):
++ * `.name(` a method, `.name` a property, `name(` a function, `name!` a macro,
++ * `name::` a namespace, NAME a constant, Name a type; in markup inside
++ * scripts (JSX), `<name` a tag and `name=` an attribute.
++ */
++static uint8_t rvn_lex_name_kind(const rvn_language_t* language, const char* text, int from, int i, int end, int to) {
++	int before = i - 1, after = end, k, upper = 0, lower = 0, letters = 0;
++	int member = R_FALSE, script = R_FALSE;
++	const char* name = language ? language->desc.name : NULL;
++	if (name && (rvn_stricmp(name, "JavaScript") == 0 || rvn_stricmp(name, "TypeScript") == 0)) script = R_TRUE;
++	while (before >= from && rvn_lex_is_space(text[before])) before--;
++	if (before >= from && text[before] == '.' && !(before > from && text[before - 1] == '.')) member = R_TRUE;
++	if (before >= from + 1 && text[before] == '>' && text[before - 1] == '-') member = R_TRUE;
++	/* `name!(` / `name!{` (Rust macros) */
++	if (after < to && text[after] == '!' && after + 1 < to && text[after + 1] != '=') {
++		return RVN_TOKEN_MACRO;
++	}
++	while (after < to && rvn_lex_is_space(text[after])) after++;
++	if (after < to && text[after] == '(') return member ? RVN_TOKEN_METHOD : RVN_TOKEN_FUNCTION;
++	if (after + 1 < to && text[after] == ':' && text[after + 1] == ':' && !member) {
++		/* `Type::new` keeps Type a type; `std::time` is a namespace */
++		if (!(text[i] >= 'A' && text[i] <= 'Z')) return RVN_TOKEN_NAMESPACE;
++	}
++	if (script) {
++		/* JSX: <div ...>, <Button ...>, onClick={...} */
++		/* `<name` with nothing between (`a < b` is a comparison), or `</name` */
++		int open_tag = before == i - 1 && text[before] == '<' && (before == from || text[before - 1] == ' ' || text[before - 1] == '\t' ||
++			text[before - 1] == '(' || text[before - 1] == '{' || text[before - 1] == '>' || text[before - 1] == '=' || text[before - 1] == ',');
++		int close_tag = before == i - 1 && text[before] == '/' && before - 1 >= from && text[before - 1] == '<';
++		if (open_tag || close_tag) {
++			if (text[i] >= 'A' && text[i] <= 'Z') return RVN_TOKEN_TYPE;
++			return RVN_TOKEN_TAG;
++		}
++		if (end < to && text[end] == '=' && end + 1 < to && (text[end + 1] == '{' || text[end + 1] == '"' || text[end + 1] == '\'')) {
++			return RVN_TOKEN_ATTRIBUTE;
++		}
++	}
++	if (member) return RVN_TOKEN_PROPERTY;
++	for (k = i; k < end; k++) {
++		char c = text[k];
++		if (c >= 'A' && c <= 'Z') upper++, letters++;
++		else if (c >= 'a' && c <= 'z') lower++, letters++;
++	}
++	if (upper >= 2 && lower == 0) return RVN_TOKEN_CONSTANT;
++	if (text[i] >= 'A' && text[i] <= 'Z' && lower > 0) return RVN_TOKEN_TYPE;
++	(void)letters;
++	return RVN_TOKEN_TEXT;
++}
++
+ static uint8_t rvn_lex_code(rvn_lexer_t* lexer, const rvn_language_t* language, uint8_t state, int from, int to) {
+ 	const RLanguageDesc* desc = &language->desc;
+ 	const char* text = lexer->text;
+@@ -333,7 +384,6 @@ static uint8_t rvn_lex_code(rvn_lexer_t* lexer, const rvn_language_t* language,
+ 			continue;
+ 		}
+ 		if (rvn_lex_is_word(c)) {
+-			int after;
+ 			end = i;
+ 			while (end < to && rvn_lex_is_word(text[end])) end++;
+ 			if (rvn_language_has_word(language, 0, text + i, end - i)) {
+@@ -343,11 +393,8 @@ static uint8_t rvn_lex_code(rvn_lexer_t* lexer, const rvn_language_t* language,
+ 			} else if (rvn_language_has_word(language, 2, text + i, end - i)) {
+ 				rvn_lex_emit(lexer, i, end, RVN_TOKEN_NUMBER);
+ 			} else {
+-				/* a name followed by a parenthesis is the name of a function (println! in Rust) */
+-				after = end;
+-				if (after < to && text[after] == '!') after++;
+-				while (after < to && rvn_lex_is_space(text[after])) after++;
+-				if (after < to && text[after] == '(') rvn_lex_emit(lexer, i, end, RVN_TOKEN_FUNCTION);
++				const uint8_t kind = rvn_lex_name_kind(language, text, from, i, end, to);
++				if (kind != RVN_TOKEN_TEXT) rvn_lex_emit(lexer, i, end, (rvn_token_t)kind);
+ 			}
+ 			i = end;
+ 			continue;
+@@ -888,11 +935,14 @@ rvn_color_t rvn_syntax_color(const rvn_theme_t* theme, rvn_token_t token, rvn_co
+ 	/* two palettes, for dark and for light backgrounds; 0 = the color of the text */
+ 	static const uint32_t dark[RVN_TOKEN_COUNT] = {
+ 		0, 0x7F8C98, 0xFC8E6D, 0xD9C97C, 0xFF7AB2, 0x6BDFFF, 0xDABAFF, 0x9AA5B1, 0xFFA14F, 0x67B7A4, 0x5DD8FF,
+-		0x5DD8FF, 0, 0, 0x6CB6FF
++		0x5DD8FF, 0, 0, 0x6CB6FF,
++		/* property, variable, parameter, constant, method, namespace, macro */
++		0xB9E3F7, 0, 0xF7B98B, 0xF5A3D0, 0x7FD0F5, 0x9DB3C7, 0xFFA14F
+ 	};
+ 	static const uint32_t light[RVN_TOKEN_COUNT] = {
+ 		0, 0x6B7885, 0xC41A16, 0x1C00CF, 0x9B2393, 0x0B4F79, 0x6C36A9, 0x5C6873, 0x78492A, 0x326D74, 0x0F68A0,
+-		0x0F68A0, 0, 0, 0x0B62D6
++		0x0F68A0, 0, 0, 0x0B62D6,
++		0x325A73, 0, 0x8A4A16, 0xA0306E, 0x0F68A0, 0x4F5B66, 0x78492A
+ 	};
+ 	uint32_t rgb;
+ 	if (token <= RVN_TOKEN_TEXT || token >= RVN_TOKEN_COUNT) return text;
+@@ -906,7 +956,8 @@ rvn_color_t rvn_syntax_color(const rvn_theme_t* theme, rvn_token_t token, rvn_co
+ static const RToken g_public_tokens[RVN_TOKEN_COUNT] = {
+ 	R_TOKEN_TEXT, R_TOKEN_COMMENT, R_TOKEN_STRING, R_TOKEN_NUMBER, R_TOKEN_KEYWORD, R_TOKEN_TAG, R_TOKEN_ATTRIBUTE,
+ 	R_TOKEN_PUNCTUATION, R_TOKEN_DIRECTIVE, R_TOKEN_TYPE, R_TOKEN_FUNCTION, R_TOKEN_HEADING, R_TOKEN_STRONG,
+-	R_TOKEN_EMPHASIS, R_TOKEN_LINK
++	R_TOKEN_EMPHASIS, R_TOKEN_LINK, R_TOKEN_PROPERTY, R_TOKEN_VARIABLE, R_TOKEN_PARAMETER, R_TOKEN_CONSTANT,
++	R_TOKEN_METHOD, R_TOKEN_NAMESPACE, R_TOKEN_MACRO
+ };
+ 
+ RToken rvn_token_public(rvn_token_t token) {
+diff --git a/src/widgets/text_editor.c b/src/widgets/text_editor.c
+index 9a44106..cb59e65 100644
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -110,6 +110,10 @@ typedef struct rvn_text_editor_t {
+ 	uint32_t* line_marks;
+ 	uint32_t line_mark_count;
+ 	uint32_t line_mark_cap;
++	/** Kinds of token from outside (Rtext_editor_set_token_spans), sorted by line then column. */
++	struct { int line, from, to; uint8_t token; } *sem;
++	uint32_t sem_count;
++	uint32_t sem_cap;
+ 	/** A range drawn as a link (Rtext_editor_set_link): Ctrl/Cmd + hover; line < 0 for none. */
+ 	int link_line, link_from, link_to;
+ 	/** Ranges painted behind the text (search results), sorted by line (Rtext_editor_set_highlights). */
+@@ -454,6 +458,19 @@ static rvn_ed_pos_t rvn_ed_replace(rvn_text_editor_t* ed, rvn_ed_pos_t from, rvn
+ 		ed->line_mark_count = ed->line_mark_count + added - removed;
+ 	}
+ 
++	/* the outside kinds of token: the edited lines lose theirs, the ones below move with the text */
++	if (ed->sem_count) {
++		int delta = (pieces - 1) - (to.line - from.line);
++		uint32_t r, w = 0;
++		for (r = 0; r < ed->sem_count; r++) {
++			if (ed->sem[r].line >= from.line && ed->sem[r].line <= to.line) continue;
++			ed->sem[w] = ed->sem[r];
++			if (ed->sem[w].line > to.line) ed->sem[w].line += delta;
++			w++;
++		}
++		ed->sem_count = w;
++	}
++
+ 	/* what follows the range on its last line is kept aside, and put back after the new text */
+ 	tail_length = ed->lines[to.line].length - to.column;
+ 	tail = rvn_strndup(ed->lines[to.line].text + to.column, (size_t)tail_length);
+@@ -947,6 +964,53 @@ static void rvn_ed_update_match(rvn_text_editor_t* ed) {
+ 	ed->match_a = at;
+ }
+ 
++/*
++ * The outside kinds of token of a line laid over the spans of the language:
++ * a run of `sem` replaces what it covers, except comments and strings.
++ */
++static int rvn_ed_overlay_spans(const rvn_text_editor_t* ed, int line, rvn_span_t* spans, int count, int max) {
++	rvn_span_t merged[RVN_ED_MAX_SPANS];
++	uint32_t lo = 0, hi = ed->sem_count, k;
++	int out = 0, i = 0;
++	if (!ed->sem_count) return count;
++	while (lo < hi) {
++		uint32_t mid = (lo + hi) / 2;
++		if (ed->sem[mid].line < line) lo = mid + 1; else hi = mid;
++	}
++	if (lo >= ed->sem_count || ed->sem[lo].line != line) return count;
++	for (k = lo; k < ed->sem_count && ed->sem[k].line == line && out < max; k++) {
++		int a = ed->sem[k].from, b = ed->sem[k].to, protected_run = R_FALSE, j;
++		/* the language's spans before this run */
++		while (i < count && spans[i].end <= a && out < max) merged[out++] = spans[i++];
++		for (j = i; j < count && spans[j].start < b; j++) {
++			if (spans[j].end <= a) continue;
++			if (spans[j].token == RVN_TOKEN_COMMENT || spans[j].token == RVN_TOKEN_STRING) protected_run = R_TRUE;
++			/* a call stays a call: `setCount(` is a variable to the server, a function to the reader */
++			if (ed->sem[k].token == RVN_TOKEN_VARIABLE && (spans[j].token == RVN_TOKEN_FUNCTION || spans[j].token == RVN_TOKEN_METHOD))
++				protected_run = R_TRUE;
++		}
++		if (protected_run) continue;
++		/* a span cut by the run keeps its head */
++		if (i < count && spans[i].start < a && out < max) {
++			merged[out] = spans[i];
++			merged[out].end = a;
++			out++;
++		}
++		if (out < max) {
++			merged[out].start = a;
++			merged[out].end = b;
++			merged[out].token = ed->sem[k].token;
++			out++;
++		}
++		/* skip what the run covers; a span that goes past it keeps its tail */
++		while (i < count && spans[i].end <= b) i++;
++		if (i < count && spans[i].start < b) spans[i].start = b;
++	}
++	while (i < count && out < max) merged[out++] = spans[i++];
++	memcpy(spans, merged, sizeof(rvn_span_t) * (size_t)out);
++	return out;
++}
++
+ /* Draws text[begin..end) of a line at (x, y), tabs expanded, each span in its color. */
+ static void rvn_ed_paint_text(RPainter* painter, const rvn_ed_metrics_t* m, const char* text, int begin, int end,
+ 	float x, float y, const rvn_span_t* spans, int span_count, rvn_color_t color) {
+@@ -1207,6 +1271,7 @@ static void rvn_text_editor_paint(rvn_widget_t* widget, RPainter* painter) {
+ 		if (end > begin) {
+ 			if (language && span_line != line) {
+ 				rvn_syntax_line(language, l->text, l->length, l->lex_in, spans, RVN_ED_MAX_SPANS, &span_count);
++				span_count = rvn_ed_overlay_spans(ed, line, spans, span_count, RVN_ED_MAX_SPANS);
+ 				span_line = line;
+ 			}
+ 			rvn_ed_paint_text(painter, &m, l->text, begin, end, m.area.x - scroll_x, y,
+@@ -2562,6 +2627,7 @@ static void rvn_text_editor_destroy(rvn_widget_t* widget) {
+ 	rvn_free(ed->annotations);
+ 	rvn_free(ed->annotation_colors);
+ 	rvn_free(ed->line_marks);
++	rvn_free(ed->sem);
+ 	rvn_free(ed->highlights);
+ 	if (ed->complete) rvn_widget_destroy(ed->complete);
+ }
+@@ -3052,6 +3118,30 @@ void Rtext_editor_set_line_marks(Rid id, const uint32_t* marks, int count) {
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
++void Rtext_editor_set_token_spans(Rid id, const int* spans, int count) {
++	int i;
++	RVN_EDITOR_VOID(ed, id);
++	ed->sem_count = 0;
++	if (spans && count > 0) {
++		RVN_ARRAY_RESERVE(ed->sem, ed->sem_cap, (uint32_t)count);
++		for (i = 0; i < count; i++) {
++			rvn_token_t token = RVN_TOKEN_TEXT;
++			const int* q = spans + i * 4;
++			if (q[2] <= q[1] || q[0] < 0) continue;
++			for (token = (rvn_token_t)1; token < RVN_TOKEN_COUNT; token = (rvn_token_t)(token + 1)) {
++				if (rvn_token_public(token) == (RToken)q[3]) break;
++			}
++			if (token >= RVN_TOKEN_COUNT) continue;
++			ed->sem[ed->sem_count].line = q[0];
++			ed->sem[ed->sem_count].from = q[1];
++			ed->sem[ed->sem_count].to = q[2];
++			ed->sem[ed->sem_count].token = (uint8_t)token;
++			ed->sem_count++;
++		}
++	}
++	rvn_widget_invalidate_paint(widget);
++}
++
+ void Rtext_editor_set_link(Rid id, int line, int from_column, int to_column) {
+ 	RVN_EDITOR_VOID(ed, id);
+ 	if (line < 0 || to_column <= from_column) line = -1;

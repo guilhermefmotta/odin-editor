@@ -19,9 +19,11 @@
 		Success="#34D399" Warning="#FBBF24" Danger="#FFB4AB" Link="#8ED5FF" Code="#E3E1EB"/>
 	<Metrics FontSize="13" CornerRadius="4" ControlHeight="28" PaddingX="10" PaddingY="5"
 		Spacing="6" RowHeight="26" Indent="16" SplitterSize="8" PopupRadius="8" ScrollbarSize="8"/>
-	<Syntax Keyword="#BDC2FF" Type="#7DD3FC" Function="#8ED5FF" String="#4EE6AA" Number="#68FCBF"
-		Comment="#5B6577" Punctuation="#94A3B8" Directive="#F0ABFC" Tag="#BDC2FF" Attribute="#7DD3FC"
-		Heading="#8ED5FF" Strong="#E3E1EB" Emphasis="#BDC8D1" Link="#38BDF8"/>
+	<!-- code: each kind of name its own calm color; on #0B0C12 all are 7.6:1 or more, comments 4.1:1 -->
+	<Syntax Keyword="#C4B5FD" Type="#A5B4FC" Function="#7DD3FC" Method="#93DCFD" Property="#BAE6FD"
+		Variable="#E3E1EB" Parameter="#FDBA74" Constant="#F9A8D4" Namespace="#94A3B8" Macro="#F0ABFC"
+		String="#86EFAC" Number="#FCD34D" Comment="#64748B" Punctuation="#94A3B8" Directive="#F0ABFC"
+		Tag="#F9A8D4" Attribute="#FDBA74" Heading="#7DD3FC" Strong="#E3E1EB" Emphasis="#BDC8D1" Link="#38BDF8"/>
 
 	<!-- plates: work panels (L1) -->
 	<Style Class="plate" Background="#0F111AA6" Panel="#0F111AA6" BorderColor="#FFFFFF12" BorderWidth="1" CornerRadius="8"/>

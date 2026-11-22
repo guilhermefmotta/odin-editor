@@ -56,6 +56,18 @@ Json client_capabilities() {
 			}) },
 			{ "publishDiagnostics", Json::object({ { "relatedInformation", false } }) },
 			{ "documentHighlight", Json::object() },
+			// names colored by what they are (parameter, property, method...): see LspManager::request_semantic_tokens
+			{ "semanticTokens", Json::object({
+				{ "requests", Json::object({ { "full", true } }) },
+				{ "tokenTypes", string_array({ "namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+					"parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword",
+					"modifier", "comment", "string", "number", "regexp", "operator", "decorator" }) },
+				{ "tokenModifiers", string_array({ "declaration", "definition", "readonly", "static", "deprecated", "abstract",
+					"async", "modification", "documentation", "defaultLibrary" }) },
+				{ "formats", string_array({ "relative" }) },
+				{ "overlappingTokenSupport", false },
+				{ "multilineTokenSupport", false },
+			}) },
 		}) },
 		{ "window", Json::object({ { "workDoneProgress", true } }) },
 	});
@@ -174,8 +186,10 @@ bool LspClient::start(const Json& initialization_options) {
 		read_capabilities(result["capabilities"]);
 		server_version_ = result["serverInfo"]["version"].as_string();
 		send(Json::object({ { "jsonrpc", "2.0" }, { "method", "initialized" }, { "params", Json::object() } }));
-		set_state(ClientState::Ready);
+		// what was queued while starting (didOpen of the files already open) goes first:
+		// whoever reacts to Ready may ask about those files at once
 		flush_queue();
+		set_state(ClientState::Ready);
 	};
 	return true;
 }
@@ -200,6 +214,11 @@ void LspClient::read_capabilities(const Json& c) {
 	caps_.document_highlight = provider(c["documentHighlightProvider"]);
 	caps_.execute_command = provider(c["executeCommandProvider"]);
 	caps_.utf8 = c["positionEncoding"].as_string() == "utf-8";
+	if (const Json& st = c["semanticTokensProvider"]; st.is_object()) {
+		caps_.semantic_tokens = st["full"].as_bool(false) || st["full"].is_object();
+		for (const Json& t : st["legend"]["tokenTypes"].items()) caps_.semantic_types.push_back(t.as_string());
+		for (const Json& m : st["legend"]["tokenModifiers"].items()) caps_.semantic_modifiers.push_back(m.as_string());
+	}
 	const Json& sync = c["textDocumentSync"];
 	caps_.sync = sync.is_number() ? sync.as_int() : sync["change"].as_int(1);
 	caps_.completion_triggers.clear();

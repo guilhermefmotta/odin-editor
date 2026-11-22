@@ -39,6 +39,8 @@ struct ServerCaps {
 	bool code_action = false, signature_help = false, document_symbol = false, workspace_symbol = false;
 	bool document_highlight = false, execute_command = false;
 	bool will_rename_files = false, did_rename_files = false; // workspace.fileOperations
+	bool semantic_tokens = false; // textDocument/semanticTokens/full
+	std::vector<std::string> semantic_types, semantic_modifiers; // the server's legend
 	int sync = 1;                 // 0 none, 1 full, 2 incremental
 	bool utf8 = false;            // positionEncoding "utf-8" (else UTF-16 code units)
 	std::vector<std::string> completion_triggers, signature_triggers;

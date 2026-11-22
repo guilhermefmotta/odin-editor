@@ -2,6 +2,8 @@
 
 #include "core/files.hpp"
 
+#include <Raven.h>
+
 #include <algorithm>
 #include <cctype>
 
@@ -204,6 +206,82 @@ std::string hover_text(const Json& contents) {
 	for (const Json& part : contents.items()) {
 		if (!out.empty()) out += "\n\n";
 		out += hover_text(part);
+	}
+	return out;
+}
+
+std::vector<int> decode_semantic_tokens(const Json& data, const std::vector<std::string>& types,
+	const std::vector<std::string>& modifiers, std::string_view text, bool utf8) {
+	// the editor's kinds of token for the server's legend (index -> RToken, 0 = leave the language's color)
+	auto kind_of = [](std::string_view type) -> int {
+		if (type == "namespace") return R_TOKEN_NAMESPACE;
+		if (type == "type" || type == "class" || type == "enum" || type == "interface" || type == "struct" || type == "typeParameter")
+			return R_TOKEN_TYPE;
+		if (type == "parameter") return R_TOKEN_PARAMETER;
+		if (type == "variable") return R_TOKEN_VARIABLE;
+		if (type == "property" || type == "event") return R_TOKEN_PROPERTY;
+		if (type == "enumMember") return R_TOKEN_CONSTANT;
+		if (type == "function") return R_TOKEN_FUNCTION;
+		if (type == "method") return R_TOKEN_METHOD;
+		if (type == "macro") return R_TOKEN_MACRO;
+		if (type == "decorator") return R_TOKEN_DIRECTIVE;
+		return 0; // keyword, string, comment, number, operator, regexp, modifier...
+	};
+	std::vector<int> kinds;
+	kinds.reserve(types.size());
+	for (const std::string& t : types) kinds.push_back(kind_of(t));
+	int readonly_bit = -1;
+	for (size_t i = 0; i < modifiers.size(); ++i) {
+		if (modifiers[i] == "readonly") readonly_bit = static_cast<int>(i);
+	}
+
+	// line starts, for the UTF-16 -> byte columns
+	std::vector<size_t> starts{ 0 };
+	for (size_t i = 0; i < text.size(); ++i) {
+		if (text[i] == '\n') starts.push_back(i + 1);
+	}
+	auto line_text = [&](int line) -> std::string_view {
+		if (line < 0 || static_cast<size_t>(line) >= starts.size()) return {};
+		const size_t from = starts[static_cast<size_t>(line)];
+		size_t to = static_cast<size_t>(line) + 1 < starts.size() ? starts[static_cast<size_t>(line) + 1] - 1 : text.size();
+		if (to > from && text[to - 1] == '\r') --to;
+		return text.substr(from, to - from);
+	};
+
+	std::vector<int> out;
+	const auto& items = data.items();
+	out.reserve(items.size() / 5 * 4);
+	int line = 0, start = 0;
+	for (size_t i = 0; i + 4 < items.size(); i += 5) {
+		const int delta_line = items[i].as_int(), delta_start = items[i + 1].as_int(), length = items[i + 2].as_int();
+		const int type = items[i + 3].as_int(), mods = items[i + 4].as_int();
+		if (delta_line > 0) {
+			line += delta_line;
+			start = delta_start;
+		} else {
+			start += delta_start;
+		}
+		if (type < 0 || static_cast<size_t>(type) >= kinds.size() || kinds[static_cast<size_t>(type)] == 0 || length <= 0) continue;
+		int kind = kinds[static_cast<size_t>(type)];
+		const std::string_view l = line_text(line);
+		int from = start, to = start + length;
+		if (!utf8) {
+			from = utf16_to_byte(l, from);
+			to = utf16_to_byte(l, to);
+		}
+		from = std::min(from, static_cast<int>(l.size()));
+		to = std::min(to, static_cast<int>(l.size()));
+		if (to <= from) continue;
+		// a readonly variable named in capitals is a constant (MAX_SIZE), not every `const x`
+		if (kind == R_TOKEN_VARIABLE && readonly_bit >= 0 && (mods >> readonly_bit) & 1) {
+			bool caps = true;
+			for (int k = from; k < to; ++k) {
+				const char c = l[static_cast<size_t>(k)];
+				if (c >= 'a' && c <= 'z') caps = false;
+			}
+			if (caps) kind = R_TOKEN_CONSTANT;
+		}
+		out.insert(out.end(), { line, from, to, kind });
 	}
 	return out;
 }
