@@ -1,0 +1,90 @@
+diff --git a/src/widgets/tab_view.c b/src/widgets/tab_view.c
+index f99fda0..0364177 100644
+--- a/src/widgets/tab_view.c
++++ b/src/widgets/tab_view.c
+@@ -29,6 +29,10 @@ typedef struct rvn_tab_view_t {
+ 	void* close_user;
+ 	/** The page shown : kept when tabs before it come and go. */
+ 	rvn_widget_t* active_page;
++	/** Documents : a tab held by the mouse (-1 : none), moved along the bar once dragged. */
++	int drag_index;
++	float drag_start_x;
++	int dragging;
+ } rvn_tab_view_t;
+ 
+ #define RVN_TAB_ICON 16.0f
+@@ -38,6 +42,7 @@ typedef struct rvn_tab_view_t {
+ static void rvn_tab_view_init(rvn_widget_t* widget) {
+ 	((rvn_tab_view_t*)widget)->hot = -1;
+ 	((rvn_tab_view_t*)widget)->press_close = -1;
++	((rvn_tab_view_t*)widget)->drag_index = -1;
+ }
+ 
+ static int rvn_tab_documents(const rvn_widget_t* widget) {
+@@ -138,6 +143,24 @@ static void rvn_tab_view_children_changed(rvn_widget_t* widget) {
+ 	tabs->active_page = tabs->active >= 0 && tabs->active < (int)widget->child_count ? widget->children[tabs->active] : NULL;
+ 	tabs->hot = -1;
+ 	tabs->press_close = -1;
++	if (tabs->drag_index >= (int)widget->child_count) tabs->drag_index = -1;
++	rvn_widget_invalidate_paint(widget);
++}
++
++/* A held tab moves to `to`: the pages keep their order with it, the one shown stays shown. */
++static void rvn_tab_view_move(rvn_widget_t* widget, int from, int to) {
++	rvn_tab_view_t* tabs = (rvn_tab_view_t*)widget;
++	rvn_widget_t* moved;
++	int i;
++	if (from == to || from < 0 || to < 0 || from >= (int)widget->child_count || to >= (int)widget->child_count) return;
++	moved = widget->children[from];
++	if (from < to) for (i = from; i < to; i++) widget->children[i] = widget->children[i + 1];
++	else for (i = from; i > to; i--) widget->children[i] = widget->children[i - 1];
++	widget->children[to] = moved;
++	for (i = 0; i < (int)widget->child_count; i++)
++		if (widget->children[i] == tabs->active_page) tabs->active = i;
++	tabs->hot = to;
++	rvn_widget_invalidate_layout(widget);
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
+@@ -198,6 +221,17 @@ static int rvn_tab_view_event(rvn_widget_t* widget, const REvent* event) {
+ 	int on_close = R_FALSE;
+ 	switch (event->type) {
+ 		case R_EVENT_MOUSE_MOVE:
++			/* a held tab follows the pointer along the bar (whatever its height) */
++			if (tabs->drag_index >= 0) {
++				if (!tabs->dragging && fabsf(event->local_x - tabs->drag_start_x) < 6.0f) return R_TRUE;
++				tabs->dragging = R_TRUE;
++				index = rvn_tab_at(widget, rvn_clampf(event->local_x, 0.0f, widget->rect.w - 1.0f), rvn_tab_bar_height(widget) * 0.5f, NULL);
++				if (index >= 0 && index != tabs->drag_index) {
++					rvn_tab_view_move(widget, tabs->drag_index, index);
++					tabs->drag_index = index;
++				}
++				return R_TRUE;
++			}
+ 			index = rvn_tab_at(widget, event->local_x, event->local_y, &on_close);
+ 			if (index != tabs->hot || on_close != tabs->hot_close) {
+ 				tabs->hot = index;
+@@ -226,8 +260,23 @@ static int rvn_tab_view_event(rvn_widget_t* widget, const REvent* event) {
+ 				return R_TRUE;
+ 			}
+ 			rvn_tab_view_activate(widget, index, R_TRUE);
++			if (!rvn_widget_alive(widget)) return R_TRUE;
++			/* documents: held, it can be dragged to another place in the bar */
++			if (tabs->documents) {
++				tabs->drag_index = index;
++				tabs->drag_start_x = event->local_x;
++				tabs->dragging = R_FALSE;
++				rvn_widget_capture_mouse(widget);
++			}
+ 			return R_TRUE;
+ 		case R_EVENT_MOUSE_UP:
++			if (tabs->drag_index >= 0 && event->button == R_MOUSE_LEFT) {
++				tabs->drag_index = -1;
++				tabs->dragging = R_FALSE;
++				rvn_widget_release_mouse(widget);
++				rvn_widget_invalidate_paint(widget);
++				return R_TRUE;
++			}
+ 			if (tabs->press_close < 0 || event->button != R_MOUSE_LEFT) return R_FALSE;
+ 			index = rvn_tab_at(widget, event->local_x, event->local_y, &on_close);
+ 			{
