@@ -8,6 +8,7 @@
 
 #include <Raven.h>
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +37,10 @@ private:
 	void fill();
 	void move(int delta);
 	void open_selected(bool other_pane);
+	// the lines around the selected place, in the preview under the list
+	void preview_selected();
+	void show_preview(const Location& location, const std::string& text);
+	static void on_selection_changed(Rid tree, Rid item, void* user_data);
 	static int on_filter_event(Rid input, const REvent* event, void* user_data);
 	static void on_filter_changed(Rid input, const char* text, void* user_data);
 	static void on_activated(Rid tree, Rid item, void* user_data);
@@ -43,7 +48,11 @@ private:
 
 	EditorApp& app_;
 	Rid box_ = R_INVALID_ID, title_ = R_INVALID_ID, count_ = R_INVALID_ID, subject_ = R_INVALID_ID;
-	Rid filter_ = R_INVALID_ID, tree_ = R_INVALID_ID;
+	Rid filter_ = R_INVALID_ID, tree_ = R_INVALID_ID, preview_ = R_INVALID_ID;
+	// files read for the preview (not open in a tab), by path
+	std::map<std::string, std::shared_ptr<const std::string>> texts_;
+	int preview_generation_ = 0;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	std::unique_ptr<Draggable> drag_;
 	std::vector<Location> all_;
 	std::vector<Rid> rows_;           // the leaf items in display order

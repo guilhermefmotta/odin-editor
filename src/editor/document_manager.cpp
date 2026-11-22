@@ -345,8 +345,58 @@ void DocumentManager::on_tab_changed(Rid tab_view, int, void* user_data) {
 	for (int i = 0; i < kPanes; ++i) {
 		if (self->panes_[static_cast<size_t>(i)].tabs == tab_view) self->active_pane_ = i;
 	}
+	// most recently used tabs first (Ctrl+Tab); not while Ctrl+Tab itself walks the list
+	const int active = Rtab_view_get_active(tab_view);
+	const Rid content = active >= 0 ? Rtab_view_get_tab(tab_view, active) : R_INVALID_ID;
+	if (content != R_INVALID_ID && !self->mru_walking_) self->touch_mru(content);
 	self->app_.refresh_chrome();
 	self->app_.outline().refresh();
+}
+
+void DocumentManager::touch_mru(Rid content) {
+	std::erase(mru_, content);
+	mru_.insert(mru_.begin(), content);
+	if (mru_.size() > 64) mru_.resize(64);
+}
+
+// Ctrl+Tab: the previous tab; pressed again within a moment, one further back
+// (Ctrl+Shift+Tab the other way). The order settles when the walk ends.
+void DocumentManager::switch_recent_tab(int direction) {
+	// tabs that are gone leave the list
+	std::erase_if(mru_, [this](Rid content) {
+		for (const Pane& pane : panes_) {
+			if (Rtab_view_find_tab(pane.tabs, content) >= 0) return false;
+		}
+		return true;
+	});
+	// tabs never activated yet (opened in the background) go at the end
+	for (const Pane& pane : panes_) {
+		for (int i = 0; i < Rtab_view_get_tab_count(pane.tabs); ++i) {
+			const Rid content = Rtab_view_get_tab(pane.tabs, i);
+			if (std::find(mru_.begin(), mru_.end(), content) == mru_.end()) mru_.push_back(content);
+		}
+	}
+	if (mru_.size() < 2) return;
+	if (!mru_walking_) mru_index_ = 0;
+	const int count = static_cast<int>(mru_.size());
+	mru_index_ = ((mru_index_ + direction) % count + count) % count;
+	if (mru_index_ == 0) mru_index_ = direction > 0 ? 1 : count - 1;
+	const Rid target = mru_[static_cast<size_t>(mru_index_)];
+	mru_walking_ = true;
+	for (int i = 0; i < kPanes; ++i) {
+		const int index = Rtab_view_find_tab(panes_[static_cast<size_t>(i)].tabs, target);
+		if (index < 0) continue;
+		active_pane_ = i;
+		Rtab_view_set_active(panes_[static_cast<size_t>(i)].tabs, index);
+		if (Document* doc = find_editor(target)) doc->focus();
+		else Rwidget_focus(target);
+		break;
+	}
+	// the walk ends after a pause: the tab reached becomes the most recent
+	mru_timer_.start(0.9, false, [this, target] {
+		mru_walking_ = false;
+		touch_mru(target);
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -535,6 +585,8 @@ void DocumentManager::init() {
 		if (doc->modified() && Rmessage_box(app_.window(), "Reload", "Discard the changes and read the file again?", R_MESSAGE_OK_CANCEL) != R_MESSAGE_RESULT_OK) return;
 		reload_from_disk(*doc);
 	});
+	c.add("tab.recent", "Switch to Previous Tab", "Ctrl+Tab", [this] { switch_recent_tab(+1); });
+	c.add("tab.recent_back", "Switch to Next Recent Tab", "Ctrl+Shift+Tab", [this] { switch_recent_tab(-1); });
 	c.add("edit.copy", "Copy", "", [this] {
 		if (Document* doc = current(); doc && !doc->selected_text().empty()) Rclipboard_set_text(doc->selected_text().c_str());
 	});

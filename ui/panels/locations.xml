@@ -15,7 +15,11 @@
 			<Button Name="loc.close" Style="Flat" Tooltip="Close (Esc)"><Image Source="../icons/close.svg" TintText="true" Width="13" Height="13"/></Button>
 		</HBox>
 		<TextInput Name="loc.filter" Placeholder="Filter by file or text..."/>
-		<TreeView Name="loc.tree" MinHeight="120" MaxHeight="380"/>
+		<TreeView Name="loc.tree" MinHeight="120" MaxHeight="300"/>
+		<!-- the selected place with the lines around it -->
+		<Border Class="plate" Padding="2">
+			<VBox Name="loc.preview" MinHeight="172"/>
+		</Border>
 		<Label Class="dim" FontSize="11">↑↓ move · Enter open · Mod+Enter other pane · Esc close</Label>
 	</VBox>
 </Border>

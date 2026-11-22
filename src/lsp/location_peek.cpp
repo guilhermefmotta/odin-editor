@@ -36,7 +36,7 @@ std::string one_line(std::string text) {
 
 LocationPeek::LocationPeek(EditorApp& app) : app_(app) {}
 
-LocationPeek::~LocationPeek() = default;
+LocationPeek::~LocationPeek() { *alive_ = false; }
 
 bool LocationPeek::build() {
 	if (box_ != R_INVALID_ID) return true;
@@ -55,6 +55,17 @@ bool LocationPeek::build() {
 	Rwidget_set_event_callback(filter_, &LocationPeek::on_filter_event, this);
 	Rtext_input_set_changed_callback(filter_, &LocationPeek::on_filter_changed, this);
 	Rtree_view_set_activated_callback(tree_, &LocationPeek::on_activated, this);
+	Rtree_view_set_selection_changed_callback(tree_, &LocationPeek::on_selection_changed, this);
+	// a read-only editor with the place and the lines around it; real line numbers in the margin
+	preview_ = Rtext_editor_create(nullptr);
+	Rtext_editor_set_read_only(preview_, R_TRUE);
+	Rtext_editor_set_line_numbers(preview_, R_FALSE);
+	Rtext_editor_set_completion(preview_, R_FALSE);
+	Rtext_editor_set_font(preview_, app_.code_font(), app_.config().font_size);
+	if (const Rid holder = find_widget(box_, "loc.preview"); holder != R_INVALID_ID) {
+		Rwidget_add_child(holder, preview_);
+		Rslot_set_fill(preview_, 1.0f);
+	}
 	// with the list focused (after a click): Esc still closes, Enter opens
 	Rwidget_set_event_callback(tree_, [](Rid, const REvent* event, void* user_data) -> int {
 		auto* self = static_cast<LocationPeek*>(user_data);
@@ -133,6 +144,7 @@ void LocationPeek::fill() {
 		Rtree_view_set_selected_item(tree_, rows_.front());
 		Rtree_view_scroll_to_item(tree_, rows_.front());
 	}
+	preview_selected();
 }
 
 void LocationPeek::move(int delta) {
@@ -145,6 +157,7 @@ void LocationPeek::move(int delta) {
 	index = std::clamp(index + delta, 0, static_cast<int>(rows_.size()) - 1);
 	Rtree_view_set_selected_item(tree_, rows_[static_cast<size_t>(index)]);
 	Rtree_view_scroll_to_item(tree_, rows_[static_cast<size_t>(index)]);
+	preview_selected();
 }
 
 void LocationPeek::open_selected(bool other_pane) {
@@ -191,6 +204,85 @@ int LocationPeek::on_filter_event(Rid, const REvent* event, void* user_data) {
 	case R_KEY_ESCAPE: self->hide(); return R_TRUE;
 	default: return R_FALSE;
 	}
+}
+
+void LocationPeek::on_selection_changed(Rid, Rid, void* user_data) { static_cast<LocationPeek*>(user_data)->preview_selected(); }
+
+void LocationPeek::preview_selected() {
+	if (preview_ == R_INVALID_ID) return;
+	const Rid selected = Rtree_view_get_selected_item(tree_);
+	const Location* target = nullptr;
+	for (size_t i = 0; i < rows_.size(); ++i) {
+		if (rows_[i] == selected || (!target && Rtree_item_get_parent(rows_[i]) == selected)) target = row_locations_[i];
+		if (rows_[i] == selected) break;
+	}
+	if (!target) {
+		Rtext_editor_set_text(preview_, "");
+		return;
+	}
+	const Location location = *target;
+	// an open file: its text as in the editor (unsaved edits); else the file, read once on a worker
+	if (const Document* doc = app_.docs().find_path(location.path)) {
+		show_preview(location, std::string(doc->text()));
+		return;
+	}
+	const std::string key = files::generic(location.path);
+	if (const auto it = texts_.find(key); it != texts_.end()) {
+		show_preview(location, *it->second);
+		return;
+	}
+	const int generation = ++preview_generation_;
+	run_async([this, alive = alive_, location, key, generation] {
+		auto text = std::make_shared<std::string>();
+		files::read(location.path, *text);
+		post_ui([this, alive, location, key, generation, text] {
+			if (!*alive) return;
+			texts_[key] = text;
+			if (generation == preview_generation_ && visible_) show_preview(location, *text);
+		});
+	});
+}
+
+void LocationPeek::show_preview(const Location& location, const std::string& text) {
+	constexpr int kContext = 3; // lines above and below: 7 in all
+	// the lines [first, last] of the file
+	std::vector<std::string_view> lines;
+	size_t start = 0;
+	int index = 0;
+	const int first = std::max(0, location.line - kContext), last = location.line + kContext;
+	while (index <= last && start <= text.size()) {
+		const size_t end = text.find('\n', start);
+		std::string_view l = std::string_view(text).substr(start, end == std::string::npos ? std::string::npos : end - start);
+		if (!l.empty() && l.back() == '\r') l.remove_suffix(1);
+		if (index >= first) lines.push_back(l);
+		if (end == std::string::npos) break;
+		start = end + 1;
+		++index;
+	}
+	std::string snippet;
+	for (size_t i = 0; i < lines.size(); ++i) {
+		if (i) snippet += '\n';
+		snippet += lines[i];
+	}
+	Rtext_editor_set_text(preview_, snippet.c_str());
+	const char* language = Rlanguage_for_file(files::generic(location.path).c_str());
+	Rtext_editor_set_language(preview_, language ? language : "");
+	// the real line numbers, the place's own brighter
+	std::vector<std::string> numbers;
+	std::vector<const char*> texts;
+	std::vector<uint32_t> colors;
+	for (size_t i = 0; i < lines.size(); ++i) {
+		const int n = first + static_cast<int>(i) + 1;
+		numbers.push_back(std::to_string(n));
+		colors.push_back(n - 1 == location.line ? 0x38BDF8u : 0x5B6270u);
+	}
+	for (const auto& n : numbers) texts.push_back(n.c_str());
+	Rtext_editor_set_line_annotations(preview_, texts.data(), colors.data(), static_cast<int>(texts.size()), 6);
+	// the place itself, marked
+	const int row = location.line - first;
+	const int ranges[3] = { row, location.column, location.column + std::max(1, location.length) };
+	Rtext_editor_set_highlights(preview_, ranges, 1, 0.22f, 0.74f, 0.97f, 0.28f);
+	Rtext_editor_set_cursor(preview_, row, location.column);
 }
 
 void LocationPeek::on_filter_changed(Rid, const char*, void* user_data) { static_cast<LocationPeek*>(user_data)->fill(); }

@@ -70,6 +70,13 @@ private:
 	float hover_x_ = 0, hover_y_ = 0;
 	void show_link(bool mod_down);
 	void open_context_menu(Document& doc, const REvent& event);
+	// most recently used tab contents, most recent first (Ctrl+Tab)
+	void touch_mru(Rid content);
+	void switch_recent_tab(int direction);
+	std::vector<Rid> mru_;
+	int mru_index_ = 0;
+	bool mru_walking_ = false;
+	Timer mru_timer_;
 	Rid context_menu_ = R_INVALID_ID;
 	Document* create(int pane, std::string_view text, int untitled_number = 0);
 	void show(Document& doc);
