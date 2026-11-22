@@ -26,7 +26,7 @@
 			<!-- left and right take equal room: the quick switcher sits in the middle -->
 			<HBox Slot.Fill="1" Slot.VAlign="Center">
 				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0">
-					<Image Source="icons/terminal.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center" Opacity="0.8"/>
+					<Button Name="header.explorer" Style="Flat" Class="active" OnClicked="view.sidebar" Tooltip="Show / hide the explorer (Mod+B)" Slot.VAlign="Center"><Image Source="icons/sidebar_left.svg" TintText="true" Width="16" Height="16"/></Button>
 					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Custom Editor</Label>
 					<Label Name="header.file" Slot.VAlign="Center" Class="t-cyan"/>
 				</HBox>

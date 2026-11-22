@@ -87,8 +87,10 @@ void Layout::apply_responsive() {
 	}
 	if (explorer != explorer_visible_) {
 		explorer_visible_ = explorer;
+		// collapsed in its splitter: the editor takes the width, and gets it back when shown
 		set_visible(sidebar_box_, explorer);
 	}
+	set_class(app_.widget("header.explorer"), "active", explorer_wanted_);
 }
 
 void Layout::on_resize(Rid, int, int, void* user_data) {
