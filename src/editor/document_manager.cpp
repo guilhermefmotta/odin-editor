@@ -128,7 +128,7 @@ void DocumentManager::apply_options(Document& doc) {
 	Rtext_editor_set_tab_size(e, c.tab_size);
 	Rtext_editor_set_tab_inserts_spaces(e, c.use_spaces);
 	Rtext_editor_set_zoomable(e, R_TRUE);
-	if (Rid font = app_.code_font(); font != R_INVALID_ID) Rtext_editor_set_font(e, font, c.font_size);
+	if (Rid font = code_font_ != R_INVALID_ID ? code_font_ : app_.code_font(); font != R_INVALID_ID) Rtext_editor_set_font(e, font, c.font_size);
 	if (c.zoom > 0.0f && Rtext_editor_get_zoom(e) != c.zoom) Rtext_editor_set_zoom(e, c.zoom);
 }
 
@@ -269,6 +269,20 @@ bool DocumentManager::save(Document* doc, bool ask) {
 		if (!chosen) return false;
 		target = chosen;
 	}
+	// format on save: the language server first, then the save (once, without asking again)
+	const Config& c = app_.config();
+	// (only the Save command formats: closing and Save All write at once)
+	if (c.format_on_save && format_requested_ && !formatting_before_save_ && !doc->untitled() && target == doc->path()) {
+		Rid editor = doc->editor();
+		formatting_before_save_ = true;
+		const bool asked = app_.lsp().format_document(*doc, [this, editor] {
+			if (Document* d = find_editor(editor)) save(d, false);
+			formatting_before_save_ = false;
+		});
+		if (asked) return true;
+		formatting_before_save_ = false;
+	}
+	clean_before_save(*doc);
 	if (!files::write(target, doc->text())) {
 		app_.status("Cannot write {}", files::generic(target));
 		return false;
@@ -286,6 +300,38 @@ bool DocumentManager::save(Document* doc, bool ask) {
 	app_.refresh_chrome();
 	app_.status("Saved {}", app_.workspace().relative(target));
 	return true;
+}
+
+// trailing whitespace and the final newline ([editor] settings), as one undo step
+void DocumentManager::clean_before_save(Document& doc) {
+	const Config& c = app_.config();
+	if (!c.trim_trailing_whitespace && !c.insert_final_newline) return;
+	const std::string before(doc.text());
+	std::string after;
+	after.reserve(before.size() + 1);
+	size_t start = 0;
+	while (start <= before.size()) {
+		size_t end = before.find('\n', start);
+		const bool last = end == std::string::npos;
+		if (last) end = before.size();
+		std::string_view line = std::string_view(before).substr(start, end - start);
+		const bool cr = !line.empty() && line.back() == '\r';
+		if (cr) line.remove_suffix(1);
+		if (c.trim_trailing_whitespace) {
+			while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) line.remove_suffix(1);
+		}
+		after.append(line);
+		if (cr) after += '\r';
+		if (last) break;
+		after += '\n';
+		start = end + 1;
+	}
+	if (c.insert_final_newline && !after.empty() && after.back() != '\n') after += before.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+	if (after == before) return;
+	const TextPos cursor = doc.cursor();
+	Rtext_editor_select_all(doc.editor());
+	doc.insert(after);
+	doc.set_cursor(cursor);
 }
 
 bool DocumentManager::save_all() {
@@ -361,7 +407,7 @@ void DocumentManager::touch_mru(Rid content) {
 
 // Ctrl+Tab: the previous tab; pressed again within a moment, one further back
 // (Ctrl+Shift+Tab the other way). The order settles when the walk ends.
-void DocumentManager::switch_recent_tab(int direction) {
+const std::vector<Rid>& DocumentManager::tabs_by_recency() {
 	// tabs that are gone leave the list
 	std::erase_if(mru_, [this](Rid content) {
 		for (const Pane& pane : panes_) {
@@ -376,6 +422,35 @@ void DocumentManager::switch_recent_tab(int direction) {
 			if (std::find(mru_.begin(), mru_.end(), content) == mru_.end()) mru_.push_back(content);
 		}
 	}
+	return mru_;
+}
+
+int DocumentManager::pane_of_tab(Rid content) const {
+	for (int i = 0; i < kPanes; ++i) {
+		if (Rtab_view_find_tab(panes_[static_cast<size_t>(i)].tabs, content) >= 0) return i;
+	}
+	return -1;
+}
+
+void DocumentManager::show_tab(Rid content) {
+	const int pane = pane_of_tab(content);
+	if (pane < 0) return;
+	active_pane_ = pane;
+	Rtab_view_set_active(panes_[static_cast<size_t>(pane)].tabs, Rtab_view_find_tab(panes_[static_cast<size_t>(pane)].tabs, content));
+	if (Document* doc = find_editor(content)) doc->focus();
+	else Rwidget_focus(content);
+	touch_mru(content);
+}
+
+bool DocumentManager::close_tab(Rid content) {
+	if (Document* doc = find_editor(content)) return close(doc); // asks about unsaved edits
+	if (pane_of_tab(content) < 0) return false;
+	Rwidget_destroy(content); // an agent / diff tab: its owner sees its widget go
+	return true;
+}
+
+void DocumentManager::switch_recent_tab(int direction) {
+	tabs_by_recency();
 	if (mru_.size() < 2) return;
 	if (!mru_walking_) mru_index_ = 0;
 	const int count = static_cast<int>(mru_.size());
@@ -575,7 +650,11 @@ void DocumentManager::init() {
 	};
 	c.add("file.new", "New File", "Mod+N", [this] { create_untitled(); });
 	c.add("file.open", "Open File...", "Mod+Alt+P", [this] { open_dialog(); });
-	c.add("file.save", "Save", "Mod+S", [this] { save(current(), false); });
+	c.add("file.save", "Save", "Mod+S", [this] {
+		format_requested_ = true;
+		save(current(), false);
+		format_requested_ = false;
+	});
 	c.add("file.save_as", "Save As...", "Mod+Shift+S", [this] { save(current(), true); });
 	c.add("file.save_all", "Save All", "Mod+Alt+S", [this] { save_all(); });
 	c.add("file.close", "Close Tab", "Mod+F4", [this] { close(current()); });

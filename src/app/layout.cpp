@@ -35,12 +35,16 @@ void Layout::init() {
 	}
 	panel(ToolPanel::Search).on_open = [this] { app_.global_search().focus(); };
 	panel(ToolPanel::Git).on_open = [this] { app_.git().refresh(); };
+	settings_ = std::make_unique<SettingsModal>(app_, overlay);
+	open_tabs_ = std::make_unique<OpenTabs>(app_, overlay);
+	if (app_.config().ui_scale != 1.0f) Rset_ui_scale(app_.config().ui_scale);
 
 	auto& c = app_.commands();
 	c.add("search.show", "Search in Files", "Mod+Shift+F", [this] { open_panel(ToolPanel::Search); });
 	c.add("git.studio", "Git Studio", "Mod+Shift+G", [this] { toggle_panel(ToolPanel::Git); });
 	c.add("debug.show", "Debugger", "Mod+Shift+D", [this] { toggle_panel(ToolPanel::Debug); });
 	c.add("claude.sessions", "Claude Sessions", "Mod+Shift+C", [this] { toggle_panel(ToolPanel::Claude); });
+	c.add("tabs.show", "Show Open Tabs...", "Mod+Shift+A", [this] { open_tabs(); });
 	c.add("view.sidebar", "Toggle Explorer", "Mod+B", [this] { toggle_explorer(); });
 	c.add("explorer.show", "Show Explorer", "Mod+;", [this] { show_explorer(true); });
 	c.add("view.outline", "Toggle Outline Panel", "Mod+Alt+O", [this] { show_outline(!outline_wanted_); });
@@ -54,6 +58,14 @@ void Layout::init() {
 }
 
 void Layout::open_panel(ToolPanel which, bool pin) { panel(which).open(pin); }
+
+void Layout::open_settings() {
+	if (settings_) settings_->open();
+}
+
+void Layout::open_tabs() {
+	if (open_tabs_) open_tabs_->open();
+}
 
 void Layout::toggle_panel(ToolPanel which) {
 	ModalPanel& p = panel(which);

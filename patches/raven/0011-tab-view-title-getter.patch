@@ -1,0 +1,31 @@
+diff --git a/include/raven/raven_layout.h b/include/raven/raven_layout.h
+index 0498083..d02a752 100644
+--- a/include/raven/raven_layout.h
++++ b/include/raven/raven_layout.h
+@@ -207,6 +207,8 @@ extern "C" {
+ 	/** @brief Index of the tab of a page, -1 if none. */
+ 	RAVEN_API int Rtab_view_find_tab(Rid tab_view, Rid content);
+ 	RAVEN_API void Rtab_view_set_tab_title(Rid tab_view, Rid content, const char* title);
++	/** @brief The title of a tab ("" when the content is not one of its tabs). */
++	RAVEN_API const char* Rtab_view_get_tab_title(Rid tab_view, Rid content);
+ 	/** @brief Icon before the title (documents). R_INVALID_ID removes it; tint: a mask in the text color. */
+ 	RAVEN_API void Rtab_view_set_tab_icon(Rid tab_view, Rid content, Rid texture, float u0, float v0, float u1, float v1, int tint);
+ 	/** @brief R_FALSE: no close button (documents ; the level tab). Tabs can be closed by default. */
+diff --git a/src/widgets/tab_view.c b/src/widgets/tab_view.c
+index 0364177..2a04d6b 100644
+--- a/src/widgets/tab_view.c
++++ b/src/widgets/tab_view.c
+@@ -765,6 +765,13 @@ void Rtab_view_set_tab_title(Rid id, Rid content, const char* title) {
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
++const char* Rtab_view_get_tab_title(Rid id, Rid content) {
++	rvn_widget_t* page;
++	RVN_WIDGET(widget, id, R_WIDGET_TAB_VIEW, "");
++	page = rvn_tab_page_of(widget, content, __func__);
++	return page && page->slot.title ? page->slot.title : "";
++}
++
+ void Rtab_view_set_tab_icon(Rid id, Rid content, Rid texture, float u0, float v0, float u1, float v1, int tint) {
+ 	rvn_widget_t* page;
+ 	RVN_WIDGET_VOID(widget, id, R_WIDGET_TAB_VIEW);

@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Settings (src/app/settings_modal.cpp), inside a modal over the editor.
+  Every change applies at once and is written back to editor.toml (comments kept).
+-->
+<VBox Spacing="8" Slot.Padding="14,8,14,12">
+	<Label Name="set.override" Class="t-amber" FontSize="12" Visibility="Collapsed"/>
+	<HBox Spacing="12" Slot.Fill="1">
+		<ListView Name="set.sections" Width="170"/>
+		<Separator Orientation="Vertical"/>
+		<Switcher Name="set.pages" Slot.Fill="1">
+			<!-- 0 Editor -->
+			<VBox Spacing="10">
+				<Label Class="section">EDITOR</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="190">Tab size</Label>
+					<Button Name="set.tab2" Style="Flat">2</Button>
+					<Button Name="set.tab4" Style="Flat">4</Button>
+					<Button Name="set.tab8" Style="Flat">8</Button>
+					<SpinBox Name="set.tab" Width="90"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="190">Indent with</Label>
+					<ComboBox Name="set.indent" Width="160"/>
+				</HBox>
+				<Checkbox Name="set.numbers">Line numbers</Checkbox>
+				<Checkbox Name="set.wrap">Word wrap</Checkbox>
+				<Label Class="section" Slot.Padding="0,8,0,0">ON SAVE</Label>
+				<Checkbox Name="set.format">Format with the language server</Checkbox>
+				<Checkbox Name="set.trim">Trim trailing whitespace</Checkbox>
+				<Checkbox Name="set.newline">Insert a final newline</Checkbox>
+			</VBox>
+			<!-- 1 Appearance -->
+			<VBox Spacing="10">
+				<Label Class="section">THEME</Label>
+				<HBox Spacing="10" Slot.Fill="1">
+					<ListView Name="set.themes" Width="210"/>
+					<VBox Spacing="8" Slot.Fill="1">
+						<Border Class="plate" Padding="2" Slot.Fill="1">
+							<VBox Name="set.preview"/>
+						</Border>
+						<HBox Spacing="6">
+							<Border Class="chip-cyan" Padding="6,1"><Label Class="t-cyan" FontSize="11">● clangd</Label></Border>
+							<Border Class="chip-violet" Padding="6,1"><Label Class="t-violet" FontSize="11">VIM · NORMAL</Label></Border>
+							<Border Class="chip-emerald" Padding="6,1"><Label Class="t-emerald" FontSize="11">+12 −3</Label></Border>
+							<Spacer Slot.Fill="1"/>
+							<Button Name="set.theme.cancel" Style="Flat">Cancel</Button>
+							<Button Name="set.theme.apply" Style="Primary">Apply</Button>
+						</HBox>
+					</VBox>
+				</HBox>
+				<Label Class="section">FONT</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="120">Code font</Label>
+					<TextInput Name="set.font" Placeholder="Fira Code (bundled)" Slot.Fill="1"/>
+					<Button Name="set.font.browse" Style="Flat">Browse…</Button>
+					<Button Name="set.font.default" Style="Flat">Fira Code</Button>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="120">Size</Label>
+					<SpinBox Name="set.size" Width="100"/>
+					<Label Slot.VAlign="Center" Width="90" Slot.Padding="16,0,0,0">UI scale</Label>
+					<SpinBox Name="set.scale" Width="100"/>
+				</HBox>
+			</VBox>
+			<!-- 2 Keymap -->
+			<VBox Spacing="10">
+				<Label Class="section">KEYMAP</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="190">Keys</Label>
+					<ComboBox Name="set.keymap" Width="180"/>
+				</HBox>
+				<Label Class="muted" FontSize="12">Vim and Emacs keep the editor's own shortcuts (Mod+P, Mod+Shift+P…).</Label>
+			</VBox>
+			<!-- 3 Files & search -->
+			<VBox Spacing="10">
+				<Label Class="section">FILES AND SEARCH</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="230">Largest file opened (KB)</Label>
+					<SpinBox Name="set.maxfile" Width="140"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="230">Files kept in the index</Label>
+					<SpinBox Name="set.maxindex" Width="140"/>
+				</HBox>
+				<Label Class="muted" FontSize="12">Folders like .git, node_modules, target and build are never indexed. Changes to the index size apply to the next scan.</Label>
+			</VBox>
+			<!-- 4 Review -->
+			<VBox Spacing="10">
+				<Label Class="section">REVIEW / GIT</Label>
+				<Label>Branches a branch or worktree is compared with (the newest merge-base wins); one per line:</Label>
+				<Border Class="plate" Padding="2" Slot.Fill="1">
+					<VBox Name="set.bases"/>
+				</Border>
+				<HBox Spacing="8">
+					<Label Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center">origin/release/* picks the highest version.</Label>
+					<Button Name="set.bases.save" Style="Primary">Save</Button>
+				</HBox>
+			</VBox>
+			<!-- 5 Claude -->
+			<VBox Spacing="10">
+				<Label Class="section">CLAUDE</Label>
+				<Checkbox Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
+				<Checkbox Name="set.claude.panel">"Claude" panel fed by the Claude Code plugin</Checkbox>
+				<HBox Spacing="8">
+					<Label Name="set.claude.state" Slot.VAlign="Center" Slot.Fill="1">Integration: …</Label>
+					<Button Name="set.claude.install" Style="Flat">Install / Update</Button>
+					<Button Name="set.claude.uninstall" Style="Flat">Uninstall</Button>
+				</HBox>
+			</VBox>
+			<!-- 6 Panels -->
+			<VBox Spacing="8">
+				<Label Class="section">EXTERNAL PANELS</Label>
+				<HBox Spacing="10" Slot.Fill="1">
+					<VBox Spacing="6" Width="200">
+						<ListView Name="set.panels" Slot.Fill="1"/>
+						<HBox Spacing="6">
+							<Button Name="set.panel.add" Style="Flat">Add</Button>
+							<Button Name="set.panel.remove" Style="Flat">Remove</Button>
+						</HBox>
+					</VBox>
+					<VBox Spacing="6" Slot.Fill="1">
+						<Label Class="muted" FontSize="12">id</Label>
+						<TextInput Name="set.panel.id"/>
+						<Label Class="muted" FontSize="12">title</Label>
+						<TextInput Name="set.panel.title"/>
+						<Label Class="muted" FontSize="12">source (the JSON file)</Label>
+						<TextInput Name="set.panel.source"/>
+						<Label Class="muted" FontSize="12">action (program and arguments, one per line or quoted)</Label>
+						<TextInput Name="set.panel.action" Placeholder="node C:/path/script.js"/>
+						<Label Class="muted" FontSize="12">shortcut</Label>
+						<TextInput Name="set.panel.shortcut" Placeholder="Mod+Shift+E"/>
+						<HBox Spacing="6">
+							<Spacer Slot.Fill="1"/>
+							<Button Name="set.panel.save" Style="Primary">Save Panel</Button>
+						</HBox>
+					</VBox>
+				</HBox>
+			</VBox>
+		</Switcher>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="8">
+		<Label Name="set.file" Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+		<Button Name="set.open.file" Style="Flat">Open editor.toml</Button>
+	</HBox>
+</VBox>

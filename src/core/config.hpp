@@ -32,6 +32,11 @@ struct Config {
 	bool use_spaces = false;
 	bool line_numbers = true;
 	bool word_wrap = false;
+	// on save: the language server formats the file, trailing spaces go, the file ends with a newline
+	bool format_on_save = false;
+	bool trim_trailing_whitespace = false;
+	bool insert_final_newline = false;
+	float ui_scale = 1.0f; // [ui] scale: the whole interface (Rset_ui_scale)
 	float font_size = 14.0f;
 	float zoom = 1.0f;
 	KeymapMode keymap = KeymapMode::Default;

@@ -90,7 +90,12 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "use_spaces") use_spaces = as_bool(value);
 			else if (key == "line_numbers") line_numbers = as_bool(value);
 			else if (key == "word_wrap") word_wrap = as_bool(value);
+			else if (key == "format_on_save") format_on_save = as_bool(value);
+			else if (key == "trim_trailing_whitespace") trim_trailing_whitespace = as_bool(value);
+			else if (key == "insert_final_newline") insert_final_newline = as_bool(value);
 			else if (key == "keymap_mode") keymap = value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default;
+		} else if (section == "ui") {
+			if (key == "scale") ui_scale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.5f, 3.0f);
 		} else if (section == "font") {
 			if (key == "size") font_size = std::max(6.0f, static_cast<float>(std::atof(value.c_str())));
 			else if (key == "path") font_path = value;

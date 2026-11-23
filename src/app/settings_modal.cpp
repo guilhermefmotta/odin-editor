@@ -1,0 +1,531 @@
+#include "app/settings_modal.hpp"
+
+#include "app/editor_app.hpp"
+#include "core/files.hpp"
+#include "core/modal_panel.hpp"
+#include "core/raven.hpp"
+#include "core/toml_edit.hpp"
+#include "editor/document_manager.hpp"
+#include "editor/keymap.hpp"
+#include "panels/claude_integration.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+
+namespace ed {
+
+namespace {
+
+// the code shown under the theme list: names of every kind, so the colors can be compared
+constexpr const char* kPreview = R"(// a preview of the theme
+import { useState } from "react";
+
+const MAX_ITEMS = 42;
+
+export function Counter({ title, onSave }: Props) {
+	const [count, setCount] = useState(0);
+	const label = title.toUpperCase();
+	return <Button onClick={() => onSave(count + 1)}>{label}: {count}</Button>;
+}
+)";
+
+// "node C:/x/a.js --flag" or one argument per line -> argv (quotes group words)
+std::vector<std::string> split_words(std::string_view text) {
+	std::vector<std::string> out;
+	std::string word;
+	bool quoted = false, has = false;
+	for (char c : text) {
+		if (c == '"') {
+			quoted = !quoted;
+			has = true;
+			continue;
+		}
+		if (!quoted && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
+			if (has) out.push_back(word);
+			word.clear();
+			has = false;
+			continue;
+		}
+		word += c;
+		has = true;
+	}
+	if (has) out.push_back(word);
+	return out;
+}
+
+std::string join_words(const std::vector<std::string>& words) {
+	std::string out;
+	for (const std::string& w : words) {
+		if (!out.empty()) out += ' ';
+		out += w.find(' ') != std::string::npos ? "\"" + w + "\"" : w;
+	}
+	return out;
+}
+
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Files & search", "Review / git", "Claude", "Panels" };
+
+} // namespace
+
+SettingsModal::SettingsModal(EditorApp& app, Rid overlay) : app_(app) {
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Settings", "settings", "settings.content");
+	modal_->on_close = [this] { restore_theme(); };
+}
+
+SettingsModal::~SettingsModal() { *alive_ = false; }
+
+Rid SettingsModal::find(const char* name) const { return root_ == R_INVALID_ID ? R_INVALID_ID : Rwidget_find(root_, name); }
+
+bool SettingsModal::build() {
+	if (root_ != R_INVALID_ID) return true;
+	const std::string path = files::generic(app_.ui_dir() / "panels" / "settings.xml");
+	root_ = Rwidget_create_from_xml_file(path.c_str());
+	if (root_ == R_INVALID_ID) return false;
+	Rwidget_add_child(modal_->content(), root_);
+	Rslot_set_fill(root_, 1.0f);
+	sections_ = find("set.sections");
+	pages_ = find("set.pages");
+	themes_ = find("set.themes");
+	panels_ = find("set.panels");
+	for (const char* s : kSections) Rlist_view_add_item(sections_, s);
+	Rlist_view_set_selection_changed_callback(sections_, &SettingsModal::on_section, this);
+	Rlist_view_set_selection_changed_callback(themes_, &SettingsModal::on_theme, this);
+	Rlist_view_set_selection_changed_callback(panels_, &SettingsModal::on_panel, this);
+
+	bind_button("set.tab2", kTab2);
+	bind_button("set.tab4", kTab4);
+	bind_button("set.tab8", kTab8);
+	bind_spin("set.tab", kTab, 1, 16, 1, 0);
+	bind_combo("set.indent", kIndent, { "Spaces", "Tabs" });
+	bind_check("set.numbers", kNumbers);
+	bind_check("set.wrap", kWrap);
+	bind_check("set.format", kFormat);
+	bind_check("set.trim", kTrim);
+	bind_check("set.newline", kNewline);
+	bind_button("set.theme.apply", kThemeApply);
+	bind_button("set.theme.cancel", kThemeCancel);
+	bind_button("set.font.browse", kFontBrowse);
+	bind_button("set.font.default", kFontDefault);
+	Rtext_input_set_committed_callback(find("set.font"), &SettingsModal::on_font_committed, this);
+	bind_spin("set.size", kSize, 8, 32, 1, 0);
+	bind_spin("set.scale", kScale, 0.75, 2.0, 0.05, 2);
+	bind_combo("set.keymap", kKeymap, { "Default", "Vim", "Emacs" });
+	bind_spin("set.maxfile", kMaxFile, 64, 1024 * 1024, 1024, 0);
+	bind_spin("set.maxindex", kMaxIndex, 1000, 5000000, 10000, 0);
+	bind_button("set.bases.save", kBasesSave);
+	bind_check("set.claude.explorer", kClaudeExplorer);
+	bind_check("set.claude.panel", kClaudePanel);
+	bind_button("set.claude.install", kClaudeInstall);
+	bind_button("set.claude.uninstall", kClaudeUninstall);
+	bind_button("set.panel.add", kPanelAdd);
+	bind_button("set.panel.remove", kPanelRemove);
+	bind_button("set.panel.save", kPanelSave);
+	bind_button("set.open.file", kOpenFile);
+
+	// the theme preview: a read-only editor with the code font and its colors
+	preview_ = Rtext_editor_create(kPreview);
+	Rtext_editor_set_read_only(preview_, R_TRUE);
+	Rtext_editor_set_language(preview_, "TypeScript");
+	Rtext_editor_set_completion(preview_, R_FALSE);
+	if (const Rid holder = find("set.preview"); holder != R_INVALID_ID) {
+		Rwidget_add_child(holder, preview_);
+		Rslot_set_fill(preview_, 1.0f);
+	}
+	// the review bases: one per line
+	bases_ = Rtext_editor_create(nullptr);
+	Rtext_editor_set_line_numbers(bases_, R_FALSE);
+	Rtext_editor_set_completion(bases_, R_FALSE);
+	if (const Rid holder = find("set.bases"); holder != R_INVALID_ID) {
+		Rwidget_add_child(holder, bases_);
+		Rslot_set_fill(bases_, 1.0f);
+	}
+	Rlist_view_set_selected(sections_, 0);
+	return true;
+}
+
+void SettingsModal::bind_button(const char* name, Field field) {
+	const Rid b = find(name);
+	if (b == R_INVALID_ID) return;
+	bindings_.push_back({ this, field });
+	Rbutton_set_clicked_callback(b, &SettingsModal::on_button, &bindings_.back());
+}
+
+void SettingsModal::bind_check(const char* name, Field field) {
+	const Rid c = find(name);
+	if (c == R_INVALID_ID) return;
+	bindings_.push_back({ this, field });
+	Rcheckbox_set_changed_callback(c, &SettingsModal::on_check, &bindings_.back());
+}
+
+void SettingsModal::bind_spin(const char* name, Field field, double min, double max, double step, int decimals) {
+	const Rid s = find(name);
+	if (s == R_INVALID_ID) return;
+	Rspin_box_set_range(s, min, max);
+	Rspin_box_set_step(s, step);
+	Rspin_box_set_decimals(s, decimals);
+	bindings_.push_back({ this, field });
+	Rspin_box_set_changed_callback(s, &SettingsModal::on_spin, &bindings_.back());
+}
+
+void SettingsModal::bind_combo(const char* name, Field field, std::initializer_list<const char*> items) {
+	const Rid c = find(name);
+	if (c == R_INVALID_ID) return;
+	for (const char* item : items) Rcombo_box_add_item(c, item);
+	bindings_.push_back({ this, field });
+	Rcombo_box_set_changed_callback(c, &SettingsModal::on_combo, &bindings_.back());
+}
+
+void SettingsModal::open() {
+	if (!build()) return;
+	theme_before_ = app_.config().theme;
+	fill();
+	modal_->open();
+}
+
+void SettingsModal::fill() {
+	const Config& c = app_.config();
+	filling_ = true;
+	Rspin_box_set_value(find("set.tab"), c.tab_size);
+	Rcombo_box_set_selected(find("set.indent"), c.use_spaces ? 0 : 1);
+	Rcheckbox_set_checked(find("set.numbers"), c.line_numbers);
+	Rcheckbox_set_checked(find("set.wrap"), c.word_wrap);
+	Rcheckbox_set_checked(find("set.format"), c.format_on_save);
+	Rcheckbox_set_checked(find("set.trim"), c.trim_trailing_whitespace);
+	Rcheckbox_set_checked(find("set.newline"), c.insert_final_newline);
+	Rtext_input_set_text(find("set.font"), c.font_path.c_str());
+	Rspin_box_set_value(find("set.size"), c.font_size);
+	Rspin_box_set_value(find("set.scale"), c.ui_scale);
+	Rcombo_box_set_selected(find("set.keymap"), static_cast<int>(c.keymap));
+	Rspin_box_set_value(find("set.maxfile"), c.max_file_size_kb);
+	Rspin_box_set_value(find("set.maxindex"), c.max_index_entries);
+	std::string bases;
+	for (const std::string& b : c.review_base_branches) bases += b + "\n";
+	Rtext_editor_set_text(bases_, bases.c_str());
+	Rcheckbox_set_checked(find("set.claude.explorer"), c.claude_show_in_explorer);
+	Rcheckbox_set_checked(find("set.claude.panel"), c.claude_integration_panel);
+	// the themes: every named one (Obsidian Glass and Raven's looks)
+	Rlist_view_clear_items(themes_);
+	theme_names_.clear();
+	int selected = -1;
+	for (int i = 0; i < Rtheme_get_count(); ++i) {
+		const char* name = Rtheme_get_name_at(i);
+		if (!name || !*name) continue;
+		if (c.theme == name) selected = static_cast<int>(theme_names_.size());
+		theme_names_.emplace_back(name);
+		Rlist_view_add_item(themes_, name);
+	}
+	if (selected >= 0) Rlist_view_set_selected(themes_, selected);
+	if (preview_ != R_INVALID_ID && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(preview_, app_.code_font(), c.font_size);
+	fill_panels();
+	refresh_integration();
+	set_text(find("set.file"), "Saved to " + files::generic(Config::user_file()));
+	// what the workspace's own editor.toml sets wins over the user file
+	std::string overridden;
+	const fs::path workspace_file = app_.workspace().folder().empty() ? fs::path() : app_.workspace().folder() / "editor.toml";
+	if (std::string text; !workspace_file.empty() && files::read(workspace_file, text)) {
+		for (const std::string& key : toml_edit::keys(text)) overridden += (overridden.empty() ? "" : ", ") + key;
+	}
+	set_visible(find("set.override"), !overridden.empty());
+	if (!overridden.empty()) set_text(find("set.override"), "This workspace's editor.toml sets " + overridden + ": it wins over the values here.");
+	filling_ = false;
+}
+
+void SettingsModal::fill_panels() {
+	Rlist_view_clear_items(panels_);
+	for (const PanelConfig& p : app_.config().panels) Rlist_view_add_item(panels_, (p.title.empty() ? p.id : p.title).c_str());
+	show_panel(app_.config().panels.empty() ? -1 : std::clamp(panel_index_, 0, static_cast<int>(app_.config().panels.size()) - 1));
+}
+
+void SettingsModal::show_panel(int index) {
+	panel_index_ = index;
+	const auto& panels = app_.config().panels;
+	const PanelConfig empty{};
+	const PanelConfig& p = index >= 0 && index < static_cast<int>(panels.size()) ? panels[static_cast<size_t>(index)] : empty;
+	Rtext_input_set_text(find("set.panel.id"), p.id.c_str());
+	Rtext_input_set_text(find("set.panel.title"), p.title.c_str());
+	Rtext_input_set_text(find("set.panel.source"), p.source.c_str());
+	Rtext_input_set_text(find("set.panel.action"), join_words(p.action).c_str());
+	Rtext_input_set_text(find("set.panel.shortcut"), p.shortcut.c_str());
+	if (index >= 0) Rlist_view_set_selected(panels_, index);
+}
+
+void SettingsModal::refresh_integration() {
+	const panels::IntegrationState state = panels::load_integration_state();
+	set_text(find("set.claude.state"), state.installed ? "Integration: installed" : "Integration: not installed");
+}
+
+void SettingsModal::write(std::string_view section, std::string_view key, const std::string& literal) {
+	const fs::path path = Config::user_file();
+	Config::write_default(app_.config()); // the file exists from here on (never overwritten)
+	std::string text;
+	files::read(path, text);
+	files::write(path, toml_edit::set(std::move(text), section, key, literal));
+}
+
+void SettingsModal::write_panels() {
+	std::vector<std::string> blocks;
+	for (const PanelConfig& p : app_.config().panels) {
+		if (p.id.empty()) continue;
+		std::string b = "id = " + toml_edit::quote(p.id) + "\n";
+		if (!p.title.empty()) b += "title = " + toml_edit::quote(p.title) + "\n";
+		if (!p.source.empty()) b += "source = " + toml_edit::quote(p.source) + "\n";
+		if (!p.action.empty()) b += "action = " + toml_edit::string_array(p.action) + "\n";
+		if (!p.shortcut.empty()) b += "shortcut = " + toml_edit::quote(p.shortcut) + "\n";
+		blocks.push_back(std::move(b));
+	}
+	const fs::path path = Config::user_file();
+	Config::write_default(app_.config());
+	std::string text;
+	files::read(path, text);
+	files::write(path, toml_edit::set_table_array(std::move(text), "panels", blocks));
+	app_.commands().run("panels.refresh");
+}
+
+void SettingsModal::apply_editor_options() {
+	app_.docs().apply_options();
+	app_.refresh_chrome();
+}
+
+void SettingsModal::preview_theme(int index) {
+	if (index < 0 || index >= static_cast<int>(theme_names_.size())) return;
+	Rtheme_use(theme_names_[static_cast<size_t>(index)].c_str());
+}
+
+void SettingsModal::restore_theme() {
+	// a theme browsed but not applied goes back to the one in use
+	if (!theme_before_.empty() && app_.config().theme == theme_before_) Rtheme_use(theme_before_.c_str());
+}
+
+void SettingsModal::set_font(const std::string& path) {
+	Config& c = app_.config();
+	Rid font = R_INVALID_ID;
+	if (path.empty()) {
+		font = Rfont_create_from_file(files::generic(app_.ui_dir() / "fonts" / "FiraCode-Regular.ttf").c_str());
+	} else {
+		std::error_code error;
+		if (!fs::exists(path, error)) {
+			app_.status("No font file at {}", path);
+			return;
+		}
+		font = Rfont_create_from_file(path.c_str());
+	}
+	if (font == R_INVALID_ID) {
+		app_.status("Cannot read the font {}", path);
+		return;
+	}
+	c.font_path = path;
+	app_.docs().set_code_font(font);
+	Rtext_editor_set_font(preview_, font, c.font_size);
+	write("font", "path", toml_edit::quote(path));
+	apply_editor_options();
+}
+
+void SettingsModal::changed(Field field, double number, int checked, int index) {
+	if (filling_) return;
+	Config& c = app_.config();
+	auto set_tab = [&](int size) {
+		c.tab_size = std::clamp(size, 1, 16);
+		filling_ = true;
+		Rspin_box_set_value(find("set.tab"), c.tab_size);
+		filling_ = false;
+		write("editor", "tab_size", std::to_string(c.tab_size));
+		apply_editor_options();
+	};
+	switch (field) {
+	case kTab2: set_tab(2); break;
+	case kTab4: set_tab(4); break;
+	case kTab8: set_tab(8); break;
+	case kTab: set_tab(static_cast<int>(std::lround(number))); break;
+	case kIndent:
+		c.use_spaces = index == 0;
+		write("editor", "use_spaces", toml_edit::boolean(c.use_spaces));
+		apply_editor_options();
+		break;
+	case kNumbers:
+		c.line_numbers = checked != 0;
+		write("editor", "line_numbers", toml_edit::boolean(c.line_numbers));
+		apply_editor_options();
+		break;
+	case kWrap:
+		c.word_wrap = checked != 0;
+		write("editor", "word_wrap", toml_edit::boolean(c.word_wrap));
+		apply_editor_options();
+		break;
+	case kFormat:
+		c.format_on_save = checked != 0;
+		write("editor", "format_on_save", toml_edit::boolean(c.format_on_save));
+		break;
+	case kTrim:
+		c.trim_trailing_whitespace = checked != 0;
+		write("editor", "trim_trailing_whitespace", toml_edit::boolean(c.trim_trailing_whitespace));
+		break;
+	case kNewline:
+		c.insert_final_newline = checked != 0;
+		write("editor", "insert_final_newline", toml_edit::boolean(c.insert_final_newline));
+		break;
+	case kThemeApply: {
+		const int selected = Rlist_view_get_selected(themes_);
+		if (selected < 0 || selected >= static_cast<int>(theme_names_.size())) break;
+		c.theme = theme_names_[static_cast<size_t>(selected)];
+		theme_before_ = c.theme;
+		Rtheme_use(c.theme.c_str());
+		write("", "theme", toml_edit::quote(c.theme));
+		app_.status("Theme: {}", c.theme);
+		break;
+	}
+	case kThemeCancel:
+		Rtheme_use(theme_before_.c_str());
+		for (size_t i = 0; i < theme_names_.size(); ++i) {
+			if (theme_names_[i] == theme_before_) Rlist_view_set_selected(themes_, static_cast<int>(i));
+		}
+		break;
+	case kFontBrowse: {
+		static const RFileFilter filter{ "Fonts", "*.ttf;*.otf" };
+		RFileDialogDesc desc{};
+		desc.parent = app_.window();
+		desc.title = "Code font";
+		desc.filters = &filter;
+		desc.filter_count = 1;
+		if (const char* chosen = Rfile_dialog_open(&desc)) {
+			Rtext_input_set_text(find("set.font"), chosen);
+			set_font(chosen);
+		}
+		break;
+	}
+	case kFontDefault:
+		Rtext_input_set_text(find("set.font"), "");
+		set_font("");
+		break;
+	case kSize:
+		c.font_size = static_cast<float>(number);
+		write("font", "size", toml_edit::number(number));
+		if (app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(preview_, app_.code_font(), c.font_size);
+		apply_editor_options();
+		break;
+	case kScale:
+		c.ui_scale = static_cast<float>(number);
+		Rset_ui_scale(c.ui_scale);
+		write("ui", "scale", toml_edit::number(std::round(number * 100.0) / 100.0));
+		break;
+	case kKeymap:
+		c.keymap = static_cast<KeymapMode>(std::clamp(index, 0, 2));
+		app_.keymap().set_mode(c.keymap);
+		write("editor", "keymap_mode", toml_edit::quote(index == 1 ? "vim" : index == 2 ? "emacs" : "default"));
+		break;
+	case kMaxFile:
+		c.max_file_size_kb = static_cast<int>(std::lround(number));
+		write("performance", "max_file_size_kb", std::to_string(c.max_file_size_kb));
+		break;
+	case kMaxIndex:
+		c.max_index_entries = static_cast<int>(std::lround(number));
+		write("performance", "max_index_entries", std::to_string(c.max_index_entries));
+		break;
+	case kBasesSave: {
+		const char* text = Rtext_editor_get_text(bases_);
+		std::vector<std::string> list = split_words(text ? text : "");
+		if (list.empty()) break;
+		c.review_base_branches = list;
+		write("review", "base_branches", toml_edit::string_array(list));
+		app_.status("Review bases saved ({}).", list.size());
+		break;
+	}
+	case kClaudeExplorer:
+		c.claude_show_in_explorer = checked != 0;
+		write("claude", "show_in_explorer", toml_edit::boolean(c.claude_show_in_explorer));
+		app_.refresh_chrome();
+		break;
+	case kClaudePanel:
+		c.claude_integration_panel = checked != 0;
+		write("claude", "integration_panel", toml_edit::boolean(c.claude_integration_panel));
+		break;
+	case kClaudeInstall:
+		app_.commands().run("claude.integration.install");
+		refresh_integration();
+		break;
+	case kClaudeUninstall:
+		app_.commands().run("claude.integration.uninstall");
+		refresh_integration();
+		break;
+	case kPanelAdd:
+		c.panels.push_back(PanelConfig{ "panel" + std::to_string(c.panels.size() + 1), "New panel", "", "", {} });
+		panel_index_ = static_cast<int>(c.panels.size()) - 1;
+		fill_panels();
+		break;
+	case kPanelRemove:
+		if (panel_index_ >= 0 && panel_index_ < static_cast<int>(c.panels.size())) {
+			c.panels.erase(c.panels.begin() + panel_index_);
+			panel_index_ = std::min(panel_index_, static_cast<int>(c.panels.size()) - 1);
+			write_panels();
+			fill_panels();
+		}
+		break;
+	case kPanelSave: {
+		if (panel_index_ < 0 || panel_index_ >= static_cast<int>(c.panels.size())) break;
+		auto text_of = [this](const char* name) {
+			const char* t = Rtext_input_get_text(find(name));
+			return std::string(t ? t : "");
+		};
+		PanelConfig& p = c.panels[static_cast<size_t>(panel_index_)];
+		p.id = text_of("set.panel.id");
+		p.title = text_of("set.panel.title");
+		p.source = text_of("set.panel.source");
+		p.action = split_words(text_of("set.panel.action"));
+		p.shortcut = text_of("set.panel.shortcut");
+		if (p.id.empty()) {
+			app_.status("A panel needs an id.");
+			break;
+		}
+		write_panels();
+		fill_panels();
+		app_.status("Panel {} saved.", p.id);
+		break;
+	}
+	case kOpenFile:
+		modal_->close();
+		app_.commands().run("settings.file");
+		break;
+	}
+}
+
+void SettingsModal::on_button(Rid, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	b->self->changed(b->field, 0, 0, -1);
+}
+
+void SettingsModal::on_check(Rid, int checked, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	b->self->changed(b->field, 0, checked, -1);
+}
+
+void SettingsModal::on_spin(Rid, double value, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	b->self->changed(b->field, value, 0, -1);
+}
+
+void SettingsModal::on_combo(Rid, int index, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	b->self->changed(b->field, 0, 0, index);
+}
+
+void SettingsModal::on_section(Rid, int index, void* user_data) {
+	auto* self = static_cast<SettingsModal*>(user_data);
+	if (index >= 0) Rswitcher_set_index(self->pages_, index);
+}
+
+void SettingsModal::on_theme(Rid, int index, void* user_data) {
+	auto* self = static_cast<SettingsModal*>(user_data);
+	if (!self->filling_) self->preview_theme(index);
+}
+
+void SettingsModal::on_panel(Rid, int index, void* user_data) {
+	auto* self = static_cast<SettingsModal*>(user_data);
+	if (!self->filling_ && index >= 0) self->show_panel(index);
+}
+
+void SettingsModal::on_font_committed(Rid, const char* text, void* user_data) {
+	auto* self = static_cast<SettingsModal*>(user_data);
+	if (!self->filling_) self->set_font(text ? text : "");
+}
+
+} // namespace ed

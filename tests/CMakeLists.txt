@@ -6,6 +6,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp

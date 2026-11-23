@@ -5,6 +5,7 @@
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "core/toml_edit.hpp"
 #include "core/process.hpp"
 #include "git/git_model.hpp"
 #include "claude/agent_protocol.hpp"
@@ -1044,6 +1045,61 @@ void test_session_workspace(const ed::fs::path& dir) {
 	CHECK(session_key_of(dir / "mono.ced-workspace").empty());
 }
 
+void test_toml_edit() {
+	using namespace ed::toml_edit;
+	const std::string base =
+		"# my settings\n"
+		"theme = \"ObsidianGlass\"\n"
+		"\n"
+		"[editor]\n"
+		"tab_size = 4   # spaces\n"
+		"use_spaces = false\n"
+		"unknown_key = 1\n"
+		"\n"
+		"[[panels]]\n"
+		"id = \"a\"\n"
+		"title = \"A\"\n"
+		"\n"
+		"[font]\n"
+		"size = 14\n";
+	// replace in place, the comment stays, nothing else moves
+	std::string t = set(base, "editor", "tab_size", "2");
+	CHECK(t.find("tab_size = 2  # spaces\n") != std::string::npos);
+	CHECK(t.find("unknown_key = 1") != std::string::npos);
+	CHECK(t.find("# my settings") == 0);
+	// top-level key
+	t = set(t, "", "theme", quote("RavenDark"));
+	CHECK(t.find("theme = \"RavenDark\"") != std::string::npos);
+	// missing key: appended to its section, before the next table
+	t = set(t, "editor", "format_on_save", boolean(true));
+	const size_t fos = t.find("format_on_save = true");
+	CHECK(fos != std::string::npos && fos < t.find("[[panels]]"));
+	// keys of a [[panels]] block are not the [editor] ones
+	t = set(t, "font", "size", number(15.5));
+	CHECK(t.find("size = 15.5") != std::string::npos);
+	// missing section: appended
+	t = set(t, "review", "base_branches", string_array({ "origin/main", "origin/develop" }));
+	CHECK(t.find("[review]\nbase_branches = [\"origin/main\", \"origin/develop\"]") != std::string::npos);
+	// a value with '#' inside quotes is not a comment
+	std::string q = set("[x]\nk = \"a#b\"  # note\n", "x", "k", quote("c"));
+	CHECK(q == "[x]\nk = \"c\"  # note\n");
+	// table arrays replaced where they were
+	t = set_table_array(t, "panels", { "id = \"b\"\ntitle = \"B\"" });
+	CHECK(t.find("id = \"a\"") == std::string::npos);
+	CHECK(t.find("[[panels]]\nid = \"b\"\ntitle = \"B\"\n") != std::string::npos);
+	CHECK(t.find("[[panels]]") < t.find("[font]"));
+	t = set_table_array(t, "panels", {});
+	CHECK(t.find("[[panels]]") == std::string::npos);
+	CHECK(t.find("\n\n\n\n") == std::string::npos);
+	// keys
+	const auto k = keys(base);
+	CHECK(k.count("theme") == 1 && k.count("editor.tab_size") == 1 && k.count("font.size") == 1);
+	CHECK(k.count("panels.id") == 0 && k.count("id") == 0);
+	// empty file
+	CHECK(set("", "editor", "tab_size", "2") == "\n[editor]\ntab_size = 2\n");
+	CHECK(set("", "", "theme", quote("X")) == "theme = \"X\"\n");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1064,6 +1120,7 @@ int main() {
 	test_place_rule(dir);
 	test_panels(dir);
 	test_session_workspace(dir);
+	test_toml_edit();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

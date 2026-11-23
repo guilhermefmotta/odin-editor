@@ -41,6 +41,8 @@ public:
 
 	// after it is shown (focus a field, refresh what it shows)
 	std::function<void()> on_open;
+	// after it was closed (Esc, a click outside, its close button)
+	std::function<void()> on_close;
 
 	// from the window event hook: resize drags, Esc, clicks outside; R_TRUE when taken
 	static bool on_window_event(Rid window, const REvent& event);

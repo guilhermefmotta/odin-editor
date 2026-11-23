@@ -45,7 +45,7 @@
 						<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
 					</Border>
 					<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
-					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings (editor.toml)"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
+					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
 				</HBox>
 			</HBox>
 		</HeaderBar>

@@ -1,0 +1,85 @@
+// Settings (Mod+,): a modal over the editor with every option of editor.toml the
+// editor knows — editor, appearance (theme with a live preview, font, size, UI
+// scale), keymap, files and search, review bases, Claude, external panels.
+// A change applies at once and is written back to the user's editor.toml with
+// core/toml_edit, which keeps comments and keys the editor does not know.
+// Keys a workspace's own editor.toml sets win over the user file: they are named
+// at the top. "Open editor.toml" still opens the file in a tab.
+#pragma once
+
+#include <Raven.h>
+
+#include <deque>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ed {
+
+class EditorApp;
+class ModalPanel;
+
+class SettingsModal {
+public:
+	SettingsModal(EditorApp& app, Rid overlay);
+	~SettingsModal();
+	SettingsModal(const SettingsModal&) = delete;
+	SettingsModal& operator=(const SettingsModal&) = delete;
+
+	void open();
+
+private:
+	enum Field {
+		kTab2, kTab4, kTab8, kTab, kIndent, kNumbers, kWrap, kFormat, kTrim, kNewline,
+		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kSize, kScale,
+		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall,
+		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
+	};
+	struct Binding {
+		SettingsModal* self;
+		Field field;
+	};
+
+	bool build();
+	void fill();             // widgets from the configuration
+	void fill_panels();
+	void show_panel(int index);
+	void preview_theme(int index);
+	void restore_theme();
+	void set_font(const std::string& path);
+	void refresh_integration();
+	void changed(Field field, double number, int checked, int index);
+	// writes section.key = literal into the user's editor.toml
+	void write(std::string_view section, std::string_view key, const std::string& literal);
+	void write_panels();
+	void apply_editor_options();
+
+	Rid find(const char* name) const;
+	void bind_button(const char* name, Field field);
+	void bind_check(const char* name, Field field);
+	void bind_spin(const char* name, Field field, double min, double max, double step, int decimals);
+	void bind_combo(const char* name, Field field, std::initializer_list<const char*> items);
+
+	static void on_button(Rid button, void* user_data);
+	static void on_check(Rid checkbox, int checked, void* user_data);
+	static void on_spin(Rid spin, double value, void* user_data);
+	static void on_combo(Rid combo, int index, void* user_data);
+	static void on_section(Rid list, int index, void* user_data);
+	static void on_theme(Rid list, int index, void* user_data);
+	static void on_panel(Rid list, int index, void* user_data);
+	static void on_font_committed(Rid input, const char* text, void* user_data);
+
+	EditorApp& app_;
+	std::unique_ptr<ModalPanel> modal_;
+	Rid root_ = R_INVALID_ID, sections_ = R_INVALID_ID, pages_ = R_INVALID_ID, themes_ = R_INVALID_ID;
+	Rid preview_ = R_INVALID_ID, bases_ = R_INVALID_ID, panels_ = R_INVALID_ID;
+	std::deque<Binding> bindings_;
+	bool filling_ = false;          // widgets being set from the configuration: no write back
+	std::vector<std::string> theme_names_;
+	std::string theme_before_;      // the theme when the modal opened (Cancel goes back to it)
+	int panel_index_ = -1;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+} // namespace ed

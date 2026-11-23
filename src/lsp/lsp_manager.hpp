@@ -59,6 +59,9 @@ public:
 	bool has_server(const Document& doc) const;
 	// false when the current document's server cannot (the caller searches itself)
 	bool references();
+	// formats a document with its server (format on save); done runs after the edits (or a
+	// 1.5 s timeout). False when no server formats it (done is not called).
+	bool format_document(Document& doc, std::function<void()> done);
 	// a list of places in the modal over the editor (references, implementations...)
 	void peek(const std::string& title, const std::string& subject, std::vector<lsp::Location> locations);
 	// before a file / folder moves: the servers that want it return edits (imports,

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Every open tab, most recently used first (src/editor/open_tabs.cpp), in a modal.
+  Up / Down move, Enter switches, Mod+W or Delete closes the selected tab, Esc closes.
+-->
+<VBox Spacing="8" Slot.Padding="12,6,12,10">
+	<TextInput Name="tabs.filter" Placeholder="Filter tabs by name or folder…"/>
+	<ListView Name="tabs.list" Slot.Fill="1"/>
+	<HBox Spacing="8">
+		<Label Name="tabs.count" Class="t-cyan" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter open · Mod+W / Delete close tab · Esc</Label>
+	</HBox>
+</VBox>

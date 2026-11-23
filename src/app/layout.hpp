@@ -7,6 +7,8 @@
 
 #include "app/module.hpp"
 #include "core/modal_panel.hpp"
+#include "app/settings_modal.hpp"
+#include "editor/open_tabs.hpp"
 
 #include <Raven.h>
 
@@ -28,6 +30,9 @@ public:
 	ModalPanel& panel(ToolPanel which) { return *panels_[static_cast<size_t>(which)]; }
 	void open_panel(ToolPanel which, bool pin = false);
 	void toggle_panel(ToolPanel which);
+	// Settings (Mod+,) and Show Open Tabs (Mod+Shift+A), modals as well
+	void open_settings();
+	void open_tabs();
 
 	// the explorer panel
 	void show_explorer(bool visible);
@@ -52,6 +57,8 @@ private:
 	Rid sidebar_box_ = R_INVALID_ID, outline_panel_ = R_INVALID_ID;
 	Rid bottom_ = R_INVALID_ID, bottom_tabs_ = R_INVALID_ID;
 	std::array<std::unique_ptr<ModalPanel>, 4> panels_;
+	std::unique_ptr<SettingsModal> settings_;
+	std::unique_ptr<OpenTabs> open_tabs_;
 	bool explorer_wanted_ = true, outline_wanted_ = false; // the right outline: off (the explorer has one)
 	bool explorer_visible_ = true, outline_visible_ = true, bottom_visible_ = false;
 };

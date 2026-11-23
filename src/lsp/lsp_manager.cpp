@@ -1242,6 +1242,33 @@ void LspManager::format() {
 		});
 }
 
+bool LspManager::format_document(Document& doc, std::function<void()> done) {
+	const auto it = docs_.find(doc.editor());
+	if (it == docs_.end() || !it->second.client || it->second.client->state() != lsp::ClientState::Ready ||
+		!it->second.client->caps().formatting) return false;
+	DocState& state = it->second;
+	sync(state);
+	const Rid editor = doc.editor();
+	const bool utf8 = state.client->caps().utf8;
+	// a server that does not answer does not hold the save: done after 1.5 s at most
+	auto finished = std::make_shared<bool>(false);
+	auto finish = [finished, done] {
+		if (std::exchange(*finished, true)) return;
+		done();
+	};
+	auto timer = std::make_shared<Timer>();
+	timer->start(1.5, false, [finish, timer] { finish(); });
+	state.client->request("textDocument/formatting",
+		Json::object({ { "textDocument", text_document(state) },
+			{ "options", Json::object({ { "tabSize", app_.config().tab_size }, { "insertSpaces", app_.config().use_spaces } }) } }),
+		[this, editor, utf8, finish, timer](const Json& result, const Json& error) {
+			timer->cancel();
+			if (DocState* s = state_of(editor); s && error.is_null() && result.is_array()) apply_edits_to_document(*s->doc, result, utf8);
+			finish();
+		});
+	return true;
+}
+
 void LspManager::code_actions() {
 	DocState* state = current_state();
 	if (!state || !state->client->caps().code_action) return;

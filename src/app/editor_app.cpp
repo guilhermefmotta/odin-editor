@@ -116,7 +116,8 @@ void EditorApp::register_commands() {
 	// (an old id: the Claude sessions modal)
 	commands_.add("claude.activity", "", "", [this] { layout_->open_panel(ToolPanel::Claude); });
 	commands_.add("file.quit", "Exit", "Mod+Q", [this] { quit(); });
-	commands_.add("settings.open", "Open Settings (editor.toml)", "Mod+,", [this] {
+	commands_.add("settings.open", "Settings...", "Mod+,", [this] { layout_->open_settings(); });
+	commands_.add("settings.file", "Open Settings File (editor.toml)", "", [this] {
 		Config::write_default(config_);
 		docs_->open(Config::user_file());
 	});

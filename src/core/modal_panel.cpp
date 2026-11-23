@@ -129,6 +129,7 @@ void ModalPanel::close() {
 	set_visible(box_, false);
 	if (usable(focus_back_)) Rwidget_focus(focus_back_);
 	focus_back_ = R_INVALID_ID;
+	if (on_close) on_close();
 }
 
 void ModalPanel::toggle() {
