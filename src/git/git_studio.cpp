@@ -263,7 +263,7 @@ void GitStudio::open_branch_picker() {
 	int width = 0, height = 0;
 	Rwindow_get_size(app_.window(), &width, &height);
 	Rpopup_open(app_.window(), branches_popup_, static_cast<float>(width) * 0.5f - 180.0f, 90.0f, nullptr, nullptr);
-	branches_drag_->restore();
+	branches_drag_->reset();
 	Rwidget_focus(branches_filter_);
 }
 

@@ -260,7 +260,7 @@ void Palette::place() {
 	const float y = std::max(16.0f, static_cast<float>(height) * 0.08f);
 	if (open_) return;
 	Rpopup_open(app_.window(), root_, x, y, &Palette::on_closed, this);
-	if (drag_) drag_->restore(); // where it was dragged to last time
+	if (drag_) drag_->reset(); // always where place() puts it: the middle of the window
 	open_ = true;
 }
 

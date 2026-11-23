@@ -98,7 +98,7 @@ void LocationPeek::show(const std::string& title, const std::string& subject, st
 	if (Document* doc = app_.docs().current()) return_focus_ = doc->editor();
 	fill();
 	set_visible(box_, true);
-	drag_->restore();
+	drag_->reset();
 	visible_ = true;
 	Rwidget_focus(filter_);
 }

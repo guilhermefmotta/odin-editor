@@ -42,6 +42,8 @@ public:
 	void restore();
 	// Back to where the layout puts it.
 	void reset();
+	// Where reset() puts an overlay panel from now on.
+	void set_home(Home home) { home_ = home; }
 
 	// From the window event hook: R_TRUE when the event belongs to a drag.
 	static bool on_window_event(const REvent& event);

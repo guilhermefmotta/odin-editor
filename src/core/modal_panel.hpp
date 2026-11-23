@@ -52,6 +52,7 @@ private:
 	bool contains(Rid widget) const;
 	void raise();
 	void apply_size();
+	void center_in_window();
 	static void on_button(Rid button, void* user_data);
 	static int on_grip_event(Rid grip, const REvent* event, void* user_data);
 

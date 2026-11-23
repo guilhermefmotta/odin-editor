@@ -86,15 +86,37 @@ void ModalPanel::apply_size() {
 	Rwidget_get_rect(overlay_, &ox, &oy, &ow, &oh);
 	if (!sized_ && ow > 0.0f) {
 		// first time: most of the editor area, never huge on a wide screen
-		width_ = std::min(ow * 0.78f, 1180.0f);
-		height_ = std::min(oh * 0.82f, 860.0f);
+		int ww = 0, wh = 0;
+		Rwindow_get_size(Rwidget_get_window(box_), &ww, &wh);
+		const float base_w = ww > 0 ? static_cast<float>(ww) : ow, base_h = wh > 0 ? static_cast<float>(wh) : oh;
+		width_ = std::min(base_w * 0.7f, 1180.0f);
+		// narrow enough to sit in the middle of the window without crossing the sidebar
+		if (ww > 0) width_ = std::min(width_, std::max(640.0f, static_cast<float>(ww) - 2.0f * (ox + 8.0f)));
+		height_ = std::min(base_h * 0.75f, 860.0f);
 		sized_ = true;
 	}
 	if (ow > 0.0f) {
 		width_ = std::clamp(width_, std::min(kMinWidth, ow), std::max(kMinWidth, ow - 16.0f));
-		height_ = std::clamp(height_, std::min(kMinHeight, oh), std::max(kMinHeight, oh - kTop - 8.0f));
+		height_ = std::clamp(height_, std::min(kMinHeight, oh), std::max(kMinHeight, oh - 16.0f));
 	}
 	if (width_ > 0.0f && height_ > 0.0f) Rwidget_set_size(box_, width_, height_);
+}
+
+void ModalPanel::center_in_window() {
+	float ox = 0, oy = 0, ow = 0, oh = 0;
+	Rwidget_get_rect(overlay_, &ox, &oy, &ow, &oh);
+	int ww = 0, wh = 0;
+	Rwindow_get_size(Rwidget_get_window(box_), &ww, &wh);
+	if (ow <= 0.0f || ww <= 0 || width_ <= 0.0f || height_ <= 0.0f) return;
+	// the window's middle, in the overlay's coordinates, kept inside the overlay
+	float left = (static_cast<float>(ww) - width_) * 0.5f - ox;
+	float top = (static_cast<float>(wh) - height_) * 0.5f - oy;
+	// too wide for the window's middle (sidebar open, small window): the editor area's middle
+	if (left < 8.0f || left + width_ > ow - 8.0f) left = (ow - width_) * 0.5f;
+	left = std::max(0.0f, left);
+	top = std::clamp(top, 8.0f, std::max(8.0f, oh - height_ - 8.0f));
+	drag_->set_home(Draggable::Home{ R_HALIGN_LEFT, R_VALIGN_TOP, left, top, 0.0f, 0.0f });
+	drag_->reset();
 }
 
 void ModalPanel::raise() {
@@ -113,12 +135,16 @@ void ModalPanel::open(bool pin) {
 		const Rid focused = Rwindow_get_focused_widget(Rwidget_get_window(box_));
 		focus_back_ = contains(focused) ? R_INVALID_ID : focused;
 	}
+	const bool was_visible = visible_;
 	if (pin) set_pinned(true);
 	apply_size();
 	raise();
 	set_visible(box_, true);
 	visible_ = true;
-	drag_->restore();
+	// an unpinned panel always opens in the middle of the WINDOW (not of the editor area, not
+	// where it was dragged last time); a pinned one stays where it was put
+	if (pinned_ && was_visible) drag_->restore();
+	else center_in_window();
 	if (on_open) on_open();
 }
 
