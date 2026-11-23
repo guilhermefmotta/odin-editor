@@ -1,10 +1,10 @@
 // The explorer page of the sidebar: stacked sections in a vertical splitter,
 // each resizable and collapsible to its header row (ui/workspace.xml, sb.explorer):
 //   FILE EXPLORER     the workspace's folders (lazy tree from the file index)
-//   AI SESSIONS       what the Claude sessions of this workspace work in outside
-//                     its folders: worktrees, other repositories, "Outside git"
-//   OUTLINE / SYMBOLS the current file's symbols (filled by Outline)
-// Both trees are FileTreeView with a source of their own. A collapsed section
+//   PLACES            the repository checkouts and worktrees the Claude sessions
+//                     work in (one row each, named by branch); a click shows it in Changes
+//   AI SESSIONS       the Claude sessions of this workspace (a click opens the session)
+//   OUTLINE / SYMBOLS the current file's symbols (filled by Outline) A collapsed section
 // leaves the splitter and its header waits in the strip under it; collapsed
 // state and sizes are kept per workspace (the session).
 #pragma once
@@ -16,6 +16,7 @@
 #include <Raven.h>
 
 #include <array>
+#include <deque>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -39,7 +40,7 @@ public:
 		const auto it = git_.find(relative);
 		return it == git_.end() ? 0 : it->second;
 	}
-	// the AI SESSIONS section again (the projects the sessions work in changed)
+	// PLACES and AI SESSIONS again (what the sessions work in, their state, changed)
 	void refresh_claude();
 
 	// Sections other modules add (external panels): `content` under a header row with
@@ -57,9 +58,7 @@ public:
 
 private:
 	class WorkspaceSource;
-	class AiSource;
-	enum Section { kFiles, kAi, kOutline, kSections };
-	enum AiKind { kAiProject = 1, kAiOutside, kAiDir, kAiFile };
+	enum Section { kFiles, kPlaces, kAi, kOutline, kSections };
 	struct SectionUi {
 		const char* id;    // "files", "ai", "outline"
 		const char* title; // "FILE EXPLORER"
@@ -82,17 +81,31 @@ private:
 	void rename_selected();
 	void delete_selected();
 	void open_context_menu(float x, float y);
-	void open_ai_menu(const TreeRow& row, float x, float y);
+	void open_place_menu(size_t index, float x, float y);
+	void refresh_places();
+	void refresh_sessions();
+	static void on_place_clicked(Rid button, void* user_data);
+	static int on_place_event(Rid row, const REvent* event, void* user_data);
+	static void on_session_clicked(Rid button, void* user_data);
 	// the selected row of either tree, and its file on disk
 	const TreeRow* selected() const;
 	static void on_filter_changed(Rid input, const char* text, void* user_data);
 
 	std::unique_ptr<WorkspaceSource> files_source_;
-	std::unique_ptr<AiSource> ai_source_;
-	std::unique_ptr<FileTreeView> files_, ai_;
+	std::unique_ptr<FileTreeView> files_;
+	// PLACES / AI SESSIONS rows: what a click acts on
+	struct RowBinding {
+		Explorer* self;
+		size_t index;    // the place (working_projects) / the session row
+		std::string key; // the session's key
+	};
+	std::deque<RowBinding> place_bindings_, session_bindings_;
+	Rid places_list_ = R_INVALID_ID, sessions_list_ = R_INVALID_ID;
+	size_t places_count_ = 0, sessions_count_ = 0;
 	std::array<SectionUi, kSections> sections_{ {
 		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
-		{ "ai", "AI SESSIONS", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
+		{ "places", "PLACES", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
+		{ "ai", "AI SESSIONS" },
 		{ "outline", "OUTLINE / SYMBOLS" },
 	} };
 	struct ExtraSection {
@@ -106,7 +119,7 @@ private:
 	Rid splitter_ = R_INVALID_ID, strip_ = R_INVALID_ID;
 	Rid filter_ = R_INVALID_ID, root_label_ = R_INVALID_ID, branch_label_ = R_INVALID_ID;
 	Rid menu_ = R_INVALID_ID, ai_menu_ = R_INVALID_ID;
-	int ai_target_ = -1; // the project the AI SESSIONS menu acts on
+	int ai_target_ = -1; // the place the PLACES menu acts on
 	const FileTreeView* last_focus_ = nullptr; // the tree a command acts on
 	std::unordered_map<std::string, char> git_;
 	std::string filter_text_;

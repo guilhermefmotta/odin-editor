@@ -44,6 +44,8 @@ public:
 		fs::path root; // empty: files outside any repository
 		std::string name, branch, base, error;
 		std::string base_label; // "origin/develop @ 1a2b3c4": what the branch is compared with
+		std::string repo;      // the repository's name (a worktree: its main checkout's folder)
+		std::string head;      // HEAD's short sha (a detached HEAD is named after it)
 		bool own = false;      // the session's own repository
 		bool worktree = false; // a linked worktree (git worktree add)
 		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
@@ -55,6 +57,11 @@ public:
 	AgentView& operator=(const AgentView&) = delete;
 
 	const std::string& key() const { return key_; }
+	// Changes shows this place only (unless "all" is on): a repository / worktree root, or
+	// "Outside git" when `outside`; an empty root goes back to the session's own place
+	void select_place(const fs::path& root, bool outside = false);
+	// reviewed and listed files of a changes group (tests hidden when "Hide tests" is on)
+	std::pair<int, int> reviewed_of(size_t group) const;
 	AgentSession& session() { return *session_; }
 	bool valid() const;
 	// shows the tab (adding it to the active pane when it is not in one)
@@ -139,7 +146,13 @@ private:
 	bool refreshing_ = false, refresh_again_ = false;
 	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
-	Rid tests_button_ = R_INVALID_ID;
+	Rid tests_button_ = R_INVALID_ID, all_button_ = R_INVALID_ID;
+	// the place Changes shows (PLACES in the explorer, else the session's own); "" = its own
+	fs::path selected_place_;
+	bool selected_outside_ = false; // "Outside git" picked
+	std::string tab_title() const;
+	size_t picked_group() const;
+	void update_tab_title();
 };
 
 } // namespace claude

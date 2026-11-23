@@ -745,6 +745,94 @@ void test_review(const ed::fs::path& dir) {
 }
 
 
+void test_places(const ed::fs::path& dir) {
+	using namespace ed::claude;
+	namespace fs = ed::fs;
+	// labels: the branch first, cut in the middle; the repository, the kind and the base under it
+	const std::string long_branch = "fix/CLOUD-48434-make-the-very-long-branch-name-fit-integration";
+	const std::string cut = middle_ellipsis(long_branch, 32);
+	CHECK(cut.starts_with("fix/CLOUD-48434") && cut.ends_with("integration") && cut.find("\xE2\x80\xA6") != std::string::npos);
+	CHECK(middle_ellipsis("fix/a", 24) == "fix/a");
+	CHECK(middle_ellipsis("\xC3\xA1\xC3\xA9\xC3\xAD\xC3\xB3\xC3\xBA\xC3\xA7", 4) == "\xC3\xA1\xC3\xA9\xE2\x80\xA6\xC3\xA7"); // UTF-8 safe
+	PlaceLabel wt = place_label("fix/CLOUD-48434", "1a2b3c4d", "api", true, "origin/develop @ 7dd0f51");
+	CHECK(wt.title == "fix/CLOUD-48434" && wt.detail == "api \xC2\xB7 worktree \xC2\xB7 vs origin/develop" && !wt.main_checkout);
+	PlaceLabel main = place_label("develop", "", "api", false, "");
+	CHECK(main.title == "develop" && main.detail == "api \xC2\xB7 main checkout" && main.main_checkout);
+	CHECK(place_label("HEAD", "1a2b3c4d9", "api", true, "").title == "1a2b3c4"); // detached: its sha
+	// never places: the home folder (dotfiles repository) and the roots of drives
+	CHECK(never_a_place("/home/me", "/home/me") && never_a_place("/home/me/", "/home/me"));
+	CHECK(never_a_place("/", "/home/me") && never_a_place("C:/", "C:/Users/g") && never_a_place("C:", "C:/Users/g"));
+	CHECK(!never_a_place("/home/me/dev/api", "/home/me") && !never_a_place("C:/Users/g/worktrees/x", "C:/Users/g"));
+	// a dotfiles home repository holding a "worktrees" folder (no .git) of worktrees, and two repositories
+	auto git = [](const fs::path& at, std::vector<std::string> args) {
+		args.insert(args.begin(), "git");
+		std::string out = ed::Process::run(args, at).out;
+		while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+		return out;
+	};
+	auto commit = [&](const fs::path& repo, const std::string& file, const std::string& text) {
+		ed::files::write(repo / file, text);
+		git(repo, { "add", "-A" });
+		git(repo, { "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", file });
+	};
+	const fs::path home = dir / "home";
+	fs::create_directories(home / "dev" / "api");
+	fs::create_directories(home / "dev" / "web");
+	git(home, { "init", "-q" });
+	commit(home, ".bashrc", "x\n");
+	for (const char* name : { "api", "web" }) {
+		const fs::path r = home / "dev" / name;
+		git(r, { "init", "-q" });
+		commit(r, "a.txt", "1\n");
+	}
+	fs::create_directories(home / "worktrees");
+	git(home / "dev" / "api", { "worktree", "add", "-q", (home / "worktrees" / "api-fix").string(), "-b", "fix/CLOUD-48434" });
+	commit(home / "worktrees" / "api-fix", "b.txt", "1\n2\n");
+	ed::files::write(home / "worktrees" / "api-fix" / "new.txt", "n\n");
+	ed::files::write(home / "dev" / "web" / "a.txt", "1\n2\n3\n");
+	CHECK(has_own_git(home / "worktrees" / "api-fix") && has_own_git(home / "dev" / "api") && !has_own_git(home / "worktrees"));
+	// places resolve like the Changes pane: never the home repository; a folder only lying under a
+	// repository does not make it a place
+	auto top = [&](const fs::path& d) {
+		const std::string t = git(d, { "rev-parse", "--show-toplevel" });
+		const fs::path root = t.empty() ? fs::path() : fs::path(t);
+		return root.empty() || never_a_place(root, home) ? fs::path() : root;
+	};
+	auto counts = [&](const fs::path& root, const fs::path& d) {
+		if (ed::files::same_path(root, d)) return true;
+		const std::string rel = ed::files::relative_to(d, root);
+		return ed::Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD:" + rel }, root).exit_code == 0;
+	};
+	std::vector<TouchedPath> touched = {
+		{ home / "worktrees", true },                         // cd ~/worktrees
+		{ home / "worktrees" / "api-fix" / "b.txt", false },  // edits in the worktree
+		{ home / "dev" / "web" / "a.txt", false },            // and in another repository
+	};
+	const auto groups = group_by_root(touched, top, counts);
+	CHECK(groups.size() == 2);
+	bool worktree_place = false, web_place = false, home_place = false;
+	for (const TouchedGroup& g : groups) {
+		worktree_place = worktree_place || ed::files::same_path(g.root, fs::weakly_canonical(home / "worktrees" / "api-fix"));
+		web_place = web_place || ed::files::same_path(g.root, fs::weakly_canonical(home / "dev" / "web"));
+		home_place = home_place || ed::files::same_path(g.root, fs::weakly_canonical(home));
+	}
+	CHECK(worktree_place && web_place && !home_place);
+	// a parent repository never counts the files of a nested repository / worktree as its own,
+	// even listed one by one (git did not recognize it)
+	std::vector<ReviewFile> listed;
+	for (const char* p : { "worktrees/api-fix/new.txt", "worktrees/api-fix/b.txt", "dev/web/a.txt", "notes.txt" }) {
+		ReviewFile f;
+		f.path = p;
+		f.status = '?';
+		listed.push_back(f);
+	}
+	drop_nested_repos(home, listed);
+	CHECK(listed.size() == 1 && !listed.empty() && listed[0].path == "notes.txt");
+	// the real diffs: the worktree's branch (+2 b.txt, +1 new.txt untracked) and web (+2)
+	CHECK(git(home / "worktrees" / "api-fix", { "diff", "--numstat", "HEAD~1" }) == "2\t0\tb.txt");
+	CHECK(git(home / "dev" / "web", { "diff", "--numstat" }) == "2\t0\ta.txt");
+}
+
 void test_panels(const ed::fs::path& dir) {
 	using namespace ed::panels;
 	// a valid panel, every field
@@ -841,6 +929,7 @@ int main() {
 	test_syntax_tokenize();
 	test_file_index(dir);
 	test_review(dir);
+	test_places(dir);
 	test_panels(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);

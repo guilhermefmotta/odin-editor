@@ -154,7 +154,31 @@ struct TouchedGroup {
 	fs::path root;
 	std::vector<fs::path> files; // the files touched there (absolute)
 };
-std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched, const std::function<fs::path(const fs::path& dir)>& toplevel_of);
+// dir_counts(root, dir): a folder a command ran in makes `root` a place only when the folder is
+// a part of it (tracked there); a folder that only lies under it (a "worktrees" folder in a
+// dotfiles repository of the home folder) does not. Unset: every folder counts.
+std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched, const std::function<fs::path(const fs::path& dir)>& toplevel_of,
+	const std::function<bool(const fs::path& root, const fs::path& dir)>& dir_counts = {});
+
+// ---- places: the repository checkouts and worktrees a session works in ----
+// a folder that is never a place even when git says it is a repository's top: the home
+// folder (a dotfiles repository) and the root of a drive / of the file system
+bool never_a_place(const fs::path& dir, const fs::path& home);
+// the folder has a .git of its own at its top (a folder: a checkout; a file: a worktree / submodule)
+bool has_own_git(const fs::path& dir);
+// files of `root` that lie in a nested repository or worktree (a folder under root with a .git
+// of its own) are not root's: drops them. Paths relative to root, '/' or '\\' separators.
+void drop_nested_repos(const fs::path& root, std::vector<ReviewFile>& files);
+// "fix/CLOUD-48434-…-integration" cut in the middle (UTF-8 safe), never at the end
+std::string middle_ellipsis(std::string_view text, size_t max_chars);
+// how a place reads: its branch first ("fix/CLOUD-48434"; detached HEAD: the short sha),
+// then "<repo> · worktree · vs origin/develop" (or "main checkout")
+struct PlaceLabel {
+	std::string title, detail;
+	bool main_checkout = false; // gets the "principal" badge
+};
+PlaceLabel place_label(const std::string& branch, const std::string& head, const std::string& repo, bool worktree, const std::string& base_label,
+	size_t max_title = 34);
 
 // repository root above dir (a .git folder or file), dir itself when none
 fs::path find_repo_root(const fs::path& dir);

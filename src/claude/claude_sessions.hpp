@@ -62,6 +62,8 @@ public:
 	struct WorkingProject {
 		fs::path root;                    // empty: "Outside git"
 		std::string name, branch;
+		std::string repo, head, base_label; // its label: branch, then "<repo> · worktree · vs <base>"
+		int reviewed = 0, listed = 0;     // "x/y reviewed" (tests hidden when Changes hides them)
 		bool worktree = false;
 		int added = 0, removed = 0, changed = 0;
 		claude::Status status = claude::Status::Stopped; // the busiest session in it
@@ -70,6 +72,20 @@ public:
 		std::vector<fs::path> outside;    // "Outside git": the files
 	};
 	const std::vector<WorkingProject>& working_projects() const { return working_; }
+	// PLACES: the Changes of the agent tabs show this place (its session's tab comes forward)
+	void select_place(const WorkingProject& project);
+	const fs::path& selected_place() const { return selected_place_; }
+	bool selected_outside() const { return selected_outside_; }
+
+	// AI SESSIONS in the explorer: this workspace's sessions (open ones first, then the latest)
+	struct SessionRow {
+		std::string key, title, folder;
+		claude::Status status = claude::Status::Stopped;
+		bool open = false;
+	};
+	std::vector<SessionRow> explorer_sessions(size_t max = 15) const;
+	// its tab (opened, resumed when needed)
+	void open_session(const std::string& key);
 	void diff_project(const WorkingProject& project);
 	void keep_project(const WorkingProject& project);
 	void remove_worktree(const WorkingProject& project);
@@ -107,6 +123,8 @@ private:
 	// recomputes working_ from the open sessions' change groups; the explorer and the index follow
 	void update_working();
 	std::vector<WorkingProject> working_;
+	fs::path selected_place_;
+	bool selected_outside_ = false;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
 	// terminal sessions

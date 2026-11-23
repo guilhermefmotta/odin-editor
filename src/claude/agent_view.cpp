@@ -23,20 +23,31 @@ namespace ed::claude {
 namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
-	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests };
+	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces };
 
-// "Hide tests" in Changes: on by default, one setting for every session, kept in the config folder
-bool& hide_tests() {
-	static bool value = [] {
-		std::string text;
-		return !(files::read(files::config_dir() / "claude" / "review.txt", text) && text.find("hide_tests=0") != std::string::npos);
+// Changes settings shared by every session, kept in the config folder (claude/review.txt):
+// "Hide tests" (on by default) and "all" places at once (off: the selected place only)
+std::string& review_settings_text() {
+	static std::string text = [] {
+		std::string t;
+		files::read(files::config_dir() / "claude" / "review.txt", t);
+		return t;
 	}();
+	return text;
+}
+bool& hide_tests() {
+	static bool value = review_settings_text().find("hide_tests=0") == std::string::npos;
 	return value;
 }
-void save_hide_tests() {
+bool& show_all_places() {
+	static bool value = review_settings_text().find("all_places=1") != std::string::npos;
+	return value;
+}
+void save_review_settings() {
 	std::error_code error;
 	fs::create_directories(files::config_dir() / "claude", error);
-	files::write(files::config_dir() / "claude" / "review.txt", hide_tests() ? "hide_tests=1\n" : "hide_tests=0\n");
+	files::write(files::config_dir() / "claude" / "review.txt",
+		std::format("hide_tests={}\nall_places={}\n", hide_tests() ? 1 : 0, show_all_places() ? 1 : 0));
 }
 
 std::string xml_escape(std::string_view text) {
@@ -240,6 +251,8 @@ void AgentView::build() {
 	bind("agent.files.diff_all", kDiffAll);
 	bind("agent.files.tests", kHideTests);
 	tests_button_ = find_widget(root_, "agent.files.tests");
+	bind("agent.files.all", kAllPlaces);
+	all_button_ = find_widget(root_, "agent.files.all");
 }
 
 void AgentView::detach() {
@@ -266,17 +279,7 @@ void AgentView::show() {
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) tabs = docs.pane(i).tabs;
 	}
-	const SessionRecord* r = host_.record(key_);
-	// a session in a folder that is no workspace root (a worktree, a subproject) is named after it
-	std::string title = folder_title(session_->cwd(), workspace_root_paths());
-	if (title.empty()) title = r && !r->title.empty() ? r->title : session_->conversation().title();
-	if (title.empty()) title = "Claude";
-	if (title.size() > 28) {
-		size_t cut = 26;
-		while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
-		title = title.substr(0, cut) + "…";
-	}
-	title = "✦ " + title;
+	const std::string title = "✦ " + tab_title();
 	if (tabs == R_INVALID_ID) {
 		tabs = docs.pane(docs.active_pane()).tabs;
 		Rtab_view_add_tab(tabs, title.c_str(), root_);
@@ -493,7 +496,12 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kDiffAll: self->show_all_diffs(); break;
 	case kHideTests:
 		hide_tests() = !hide_tests();
-		save_hide_tests();
+		save_review_settings();
+		post_ui([self] { self->update_files(); });
+		break;
+	case kAllPlaces:
+		show_all_places() = !show_all_places();
+		save_review_settings();
 		post_ui([self] { self->update_files(); });
 		break;
 	case kFileDiff: self->show_diff(b->group, b->path); break;
@@ -650,6 +658,21 @@ std::vector<ReviewFile> changes_since(const fs::path& cwd, const fs::path& root,
 	// new files that are no file of this repository's own: a nested repository / worktree
 	// ("worktrees/x/", its own group), dependencies and build output
 	std::erase_if(list, [](const ReviewFile& f) { return f.status == '?' && skip_untracked(f.path); });
+	// git lists a nested worktree as "dir/" only when it recognizes it; files under a folder with
+	// a .git of its own (a worktree, a submodule, a clone) are never this repository's
+	{
+		std::vector<ReviewFile> fresh;
+		for (auto it = list.begin(); it != list.end();) {
+			if (it->status == '?') {
+				fresh.push_back(std::move(*it));
+				it = list.erase(it);
+			} else {
+				++it;
+			}
+		}
+		drop_nested_repos(root, fresh);
+		for (ReviewFile& f : fresh) list.push_back(std::move(f));
+	}
 	// counting new files reads them: a burst of thousands (a generated folder) is left uncounted
 	size_t counted = 0;
 	for (ReviewFile& f : list) {
@@ -724,7 +747,24 @@ void AgentView::refresh_changes() {
 		// that is no repository (Claude started in ~/dev, above several repos) has none: what it
 		// touched is grouped by repository below. (git diff outside a repository compares paths
 		// instead: "Could not access 'HEAD'".)
-		const fs::path own_top = toplevel_of(cwd);
+		// a place is a folder with a .git of its own; the home folder (a dotfiles repository) and a
+		// drive's root never are, even when git says they are the top of a repository
+		const fs::path home_dir = files::home();
+		auto place_of = [&](const fs::path& dir) {
+			const fs::path top = toplevel_of(dir);
+			return top.empty() || never_a_place(top, home_dir) ? fs::path() : top;
+		};
+		// a folder makes a repository a place only when it is a part of it (tracked at HEAD):
+		// a "worktrees" folder that just lies under some repository is not
+		auto dir_counts = [&](const fs::path& root, const fs::path& dir) {
+			if (files::same_path(root, dir)) return true;
+			std::string rel = files::relative_to(dir, root);
+			if (rel.empty() || rel.starts_with("..")) return false;
+			const ProcessResult r = Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD:" + rel }, root);
+			return r.started && r.exit_code == 0;
+		};
+		fs::path own_top = place_of(cwd);
+		if (!own_top.empty() && !dir_counts(own_top, cwd)) own_top.clear(); // the session runs above its repositories
 		if (!own_top.empty()) {
 			ChangeGroup own;
 			own.root = own_top;
@@ -739,8 +779,14 @@ void AgentView::refresh_changes() {
 			}
 			if (own.base.empty()) own.base = usable_base(own_top, own_base);
 			own.name = own_top.filename().string();
+			own.repo = own.name;
 			own.files = changes_since(cwd, own_top, own.base, own.error);
-			own.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, own_top).out);
+			{
+				const std::string heads = Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD", "HEAD" }, own_top).out;
+				const size_t nl = heads.find('\n');
+				own.branch = trimmed(heads.substr(0, nl));
+				own.head = nl == std::string::npos ? std::string() : trimmed(heads.substr(nl + 1)).substr(0, 7);
+			}
 			{
 				// a worktree (its git folder is not the common one): "api ⎇ CLOUD-48434-integracao"
 				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, own_top).out;
@@ -750,7 +796,10 @@ void AgentView::refresh_changes() {
 				std::error_code error;
 				const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? own_top / common : fs::path(common), error);
 				own.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
-				if (own.worktree) own.name = common_abs.parent_path().filename().string() + " \xE2\x8E\x87 " + own_top.filename().string();
+				if (own.worktree) {
+					own.repo = common_abs.parent_path().filename().string();
+					own.name = own.repo + " \xE2\x8E\x87 " + own_top.filename().string();
+				}
 			}
 			for (ReviewFile& f : own.files) {
 				if (const auto it = edits->find(files::generic(own_top / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
@@ -765,7 +814,7 @@ void AgentView::refresh_changes() {
 				std::lock_guard lock(cache->mutex);
 				if (const auto it = cache->map.find(key); it != cache->map.end()) return fs::path(it->second);
 			}
-			const fs::path root = toplevel_of(dir);
+			const fs::path root = place_of(dir);
 			std::lock_guard lock(cache->mutex);
 			cache->map[key] = files::generic(root);
 			return root;
@@ -774,7 +823,7 @@ void AgentView::refresh_changes() {
 		auto sort_claude_first = [](ChangeGroup& g) {
 			std::stable_sort(g.files.begin(), g.files.end(), [](const ReviewFile& a, const ReviewFile& b) { return (a.claude_edits > 0) > (b.claude_edits > 0); });
 		};
-		const auto touched_groups = group_by_root(touched, resolve);
+		const auto touched_groups = group_by_root(touched, resolve, dir_counts);
 		const bool more = std::any_of(touched_groups.begin(), touched_groups.end(), [&](const TouchedGroup& t) {
 			return t.root.empty() || own_top.empty() || !files::same_path(t.root, own_top);
 		});
@@ -812,7 +861,12 @@ void AgentView::refresh_changes() {
 				const ReviewBase rb = choose_review_base(t.root, candidates);
 				g.base = rb.commit.empty() ? usable_base(t.root, std::string()) : rb.commit;
 				g.base_label = rb.label;
-				g.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, t.root).out);
+				{
+					const std::string heads = Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD", "HEAD" }, t.root).out;
+					const size_t hl = heads.find('\n');
+					g.branch = trimmed(heads.substr(0, hl));
+					g.head = hl == std::string::npos ? std::string() : trimmed(heads.substr(hl + 1)).substr(0, 7);
+				}
 				// a worktree: its git folder is not the repository's common one
 				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, t.root).out;
 				const size_t nl = dirs.find('\n');
@@ -821,7 +875,8 @@ void AgentView::refresh_changes() {
 				std::error_code error;
 				const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
 				g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
-				g.name = g.worktree ? common_abs.parent_path().filename().string() + " \xE2\x8E\x87 " + t.root.filename().string() : t.root.filename().string(); // "git-crab ⎇ main-logs"
+				g.repo = g.worktree ? common_abs.parent_path().filename().string() : t.root.filename().string();
+				g.name = g.worktree ? g.repo + " \xE2\x8E\x87 " + t.root.filename().string() : g.repo; // "git-crab ⎇ main-logs"
 				g.files = changes_since(t.root, t.root, g.base, g.error);
 				for (ReviewFile& f : g.files) {
 					if (const auto it = edits->find(files::generic(t.root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
@@ -839,6 +894,7 @@ void AgentView::refresh_changes() {
 				groups_ = std::move(*groups);
 				update_link_roots();
 				update_files();
+				update_tab_title();
 				if (host_.groups_changed) host_.groups_changed(key_); // the sidebar's WORKING ON tree
 			}
 			if (std::exchange(refresh_again_, false)) refresh_changes();
@@ -881,8 +937,8 @@ void AgentView::update_files() {
 	size_t total = 0;
 	constexpr size_t kMaxRows = 300; // a widget row each: past that, the counts and "Diff all"
 	size_t shown = 0;
-	// headers when there is more than the session's own repository
-	const bool headers = groups_.size() > 1 || (groups_.size() == 1 && !groups_.front().own);
+	// every group has its header: its branch names it (a lone own repository too)
+	const bool headers = !groups_.empty();
 	auto bind_button = [this](Rid row, const char* name, int what, size_t group, const std::string& path) {
 		const Rid button = Rwidget_find(row, name);
 		if (button == R_INVALID_ID) return;
@@ -914,9 +970,18 @@ void AgentView::update_files() {
 		return false;
 	};
 	size_t scoped_out = 0;
+	// one place at a time unless "all": the one picked in PLACES, else the session's own, else the first
+	const bool all = show_all_places() || !scope_filter_.empty();
+	set_class(all_button_, "active", show_all_places());
+	const size_t picked = all ? groups_.size() : picked_group();
+	size_t other_places = 0;
 	for (size_t gi = 0; gi < groups_.size(); ++gi) {
 		const ChangeGroup& g = groups_[gi];
 		if (g.files.empty() && !g.own && g.root.empty()) continue;
+		if (!all && gi != picked) {
+			++other_places;
+			continue;
+		}
 		if (!in_scope(g)) {
 			++scoped_out;
 			continue;
@@ -933,28 +998,33 @@ void AgentView::update_files() {
 			const bool linkable = !outside && !g.own && !in_workspace(g.root);
 			const std::string tip = outside ? std::string("Files Claude edited outside any git repository: click one to open it")
 				: files::generic(g.root) + (!g.base_label.empty() ? "\nvs " + g.base_label : g.base.empty() ? std::string() : "\nsince " + g.base.substr(0, 10));
-			// two lines: the name with its actions, then branch / worktree / counts (narrow panes stay readable)
+			// the branch names the place; under it "<repo> · worktree · vs origin/develop"; counts on the right
+			const PlaceLabel label = outside ? PlaceLabel{ "Outside git", "files outside any repository", false }
+				: place_label(g.branch, g.head, g.repo.empty() ? g.name : g.repo, g.worktree, g.base_label, 30);
+			const auto [g_reviewed, g_total] = reviewed_of(gi);
 			const std::string xml = std::format(
+				// line 1 the branch (the whole width), line 2 where it is, line 3 counts and actions
 				R"(<VBox Spacing="0" Slot.Padding="2,8,2,2">
-					<HBox Spacing="2">
+					<HBox Spacing="4">
 						<Button Name="toggle" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Class="section">{} {}</Label></Button>
+						<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{}"><Label Class="t-cyan" FontSize="9">principal</Label></Border>
+					</HBox>
+					<Label Class="dim" FontSize="10" Slot.Padding="22,0,8,0">{}</Label>
+					<HBox Spacing="2" Slot.Padding="22,0,0,0">
+						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
+						<Label Class="dim" FontSize="10" Slot.VAlign="Center" Slot.Padding="6,0,0,0">{}</Label>
+						<Spacer Slot.Fill="1"/>
 						<Button Name="link" Style="Flat" Tooltip="Keep in Workspace: a folder of the explorer, search and quick open" Visibility="{}">Keep</Button>
 						<Button Name="diff" Style="Flat" Tooltip="Diff of this group" Visibility="{}">Δ</Button>
 						<Button Name="review" Style="Flat" Tooltip="Mark this group reviewed">✓</Button>
 						<Button Name="revert" Style="Flat" Tooltip="Revert this group to how it was when the session started" Visibility="{}">↺</Button>
 					</HBox>
-					<HBox Spacing="6" Slot.Padding="22,0,0,0">
-						<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">{}</Label>
-						<Border Class="chip-violet" Padding="5,0" Slot.VAlign="Center" Visibility="{}"><Label Class="t-violet" FontSize="9">worktree</Label></Border>
-						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
-						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
-					</HBox>
 				</VBox>)",
-				xml_escape(tip), collapsed ? "▸" : "▾", xml_escape(shorten(g.name, 34)),
-				linkable ? "Visible" : "Collapsed", outside ? "Collapsed" : "Visible", outside || g.files.empty() ? "Collapsed" : "Visible",
-				xml_escape(shorten(g.branch, 30)), g.worktree ? "Visible" : "Collapsed",
+				xml_escape(tip), collapsed ? "▸" : "▾", xml_escape(label.title), !outside && label.main_checkout ? "Visible" : "Collapsed",
+				xml_escape(shorten(label.detail, 60)),
 				outside ? std::format("{} file{}", g.files.size(), g.files.size() == 1 ? "" : "s") : std::format("+{} −{}", g_added, g_removed),
-				g.base_label.empty() ? std::string() : xml_escape("vs " + shorten(g.base_label, 40)));
+				std::format("{}/{} reviewed", g_reviewed, g_total),
+				linkable ? "Visible" : "Collapsed", outside ? "Collapsed" : "Visible", outside || g.files.empty() ? "Collapsed" : "Visible");
 			if (const Rid header = Rwidget_create_from_xml(xml.c_str(), xml.size()); header != R_INVALID_ID) {
 				Rwidget_add_child(files_, header);
 				bind_button(header, "toggle", kGroupToggle, gi, {});
@@ -1029,9 +1099,69 @@ void AgentView::update_files() {
 			: std::format("+{} −{} · {} by Claude · {}/{} reviewed{}{}", added, removed, by_claude, reviewed, total,
 				groups_.size() > 1 ? std::format(" · {} places", groups_.size()) : std::string(),
 				tests_hidden ? std::format(" · {} test{} hidden", tests_hidden, tests_hidden == 1 ? "" : "s") : std::string()));
+	if (!all && other_places > 0) {
+		const char* text = Rlabel_get_text(files_stats_);
+		set_text(files_stats_, std::string(text ? text : "") + std::format(" · {} other place{} (All shows them)", other_places, other_places == 1 ? "" : "s"));
+	}
 	if (!scope_filter_.empty())
 		set_text(files_stats_, std::format("Only the selected panel item's folders ({} other place{} hidden) · ", scoped_out, scoped_out == 1 ? "" : "s") +
 			std::string(Rlabel_get_text(files_stats_) ? Rlabel_get_text(files_stats_) : ""));
+}
+
+size_t AgentView::picked_group() const {
+	for (size_t gi = 0; gi < groups_.size(); ++gi) {
+		const ChangeGroup& g = groups_[gi];
+		if (selected_outside_ ? g.root.empty() : (!selected_place_.empty() && !g.root.empty() && files::same_path(g.root, selected_place_))) return gi;
+	}
+	for (size_t gi = 0; gi < groups_.size(); ++gi) {
+		if (groups_[gi].own) return gi;
+	}
+	return 0;
+}
+
+void AgentView::select_place(const fs::path& root, bool outside) {
+	if (files::same_path(root, selected_place_) && outside == selected_outside_) return;
+	selected_place_ = root;
+	selected_outside_ = outside;
+	update_files();
+}
+
+std::pair<int, int> AgentView::reviewed_of(size_t group) const {
+	if (group >= groups_.size()) return { 0, 0 };
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	const ChangeGroup& g = groups_[group];
+	int reviewed = 0, total = 0;
+	for (const ReviewFile& f : g.files) {
+		if (hide_tests() && is_test_path(f.path)) continue;
+		++total;
+		if (r && r->reviewed.count(review_key(g, f))) ++reviewed;
+	}
+	return { reviewed, total };
+}
+
+// the tab's name: the branch of the place it runs in; else the folder (not a workspace root) or the prompt
+std::string AgentView::tab_title() const {
+	for (const ChangeGroup& g : groups_) {
+		if (g.own && !g.root.empty()) return place_label(g.branch, g.head, g.repo, g.worktree, g.base_label, 28).title;
+	}
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	std::string title = folder_title(session_->cwd(), workspace_root_paths());
+	if (title.empty()) title = r && !r->title.empty() ? r->title : session_->conversation().title();
+	if (title.empty()) title = "Claude";
+	if (title.size() > 28) {
+		size_t cut = 26;
+		while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
+		title = title.substr(0, cut) + "…";
+	}
+	return title;
+}
+
+void AgentView::update_tab_title() {
+	if (!valid()) return;
+	const DocumentManager& docs = app_.docs();
+	for (int i = 0; i < DocumentManager::kPanes; ++i) {
+		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) Rtab_view_set_tab_title(docs.pane(i).tabs, root_, ("✦ " + tab_title()).c_str());
+	}
 }
 
 void AgentView::set_scope_filter(std::vector<fs::path> scope) {

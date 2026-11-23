@@ -851,7 +851,10 @@ void ClaudeSessions::update_working() {
 						outside.outside.push_back(p);
 				}
 				outside.status = busier(outside.status, status);
-				if (outside.session.empty()) outside.session = v->key();
+				if (outside.session.empty()) {
+					outside.session = v->key();
+					outside.group = gi;
+				}
 				continue;
 			}
 			// everything the session touches is listed, inside the workspace's folders too: this
@@ -862,6 +865,9 @@ void ClaudeSessions::update_working() {
 				w.root = g.root;
 				w.name = g.name;
 				w.branch = g.branch;
+				w.repo = g.repo.empty() ? g.name : g.repo;
+				w.head = g.head;
+				w.base_label = g.base_label;
 				w.worktree = g.worktree;
 				w.session = v->key();
 				w.group = gi;
@@ -877,6 +883,9 @@ void ClaudeSessions::update_working() {
 					it->added += std::max(0, f.added);
 					it->removed += std::max(0, f.removed);
 				}
+				const auto [reviewed, listed] = v->reviewed_of(gi);
+				it->reviewed = reviewed;
+				it->listed = listed;
 			}
 		}
 	}
@@ -887,6 +896,7 @@ void ClaudeSessions::update_working() {
 	// nothing new (the list refreshes many times a second while a session streams)
 	auto same = [](const WorkingProject& a, const WorkingProject& b) {
 		return a.root == b.root && a.name == b.name && a.branch == b.branch && a.worktree == b.worktree && a.added == b.added &&
+			a.repo == b.repo && a.head == b.head && a.base_label == b.base_label && a.reviewed == b.reviewed && a.listed == b.listed &&
 			a.removed == b.removed && a.changed == b.changed && a.status == b.status && a.session == b.session && a.group == b.group &&
 			a.outside == b.outside;
 	};
@@ -898,6 +908,52 @@ void ClaudeSessions::update_working() {
 	}
 	app_.workspace().set_claude_roots(std::move(extra));
 	app_.explorer().refresh_claude();
+}
+
+void ClaudeSessions::select_place(const WorkingProject& project) {
+	selected_place_ = project.root;
+	selected_outside_ = project.root.empty();
+	for (auto& v : views_) {
+		if (v->valid()) v->select_place(selected_place_, selected_outside_);
+	}
+	// the tab of the session that works there comes forward, with its Changes on that place
+	if (claude::AgentView* v = view_of(project.session); v && v->valid()) v->show();
+	app_.explorer().refresh_claude();
+}
+
+std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t max) const {
+	std::vector<SessionRow> rows;
+	std::vector<std::pair<const SessionRecord*, bool>> shown;
+	for (const auto& r : records_) {
+		const claude::AgentView* v = nullptr;
+		for (const auto& view : views_) {
+			if (view->key() == r.key) v = view.get();
+		}
+		const bool live = std::any_of(live_.begin(), live_.end(), [&](const Live& l) { return l.key == r.key && !l.exited; });
+		const bool open = (v && v->valid() && v->in_panes()) || live;
+		if (open || in_workspace(r.repo, r.cwd)) shown.emplace_back(&r, open);
+	}
+	std::stable_sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) {
+		if (a.second != b.second) return a.second;
+		return a.first->updated > b.first->updated;
+	});
+	for (const auto& [r, open] : shown) {
+		if (rows.size() >= max) break;
+		SessionRow row;
+		row.key = r->key;
+		row.title = r->title.empty() ? (r->claude_id.empty() ? std::string("New session") : "Session " + r->claude_id.substr(0, 8)) : r->title;
+		const fs::path where = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
+		row.folder = where.filename().string();
+		row.status = r->status;
+		row.open = open;
+		rows.push_back(std::move(row));
+	}
+	return rows;
+}
+
+void ClaudeSessions::open_session(const std::string& key) {
+	selected_key_ = key;
+	if (SessionRecord* r = record(key)) open_view(*r, false);
 }
 
 void ClaudeSessions::diff_project(const WorkingProject& project) {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <map>
+#include <unordered_map>
 #include <cctype>
 #include <cstdlib>
 #include <format>
@@ -699,7 +700,8 @@ std::vector<std::string> bash_dirs(std::string_view command) {
 	return dirs;
 }
 
-std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched, const std::function<fs::path(const fs::path& dir)>& toplevel_of) {
+std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched, const std::function<fs::path(const fs::path& dir)>& toplevel_of,
+	const std::function<bool(const fs::path& root, const fs::path& dir)>& dir_counts) {
 	std::vector<TouchedGroup> groups;
 	TouchedGroup outside;
 	std::map<std::string, fs::path> cache; // folder -> its repository ("" none)
@@ -718,6 +720,7 @@ std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched,
 			if (!t.is_dir && std::find(outside.files.begin(), outside.files.end(), t.path) == outside.files.end()) outside.files.push_back(t.path);
 			continue;
 		}
+		if (t.is_dir && dir_counts && !dir_counts(root, dir)) continue; // under the repository, not of it
 		auto it = std::find_if(groups.begin(), groups.end(), [&](const TouchedGroup& g) { return files::same_path(g.root, root); });
 		if (it == groups.end()) {
 			groups.push_back({ root, {} });
@@ -843,6 +846,78 @@ ReviewBase choose_review_base(const fs::path& root, const std::vector<std::strin
 		}
 	}
 	return best;
+}
+
+// ---------------------------------------------------------------------------
+//  Places
+// ---------------------------------------------------------------------------
+
+bool never_a_place(const fs::path& dir, const fs::path& home) {
+	if (dir.empty()) return true;
+	auto bare = [](fs::path p) {
+		p = p.lexically_normal();
+		while (!p.empty() && p.filename().empty() && p.has_relative_path()) p = p.parent_path(); // a trailing '/'
+		return p;
+	};
+	const fs::path d = bare(dir);
+	if (!home.empty() && files::same_path(d, bare(home))) return true;
+	// "/" and "C:/": nothing above them (a drive written "C:/" also on other systems)
+	if (!d.has_relative_path() || d == d.parent_path()) return true;
+	std::string g = files::generic(d);
+	while (g.size() > 1 && (g.back() == '/' || g.back() == '\\')) g.pop_back();
+	return g.size() == 2 && std::isalpha(static_cast<unsigned char>(g[0])) && g[1] == ':';
+}
+
+bool has_own_git(const fs::path& dir) {
+	std::error_code error;
+	return !dir.empty() && fs::exists(dir / ".git", error);
+}
+
+void drop_nested_repos(const fs::path& root, std::vector<ReviewFile>& list) {
+	std::unordered_map<std::string, bool> nested; // relative folder -> has a .git of its own
+	auto is_nested = [&](const std::string& rel_dir) {
+		if (const auto it = nested.find(rel_dir); it != nested.end()) return it->second;
+		const bool yes = has_own_git(root / fs::path(rel_dir));
+		nested.emplace(rel_dir, yes);
+		return yes;
+	};
+	std::erase_if(list, [&](const ReviewFile& f) {
+		std::string p = f.path;
+		std::replace(p.begin(), p.end(), '\\', '/');
+		// every folder between root and the file, nearest to root first
+		for (size_t slash = p.find('/'); slash != std::string::npos; slash = p.find('/', slash + 1)) {
+			if (is_nested(p.substr(0, slash))) return true;
+		}
+		return false;
+	});
+}
+
+std::string middle_ellipsis(std::string_view text, size_t max_chars) {
+	// counted in code points
+	std::vector<size_t> starts;
+	for (size_t i = 0; i < text.size(); ++i) {
+		if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) starts.push_back(i);
+	}
+	if (starts.size() <= max_chars || max_chars < 3) return std::string(text);
+	const size_t keep = max_chars - 1; // the "…"
+	const size_t head = (keep + 1) / 2, tail = keep - head;
+	const size_t head_end = starts[head];
+	const size_t tail_start = starts[starts.size() - tail];
+	return std::string(text.substr(0, head_end)) + "\xE2\x80\xA6" + std::string(text.substr(tail_start));
+}
+
+PlaceLabel place_label(const std::string& branch, const std::string& head, const std::string& repo, bool worktree, const std::string& base_label,
+	size_t max_title) {
+	PlaceLabel label;
+	const bool detached = branch.empty() || branch == "HEAD";
+	label.title = middle_ellipsis(detached ? (head.empty() ? std::string("detached") : head.substr(0, 7)) : branch, max_title);
+	label.main_checkout = !worktree;
+	std::string base = base_label;
+	if (const size_t at = base.find(" @ "); at != std::string::npos) base.resize(at); // "origin/develop @ 1a2b3c4"
+	label.detail = repo;
+	label.detail += worktree ? " \xC2\xB7 worktree" : " \xC2\xB7 main checkout";
+	if (!base.empty()) label.detail += " \xC2\xB7 vs " + base;
+	return label;
 }
 
 } // namespace ed::claude

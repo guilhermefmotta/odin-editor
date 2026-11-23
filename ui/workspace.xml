@@ -80,13 +80,22 @@
 									</HBox>
 									<TreeView Name="explorer" Slot.Fill="1"/>
 								</VBox>
-								<VBox Name="sec.ai" Slot.Fill="2">
+								<VBox Name="sec.places" Slot.Fill="2">
+									<HBox Name="sec.places.bar" Spacing="4" Slot.Padding="6,6,10,2">
+										<Button Name="sec.places.toggle" Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.places.label" Class="section">▾  PLACES</Label></Button>
+										<Label Name="sec.places.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Checkbox Name="sec.places.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+									</HBox>
+									<!-- one row per repository checkout / worktree the sessions work in: a click shows it in Changes -->
+									<ScrollBox Slot.Fill="1"><VBox Name="places.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
+								</VBox>
+								<VBox Name="sec.ai" Slot.Fill="1">
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.ai.toggle" Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.ai.label" Class="section">▾  AI SESSIONS</Label></Button>
 										<Label Name="sec.ai.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
-										<Checkbox Name="sec.ai.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 									</HBox>
-									<TreeView Name="ai.tree" Slot.Fill="1"/>
+									<!-- the Claude sessions of this workspace: a click opens / focuses the session -->
+									<ScrollBox Slot.Fill="1"><VBox Name="ai.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
 								</VBox>
 								<VBox Name="sec.outline" Slot.Fill="1">
 									<HBox Name="sec.outline.bar" Spacing="4" Slot.Padding="6,6,10,2">
@@ -103,10 +112,14 @@
 									<Label Name="sec.files.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
 									<Checkbox Name="sec.files.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 								</HBox>
+								<HBox Name="sec.places.strip" Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
+									<Button Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.places.label2" Class="section">▸  PLACES</Label></Button>
+									<Label Name="sec.places.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Checkbox Name="sec.places.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+								</HBox>
 								<HBox Name="sec.ai.strip" Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.ai.label2" Class="section">▸  AI SESSIONS</Label></Button>
 									<Label Name="sec.ai.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
-									<Checkbox Name="sec.ai.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 								</HBox>
 								<HBox Name="sec.outline.strip" Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.outline" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.outline.label2" Class="section">▸  OUTLINE / SYMBOLS</Label></Button>

@@ -168,85 +168,6 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-//  AI SESSIONS: what the sessions work in outside the workspace's folders
-// ---------------------------------------------------------------------------
-
-class Explorer::AiSource : public TreeSource {
-public:
-	explicit AiSource(EditorApp& app) : app_(app) {}
-
-	std::vector<TreeRow> roots() override {
-		std::vector<TreeRow> rows;
-		const auto& projects = app_.claude().working_projects();
-		for (size_t i = 0; i < projects.size(); ++i) {
-			const auto& p = projects[i];
-			TreeRow row;
-			const bool outside = p.root.empty();
-			row.kind = outside ? kAiOutside : kAiProject;
-			row.tag = static_cast<int>(i);
-			row.key = outside ? std::string("outside") : "p:" + files::generic(p.root);
-			row.path = p.root;
-			row.is_dir = true;
-			row.lazy = outside ? !p.outside.empty() : true;
-			row.icon = p.worktree ? "git" : "folder";
-			row.label = p.name;
-			if (outside) row.label += std::format("   {} file{}", p.outside.size(), p.outside.size() == 1 ? "" : "s");
-			else {
-				if (!p.branch.empty()) row.label += "   \xE2\x8E\x87 " + p.branch; // ⎇ branch
-				if (p.changed > 0) row.label += std::format("   +{} \xE2\x88\x92{}", p.added, p.removed);
-			}
-			// a session busy in it: a dot (working), a diamond (waiting for you)
-			if (p.status == claude::Status::Working) {
-				row.label = "\xE2\x97\x8F " + row.label;
-				row.color = 0x38BDF8;
-			} else if (p.status == claude::Status::Waiting) {
-				row.label = "\xE2\x97\x86 " + row.label;
-				row.color = 0xFBBF24;
-			}
-			rows.push_back(std::move(row));
-		}
-		return rows;
-	}
-
-	std::vector<TreeRow> children(const TreeRow& parent) override {
-		std::vector<TreeRow> rows;
-		if (parent.kind == kAiOutside) {
-			const auto& projects = app_.claude().working_projects();
-			if (parent.tag < 0 || static_cast<size_t>(parent.tag) >= projects.size()) return rows;
-			for (const fs::path& f : projects[static_cast<size_t>(parent.tag)].outside) {
-				TreeRow row;
-				row.kind = kAiFile;
-				row.key = "f:" + files::generic(f);
-				row.label = files::generic(f);
-				row.path = f;
-				row.icon = "";
-				rows.push_back(std::move(row));
-			}
-			return rows;
-		}
-		// a project or a folder of it: read from disk when opened (not in the workspace's index)
-		for (const auto& entry : files::list(parent.path)) {
-			const std::string name = entry.path().filename().string();
-			if (name == ".git" || name == ".DS_Store") continue;
-			std::error_code error;
-			TreeRow row;
-			row.is_dir = entry.is_directory(error);
-			row.lazy = row.is_dir;
-			row.kind = row.is_dir ? kAiDir : kAiFile;
-			row.tag = parent.tag;
-			row.key = (row.is_dir ? "d:" : "f:") + files::generic(entry.path());
-			row.label = name;
-			row.path = entry.path();
-			rows.push_back(std::move(row));
-		}
-		return rows;
-	}
-
-private:
-	EditorApp& app_;
-};
-
-// ---------------------------------------------------------------------------
 //  Setup
 // ---------------------------------------------------------------------------
 
@@ -260,24 +181,16 @@ void Explorer::init() {
 	Rtext_input_set_changed_callback(filter_, &Explorer::on_filter_changed, this);
 
 	files_source_ = std::make_unique<WorkspaceSource>(app_, *this);
-	ai_source_ = std::make_unique<AiSource>(app_);
 	files_ = std::make_unique<FileTreeView>(app_, app_.widget("explorer"), *files_source_);
-	ai_ = std::make_unique<FileTreeView>(app_, app_.widget("ai.tree"), *ai_source_);
-	auto open = [this](const TreeRow& row) {
+	places_list_ = app_.widget("places.list");
+	sessions_list_ = app_.widget("ai.list");
+	files_->on_open = [this](const TreeRow& row) {
 		if (!row.path.empty()) app_.docs().open(row.path);
 	};
-	files_->on_open = open;
-	ai_->on_open = open;
-	// copy path, send to Claude... act on the tree last used
 	files_->on_select = [this] { last_focus_ = files_.get(); };
-	ai_->on_select = [this] { last_focus_ = ai_.get(); };
 	files_->on_context = [this](const TreeRow*, float x, float y) {
 		last_focus_ = files_.get();
 		open_context_menu(x, y);
-	};
-	ai_->on_context = [this](const TreeRow* row, float x, float y) {
-		last_focus_ = ai_.get();
-		if (row) open_ai_menu(*row, x, y);
 	};
 	build_sections();
 	app_.workspace().on_indexed([this] { rebuild(); });
@@ -288,10 +201,7 @@ void Explorer::init() {
 	c.add("explorer.rename", "Rename File...", "", [this] { rename_selected(); });
 	c.add("explorer.delete", "Delete File...", "", [this] { delete_selected(); });
 	c.add("explorer.refresh", "Refresh Explorer", "", [this] { app_.workspace().reindex(); });
-	c.add("explorer.collapse", "Collapse Folders", "", [this] {
-		files_->collapse_all();
-		ai_->collapse_all();
-	});
+	c.add("explorer.collapse", "Collapse Folders", "", [this] { files_->collapse_all(); });
 	c.add("explorer.copy_path", "Copy Path of Selection", "", [this] {
 		if (const TreeRow* r = selected(); r && !r->path.empty()) Rclipboard_set_text(files::generic(r->path).c_str());
 	});
@@ -305,7 +215,7 @@ void Explorer::init() {
 		if (const TreeRow* r = selected(); r && !r->path.empty()) app_.claude().send_paths({ r->path });
 	});
 	c.add("explorer.copy_relative", "Copy Relative Path", "", [this] {
-		if (const TreeRow* r = selected()) Rclipboard_set_text((last_focus_ == ai_.get() ? files::generic(r->path) : r->key).c_str());
+		if (const TreeRow* r = selected()) Rclipboard_set_text(r->key.c_str());
 	});
 	c.add("explorer.reveal", "Reveal Current File in Explorer", "", [this] {
 		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
@@ -318,26 +228,27 @@ void Explorer::init() {
 
 	// sections
 	c.add("explorer.section.files", "Explorer: Toggle File Explorer Section", "", [this] { set_collapsed(kFiles, !sections_[kFiles].collapsed, true); });
+	c.add("explorer.section.places", "Explorer: Toggle Places Section", "", [this] { set_collapsed(kPlaces, !sections_[kPlaces].collapsed, true); });
 	c.add("explorer.section.ai", "Explorer: Toggle AI Sessions Section", "", [this] { set_collapsed(kAi, !sections_[kAi].collapsed, true); });
 	c.add("explorer.section.outline", "Explorer: Toggle Outline Section", "", [this] {
 		set_collapsed(kOutline, !sections_[kOutline].collapsed, true);
 	});
-	c.add("explorer.ai_search", "AI Sessions: Include in Search", "", [this] {
+	c.add("explorer.ai_search", "Places: Include in Search", "", [this] {
 		set_searched(1, !app_.workspace().searched(Workspace::Scope::Claude));
 	});
 	c.add("explorer.files_search", "File Explorer: Include in Search", "", [this] {
 		set_searched(0, !app_.workspace().searched(Workspace::Scope::Folders));
 	});
 
-	// AI SESSIONS: the project right-clicked
+	// PLACES: the place right-clicked
 	auto project = [this]() -> const ClaudeSessions::WorkingProject* {
 		const auto& list = app_.claude().working_projects();
 		return ai_target_ >= 0 && static_cast<size_t>(ai_target_) < list.size() ? &list[static_cast<size_t>(ai_target_)] : nullptr;
 	};
-	c.add("explorer.ai_terminal", "AI Sessions: Open in Terminal", "", [this, project] {
+	c.add("explorer.ai_terminal", "Places: Open in Terminal", "", [this, project] {
 		if (const auto* p = project(); p && !p->root.empty()) app_.terminal().open(p->name, {}, p->root);
 	});
-	c.add("explorer.ai_reveal", "AI Sessions: Reveal", "", [project] {
+	c.add("explorer.ai_reveal", "Places: Reveal", "", [project] {
 		const auto* p = project();
 		if (!p) return;
 		const fs::path target = p->root.empty() ? (p->outside.empty() ? fs::path() : p->outside.front()) : p->root;
@@ -351,13 +262,13 @@ void Explorer::init() {
 #endif
 		run_async([argv] { Process::run(argv, {}); });
 	});
-	c.add("explorer.ai_diff", "AI Sessions: Diff All", "", [this, project] {
+	c.add("explorer.ai_diff", "Places: Diff All", "", [this, project] {
 		if (const auto* p = project(); p && !p->root.empty()) app_.claude().diff_project(*p);
 	});
-	c.add("explorer.ai_keep", "AI Sessions: Keep in Workspace", "", [this, project] {
+	c.add("explorer.ai_keep", "Places: Keep in Workspace", "", [this, project] {
 		if (const auto* p = project(); p && !p->root.empty()) app_.claude().keep_project(*p);
 	});
-	c.add("explorer.ai_remove_worktree", "AI Sessions: Remove Worktree...", "", [this, project] {
+	c.add("explorer.ai_remove_worktree", "Places: Remove Worktree...", "", [this, project] {
 		if (const auto* p = project(); p && p->worktree) app_.claude().remove_worktree(*p);
 	});
 }
@@ -389,7 +300,8 @@ void Explorer::build_sections() {
 			}, this);
 		}
 	}
-	// AI SESSIONS starts closed until a session works somewhere
+	// PLACES and AI SESSIONS start closed until a session works somewhere
+	sections_[kPlaces].collapsed = true;
 	sections_[kAi].collapsed = true;
 	update_headers();
 }
@@ -405,14 +317,14 @@ void Explorer::set_collapsed(Section section, bool collapsed, bool by_user) {
 
 void Explorer::update_headers() {
 	const bool ai_enabled = app_.config().claude_show_in_explorer;
-	const size_t projects = app_.claude().working_projects().size();
 	sections_[kFiles].count = std::to_string(app_.workspace().files().size());
-	sections_[kAi].count = std::to_string(projects);
+	sections_[kPlaces].count = std::to_string(places_count_);
+	sections_[kAi].count = std::to_string(sessions_count_);
 	sections_[kOutline].count.clear();
 	bool any_open = false;
 	for (int i = 0; i < kSections; ++i) {
 		SectionUi& s = sections_[static_cast<size_t>(i)];
-		const bool hidden = i == kAi && !ai_enabled;
+		const bool hidden = (i == kAi || i == kPlaces) && !ai_enabled;
 		const bool open = !hidden && !s.collapsed;
 		any_open = any_open || open;
 		set_visible(s.pane, open);
@@ -450,7 +362,7 @@ void Explorer::set_searched(int scope, bool included) {
 	if (ws.has_folder()) app_.session().save_tabs(ws.key());
 	update_headers();
 	const std::string message = ws.searches_anything()
-		? std::format("{} {} search.", sections_[static_cast<size_t>(scope == 0 ? kFiles : kAi)].title, included ? "is in" : "is out of")
+		? std::format("{} {} search.", sections_[static_cast<size_t>(scope == 0 ? kFiles : kPlaces)].title, included ? "is in" : "is out of")
 		: std::string(Workspace::kNothingSearched);
 	app_.status("{}", message);
 }
@@ -602,13 +514,138 @@ void Explorer::rebuild() {
 }
 
 void Explorer::refresh_claude() {
-	if (!ai_) return;
-	ai_->rebuild();
-	// a session started working somewhere: the section opens, unless the user closed it
-	SectionUi& s = sections_[kAi];
-	// (and stays closed while empty)
-	if (!s.touched) s.collapsed = ai_->top_level_count() == 0;
+	refresh_places();
+	refresh_sessions();
+	// a session started working somewhere: the sections open, unless the user closed them (closed while empty)
+	if (!sections_[kPlaces].touched) sections_[kPlaces].collapsed = places_count_ == 0;
+	if (!sections_[kAi].touched) sections_[kAi].collapsed = sessions_count_ == 0;
 	update_headers();
+}
+
+namespace {
+std::string escape_xml(std::string_view text) {
+	std::string out;
+	for (char c : text) {
+		if (c == '&') out += "&amp;";
+		else if (c == '<') out += "&lt;";
+		else if (c == '>') out += "&gt;";
+		else if (c == '"') out += "&quot;";
+		else out += c;
+	}
+	return out;
+}
+} // namespace
+
+// PLACES: one row per checkout / worktree, named by its branch; "<repo> · worktree · vs base" under
+// it; counts and "x/y reviewed" on the right; the selected one (shown in Changes) highlighted
+void Explorer::refresh_places() {
+	if (places_list_ == R_INVALID_ID) return;
+	Rwidget_clear_children(places_list_);
+	place_bindings_.clear();
+	const auto& projects = app_.claude().working_projects();
+	places_count_ = projects.size();
+	const fs::path& selected = app_.claude().selected_place();
+	const bool outside_selected = app_.claude().selected_outside();
+	for (size_t i = 0; i < projects.size(); ++i) {
+		const auto& p = projects[i];
+		const bool outside = p.root.empty();
+		const claude::PlaceLabel label = outside ? claude::PlaceLabel{ "Outside git", std::format("{} file{} outside any repository", p.outside.size(), p.outside.size() == 1 ? "" : "s"), false }
+			: claude::place_label(p.branch, p.head, p.repo, p.worktree, p.base_label, 30);
+		const bool active = outside ? outside_selected : (!outside_selected && !selected.empty() && files::same_path(selected, p.root));
+		// a session busy in it: a dot (working), a diamond (waiting for you)
+		std::string dot;
+		const char* dot_class = "dim";
+		if (p.status == claude::Status::Working) {
+			dot = "\xE2\x97\x8F";
+			dot_class = "t-cyan";
+		} else if (p.status == claude::Status::Waiting) {
+			dot = "\xE2\x97\x86";
+			dot_class = "t-amber";
+		}
+		const std::string counts = outside ? std::string() : std::format("+{} \xE2\x88\x92{}", p.added, p.removed);
+		const std::string reviewed = outside ? std::string() : std::format("{}/{} reviewed", p.reviewed, p.listed);
+		const std::string tip = outside ? std::string("Files the sessions edited outside any git repository")
+			: files::generic(p.root) + "\nclick: show it in Changes · right click: more";
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Class="{}" Tooltip="{}"><HBox Spacing="6" Slot.Padding="2,2">
+				<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="10">{}</Label>
+				<VBox Slot.Fill="1" Spacing="0">
+					<HBox Spacing="6">
+						<Label FontSize="12" Slot.VAlign="Center">{}</Label>
+						<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{}"><Label Class="t-cyan" FontSize="9">principal</Label></Border>
+					</HBox>
+					<Label Class="dim" FontSize="10">{}</Label>
+				</VBox>
+				<VBox Spacing="0" Slot.VAlign="Center">
+					<Label Class="dim" FontSize="10" Slot.HAlign="Right">{}</Label>
+					<Label Class="dim" FontSize="10" Slot.HAlign="Right">{}</Label>
+				</VBox>
+			</HBox></Button>)",
+			active ? "active" : "", escape_xml(tip), dot_class, dot, escape_xml(label.title), !outside && label.main_checkout ? "Visible" : "Collapsed",
+			escape_xml(label.detail), counts, reviewed);
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(places_list_, row);
+		place_bindings_.push_back({ this, i, {} });
+		Rbutton_set_clicked_callback(row, &Explorer::on_place_clicked, &place_bindings_.back());
+		Rwidget_set_event_callback(row, &Explorer::on_place_event, &place_bindings_.back());
+	}
+}
+
+// AI SESSIONS: the sessions only (their places are under PLACES)
+void Explorer::refresh_sessions() {
+	if (sessions_list_ == R_INVALID_ID) return;
+	Rwidget_clear_children(sessions_list_);
+	session_bindings_.clear();
+	const auto rows = app_.claude().explorer_sessions();
+	sessions_count_ = rows.size();
+	for (size_t i = 0; i < rows.size(); ++i) {
+		const auto& r = rows[i];
+		const char* dot_class = !r.open ? "dim" : r.status == claude::Status::Working ? "t-emerald" : r.status == claude::Status::Waiting ? "t-amber" : "t-cyan";
+		std::string title = r.title;
+		if (title.size() > 60) {
+			size_t cut = 58;
+			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
+			title = title.substr(0, cut) + "\xE2\x80\xA6";
+		}
+		const std::string state = !r.open ? "saved" : r.status == claude::Status::Working ? "working" : r.status == claude::Status::Waiting ? "needs you" : "open";
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
+				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
+				<VBox Slot.Fill="1" Spacing="0"><Label FontSize="12">{}</Label><Label Class="dim" FontSize="10">{}</Label></VBox>
+			</HBox></Button>)",
+			dot_class, "\xE2\x97\x8F", escape_xml(title), escape_xml(r.folder + " \xC2\xB7 " + state));
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(sessions_list_, row);
+		session_bindings_.push_back({ this, i, r.key });
+		Rbutton_set_clicked_callback(row, &Explorer::on_session_clicked, &session_bindings_.back());
+	}
+}
+
+void Explorer::on_place_clicked(Rid, void* user_data) {
+	auto* b = static_cast<RowBinding*>(user_data);
+	Explorer* self = b->self;
+	const size_t index = b->index;
+	// the rows are rebuilt by the selection: next frame
+	post_ui([self, index] {
+		const auto& list = self->app_.claude().working_projects();
+		if (index < list.size()) self->app_.claude().select_place(list[index]);
+	});
+}
+
+int Explorer::on_place_event(Rid, const REvent* event, void* user_data) {
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_RIGHT) return R_FALSE;
+	auto* b = static_cast<RowBinding*>(user_data);
+	b->self->open_place_menu(b->index, event->x, event->y);
+	return R_TRUE;
+}
+
+void Explorer::on_session_clicked(Rid, void* user_data) {
+	auto* b = static_cast<RowBinding*>(user_data);
+	Explorer* self = b->self;
+	const std::string key = b->key;
+	post_ui([self, key] { self->app_.claude().open_session(key); });
 }
 
 void Explorer::reveal(std::string_view relative_path) {
@@ -642,13 +679,7 @@ void Explorer::on_filter_changed(Rid, const char* text, void* user_data) {
 //  File operations (FILE EXPLORER)
 // ---------------------------------------------------------------------------
 
-const TreeRow* Explorer::selected() const {
-	if (last_focus_ == ai_.get()) {
-		if (const TreeRow* r = ai_->selected()) return r;
-	}
-	if (const TreeRow* r = files_->selected()) return r;
-	return ai_->selected();
-}
+const TreeRow* Explorer::selected() const { return files_->selected(); }
 
 std::string Explorer::target_folder() const {
 	const TreeRow* row = files_->selected();
@@ -686,8 +717,7 @@ bool Explorer::is_root(const TreeRow& row) const {
 
 void Explorer::rename_selected() {
 	const TreeRow* selected_row = files_->selected();
-	if (!selected_row || last_focus_ == ai_.get()) {
-		if (last_focus_ == ai_.get()) app_.status("That is in AI SESSIONS: keep it in the workspace (right click) to rename files here.");
+	if (!selected_row) {
 		return;
 	}
 	const TreeRow row = *selected_row;
@@ -730,8 +760,7 @@ void Explorer::rename_selected() {
 
 void Explorer::delete_selected() {
 	const TreeRow* selected_row = files_->selected();
-	if (!selected_row || last_focus_ == ai_.get()) {
-		if (last_focus_ == ai_.get()) app_.status("That is in AI SESSIONS: keep it in the workspace (right click) to delete files here.");
+	if (!selected_row) {
 		return;
 	}
 	const TreeRow row = *selected_row;
@@ -774,7 +803,10 @@ void Explorer::open_context_menu(float x, float y) {
 	Rmenu_open(menu_, app_.window(), x, y);
 }
 
-void Explorer::open_ai_menu(const TreeRow& row, float x, float y) {
+void Explorer::open_place_menu(size_t index, float x, float y) {
+	const auto& projects = app_.claude().working_projects();
+	if (index >= projects.size()) return;
+	const ClaudeSessions::WorkingProject& p = projects[index];
 	if (ai_menu_ != R_INVALID_ID) Rwidget_destroy(ai_menu_);
 	ai_menu_ = Rwidget_create(R_WIDGET_MENU);
 	auto add = [this](const char* text, const char* action) {
@@ -782,22 +814,15 @@ void Explorer::open_ai_menu(const TreeRow& row, float x, float y) {
 		Rwidget_set_action(item, action);
 		return item;
 	};
-	ai_target_ = row.tag;
-	const auto& projects = app_.claude().working_projects();
-	const ClaudeSessions::WorkingProject* p =
-		row.tag >= 0 && static_cast<size_t>(row.tag) < projects.size() ? &projects[static_cast<size_t>(row.tag)] : nullptr;
-	if (row.kind == kAiProject && p) {
+	ai_target_ = static_cast<int>(index);
+	if (!p.root.empty()) {
 		add("Open in Terminal", "explorer.ai_terminal");
 		add("Reveal", "explorer.ai_reveal");
 		add("Diff All", "explorer.ai_diff");
 		add("Keep in Workspace", "explorer.ai_keep");
-		if (p->worktree) add("Remove Worktree...", "explorer.ai_remove_worktree");
-	} else if (row.kind == kAiOutside) {
-		add("Reveal", "explorer.ai_reveal");
+		if (p.worktree) add("Remove Worktree...", "explorer.ai_remove_worktree");
 	} else {
-		add("Copy Path", "explorer.copy_path");
-		add("Send to Claude", "explorer.send_to_claude");
-		add("New Claude Session Here", "explorer.claude_here");
+		add("Reveal", "explorer.ai_reveal");
 	}
 	Rmenu_add_separator(ai_menu_);
 	const Rid search = add("Include in Search", "explorer.ai_search");
