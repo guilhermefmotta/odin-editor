@@ -138,7 +138,8 @@ keymap_mode = "default"   # default, vim, emacs
 
 [font]
 size = 14
-# path = "/path/to/font.ttf"   # default: JetBrains Mono when installed, else the bundled Fira Code
+ligatures = true   # -> != === as one sign (OpenType calt/liga, shaped in Raven: patch 0012)
+# path = "/path/to/font.ttf"   # default: the bundled Fira Code
 
 [performance]
 max_file_size_kb = 16384

@@ -99,6 +99,7 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "font") {
 			if (key == "size") font_size = std::max(6.0f, static_cast<float>(std::atof(value.c_str())));
 			else if (key == "path") font_path = value;
+			else if (key == "ligatures") ligatures = as_bool(value);
 		} else if (section == "claude") {
 			// (auto_link_roots of an older version is ignored)
 			if (key == "show_in_explorer") claude_show_in_explorer = as_bool(value);
@@ -163,7 +164,7 @@ void Config::write_default(const Config& c) {
 		"theme = \"{}\"\n\n"
 		"[editor]\ntab_size = {}\nuse_spaces = {}\nline_numbers = {}\nword_wrap = {}\n"
 		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"
-		"[font]\nsize = {}\n# path = \"/path/to/font.ttf\"\n\n"
+		"[font]\nsize = {}\nligatures = true   # -> != === drawn as one sign (fonts with calt / liga: Fira Code, JetBrains Mono)\n# path = \"/path/to/font.ttf\"\n\n"
 		"[performance]\nmax_file_size_kb = {}\n# files and folders the workspace index keeps (big monorepos: raise it)\nmax_index_entries = {}\n\n"
 		"[claude]\nshow_in_explorer = true   # the explorer's \"Claude\" group: projects the sessions work in\n\n"
 		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n\n"

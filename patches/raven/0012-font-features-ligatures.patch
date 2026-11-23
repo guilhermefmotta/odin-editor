@@ -1,0 +1,798 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f3c518d..16708fb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -169,6 +169,7 @@ set(RAVEN_RENDER_SOURCES
+ 	src/render/bidi.c
+ 	src/render/font.h
+ 	src/render/font_raster.c
++	src/render/font_shape.c
+ 	src/render/image_decode.c
+ 	src/render/svg_decode.c
+ 	src/render/renderer.c
+diff --git a/include/raven/raven_resources.h b/include/raven/raven_resources.h
+index d7a3c78..eb638ce 100644
+--- a/include/raven/raven_resources.h
++++ b/include/raven/raven_resources.h
+@@ -65,6 +65,18 @@ extern "C" {
+ 	 */
+ 	RAVEN_API void Rfont_set_fallback(Rid font, Rid fallback);
+ 
++	/**
++	 * @brief Turns on OpenType features of the font, e.g. "calt,liga" for
++	 * the ligatures of programming fonts (Fira Code `->`, `!=`, `===`).
++	 * Tags are separated by commas or spaces; "tag=0" or "-tag" leaves one
++	 * off. Only the substitutions that keep one glyph per character are
++	 * applied, so text widths and columns do not change. NULL or "" turns
++	 * every feature off. The styles Raven derives from the font follow it.
++	 */
++	RAVEN_API void Rfont_set_features(Rid font, const char* features);
++	/** @return R_TRUE when the font has substitutions turned on (some of the features asked exist in it). */
++	RAVEN_API int Rfont_has_features(Rid font);
++
+ 	/**
+ 	 * @brief Gives a font the font to use for one of its styles: the bold
+ 	 * file of the same family, its italic file. Formatted text (Markdown
+diff --git a/src/render/font.c b/src/render/font.c
+index 5f49c7d..ec0bfdc 100644
+--- a/src/render/font.c
++++ b/src/render/font.c
+@@ -13,6 +13,8 @@
+ #define RVN_ATLAS_SIZE 1024
+ #define RVN_ATLAS_MAX_PAGES 64
+ #define RVN_TAB_SPACES 4
++/* longer runs are drawn without substitutions (a minified file, a huge line) */
++#define RVN_SHAPE_MAX_RUN 1024
+ 
+ /* ---------------------------------------------------------------------------
+  *  Data
+@@ -85,6 +87,11 @@ struct rvn_font_t {
+ 	rvn_cmap_entry_t ascii[128];
+ 	/** Every other code point, resolved on first use. */
+ 	rvn_lfmap_t cmap;
++	/** The OpenType substitutions turned on (Rfont_set_features), NULL for none. Views use their font's. */
++	rvn_gsub_t* gsub;
++	/** Replaced substitution sets: kept until the font goes (a paint may still read one). */
++	rvn_gsub_t* retired[4];
++	int retired_count;
+ };
+ 
+ static struct {
+@@ -480,6 +487,8 @@ static void rvn_font_destroy(rvn_font_t* font) {
+ 	}
+ 	rvn_pool_remove(&g_rvn.fonts, font->id);
+ 	if (!font->base) {
++		for (i = 0; i < font->retired_count; i++) rvn_gsub_destroy(font->retired[i]);
++		rvn_gsub_destroy(font->gsub);
+ 		rvn_ttf_close(font->ttf);
+ 		if (font->owns_data) rvn_free(font->data);
+ 		rvn_lfmap_clear(&font->cmap);
+@@ -728,6 +737,8 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 	float pen, baseline, line_height;
+ 	const float inv_atlas = 1.0f / (float)RVN_ATLAS_SIZE;
+ 	char* visual = NULL;
++	uint16_t shaped[RVN_SHAPE_MAX_RUN];
++	int shaped_count = 0, shaped_index = 0;
+ 
+ 	if (!font || !text || (color >> 24) == 0) return;
+ 	size_px *= rvn_a11y_text_scale();
+@@ -756,10 +767,28 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 	pen = x;
+ 	baseline = floorf(y + (font->ascent + font->line_gap * 0.5f) * size_px + 0.5f);
+ 
++	/* ligatures and contextual forms: one glyph per character, the advances kept */
++	{
++		rvn_font_t* own = font->base ? font->base : font;
++		if (own->gsub && !visual && length <= RVN_SHAPE_MAX_RUN) {
++			const char* walk = text;
++			int count = 0;
++			while (walk < end && count < RVN_SHAPE_MAX_RUN) {
++				rvn_cmap_entry_t entry = rvn_cmap_get(font, rvn_utf8_decode(&walk, end));
++				shaped[count++] = (uint16_t)(entry.font == own && entry.glyph >= 0 && entry.glyph < 0xFFFF ? entry.glyph : 0xFFFF);
++			}
++			if (walk == end && rvn_gsub_shape_cached(own->gsub, text, length, shaped, count)) shaped_count = count;
++		}
++	}
++
+ 	while (cursor < end) {
+ 		uint32_t codepoint = rvn_utf8_decode(&cursor, end);
+ 		rvn_cmap_entry_t entry = rvn_cmap_get(font, codepoint);
+ 		float advance = entry.advance * size_px;
++		if (shaped_index < shaped_count) {
++			uint16_t substitute = shaped[shaped_index++];
++			if (substitute != 0xFFFFu) entry.glyph = substitute;
++		}
+ 
+ 		if (entry.glyph >= 0 && codepoint != ' ') {
+ 			float gx = floorf(pen + 0.5f);
+@@ -1013,6 +1042,38 @@ Rid Rfont_get_monospace(void) {
+ 	return g_rvn.initialized ? g_rvn.mono_font : R_INVALID_ID;
+ }
+ 
++void Rfont_set_features(Rid id, const char* features) {
++	rvn_font_t* font;
++	rvn_gsub_t* gsub = NULL;
++	uint32_t offset, length;
++	int glyph_count;
++	RVN_API_GUARD_VOID();
++	font = (rvn_font_t*)rvn_pool_get(&g_rvn.fonts, id);
++	if (!font) {
++		rvn_error(R_ERROR_INVALID_ID, R_SEVERITY_ERROR, "Rfont_set_features: invalid font");
++		return;
++	}
++	if (font->base) font = font->base;
++	if (features && *features && rvn_ttf_gsub(font->ttf, font->data, &offset, &length, &glyph_count)) {
++		gsub = rvn_gsub_create(font->data + offset, length, glyph_count, features);
++	}
++	rvn_mutex_lock(&g_fonts.mutex);
++	if (font->gsub) {
++		if (font->retired_count < 4) font->retired[font->retired_count++] = font->gsub;
++		/* (more than four changes: the oldest set is still kept alive by leaking it, a paint may hold it) */
++	}
++	font->gsub = gsub;
++	rvn_mutex_unlock(&g_fonts.mutex);
++	rvn_invalidate_all_windows();
++}
++
++int Rfont_has_features(Rid id) {
++	rvn_font_t* font = (rvn_font_t*)rvn_pool_get(&g_rvn.fonts, id);
++	if (!font) return R_FALSE;
++	if (font->base) font = font->base;
++	return font->gsub != NULL;
++}
++
+ void Rfont_set_fallback(Rid id, Rid fallback) {
+ 	rvn_font_t* font;
+ 	rvn_font_t* walk;
+diff --git a/src/render/font.h b/src/render/font.h
+index ad36cf0..b406275 100644
+--- a/src/render/font.h
++++ b/src/render/font.h
+@@ -130,6 +130,20 @@ int   rvn_ttf_color_layers(rvn_ttf_t* ttf, int glyph, int* glyphs, uint32_t* col
+ int rvn_font_system_candidates(uint32_t codepoint, const char** paths, int max);
+ void rvn_font_system_shutdown(void);
+ 
++/* ---------------------------------------------------------------------------
++ *  Glyph substitution (render/font_shape.c): the OpenType features of Rfont_set_features
++ * ------------------------------------------------------------------------- */
++typedef struct rvn_gsub_t rvn_gsub_t;
++/** NULL when the table has none of `features` (comma separated tags) or is unreadable. `table` must outlive it. */
++rvn_gsub_t* rvn_gsub_create(const uint8_t* table, uint32_t size, int glyph_count, const char* features);
++void rvn_gsub_destroy(rvn_gsub_t* gsub);
++/** Substitutes in place, one glyph per glyph (0xFFFF: a glyph of another font, never matched). */
++void rvn_gsub_apply(const rvn_gsub_t* gsub, uint16_t* glyphs, int count);
++/** rvn_gsub_apply through a cache keyed by the text of the run: R_FALSE when nothing changed (`glyphs` untouched). */
++int rvn_gsub_shape_cached(rvn_gsub_t* gsub, const char* text, int length, uint16_t* glyphs, int count);
++/** The GSUB table of a font file and its glyph count: R_FALSE when it has none. */
++int rvn_ttf_gsub(rvn_ttf_t* ttf, const uint8_t* data, uint32_t* offset, uint32_t* length, int* glyph_count);
++
+ void  rvn_ttf_render_bold(rvn_ttf_t* ttf, int glyph, float size_px, float spread, uint8_t* out, int width, int height, int stride);
+ 
+ /** Font embedded in the library (resources/default_font.c). */
+diff --git a/src/render/font_raster.c b/src/render/font_raster.c
+index ff02913..0ae53b4 100644
+--- a/src/render/font_raster.c
++++ b/src/render/font_raster.c
+@@ -334,6 +334,14 @@ rvn_ttf_t* rvn_ttf_open(const uint8_t* data, size_t size) {
+ 	return ttf;
+ }
+ 
++int rvn_ttf_gsub(rvn_ttf_t* ttf, const uint8_t* data, uint32_t* offset, uint32_t* length, int* glyph_count) {
++	if (!ttf || !data) return R_FALSE;
++	if (!rvn_ttf_table(data, (uint32_t)ttf->info.fontstart, "GSUB", offset, length)) return R_FALSE;
++	if (*offset > ttf->size || ttf->size - *offset < *length || *length < 10) return R_FALSE;
++	*glyph_count = ttf->glyph_count;
++	return R_TRUE;
++}
++
+ void rvn_ttf_close(rvn_ttf_t* ttf) {
+ 	if (!ttf) return;
+ 	rvn_free(ttf->glyph_state);
+diff --git a/src/render/font_shape.c b/src/render/font_shape.c
+new file mode 100644
+index 0000000..3ed5a2f
+--- /dev/null
++++ b/src/render/font_shape.c
+@@ -0,0 +1,602 @@
++/* Glyph substitution (OpenType GSUB) for the features asked with Rfont_set_features.
++ *
++ * Only the substitutions that keep one glyph per character are done: single
++ * substitutions (type 1) and the contextual / chained contextual ones (types
++ * 5 and 6) that call them, through extensions (type 7). That is what the
++ * programming fonts use for their ligatures (Fira Code, JetBrains Mono,
++ * Cascadia Code): `->` stays two glyphs of the width of a column, the second
++ * one drawn over both, so the columns, the caret and the selection do not move.
++ *
++ * The font data is not trusted: every read is checked against the table size.
++ * The result of a run is cached (text -> glyphs), so a line is shaped once
++ * and then only looked up while it is redrawn. */
++
++#include "font.h"
++#include "../core/base.h"
++#include "../core/thread.h"
++
++#include <string.h>
++
++#define RVN_SHAPE_CACHE_SLOTS 4096u
++#define RVN_SHAPE_MAX_FEATURES 8
++#define RVN_SHAPE_MAX_LOOKUPS 512
++
++typedef struct rvn_shape_slot_t {
++	uint64_t hash;
++	int length;          /* bytes of text, 0 = empty slot */
++	int count;           /* glyphs */
++	int changed;         /* a substitution happened */
++	char* text;
++	uint16_t* glyphs;    /* after shaping */
++} rvn_shape_slot_t;
++
++struct rvn_gsub_t {
++	const uint8_t* data; /* the GSUB table */
++	uint32_t size;
++	uint32_t lookup_list;
++	uint16_t lookup_count;
++	int glyph_count;
++	/* the lookups to apply, in lookup list order */
++	uint16_t* lookups;
++	int lookups_used;
++	/* per applied lookup, glyph_count bits: the glyphs that can start a match */
++	uint8_t* starts;
++	int start_stride;
++	/* per glyph, (lookups_used + 63) / 64 words: the lookups it can start (the transpose of `starts`) */
++	uint64_t* masks;
++	int mask_words;
++	rvn_mutex_t mutex;
++	rvn_shape_slot_t* cache;
++};
++
++/* ---------------------------------------------------------------------------
++ *  Checked reads
++ * ------------------------------------------------------------------------- */
++
++static uint16_t rvn_gs_u16(const rvn_gsub_t* g, uint32_t at) {
++	if (at > g->size || g->size - at < 2) return 0;
++	return (uint16_t)((g->data[at] << 8) | g->data[at + 1]);
++}
++
++static uint32_t rvn_gs_u32(const rvn_gsub_t* g, uint32_t at) {
++	return ((uint32_t)rvn_gs_u16(g, at) << 16) | rvn_gs_u16(g, at + 2);
++}
++
++/* Index of `glyph` in a Coverage table, -1 when it is not covered. */
++static int rvn_gs_coverage(const rvn_gsub_t* g, uint32_t at, uint16_t glyph) {
++	uint16_t format = rvn_gs_u16(g, at), count = rvn_gs_u16(g, at + 2);
++	int lo = 0, hi = (int)count - 1;
++	if (format == 1) {
++		while (lo <= hi) {
++			int mid = (lo + hi) >> 1;
++			uint16_t value = rvn_gs_u16(g, at + 4 + (uint32_t)mid * 2);
++			if (value == glyph) return mid;
++			if (value < glyph) lo = mid + 1;
++			else hi = mid - 1;
++		}
++	} else if (format == 2) {
++		while (lo <= hi) {
++			int mid = (lo + hi) >> 1;
++			uint32_t range = at + 4 + (uint32_t)mid * 6;
++			uint16_t start = rvn_gs_u16(g, range), end = rvn_gs_u16(g, range + 2);
++			if (glyph < start) hi = mid - 1;
++			else if (glyph > end) lo = mid + 1;
++			else return (int)rvn_gs_u16(g, range + 4) + (glyph - start);
++		}
++	}
++	return -1;
++}
++
++/* Every glyph of a Coverage table, marked in `bits`. */
++static void rvn_gs_coverage_mark(const rvn_gsub_t* g, uint32_t at, uint8_t* bits) {
++	uint16_t format = rvn_gs_u16(g, at), count = rvn_gs_u16(g, at + 2), i;
++	for (i = 0; i < count; i++) {
++		if (format == 1) {
++			uint16_t glyph = rvn_gs_u16(g, at + 4 + (uint32_t)i * 2);
++			if (glyph < g->glyph_count) bits[glyph >> 3] |= (uint8_t)(1u << (glyph & 7));
++		} else if (format == 2) {
++			uint32_t range = at + 4 + (uint32_t)i * 6;
++			uint32_t glyph = rvn_gs_u16(g, range), end = rvn_gs_u16(g, range + 2);
++			if (end >= (uint32_t)g->glyph_count) end = (uint32_t)g->glyph_count - 1;
++			for (; glyph <= end; glyph++) bits[glyph >> 3] |= (uint8_t)(1u << (glyph & 7));
++		} else {
++			return;
++		}
++	}
++}
++
++static uint16_t rvn_gs_class(const rvn_gsub_t* g, uint32_t at, uint16_t glyph) {
++	uint16_t format = rvn_gs_u16(g, at);
++	if (format == 1) {
++		uint16_t first = rvn_gs_u16(g, at + 2), count = rvn_gs_u16(g, at + 4);
++		if (glyph >= first && glyph - first < count) return rvn_gs_u16(g, at + 6 + (uint32_t)(glyph - first) * 2);
++	} else if (format == 2) {
++		int lo = 0, hi = (int)rvn_gs_u16(g, at + 2) - 1;
++		while (lo <= hi) {
++			int mid = (lo + hi) >> 1;
++			uint32_t range = at + 4 + (uint32_t)mid * 6;
++			uint16_t start = rvn_gs_u16(g, range), end = rvn_gs_u16(g, range + 2);
++			if (glyph < start) hi = mid - 1;
++			else if (glyph > end) lo = mid + 1;
++			else return rvn_gs_u16(g, range + 4);
++		}
++	}
++	return 0;
++}
++
++/* The subtable `index` of a lookup, the extension (type 7) resolved: its type and offset. */
++static int rvn_gs_subtable(const rvn_gsub_t* g, uint32_t lookup, uint16_t index, uint16_t* type, uint32_t* at) {
++	*type = rvn_gs_u16(g, lookup);
++	*at = lookup + rvn_gs_u16(g, lookup + 6 + (uint32_t)index * 2);
++	if (*type == 7) {
++		if (rvn_gs_u16(g, *at) != 1) return R_FALSE;
++		*type = rvn_gs_u16(g, *at + 2);
++		*at += rvn_gs_u32(g, *at + 4);
++		if (*type == 7) return R_FALSE;
++	}
++	return *at < g->size;
++}
++
++static uint32_t rvn_gs_lookup(const rvn_gsub_t* g, uint16_t index) {
++	if (index >= g->lookup_count) return 0;
++	return g->lookup_list + rvn_gs_u16(g, g->lookup_list + 2 + (uint32_t)index * 2);
++}
++
++/* ---------------------------------------------------------------------------
++ *  Substitutions
++ * ------------------------------------------------------------------------- */
++
++/* Single substitution at `glyphs[i]`: R_TRUE when the subtable covers it. */
++static int rvn_gs_single(const rvn_gsub_t* g, uint32_t at, uint16_t* glyph) {
++	uint16_t format = rvn_gs_u16(g, at);
++	int index = rvn_gs_coverage(g, at + rvn_gs_u16(g, at + 2), *glyph);
++	if (index < 0) return R_FALSE;
++	if (format == 1) {
++		*glyph = (uint16_t)(*glyph + rvn_gs_u16(g, at + 4));
++		return R_TRUE;
++	}
++	if (format == 2 && index < rvn_gs_u16(g, at + 4)) {
++		*glyph = rvn_gs_u16(g, at + 6 + (uint32_t)index * 2);
++		return R_TRUE;
++	}
++	return R_FALSE;
++}
++
++/* A lookup called by a context, at one position: only single substitutions. R_TRUE when the glyph changed. */
++static int rvn_gs_nested(const rvn_gsub_t* g, uint16_t lookup_index, uint16_t* glyph) {
++	uint32_t lookup = rvn_gs_lookup(g, lookup_index);
++	uint16_t count, i, before = *glyph;
++	if (!lookup) return R_FALSE;
++	count = rvn_gs_u16(g, lookup + 4);
++	for (i = 0; i < count; i++) {
++		uint16_t type;
++		uint32_t at;
++		if (!rvn_gs_subtable(g, lookup, i, &type, &at) || type != 1) continue;
++		if (rvn_gs_single(g, at, glyph)) return *glyph != before;
++	}
++	return R_FALSE;
++}
++
++static int rvn_gs_apply_records(const rvn_gsub_t* g, uint32_t records, uint16_t count, uint16_t* glyphs, int n,
++	int pos, int input_count) {
++	uint16_t i;
++	int changed = R_FALSE;
++	for (i = 0; i < count; i++) {
++		uint16_t sequence = rvn_gs_u16(g, records + (uint32_t)i * 4);
++		uint16_t lookup = rvn_gs_u16(g, records + (uint32_t)i * 4 + 2);
++		if (sequence < input_count && pos + sequence < n) changed |= rvn_gs_nested(g, lookup, &glyphs[pos + sequence]);
++	}
++	return changed;
++}
++
++/* Match kinds of a rule sequence: glyph ids, classes or coverage tables. */
++enum { RVN_GS_GLYPHS, RVN_GS_CLASSES, RVN_GS_COVERAGES };
++
++static int rvn_gs_match_one(const rvn_gsub_t* g, int kind, uint32_t base, uint32_t value_at, uint32_t class_def,
++	uint16_t glyph) {
++	uint16_t value = rvn_gs_u16(g, value_at);
++	if (glyph == 0xFFFFu) return R_FALSE;
++	if (kind == RVN_GS_GLYPHS) return value == glyph;
++	if (kind == RVN_GS_CLASSES) return rvn_gs_class(g, class_def, glyph) == value;
++	return rvn_gs_coverage(g, base + value, glyph) >= 0;
++}
++
++/*
++ * Chained rule at `pos`. `at` points at backtrackCount (or at the first
++ * field of the rule for a plain context when `chained` is false). The first
++ * input is already matched unless `kind` is coverages.
++ */
++static int rvn_gs_rule(const rvn_gsub_t* g, int kind, int chained, uint32_t base, uint32_t at,
++	uint32_t back_class, uint32_t input_class, uint32_t ahead_class, const uint16_t* glyphs, int n, int pos,
++	int* matched, uint32_t* records, uint16_t* record_count) {
++
++	uint16_t back = 0, input, ahead = 0, k;
++	int first = kind == RVN_GS_COVERAGES ? 0 : 1;
++
++	if (chained) {
++		back = rvn_gs_u16(g, at);
++		if (back > pos) return R_FALSE;
++		for (k = 0; k < back; k++) {
++			if (!rvn_gs_match_one(g, kind, base, at + 2 + (uint32_t)k * 2, back_class, glyphs[pos - 1 - k])) return R_FALSE;
++		}
++		at += 2 + (uint32_t)back * 2;
++	}
++	if (!chained && kind != RVN_GS_COVERAGES) {
++		/* SubRule: glyphCount, substCount, input[glyphCount - 1], records */
++		input = rvn_gs_u16(g, at);
++		*record_count = rvn_gs_u16(g, at + 2);
++		at += 4;
++	} else {
++		input = rvn_gs_u16(g, at);
++		at += 2;
++	}
++	if (input == 0 || pos + input > n) return R_FALSE;
++	for (k = (uint16_t)first; k < input; k++) {
++		if (!rvn_gs_match_one(g, kind, base, at + (uint32_t)(k - first) * 2, input_class, glyphs[pos + k])) return R_FALSE;
++	}
++	at += (uint32_t)(input - first) * 2;
++	if (chained) {
++		ahead = rvn_gs_u16(g, at);
++		if (pos + input + ahead > n) return R_FALSE;
++		for (k = 0; k < ahead; k++) {
++			if (!rvn_gs_match_one(g, kind, base, at + 2 + (uint32_t)k * 2, ahead_class, glyphs[pos + input + k])) return R_FALSE;
++		}
++		at += 2 + (uint32_t)ahead * 2;
++		*record_count = rvn_gs_u16(g, at);
++		at += 2;
++	}
++	*matched = input;
++	*records = at;
++	return R_TRUE;
++}
++
++/* Tries one context subtable (type 5 or 6) at `pos`: the length of the input matched, 0 for none. */
++static int rvn_gs_context(const rvn_gsub_t* g, uint32_t at, int chained, uint16_t* glyphs, int n, int pos, int* changed) {
++	uint16_t format = rvn_gs_u16(g, at);
++	int matched = 0;
++	uint32_t records = 0;
++	uint16_t record_count = 0;
++
++	if (format == 1 || format == 2) {
++		int index = rvn_gs_coverage(g, at + rvn_gs_u16(g, at + 2), glyphs[pos]);
++		uint32_t back_class = 0, input_class = 0, ahead_class = 0, sets, set;
++		uint16_t set_count, set_index, rules, r;
++		if (index < 0) return 0;
++		if (format == 1) {
++			set_count = rvn_gs_u16(g, at + 4);
++			sets = at + 6;
++			set_index = (uint16_t)index;
++		} else if (chained) {
++			back_class = at + rvn_gs_u16(g, at + 4);
++			input_class = at + rvn_gs_u16(g, at + 6);
++			ahead_class = at + rvn_gs_u16(g, at + 8);
++			set_count = rvn_gs_u16(g, at + 10);
++			sets = at + 12;
++			set_index = rvn_gs_class(g, input_class, glyphs[pos]);
++		} else {
++			input_class = at + rvn_gs_u16(g, at + 4);
++			set_count = rvn_gs_u16(g, at + 6);
++			sets = at + 8;
++			set_index = rvn_gs_class(g, input_class, glyphs[pos]);
++		}
++		if (set_index >= set_count) return 0;
++		if (!rvn_gs_u16(g, sets + (uint32_t)set_index * 2)) return 0;
++		set = at + rvn_gs_u16(g, sets + (uint32_t)set_index * 2);
++		rules = rvn_gs_u16(g, set);
++		for (r = 0; r < rules; r++) {
++			uint32_t rule = set + rvn_gs_u16(g, set + 2 + (uint32_t)r * 2);
++			if (rvn_gs_rule(g, format == 1 ? RVN_GS_GLYPHS : RVN_GS_CLASSES, chained, at, rule,
++					back_class, input_class, ahead_class, glyphs, n, pos, &matched, &records, &record_count)) {
++				*changed |= rvn_gs_apply_records(g, records, record_count, glyphs, n, pos, matched);
++				return matched;
++			}
++		}
++		return 0;
++	}
++	if (format == 3) {
++		if (chained) {
++			if (!rvn_gs_rule(g, RVN_GS_COVERAGES, R_TRUE, at, at + 2, 0, 0, 0, glyphs, n, pos, &matched, &records, &record_count)) return 0;
++		} else {
++			/* glyphCount, substCount, coverages[glyphCount], records */
++			uint16_t input = rvn_gs_u16(g, at + 2), k;
++			if (input == 0 || pos + input > n) return 0;
++			for (k = 0; k < input; k++) {
++				if (!rvn_gs_match_one(g, RVN_GS_COVERAGES, at, at + 6 + (uint32_t)k * 2, 0, glyphs[pos + k])) return 0;
++			}
++			matched = input;
++			record_count = rvn_gs_u16(g, at + 4);
++			records = at + 6 + (uint32_t)input * 2;
++		}
++		*changed |= rvn_gs_apply_records(g, records, record_count, glyphs, n, pos, matched);
++		return matched;
++	}
++	return 0;
++}
++
++/* R_TRUE when a glyph changed. */
++static int rvn_gs_apply_lookup(const rvn_gsub_t* g, int applied, uint16_t* glyphs, int n) {
++	uint32_t lookup = rvn_gs_lookup(g, g->lookups[applied]);
++	const uint8_t* starts = g->starts + (size_t)applied * (size_t)g->start_stride;
++	uint16_t count = rvn_gs_u16(g, lookup + 4), i;
++	int pos = 0, changed = R_FALSE;
++
++	while (pos < n) {
++		int advance = 1;
++		uint16_t glyph = glyphs[pos];
++		if (glyph < g->glyph_count && (starts[glyph >> 3] & (1u << (glyph & 7)))) {
++			for (i = 0; i < count; i++) {
++				uint16_t type;
++				uint32_t at;
++				if (!rvn_gs_subtable(g, lookup, i, &type, &at)) continue;
++				if (type == 1) {
++					if (rvn_gs_single(g, at, &glyphs[pos])) {
++						changed |= glyphs[pos] != glyph;
++						break;
++					}
++				} else if (type == 5 || type == 6) {
++					int matched = rvn_gs_context(g, at, type == 6, glyphs, n, pos, &changed);
++					if (matched > 0) {
++						advance = matched;
++						break;
++					}
++				}
++			}
++		}
++		pos += advance;
++	}
++	return changed;
++}
++
++/* The lookups the glyphs of a run can start: a line of letters skips most of them. */
++static void rvn_gs_active(const rvn_gsub_t* g, const uint16_t* glyphs, int n, uint64_t* active) {
++	int i, w;
++	memset(active, 0, sizeof(uint64_t) * (size_t)g->mask_words);
++	for (i = 0; i < n; i++) {
++		const uint64_t* mask;
++		if (glyphs[i] >= g->glyph_count) continue;
++		mask = g->masks + (size_t)glyphs[i] * (size_t)g->mask_words;
++		for (w = 0; w < g->mask_words; w++) active[w] |= mask[w];
++	}
++}
++
++/* ---------------------------------------------------------------------------
++ *  Setup
++ * ------------------------------------------------------------------------- */
++
++static int rvn_gs_wanted(uint32_t tag, const uint32_t* tags, int count) {
++	int i;
++	for (i = 0; i < count; i++) if (tags[i] == tag) return R_TRUE;
++	return R_FALSE;
++}
++
++static void rvn_gs_add_feature(rvn_gsub_t* g, uint32_t feature_list, uint16_t feature, uint8_t* chosen) {
++	uint32_t record = feature_list + 2 + (uint32_t)feature * 6;
++	uint32_t table = feature_list + rvn_gs_u16(g, record + 4);
++	uint16_t count = rvn_gs_u16(g, table + 2), i;
++	for (i = 0; i < count; i++) {
++		uint16_t lookup = rvn_gs_u16(g, table + 4 + (uint32_t)i * 2);
++		if (lookup < g->lookup_count) chosen[lookup] = 1;
++	}
++}
++
++/* Parses "calt,liga", "calt=1 liga=0", "+calt"...: the tags turned on. */
++static int rvn_gs_parse_features(const char* text, uint32_t* tags) {
++	int count = 0;
++	while (text && *text) {
++		char tag[4] = { ' ', ' ', ' ', ' ' };
++		int length = 0, on = R_TRUE;
++		while (*text == ',' || *text == ' ' || *text == '+') text++;
++		if (*text == '-') {
++			on = R_FALSE;
++			text++;
++		}
++		while (*text && *text != ',' && *text != ' ' && *text != '=') {
++			if (length < 4) tag[length] = *text;
++			length++;
++			text++;
++		}
++		if (*text == '=') {
++			text++;
++			on = *text != '0';
++			while (*text && *text != ',' && *text != ' ') text++;
++		}
++		if (length > 0 && length <= 4 && on && count < RVN_SHAPE_MAX_FEATURES) {
++			tags[count++] = ((uint32_t)(uint8_t)tag[0] << 24) | ((uint32_t)(uint8_t)tag[1] << 16) |
++				((uint32_t)(uint8_t)tag[2] << 8) | (uint32_t)(uint8_t)tag[3];
++		}
++	}
++	return count;
++}
++
++rvn_gsub_t* rvn_gsub_create(const uint8_t* table, uint32_t size, int glyph_count, const char* features) {
++	rvn_gsub_t probe;
++	rvn_gsub_t* g;
++	uint32_t tags[RVN_SHAPE_MAX_FEATURES];
++	int tag_count = rvn_gs_parse_features(features, tags);
++	uint32_t script_list, feature_list, script = 0;
++	uint16_t script_count, feature_count, i, j;
++	uint8_t* chosen;
++	int found_script = R_FALSE, applied;
++
++	if (!table || size < 10 || tag_count == 0 || glyph_count <= 0 || glyph_count > 0xFFFF) return NULL;
++	memset(&probe, 0, sizeof(probe));
++	probe.data = table;
++	probe.size = size;
++	if (rvn_gs_u16(&probe, 0) != 1) return NULL;
++	script_list = rvn_gs_u16(&probe, 4);
++	feature_list = rvn_gs_u16(&probe, 6);
++	probe.lookup_list = rvn_gs_u16(&probe, 8);
++	probe.lookup_count = rvn_gs_u16(&probe, probe.lookup_list);
++	probe.glyph_count = glyph_count;
++	feature_count = rvn_gs_u16(&probe, feature_list);
++	if (!probe.lookup_count || !feature_count) return NULL;
++
++	chosen = (uint8_t*)rvn_calloc(probe.lookup_count);
++	/* the default language of the DFLT script, else of latn */
++	script_count = rvn_gs_u16(&probe, script_list);
++	for (j = 0; j < 2 && !found_script; j++) {
++		const char* want = j == 0 ? "DFLT" : "latn";
++		for (i = 0; i < script_count; i++) {
++			uint32_t record = script_list + 2 + (uint32_t)i * 6;
++			if (record + 4 <= size && memcmp(table + record, want, 4) == 0) {
++				script = script_list + rvn_gs_u16(&probe, record + 4);
++				found_script = rvn_gs_u16(&probe, script) != 0;
++				break;
++			}
++		}
++	}
++	if (found_script) {
++		uint32_t lang = script + rvn_gs_u16(&probe, script);
++		uint16_t required = rvn_gs_u16(&probe, lang + 2), count = rvn_gs_u16(&probe, lang + 4);
++		if (required != 0xFFFFu && required < feature_count &&
++			rvn_gs_wanted(rvn_gs_u32(&probe, feature_list + 2 + (uint32_t)required * 6), tags, tag_count)) {
++			rvn_gs_add_feature(&probe, feature_list, required, chosen);
++		}
++		for (i = 0; i < count; i++) {
++			uint16_t feature = rvn_gs_u16(&probe, lang + 6 + (uint32_t)i * 2);
++			if (feature < feature_count && rvn_gs_wanted(rvn_gs_u32(&probe, feature_list + 2 + (uint32_t)feature * 6), tags, tag_count)) {
++				rvn_gs_add_feature(&probe, feature_list, feature, chosen);
++			}
++		}
++	} else {
++		for (i = 0; i < feature_count; i++) {
++			if (rvn_gs_wanted(rvn_gs_u32(&probe, feature_list + 2 + (uint32_t)i * 6), tags, tag_count)) {
++				rvn_gs_add_feature(&probe, feature_list, i, chosen);
++			}
++		}
++	}
++
++	g = (rvn_gsub_t*)rvn_calloc(sizeof(rvn_gsub_t));
++	*g = probe;
++	g->lookups = (uint16_t*)rvn_alloc(sizeof(uint16_t) * RVN_SHAPE_MAX_LOOKUPS);
++	for (i = 0; i < probe.lookup_count && g->lookups_used < RVN_SHAPE_MAX_LOOKUPS; i++) {
++		if (chosen[i]) g->lookups[g->lookups_used++] = i;
++	}
++	rvn_free(chosen);
++	if (!g->lookups_used) {
++		rvn_free(g->lookups);
++		rvn_free(g);
++		return NULL;
++	}
++
++	/* the glyphs each lookup can start at: most glyphs of a line skip every lookup */
++	g->start_stride = (glyph_count + 7) / 8;
++	g->starts = (uint8_t*)rvn_calloc((size_t)g->start_stride * (size_t)g->lookups_used);
++	for (applied = 0; applied < g->lookups_used; applied++) {
++		uint32_t lookup = rvn_gs_lookup(g, g->lookups[applied]);
++		uint8_t* bits = g->starts + (size_t)applied * (size_t)g->start_stride;
++		uint16_t count = rvn_gs_u16(g, lookup + 4), s;
++		for (s = 0; s < count; s++) {
++			uint16_t type, format;
++			uint32_t at;
++			if (!rvn_gs_subtable(g, lookup, s, &type, &at)) continue;
++			format = rvn_gs_u16(g, at);
++			if (type == 1 || ((type == 5 || type == 6) && (format == 1 || format == 2))) {
++				rvn_gs_coverage_mark(g, at + rvn_gs_u16(g, at + 2), bits);
++			} else if (type == 6 && format == 3) {
++				uint16_t back = rvn_gs_u16(g, at + 2);
++				uint32_t input = at + 4 + (uint32_t)back * 2;
++				if (rvn_gs_u16(g, input)) rvn_gs_coverage_mark(g, at + rvn_gs_u16(g, input + 2), bits);
++			} else if (type == 5 && format == 3) {
++				if (rvn_gs_u16(g, at + 2)) rvn_gs_coverage_mark(g, at + rvn_gs_u16(g, at + 6), bits);
++			}
++		}
++	}
++	g->mask_words = (g->lookups_used + 63) / 64;
++	g->masks = (uint64_t*)rvn_calloc(sizeof(uint64_t) * (size_t)g->mask_words * (size_t)glyph_count);
++	for (applied = 0; applied < g->lookups_used; applied++) {
++		const uint8_t* bits = g->starts + (size_t)applied * (size_t)g->start_stride;
++		int glyph;
++		for (glyph = 0; glyph < glyph_count; glyph++) {
++			if (bits[glyph >> 3] & (1u << (glyph & 7))) {
++				g->masks[(size_t)glyph * (size_t)g->mask_words + (size_t)(applied >> 6)] |= 1ull << (applied & 63);
++			}
++		}
++	}
++	rvn_mutex_init(&g->mutex);
++	g->cache = (rvn_shape_slot_t*)rvn_calloc(sizeof(rvn_shape_slot_t) * RVN_SHAPE_CACHE_SLOTS);
++	return g;
++}
++
++void rvn_gsub_destroy(rvn_gsub_t* g) {
++	uint32_t i;
++	if (!g) return;
++	for (i = 0; i < RVN_SHAPE_CACHE_SLOTS; i++) {
++		rvn_free(g->cache[i].text);
++		rvn_free(g->cache[i].glyphs);
++	}
++	rvn_free(g->cache);
++	rvn_free(g->masks);
++	rvn_free(g->starts);
++	rvn_free(g->lookups);
++	rvn_mutex_destroy(&g->mutex);
++	rvn_free(g);
++}
++
++void rvn_gsub_apply(const rvn_gsub_t* g, uint16_t* glyphs, int count) {
++	uint64_t active[RVN_SHAPE_MAX_LOOKUPS / 64];
++	int applied;
++	if (!g || count <= 0) return;
++	rvn_gs_active(g, glyphs, count, active);
++	for (applied = 0; applied < g->lookups_used; applied++) {
++		if (!(active[applied >> 6] & (1ull << (applied & 63)))) continue;
++		/* a substituted glyph may start later lookups */
++		if (rvn_gs_apply_lookup(g, applied, glyphs, count)) rvn_gs_active(g, glyphs, count, active);
++	}
++}
++
++/* FNV-1a */
++static uint64_t rvn_gs_hash(const char* text, int length) {
++	uint64_t hash = 1469598103934665603ull;
++	int i;
++	for (i = 0; i < length; i++) {
++		hash ^= (uint8_t)text[i];
++		hash *= 1099511628211ull;
++	}
++	return hash;
++}
++
++int rvn_gsub_shape_cached(rvn_gsub_t* g, const char* text, int length, uint16_t* glyphs, int count) {
++	uint64_t hash;
++	rvn_shape_slot_t* slot;
++	int changed, i;
++	uint16_t* before;
++	if (!g || count <= 0) return R_FALSE;
++	hash = rvn_gs_hash(text, length) ^ (uint64_t)(uint32_t)count;
++	slot = &g->cache[hash & (RVN_SHAPE_CACHE_SLOTS - 1u)];
++
++	rvn_mutex_lock(&g->mutex);
++	if (slot->length == length && slot->hash == hash && slot->count == count && memcmp(slot->text, text, (size_t)length) == 0) {
++		changed = slot->changed;
++		if (changed) memcpy(glyphs, slot->glyphs, sizeof(uint16_t) * (size_t)count);
++		rvn_mutex_unlock(&g->mutex);
++		return changed;
++	}
++	rvn_mutex_unlock(&g->mutex);
++
++	before = (uint16_t*)rvn_alloc(sizeof(uint16_t) * (size_t)count);
++	memcpy(before, glyphs, sizeof(uint16_t) * (size_t)count);
++	rvn_gsub_apply(g, glyphs, count);
++	changed = R_FALSE;
++	for (i = 0; i < count && !changed; i++) changed = before[i] != glyphs[i];
++
++	/* the slot keeps the last run that fell on it */
++	rvn_mutex_lock(&g->mutex);
++	rvn_free(slot->text);
++	rvn_free(slot->glyphs);
++	slot->text = (char*)rvn_alloc((size_t)length);
++	memcpy(slot->text, text, (size_t)length);
++	slot->glyphs = NULL;
++	if (changed) {
++		slot->glyphs = before;
++		memcpy(slot->glyphs, glyphs, sizeof(uint16_t) * (size_t)count);
++		before = NULL;
++	}
++	slot->hash = hash;
++	slot->length = length;
++	slot->count = count;
++	slot->changed = changed;
++	rvn_mutex_unlock(&g->mutex);
++	rvn_free(before);
++	return changed;
++}

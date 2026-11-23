@@ -108,6 +108,7 @@ bool SettingsModal::build() {
 	bind_button("set.font.browse", kFontBrowse);
 	bind_button("set.font.default", kFontDefault);
 	Rtext_input_set_committed_callback(find("set.font"), &SettingsModal::on_font_committed, this);
+	bind_check("set.ligatures", kLigatures);
 	bind_spin("set.size", kSize, 8, 32, 1, 0);
 	bind_spin("set.scale", kScale, 0.75, 2.0, 0.05, 2);
 	bind_combo("set.keymap", kKeymap, { "Default", "Vim", "Emacs" });
@@ -195,6 +196,7 @@ void SettingsModal::fill() {
 	Rcheckbox_set_checked(find("set.newline"), c.insert_final_newline);
 	Rtext_input_set_text(find("set.font"), c.font_path.c_str());
 	Rspin_box_set_value(find("set.size"), c.font_size);
+	Rcheckbox_set_checked(find("set.ligatures"), c.ligatures);
 	Rspin_box_set_value(find("set.scale"), c.ui_scale);
 	Rcombo_box_set_selected(find("set.keymap"), static_cast<int>(c.keymap));
 	Rspin_box_set_value(find("set.maxfile"), c.max_file_size_kb);
@@ -315,6 +317,7 @@ void SettingsModal::set_font(const std::string& path) {
 		return;
 	}
 	c.font_path = path;
+	EditorApp::apply_ligatures(font, c.ligatures);
 	app_.docs().set_code_font(font);
 	Rtext_editor_set_font(preview_, font, c.font_size);
 	write("font", "path", toml_edit::quote(path));
@@ -347,6 +350,14 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		write("editor", "line_numbers", toml_edit::boolean(c.line_numbers));
 		apply_editor_options();
 		break;
+	case kLigatures: {
+		c.ligatures = checked != 0;
+		write("font", "ligatures", toml_edit::boolean(c.ligatures));
+		const Rid font = app_.docs().code_font() != R_INVALID_ID ? app_.docs().code_font() : app_.code_font();
+		EditorApp::apply_ligatures(font, c.ligatures);
+		if (font != app_.code_font()) EditorApp::apply_ligatures(app_.code_font(), c.ligatures);
+		break;
+	}
 	case kWrap:
 		c.word_wrap = checked != 0;
 		write("editor", "word_wrap", toml_edit::boolean(c.word_wrap));

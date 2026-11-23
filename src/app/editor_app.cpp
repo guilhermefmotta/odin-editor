@@ -88,6 +88,7 @@ void EditorApp::load_theme_and_fonts() {
 		if (code_font_ != R_INVALID_ID) break;
 	}
 	if (code_font_ == R_INVALID_ID) code_font_ = Rfont_get_monospace();
+	apply_ligatures(code_font_, config_.ligatures);
 
 	// symbols missing from the UI and code fonts (⌘ ⇧ ⌥ ↵ ↑↓ …)
 	const fs::path symbols[] = {

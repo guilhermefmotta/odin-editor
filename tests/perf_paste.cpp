@@ -126,6 +126,9 @@ Rid load_code_font() {
 	for (const auto& path : candidates) {
 		if (fs::exists(path, error)) {
 			const Rid font = Rfont_create_from_file(path.generic_string().c_str());
+			// PERF_LIGATURES=0 measures without the OpenType substitutions (on by default, as in the editor)
+			const char* ligatures = std::getenv("PERF_LIGATURES");
+			if (font != R_INVALID_ID && !(ligatures && ligatures[0] == '0')) Rfont_set_features(font, "calt,liga");
 			if (font != R_INVALID_ID) return font;
 		}
 	}

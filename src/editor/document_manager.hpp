@@ -42,6 +42,7 @@ public:
 	void show_tab(Rid content);
 	bool close_tab(Rid content); // false: kept (unsaved edits, cancelled)
 	// the code font chosen in Settings (else the application's)
+	Rid code_font() const { return code_font_; }
 	void set_code_font(Rid font) {
 		code_font_ = font;
 		apply_options();

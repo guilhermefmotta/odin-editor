@@ -62,6 +62,10 @@
 					<Label Slot.VAlign="Center" Width="90" Slot.Padding="16,0,0,0">UI scale</Label>
 					<SpinBox Name="set.scale" Width="100"/>
 				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="120"></Label>
+					<Checkbox Name="set.ligatures">Ligatures  (-&gt;  !=  ===  when the font has them)</Checkbox>
+				</HBox>
 			</VBox>
 			<!-- 2 Keymap -->
 			<VBox Spacing="10">

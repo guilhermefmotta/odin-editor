@@ -52,6 +52,8 @@ public:
 	CommandRegistry& commands() { return commands_; }
 	const fs::path& ui_dir() const { return ui_dir_; }
 	Rid code_font() const { return code_font_; }
+	// turns the ligatures of a code font on or off ([font] ligatures)
+	static void apply_ligatures(Rid font, bool on) { Rfont_set_features(font, on ? "calt,liga" : nullptr); }
 	const Icons& icons() const { return icons_; }
 
 	Layout& layout() { return *layout_; }

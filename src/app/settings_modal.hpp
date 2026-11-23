@@ -32,7 +32,7 @@ public:
 private:
 	enum Field {
 		kTab2, kTab4, kTab8, kTab, kIndent, kNumbers, kWrap, kFormat, kTrim, kNewline,
-		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kSize, kScale,
+		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale,
 		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
 	};
