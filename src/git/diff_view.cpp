@@ -1,6 +1,10 @@
 #include "git/diff_view.hpp"
 
 #include "app/editor_app.hpp"
+#include "workspace/workspace.hpp"
+#include "workspace/explorer.hpp"
+#include "core/command_registry.hpp"
+#include "app/layout.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
@@ -90,6 +94,9 @@ public:
 	std::unique_ptr<LinePane> pane;
 	dm::Diff diff;
 	int generation = 0;
+	fs::path base_dir;                    // the diff's paths are relative to it
+	std::vector<std::string> row_files;   // the file each row belongs to (from the headers)
+	std::function<void(const fs::path&)> mark_reviewed;
 
 	void render(std::string_view text, bool keep_view);
 	void update_chrome();
@@ -102,6 +109,9 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 	rows.reserve(diff.lines.size());
 	// syntax colors: the language of the file each line belongs to (from the file headers)
 	uint8_t lang = path.empty() ? 0 : pane->language_id(language_of(path));
+	std::string file = path;
+	row_files.clear();
+	row_files.reserve(diff.lines.size());
 	for (const dm::Line& l : diff.lines) {
 		LinePane::Row row;
 		row.old_no = l.old_no;
@@ -111,7 +121,10 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 		case dm::LineKind::Header:
 			row.text = expand_tabs(l.text);
 			row.tint = LinePane::Tint::Header;
-			if (const std::string file = header_file(l.text); !file.empty()) lang = pane->language_id(language_of(file));
+			if (const std::string named = header_file(l.text); !named.empty()) {
+				file = named;
+				lang = pane->language_id(language_of(named));
+			}
 			break;
 		case dm::LineKind::Hunk:
 			row.text = expand_tabs(l.text);
@@ -135,6 +148,7 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 			}
 			break;
 		}
+		row_files.push_back(file);
 		rows.push_back(std::move(row));
 	}
 	// the words that changed: a run of removed lines followed by added ones, paired in order
@@ -298,7 +312,9 @@ DiffView::Tab* DiffView::create(const std::string& key) {
 
 	Tab* self = tab.get();
 	tab->pane->on_cursor = [self] { self->update_chrome(); };
-	tab->pane->on_activate = [this](int) { app_.commands().run("git.diff_open_file"); };
+	tab->pane->on_activate = [this, self](int row) { open_row(*self, row, false); };
+	tab->pane->on_open = [this, self](int row, bool other_pane) { open_row(*self, row, other_pane); };
+	tab->pane->on_context = [this, self](int row, float x, float y) { open_context_menu(*self, row, x, y); };
 	tab->pane->on_key = [this, self](const REvent& event) {
 		if (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER | R_MOD_ALT)) return false;
 		const bool shift = (event.modifiers & R_MOD_SHIFT) != 0;
@@ -339,6 +355,8 @@ void DiffView::open(const std::string& path, bool staged, bool untracked) {
 	tab->staged = staged;
 	tab->untracked = untracked;
 	tab->fixed_text = false;
+	tab->base_dir = git_.repo_root();
+	tab->mark_reviewed = nullptr;
 	tab->title = fs::path(path).filename().string() + (staged ? " (staged)" : "") + " Δ";
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		const Rid tabs = app_.docs().pane(i).tabs;
@@ -373,10 +391,13 @@ void DiffView::load(Tab& tab, bool keep_view) {
 	git_.run(std::move(args), [deliver](const ProcessResult& r) { deliver(r.out); });
 }
 
-void DiffView::show(const std::string& key, const std::string& title, std::string_view text) {
+void DiffView::show(const std::string& key, const std::string& title, std::string_view text, const fs::path& base_dir,
+	std::function<void(const fs::path&)> mark_reviewed) {
 	Tab* tab = find(key);
 	if (!tab && !(tab = create(key))) return;
 	tab->path.clear();
+	tab->base_dir = base_dir.empty() ? git_.repo_root() : base_dir;
+	tab->mark_reviewed = std::move(mark_reviewed);
 	tab->title = title;
 	tab->fixed_text = true;
 	++tab->generation;
@@ -388,6 +409,135 @@ void DiffView::show(const std::string& key, const std::string& title, std::strin
 	}
 	tab->render(text, false);
 	Rwidget_focus(tab->pane->widget());
+}
+
+// ---------------------------------------------------------------------------
+//  Going to the file, the context menu
+// ---------------------------------------------------------------------------
+
+bool DiffView::location_of(const Tab& tab, int row, fs::path& file, int& line) const {
+	if (row < 0 || static_cast<size_t>(row) >= tab.row_files.size() || tab.row_files[static_cast<size_t>(row)].empty()) return false;
+	file = (tab.base_dir.empty() ? git_.repo_root() : tab.base_dir) / fs::path(tab.row_files[static_cast<size_t>(row)]);
+	// the new side's line; a removed line: the nearest new-side line of its hunk
+	const auto& lines = tab.diff.lines;
+	const int n = static_cast<int>(lines.size());
+	line = -1;
+	if (row < n) {
+		const dm::Line& here = lines[static_cast<size_t>(row)];
+		if (here.new_no > 0) line = here.new_no - 1;
+		for (int k = row + 1; line < 0 && k < n && lines[static_cast<size_t>(k)].hunk == here.hunk; ++k) {
+			if (lines[static_cast<size_t>(k)].new_no > 0) line = lines[static_cast<size_t>(k)].new_no - 1;
+		}
+		for (int k = row - 1; line < 0 && k >= 0 && lines[static_cast<size_t>(k)].hunk == here.hunk; --k) {
+			if (lines[static_cast<size_t>(k)].new_no > 0) line = lines[static_cast<size_t>(k)].new_no; // the line after it
+		}
+		if (line < 0 && here.hunk >= 0) line = std::max(0, tab.diff.hunks[static_cast<size_t>(here.hunk)].new_start - 1);
+	}
+	line = std::max(0, line);
+	return true;
+}
+
+void DiffView::open_row(Tab& tab, int row, bool other_pane) {
+	fs::path file;
+	int line = 0;
+	if (!location_of(tab, row, file, line)) {
+		app_.status("No file on this line.");
+		return;
+	}
+	std::error_code error;
+	if (!fs::exists(file, error)) {
+		app_.status("{} is not there any more.", files::generic(file));
+		return;
+	}
+	DocumentManager& docs = app_.docs();
+	if (other_pane && DocumentManager::kPanes > 1) docs.focus_pane(1 - docs.active_pane());
+	docs.open_at(file, TextPos{ line, 0 });
+}
+
+void DiffView::on_menu_item(Rid item, void* user_data) {
+	auto* self = static_cast<DiffView*>(user_data);
+	const auto index = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
+	if (index == 0 || index > self->menu_actions_.size()) return;
+	auto action = self->menu_actions_[index - 1];
+	// the menu closes after this: act on the next frame
+	post_ui([action] { action(); });
+}
+
+void DiffView::open_context_menu(Tab& tab, int row, float x, float y) {
+	if (menu_ != R_INVALID_ID) Rwidget_destroy(menu_);
+	menu_ = Rwidget_create(R_WIDGET_MENU);
+	menu_actions_.clear();
+	Tab* self = &tab;
+	std::weak_ptr<bool> alive = alive_;
+	auto live = [this, self, alive] {
+		return !alive.expired() && std::any_of(tabs_.begin(), tabs_.end(), [self](const auto& t) { return t.get() == self; });
+	};
+	auto add = [&](Rid menu, const std::string& text, const char* keys, std::function<void()> action) {
+		const Rid item = Rmenu_add_item(menu, text.c_str());
+		menu_actions_.push_back([live, action = std::move(action)] {
+			if (live()) action();
+		});
+		Rmenu_item_set_clicked_callback(item, &DiffView::on_menu_item, this);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(menu_actions_.size())));
+		RKey key;
+		Ruint mods;
+		if (keys && *keys && CommandRegistry::parse(keys, key, mods)) Rmenu_item_set_shortcut(item, key, mods);
+	};
+	fs::path file;
+	int line = 0;
+	const bool has_file = location_of(tab, row, file, line);
+	const Rid m = menu_;
+	if (has_file) {
+		add(m, "Go to File", "Enter", [this, self, row] { open_row(*self, row, false); });
+		add(m, "Go to File in Other Pane", "Mod+Enter", [this, self, row] { open_row(*self, row, true); });
+		Rmenu_add_separator(m);
+	}
+	add(m, "Copy", "Mod+C", [self] { Rclipboard_set_text(self->pane->selected_text().c_str()); });
+	add(m, "Copy Line(s)", "", [self] {
+		// as diff lines: the sign in front ("+x", "-y", " z")
+		int from = 0, to = 0;
+		self->pane->selection(from, to);
+		std::string out;
+		for (int r = from; r <= to && r < static_cast<int>(self->pane->rows().size()); ++r) {
+			const LinePane::Row& rw = self->pane->rows()[static_cast<size_t>(r)];
+			if (rw.tint == LinePane::Tint::Header || rw.tint == LinePane::Tint::Hunk) out += rw.text;
+			else out += std::string(1, rw.sign ? rw.sign : ' ') + rw.text;
+			out += '\n';
+		}
+		Rclipboard_set_text(out.c_str());
+	});
+	if (has_file) add(m, "Copy Path", "", [file] { Rclipboard_set_text(files::generic(file).c_str()); });
+	add(m, "Find in Diff", "Mod+F", [this, self] {
+		self->pane->find_focus();
+		app_.commands().run("find.show");
+	});
+	// staging: the working tree's or the index's diff of a file (not a commit, not Claude's)
+	if (!tab.fixed_text) {
+		Rmenu_add_separator(m);
+		const bool lines = tab.pane->has_range();
+		if (!tab.staged) add(m, lines ? "Stage Lines" : "Stage Hunk", "S", [this, self] { apply(*self, Action::Stage, false); });
+		if (tab.staged) add(m, lines ? "Unstage Lines" : "Unstage Hunk", "U", [this, self] { apply(*self, Action::Unstage, false); });
+		if (!tab.staged && !tab.untracked) add(m, lines ? "Discard Lines" : "Discard Hunk", "X", [this, self] { apply(*self, Action::Discard, false); });
+		if (!tab.staged) add(m, "Stage This Line", "Shift+S", [this, self] { apply(*self, Action::Stage, true); });
+	}
+	if (tab.mark_reviewed && has_file) {
+		Rmenu_add_separator(m);
+		add(m, "Mark File Reviewed", "", [self, file] {
+			if (self->mark_reviewed) self->mark_reviewed(file);
+		});
+	}
+	if (has_file) {
+		Rmenu_add_separator(m);
+		add(m, "Reveal in Explorer", "", [this, file] {
+			if (app_.workspace().roots().root_of(file) < 0) {
+				app_.status("{} is outside the workspace.", files::generic(file));
+				return;
+			}
+			app_.layout().show_explorer(true);
+			app_.explorer().reveal(app_.workspace().relative(file));
+		});
+	}
+	Rmenu_open(m, app_.window(), x, y);
 }
 
 void DiffView::reload_all() {

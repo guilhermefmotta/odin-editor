@@ -500,6 +500,15 @@ int LinePane::on_event(Rid, const REvent* event, void* user_data) {
 bool LinePane::handle(const REvent& event) {
 	switch (event.type) {
 	case R_EVENT_MOUSE_DOWN: {
+		if (event.button == R_MOUSE_RIGHT && !rows_.empty() && on_context) {
+			Rwidget_focus(widget_);
+			const int row = row_at(event.local_y);
+			int from = 0, to = 0;
+			selection(from, to);
+			if (row < from || row > to) set_cursor(row);
+			on_context(row, event.x, event.y);
+			return true;
+		}
 		if (event.button != R_MOUSE_LEFT) return false;
 		Rwidget_focus(widget_);
 		const float max_y = max_scroll_y();
@@ -526,6 +535,16 @@ bool LinePane::handle(const REvent& event) {
 		}
 		if (event.clicks >= 2) {
 			if (on_activate) on_activate(row);
+			return true;
+		}
+#ifdef __APPLE__
+		constexpr Ruint kOpenMod = R_MOD_SUPER;
+#else
+		constexpr Ruint kOpenMod = R_MOD_CTRL;
+#endif
+		if ((event.modifiers & kOpenMod) && on_open) {
+			set_cursor(row);
+			on_open(row, false);
 			return true;
 		}
 		set_cursor(row, (event.modifiers & R_MOD_SHIFT) != 0);
@@ -582,6 +601,10 @@ bool LinePane::handle_key(const REvent& event) {
 	case R_KEY_LEFT: scroll_by(-cell_w_ * 4.0f, 0.0f, true); return true;
 	case R_KEY_RIGHT: scroll_by(cell_w_ * 4.0f, 0.0f, true); return true;
 	case R_KEY_ENTER:
+		if (mod && on_open && !rows_.empty()) {
+			on_open(cursor_, true);
+			return true;
+		}
 		if (on_activate && !rows_.empty()) on_activate(cursor_);
 		return true;
 	case R_KEY_C:

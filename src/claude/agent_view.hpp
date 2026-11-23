@@ -73,6 +73,7 @@ public:
 	const std::vector<ChangeGroup>& groups() const { return groups_; }
 	void show_diff(size_t group, const std::string& path);
 	void diff_group(size_t group);
+	void mark_file_reviewed(const fs::path& root, const fs::path& file);
 	// a repository / worktree the session works in becomes a folder of the workspace
 	void keep_group(size_t group);
 

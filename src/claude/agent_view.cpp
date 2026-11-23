@@ -899,16 +899,35 @@ void AgentView::show_diff(size_t group, const std::string& path) {
 		const ProcessResult diff = untracked ? Process::run({ "git", "diff", "--no-color", "--no-index", "--", "/dev/null", path }, root)
 											 : Process::run({ "git", "diff", "--no-color", from, "--", path }, root);
 		auto text = std::make_shared<std::string>(diff.out);
-		post_ui([this, alive, text, key, title] {
+		post_ui([this, alive, text, key, title, root] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (text->empty()) {
 				app_.status("No difference any more.");
 				return;
 			}
-			app_.git().diffs().show(key, title, *text);
+			std::weak_ptr<bool> still = alive_;
+			app_.git().diffs().show(key, title, *text, root, [this, still, root](const fs::path& file) {
+				if (const auto s = still.lock(); s && *s) mark_file_reviewed(root, file);
+			});
 		});
 	});
+}
+
+// a file reviewed from a diff's context menu (Mark File Reviewed)
+void AgentView::mark_file_reviewed(const fs::path& root, const fs::path& file) {
+	SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	if (!r) return;
+	for (const ChangeGroup& g : groups_) {
+		if (g.root.empty() || !files::same_path(g.root, root)) continue;
+		const std::string relative = files::relative_to(file, g.root);
+		for (const ReviewFile& f : g.files) {
+			if (f.path == relative) r->reviewed.insert(review_key(g, f));
+		}
+	}
+	if (host_.changed) host_.changed(key_);
+	update_files();
+	app_.status("Reviewed {}", file.filename().string());
 }
 
 void AgentView::diff_group(size_t index) {
@@ -927,14 +946,17 @@ void AgentView::diff_group(size_t index) {
 	run_async([this, alive, where, root, from, untracked, key, title] {
 		auto text = std::make_shared<std::string>(Process::run({ "git", "diff", "--no-color", from, "--", "." }, where).out);
 		for (const std::string& path : untracked) *text += Process::run({ "git", "diff", "--no-color", "--no-index", "--", "/dev/null", path }, root).out;
-		post_ui([this, alive, text, key, title] {
+		post_ui([this, alive, text, key, title, root] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (text->empty()) {
 				app_.status("No change since the session started.");
 				return;
 			}
-			app_.git().diffs().show(key, title, *text);
+			std::weak_ptr<bool> still = alive_;
+			app_.git().diffs().show(key, title, *text, root, [this, still, root](const fs::path& file) {
+				if (const auto s = still.lock(); s && *s) mark_file_reviewed(root, file);
+			});
 		});
 	});
 }

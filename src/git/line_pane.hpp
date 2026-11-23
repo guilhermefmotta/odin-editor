@@ -86,6 +86,10 @@ public:
 	// a glyph of `actions` was clicked: row and index of the glyph
 	std::function<void(int row, int action)> on_action;
 	std::function<void(int row)> on_activate; // double click, Enter
+	// right click on a row (the cursor moved there unless inside the selection); window coordinates
+	std::function<void(int row, float x, float y)> on_context;
+	// Mod+click (row) and Mod+Enter (cursor): open the file at that line; other_pane for Mod+Enter
+	std::function<void(int row, bool other_pane)> on_open;
 	std::function<void()> on_cursor;
 	std::function<void()> on_scroll; // the user scrolled (to move other panes along)
 	std::function<void()> on_destroyed;
