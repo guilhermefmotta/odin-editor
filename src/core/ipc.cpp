@@ -283,8 +283,10 @@ std::unique_ptr<Connection> Connection::connect(const std::string& endpoint, std
 	for (int attempt = 0; attempt < 3; ++attempt) {
 		HANDLE h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
 		if (h != INVALID_HANDLE_VALUE) return std::make_unique<PipeConnection>(h);
-		if (GetLastError() != ERROR_PIPE_BUSY) break;
-		WaitNamedPipeW(name.c_str(), 2000);
+		const DWORD e = GetLastError();
+		if (e == ERROR_PIPE_BUSY) WaitNamedPipeW(name.c_str(), 2000);
+		else if (e == ERROR_FILE_NOT_FOUND && attempt == 0) Sleep(50); // between two instances: once more
+		else break;
 	}
 	error = "the editor is not running (no pipe " + endpoint + ")";
 	return nullptr;
@@ -318,11 +320,22 @@ bool Server::start(const std::string& endpoint, Handler handler, std::string& er
 #ifdef _WIN32
 	state->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	const std::wstring name = widen(endpoint);
-	std::thread([state, name, handler] {
+	auto make_pipe = [name] {
+		return CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+			PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+	};
+	// the first instance exists before start() returns: a client connecting right away finds it
+	HANDLE first = make_pipe();
+	if (first == INVALID_HANDLE_VALUE) {
+		error = std::format("CreateNamedPipe {}: error {}", endpoint, static_cast<unsigned long>(GetLastError()));
+		return false;
+	}
+	std::thread([state, make_pipe, first, handler] {
 		HANDLE connect_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		HANDLE next = first;
 		while (!state->stopped) {
-			HANDLE pipe = CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-				PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, nullptr);
+			HANDLE pipe = next != INVALID_HANDLE_VALUE ? next : make_pipe();
+			next = INVALID_HANDLE_VALUE;
 			if (pipe == INVALID_HANDLE_VALUE) break;
 			OVERLAPPED ov{};
 			ov.hEvent = connect_event;
@@ -345,10 +358,12 @@ bool Server::start(const std::string& endpoint, Handler handler, std::string& er
 				CloseHandle(pipe);
 				continue;
 			}
+			next = make_pipe(); // listening again before this one is served
 			auto connection = std::shared_ptr<Connection>(new PipeConnection(pipe));
 			state->track(connection);
 			std::thread(serve_connection, connection, handler).detach();
 		}
+		if (next != INVALID_HANDLE_VALUE) CloseHandle(next);
 		CloseHandle(connect_event);
 	}).detach();
 #else

@@ -165,6 +165,7 @@ void test_ipc() {
 	std::string big(200000, 'x');
 	big[1000] = '\n';
 	auto r = client.call("echo", Json::object({ { "text", big }, { "n", 42 } }), error);
+	if (!r) std::fprintf(stderr, "ipc echo: %s\n", error.c_str());
 	CHECK(r && (*r)["text"].as_string() == big);
 	CHECK(r && (*r)["n"].as_int() == 42);
 	r = client.call("fail", Json::object(), error);
@@ -174,6 +175,7 @@ void test_ipc() {
 	for (int i = 0; i < 50; ++i) {
 		r = client.call("echo", Json::object({ { "i", i } }), error);
 		if (r && (*r)["i"].as_int() == i) ++ok;
+		else if (!r && i < 3) std::fprintf(stderr, "ipc echo %d: %s\n", i, error.c_str());
 	}
 	CHECK(ok == 50);
 
