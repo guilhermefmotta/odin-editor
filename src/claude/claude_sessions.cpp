@@ -3,6 +3,7 @@
 #include "claude/session_workspace.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/editor_bridge.hpp"
 #include "app/layout.hpp"
 #include "app/status_bar.hpp"
 #include "core/command_registry.hpp"
@@ -589,7 +590,8 @@ void ClaudeSessions::open_in_terminal(const std::string& key) {
 	std::error_code error;
 	fs::remove(status_file, error);
 	const auto argv = claude::launch_argv(claude::settings_path(dir_), r->claude_id);
-	const std::vector<std::string> env = { std::string(claude::kStatusEnv) + "=" + files::generic(status_file) };
+	std::vector<std::string> env = { std::string(claude::kStatusEnv) + "=" + files::generic(status_file) };
+	for (std::string& e : app_.bridge().claude_env(key)) env.push_back(std::move(e)); // Claude's MCP tools reach this window
 	const Rid terminal = app_.terminal().open("claude · " + cwd.filename().string(), argv, cwd, env);
 	if (terminal == R_INVALID_ID) {
 		app_.status("Claude: cannot start Claude Code.");

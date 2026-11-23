@@ -482,12 +482,29 @@ void ExternalPanels::install_integration() {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			integration_busy_ = false;
-			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed: sessions that end or wait for you show in the Claude panel.");
+			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed: Claude gets the editor's tools (review, status, questions), and sessions that end or wait for you show in the Claude panel.");
 			else app_.toast().show(Toast::Kind::Error, "Claude integration: install failed", "View output", [this, log] { show_output("claude plugin install", log); });
 			refresh_all();
 			for (size_t i = 0; i < panels_.size(); ++i) {
 				if (panels_[i]->claude) rebuild(i);
 			}
+		});
+	});
+}
+
+void ExternalPanels::update_integration_quietly() {
+	if (integration_busy_) return;
+	integration_busy_ = true;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive] {
+		std::string log;
+		const bool ok = panels::install_integration(log);
+		post_ui([this, alive, ok, log] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			integration_busy_ = false;
+			if (ok) app_.status("Claude integration updated (plugin {}).", panels::kPluginVersion);
+			else app_.toast().show(Toast::Kind::Error, "Claude integration: update failed", "View output", [this, log] { show_output("claude plugin install", log); });
 		});
 	});
 }
@@ -518,6 +535,12 @@ void ExternalPanels::uninstall_integration() {
 void ExternalPanels::offer_integration() {
 	if (!app_.config().claude_integration_panel) return;
 	panels::IntegrationState state = panels::load_integration_state();
+	// installed by an older editor (or from another folder): updated quietly, so Claude gets the
+	// current MCP tools and the program path its MCP server runs
+	if (panels::integration_outdated(state)) {
+		update_integration_quietly();
+		return;
+	}
 	if (state.offered || state.installed) return;
 	// only where Claude Code is installed
 	std::weak_ptr<bool> alive = alive_;

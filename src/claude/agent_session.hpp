@@ -37,6 +37,8 @@ public:
 	// Claude Code's session id (from init), or the one given to resume
 	std::string session_id() const;
 	void set_resume_id(std::string id) { resume_id_ = std::move(id); }
+	// NAME=value entries added to Claude's environment (the editor's MCP endpoint, this session's key)
+	void set_extra_env(std::vector<std::string> env) { extra_env_ = std::move(env); }
 
 	const std::string& model() const { return model_; }
 	const std::string& permission_mode() const { return mode_; }
@@ -72,6 +74,7 @@ private:
 	std::string next_request_id();
 
 	std::string key_;
+	std::vector<std::string> extra_env_;
 	fs::path cwd_;
 	std::string resume_id_, model_, mode_;
 	std::vector<ModelChoice> models_;

@@ -310,9 +310,10 @@ int EditorApp::run(int argc, char** argv) {
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
 	bridge_ = std::make_unique<EditorBridge>(*this);
-	modules_ = { layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
+	// the bridge first: the sessions restored at startup start Claude with its endpoint
+	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), session_.get(), panels_.get(), bridge_.get() };
+		lsp_.get(), debugger_.get(), session_.get(), panels_.get() };
 
 	register_commands();
 	for (Module* module : modules_) module->init();

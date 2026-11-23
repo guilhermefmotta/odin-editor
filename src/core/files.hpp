@@ -18,6 +18,8 @@ bool read(const fs::path& path, std::string& out);
 bool write(const fs::path& path, std::string_view data);
 fs::path home();
 fs::path executable_dir();
+// this program's own file (symlinks resolved)
+fs::path executable_path();
 // the per-user configuration folder (~/.config/custom_editor, %APPDATA%\custom_editor)
 fs::path config_dir();
 // '/' separators on every platform

@@ -2,6 +2,7 @@
 // editor) and the local IPC channel (a real server and client in this process).
 #include "core/ipc.hpp"
 #include "mcp/mcp_server.hpp"
+#include "panels/claude_integration.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -229,10 +230,39 @@ void test_ipc() {
 	CHECK(!r && error.find("not running") != std::string::npos);
 }
 
+// the plugin's MCP declaration and SessionStart context
+void test_plugin_files() {
+	const auto mcp = Json::parse(ed::panels::mcp_json("C:\\Program Files\\Custom Editor\\custom_editor.exe"));
+	CHECK(mcp.has_value());
+	if (mcp) {
+		const Json& server = (*mcp)["mcpServers"]["custom-editor"];
+		CHECK(server["args"].size() == 1 && server["args"][0].as_string() == "--mcp");
+#ifdef _WIN32
+		CHECK(server["command"].as_string() == "C:/Program Files/Custom Editor/custom_editor.exe"); // forward slashes
+#endif
+		CHECK(!server["command"].as_string().empty());
+	}
+	const std::string context = ed::panels::session_context();
+	CHECK(std::count(context.begin(), context.end(), '\n') + 1 <= 12);
+	for (const char* tool : { "mark_for_review", "set_status", "open_file", "ask_user" }) CHECK(context.find(tool) != std::string::npos);
+	const std::string script = ed::panels::session_start_script();
+	CHECK(script.find("CUSTOM_EDITOR_IPC") != std::string::npos);
+	CHECK(script.find("@CONTEXT@") == std::string::npos && script.find("@CURRENT@") == std::string::npos);
+	CHECK(script.find("current.json") != std::string::npos);
+	// an old install (or one from another folder) is updated
+	ed::panels::IntegrationState state;
+	state.installed = true;
+	state.version = "1.0.0";
+	CHECK(ed::panels::integration_outdated(state));
+	state.installed = false;
+	CHECK(!ed::panels::integration_outdated(state));
+}
+
 } // namespace
 
 int main() {
 	test_mcp_protocol();
+	test_plugin_files();
 	test_ipc();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

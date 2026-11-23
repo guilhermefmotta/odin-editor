@@ -1,6 +1,7 @@
 #include "claude/agent_view.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/editor_bridge.hpp"
 #include "claude/mention_picker.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -119,6 +120,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	const fs::path cwd = record.cwd.empty() ? fs::path(record.repo) : fs::path(record.cwd);
 	session_ = std::make_unique<AgentSession>(key_, cwd);
 	session_->set_resume_id(record.claude_id);
+	session_->set_extra_env(app_.bridge().claude_env(key_));
 	if (!record.model.empty()) session_->set_model(record.model);
 	if (!record.mode.empty()) session_->set_permission_mode(record.mode);
 	build();

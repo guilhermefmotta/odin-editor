@@ -31,7 +31,9 @@ add_executable(editor_mcp_tests
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
-	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp)
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp)
 target_include_directories(editor_mcp_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 find_package(Threads REQUIRED)
 target_link_libraries(editor_mcp_tests PRIVATE Threads::Threads)

@@ -18,6 +18,8 @@ namespace fs = std::filesystem;
 
 inline constexpr const char* kMarketplace = "custom-editor";
 inline constexpr const char* kPlugin = "custom-editor-events";
+// raised whenever the plugin's files change: an installed older version is updated at startup
+inline constexpr const char* kPluginVersion = "1.1.0";
 
 fs::path events_log();   // <config>/claude-events.jsonl
 fs::path plugin_root();  // <config>/claude-plugin (the local marketplace)
@@ -27,11 +29,20 @@ fs::path plugin_root();  // <config>/claude-plugin (the local marketplace)
 bool write_plugin_files();
 // the hook script's text for this platform (for the tests: ≤ 100 lines)
 std::string hook_script();
+// what Claude is told at the start of every session while an editor runs (SessionStart's
+// additionalContext, ≤ 12 lines)
+std::string session_context();
+// the SessionStart hook's script: prints the context as hook JSON when an editor runs, else nothing
+std::string session_start_script();
+// the plugin's .mcp.json: the editor's own program as the MCP server (`<exe> --mcp`)
+std::string mcp_json(const fs::path& exe);
 
 struct IntegrationState {
 	bool installed = false;
 	bool offered = false;          // asked once, at a first start
 	bool marketplace_added = false; // by the editor (removed again on uninstall)
+	std::string version;            // the plugin version installed
+	std::string exe;                // the program its MCP server runs
 };
 IntegrationState load_integration_state();
 void save_integration_state(const IntegrationState& state);
@@ -39,6 +50,8 @@ void save_integration_state(const IntegrationState& state);
 // Blocking (run them on a worker): the `claude` CLI calls. `log` gets what ran and its output.
 bool install_integration(std::string& log);
 bool uninstall_integration(std::string& log);
+// installed, but an older version or another program path: install again (an update)
+bool integration_outdated(const IntegrationState& state);
 
 // one line in the log from the editor itself, for the sessions it runs (a turn ended: "Stop";
 // it waits for an answer: "Notification"): the panel works even when the plugin does not load

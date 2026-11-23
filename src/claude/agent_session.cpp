@@ -90,7 +90,7 @@ bool AgentSession::start() {
 			}
 			schedule();
 		},
-		{}, [inbox](std::string_view chunk) {
+		extra_env_, [inbox](std::string_view chunk) {
 			std::lock_guard lock(inbox->mutex);
 			inbox->errors.append(chunk);
 			if (inbox->errors.size() > 8192) inbox->errors.erase(0, inbox->errors.size() - 8192);

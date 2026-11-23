@@ -74,6 +74,7 @@ private:
 	void show_output(const std::string& title, const std::string& text);
 	std::string source_of(const Panel& p) const;
 	void install_integration();
+	void update_integration_quietly();
 	void uninstall_integration();
 	void offer_integration();
 	static void on_clicked(Rid button, void* user_data);

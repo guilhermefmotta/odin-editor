@@ -70,6 +70,27 @@ exit 0
 )SH";
 #endif
 
+#ifdef _WIN32
+// SessionStart: the context, only while an editor runs (its endpoint in the environment, or current.json)
+constexpr const char* kSessionScript = R"PS(# Custom Editor: tells Claude that the editor is attached (SessionStart).
+$ErrorActionPreference = "SilentlyContinue"
+try { [Console]::In.ReadToEnd() | Out-Null } catch { }
+if (-not $env:CUSTOM_EDITOR_IPC -and -not (Test-Path -LiteralPath "@CURRENT@")) { exit 0 }
+$utf8 = New-Object System.Text.UTF8Encoding $false
+[Console]::OutputEncoding = $utf8
+[Console]::Out.Write([System.IO.File]::ReadAllText("@CONTEXT@", $utf8))
+exit 0
+)PS";
+#else
+constexpr const char* kSessionScript = R"SH(#!/bin/sh
+# Custom Editor: tells Claude that the editor is attached (SessionStart).
+cat >/dev/null 2>&1
+[ -n "$CUSTOM_EDITOR_IPC" ] || [ -f "@CURRENT@" ] || exit 0
+cat "@CONTEXT@" 2>/dev/null
+exit 0
+)SH";
+#endif
+
 std::string replace_all(std::string text, std::string_view what, std::string_view with) {
 	for (size_t at = 0; (at = text.find(what, at)) != std::string::npos; at += with.size()) text.replace(at, what.size(), with);
 	return text;
@@ -80,16 +101,17 @@ std::string replace_all(std::string text, std::string_view what, std::string_vie
 // not used: Claude Code leaves it to the shell to expand, and on Windows the hooks run in a shell
 // (PowerShell, cmd) where "${CLAUDE_PLUGIN_ROOT}" is no environment variable: the script was
 // never found and no event was ever written.
-std::string hook_command(const char* event) {
-	const std::string script = files::generic(plugin_root() / kPlugin / "hooks" /
+std::string hook_command(const char* event, const char* name = "event") {
 #ifdef _WIN32
-		"event.ps1");
+	const std::string script = files::generic(plugin_root() / kPlugin / "hooks" / (std::string(name) + ".ps1"));
 	return std::format("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" {}", script, event);
 #else
-		"event.sh");
+	const std::string script = files::generic(plugin_root() / kPlugin / "hooks" / (std::string(name) + ".sh"));
 	return std::format("sh \"{}\" {}", script, event);
 #endif
 }
+
+fs::path context_file() { return plugin_root() / kPlugin / "hooks" / "session-context.json"; }
 
 ProcessResult run_claude(const std::vector<std::string>& args, std::string& log) {
 	std::vector<std::string> argv = { "claude" };
@@ -114,6 +136,38 @@ std::string hook_script() {
 	return replace_all(kScript, "@LOG@", log);
 }
 
+std::string session_context() {
+	return "Custom Editor is attached to this Claude Code session: the user reviews your work in it. Its MCP tools (server "
+		   "\"custom-editor\"):\n"
+		   "- mark_for_review: when you finish a step that changed files, list them with a one-line note each.\n"
+		   "- set_status: at the start and at the end of long work (a few words; state working/waiting/done/error).\n"
+		   "- open_file: when you hand work back, open the most relevant place (path + line range).\n"
+		   "- ask_user: for a decision you need to go on (a dialog in the editor; it waits for the answer).\n"
+		   "- editor_state: what the user has open and selected; show_diff, add_place when useful.\n"
+		   "Keep calls cheap: one mark_for_review per step, not per file.";
+}
+
+std::string session_start_script() {
+	std::string current = files::generic(files::config_dir() / "ipc" / "current.json");
+	std::string context = files::generic(context_file());
+#ifdef _WIN32
+	current = replace_all(current, "/", "\\");
+	context = replace_all(context, "/", "\\");
+#endif
+	return replace_all(replace_all(kSessionScript, "@CURRENT@", current), "@CONTEXT@", context);
+}
+
+std::string mcp_json(const fs::path& exe) {
+	Json args = Json::array();
+	args.push("--mcp");
+	Json server = Json::object({ { "command", files::generic(exe) }, { "args", std::move(args) } });
+	return Json::object({ { "mcpServers", Json::object({ { "custom-editor", std::move(server) } }) } }).dump() + "\n";
+}
+
+bool integration_outdated(const IntegrationState& state) {
+	return state.installed && (state.version != kPluginVersion || state.exe != files::generic(files::executable_path()));
+}
+
 bool write_plugin_files() {
 	const fs::path root = plugin_root();
 	const fs::path plugin = root / kPlugin;
@@ -126,20 +180,29 @@ bool write_plugin_files() {
 		"  \"plugins\": [ {{ \"name\": \"{}\", \"source\": \"./{}\", \"description\": \"Tells Custom Editor when Claude Code sessions finish or wait for you\" }} ]\n}}\n",
 		kMarketplace, kPlugin, kPlugin);
 	const std::string manifest = std::format(
-		"{{\n  \"name\": \"{}\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Writes one line per Stop / SubagentStop / Notification to the Custom Editor's event log\"\n}}\n",
-		kPlugin);
+		"{{\n  \"name\": \"{}\",\n  \"version\": \"{}\",\n  \"description\": \"Custom Editor: its MCP tools for Claude (review, status, questions) and the events of the Claude panel\"\n}}\n",
+		kPlugin, kPluginVersion);
 	auto entry = [](const char* event) {
 		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook_command(event)));
 	};
-	const std::string hooks = std::format("{{\n  \"hooks\": {{\n{},\n{},\n{}\n  }}\n}}\n", entry("Stop"), entry("SubagentStop"), entry("Notification"));
+	const std::string session_start = std::format("    \"SessionStart\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]",
+		json_string(hook_command("SessionStart", "session-start")));
+	const std::string hooks = std::format("{{\n  \"hooks\": {{\n{},\n{},\n{},\n{}\n  }}\n}}\n", entry("Stop"), entry("SubagentStop"), entry("Notification"), session_start);
+	const std::string context = Json::object({ { "hookSpecificOutput",
+		Json::object({ { "hookEventName", "SessionStart" }, { "additionalContext", session_context() } }) } }).dump() + "\n";
 	bool ok = files::write(root / ".claude-plugin" / "marketplace.json", marketplace);
 	ok = files::write(plugin / ".claude-plugin" / "plugin.json", manifest) && ok;
 	ok = files::write(plugin / "hooks" / "hooks.json", hooks) && ok;
+	ok = files::write(plugin / ".mcp.json", mcp_json(files::executable_path())) && ok;
+	ok = files::write(context_file(), context) && ok;
 #ifdef _WIN32
 	ok = files::write(plugin / "hooks" / "event.ps1", hook_script()) && ok;
+	ok = files::write(plugin / "hooks" / "session-start.ps1", session_start_script()) && ok;
 #else
 	ok = files::write(plugin / "hooks" / "event.sh", hook_script()) && ok;
-	fs::permissions(plugin / "hooks" / "event.sh", fs::perms::owner_exec | fs::perms::group_exec, fs::perm_options::add, error);
+	ok = files::write(plugin / "hooks" / "session-start.sh", session_start_script()) && ok;
+	for (const char* script : { "event.sh", "session-start.sh" })
+		fs::permissions(plugin / "hooks" / script, fs::perms::owner_exec | fs::perms::group_exec, fs::perm_options::add, error);
 #endif
 	return ok;
 }
@@ -152,13 +215,16 @@ IntegrationState load_integration_state() {
 		state.installed = (*v)["installed"].as_bool();
 		state.offered = (*v)["offered"].as_bool();
 		state.marketplace_added = (*v)["marketplace_added"].as_bool();
+		state.version = (*v)["version"].as_string();
+		state.exe = (*v)["exe"].as_string();
 	}
 	return state;
 }
 
 void save_integration_state(const IntegrationState& state) {
-	files::write(state_file(), std::format("{{\"installed\":{},\"offered\":{},\"marketplace_added\":{}}}\n", state.installed, state.offered,
-								   state.marketplace_added));
+	files::write(state_file(), Json::object({ { "installed", state.installed }, { "offered", state.offered },
+								   { "marketplace_added", state.marketplace_added }, { "version", state.version }, { "exe", state.exe } })
+								   .dump() + "\n");
 }
 
 bool install_integration(std::string& log) {
@@ -180,8 +246,15 @@ bool install_integration(std::string& log) {
 	} else {
 		run_claude({ "plugin", "marketplace", "update", kMarketplace }, log); // the scripts may have changed
 	}
-	const ProcessResult install = run_claude({ "plugin", "install", std::format("{}@{}", kPlugin, kMarketplace), "--scope", "user" }, log);
+	const std::string id = std::format("{}@{}", kPlugin, kMarketplace);
+	const ProcessResult install = run_claude({ "plugin", "install", id, "--scope", "user" }, log);
 	state.installed = install.exit_code == 0;
+	// already installed: an older copy stays in Claude Code's cache until it is updated
+	if (state.installed) run_claude({ "plugin", "update", id, "--scope", "user" }, log);
+	if (state.installed) {
+		state.version = kPluginVersion;
+		state.exe = files::generic(files::executable_path());
+	}
 	state.offered = true;
 	save_integration_state(state);
 	return state.installed;

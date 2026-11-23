@@ -88,23 +88,25 @@ fs::path home() {
 	return fs::current_path();
 }
 
-fs::path executable_dir() {
+fs::path executable_dir() { return executable_path().parent_path(); }
+
+fs::path executable_path() {
 #ifdef _WIN32
 	wchar_t buffer[MAX_PATH * 4];
 	const DWORD length = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
-	if (length == 0) return fs::current_path();
-	return fs::path(std::wstring(buffer, length)).parent_path();
+	if (length == 0) return fs::current_path() / "custom_editor"; // its folder: the current one
+	return fs::path(std::wstring(buffer, length));
 #elif defined(__APPLE__)
 	char buffer[4096];
 	uint32_t size = sizeof(buffer);
-	if (_NSGetExecutablePath(buffer, &size) != 0) return fs::current_path();
+	if (_NSGetExecutablePath(buffer, &size) != 0) return fs::current_path() / "custom_editor"; // its folder: the current one
 	std::error_code error;
 	const fs::path resolved = fs::weakly_canonical(buffer, error);
-	return (error ? fs::path(buffer) : resolved).parent_path();
+	return error ? fs::path(buffer) : resolved;
 #else
 	std::error_code error;
 	const fs::path self = fs::read_symlink("/proc/self/exe", error);
-	return error ? fs::current_path() : self.parent_path();
+	return error ? fs::current_path() / "custom_editor" : self;
 #endif
 }
 
