@@ -4,6 +4,7 @@
 #include "app/session.hpp"
 #include "app/status_bar.hpp"
 #include "claude/claude_sessions.hpp"
+#include "claude/session_workspace.hpp"
 #include "core/draggable.hpp"
 #include "core/modal_panel.hpp"
 #include "core/assets.hpp"
@@ -318,16 +319,20 @@ int EditorApp::run(int argc, char** argv) {
 	Rset_frame_callback(&EditorApp::on_frame, this);
 	Rwindow_set_event_hook(window_, &EditorApp::on_window_event, this);
 
-	// arguments: a folder becomes the workspace, files open as tabs; nothing: the last session
-	bool opened = false;
+	// arguments: a folder becomes the workspace, files open as tabs (project mode); nothing: the
+	// start screen, the Claude sessions to pick from (the last project is kept for "Back to Project")
 	std::error_code error;
-	for (int i = 1; i < argc; ++i) {
-		if (argv[i][0] == '-') continue;
-		if (fs::is_directory(argv[i], error) || WorkspaceFile::is_workspace_file(argv[i])) workspace_->open_folder(argv[i]);
-		else docs_->open(argv[i]);
-		opened = true;
+	const std::vector<std::string> args(argv + 1, argv + argc);
+	if (claude::start_mode(args) == claude::StartMode::Project) {
+		for (const std::string& arg : args) {
+			if (arg.empty() || arg[0] == '-') continue;
+			if (fs::is_directory(arg, error) || WorkspaceFile::is_workspace_file(arg)) workspace_->open_folder(arg);
+			else docs_->open(arg);
+		}
+	} else {
+		session_->restore(false);
+		claude_->show_start_screen();
 	}
-	if (!opened) session_->restore();
 	layout_->apply_responsive();
 	refresh_chrome();
 

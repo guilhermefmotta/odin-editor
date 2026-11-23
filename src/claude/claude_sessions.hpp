@@ -17,6 +17,7 @@
 #include "app/module.hpp"
 #include "claude/agent_view.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/folder_picker.hpp"
 #include "claude/resume_picker.hpp"
 #include "core/raven.hpp"
 
@@ -44,8 +45,18 @@ public:
 	// "@path" mentions of files / folders put in a session's composer (relative
 	// to where it runs): straight in with one open session, a menu to pick with several
 	void send_paths(std::vector<fs::path> paths);
-	// a new agent session running in a folder (a project of a monorepo)
+	// a new agent session running in a folder; it becomes the editor's context
 	void new_session(const fs::path& cwd);
+	// A session as the editor's context: its places (the repository / worktree it runs in and the
+	// ones it touched) become the workspace, saved per session (claude/session_workspace.hpp); its
+	// editor tabs come back and its agent tab is in front. Other sessions keep running.
+	void switch_to_session(const std::string& key, bool start = false);
+	// "New Claude Session...": asks where (recent repositories / worktrees, Browse...), then starts there
+	void choose_new_session();
+	// the start screen (the editor opened without arguments): the session picker
+	void show_start_screen();
+	// the session that is the context ("" in project mode)
+	const std::string& context_session() const { return context_key_; }
 	// a session or folder belongs to the open workspace: under one of its roots, or
 	// the repository one of them is in (a project of a monorepo)
 	bool in_workspace(const std::string& repo, const std::string& cwd) const;
@@ -121,6 +132,13 @@ private:
 	// a session from Claude Code's history of any project: an agent tab (or the TUI) in its folder
 	void resume_past(const claude::PastSession& session, bool terminal);
 	std::unique_ptr<claude::ResumePicker> picker_;
+	void ensure_picker();
+	std::unique_ptr<claude::FolderPicker> folder_picker_;
+	// the context's session: the places it touches join the workspace as it works
+	void auto_add_places();
+	std::string context_key_;
+	bool adding_places_ = false;
+	int switch_generation_ = 0;
 	void attention(const std::string& key);
 	// recomputes working_ from the open sessions' change groups; the explorer and the index follow
 	void update_working();

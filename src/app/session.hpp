@@ -12,7 +12,9 @@ namespace fs = std::filesystem;
 class Session : public Module {
 public:
 	using Module::Module;
-	void restore();
+	// reopen: the last workspace and its tabs; else only the settings (keymap) and the last
+	// project, for "Back to Project" (the start screen shows the sessions instead)
+	void restore(bool reopen = true);
 	void save();
 
 	// the tabs of one workspace (config/workspaces/<hash>.txt): saved when it is

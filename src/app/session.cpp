@@ -7,6 +7,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
+#include "claude/session_workspace.hpp"
 #include "core/files.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -78,6 +79,8 @@ void Session::save() {
 		}
 		save_tabs(ws.key());
 	}
+	// the last project (a session as the context keeps it for "Back to Project")
+	if (!ws.last_project().empty()) out += "project=" + files::generic(ws.last_project()) + "\n";
 	const KeymapMode mode = app_.keymap().mode();
 	out += std::format("keymap={}\n", mode == KeymapMode::Vim ? "vim" : mode == KeymapMode::Emacs ? "emacs" : "default");
 	out += tabs_of(app_); // files without a workspace
@@ -122,9 +125,29 @@ bool Session::restore_tabs(const fs::path& folder) {
 	return any;
 }
 
-void Session::restore() {
+void Session::restore(bool reopen) {
 	std::string text;
 	if (!files::read(session_file(), text)) return;
+	if (!reopen) {
+		// the start screen: the keymap, and the last project for "Back to Project"
+		std::istringstream lines(text);
+		std::string line;
+		std::error_code error;
+		fs::path project;
+		while (std::getline(lines, line)) {
+			const size_t eq = line.find('=');
+			if (eq == std::string::npos) continue;
+			const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+			if (key == "keymap") {
+				app_.keymap().set_mode(value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default);
+			} else if ((key == "project" || key == "workspace" || key == "folder") && project.empty() && fs::exists(value, error) &&
+				!claude::is_session_workspace(value)) {
+				project = value;
+			}
+		}
+		app_.workspace().set_last_project(project);
+		return;
+	}
 	std::istringstream in(text);
 	std::string line;
 	std::error_code error;

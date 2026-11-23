@@ -5,11 +5,18 @@
   Up / Down move, Enter resumes it as an agent tab, Mod+Enter in a terminal, Esc closes.
 -->
 <VBox Spacing="8" Slot.Padding="12,8,12,10">
-	<TextInput Name="resume.filter" Placeholder="Filter by prompt or project..."/>
+	<!-- the start screen's ways in besides a session: a new one (in a folder you pick), a project -->
+	<HBox Spacing="6">
+		<Button Name="resume.new" Style="Primary" Tooltip="Start Claude in a folder you pick (its own context)">New Claude Session…</Button>
+		<Button Name="resume.folder" Style="Flat" Tooltip="Open a folder or .ced-workspace (project mode)">Open Folder…</Button>
+		<Button Name="resume.project" Style="Flat" Tooltip="The last project opened">Back to Project</Button>
+		<Spacer Slot.Fill="1"/>
+	</HBox>
+	<TextInput Name="resume.filter" Placeholder="Filter by prompt, project or id..."/>
 	<ListView Name="resume.list" Slot.Fill="1" MinHeight="180"/>
 	<Label Name="resume.path" Class="dim" FontSize="11" Wrap="true">—</Label>
 	<HBox Spacing="8">
 		<Label Name="resume.count" Class="muted" FontSize="11" Slot.VAlign="Center" Slot.Fill="1">Reading sessions...</Label>
-		<Label Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter resume · Mod+Enter in terminal · Esc close</Label>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter open (its own context) · Mod+Enter in terminal · Esc close</Label>
 	</HBox>
 </VBox>

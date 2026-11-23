@@ -45,6 +45,8 @@ public:
 		std::function<Status(const std::string& claude_id)> live_status;
 		// resume it: as an agent tab, or in a terminal
 		std::function<void(const PastSession& session, bool terminal)> resume;
+		// the buttons above the list (the start screen): a new session, a project, the last project
+		std::function<void()> new_session, open_folder, back_to_project;
 	};
 	ResumePicker(EditorApp& app, Host host);
 	~ResumePicker();
@@ -52,6 +54,10 @@ public:
 	ResumePicker& operator=(const ResumePicker&) = delete;
 
 	void open();
+	// reads the history in the background (no modal), for recent_folders()
+	void prefetch() { scan(); }
+	// where the sessions read so far ran, newest first, each once
+	std::vector<fs::path> recent_folders() const;
 
 private:
 	bool build();
@@ -59,6 +65,7 @@ private:
 	void fill();
 	void move(int delta);
 	void accept(bool terminal);
+	static void on_button(Rid button, void* user_data);
 	void show_selected_path();
 	static const char* on_item_text(Rid list, int index, void* user_data);
 	static int on_filter_event(Rid input, const REvent* event, void* user_data);
@@ -70,6 +77,7 @@ private:
 	Host host_;
 	std::unique_ptr<ModalPanel> panel_;
 	Rid filter_ = R_INVALID_ID, list_ = R_INVALID_ID, path_ = R_INVALID_ID, count_ = R_INVALID_ID;
+	Rid new_ = R_INVALID_ID, folder_ = R_INVALID_ID, project_ = R_INVALID_ID;
 	std::vector<PastSession> sessions_; // newest first
 	std::vector<size_t> shown_;         // indexes into sessions_, in display order
 	std::vector<std::string> texts_;    // the rows' text (the list reads them by index)

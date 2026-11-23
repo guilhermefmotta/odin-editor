@@ -85,6 +85,12 @@ bool ResumePicker::build() {
 	Rtext_input_set_changed_callback(filter_, &ResumePicker::on_filter_changed, this);
 	Rlist_view_set_activated_callback(list_, &ResumePicker::on_activated, this);
 	Rlist_view_set_selection_changed_callback(list_, &ResumePicker::on_selection, this);
+	new_ = find_widget(page, "resume.new");
+	folder_ = find_widget(page, "resume.folder");
+	project_ = find_widget(page, "resume.project");
+	for (Rid b : { new_, folder_, project_ }) {
+		if (b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &ResumePicker::on_button, this);
+	}
 	panel_->on_open = [this] {
 		Rwidget_focus(filter_);
 		Rtext_input_select_all(filter_);
@@ -92,10 +98,33 @@ bool ResumePicker::build() {
 	return true;
 }
 
+void ResumePicker::on_button(Rid button, void* user_data) {
+	auto* self = static_cast<ResumePicker*>(user_data);
+	std::function<void()> action = button == self->new_ ? self->host_.new_session
+		: button == self->folder_ ? self->host_.open_folder : self->host_.back_to_project;
+	self->panel_->close();
+	// after the modal is gone (the next one may open in its place)
+	if (action) post_ui([action] { action(); });
+}
+
+std::vector<fs::path> ResumePicker::recent_folders() const {
+	std::vector<fs::path> out;
+	for (const PastSession& s : sessions_) {
+		if (s.cwd.empty()) continue;
+		if (std::none_of(out.begin(), out.end(), [&](const fs::path& p) { return same_folder(files::generic(p), s.cwd); })) out.emplace_back(s.cwd);
+	}
+	return out;
+}
+
 void ResumePicker::open() {
 	if (!build()) {
 		app_.status("Claude: cannot show the session picker.");
 		return;
+	}
+	// "Back to Project" only when there is one
+	{
+		const Workspace& ws = app_.workspace();
+		set_visible(project_, !ws.last_project().empty() && !files::same_path(ws.last_project(), ws.key()));
 	}
 	panel_->open();
 	fill();  // what the last scan found, at once

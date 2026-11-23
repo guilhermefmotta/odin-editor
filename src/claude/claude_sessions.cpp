@@ -1,5 +1,7 @@
 #include "claude/claude_sessions.hpp"
 
+#include "claude/session_workspace.hpp"
+
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "app/status_bar.hpp"
@@ -89,7 +91,9 @@ void ClaudeSessions::init() {
 	auto& c = app_.commands();
 	c.add("claude.toggle", "Claude: Show Agent", "Mod+Alt+J", [this] { toggle(); });
 	// in the folder of the current file (several roots: its root), else the first one
-	c.add("claude.new", "Claude: New Agent Session", "", [this] { new_session(app_.workspace().current_root()); });
+	// where it runs is asked (recent repositories / worktrees); the session becomes the context
+	c.add("claude.new", "Claude: New Session...", "", [this] { choose_new_session(); });
+	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
@@ -133,20 +137,29 @@ void ClaudeSessions::init() {
 	c.add("claude.deny", "Claude: Deny", "", [answer] { answer(claude::Block::Answer::Denied); });
 	c.add("claude.refresh", "Claude: Refresh Sessions", "", [this] { scan_history(); });
 	// every session on this machine, not only this workspace's
-	c.add("claude.resume_any", "Claude: Resume Session from Any Project...", "Mod+Shift+R", [this] {
-		if (!picker_) {
-			claude::ResumePicker::Host host;
-			host.records = [this] { return records_; };
-			host.live_status = [this](const std::string& id) {
-				for (const auto& r : records_) {
-					if (r.claude_id == id && (view_of(r.key) || live_of(r.key))) return r.status;
-				}
-				return Status::Stopped;
-			};
-			host.resume = [this](const claude::PastSession& session, bool terminal) { resume_past(session, terminal); };
-			picker_ = std::make_unique<claude::ResumePicker>(app_, std::move(host));
-		}
+	c.add("claude.resume_any", "Claude: Switch Session (any project)...", "Mod+Shift+R", [this] {
+		ensure_picker();
 		picker_->open();
+	});
+	c.add("claude.switch", "Claude: Switch Session...", "", [this] {
+		ensure_picker();
+		picker_->open();
+	});
+	// the session context's places
+	c.add("session.add_folder", "Session: Add Folder to Session...", "", [this] {
+		app_.workspace().ask_path(Workspace::Ask::Folder, "Add a folder to this session", [this](fs::path folder) {
+			if (!context_key_.empty()) {
+				// added by hand: no longer among the removed ones
+				std::vector<fs::path> removed = claude::load_removed(context_key_);
+				std::erase_if(removed, [&](const fs::path& r) { return files::same_path(r, folder); });
+				claude::save_removed(context_key_, removed);
+			}
+			app_.workspace().add_folders({ folder });
+		});
+	});
+	c.add("session.remove_place", "Session: Remove Place...", "", [this] { app_.commands().run("workspace.remove_folder"); });
+	c.add("context.back_to_project", "Back to Project", "", [this] {
+		if (!app_.workspace().back_to_project()) app_.status("No project to go back to: Open Folder (Mod+Shift+K) opens one.");
 	});
 	c.add("claude.send_file", "Claude: Send Current File to Session", "", [this] {
 		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) send_paths({ doc->path() });
@@ -154,6 +167,9 @@ void ClaudeSessions::init() {
 
 	app_.workspace().on_changed([this](bool switched) { workspace_changed(switched); });
 	refresh_list();
+	// the history read early, off the UI thread: the start screen and "New Session" folders are ready
+	ensure_picker();
+	picker_->prefetch();
 }
 
 void ClaudeSessions::shutdown() {
@@ -203,10 +219,13 @@ bool ClaudeSessions::in_workspace(const std::string& repo_path, const std::strin
 // Another workspace: the agent tabs of the old one leave the panes (their sessions
 // keep running and come back from the list), the list shows the new one's sessions.
 void ClaudeSessions::workspace_changed(bool switched) {
+	// the context: a session's workspace file, or a project ("" then)
+	context_key_ = claude::session_key_of(app_.workspace().file());
 	if (switched) {
 		for (const auto& v : views_) {
 			const SessionRecord* r = record(v->key());
-			if (r && !in_workspace(r->repo, r->cwd)) v->detach();
+			// the context's own session stays, wherever it runs (a folder above its repositories)
+			if (r && r->key != context_key_ && !in_workspace(r->repo, r->cwd)) v->detach();
 		}
 		selected_key_.clear();
 	}
@@ -268,6 +287,8 @@ void ClaudeSessions::new_session(const fs::path& cwd) {
 	open_view(*record(key), true);
 	save();
 	refresh_list();
+	// the new session is the context (its tab stays: its folder is one of the places)
+	switch_to_session(key);
 }
 
 claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
@@ -331,8 +352,13 @@ void ClaudeSessions::close_view(const std::string& key) {
 	update_status_bar();
 }
 
-// Mod+Alt+J: the session of this workspace (the last one opened), or a new one.
+// Mod+Alt+J: the context's session, else this workspace's (the last one opened), or a new one.
 void ClaudeSessions::toggle() {
+	if (claude::AgentView* v = context_key_.empty() ? nullptr : view_of(context_key_); v && v->valid()) {
+		v->show();
+		v->focus_composer();
+		return;
+	}
 	for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
 		const SessionRecord* r = record((*it)->key());
 		if ((*it)->valid() && r && in_workspace(r->repo, r->cwd)) {
@@ -430,7 +456,7 @@ void ClaudeSessions::resume_past(const claude::PastSession& session, bool termin
 	save();
 	const std::string key = r->key;
 	if (terminal) open_in_terminal(key);
-	else if (SessionRecord* rec = record(key)) open_view(*rec, false);
+	else switch_to_session(key);
 	refresh_list();
 }
 
@@ -832,6 +858,7 @@ void ClaudeSessions::send_to(const std::string& key, const std::vector<fs::path>
 // ---------------------------------------------------------------------------
 
 void ClaudeSessions::update_working() {
+	auto_add_places();
 	std::vector<WorkingProject> out;
 	WorkingProject outside;
 	outside.name = "Outside git";
@@ -940,10 +967,13 @@ std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t
 			if (view->key() == r.key) v = view.get();
 		}
 		const bool live = std::any_of(live_.begin(), live_.end(), [&](const Live& l) { return l.key == r.key && !l.exited; });
-		const bool open = (v && v->valid() && v->in_panes()) || live;
+		// a session as the context: the others running in the background are listed too (to switch to)
+		const bool open = (v && v->valid() && (v->in_panes() || !context_key_.empty())) || live;
 		if (open || in_workspace(r.repo, r.cwd)) shown.emplace_back(&r, open);
 	}
-	std::stable_sort(shown.begin(), shown.end(), [](const auto& a, const auto& b) {
+	std::stable_sort(shown.begin(), shown.end(), [this](const auto& a, const auto& b) {
+		const bool ca = a.first->key == context_key_, cb = b.first->key == context_key_;
+		if (ca != cb) return ca; // the context's session first
 		if (a.second != b.second) return a.second;
 		return a.first->updated > b.first->updated;
 	});
@@ -963,7 +993,132 @@ std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t
 
 void ClaudeSessions::open_session(const std::string& key) {
 	selected_key_ = key;
-	if (SessionRecord* r = record(key)) open_view(*r, false);
+	switch_to_session(key);
+}
+
+void ClaudeSessions::ensure_picker() {
+	if (picker_) return;
+	claude::ResumePicker::Host host;
+	host.records = [this] { return records_; };
+	host.live_status = [this](const std::string& id) {
+		for (const auto& r : records_) {
+			if (r.claude_id == id && (view_of(r.key) || live_of(r.key))) return r.status;
+		}
+		return Status::Stopped;
+	};
+	host.resume = [this](const claude::PastSession& session, bool terminal) { resume_past(session, terminal); };
+	host.new_session = [this] { choose_new_session(); };
+	host.open_folder = [this] { app_.workspace().choose_folder(); };
+	host.back_to_project = [this] { app_.commands().run("context.back_to_project"); };
+	picker_ = std::make_unique<claude::ResumePicker>(app_, std::move(host));
+}
+
+void ClaudeSessions::show_start_screen() {
+	ensure_picker();
+	picker_->open();
+	app_.status("Pick a Claude session, or start one · Esc: an empty editor (Mod+Shift+R sessions, Mod+Shift+K open folder)");
+}
+
+void ClaudeSessions::choose_new_session() {
+	// the current file's folder first, then where recent sessions ran, then the workspace's folders
+	std::vector<fs::path> candidates;
+	if (app_.workspace().has_folder()) candidates.push_back(app_.workspace().current_root());
+	std::vector<const SessionRecord*> recent;
+	for (const SessionRecord& r : records_) recent.push_back(&r);
+	std::stable_sort(recent.begin(), recent.end(), [](const SessionRecord* a, const SessionRecord* b) { return a->updated > b->updated; });
+	for (const SessionRecord* r : recent) {
+		if (!r->cwd.empty()) candidates.emplace_back(r->cwd);
+		if (!r->repo.empty()) candidates.emplace_back(r->repo);
+	}
+	// where the sessions of Claude Code's history ran (read in the background since startup)
+	ensure_picker();
+	for (const fs::path& f : picker_->recent_folders()) candidates.push_back(f);
+	for (const WorkspaceRoot& root : app_.workspace().roots().list()) candidates.push_back(root.path);
+	// never the home folder or a drive's root
+	const std::string home = files::generic(files::home());
+	std::erase_if(candidates, [&](const fs::path& c) {
+		const std::string g = files::generic(c);
+		return claude::same_folder(g, home) || c == c.root_path() || (g.size() <= 3 && g.find(':') != std::string::npos);
+	});
+	if (!folder_picker_) folder_picker_ = std::make_unique<claude::FolderPicker>(app_);
+	folder_picker_->open(std::move(candidates), [this](fs::path folder) { new_session(folder); });
+}
+
+void ClaudeSessions::switch_to_session(const std::string& key, bool start) {
+	SessionRecord* r = record(key);
+	if (!r) return;
+	selected_key_ = key;
+	const fs::path cwd = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
+	// what it touched: its open tab's change groups, and the places saved last time
+	std::vector<fs::path> touched;
+	if (claude::AgentView* v = view_of(key)) {
+		for (const auto& g : v->groups()) {
+			if (!g.root.empty()) touched.push_back(g.root);
+		}
+	}
+	const fs::path file = claude::session_workspace_file(key);
+	if (const auto saved = WorkspaceFile::load(file)) touched.insert(touched.end(), saved->folders.begin(), saved->folders.end());
+	const std::vector<fs::path> removed = claude::load_removed(key);
+	const int generation = ++switch_generation_;
+	const fs::path home = files::home();
+	// the place lookups run git: off the UI thread
+	run_async([this, alive = std::weak_ptr<bool>(alive_), key, start, cwd, touched, removed, file, home, generation] {
+		auto places = std::make_shared<std::vector<fs::path>>(claude::session_places(cwd, touched, removed, home));
+		post_ui([this, alive, key, start, file, places, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != switch_generation_) return;
+			SessionRecord* rec = record(key);
+			if (!rec) return;
+			if (places->empty()) {
+				// nothing to show as its folders (its folder is gone): just the conversation
+				app_.status("Claude: this session has no folder left to open; showing its conversation only.");
+				open_view(*rec, start);
+				return;
+			}
+			// the session's workspace file: written when its places changed
+			WorkspaceFile ws;
+			ws.folders = *places;
+			ws.names.assign(places->size(), std::string());
+			const auto old = WorkspaceFile::load(file);
+			const bool same = old && old->folders.size() == ws.folders.size() &&
+				std::equal(old->folders.begin(), old->folders.end(), ws.folders.begin(),
+					[](const fs::path& x, const fs::path& y) { return files::same_path(x, y); });
+			if (!same) {
+				std::error_code error;
+				fs::create_directories(file.parent_path(), error);
+				ws.save(file);
+			}
+			context_key_ = key;
+			app_.workspace().open_workspace_file(file);
+			// the header: the session, not its folders
+			std::string title = rec->title.empty() ? fs::path(rec->cwd).filename().string() : rec->title;
+			app_.workspace().set_context_label("\xE2\x9C\xA6 " + claude::middle_ellipsis(title, 48));
+			open_view(*rec, start);
+		});
+	});
+}
+
+// The context's session touched a place that is not one of its folders yet: it joins (unless
+// the user removed it from the session before). Places already passed place_rule (the groups).
+void ClaudeSessions::auto_add_places() {
+	if (context_key_.empty() || adding_places_) return;
+	claude::AgentView* v = view_of(context_key_);
+	if (!v) return;
+	const Workspace& ws = app_.workspace();
+	const std::vector<fs::path> removed = claude::load_removed(context_key_);
+	std::vector<fs::path> join;
+	for (const auto& g : v->groups()) {
+		if (g.root.empty()) continue;
+		const bool in = std::any_of(ws.roots().list().begin(), ws.roots().list().end(), [&](const WorkspaceRoot& r) { return files::same_path(r.path, g.root); });
+		const bool out = std::any_of(removed.begin(), removed.end(), [&](const fs::path& r) { return files::same_path(r, g.root); });
+		const bool listed = std::any_of(join.begin(), join.end(), [&](const fs::path& j) { return files::same_path(j, g.root); });
+		if (!in && !out && !listed) join.push_back(g.root);
+	}
+	if (join.empty()) return;
+	adding_places_ = true;
+	const size_t added = app_.workspace().add_folders(join);
+	adding_places_ = false;
+	if (added) app_.status("Session: {} new place{} joined the explorer ({}).", added, added == 1 ? "" : "s", join.front().filename().string());
 }
 
 void ClaudeSessions::diff_project(const WorkingProject& project) {

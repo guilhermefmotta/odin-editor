@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Claude: New Session..." (src/claude/folder_picker.cpp): where the new session runs.
+  Recent repositories and worktrees first (the current file's first); Browse... for any folder.
+  Up / Down move, Enter starts the session there, Esc closes.
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<HBox Spacing="6">
+		<TextInput Name="folder.filter" Placeholder="Filter folders..." Slot.Fill="1"/>
+		<Button Name="folder.browse" Style="Flat" Tooltip="Pick any folder">Browse…</Button>
+	</HBox>
+	<ListView Name="folder.list" Slot.Fill="1" MinHeight="160"/>
+	<Label Name="folder.path" Class="dim" FontSize="11" Wrap="true">—</Label>
+	<Label Class="dim" FontSize="11">↑↓ move · Enter start the session there · Esc close</Label>
+</VBox>
