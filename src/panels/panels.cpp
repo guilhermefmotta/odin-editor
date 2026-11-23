@@ -224,7 +224,7 @@ void ExternalPanels::rebuild(size_t index) {
 	if (st.status == panels::PanelState::Status::Missing) {
 		if (p.claude) {
 			const panels::IntegrationState is = panels::load_integration_state();
-			note(is.installed ? "No Claude Code session has ended yet." : "The Claude Code integration is not installed.", "muted");
+			note(is.installed ? "No activity yet \xE2\x80\x94 sessions show up here when they finish or need you." : "The Claude Code integration is not installed.", "muted");
 			if (!is.installed) {
 				const Rid b = make(R"(<Button Style="Flat" Slot.HAlign="Left" Slot.Padding="6,0"/>)");
 				Rbutton_set_text(b, "Install integration");

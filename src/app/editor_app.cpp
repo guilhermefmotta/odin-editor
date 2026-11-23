@@ -1,4 +1,5 @@
 #include "app/editor_app.hpp"
+#include "app/editor_bridge.hpp"
 
 #include "app/layout.hpp"
 #include "app/session.hpp"
@@ -204,6 +205,8 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
+			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
+			else if (command == "decline") bridge_->answer_question({}, true);
 			else if (command == "right") { // a right click where the pointer is
 				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_TRUE);
 				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_FALSE);
@@ -306,9 +309,10 @@ int EditorApp::run(int argc, char** argv) {
 	session_ = std::make_unique<Session>(*this);
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
+	bridge_ = std::make_unique<EditorBridge>(*this);
 	modules_ = { layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), session_.get(), panels_.get() };
+		lsp_.get(), debugger_.get(), session_.get(), panels_.get(), bridge_.get() };
 
 	register_commands();
 	for (Module* module : modules_) module->init();

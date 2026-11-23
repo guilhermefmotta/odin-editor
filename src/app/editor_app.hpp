@@ -31,6 +31,7 @@ class Palette;
 class Git;
 class TerminalPanel;
 class ClaudeSessions;
+class EditorBridge;
 class LspManager;
 class Debugger;
 class Session;
@@ -70,6 +71,7 @@ public:
 	Debugger& debugger() { return *debugger_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
+	EditorBridge& bridge() { return *bridge_; }
 	Toast& toast() { return *toast_; }
 
 	// a widget of the window by name (reports a missing one)
@@ -126,6 +128,7 @@ private:
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;
+	std::unique_ptr<EditorBridge> bridge_;
 };
 
 } // namespace ed

@@ -25,6 +25,7 @@
 
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -83,8 +84,42 @@ public:
 		std::string session;              // a session working in it (for Diff all)
 		size_t group = 0;                 // that session's changes group
 		std::vector<fs::path> outside;    // "Outside git": the files
+		// TOUCHED: its files, Claude's review requests first
+		struct File {
+			std::string path;    // relative to root (outside git: absolute)
+			char status = 'M';   // git's letter ('?' untracked: created)
+			int added = -1, removed = -1;
+			bool reviewed = false, by_claude = false, review_requested = false;
+			std::string note;    // Claude's review note
+		};
+		std::vector<File> files;
 	};
 	const std::vector<WorkingProject>& working_projects() const { return working_; }
+
+	// ---- what Claude reports through the editor's MCP tools (src/app/editor_bridge) ----
+	struct ReviewMark {
+		std::string path; // absolute, '/' separators
+		std::string note;
+		int64_t time = 0;
+	};
+	struct AgentStatus {
+		std::string text, state; // state: working, waiting, done, error
+		int64_t time = 0;
+	};
+	// the session a tool call comes from: its editor key (CUSTOM_EDITOR_SESSION), else the session
+	// whose folder holds `cwd`, else the context's session; "" when there is none
+	std::string resolve_session(const std::string& key, const fs::path& cwd) const;
+	std::string session_title(const std::string& key) const;
+	fs::path session_folder(const std::string& key) const;
+	// a repository / worktree folder (it must be a place: its own .git) joins the session
+	bool add_session_place(const std::string& key, const fs::path& dir, std::string& message);
+	void set_session_status(const std::string& key, AgentStatus status);
+	const AgentStatus* session_status(const std::string& key) const;
+	// files Claude asks the user to review: top of TOUCHED, flagged, with the note (kept per session)
+	void mark_for_review(const std::string& key, std::vector<ReviewMark> marks, const std::string& summary);
+	const std::vector<ReviewMark>& review_marks(const std::string& key) const;
+	// the review diff: of a file, of a place, or of everything the session changed
+	bool show_session_diff(const std::string& key, const fs::path& file, const fs::path& place, std::string& message);
 	// PLACES: the Changes of the agent tabs show this place (its session's tab comes forward)
 	void select_place(const WorkingProject& project);
 	const fs::path& selected_place() const { return selected_place_; }
@@ -146,6 +181,9 @@ private:
 	fs::path selected_place_;
 	bool selected_outside_ = false;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	std::map<std::string, AgentStatus> statuses_;
+	mutable std::map<std::string, std::vector<ReviewMark>> reviews_; // loaded on first use, saved per session
+	std::vector<ReviewMark>& reviews_of(const std::string& key) const;
 
 	// terminal sessions
 	Live* live_of(const std::string& key);

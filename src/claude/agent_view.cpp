@@ -392,6 +392,17 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 	return R_FALSE;
 }
 
+bool AgentView::file_reviewed(size_t group, const ReviewFile& file) const {
+	const SessionRecord* r = host_.record(key_);
+	return r && group < groups_.size() && r->reviewed.count(review_key(groups_[group], file)) > 0;
+}
+
+void AgentView::set_agent_status(std::string text, std::string state) {
+	agent_status_ = std::move(text);
+	agent_state_ = std::move(state);
+	update_header();
+}
+
 void AgentView::update_header() {
 	if (!valid()) return;
 	const SessionRecord* r = host_.record(key_);
@@ -410,7 +421,12 @@ void AgentView::update_header() {
 		}
 	}
 	const std::string id = session_->session_id();
-	set_text(cwd_label_, id.empty() ? where : std::format("{}  ·  {}", where, id.substr(0, 8)));
+	std::string line = id.empty() ? where : std::format("{}  ·  {}", where, id.substr(0, 8));
+	if (!agent_status_.empty()) {
+		const char* mark = agent_state_ == "error" ? "â" : agent_state_ == "done" ? "â" : agent_state_ == "waiting" ? "â" : "â";
+		line += std::format("  ·  {} {}", mark, shorten(agent_status_, 60));
+	}
+	set_text(cwd_label_, line);
 	const auto state = session_->state();
 	set_text(state_, state_text(state));
 	set_class(state_, "t-emerald", state == AgentSession::State::Working);

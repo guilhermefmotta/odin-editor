@@ -1,0 +1,357 @@
+#include "app/editor_bridge.hpp"
+
+#include "app/editor_app.hpp"
+#include "claude/claude_sessions.hpp"
+#include "core/files.hpp"
+#include "editor/document_manager.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+#include <format>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace ed {
+
+namespace {
+
+long this_pid() {
+#ifdef _WIN32
+	return static_cast<long>(GetCurrentProcessId());
+#else
+	return static_cast<long>(::getpid());
+#endif
+}
+
+Json text(const std::string& message, bool is_error = false) { return Json::object({ { "text", message }, { "is_error", is_error } }); }
+
+std::string escape_xml(std::string_view s) {
+	std::string out;
+	for (char c : s) {
+		if (c == '&') out += "&amp;";
+		else if (c == '<') out += "&lt;";
+		else if (c == '>') out += "&gt;";
+		else if (c == '"') out += "&quot;";
+		else out += c;
+	}
+	return out;
+}
+
+// a tool's path: absolute, or relative to the folder Claude runs in
+fs::path tool_path(const Json& params, const char* key) {
+	std::string p = params[key].as_string();
+	if (p.empty()) return {};
+	if (p.size() > 1 && p[0] == '~' && (p[1] == '/' || p[1] == '\\')) p = files::generic(files::home()) + p.substr(1);
+	fs::path path(p);
+	if (path.is_relative() && params["cwd"].is_string()) path = fs::path(params["cwd"].as_string()) / path;
+	return path.lexically_normal();
+}
+
+} // namespace
+
+void EditorBridge::init() {
+	endpoint_ = ipc::endpoint_for_this_process();
+	std::weak_ptr<bool> alive = alive_;
+	std::string error;
+	const bool ok = server_.start(endpoint_, [this, alive](const Json& request, ipc::Server::Reply reply) {
+		// an IPC thread: everything happens on the UI thread
+		const std::string method = request["method"].as_string();
+		const Json params = request["params"].is_object() ? request["params"] : Json::object();
+		post_ui([this, alive, method, params, reply] {
+			const auto a = alive.lock();
+			if (!a || !*a) {
+				reply(Json::object({ { "error", "the editor is closing" } }));
+				return;
+			}
+			dispatch(method, params, reply);
+		});
+	}, error);
+	if (!ok) {
+		std::fprintf(stderr, "custom_editor: the MCP bridge is off (%s)\n", error.c_str());
+		endpoint_.clear();
+		return;
+	}
+	// the newest instance, for a Claude started outside the editor
+	const fs::path current = ipc::current_file();
+	std::error_code ec;
+	fs::create_directories(current.parent_path(), ec);
+	files::write(current, Json::object({ { "pid", this_pid() }, { "endpoint", endpoint_ },
+								  { "exe", files::generic(files::executable_dir()) } })
+								  .dump());
+}
+
+void EditorBridge::shutdown() {
+	*alive_ = false;
+	// questions still open: Claude gets an answer rather than waiting forever
+	for (Question& q : questions_) q.reply(Json::object({ { "result", text("The editor closed before an answer.", true) } }));
+	questions_.clear();
+	server_.stop();
+	// current.json is this instance's: removed (another instance may have replaced it)
+	std::string text_;
+	if (files::read(ipc::current_file(), text_)) {
+		if (const auto v = Json::parse(text_); v && (*v)["pid"].as_number(-1) == static_cast<double>(this_pid())) {
+			std::error_code ec;
+			fs::remove(ipc::current_file(), ec);
+		}
+	}
+}
+
+std::vector<std::string> EditorBridge::claude_env(const std::string& session_key) const {
+	if (endpoint_.empty()) return {};
+	std::vector<std::string> env = { std::string(ipc::kEndpointEnv) + "=" + endpoint_ };
+	if (!session_key.empty()) env.push_back(std::string(ipc::kSessionEnv) + "=" + session_key);
+	return env;
+}
+
+void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply) {
+	if (method == "ask_user") {
+		Question q;
+		q.session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		q.question = params["question"].as_string();
+		for (const Json& o : params["options"].items()) {
+			if (o.is_string() && !o.as_string().empty()) q.options.push_back(o.as_string());
+		}
+		q.timeout_s = std::clamp(params["timeout_s"].as_int(600), 5, 24 * 3600);
+		q.reply = std::move(reply);
+		if (q.question.empty()) {
+			q.reply(text("ask_user needs a question.", true));
+			return;
+		}
+		ask(std::move(q));
+		return;
+	}
+	Json result;
+	if (method == "editor_state") result = editor_state(params);
+	else if (method == "open_file") result = open_file(params);
+	else if (method == "show_diff") result = show_diff(params);
+	else if (method == "mark_for_review") result = mark_for_review(params);
+	else if (method == "add_place") result = add_place(params);
+	else if (method == "set_status") result = set_status(params);
+	else {
+		reply(Json::object({ { "error", "unknown method: " + method } }));
+		return;
+	}
+	reply(Json::object({ { "result", std::move(result) } }));
+}
+
+Json EditorBridge::editor_state(const Json& params) {
+	Json out = Json::object();
+	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (!key.empty()) {
+		Json session = Json::object({ { "title", app_.claude().session_title(key) }, { "folder", files::generic(app_.claude().session_folder(key)) },
+			{ "is_context", key == app_.claude().context_session() } });
+		if (const auto* st = app_.claude().session_status(key)) session.set("status", st->text);
+		out.set("session", std::move(session));
+	}
+	Json roots = Json::array();
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push(files::generic(r.path));
+	out.set("workspace_folders", std::move(roots));
+	Json tabs = Json::array();
+	for (const auto& doc : app_.docs().all()) {
+		if (!doc->untitled()) tabs.push(files::generic(doc->path()));
+	}
+	out.set("open_files", std::move(tabs));
+	if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
+		const TextPos pos = doc->cursor();
+		Json active = Json::object({ { "path", files::generic(doc->path()) }, { "line", pos.line + 1 }, { "column", pos.column + 1 },
+			{ "language", doc->language() }, { "modified", doc->modified() } });
+		TextRange range;
+		if (doc->selection(range)) {
+			std::string sel = doc->selected_text();
+			if (sel.size() > 4000) sel = sel.substr(0, 4000) + "\n[...truncated]";
+			active.set("selection", Json::object({ { "from_line", range.from.line + 1 }, { "to_line", range.to.line + 1 }, { "text", sel } }));
+		}
+		out.set("active_file", std::move(active));
+	}
+	Json places = Json::array();
+	for (const auto& p : app_.claude().working_projects()) {
+		if (p.root.empty()) continue;
+		places.push(Json::object({ { "path", files::generic(p.root) }, { "branch", p.branch }, { "worktree", p.worktree },
+			{ "changed_files", p.changed }, { "added", p.added }, { "removed", p.removed } }));
+	}
+	out.set("places", std::move(places));
+	return out;
+}
+
+Json EditorBridge::open_file(const Json& params) {
+	const fs::path path = tool_path(params, "path");
+	std::error_code ec;
+	if (path.empty() || !fs::is_regular_file(path, ec)) return text("No such file: " + files::generic(path), true);
+	const int line = std::max(1, params["line"].as_int(1));
+	const int line_end = std::max(line, params["line_end"].as_int(line));
+	Document* doc = app_.docs().open_at(path, { line - 1, 0 });
+	if (!doc) return text("Cannot open " + files::generic(path), true);
+	if (params.has("line")) {
+		const int last = std::min(line_end - 1, std::max(0, doc->line_count() - 1));
+		doc->select({ line - 1, 0 }, { last, static_cast<int>(doc->line(last).size()) });
+		doc->scroll_to_line(line - 1);
+	}
+	doc->focus();
+	Rwindow_focus(app_.window());
+	return text(std::format("Opened {} at line {}", files::generic(path), line));
+}
+
+Json EditorBridge::show_diff(const Json& params) {
+	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No Claude session of the editor matches this one.", true);
+	std::string message;
+	const bool ok = app_.claude().show_session_diff(key, tool_path(params, "path"), tool_path(params, "place"), message);
+	return text(message, !ok);
+}
+
+Json EditorBridge::mark_for_review(const Json& params) {
+	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No Claude session of the editor matches this one: open it in the editor first.", true);
+	std::vector<ClaudeSessions::ReviewMark> marks;
+	for (const Json& f : params["files"].items()) {
+		Json one = f.is_object() ? f : Json::object({ { "path", f } });
+		if (params["cwd"].is_string()) one.set("cwd", params["cwd"]);
+		const fs::path path = tool_path(one, "path");
+		if (path.empty()) continue;
+		ClaudeSessions::ReviewMark m;
+		m.path = files::generic(path);
+		m.note = f["note"].as_string();
+		marks.push_back(std::move(m));
+	}
+	if (marks.empty()) return text("mark_for_review needs files: [{path, note}].", true);
+	const size_t n = marks.size();
+	app_.claude().mark_for_review(key, std::move(marks), params["summary"].as_string());
+	return text(std::format("{} file{} marked for review in the editor (TOUCHED).", n, n == 1 ? "" : "s"));
+}
+
+Json EditorBridge::add_place(const Json& params) {
+	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No Claude session of the editor matches this one.", true);
+	std::string message;
+	const bool ok = app_.claude().add_session_place(key, tool_path(params, "path"), message);
+	return text(message, !ok);
+}
+
+Json EditorBridge::set_status(const Json& params) {
+	const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key.empty()) return text("No Claude session of the editor matches this one.", true);
+	ClaudeSessions::AgentStatus status;
+	status.text = params["text"].as_string();
+	status.state = params["state"].as_string_or("working");
+	if (status.state != "working" && status.state != "waiting" && status.state != "done" && status.state != "error") status.state = "working";
+	app_.claude().set_session_status(key, status);
+	return text("Status shown: " + status.text);
+}
+
+// ---------------------------------------------------------------------------
+//  ask_user: a dialog in front of the user; the tool call waits for it
+// ---------------------------------------------------------------------------
+
+void EditorBridge::ask(Question question) {
+	questions_.push_back(std::move(question));
+	if (!asking_) show_next_question();
+}
+
+void EditorBridge::show_next_question() {
+	if (asking_ || questions_.empty()) return;
+	const Question& q = questions_.front();
+	const std::string who = q.session.empty() ? std::string("Claude") : app_.claude().session_title(q.session);
+	std::string options_xml;
+	for (size_t i = 0; i < q.options.size(); ++i) {
+		options_xml += std::format(R"(<Button Name="ask.option.{}" Style="Flat" Slot.HAlign="Left">&#x203A;  {}</Button>)", i, escape_xml(q.options[i]));
+	}
+	const std::string xml = std::format(
+		R"(<Border Class="overlay" Padding="16" MinWidth="480" MaxWidth="680">
+			<VBox Spacing="10">
+				<HBox Spacing="8">
+					<Label Class="section">&#x2726;  CLAUDE ASKS</Label>
+					<Label Class="muted" Slot.Fill="1">{}</Label>
+				</HBox>
+				<Label Wrap="true" TextSize="15">{}</Label>
+				<VBox Name="ask.options" Spacing="4">{}</VBox>
+				<TextInput Name="ask.input" Placeholder="{}"/>
+				<HBox Spacing="8">
+					<Label Name="ask.timer" Class="dim" Slot.VAlign="Center" Slot.Fill="1"/>
+					<Button Name="ask.decline" Style="Flat">Decline</Button>
+					<Button Name="ask.send" Style="Primary">Answer</Button>
+				</HBox>
+			</VBox>
+		</Border>)",
+		escape_xml(who), escape_xml(q.question), options_xml, q.options.empty() ? "Your answer" : "Or type another answer");
+	dialog_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (dialog_ == R_INVALID_ID) {
+		finish_question(text("The editor could not show the question.", true));
+		return;
+	}
+	asking_ = true;
+	shown_options_ = q.options;
+	answer_input_ = Rwidget_find(dialog_, "ask.input");
+	for (size_t i = 0; i < q.options.size(); ++i) {
+		const Rid b = Rwidget_find(dialog_, std::format("ask.option.{}", i).c_str());
+		Rwidget_set_user_handle(b, reinterpret_cast<void*>(static_cast<uintptr_t>(i + 2)));
+		Rbutton_set_clicked_callback(b, &EditorBridge::on_option_clicked, this);
+	}
+	Rwidget_set_user_handle(Rwidget_find(dialog_, "ask.send"), reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+	Rbutton_set_clicked_callback(Rwidget_find(dialog_, "ask.send"), &EditorBridge::on_option_clicked, this);
+	Rwidget_set_user_handle(Rwidget_find(dialog_, "ask.decline"), nullptr);
+	Rbutton_set_clicked_callback(Rwidget_find(dialog_, "ask.decline"), &EditorBridge::on_option_clicked, this);
+	Rtext_input_set_committed_callback(answer_input_, [](Rid input, const char*, void*) { Rdialog_close(input, 1); }, nullptr);
+	set_text(Rwidget_find(dialog_, "ask.timer"), std::format("waits {} min", (q.timeout_s + 59) / 60));
+	// the session's tab comes forward: the question is about its work
+	if (!q.session.empty()) app_.claude().open_session(q.session);
+	Rwindow_focus(app_.window());
+	Rdialog_open(app_.window(), dialog_, &EditorBridge::on_question_closed, this);
+	Rwidget_focus(answer_input_);
+	question_timer_.start(static_cast<double>(q.timeout_s), false, [this] {
+		if (dialog_ != R_INVALID_ID) Rdialog_close(dialog_, -1);
+	});
+}
+
+void EditorBridge::on_option_clicked(Rid button, void*) {
+	const auto handle = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(button));
+	Rdialog_close(button, static_cast<int>(handle)); // 0 decline, 1 the typed answer, 2.. an option
+}
+
+void EditorBridge::on_question_closed(Rid, int result, void* user_data) {
+	auto* self = static_cast<EditorBridge*>(user_data);
+	std::string typed;
+	if (self->answer_input_ != R_INVALID_ID) {
+		const char* t = Rtext_input_get_text(self->answer_input_);
+		typed = t ? t : "";
+	}
+	Json answer;
+	if (result >= 2 && static_cast<size_t>(result - 2) < self->shown_options_.size()) {
+		answer = Json::object({ { "text", "The user answered: " + self->shown_options_[static_cast<size_t>(result - 2)] }, { "is_error", false } });
+	} else if (result == 1 && !typed.empty()) {
+		answer = Json::object({ { "text", "The user answered: " + typed }, { "is_error", false } });
+	} else if (result == -1) {
+		answer = text("The user did not answer in time. Go on with your best judgement or ask again later.", false);
+	} else {
+		answer = text("The user declined to answer.", false);
+	}
+	self->dialog_ = R_INVALID_ID;
+	self->answer_input_ = R_INVALID_ID;
+	self->finish_question(std::move(answer));
+}
+
+void EditorBridge::finish_question(Json answer) {
+	question_timer_.cancel();
+	if (!questions_.empty()) {
+		questions_.front().reply(Json::object({ { "result", std::move(answer) } }));
+		questions_.pop_front();
+	}
+	asking_ = false;
+	// the next question after this frame (the dialog is still closing)
+	std::weak_ptr<bool> alive = alive_;
+	post_ui([this, alive] {
+		if (const auto a = alive.lock(); a && *a) show_next_question();
+	});
+}
+
+void EditorBridge::answer_question(const std::string& answer, bool decline) {
+	if (dialog_ == R_INVALID_ID) return;
+	if (!decline && answer_input_ != R_INVALID_ID) Rtext_input_set_text(answer_input_, answer.c_str());
+	Rdialog_close(dialog_, decline ? 0 : 1);
+}
+
+} // namespace ed

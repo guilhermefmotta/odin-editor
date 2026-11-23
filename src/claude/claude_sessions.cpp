@@ -923,19 +923,83 @@ void ClaudeSessions::update_working() {
 				const auto [reviewed, listed] = v->reviewed_of(gi);
 				it->reviewed = reviewed;
 				it->listed = listed;
+				// TOUCHED: the files, with Claude's review requests (mark_for_review)
+				it->files.clear();
+				for (const claude::ReviewFile& f : g.files) {
+					WorkingProject::File file;
+					file.path = f.path;
+					file.status = f.status;
+					file.added = f.added;
+					file.removed = f.removed;
+					file.reviewed = v->file_reviewed(gi, f);
+					file.by_claude = f.claude_edits > 0;
+					it->files.push_back(std::move(file));
+				}
+				const std::string root = files::generic(g.root);
+				for (const ReviewMark& m : reviews_of(v->key())) {
+					if (m.path.size() <= root.size() || m.path.compare(0, root.size(), root) != 0 || m.path[root.size()] != '/') continue;
+					const std::string rel = m.path.substr(root.size() + 1);
+					auto f = std::find_if(it->files.begin(), it->files.end(), [&](const WorkingProject::File& x) { return x.path == rel; });
+					if (f == it->files.end()) {
+						WorkingProject::File file;
+						file.path = rel;
+						file.status = ' '; // no change git sees: asked for review anyway
+						it->files.push_back(std::move(file));
+						f = it->files.end() - 1;
+					}
+					f->review_requested = true;
+					f->note = m.note;
+				}
 			}
+		}
+	}
+	// Claude's review requests outside every place: under "Outside git"
+	for (const auto& [updated, v] : order) {
+		for (const ReviewMark& m : reviews_of(v->key())) {
+			const bool placed = std::any_of(out.begin(), out.end(), [&](const WorkingProject& w) {
+				const std::string root = files::generic(w.root);
+				return m.path.size() > root.size() && m.path.compare(0, root.size(), root) == 0 && m.path[root.size()] == '/';
+			});
+			if (!placed && std::none_of(outside.outside.begin(), outside.outside.end(), [&](const fs::path& o) { return files::same_path(o, m.path); }))
+				outside.outside.emplace_back(m.path);
+			if (!placed && outside.session.empty()) outside.session = v->key();
 		}
 	}
 	if (!outside.outside.empty()) {
 		outside.changed = static_cast<int>(outside.outside.size());
+		for (const fs::path& p : outside.outside) {
+			WorkingProject::File file;
+			file.path = files::generic(p);
+			file.status = 'M';
+			for (const auto& [updated, v] : order) {
+				for (const ReviewMark& m : reviews_of(v->key())) {
+					if (files::same_path(m.path, p)) {
+						file.review_requested = true;
+						file.note = m.note;
+					}
+				}
+			}
+			outside.files.push_back(std::move(file));
+		}
 		out.push_back(std::move(outside));
+	}
+	// Claude's requests first, then what it edited, then the rest
+	for (WorkingProject& w : out) {
+		std::stable_sort(w.files.begin(), w.files.end(), [](const WorkingProject::File& a, const WorkingProject::File& b) {
+			const int ra = a.review_requested ? 2 : a.by_claude ? 1 : 0, rb = b.review_requested ? 2 : b.by_claude ? 1 : 0;
+			return ra > rb;
+		});
 	}
 	// nothing new (the list refreshes many times a second while a session streams)
 	auto same = [](const WorkingProject& a, const WorkingProject& b) {
 		return a.root == b.root && a.name == b.name && a.branch == b.branch && a.worktree == b.worktree && a.added == b.added &&
 			a.repo == b.repo && a.head == b.head && a.base_label == b.base_label && a.reviewed == b.reviewed && a.listed == b.listed &&
 			a.removed == b.removed && a.changed == b.changed && a.status == b.status && a.session == b.session && a.group == b.group &&
-			a.outside == b.outside;
+			a.outside == b.outside &&
+			std::equal(a.files.begin(), a.files.end(), b.files.begin(), b.files.end(), [](const WorkingProject::File& x, const WorkingProject::File& y) {
+				return x.path == y.path && x.status == y.status && x.added == y.added && x.removed == y.removed && x.reviewed == y.reviewed &&
+					x.by_claude == y.by_claude && x.review_requested == y.review_requested && x.note == y.note;
+			});
 	};
 	if (out.size() == working_.size() && std::equal(out.begin(), out.end(), working_.begin(), same)) return;
 	working_ = std::move(out);
@@ -1157,6 +1221,193 @@ void ClaudeSessions::remove_worktree(const WorkingProject& project) {
 			app_.explorer().refresh_claude();
 		});
 	});
+}
+
+// ---------------------------------------------------------------------------
+//  What Claude reports through the editor's MCP tools
+// ---------------------------------------------------------------------------
+
+namespace {
+fs::path review_file(const std::string& key) {
+	fs::path f = claude::session_workspace_file(key);
+	f.replace_extension(".review.json");
+	return f;
+}
+} // namespace
+
+std::string ClaudeSessions::resolve_session(const std::string& key, const fs::path& cwd) const {
+	for (const auto& r : records_) {
+		if (!key.empty() && r.key == key) return r.key;
+	}
+	// a Claude started outside the editor: the newest session whose folder holds its folder
+	if (!cwd.empty()) {
+		const SessionRecord* best = nullptr;
+		size_t best_len = 0;
+		const std::string c = files::generic(cwd);
+		for (const auto& r : records_) {
+			for (const std::string& folder : { r.cwd, r.repo }) {
+				if (folder.empty()) continue;
+				const std::string f = files::generic(fs::path(folder));
+				const bool inside = claude::same_folder(c, f) || (c.size() > f.size() && c.compare(0, f.size(), f) == 0 && c[f.size()] == '/');
+				if (inside && (f.size() > best_len || (f.size() == best_len && best && r.updated > best->updated))) {
+					best = &r;
+					best_len = f.size();
+				}
+			}
+		}
+		if (best) return best->key;
+	}
+	return context_key_;
+}
+
+std::string ClaudeSessions::session_title(const std::string& key) const {
+	for (const auto& r : records_) {
+		if (r.key == key) return r.title.empty() ? fs::path(r.cwd.empty() ? r.repo : r.cwd).filename().string() : r.title;
+	}
+	return {};
+}
+
+fs::path ClaudeSessions::session_folder(const std::string& key) const {
+	for (const auto& r : records_) {
+		if (r.key == key) return fs::path(r.cwd.empty() ? r.repo : r.cwd);
+	}
+	return {};
+}
+
+bool ClaudeSessions::add_session_place(const std::string& key, const fs::path& dir, std::string& message) {
+	const fs::path place = claude::place_of_dir(dir, files::home());
+	if (place.empty()) {
+		message = files::generic(dir) + " is not a place: a place is a folder with its own .git (a repository or worktree root), never the home folder";
+		return false;
+	}
+	// the context's session: a folder of the workspace now; another session: saved with it
+	if (key == context_key_ && !context_key_.empty()) {
+		app_.workspace().add_folders({ place });
+	} else {
+		const fs::path file = claude::session_workspace_file(key);
+		WorkspaceFile ws;
+		if (const auto old = WorkspaceFile::load(file)) ws = *old;
+		const bool known = std::any_of(ws.folders.begin(), ws.folders.end(), [&](const fs::path& f) { return files::same_path(f, place); });
+		if (!known) {
+			ws.folders.push_back(place);
+			ws.names.resize(ws.folders.size());
+			std::error_code error;
+			fs::create_directories(file.parent_path(), error);
+			ws.save(file);
+		}
+	}
+	// it was removed by the user before: asked again explicitly, it comes back
+	std::vector<fs::path> removed = claude::load_removed(key);
+	if (std::erase_if(removed, [&](const fs::path& r) { return files::same_path(r, place); }) > 0) claude::save_removed(key, removed);
+	message = "Added " + files::generic(place) + " to the session's places";
+	return true;
+}
+
+void ClaudeSessions::set_session_status(const std::string& key, AgentStatus status) {
+	status.time = now_seconds();
+	if (claude::AgentView* v = view_of(key)) v->set_agent_status(status.text, status.state);
+	if (status.state == "waiting") attention(key);
+	statuses_[key] = std::move(status);
+	app_.explorer().refresh_claude();
+}
+
+const ClaudeSessions::AgentStatus* ClaudeSessions::session_status(const std::string& key) const {
+	const auto it = statuses_.find(key);
+	return it == statuses_.end() ? nullptr : &it->second;
+}
+
+std::vector<ClaudeSessions::ReviewMark>& ClaudeSessions::reviews_of(const std::string& key) const {
+	auto it = reviews_.find(key);
+	if (it != reviews_.end()) return it->second;
+	std::vector<ReviewMark> list;
+	std::string text;
+	if (files::read(review_file(key), text)) {
+		if (const auto v = Json::parse(text); v && v->is_object()) {
+			for (const Json& m : (*v)["files"].items()) {
+				ReviewMark mark;
+				mark.path = m["path"].as_string();
+				mark.note = m["note"].as_string();
+				mark.time = static_cast<int64_t>(m["time"].as_number());
+				if (!mark.path.empty()) list.push_back(std::move(mark));
+			}
+		}
+	}
+	return reviews_.emplace(key, std::move(list)).first->second;
+}
+
+const std::vector<ClaudeSessions::ReviewMark>& ClaudeSessions::review_marks(const std::string& key) const { return reviews_of(key); }
+
+void ClaudeSessions::mark_for_review(const std::string& key, std::vector<ReviewMark> marks, const std::string& summary) {
+	std::vector<ReviewMark>& list = reviews_of(key);
+	const int64_t now = now_seconds();
+	for (ReviewMark& m : marks) {
+		m.time = now;
+		// asked again: the newest note, back on top
+		std::erase_if(list, [&](const ReviewMark& old) { return files::same_path(old.path, m.path); });
+		list.insert(list.begin(), std::move(m));
+	}
+	// a file asked again leaves the "reviewed" set of its session, so it shows as to review
+	if (SessionRecord* r = record(key)) {
+		for (const ReviewMark& m : list) {
+			if (m.time != now) continue;
+			for (auto it = r->reviewed.begin(); it != r->reviewed.end();) {
+				const bool same = files::same_path(fs::path(*it), fs::path(m.path)) ||
+					(m.path.size() > it->size() && m.path.compare(m.path.size() - it->size(), it->size(), *it) == 0 && m.path[m.path.size() - it->size() - 1] == '/');
+				it = same ? r->reviewed.erase(it) : std::next(it);
+			}
+		}
+		save();
+	}
+	Json files_json = Json::array();
+	for (const ReviewMark& m : list) files_json.push(Json::object({ { "path", m.path }, { "note", m.note }, { "time", static_cast<double>(m.time) } }));
+	const fs::path file = review_file(key);
+	std::error_code error;
+	fs::create_directories(file.parent_path(), error);
+	files::write(file, Json::object({ { "summary", summary }, { "files", std::move(files_json) } }).dump());
+	if (claude::AgentView* v = view_of(key)) v->refresh_changes();
+	attention(key);
+	app_.status("Claude asks you to review {} file{}{}", marks.size(), marks.size() == 1 ? "" : "s", summary.empty() ? std::string() : ": " + summary);
+	working_.clear(); // the TOUCHED list is rebuilt with the flags
+	update_working();
+}
+
+bool ClaudeSessions::show_session_diff(const std::string& key, const fs::path& file, const fs::path& place, std::string& message) {
+	claude::AgentView* v = view_of(key);
+	if (!v) {
+		message = "the session has no tab open in the editor";
+		return false;
+	}
+	v->show();
+	const auto& groups = v->groups();
+	if (!file.empty()) {
+		for (size_t gi = 0; gi < groups.size(); ++gi) {
+			const auto& g = groups[gi];
+			for (const claude::ReviewFile& f : g.files) {
+				const fs::path full = g.root.empty() ? fs::path(f.path) : g.root / fs::path(f.path);
+				if (files::same_path(full, file)) {
+					v->show_diff(gi, f.path);
+					message = "Showing the diff of " + files::generic(full);
+					return true;
+				}
+			}
+		}
+		message = files::generic(file) + " has no change the session knows of";
+		return false;
+	}
+	if (!place.empty()) {
+		for (size_t gi = 0; gi < groups.size(); ++gi) {
+			if (!groups[gi].root.empty() && files::same_path(groups[gi].root, place)) {
+				v->diff_group(gi);
+				message = "Showing the diff of " + files::generic(place);
+				return true;
+			}
+		}
+		message = files::generic(place) + " is not one of the session's places";
+		return false;
+	}
+	v->show_all_diffs();
+	message = "Showing everything the session changed";
+	return true;
 }
 
 } // namespace ed

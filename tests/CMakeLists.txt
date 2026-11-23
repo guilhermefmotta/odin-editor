@@ -25,6 +25,25 @@ if(MSVC)
 	target_compile_options(editor_unit_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_core COMMAND editor_unit_tests)
+# Claude's MCP tools: the protocol against a fake editor, the IPC channel for real
+add_executable(editor_mcp_tests
+	unit_mcp.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp)
+target_include_directories(editor_mcp_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+find_package(Threads REQUIRED)
+target_link_libraries(editor_mcp_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_mcp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_mcp_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_mcp COMMAND editor_mcp_tests)
+set_tests_properties(unit_mcp PROPERTIES TIMEOUT 60)
+
 
 # Paste stress test: needs a window and a Vulkan driver, so it is labelled "gpu"
 # (CI runs `ctest -LE gpu`). Locally: ctest -L gpu, or run perf_paste directly.

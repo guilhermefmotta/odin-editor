@@ -90,6 +90,10 @@ public:
 	void show_diff(size_t group, const std::string& path);
 	void diff_group(size_t group);
 	void mark_file_reviewed(const fs::path& root, const fs::path& file);
+	// a file of a group is marked reviewed (in the session record)
+	bool file_reviewed(size_t group, const ReviewFile& file) const;
+	// what Claude reports through the editor's MCP tools (set_status), under the title
+	void set_agent_status(std::string text, std::string state);
 	// a repository / worktree the session works in becomes a folder of the workspace
 	void keep_group(size_t group);
 
@@ -97,6 +101,7 @@ private:
 	void build();
 	void send();
 	void update_header();
+	std::string agent_status_, agent_state_;
 	void update_files();
 	void revert(size_t group, const std::string& path);
 	void review_group(size_t group);

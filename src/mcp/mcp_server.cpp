@@ -1,0 +1,204 @@
+#include "mcp/mcp_server.hpp"
+
+#include "core/ipc.hpp"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+namespace ed::mcp {
+
+namespace {
+
+constexpr const char* kServerName = "custom-editor";
+constexpr const char* kServerVersion = "1.0.0";
+constexpr std::array<const char*, 3> kVersions = { "2025-06-18", "2025-03-26", "2024-11-05" };
+
+Json response(const Json& id, Json result) { return Json::object({ { "jsonrpc", "2.0" }, { "id", id }, { "result", std::move(result) } }); }
+
+Json error_response(const Json& id, int code, const std::string& message) {
+	return Json::object({ { "jsonrpc", "2.0" }, { "id", id }, { "error", Json::object({ { "code", code }, { "message", message } }) } });
+}
+
+Json text_result(const std::string& text, bool is_error) {
+	return Json::object({ { "content", Json::array({ Json::object({ { "type", "text" }, { "text", text } }) }) }, { "isError", is_error } });
+}
+
+Json schema(std::initializer_list<Json::Member> properties, std::initializer_list<const char*> required) {
+	Json req = Json::array();
+	for (const char* r : required) req.push(r);
+	Json s = Json::object({ { "type", "object" }, { "properties", Json::object(properties) } });
+	if (req.size() > 0) s.set("required", std::move(req));
+	return s;
+}
+
+Json prop(const char* type, const char* description) { return Json::object({ { "type", type }, { "description", description } }); }
+
+Json tool(const char* name, const char* title, const char* description, Json input, bool read_only) {
+	return Json::object({ { "name", name }, { "title", title }, { "description", description }, { "inputSchema", std::move(input) },
+		{ "annotations", Json::object({ { "readOnlyHint", read_only }, { "openWorldHint", false } }) } });
+}
+
+} // namespace
+
+Server::Server(EditorLink& editor, std::string session_key, std::string cwd)
+	: editor_(editor), session_key_(std::move(session_key)), cwd_(std::move(cwd)) {}
+
+Json Server::tools() {
+	Json list = Json::array();
+	list.push(tool("editor_state", "Editor state",
+		"What the user has open in Custom Editor right now: the workspace / Claude session, open tabs, the active file with "
+		"cursor and selection, and the session's places (repositories / worktrees). Read it before acting on 'this file' or "
+		"'the selection'.",
+		schema({}, {}), true));
+	list.push(tool("open_file", "Open file",
+		"Open a file in the editor and bring it to the user's attention, with lines line..line_end selected (1-based). Use it "
+		"when you hand work back, to show the most relevant place.",
+		schema({ { "path", prop("string", "Absolute path, or relative to your working directory") },
+			{ "line", prop("integer", "First line to select (1-based)") }, { "line_end", prop("integer", "Last line to select (1-based)") } },
+			{ "path" }),
+		false));
+	list.push(tool("show_diff", "Show diff",
+		"Open the review diff in the editor: of one file (path) or of a whole repository / worktree (place). Without arguments, "
+		"everything this session changed.",
+		schema({ { "path", prop("string", "A file to diff") }, { "place", prop("string", "A repository or worktree folder") } }, {}), false));
+	{
+		Json item = schema({ { "path", prop("string", "File path (absolute or relative to your working directory)") },
+			{ "note", prop("string", "One line: what changed and what to look at") } }, { "path" });
+		Json files = Json::object({ { "type", "array" }, { "items", std::move(item) }, { "description", "The files to review" } });
+		Json input = Json::object({ { "type", "object" },
+			{ "properties", Json::object({ { "files", std::move(files) }, { "summary", prop("string", "One line about the whole step") } }) },
+			{ "required", Json::array({ "files" }) } });
+		list.push(tool("mark_for_review", "Mark for review",
+			"Put files at the top of the editor's TOUCHED list with a review flag and a note, so the user reviews them. Call it "
+			"when you finish a step that changed files.",
+			std::move(input), false));
+	}
+	list.push(tool("add_place", "Add place",
+		"Add a repository or git worktree you work in to this session's places in the editor (the folder must have its own .git).",
+		schema({ { "path", prop("string", "The repository / worktree folder") } }, { "path" }), false));
+	{
+		Json state = Json::object({ { "type", "string" }, { "enum", Json::array({ "working", "waiting", "done", "error" }) },
+			{ "description", "working, waiting (for the user), done or error" } });
+		list.push(tool("set_status", "Set status",
+			"Show a short status line for this session in the editor (header and session list), e.g. 'running the tests'. Set it "
+			"when a long piece of work starts and when it ends.",
+			schema({ { "text", prop("string", "A few words") }, { "state", std::move(state) } }, { "text" }), false));
+	}
+	{
+		Json options = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
+			{ "description", "Answers the user can pick (optional; they may also type one)" } });
+		list.push(tool("ask_user", "Ask the user",
+			"Ask the user a question in the editor and wait for the answer (a dialog in front of them). Prefer it to a question "
+			"in plain text when you need a decision to go on. Returns the answer, or that they declined / did not answer in time.",
+			schema({ { "question", prop("string", "The question") }, { "options", std::move(options) },
+				{ "timeout_s", prop("integer", "Seconds to wait (default 600)") } },
+				{ "question" }),
+			false));
+	}
+	return Json::object({ { "tools", std::move(list) } });
+}
+
+Json Server::call_tool(const std::string& name, const Json& arguments) {
+	static const std::array<const char*, 7> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user" };
+	bool found = false;
+	for (const char* k : known) found = found || name == k;
+	if (!found) return text_result("Unknown tool: " + name, true);
+	Json params = arguments.is_object() ? arguments : Json::object();
+	// which session asks: set by the editor when it started Claude; the folder otherwise
+	if (!session_key_.empty()) params.set("session", session_key_);
+	if (!cwd_.empty()) params.set("cwd", cwd_);
+	std::string error;
+	const auto result = editor_.call(name, params, error);
+	if (!result) return text_result("Custom Editor: " + (error.empty() ? std::string("no answer") : error), true);
+	if ((*result)["text"].is_string()) return text_result((*result)["text"].as_string(), (*result)["is_error"].as_bool());
+	return text_result(result->dump(), false);
+}
+
+std::optional<std::string> Server::handle(std::string_view line) {
+	const auto message = Json::parse(line);
+	if (!message || !message->is_object()) return error_response(Json(), -32700, "Parse error").dump();
+	const Json& msg = *message;
+	const std::string method = msg["method"].as_string();
+	const bool is_request = msg.has("id") && !msg["id"].is_null();
+	if (!is_request) return std::nullopt; // notifications (initialized, cancelled) and stray responses
+	const Json id = msg["id"];
+	const Json& params = msg["params"];
+	if (method == "initialize") {
+		const std::string asked = params["protocolVersion"].as_string();
+		std::string version = kVersions[0];
+		for (const char* v : kVersions) {
+			if (asked == v) version = v;
+		}
+		return response(id, Json::object({ { "protocolVersion", version },
+					   { "capabilities", Json::object({ { "tools", Json::object({ { "listChanged", false } }) } }) },
+					   { "serverInfo", Json::object({ { "name", kServerName }, { "version", kServerVersion } }) },
+					   { "instructions", "Tools to work with Custom Editor, the editor the user is looking at: mark files for review, "
+										 "open a file at a range, show a status, ask a question in a dialog." } }))
+			.dump();
+	}
+	if (method == "ping") return response(id, Json::object()).dump();
+	if (method == "tools/list") return response(id, tools()).dump();
+	if (method == "tools/call") {
+		if (!params["name"].is_string()) return error_response(id, -32602, "tools/call needs a tool name").dump();
+		return response(id, call_tool(params["name"].as_string(), params["arguments"])).dump();
+	}
+	return error_response(id, -32601, "Method not found: " + method).dump();
+}
+
+namespace {
+
+// the real link: the editor over IPC (connected at the first call, again after a restart)
+class IpcLink final : public EditorLink {
+public:
+	std::optional<Json> call(const std::string& method, const Json& params, std::string& error) override {
+		const std::string endpoint = ipc::find_endpoint();
+		if (endpoint.empty()) {
+			error = "the editor is not running (no CUSTOM_EDITOR_IPC and no current.json)";
+			return std::nullopt;
+		}
+		if (!client_ || client_->endpoint() != endpoint) client_ = std::make_unique<ipc::Client>(endpoint);
+		return client_->call(method, params, error);
+	}
+
+private:
+	std::unique_ptr<ipc::Client> client_;
+};
+
+} // namespace
+
+int run_stdio() {
+#ifdef _WIN32
+	// a GUI program started with pipes: binary mode, no "\r\n" translation
+	_setmode(_fileno(stdin), _O_BINARY);
+	_setmode(_fileno(stdout), _O_BINARY);
+#endif
+	std::ios::sync_with_stdio(false);
+	IpcLink link;
+	std::string session;
+	if (const char* s = std::getenv(ipc::kSessionEnv); s && *s) session = s;
+	std::error_code error;
+	const std::string cwd = std::filesystem::current_path(error).generic_string();
+	Server server(link, session, error ? std::string() : cwd);
+	std::string line;
+	while (std::getline(std::cin, line)) {
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty()) continue;
+		if (const auto out = server.handle(line)) {
+			std::fwrite(out->data(), 1, out->size(), stdout);
+			std::fputc('\n', stdout);
+			std::fflush(stdout);
+		}
+	}
+	return 0;
+}
+
+} // namespace ed::mcp

@@ -1,0 +1,239 @@
+// Unit tests of Claude's MCP tools: the MCP protocol handling (against a fake
+// editor) and the local IPC channel (a real server and client in this process).
+#include "core/ipc.hpp"
+#include "mcp/mcp_server.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(condition)                                                                  \
+	do {                                                                                  \
+		++g_checks;                                                                       \
+		if (!(condition)) {                                                               \
+			++g_failures;                                                                 \
+			std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+		}                                                                                 \
+	} while (0)
+
+using ed::Json;
+
+class FakeEditor final : public ed::mcp::EditorLink {
+public:
+	std::string last_method;
+	Json last_params;
+	bool running = true;
+	std::optional<Json> call(const std::string& method, const Json& params, std::string& error) override {
+		last_method = method;
+		last_params = params;
+		if (!running) {
+			error = "the editor is not running";
+			return std::nullopt;
+		}
+		if (method == "editor_state") return Json::object({ { "open_files", Json::array({ "/a/b.cpp" }) } });
+		return Json::object({ { "text", "done: " + method }, { "is_error", method == "add_place" } });
+	}
+};
+
+Json parse(const std::optional<std::string>& line) {
+	if (!line) return Json();
+	const auto v = Json::parse(*line);
+	return v ? *v : Json();
+}
+
+void test_mcp_protocol() {
+	FakeEditor editor;
+	ed::mcp::Server server(editor, "s-1", "/work/repo");
+
+	// initialize: the asked version when known, the newest otherwise
+	Json r = parse(server.handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}})"));
+	CHECK(r["jsonrpc"].as_string() == "2.0");
+	CHECK(r["id"].as_int() == 1);
+	CHECK(r["result"]["protocolVersion"].as_string() == "2025-03-26");
+	CHECK(r["result"]["serverInfo"]["name"].as_string() == "custom-editor");
+	CHECK(r["result"]["capabilities"].has("tools"));
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":"x","method":"initialize","params":{"protocolVersion":"1999-01-01"}})"));
+	CHECK(r["id"].as_string() == "x");
+	CHECK(r["result"]["protocolVersion"].as_string() == "2025-06-18");
+
+	// notifications get no answer
+	CHECK(!server.handle(R"({"jsonrpc":"2.0","method":"notifications/initialized"})"));
+	CHECK(!server.handle(R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}})"));
+
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"));
+	CHECK(r["result"].is_object());
+
+	// tools/list: the seven tools, each with an object input schema
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
+	const Json& tools = r["result"]["tools"];
+	CHECK(tools.size() == 7);
+	std::vector<std::string> names;
+	for (const Json& t : tools.items()) {
+		names.push_back(t["name"].as_string());
+		CHECK(t["inputSchema"]["type"].as_string() == "object");
+		CHECK(!t["description"].as_string().empty());
+	}
+	for (const char* n : { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user" })
+		CHECK(std::find(names.begin(), names.end(), n) != names.end());
+
+	// tools/call: forwarded with the session and the folder
+	r = parse(server.handle(
+		R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mark_for_review","arguments":{"files":[{"path":"a.cpp","note":"n"}]}}})"));
+	CHECK(editor.last_method == "mark_for_review");
+	CHECK(editor.last_params["session"].as_string() == "s-1");
+	CHECK(editor.last_params["cwd"].as_string() == "/work/repo");
+	CHECK(editor.last_params["files"].size() == 1);
+	CHECK(r["result"]["content"][0]["type"].as_string() == "text");
+	CHECK(r["result"]["content"][0]["text"].as_string() == "done: mark_for_review");
+	CHECK(!r["result"]["isError"].as_bool());
+	// a tool error from the editor
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_place","arguments":{"path":"/x"}}})"));
+	CHECK(r["result"]["isError"].as_bool());
+	// a structured result comes back as JSON text
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"editor_state","arguments":{}}})"));
+	const auto state = Json::parse(r["result"]["content"][0]["text"].as_string());
+	CHECK(state && (*state)["open_files"][0].as_string() == "/a/b.cpp");
+	// unknown tool: a tool error, not a protocol error
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"rm_rf","arguments":{}}})"));
+	CHECK(r["result"]["isError"].as_bool());
+	// no editor: a tool error that says so
+	editor.running = false;
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"set_status","arguments":{"text":"t"}}})"));
+	CHECK(r["result"]["isError"].as_bool());
+	CHECK(r["result"]["content"][0]["text"].as_string().find("not running") != std::string::npos);
+
+	// protocol errors
+	r = parse(server.handle("not json"));
+	CHECK(r["error"]["code"].as_int() == -32700);
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":9,"method":"resources/list"})"));
+	CHECK(r["error"]["code"].as_int() == -32601);
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{}})"));
+	CHECK(r["error"]["code"].as_int() == -32602);
+}
+
+std::string test_endpoint() {
+#ifdef _WIN32
+	return "\\\\.\\pipe\\custom_editor_unit_test-" + std::to_string(GetCurrentProcessId());
+#else
+	return (std::filesystem::temp_directory_path() / ("ce_ut_" + std::to_string(::getpid()) + ".sock")).string();
+#endif
+}
+
+void test_ipc() {
+	ed::ipc::Server server;
+	std::string error;
+	std::vector<ed::ipc::Server::Reply> held; // a slow answer (like ask_user)
+	std::mutex held_mutex;
+	const std::string endpoint = test_endpoint();
+	const bool started = server.start(endpoint, [&](const Json& request, ed::ipc::Server::Reply reply) {
+		const std::string method = request["method"].as_string();
+		if (method == "echo") reply(Json::object({ { "result", request["params"] } }));
+		else if (method == "fail") reply(Json::object({ { "error", "it failed" } }));
+		else if (method == "later") {
+			std::lock_guard lock(held_mutex);
+			held.push_back(std::move(reply));
+		} else reply(Json::object({ { "error", "unknown" } }));
+	}, error);
+	CHECK(started);
+	if (!started) {
+		std::fprintf(stderr, "ipc server: %s\n", error.c_str());
+		return;
+	}
+
+	ed::ipc::Client client(endpoint);
+	// a big payload with newlines in strings: framing is one JSON per line
+	std::string big(200000, 'x');
+	big[1000] = '\n';
+	auto r = client.call("echo", Json::object({ { "text", big }, { "n", 42 } }), error);
+	CHECK(r && (*r)["text"].as_string() == big);
+	CHECK(r && (*r)["n"].as_int() == 42);
+	r = client.call("fail", Json::object(), error);
+	CHECK(!r && error == "it failed");
+	// many calls on one connection
+	int ok = 0;
+	for (int i = 0; i < 50; ++i) {
+		r = client.call("echo", Json::object({ { "i", i } }), error);
+		if (r && (*r)["i"].as_int() == i) ++ok;
+	}
+	CHECK(ok == 50);
+
+	// a held answer from another thread, while a second client keeps working
+	std::atomic<bool> got{ false };
+	std::thread waiter([&] {
+		ed::ipc::Client slow(endpoint);
+		std::string e;
+		const auto answer = slow.call("later", Json::object(), e);
+		got = answer && (*answer)["answer"].as_string() == "yes";
+	});
+	for (int i = 0; i < 200; ++i) {
+		{
+			std::lock_guard lock(held_mutex);
+			if (!held.empty()) break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	r = client.call("echo", Json::object({ { "meanwhile", true } }), error);
+	CHECK(r && (*r)["meanwhile"].as_bool());
+	{
+		std::lock_guard lock(held_mutex);
+		CHECK(held.size() == 1);
+		if (!held.empty()) held.front()(Json::object({ { "result", Json::object({ { "answer", "yes" } }) } }));
+	}
+	waiter.join();
+	CHECK(got);
+
+	// a line that is not JSON gets an error line, the connection stays up
+	{
+		auto c = ed::ipc::Connection::connect(endpoint, error);
+		CHECK(c != nullptr);
+		if (c) {
+			CHECK(c->write_line("garbage"));
+			std::string line;
+			CHECK(c->read_line(line));
+			const auto v = Json::parse(line);
+			CHECK(v && (*v)["error"].is_string());
+			CHECK(c->write_line(R"({"id":5,"method":"echo","params":{"k":1}})"));
+			CHECK(c->read_line(line));
+			const auto w = Json::parse(line);
+			CHECK(w && (*w)["id"].as_int() == 5 && (*w)["result"]["k"].as_int() == 1);
+		}
+	}
+
+	server.stop();
+	// stopped: a call fails cleanly
+	ed::ipc::Client late(endpoint);
+	r = late.call("echo", Json::object(), error);
+	CHECK(!r && !error.empty());
+	// nobody there at all
+	ed::ipc::Client none(endpoint + "-missing");
+	r = none.call("echo", Json::object(), error);
+	CHECK(!r && error.find("not running") != std::string::npos);
+}
+
+} // namespace
+
+int main() {
+	test_mcp_protocol();
+	test_ipc();
+	std::printf("%d checks, %d failures\n", g_checks, g_failures);
+	return g_failures == 0 ? 0 : 1;
+}
