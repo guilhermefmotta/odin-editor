@@ -6,6 +6,7 @@
 #include "core/raven.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <format>
 #include <fstream>
@@ -30,6 +31,20 @@ std::string read_head(const fs::path& path, size_t limit) {
 	in.read(out.data(), static_cast<std::streamsize>(limit));
 	out.resize(static_cast<size_t>(in.gcount()));
 	return out;
+}
+
+// a query that is a piece of the id (case and dashes ignored, 4 characters at least)
+bool id_matches(const std::string& query, const std::string& id) {
+	auto compact = [](const std::string& text) {
+		std::string out;
+		for (char c : text) {
+			if (c == '-' || c == ' ') continue;
+			out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		}
+		return out;
+	};
+	const std::string q = compact(query), i = compact(id);
+	return q.size() >= 4 && !i.empty() && i.find(q) != std::string::npos;
 }
 
 std::string folder_name(const std::string& cwd) {
@@ -174,6 +189,11 @@ void ResumePicker::fill() {
 			hits.push_back({ i, 0 });
 			continue;
 		}
+		// the session id (from the hooks, the terminal, `claude --resume <id>`): a piece of it is enough
+		if (id_matches(query, s.id)) {
+			hits.push_back({ i, 1000000 });
+			continue;
+		}
 		const int title = fuzzy_rank(query, s.title);
 		const int path = fuzzy_rank(query, s.cwd);
 		const int score = std::max(title >= 0 ? title + 20 : -1, path);
@@ -200,7 +220,8 @@ void ResumePicker::fill() {
 		case Status::Waiting: status = "  ◆ waiting"; break;
 		default: break;
 		}
-		texts_.push_back(std::format("{}   ·   {}   ·   {}{}", title, folder_name(s.cwd), relative_time(now, s.updated), status));
+		texts_.push_back(std::format("{}   ·   {}   ·   {}   ·   {}{}", title, folder_name(s.cwd), relative_time(now, s.updated),
+			s.id.substr(0, 8), status));
 		shown_.push_back(h.index);
 	}
 	Rlist_view_set_virtual_items(list_, static_cast<int>(texts_.size()), &ResumePicker::on_item_text, this);
@@ -223,7 +244,7 @@ void ResumePicker::show_selected_path() {
 	const PastSession& s = sessions_[shown_[static_cast<size_t>(index)]];
 	std::error_code error;
 	const bool exists = fs::is_directory(fs::path(s.cwd), error);
-	set_text(path_, pretty_path(s.cwd) + (exists ? "" : "   (folder not found)"));
+	set_text(path_, pretty_path(s.cwd) + "   ·   " + s.id + (exists ? "" : "   (folder not found)"));
 }
 
 void ResumePicker::move(int delta) {
