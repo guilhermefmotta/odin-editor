@@ -11,6 +11,7 @@
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
+#include "core/profile.hpp"
 #include "core/toast.hpp"
 #include "debug/debugger.hpp"
 #include "editor/document_manager.hpp"
@@ -26,6 +27,8 @@
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 
+#include <algorithm>
+#include <typeinfo>
 #include <cstdio>
 #include <cstdlib>
 
@@ -170,6 +173,11 @@ int EditorApp::on_window_event(Rid window, const REvent* event, void* user_data)
 
 void EditorApp::on_frame(double, void* user_data) {
 	auto* app = static_cast<EditorApp*>(user_data);
+	if (profile::enabled()) {
+		static int frames = 0;
+		if (++frames == 1) profile::mark("first frame");
+		else if (std::getenv("EDITOR_PROFILE_FRAMES")) profile::mark("frame"); // idle: should stay silent
+	}
 	app->status_bar_->refresh_position();
 	app->explorer_->refit(); // labels fitted to the sidebar's width (cheap when it did not change)
 	app->claude_->refit();
@@ -204,6 +212,13 @@ int EditorApp::run_automated(int frames) {
 				Rwindow_inject_mouse_move(window_, std::strtof(args.c_str(), nullptr),
 					colon == std::string::npos ? 0.0f : std::strtof(args.c_str() + colon + 1, nullptr));
 			} else if (command == "down" || command == "up") Rwindow_inject_mouse_button(window_, R_MOUSE_LEFT, command == "down");
+			else if (command.starts_with("wheel:")) { // wheel:-3, wheel:-3x40 (40 frames in a row, one notch each)
+				const std::string args(command.substr(6));
+				const size_t times = args.find('x');
+				wheel_ = std::strtof(args.c_str(), nullptr);
+				wheel_frames_ = times == std::string::npos ? 1 : std::atoi(args.c_str() + times + 1);
+			}
+			else if (command == "stats") frame_samples_.clear(); // the frame timings from here on
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
@@ -228,10 +243,31 @@ int EditorApp::run_automated(int frames) {
 					Rwindow_inject_key(window_, key, R_FALSE, modifiers);
 				}
 			}
-			else commands_.run(command);
+			else {
+				profile::NamedScope command_time("command ", std::string(command).c_str());
+				commands_.run(command);
+			}
+		}
+		if (wheel_frames_ > 0) {
+			Rwindow_inject_mouse_wheel(window_, 0.0f, wheel_);
+			--wheel_frames_;
 		}
 		Rwindow_request_redraw(window_);
 		Rwait_frame(0.01);
+		if (profile::enabled()) {
+			RFrameStats frame{};
+			Rwindow_get_frame_stats(window_, &frame);
+			if (frame.frame_index != last_frame_index_) frame_samples_.push_back(frame.layout_ms + frame.paint_ms);
+			last_frame_index_ = frame.frame_index;
+		}
+	}
+	if (profile::enabled() && !frame_samples_.empty()) {
+		std::vector<double> sorted = frame_samples_;
+		std::sort(sorted.begin(), sorted.end());
+		double sum = 0.0;
+		for (double ms : sorted) sum += ms;
+		std::fprintf(stderr, "[profile] frames %zu: layout+paint avg %.2f ms, p95 %.2f ms, max %.2f ms\n", sorted.size(),
+			sum / sorted.size(), sorted[sorted.size() * 95 / 100], sorted.back());
 	}
 	if (const char* capture = std::getenv("EDITOR_CAPTURE")) {
 		int width = 0, height = 0;
@@ -257,7 +293,9 @@ int EditorApp::run(int argc, char** argv) {
 	Config::write_default(config_);
 	config_.load_file(Config::user_file());
 
+	profile::mark("config loaded");
 	environment::prepare(); // PATH of the login shell, the Vulkan library on macOS
+	profile::mark("environment ready");
 
 	RInitDesc desc{};
 	desc.backend = R_BACKEND_VULKAN;
@@ -275,11 +313,21 @@ int EditorApp::run(int argc, char** argv) {
 		);
 		return 1;
 	}
+	profile::mark("Raven ready");
+	// the layouts are ours (embedded): no reading of every folder of PATH, the current one and ui/'s
+	// subfolders for *.xml / *.csv to auto-declare (Windows: System32 alone has thousands of files)
+	Rxml_set_auto_load(R_FALSE);
 	if (embedded_ui_) assets::mount(ui_dir_);
-	load_theme_and_fonts();
+	{
+		profile::Scope theme_time("startup.theme+fonts+icons");
+		load_theme_and_fonts();
+	}
 
 	const std::string layout = files::generic(ui_dir_ / "workspace.xml");
-	window_ = Rwindow_create_from_xml_file(layout.c_str());
+	{
+		profile::Scope window_time("startup.window (workspace.xml)");
+		window_ = Rwindow_create_from_xml_file(layout.c_str());
+	}
 	if (window_ == R_INVALID_ID) {
 		Rshutdown();
 		return 1;
@@ -318,7 +366,11 @@ int EditorApp::run(int argc, char** argv) {
 		lsp_.get(), debugger_.get(), session_.get(), panels_.get() };
 
 	register_commands();
-	for (Module* module : modules_) module->init();
+	for (Module* module : modules_) {
+		profile::NamedScope init_time("startup.init ", typeid(*module).name());
+		module->init();
+	}
+	profile::mark("modules ready");
 	commands_.register_shortcuts(window_);
 
 	Rwindow_set_close_callback(window_, &EditorApp::on_close, this);
@@ -342,6 +394,7 @@ int EditorApp::run(int argc, char** argv) {
 	}
 	layout_->apply_responsive();
 	refresh_chrome();
+	profile::mark("before first frame");
 
 	int code = 0;
 	if (const char* frames = std::getenv("EDITOR_FRAMES")) {

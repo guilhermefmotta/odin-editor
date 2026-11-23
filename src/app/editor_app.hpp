@@ -131,6 +131,12 @@ private:
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;
 	std::unique_ptr<EditorBridge> bridge_;
+
+	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)
+	float wheel_ = 0.0f;
+	int wheel_frames_ = 0;
+	std::vector<double> frame_samples_;
+	uint64_t last_frame_index_ = 0;
 };
 
 } // namespace ed

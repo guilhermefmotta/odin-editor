@@ -56,6 +56,7 @@ public:
 	// folder (shown path) -> entry indexes; the Claude group's entries (root -1) left out
 	// incremental while a scan appends batches to the same index; from scratch when it was replaced
 	void index(bool force = false) {
+		profile::Scope t("explorer.index");
 		const auto& entries = app_.workspace().entries();
 		size_t first = indexed_;
 		if (force || entries.data() != indexed_data_ || entries.size() < indexed_) {
@@ -579,7 +580,11 @@ void Explorer::rebuild() {
 	if (ws.roots().multi() && filter_text_.empty()) {
 		for (const WorkspaceRoot& r : ws.roots().list()) open.push_back(r.name);
 	}
-	files_->rebuild(open);
+	{
+		profile::Scope t("explorer.tree");
+		files_->rebuild(open);
+	}
+	profile::Scope t("explorer.refresh_claude");
 	refresh_claude();
 }
 

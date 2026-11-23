@@ -2,6 +2,7 @@
 
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
+#include "core/profile.hpp"
 #include "editor/keymap.hpp"
 #include "features/find_widget.hpp"
 #include "features/outline.hpp"
@@ -63,10 +64,21 @@ void DocumentManager::update_title(Document& doc) {
 // ---------------------------------------------------------------------------
 
 void DocumentManager::after_typing() {
-	app_.outline().refresh();
-	app_.find().refresh_highlights(); // search results follow the edit
+	profile::Scope total("typing pause (UI): outline + find + lsp + gutter");
+	{
+		profile::Scope t("typing pause: outline.refresh");
+		app_.outline().refresh();
+	}
+	{
+		profile::Scope t("typing pause: find.refresh_highlights");
+		app_.find().refresh_highlights(); // search results follow the edit
+	}
 	if (Document* doc = current()) {
-		app_.lsp().did_change(*doc);
+		{
+			profile::Scope t("typing pause: lsp.did_change");
+			app_.lsp().did_change(*doc);
+		}
+		profile::Scope t("typing pause: gutter.document_changed");
 		app_.git().gutter().document_changed(*doc); // changed-line marks
 	}
 }
@@ -187,18 +199,32 @@ Document* DocumentManager::open(const fs::path& requested) {
 		app_.status("{} is larger than max_file_size_kb ({} KB).", path.filename().string(), limit);
 		return nullptr;
 	}
+	profile::Scope open_time("docs.open (total)");
 	std::string text;
 	if (!files::read(path, text)) {
 		app_.status("Cannot read {}", files::generic(path));
 		return nullptr;
 	}
-	Document* doc = create(active_pane_, text);
+	Document* doc = nullptr;
+	{
+		profile::Scope t("docs.open: create");
+		doc = create(active_pane_, text);
+	}
 	doc->set_path(path);
-	doc->remember_disk_state();
+	{
+		profile::Scope t("docs.open: remember_disk_state");
+		doc->remember_disk_state();
+	}
 	update_title(*doc);
-	show(*doc);
+	{
+		profile::Scope t("docs.open: show");
+		show(*doc);
+	}
 	app_.workspace().touch_recent(path);
-	notify_opened(*doc);
+	{
+		profile::Scope t("docs.open: notify_opened");
+		notify_opened(*doc);
+	}
 	app_.status("Opened {}", app_.workspace().relative(path));
 	return doc;
 }
