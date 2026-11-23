@@ -573,7 +573,8 @@ void ClaudeSessions::apply(SessionRecord& r, const claude::HookPayload& p) {
 	if (edits) {
 		app_.docs().reload_changed();
 		app_.git().refresh();
-		if (p.tool_name == "Write" || p.tool_name == "Bash") app_.workspace().reindex();
+		// new files in the tree: one rescan for a burst of tool calls, not one per call
+		if (p.tool_name == "Write" || p.tool_name == "Bash") app_.workspace().reindex_soon(2.0);
 	}
 	Status next;
 	if (!claude::event_status(p, next)) return;

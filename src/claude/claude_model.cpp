@@ -593,13 +593,44 @@ void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat) {
 		const size_t t2 = t1 == std::string_view::npos ? t1 : record.find('\t', t1 + 1);
 		if (t2 == std::string_view::npos) continue;
 		const std::string_view a = record.substr(0, t1), r = record.substr(t1 + 1, t2 - t1 - 1), path = record.substr(t2 + 1);
-		for (ReviewFile& f : files) {
-			if (f.path != path) continue;
-			f.added = a == "-" ? -1 : std::atoi(std::string(a).c_str());
-			f.removed = r == "-" ? -1 : std::atoi(std::string(r).c_str());
-			break;
+		// files is sorted by path (parse_changes): a binary search, not a scan per record
+		const auto it = std::lower_bound(files.begin(), files.end(), path, [](const ReviewFile& f, std::string_view p) { return f.path < p; });
+		if (it == files.end() || it->path != path) continue;
+		it->added = a == "-" ? -1 : std::atoi(std::string(a).c_str());
+		it->removed = r == "-" ? -1 : std::atoi(std::string(r).c_str());
+	}
+}
+
+std::vector<ReviewFile> parse_raw_numstat(std::string_view raw_numstat, std::string_view untracked) {
+	// `git diff --raw --numstat -z`: ":<modes> <shas> <status>\0<path>\0" records, then
+	// "<added>\t<removed>\t<path>\0" ones; one walk of the tree for both
+	std::string name_status, numstat;
+	size_t start = 0;
+	while (start < raw_numstat.size()) {
+		size_t end = raw_numstat.find('\0', start);
+		if (end == std::string_view::npos) end = raw_numstat.size();
+		const std::string_view token = raw_numstat.substr(start, end - start);
+		start = end + 1;
+		if (!token.empty() && token.front() == ':') {
+			// the status is the last field of the header; the path is the next token
+			const size_t space = token.rfind(' ');
+			size_t path_end = raw_numstat.find('\0', start);
+			if (path_end == std::string_view::npos) path_end = raw_numstat.size();
+			const std::string_view path = raw_numstat.substr(start, path_end - start);
+			start = path_end + 1;
+			if (space == std::string_view::npos || space + 1 >= token.size()) continue;
+			name_status += token[space + 1];
+			name_status += '\0';
+			name_status.append(path);
+			name_status += '\0';
+		} else if (!token.empty()) {
+			numstat.append(token);
+			numstat += '\0';
 		}
 	}
+	std::vector<ReviewFile> files = parse_changes(name_status, untracked);
+	apply_numstat(files, numstat);
+	return files;
 }
 
 fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const fs::path& home) {

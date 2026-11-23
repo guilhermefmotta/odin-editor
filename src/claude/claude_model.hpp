@@ -113,6 +113,8 @@ struct ReviewFile {
 std::vector<ReviewFile> parse_changes(std::string_view name_status, std::string_view untracked);
 // adds the line counts of `git diff --numstat -z` to the files (untracked ones are counted by the caller)
 void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat);
+// both from one `git diff --raw --numstat --no-renames -z` (+ `ls-files --others -z`)
+std::vector<ReviewFile> parse_raw_numstat(std::string_view raw_numstat, std::string_view untracked);
 
 // a path from a tool call made absolute: "~/x" in the home folder, relative ones in
 // cwd, Windows separators accepted ("C:\\Users\\me\\x"); lexically normal

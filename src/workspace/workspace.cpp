@@ -4,6 +4,7 @@
 #include "app/session.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
+#include "core/profile.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -11,6 +12,8 @@
 #include "workspace/explorer.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <format>
 #include <fstream>
@@ -25,22 +28,6 @@ constexpr std::string_view kSkipped[] = {
 	".git", ".hg", ".svn", "node_modules", ".zig-cache", "zig-out", "target", "build", "dist",
 	".cache", ".idea", ".vscode", "__pycache__", ".venv", "venv", ".gradle", "DerivedData",
 };
-
-// relative: below root ('/' separators); prefix: what the shown path starts with ("name/" with several roots)
-void scan(const fs::path& root, const std::string& relative, const std::string& prefix, int depth, int root_index, std::vector<IndexEntry>& out) {
-	if (depth > 33 || out.size() >= Workspace::kMaxEntries) return;
-	for (const auto& entry : files::list(relative.empty() ? root : root / fs::path(relative))) {
-		const std::string name = entry.path().filename().string();
-		if (name == ".DS_Store") continue;
-		std::error_code error;
-		const bool is_dir = entry.is_directory(error);
-		if (!is_dir && name == ".git") continue; // a worktree's pointer to its repository
-		std::string child = relative.empty() ? name : relative + "/" + name;
-		out.push_back({ prefix + child, is_dir, depth, root_index });
-		if (out.size() >= Workspace::kMaxEntries) return;
-		if (is_dir && !Workspace::skipped_dir(name)) scan(root, child, prefix, depth + 1, root_index, out);
-	}
-}
 
 } // namespace
 
@@ -66,34 +53,108 @@ std::string Workspace::display_name() const {
 	return roots_.multi() ? std::format("{} +{}", roots_.list().front().name, projects - 1) : roots_.list().front().name;
 }
 
+size_t Workspace::max_entries() const {
+	return static_cast<size_t>(std::max(1000, app_.config().max_index_entries));
+}
+
+void Workspace::reindex_soon(double seconds) {
+	reindex_timer_.start(seconds, false, [this] { reindex(); });
+}
+
 void Workspace::reindex() {
 	if (roots_.empty()) return;
+	reindex_timer_.cancel();
+	index_started_ = std::chrono::steady_clock::now();
+	first_batch_logged_ = false;
 	const int generation = ++generation_;
+	generation_alive_->store(generation);
 	indexing_ = true;
-	// the projects Claude works in: absolute paths, root -1 (searched when their scope is on)
-	std::vector<fs::path> extra = claude_roots_;
-	run_async([this, generation, roots = roots_, extra = std::move(extra)] {
-		auto result = std::make_shared<std::vector<IndexEntry>>();
-		for (size_t i = 0; i < roots.size(); ++i) {
-			const WorkspaceRoot& r = roots.list()[i];
-			if (roots.multi()) {
-				// one top-level folder per root, named as the root
-				result->push_back({ r.name, true, 0, static_cast<int>(i) });
-				scan(r.path, "", r.name + "/", 1, static_cast<int>(i), *result);
-			} else {
-				scan(r.path, "", "", 0, 0, *result);
+	const size_t max = max_entries();
+	// what the scan covers: every root, then the projects Claude works in (absolute paths, root -1)
+	std::vector<file_index::ScanRoot> scan_roots;
+	for (size_t i = 0; i < roots_.size(); ++i) {
+		const WorkspaceRoot& r = roots_.list()[i];
+		if (roots_.multi()) scan_roots.push_back({ r.path, r.name + "/", static_cast<int>(i), r.name, 1 });
+		else scan_roots.push_back({ r.path, "", 0, "", 0 });
+	}
+	for (const fs::path& root : claude_roots_) scan_roots.push_back({ root, files::generic(root) + "/", -1, "", 0 });
+	// nothing on screen yet: the last index of this workspace, from the disk, at once
+	const fs::path cache = file_index::cache_file(key());
+	// an empty index (a workspace just opened) fills in batch by batch; a rescan of one on
+	// screen replaces it at its end (no tree emptying and refilling under the user)
+	const bool try_cache = entries_.empty();
+	auto alive = generation_alive_;
+	run_async([this, alive, generation, scan_roots = std::move(scan_roots), max, cache, try_cache] {
+		auto current = [&] { return alive->load() == generation; };
+		bool from_cache = false;
+		const bool stream = try_cache; // else: replaced at the end
+		if (try_cache) {
+			profile::Scope load_time("workspace.cache load (worker)");
+			if (auto cached = file_index::load(cache); cached && !cached->empty() && current()) {
+				from_cache = true;
+				auto shared = std::make_shared<std::vector<IndexEntry>>(std::move(*cached));
+				post_ui([this, alive, generation, shared] {
+					if (alive->load() != generation) return;
+					apply_index(std::move(*shared), true, false);
+				});
 			}
 		}
-		for (const fs::path& root : extra) scan(root, "", files::generic(root) + "/", 0, -1, *result);
-		post_ui([this, generation, result] {
-			if (generation != generation_) return; // a newer scan replaced it
-			entries_ = std::move(*result);
-			rebuild_files();
+		profile::Scope scan_time("workspace.scan (worker)");
+		// the whole result, for the cache and (cache shown) the final swap
+		auto all = std::make_shared<std::vector<IndexEntry>>();
+		all->reserve(std::min<size_t>(max, 1u << 16));
+		file_index::scan(scan_roots, max, &Workspace::skipped_dir, [&](std::vector<IndexEntry>&& batch) {
+			if (!current()) return false; // a newer scan replaced this one
+			all->insert(all->end(), batch.begin(), batch.end());
+			// a cached index stays on screen until the scan is over; else the tree fills in batch by batch
+			if (stream && !from_cache && !batch.empty()) {
+				auto part = std::make_shared<std::vector<IndexEntry>>(std::move(batch));
+				post_ui([this, alive, generation, part] {
+					if (alive->load() != generation) return;
+					apply_index(std::move(*part), false, true);
+				});
+			}
+			return true;
+		});
+		if (!current()) return;
+		file_index::save(cache, *all);
+		const bool replace = !stream || from_cache;
+		post_ui([this, alive, generation, all, replace] {
+			if (alive->load() != generation) return;
+			// streamed: entries_ already has everything; else the fresh index replaces the one shown
+			if (replace) apply_index(std::move(*all), true, false);
 			indexing_ = false;
+			showing_cache_ = false;
 			for (auto& listener : listeners_) listener();
 			app_.status("Indexed {} files.", files_.size());
 		});
 	});
+}
+
+// replace: the whole index (from the cache or a finished scan); partial: a batch of a scan in progress
+void Workspace::apply_index(std::vector<IndexEntry> entries, bool replace, bool partial) {
+	profile::Scope apply_time("workspace.apply (UI)");
+	if (profile::enabled() && !first_batch_logged_) {
+		first_batch_logged_ = true;
+		std::fprintf(stderr, "[profile] workspace first entries on screen %.1f ms after the scan began (%zu entries, %s)\n",
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - index_started_).count(), entries.size(),
+			replace ? "whole index" : "first batch");
+	}
+	if (replace) {
+		entries_ = std::move(entries);
+		showing_cache_ = indexing_;
+		// later batches append without moving what files_ points to
+		entries_.reserve(std::max(entries_.size(), max_entries()));
+		rebuild_files();
+	} else {
+		if (entries_.capacity() < max_entries()) entries_.reserve(max_entries());
+		const size_t first = entries_.size();
+		for (IndexEntry& e : entries) entries_.push_back(std::move(e));
+		append_files(first);
+	}
+	// the tree, quick open, the count: refreshed at most every batch (~100 ms)
+	for (auto& listener : listeners_) listener();
+	if (partial) app_.status("Indexing... {} files", files_.size());
 }
 
 void Workspace::set_claude_roots(std::vector<fs::path> roots) {
@@ -107,8 +168,13 @@ void Workspace::set_claude_roots(std::vector<fs::path> roots) {
 void Workspace::rebuild_files() {
 	files_.clear();
 	files_.reserve(entries_.size());
+	append_files(0);
+}
+
+void Workspace::append_files(size_t first) {
 	const bool folders = searched(Scope::Folders), claude = searched(Scope::Claude);
-	for (const auto& e : entries_) {
+	for (size_t i = first; i < entries_.size(); ++i) {
+		const IndexEntry& e = entries_[i];
 		if (!e.is_dir && (e.root >= 0 ? folders : claude)) files_.push_back(&e);
 	}
 }
@@ -248,6 +314,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 		app_.keymap().set_mode(app_.config().keymap);
 	}
 	++generation_; // a scan of the old roots is dropped
+	generation_alive_->store(generation_);
 	entries_.clear();
 	files_.clear();
 	app_.explorer().rebuild();
@@ -296,6 +363,12 @@ void Workspace::switch_to_recent() {
 			return;
 		}
 	}
+}
+
+void Workspace::shutdown() {
+	reindex_timer_.cancel();
+	++generation_;
+	generation_alive_->store(-1);
 }
 
 void Workspace::init() {

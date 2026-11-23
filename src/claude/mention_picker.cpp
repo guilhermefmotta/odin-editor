@@ -108,20 +108,40 @@ void MentionPicker::fill(const std::string& query) {
 		if (!ws.roots().multi() && files::same_path(cwd_, root)) prefix.clear();
 		else prefix += '/';
 	}
-	std::vector<std::string> paths;
-	paths.reserve(ws.entries().size());
-	for (const IndexEntry& e : ws.entries()) {
-		if (e.root < 0) continue; // the Claude group's projects: below, always
-		if (!prefix.empty() && (e.path.size() <= prefix.size() || e.path.compare(0, prefix.size(), prefix) != 0)) continue;
-		std::string rel = e.path.substr(prefix.size());
-		if (e.is_dir) rel += '/';
-		paths.push_back(std::move(rel));
+	// the workspace's paths below the session's folder: built once per index (not per keystroke)
+	const auto& entries = ws.entries();
+	if (!ws_paths_ || ws_paths_data_ != entries.data() || ws_paths_count_ != entries.size() || ws_paths_prefix_ != prefix) {
+		auto list = std::make_shared<std::vector<std::string>>();
+		list->reserve(entries.size());
+		for (const IndexEntry& e : entries) {
+			if (e.root < 0) continue; // the Claude group's projects: below, always
+			if (!prefix.empty() && (e.path.size() <= prefix.size() || e.path.compare(0, prefix.size(), prefix) != 0)) continue;
+			std::string rel = e.path.substr(prefix.size());
+			if (e.is_dir) rel += '/';
+			list->push_back(std::move(rel));
+		}
+		ws_paths_ = std::move(list);
+		ws_paths_data_ = entries.data();
+		ws_paths_count_ = entries.size();
+		ws_paths_prefix_ = prefix;
 	}
+	std::vector<std::shared_ptr<const std::vector<std::string>>> sources = { ws_paths_ };
+	size_t count = ws_paths_->size();
 	for (const fs::path& extra : extra_roots_) {
 		const auto it = extra_files_.find(files::generic(extra));
 		if (it == extra_files_.end()) continue; // still being scanned: it fills in when done
-		paths.insert(paths.end(), it->second->begin(), it->second->end());
+		sources.push_back(it->second);
+		count += it->second->size();
 	}
+	// the list ranked: joined here when small, on the worker when big
+	auto joined = [sources] {
+		std::vector<std::string> paths;
+		size_t n = 0;
+		for (const auto& src : sources) n += src->size();
+		paths.reserve(n);
+		for (const auto& src : sources) paths.insert(paths.end(), src->begin(), src->end());
+		return paths;
+	};
 	std::vector<std::string> open;
 	for (const auto& doc : app_.docs().all()) {
 		if (doc->untitled()) continue;
@@ -143,11 +163,12 @@ void MentionPicker::fill(const std::string& query) {
 		visible_ = true;
 	};
 	const int generation = ++generation_;
-	if (paths.size() <= kSyncLimit) {
-		show(rank(query, std::move(paths), std::move(open)));
+	if (count <= kSyncLimit) {
+		show(rank(query, joined(), std::move(open)));
 		return;
 	}
-	run_async([this, alive = alive_, generation, query, paths = std::move(paths), open = std::move(open), show]() mutable {
+	run_async([this, alive = alive_, generation, query, joined, open = std::move(open), show]() mutable {
+		std::vector<std::string> paths = joined();
 		auto ranked = std::make_shared<std::vector<std::string>>(rank(query, std::move(paths), std::move(open)));
 		post_ui([this, alive, generation, ranked, show] {
 			if (*alive && generation == generation_) show(std::move(*ranked));

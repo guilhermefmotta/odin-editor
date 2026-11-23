@@ -58,6 +58,11 @@ private:
 	std::vector<std::string> shown_; // paths relative to cwd_ ('/' at the end of folders)
 	int generation_ = 0;
 	std::vector<fs::path> extra_roots_;
+	// the workspace's paths relative to the session's folder, for the index they were made from
+	std::shared_ptr<const std::vector<std::string>> ws_paths_;
+	const void* ws_paths_data_ = nullptr;
+	size_t ws_paths_count_ = 0;
+	std::string ws_paths_prefix_;
 	// their files ('/' paths, folders end with '/'), scanned once per root on a worker
 	std::map<std::string, std::shared_ptr<const std::vector<std::string>>> extra_files_;
 	std::set<std::string> scanning_;

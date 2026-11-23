@@ -31,6 +31,7 @@ struct Config {
 	std::string theme = "ObsidianGlass";
 	std::string font_path;
 	int max_file_size_kb = 16 * 1024;
+	int max_index_entries = 300000; // files and folders the workspace index keeps
 	// [claude] show_in_explorer: the explorer's "Claude" group (the projects sessions work in)
 	bool claude_show_in_explorer = true;
 	std::vector<LspServerConfig> lsp_servers;

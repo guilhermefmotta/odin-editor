@@ -1,15 +1,21 @@
 // The open folder, its file index and the recent files.
 //
-// The index is built on a worker thread and handed to the UI thread, so a
-// large tree never blocks a frame. A generation number drops the result of a
-// scan made for a folder that is no longer open.
+// The index is built on a worker thread and handed to the UI thread in batches,
+// breadth-first (the top-level folders first), so a large tree never blocks a
+// frame and fills in while it is scanned. The last index of a workspace is
+// cached on disk and shown at once when it is opened again. A generation number
+// drops the result of a scan made for a folder that is no longer open.
 #pragma once
 
 #include "app/module.hpp"
 #include "core/raven.hpp"
+#include "workspace/file_index.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <memory>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -20,20 +26,15 @@ namespace ed {
 
 namespace fs = std::filesystem;
 
-struct IndexEntry {
-	std::string path; // as shown: relative to its root, "root-name/..." with several roots; '/' separators
-	bool is_dir = false;
-	int depth = 0;
-	int root = 0; // index in Workspace::roots(); -1: a project of the explorer's "Claude" group
-};
-
 class Workspace : public Module {
 public:
-	static constexpr size_t kMaxEntries = 200000;
+	// the default of [performance] max_index_entries
+	static constexpr size_t kMaxEntries = 300000;
 	static constexpr size_t kMaxRecents = 50;
 
 	using Module::Module;
 	void init() override;
+	void shutdown() override; // a scan still running delivers nothing after this
 
 	// a folder alone, or a .ced-workspace file: replaces the workspace (its tabs
 	// are kept for later, the new one's reopen; every module follows)
@@ -85,8 +86,11 @@ public:
 
 	// rescans in the background; listeners run on the UI thread when it is ready
 	void reindex();
+	// a rescan coalesced with others asked within `seconds` (Claude's tool calls)
+	void reindex_soon(double seconds = 1.5);
 	bool indexing() const { return indexing_; }
-	// folders and files, depth-first, folders before files; skipped folders not descended
+	size_t max_entries() const;
+	// folders and files, breadth-first (each folder: folders before files); skipped folders not descended
 	const std::vector<IndexEntry>& entries() const { return entries_; }
 	// the files searched (quick open, search in files): the scopes checked in the explorer
 	const std::vector<const IndexEntry*>& files() const { return files_; }
@@ -112,12 +116,21 @@ private:
 	std::vector<fs::path> claude_roots_;
 	std::array<bool, static_cast<size_t>(Scope::Count)> searched_{ true, false };
 	void rebuild_files(); // files() from entries() and the scopes searched
+	void append_files(size_t first); // files() of the entries from `first` on
+	void apply_index(std::vector<IndexEntry> entries, bool replace, bool partial);
+	// the generation of the scan that may still deliver (read by its worker)
+	std::shared_ptr<std::atomic<int>> generation_alive_ = std::make_shared<std::atomic<int>>(0);
 	std::vector<std::function<void(bool)>> changed_listeners_;
 	std::vector<IndexEntry> entries_;
 	std::vector<const IndexEntry*> files_;
 	std::vector<std::function<void()>> listeners_;
 	std::vector<std::string> recents_;
 	int generation_ = 0;
+	// the index on screen came from the disk cache: the scan replaces it at its end, not batch by batch
+	bool showing_cache_ = false;
+	std::chrono::steady_clock::time_point index_started_{};
+	bool first_batch_logged_ = false;
+	Timer reindex_timer_;
 	Rid menu_ = R_INVALID_ID;
 	bool indexing_ = false;
 };

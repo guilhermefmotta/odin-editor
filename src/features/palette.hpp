@@ -14,6 +14,7 @@
 
 #include <array>
 #include <functional>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -88,6 +89,7 @@ private:
 	int selected_ = 0;
 	bool open_ = false;
 	int generation_ = 0;
+	std::shared_ptr<std::atomic<int>> latest_ = std::make_shared<std::atomic<int>>(0); // read by the search worker
 	std::shared_ptr<const FileSnapshot> snapshot_;
 	const void* snapshot_source_ = nullptr; // index identity the snapshot was made from
 	size_t snapshot_count_ = 0;

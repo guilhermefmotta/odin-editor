@@ -4,6 +4,7 @@
 #include "app/layout.hpp"
 #include "app/session.hpp"
 #include "claude/claude_sessions.hpp"
+#include "core/profile.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -52,13 +53,20 @@ public:
 	WorkspaceSource(EditorApp& app, const Explorer& explorer) : app_(app), explorer_(explorer) {}
 
 	// folder (shown path) -> entry indexes; the Claude group's entries (root -1) left out
-	void index() {
-		children_.clear();
+	// incremental while a scan appends batches to the same index; from scratch when it was replaced
+	void index(bool force = false) {
 		const auto& entries = app_.workspace().entries();
-		for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
-			const IndexEntry& e = entries[static_cast<size_t>(i)];
-			if (e.root >= 0) children_[parent_of(e.path)].push_back(i);
+		size_t first = indexed_;
+		if (force || entries.data() != indexed_data_ || entries.size() < indexed_) {
+			children_.clear();
+			first = 0;
 		}
+		for (size_t i = first; i < entries.size(); ++i) {
+			const IndexEntry& e = entries[i];
+			if (e.root >= 0) children_[parent_of(e.path)].push_back(static_cast<int>(i));
+		}
+		indexed_data_ = entries.data();
+		indexed_ = entries.size();
 	}
 
 	std::vector<TreeRow> roots() override {
@@ -155,6 +163,8 @@ private:
 	EditorApp& app_;
 	const Explorer& explorer_;
 	std::unordered_map<std::string, std::vector<int>> children_;
+	const IndexEntry* indexed_data_ = nullptr;
+	size_t indexed_ = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -471,6 +481,7 @@ void Explorer::apply_sections_state(std::string_view state) {
 // ---------------------------------------------------------------------------
 
 void Explorer::rebuild() {
+	profile::Scope time("explorer.rebuild");
 	Workspace& ws = app_.workspace();
 	set_text(root_label_, ws.display_name());
 	set_text(branch_label_, app_.git().branch());
@@ -505,6 +516,7 @@ void Explorer::reveal(std::string_view relative_path) {
 }
 
 void Explorer::set_git_statuses(std::unordered_map<std::string, char> statuses) {
+	profile::Scope time("explorer.badges");
 	git_ = std::move(statuses);
 	files_->refresh_badges();
 	set_text(branch_label_, app_.git().branch());

@@ -1,6 +1,7 @@
 #include "app/status_bar.hpp"
 
 #include "app/editor_app.hpp"
+#include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
@@ -49,6 +50,7 @@ void StatusBar::set_lsp(const std::string& text, bool ok) {
 void StatusBar::set_claude(const std::string& text) { set_text(claude_, text); }
 
 void StatusBar::refresh() {
+	profile::Scope time("statusbar.refresh");
 	DocumentManager& docs = app_.docs();
 	Document* doc = docs.current();
 	const fs::path& folder = app_.workspace().folder();

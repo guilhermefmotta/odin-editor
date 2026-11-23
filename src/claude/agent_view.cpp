@@ -4,6 +4,7 @@
 #include "claude/mention_picker.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
+#include "core/profile.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <format>
+#include <future>
 #include <mutex>
 #include <unordered_map>
 
@@ -119,7 +121,11 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		if (host_.attention) host_.attention(key_);
 	};
 	update_header();
-	refresh_changes();
+	// a saved session loads its transcript next (load_transcript): one refresh after it, not two
+	post_ui([this, weak = std::weak_ptr<bool>(alive_)] {
+		const auto a = weak.lock();
+		if (a && *a && !transcript_pending_) refresh_changes();
+	});
 }
 
 AgentView::~AgentView() {
@@ -277,6 +283,7 @@ void AgentView::insert_mention(const std::string& text) {
 }
 
 void AgentView::load_transcript(const fs::path& jsonl) {
+	transcript_pending_ = true;
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive, jsonl] {
 		std::string text;
@@ -302,6 +309,7 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 				chat_->scroll_to_bottom();
 			}
 			update_header();
+			transcript_pending_ = false;
 			refresh_changes();
 		});
 	});
@@ -575,24 +583,31 @@ std::string trimmed(std::string s) {
 }
 
 // lines of an untracked file (it is all new)
+// the lines of a new file: small text files only (a big or binary one keeps no count)
 void count_untracked(const fs::path& root, ReviewFile& f) {
 	std::string text;
 	std::error_code error;
-	if (fs::file_size(root / fs::path(f.path), error) < 4u * 1024u * 1024u && files::read(root / fs::path(f.path), text)) {
-		f.added = static_cast<int>(std::count(text.begin(), text.end(), '\n')) + (text.empty() || text.back() == '\n' ? 0 : 1);
-		f.removed = 0;
-	}
+	if (fs::file_size(root / fs::path(f.path), error) >= 512u * 1024u || error || !files::read(root / fs::path(f.path), text)) return;
+	if (text.find('\0') != std::string::npos) return; // binary
+	f.added = static_cast<int>(std::count(text.begin(), text.end(), '\n')) + (text.empty() || text.back() == '\n' ? 0 : 1);
+	f.removed = 0;
 }
 
-// the changes of a repository since `base`, limited to pathspec ("." from cwd)
+// the changes of a repository since `base`, limited to pathspec ("." from cwd). The three
+// git commands each walk the tree: they run side by side (a big repository: ~3x faster).
 std::vector<ReviewFile> changes_since(const fs::path& cwd, const fs::path& root, const std::string& base, std::string& error) {
-	const ProcessResult ns = Process::run({ "git", "diff", "--name-status", "--no-renames", "-z", base, "--", "." }, cwd);
-	const ProcessResult un = Process::run({ "git", "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "." }, cwd);
-	const ProcessResult nu = Process::run({ "git", "diff", "--numstat", "--no-renames", "-z", base, "--", "." }, cwd);
-	std::vector<ReviewFile> list = parse_changes(ns.out, un.out);
-	apply_numstat(list, nu.out);
+	profile::Scope time("changes.git (worker)");
+	// statuses and line counts in one walk of the tree; the new files in another, side by side
+	auto untracked = std::async(std::launch::async, [&] {
+		return Process::run({ "git", "--no-optional-locks", "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "." }, cwd);
+	});
+	const ProcessResult ns = Process::run({ "git", "--no-optional-locks", "diff", "--raw", "--numstat", "--no-renames", "-z", base, "--", "." }, cwd);
+	const ProcessResult un = untracked.get();
+	std::vector<ReviewFile> list = parse_raw_numstat(ns.out, un.out);
+	// counting new files reads them: a burst of thousands (a generated folder) is left uncounted
+	size_t counted = 0;
 	for (ReviewFile& f : list) {
-		if (f.status == '?' && f.added < 0) count_untracked(root, f);
+		if (f.status == '?' && f.added < 0 && counted++ < 2000) count_untracked(root, f);
 	}
 	error = ns.started && ns.exit_code == 0 ? "" : (ns.err.empty() ? std::string("not a git repository") : trimmed(ns.err));
 	return list;
@@ -634,6 +649,7 @@ void AgentView::refresh_changes() {
 	std::weak_ptr<bool> alive = alive_;
 	auto cache = toplevels_;
 	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache] {
+		profile::Scope total_time("changes.refresh (worker)");
 		auto groups = std::make_shared<std::vector<ChangeGroup>>();
 		// a base that exists: the recorded one, else where HEAD was when the session started,
 		// else HEAD, else the empty tree (a repository with no commit yet)
@@ -681,42 +697,63 @@ void AgentView::refresh_changes() {
 			cache->map[key] = files::generic(root);
 			return root;
 		};
-		for (const TouchedGroup& t : group_by_root(touched, resolve)) {
-			if (!t.root.empty() && !own_top.empty() && files::same_path(t.root, own_top)) continue; // the group above
-			ChangeGroup g;
-			g.root = t.root;
-			if (t.root.empty()) {
-				g.name = "Outside git";
-				for (const fs::path& p : t.files) {
-					ReviewFile f;
-					f.path = files::generic(p);
-					f.status = 'M';
-					if (const auto it = edits->find(f.path); it != edits->end()) f.claude_edits = it->second;
-					g.files.push_back(std::move(f));
-				}
-				groups->push_back(std::move(g));
-				continue;
-			}
-			// where HEAD was when the session started (a branch made during it: its branch point)
-			g.base = usable_base(t.root, std::string());
-			g.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, t.root).out);
-			// a worktree: its git folder is not the repository's common one
-			const std::string git_dir = trimmed(Process::run({ "git", "rev-parse", "--absolute-git-dir" }, t.root).out);
-			const std::string common = trimmed(Process::run({ "git", "rev-parse", "--git-common-dir" }, t.root).out);
-			std::error_code error;
-			const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
-			g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
-			g.name = g.worktree ? common_abs.parent_path().filename().string() + " \xE2\x8E\x87 " + t.root.filename().string() : t.root.filename().string(); // "git-crab ⎇ main-logs"
-			g.files = changes_since(t.root, t.root, g.base, g.error);
-			for (ReviewFile& f : g.files) {
-				if (const auto it = edits->find(files::generic(t.root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
-			}
-			groups->push_back(std::move(g));
-		}
-		for (ChangeGroup& g : *groups) {
-			// Claude's files first, then the rest
+		// the session's own repository shows at once; the others follow (they may be big)
+		auto sort_claude_first = [](ChangeGroup& g) {
 			std::stable_sort(g.files.begin(), g.files.end(), [](const ReviewFile& a, const ReviewFile& b) { return (a.claude_edits > 0) > (b.claude_edits > 0); });
+		};
+		const auto touched_groups = group_by_root(touched, resolve);
+		const bool more = std::any_of(touched_groups.begin(), touched_groups.end(), [&](const TouchedGroup& t) {
+			return t.root.empty() || own_top.empty() || !files::same_path(t.root, own_top);
+		});
+		if (more && !groups->empty()) {
+			auto first = std::make_shared<std::vector<ChangeGroup>>(*groups);
+			for (ChangeGroup& g : *first) sort_claude_first(g);
+			post_ui([this, alive, generation, first] {
+				const auto a = alive.lock();
+				if (!a || !*a || generation != files_generation_) return;
+				groups_ = std::move(*first);
+				update_files();
+			});
 		}
+		// every other repository / worktree side by side: each one is a few git commands
+		std::vector<std::future<ChangeGroup>> pending;
+		for (const TouchedGroup& t : touched_groups) {
+			if (!t.root.empty() && !own_top.empty() && files::same_path(t.root, own_top)) continue; // the group above
+			pending.push_back(std::async(std::launch::async, [&, t] {
+				ChangeGroup g;
+				g.root = t.root;
+				if (t.root.empty()) {
+					g.name = "Outside git";
+					for (const fs::path& p : t.files) {
+						ReviewFile f;
+						f.path = files::generic(p);
+						f.status = 'M';
+						if (const auto it = edits->find(f.path); it != edits->end()) f.claude_edits = it->second;
+						g.files.push_back(std::move(f));
+					}
+					return g;
+				}
+				// where HEAD was when the session started (a branch made during it: its branch point)
+				g.base = usable_base(t.root, std::string());
+				g.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, t.root).out);
+				// a worktree: its git folder is not the repository's common one
+				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, t.root).out;
+				const size_t nl = dirs.find('\n');
+				const std::string git_dir = trimmed(dirs.substr(0, nl));
+				const std::string common = nl == std::string::npos ? std::string() : trimmed(dirs.substr(nl + 1));
+				std::error_code error;
+				const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
+				g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
+				g.name = g.worktree ? common_abs.parent_path().filename().string() + " \xE2\x8E\x87 " + t.root.filename().string() : t.root.filename().string(); // "git-crab ⎇ main-logs"
+				g.files = changes_since(t.root, t.root, g.base, g.error);
+				for (ReviewFile& f : g.files) {
+					if (const auto it = edits->find(files::generic(t.root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
+				}
+				return g;
+			}));
+		}
+		for (auto& f : pending) groups->push_back(f.get());
+		for (ChangeGroup& g : *groups) sort_claude_first(g); // Claude's files first, then the rest
 		post_ui([this, alive, generation, groups] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;

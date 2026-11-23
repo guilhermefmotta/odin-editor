@@ -12,6 +12,7 @@
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
 #include "lsp/lsp_util.hpp"
+#include "workspace/file_index.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
@@ -566,6 +567,83 @@ void test_syntax_tokenize() {
 	Rshutdown();
 }
 
+
+// the workspace scan: breadth-first, batches, skipped folders, the limit, the disk cache;
+// and the Changes parser fed by one `git diff --raw --numstat`
+void test_file_index(const ed::fs::path& dir) {
+	namespace fi = ed::file_index;
+	const ed::fs::path root = dir / "index_tree";
+	ed::fs::create_directories(root / "a" / "deep" / "deeper");
+	ed::fs::create_directories(root / "b");
+	ed::fs::create_directories(root / "node_modules" / "x");
+	ed::files::write(root / "top.txt", "t");
+	ed::files::write(root / "a" / "deep" / "deeper" / "z.txt", "z");
+	ed::files::write(root / "b" / "y.txt", "y");
+	ed::files::write(root / "node_modules" / "x" / "m.js", "m");
+	auto skip = [](std::string_view name) { return name == "node_modules"; };
+	std::vector<ed::IndexEntry> all;
+	int batches = 0;
+	const size_t total = fi::scan({ { root, "", 0, "", 0 } }, 1000, skip, [&](std::vector<ed::IndexEntry>&& batch) {
+		++batches;
+		for (auto& e : batch) all.push_back(std::move(e));
+		return true;
+	}, 10.0, 2);
+	CHECK(total == all.size());
+	CHECK(batches >= 3); // two entries a batch
+	// breadth-first: every top-level entry before any deeper one
+	size_t last_top = 0, first_deep = all.size();
+	for (size_t i = 0; i < all.size(); ++i) {
+		if (all[i].depth == 0) last_top = i;
+		else first_deep = std::min(first_deep, i);
+	}
+	CHECK(last_top < first_deep);
+	auto has = [&](const std::string& p) { return std::any_of(all.begin(), all.end(), [&](const ed::IndexEntry& e) { return e.path == p; }); };
+	CHECK(has("a/deep/deeper/z.txt"));
+	CHECK(has("node_modules"));        // listed...
+	CHECK(!has("node_modules/x"));     // ...not descended
+	// the limit stops the scan
+	size_t limited = 0;
+	fi::scan({ { root, "", 0, "", 0 } }, 3, skip, [&](std::vector<ed::IndexEntry>&& batch) { limited += batch.size(); return true; });
+	CHECK(limited == 3);
+	// stopping from the callback
+	int calls = 0;
+	fi::scan({ { root, "", 0, "", 0 } }, 1000, skip, [&](std::vector<ed::IndexEntry>&&) { return ++calls < 1; }, 10.0, 1);
+	CHECK(calls == 1);
+	// several roots: the root's own row, prefixed paths
+	std::vector<ed::IndexEntry> multi;
+	fi::scan({ { root / "a", "alpha/", 0, "alpha", 1 }, { root / "b", "beta/", 1, "beta", 1 } }, 1000, skip,
+		[&](std::vector<ed::IndexEntry>&& batch) { for (auto& e : batch) multi.push_back(std::move(e)); return true; });
+	CHECK(multi.size() >= 2 && multi[0].path == "alpha" && multi[0].is_dir && multi[1].path == "beta");
+	CHECK(std::any_of(multi.begin(), multi.end(), [](const ed::IndexEntry& e) { return e.path == "beta/y.txt" && e.root == 1 && e.depth == 1; }));
+	// the cache: what is saved comes back the same; a foreign file is refused
+	const ed::fs::path cache = dir / "index_cache.txt";
+	CHECK(fi::save(cache, all));
+	const auto loaded = fi::load(cache);
+	CHECK(loaded && loaded->size() == all.size());
+	if (loaded && loaded->size() == all.size()) {
+		bool same = true;
+		for (size_t i = 0; i < all.size(); ++i) {
+			const auto& x = all[i];
+			const auto& y = (*loaded)[i];
+			same = same && x.path == y.path && x.is_dir == y.is_dir && x.depth == y.depth && x.root == y.root;
+		}
+		CHECK(same);
+	}
+	ed::files::write(dir / "not_a_cache.txt", "hello\n");
+	CHECK(!fi::load(dir / "not_a_cache.txt"));
+	CHECK(fi::cache_file("/a/b") != fi::cache_file("/a/c"));
+	// git diff --raw --numstat -z, plus ls-files --others -z
+	const std::string raw = std::string(":100644 100644 aaa bbb M\0src/a.c\0:000000 100644 000 ccc A\0b.c\0:100644 000000 ddd 000 D\0old.c\0", 93) +
+		std::string("3\t1\tsrc/a.c\0" "5\t0\tb.c\0" "0\t9\told.c\0", 30);
+	const auto files = ed::claude::parse_raw_numstat(raw, std::string("new.txt\0", 8));
+	CHECK(files.size() == 4);
+	auto find = [&](const std::string& p) { return std::find_if(files.begin(), files.end(), [&](const ed::claude::ReviewFile& f) { return f.path == p; }); };
+	CHECK(find("src/a.c") != files.end() && find("src/a.c")->status == 'M' && find("src/a.c")->added == 3 && find("src/a.c")->removed == 1);
+	CHECK(find("b.c") != files.end() && find("b.c")->status == 'A' && find("b.c")->added == 5);
+	CHECK(find("old.c") != files.end() && find("old.c")->status == 'D' && find("old.c")->removed == 9);
+	CHECK(find("new.txt") != files.end() && find("new.txt")->status == '?');
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -580,6 +658,7 @@ int main() {
 	test_semantic_tokens();
 	test_claude_history();
 	test_syntax_tokenize();
+	test_file_index(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

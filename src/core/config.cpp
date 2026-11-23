@@ -94,6 +94,7 @@ void Config::load_file(const fs::path& path) {
 			if (key == "show_in_explorer") claude_show_in_explorer = as_bool(value);
 		} else if (section == "performance") {
 			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
+			else if (key == "max_index_entries") max_index_entries = std::max(1000, std::atoi(value.c_str()));
 		} else if (server) {
 			if (key == "id") server->id = value;
 			else if (key == "name") server->name = value;
@@ -119,10 +120,10 @@ void Config::write_default(const Config& c) {
 		"[editor]\ntab_size = {}\nuse_spaces = {}\nline_numbers = {}\nword_wrap = {}\n"
 		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"
 		"[font]\nsize = {}\n# path = \"/path/to/font.ttf\"\n\n"
-		"[performance]\nmax_file_size_kb = {}\n\n"
+		"[performance]\nmax_file_size_kb = {}\n# files and folders the workspace index keeps (big monorepos: raise it)\nmax_index_entries = {}\n\n"
 		"[claude]\nshow_in_explorer = true   # the explorer's \"Claude\" group: projects the sessions work in\n\n"
 		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n",
-		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb));
+		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb, c.max_index_entries));
 }
 
 } // namespace ed

@@ -2,6 +2,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
+#include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
@@ -142,6 +143,7 @@ void Git::refresh() {
 	auto result = std::make_shared<Result>();
 	const int generation = generation_;
 	enqueue({ [result, folder] {
+		profile::Scope time("git.status (worker)");
 		const ProcessResult top = Process::run(git_argv({ "rev-parse", "--show-toplevel" }), folder);
 		if (!top.started || top.exit_code != 0) return;
 		result->root = fs::path(trim_line(top.out));
@@ -160,6 +162,7 @@ void Git::refresh() {
 }
 
 void Git::apply_status(const fs::path& root, gitmodel::RepoStatus status, std::vector<gitmodel::Commit> commits) {
+	profile::Scope time("git.apply (UI)");
 	root_ = root;
 	status_ = std::move(status);
 	commits_ = std::move(commits);

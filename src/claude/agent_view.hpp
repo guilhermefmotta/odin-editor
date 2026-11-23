@@ -128,6 +128,7 @@ private:
 	std::shared_ptr<ToplevelCache> toplevels_;
 	int files_generation_ = 0;
 	bool refreshing_ = false, refresh_again_ = false;
+	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

@@ -1,6 +1,7 @@
 #include "features/palette.hpp"
 
 #include "app/editor_app.hpp"
+#include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
@@ -191,7 +192,8 @@ int Palette::fuzzy_score(std::string_view query, std::string_view candidate, std
 }
 
 struct Palette::FileSnapshot {
-	std::vector<std::string> paths;                 // relative, '/'
+	// relative, '/'; shared between keystrokes (copied only when the index changes)
+	std::shared_ptr<const std::vector<std::string>> paths;
 	std::unordered_map<std::string, int> recent;    // relative path -> rank (0 most recent)
 	WorkspaceRoots roots;
 };
@@ -308,6 +310,7 @@ void Palette::update() {
 }
 
 void Palette::update_files(const std::string& raw_query) {
+	profile::Scope ui_time("palette.files (UI)");
 	set_text(title_, "Recent files priority");
 	const Workspace& ws = app_.workspace();
 	// both "Search" checkboxes of the explorer off: say so rather than "No match"
@@ -315,18 +318,21 @@ void Palette::update_files(const std::string& raw_query) {
 	const auto& index = ws.files();
 	// the worker reads a copy: the index may be replaced by a rescan meanwhile
 	if (!snapshot_ || snapshot_source_ != static_cast<const void*>(index.data()) || snapshot_count_ != index.size()) {
+		auto paths = std::make_shared<std::vector<std::string>>();
+		paths->reserve(index.size());
+		for (const IndexEntry* e : index) paths->push_back(e->path);
 		auto snap = std::make_shared<FileSnapshot>();
-		snap->paths.reserve(index.size());
-		for (const IndexEntry* e : index) snap->paths.push_back(e->path);
+		snap->paths = std::move(paths);
 		snap->roots = ws.roots();
 		snapshot_ = std::move(snap);
 		snapshot_source_ = index.data();
 		snapshot_count_ = index.size();
 	}
 	{
-		// recents change often and are small: refreshed every time
-		auto snap = std::make_shared<FileSnapshot>(*snapshot_);
-		snap->recent.clear();
+		// recents change often and are small: refreshed every time (the paths are shared, not copied)
+		auto snap = std::make_shared<FileSnapshot>();
+		snap->paths = snapshot_->paths;
+		snap->roots = snapshot_->roots;
 		int rank = 0;
 		for (const std::string& r : ws.recents()) {
 			const std::string rel = ws.relative(r);
@@ -342,7 +348,12 @@ void Palette::update_files(const std::string& raw_query) {
 	if (const Document* doc = app_.docs().current(); doc && !doc->untitled()) active = ws.relative(doc->path());
 
 	const int generation = ++generation_;
-	run_async([this, generation, snap = snapshot_, query, active] {
+	latest_->store(generation);
+	run_async([this, generation, latest = latest_, snap = snapshot_, query, active] {
+		profile::Scope match_time("palette.match (worker)");
+		const std::vector<std::string>& paths = *snap->paths;
+		// a newer keystroke makes this search useless: it stops (checked every few thousand paths)
+		auto stale = [&] { return latest->load(std::memory_order_relaxed) != generation; };
 		struct Hit {
 			int score;
 			int index;
@@ -351,15 +362,16 @@ void Palette::update_files(const std::string& raw_query) {
 		size_t total = 0;
 		if (query.empty()) {
 			// recents first, then the index order
-			for (int i = 0; i < static_cast<int>(snap->paths.size()); ++i) {
-				const auto it = snap->recent.find(snap->paths[static_cast<size_t>(i)]);
+			for (int i = 0; i < static_cast<int>(paths.size()); ++i) {
+				const auto it = snap->recent.find(paths[static_cast<size_t>(i)]);
 				hits.push_back({ it == snap->recent.end() ? -1000000 - i : 1000 - it->second, i });
 			}
-			total = snap->paths.size();
+			total = paths.size();
 		} else {
 			hits.reserve(1024);
-			for (int i = 0; i < static_cast<int>(snap->paths.size()); ++i) {
-				const std::string& path = snap->paths[static_cast<size_t>(i)];
+			for (int i = 0; i < static_cast<int>(paths.size()); ++i) {
+				if ((i & 4095) == 0 && stale()) return;
+				const std::string& path = paths[static_cast<size_t>(i)];
 				int score = fuzzy_score(query, path);
 				if (score < 0) continue;
 				// a match inside the file name is worth more than one spread over folders
@@ -374,12 +386,12 @@ void Palette::update_files(const std::string& raw_query) {
 		const size_t keep = std::min<size_t>(hits.size(), kMaxRows);
 		std::partial_sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(keep), hits.end(), [&](const Hit& a, const Hit& b) {
 			if (a.score != b.score) return a.score > b.score;
-			return snap->paths[static_cast<size_t>(a.index)].size() < snap->paths[static_cast<size_t>(b.index)].size();
+			return paths[static_cast<size_t>(a.index)].size() < paths[static_cast<size_t>(b.index)].size();
 		});
 		std::vector<Item> items;
 		items.reserve(keep);
 		for (size_t k = 0; k < keep; ++k) {
-			const std::string& path = snap->paths[static_cast<size_t>(hits[k].index)];
+			const std::string& path = paths[static_cast<size_t>(hits[k].index)];
 			const size_t slash = path.rfind('/');
 			Item item;
 			item.name = slash == std::string::npos ? path : path.substr(slash + 1);
