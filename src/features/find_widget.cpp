@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "editor/document_manager.hpp"
 #include "features/outline.hpp"
+#include "git/line_pane.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -148,51 +149,112 @@ std::string Matcher::replace_all(std::string_view text, std::string_view replace
 //  FindWidget
 // ---------------------------------------------------------------------------
 
-const std::vector<FindWidget::Match>& FindWidget::matches(Document& doc) {
-	const std::string_view text = doc.text();
-	const size_t hash = std::hash<std::string_view>{}(text);
-	if (cached_editor_ == doc.editor() && cached_length_ == static_cast<int>(text.size()) && cached_hash_ == hash) return matches_;
+// ---------------------------------------------------------------------------
+//  Targets: the current document, or a diff / merge pane
+// ---------------------------------------------------------------------------
+
+class FindWidget::DocTarget final : public FindTarget {
+public:
+	Document* doc = nullptr;
+	Rid find_id() const override { return doc->editor(); }
+	uint64_t find_version() const override {
+		const std::string_view text = doc->text();
+		return std::hash<std::string_view>{}(text) ^ (static_cast<uint64_t>(text.size()) << 1);
+	}
+	int find_line_count() const override { return doc->line_count(); }
+	std::string_view find_line(int index) const override { return doc->line(index); }
+	bool find_selection(TextRange& range) const override { return doc->selection(range); }
+	TextPos find_cursor() const override { return doc->cursor(); }
+	std::string find_selected_text() const override { return doc->selected_text(); }
+	void find_select(TextPos from, TextPos to) override {
+		doc->select(from, to);
+		doc->scroll_to_line(from.line);
+	}
+	void set_find_highlights(const std::vector<FindMatch>& all) override {
+		// only the lines on screen are painted; the list itself is cheap (3 ints per match)
+		std::vector<int> ranges;
+		ranges.reserve(all.size() * 3);
+		for (const FindMatch& m : all) {
+			ranges.push_back(m.line);
+			ranges.push_back(m.column);
+			ranges.push_back(m.column + m.length);
+		}
+		// amber, like the design's search results; the current match is the selection on top
+		Rtext_editor_set_highlights(doc->editor(), ranges.empty() ? nullptr : ranges.data(), static_cast<int>(all.size()), 0.98f, 0.75f, 0.14f, 0.28f);
+	}
+	void find_focus() override { doc->focus(); }
+	bool find_read_only() const override { return false; }
+};
+
+FindWidget::FindWidget(EditorApp& app) : Module(app), doc_target_(std::make_unique<DocTarget>()) {}
+FindWidget::~FindWidget() = default;
+
+FindTarget* FindWidget::target() {
+	// a diff / merge pane with the keyboard
+	if (LinePane* pane = LinePane::focused()) return pane;
+	// else what the active tab shows: a document, or a view holding panes
+	DocumentManager& docs = app_.docs();
+	const Pane& pane = docs.pane(docs.active_pane());
+	const int active = Rtab_view_get_active(pane.tabs);
+	const Rid content = active >= 0 ? Rtab_view_get_tab(pane.tabs, active) : R_INVALID_ID;
+	if (Document* doc = docs.find_editor(content)) {
+		doc_target_->doc = doc;
+		return doc_target_.get();
+	}
+	if (content != R_INVALID_ID) {
+		// the pane searched last, when it is in that tab; else its first one
+		if (highlighted_ && highlighted_ != doc_target_.get() && LinePane::alive(static_cast<LinePane*>(highlighted_)) &&
+			static_cast<LinePane*>(highlighted_)->inside(content))
+			return highlighted_;
+		if (LinePane* inside = LinePane::first_inside(content)) return inside;
+	}
+	if (Document* doc = docs.current()) {
+		doc_target_->doc = doc;
+		return doc_target_.get();
+	}
+	return nullptr;
+}
+
+const std::vector<FindWidget::Match>& FindWidget::matches(FindTarget& target) {
+	const uint64_t version = target.find_version();
+	if (cached_editor_ == target.find_id() && cached_version_ == version) return matches_;
 	matches_.clear();
-	cached_editor_ = doc.editor();
-	cached_length_ = static_cast<int>(text.size());
-	cached_hash_ = hash;
+	cached_editor_ = target.find_id();
+	cached_version_ = version;
 	if (!matcher_.valid()) return matches_;
 	std::vector<Matcher::Hit> hits;
-	for_each_line(text, [&](int index, std::string_view line) {
-		matcher_.find(line, hits);
+	const int lines = target.find_line_count();
+	for (int index = 0; index < lines && matches_.size() < 200000; ++index) { // a cap for pathological queries
+		matcher_.find(target.find_line(index), hits);
 		for (const auto& h : hits) matches_.push_back({ index, h.column, h.length });
-		return matches_.size() < 200000; // a cap for pathological queries
-	});
+	}
 	return matches_;
 }
 
-void FindWidget::update_count(Document* doc, int index) {
+void FindWidget::update_count(FindTarget* target, int index) {
 	if (matcher_.bad_regex()) {
 		set_text(count_, "bad regex");
 		return;
 	}
-	if (!doc || query_.empty()) {
+	if (!target || query_.empty()) {
 		set_text(count_, "");
 		refresh_highlights();
 		return;
 	}
-	const size_t total = matches(*doc).size();
+	const size_t total = matches(*target).size();
 	refresh_highlights();
 	if (total == 0) set_text(count_, "No results");
 	else if (index < 0) set_text(count_, std::format("{} found", total));
 	else set_text(count_, std::format("{} of {}", index + 1, total));
 }
 
-void FindWidget::select_match(Document& doc, const Match& m) {
-	doc.select({ m.line, m.column }, { m.line, m.column + m.length });
-	doc.scroll_to_line(m.line);
-}
+void FindWidget::select_match(FindTarget& target, const Match& m) { target.find_select({ m.line, m.column }, { m.line, m.column + m.length }); }
 
 // the index of the match exactly under the selection, -1 if none
-int FindWidget::match_at_selection(Document& doc) {
+int FindWidget::match_at_selection(FindTarget& target) {
 	TextRange range;
-	if (!doc.selection(range)) return -1;
-	const auto& all = matches(doc);
+	if (!target.find_selection(range)) return -1;
+	const auto& all = matches(target);
 	for (size_t i = 0; i < all.size(); ++i) {
 		const Match& m = all[i];
 		if (m.line == range.from.line && m.column == range.from.column && range.to.line == m.line && range.to.column == m.column + m.length) {
@@ -203,19 +265,19 @@ int FindWidget::match_at_selection(Document& doc) {
 }
 
 void FindWidget::step(int direction) {
-	Document* doc = app_.docs().current();
-	if (!doc) return;
+	FindTarget* t = target();
+	if (!t) return;
 	if (!visible_ && query_.empty()) {
 		show(false);
 		return;
 	}
-	const auto& all = matches(*doc);
+	const auto& all = matches(*t);
 	if (all.empty()) {
-		update_count(doc, -1);
+		update_count(t, -1);
 		return;
 	}
 	TextRange range;
-	if (!doc->selection(range)) range.from = range.to = doc->cursor();
+	if (!t->find_selection(range)) range.from = range.to = t->find_cursor();
 	int index = -1;
 	if (direction > 0) {
 		// first match starting at or after the end of the selection
@@ -230,8 +292,8 @@ void FindWidget::step(int direction) {
 		});
 		index = it == all.begin() ? static_cast<int>(all.size()) - 1 : static_cast<int>(it - all.begin()) - 1;
 	}
-	select_match(*doc, all[static_cast<size_t>(index)]);
-	update_count(doc, index);
+	select_match(*t, all[static_cast<size_t>(index)]);
+	update_count(t, index);
 }
 
 void FindWidget::on_query_changed() {
@@ -239,29 +301,30 @@ void FindWidget::on_query_changed() {
 	query_ = text ? text : "";
 	matcher_ = Matcher(query_, options_);
 	invalidate();
-	Document* doc = app_.docs().current();
-	if (!doc || !matcher_.valid()) {
-		update_count(doc, -1);
+	FindTarget* t = target();
+	if (!t || !matcher_.valid()) {
+		update_count(t, -1);
 		return;
 	}
 	// incremental: the first match from where the search started
-	const auto& all = matches(*doc);
+	const auto& all = matches(*t);
 	if (all.empty()) {
-		update_count(doc, -1);
+		update_count(t, -1);
 		return;
 	}
 	const auto it = std::lower_bound(all.begin(), all.end(), origin_, [](const Match& m, const TextPos& p) {
 		return TextPos{ m.line, m.column } < p;
 	});
 	const int index = it == all.end() ? 0 : static_cast<int>(it - all.begin());
-	select_match(*doc, all[static_cast<size_t>(index)]);
-	update_count(doc, index);
+	select_match(*t, all[static_cast<size_t>(index)]);
+	update_count(t, index);
 }
 
 void FindWidget::replace_one() {
-	Document* doc = app_.docs().current();
-	if (!doc || !matcher_.valid()) return;
-	const int index = match_at_selection(*doc);
+	FindTarget* t = target();
+	Document* doc = t == doc_target_.get() ? doc_target_->doc : nullptr;
+	if (!doc || !matcher_.valid()) return; // diffs are read-only
+	const int index = match_at_selection(*t);
 	if (index < 0) {
 		step(+1);
 		return;
@@ -274,13 +337,14 @@ void FindWidget::replace_one() {
 }
 
 void FindWidget::replace_all() {
-	Document* doc = app_.docs().current();
-	if (!doc || !matcher_.valid()) return;
+	FindTarget* t = target();
+	Document* doc = t == doc_target_.get() ? doc_target_->doc : nullptr;
+	if (!doc || !matcher_.valid()) return; // diffs are read-only
 	const char* with = Rtext_input_get_text(replace_);
 	int count = 0;
 	const std::string result = matcher_.replace_all(doc->text(), with ? with : "", count);
 	if (count == 0) {
-		update_count(doc, -1);
+		update_count(t, -1);
 		return;
 	}
 	const TextPos cursor = doc->cursor();
@@ -289,7 +353,7 @@ void FindWidget::replace_all() {
 	doc->insert(result);
 	doc->set_cursor({ std::min(cursor.line, doc->line_count() - 1), cursor.column });
 	invalidate();
-	update_count(doc, -1);
+	update_count(t, -1);
 	app_.status("Replaced {} occurrence{}.", count, count == 1 ? "" : "s");
 }
 
@@ -306,20 +370,22 @@ void FindWidget::refresh_buttons() {
 }
 
 void FindWidget::show(bool replace) {
-	Document* doc = app_.docs().current();
+	FindTarget* t = target();
 	goto_visible_ = false;
 	set_visible(goto_box_, false);
 	visible_ = true;
 	set_visible(box_, true);
 	drag_find_->restore();
-	set_visible(replace_row_, replace);
-	if (doc) {
+	// a diff or a merge side is read-only: no replace there
+	const bool can_replace = replace && t && !t->find_read_only();
+	set_visible(replace_row_, can_replace);
+	if (t) {
 		TextRange range;
-		const bool has_selection = doc->selection(range);
-		origin_ = has_selection ? range.from : doc->cursor();
+		const bool has_selection = t->find_selection(range);
+		origin_ = has_selection ? range.from : t->find_cursor();
 		// a selection on one line becomes the query
 		if (has_selection && range.from.line == range.to.line) {
-			const std::string selected = doc->selected_text();
+			const std::string selected = t->find_selected_text();
 			if (!selected.empty() && selected.size() < 200) {
 				Rtext_input_set_text(text_, selected.c_str());
 				query_ = selected;
@@ -328,38 +394,36 @@ void FindWidget::show(bool replace) {
 	}
 	matcher_ = Matcher(query_, options_);
 	invalidate();
-	update_count(doc, doc ? match_at_selection(*doc) : -1);
-	Rwidget_focus(replace && !query_.empty() ? replace_ : text_);
+	update_count(t, t ? match_at_selection(*t) : -1);
+	Rwidget_focus(can_replace && !query_.empty() ? replace_ : text_);
 	Rtext_input_select_all(text_);
 }
 
 void FindWidget::refresh_highlights() {
-	Document* doc = visible_ ? app_.docs().current() : nullptr;
-	const Rid editor = doc && !query_.empty() && matcher_.valid() ? doc->editor() : R_INVALID_ID;
-	if (highlighted_editor_ != R_INVALID_ID && highlighted_editor_ != editor && Rwidget_is_valid(highlighted_editor_))
-		Rtext_editor_set_highlights(highlighted_editor_, nullptr, 0, 0, 0, 0, 0);
-	highlighted_editor_ = editor;
-	if (editor == R_INVALID_ID) return;
-	const auto& all = matches(*doc);
-	// only the lines on screen are painted; the list itself is cheap (3 ints per match)
-	std::vector<int> ranges;
-	ranges.reserve(all.size() * 3);
-	for (const Match& m : all) {
-		ranges.push_back(m.line);
-		ranges.push_back(m.column);
-		ranges.push_back(m.column + m.length);
+	FindTarget* t = visible_ && !query_.empty() && matcher_.valid() ? target() : nullptr;
+	// the one that showed matches before, when it is another (and still there)
+	if (highlighted_ && (highlighted_ != t || (t && highlighted_id_ != t->find_id()))) {
+		const bool alive = highlighted_ == doc_target_.get() ? (doc_target_->doc && Rwidget_is_valid(highlighted_id_) && app_.docs().find_editor(highlighted_id_))
+															 : LinePane::alive(static_cast<LinePane*>(highlighted_));
+		if (alive) {
+			if (highlighted_ == doc_target_.get()) Rtext_editor_set_highlights(highlighted_id_, nullptr, 0, 0, 0, 0, 0);
+			else highlighted_->set_find_highlights({});
+		}
 	}
-	// amber, like the design's search results; the current match is the selection on top
-	Rtext_editor_set_highlights(editor, ranges.data(), static_cast<int>(all.size()), 0.98f, 0.75f, 0.14f, 0.28f);
+	highlighted_ = t;
+	highlighted_id_ = t ? t->find_id() : R_INVALID_ID;
+	if (!t) return;
+	t->set_find_highlights(matches(*t));
 }
 
 void FindWidget::hide() {
+	FindTarget* t = target();
 	visible_ = goto_visible_ = false;
 	refresh_highlights();
 	typing_timer_.cancel();
 	set_visible(box_, false);
 	set_visible(goto_box_, false);
-	if (Document* doc = app_.docs().current()) doc->focus();
+	if (t) t->find_focus();
 }
 
 void FindWidget::show_goto_line() {

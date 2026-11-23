@@ -5,6 +5,8 @@
 // painted, so a diff of 100k lines costs the same per frame as one of 10.
 #pragma once
 
+#include "features/find_target.hpp"
+
 #include <Raven.h>
 
 #include <cstdint>
@@ -14,7 +16,7 @@
 
 namespace ed {
 
-class LinePane {
+class LinePane final : public FindTarget {
 public:
 	enum class Tint : uint8_t { None, Added, Removed, Hunk, Header, Ours, Theirs, Resolved, Muted };
 
@@ -30,7 +32,25 @@ public:
 	};
 
 	LinePane(Rid font, float font_size);
-	~LinePane();
+	~LinePane() override;
+
+	// ---- find (Mod+F): the panes alive, the one with the keyboard ----
+	static LinePane* focused();
+	static bool alive(const LinePane* pane);
+	// the first pane whose widget is inside `ancestor` (a tab's content)
+	static LinePane* first_inside(Rid ancestor);
+	bool inside(Rid ancestor) const;
+	Rid find_id() const override { return widget_; }
+	uint64_t find_version() const override { return version_; }
+	int find_line_count() const override { return static_cast<int>(rows_.size()); }
+	std::string_view find_line(int index) const override { return rows_[static_cast<size_t>(index)].text; }
+	bool find_selection(TextRange& range) const override;
+	TextPos find_cursor() const override { return { cursor_, 0 }; }
+	std::string find_selected_text() const override;
+	void find_select(TextPos from, TextPos to) override;
+	void set_find_highlights(const std::vector<FindMatch>& matches) override;
+	void find_focus() override;
+	bool find_read_only() const override { return true; }
 	LinePane(const LinePane&) = delete;
 	LinePane& operator=(const LinePane&) = delete;
 
@@ -109,6 +129,10 @@ private:
 	uint8_t state_lang_ = 0;
 	std::vector<std::string> languages_; // language_id - 1 -> name
 	bool syntax_ = true;
+	// find: the matches painted (sorted by row) and the current one (row -1: none)
+	std::vector<FindMatch> find_matches_;
+	FindMatch find_current_{ -1, 0, 0 };
+	uint64_t version_ = 1; // the rows' text changed
 	int cursor_ = 0, anchor_ = 0;
 	float scroll_x_ = 0.0f, scroll_y_ = 0.0f;
 	float width_ = 0.0f, height_ = 0.0f; // of the last paint

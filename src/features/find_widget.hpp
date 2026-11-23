@@ -6,6 +6,7 @@
 #include "core/draggable.hpp"
 #include "core/raven.hpp"
 #include "editor/document.hpp"
+#include "features/find_target.hpp"
 
 #include <Raven.h>
 
@@ -62,7 +63,7 @@ class FindWidget : public Module {
 public:
 	// paints every match in the current editor (no-op while closed); clears the old editor's
 	void refresh_highlights();
-	using Module::Module;
+	explicit FindWidget(EditorApp& app);
 	void init() override;
 
 	void show(bool replace);
@@ -74,20 +75,22 @@ public:
 	void find_prev() { step(-1); }
 
 private:
-	struct Match {
-		int line = 0, column = 0, length = 0;
-	};
+	using Match = FindMatch;
+	class DocTarget;
 
+	// what the search runs on: a diff / merge pane that has the keyboard or is the
+	// active tab, else the current document
+	FindTarget* target();
 	SearchOptions options() const { return options_; }
 	void toggle(bool SearchOptions::*flag, const char* button);
 	void refresh_buttons();
 	// recomputes the matches of the current document when the query or the text changed
-	const std::vector<Match>& matches(Document& doc);
+	const std::vector<Match>& matches(FindTarget& target);
 	void invalidate() { cached_editor_ = R_INVALID_ID; }
-	void update_count(Document* doc, int index);
+	void update_count(FindTarget* target, int index);
 	void step(int direction);
-	void select_match(Document& doc, const Match& match);
-	int match_at_selection(Document& doc);
+	void select_match(FindTarget& target, const Match& match);
+	int match_at_selection(FindTarget& target);
 	void replace_one();
 	void replace_all();
 	void on_query_changed();
@@ -107,12 +110,16 @@ private:
 	// the matches of one document, kept while its text and the query stay the same
 	std::vector<Match> matches_;
 	Rid cached_editor_ = R_INVALID_ID;
-	Rid highlighted_editor_ = R_INVALID_ID;
-	int cached_length_ = -1;
-	size_t cached_hash_ = 0;
+	uint64_t cached_version_ = 0;
+	FindTarget* highlighted_ = nullptr; // what shows the matches now
+	Rid highlighted_id_ = R_INVALID_ID;
+	std::unique_ptr<DocTarget> doc_target_;
 
 	TextPos origin_{}; // where the incremental search started
 	Timer typing_timer_;
+
+public:
+	~FindWidget() override;
 };
 
 } // namespace ed

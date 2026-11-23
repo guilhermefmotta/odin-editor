@@ -77,7 +77,80 @@ int digits_of(int n) {
 
 } // namespace
 
+namespace {
+// every pane alive, for the find widget
+std::vector<LinePane*>& registry() {
+	static std::vector<LinePane*> panes;
+	return panes;
+}
+} // namespace
+
+LinePane* LinePane::focused() {
+	for (LinePane* pane : registry()) {
+		if (pane->widget_ != R_INVALID_ID && Rwidget_is_focused(pane->widget_)) return pane;
+	}
+	return nullptr;
+}
+
+bool LinePane::alive(const LinePane* pane) {
+	const auto& panes = registry();
+	return std::find(panes.begin(), panes.end(), pane) != panes.end() && pane->widget_ != R_INVALID_ID;
+}
+
+bool LinePane::inside(Rid ancestor) const {
+	for (Rid w = widget_; w != R_INVALID_ID; w = Rwidget_get_parent(w)) {
+		if (w == ancestor) return true;
+	}
+	return false;
+}
+
+LinePane* LinePane::first_inside(Rid ancestor) {
+	for (LinePane* pane : registry()) {
+		if (pane->widget_ != R_INVALID_ID && pane->inside(ancestor)) return pane;
+	}
+	return nullptr;
+}
+
+bool LinePane::find_selection(TextRange& range) const {
+	// the match the find widget selected, while the cursor is still on its row
+	if (find_current_.line < 0 || find_current_.line != cursor_) return false;
+	range.from = { find_current_.line, find_current_.column };
+	range.to = { find_current_.line, find_current_.column + find_current_.length };
+	return true;
+}
+
+std::string LinePane::find_selected_text() const {
+	TextRange range;
+	if (!find_selection(range) || static_cast<size_t>(range.from.line) >= rows_.size()) return {};
+	return rows_[static_cast<size_t>(range.from.line)].text.substr(static_cast<size_t>(range.from.column),
+		static_cast<size_t>(range.to.column - range.from.column));
+}
+
+void LinePane::find_select(TextPos from, TextPos to) {
+	find_current_ = { from.line, from.column, to.column - from.column };
+	set_cursor(from.line);
+	reveal(from.line, 0.35f);
+	// the match in view horizontally too
+	const float x = static_cast<float>(from.column) * cell_w_;
+	if (width_ > 0.0f && (x < scroll_x_ || x > scroll_x_ + width_ * 0.7f)) {
+		scroll_x_ = std::max(0.0f, x - width_ * 0.3f);
+		clamp_scroll();
+	}
+	redraw();
+}
+
+void LinePane::set_find_highlights(const std::vector<FindMatch>& matches) {
+	find_matches_ = matches;
+	if (matches.empty()) find_current_ = { -1, 0, 0 };
+	redraw();
+}
+
+void LinePane::find_focus() {
+	if (widget_ != R_INVALID_ID) Rwidget_focus(widget_);
+}
+
 LinePane::LinePane(Rid font, float font_size) : font_(font), font_size_(font_size) {
+	registry().push_back(this);
 	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
 	Rwidget_set_focusable(widget_, R_TRUE);
 	Rcustom_set_paint_callback(widget_, &LinePane::on_paint, this);
@@ -91,6 +164,7 @@ LinePane::LinePane(Rid font, float font_size) : font_(font), font_size_(font_siz
 }
 
 LinePane::~LinePane() {
+	std::erase(registry(), this);
 	// the widget may outlive the pane: it must not call back into it (after
 	// Rshutdown there is nothing left to tell)
 	if (widget_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(widget_)) {
@@ -152,6 +226,9 @@ void LinePane::ensure_spans(int upto) {
 
 void LinePane::set_rows(std::vector<Row> rows, bool keep_view) {
 	rows_ = std::move(rows);
+	++version_;
+	find_matches_.clear();
+	find_current_ = { -1, 0, 0 };
 	spans_.clear();
 	spans_done_ = 0;
 	state_old_ = state_new_ = 0;
@@ -347,6 +424,17 @@ void LinePane::paint(RPainter* painter, float width, float height) {
 		// text: only the columns in view (minified files have very long lines)
 		if (row.text.empty()) continue;
 		Rdraw_push_clip_rect(painter, text_x - 1.0f, y, std::max(0.0f, width - text_x - 10.0f), line_h_);
+		// find matches: amber, the current one stronger
+		if (!find_matches_.empty()) {
+			auto it = std::lower_bound(find_matches_.begin(), find_matches_.end(), r, [](const FindMatch& m, int row_index) { return m.line < row_index; });
+			for (; it != find_matches_.end() && it->line == r; ++it) {
+				const size_t a = static_cast<size_t>(it->column), b = static_cast<size_t>(it->column + it->length);
+				const float x0 = text_x + static_cast<float>(columns_of(row.text, a)) * cell_w_ - scroll_x_;
+				const float x1 = text_x + static_cast<float>(columns_of(row.text, b)) * cell_w_ - scroll_x_;
+				const bool current = it->line == find_current_.line && it->column == find_current_.column;
+				Rdraw_rect(painter, x0, y + 1.0f, std::max(2.0f, x1 - x0), line_h_ - 2.0f, 2.0f, 0.98f, 0.75f, 0.14f, current ? 0.55f : 0.26f);
+			}
+		}
 		if (row.mark_from >= 0 && row.mark_to > row.mark_from && look.mark.a > 0.0f) {
 			const float x0 = text_x + static_cast<float>(columns_of(row.text, static_cast<size_t>(row.mark_from))) * cell_w_ - scroll_x_;
 			const float x1 = text_x + static_cast<float>(columns_of(row.text, static_cast<size_t>(row.mark_to))) * cell_w_ - scroll_x_;
