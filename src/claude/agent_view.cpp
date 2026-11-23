@@ -23,7 +23,21 @@ namespace ed::claude {
 namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
-	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink };
+	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests };
+
+// "Hide tests" in Changes: on by default, one setting for every session, kept in the config folder
+bool& hide_tests() {
+	static bool value = [] {
+		std::string text;
+		return !(files::read(files::config_dir() / "claude" / "review.txt", text) && text.find("hide_tests=0") != std::string::npos);
+	}();
+	return value;
+}
+void save_hide_tests() {
+	std::error_code error;
+	fs::create_directories(files::config_dir() / "claude", error);
+	files::write(files::config_dir() / "claude" / "review.txt", hide_tests() ? "hide_tests=1\n" : "hide_tests=0\n");
+}
 
 std::string xml_escape(std::string_view text) {
 	std::string out;
@@ -224,6 +238,8 @@ void AgentView::build() {
 	bind("agent.files.refresh", kRefresh);
 	bind("agent.files.review_all", kReviewAll);
 	bind("agent.files.diff_all", kDiffAll);
+	bind("agent.files.tests", kHideTests);
+	tests_button_ = find_widget(root_, "agent.files.tests");
 }
 
 void AgentView::detach() {
@@ -234,6 +250,15 @@ void AgentView::detach() {
 	}
 }
 
+bool AgentView::in_panes() const {
+	if (!valid()) return false;
+	const DocumentManager& docs = app_.docs();
+	for (int i = 0; i < DocumentManager::kPanes; ++i) {
+		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) return true;
+	}
+	return false;
+}
+
 void AgentView::show() {
 	if (!valid()) return;
 	const DocumentManager& docs = app_.docs();
@@ -242,7 +267,9 @@ void AgentView::show() {
 		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) tabs = docs.pane(i).tabs;
 	}
 	const SessionRecord* r = host_.record(key_);
-	std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
+	// a ticket's worktree names the tab ("CLOUD-41111 · integracao"): many tickets stay findable
+	std::string title = ticket_title(session_->cwd());
+	if (title.empty()) title = r && !r->title.empty() ? r->title : session_->conversation().title();
 	if (title.empty()) title = "Claude";
 	if (title.size() > 28) {
 		size_t cut = 26;
@@ -356,6 +383,8 @@ void AgentView::update_header() {
 	if (!valid()) return;
 	const SessionRecord* r = host_.record(key_);
 	std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
+	if (const std::string ticket = ticket_title(session_->cwd()); !ticket.empty())
+		title = title.empty() ? ticket : ticket + "  \xE2\x80\x94  " + title; // "CLOUD-41111 · integracao — first prompt"
 	set_text(title_, title.empty() ? std::string("New session") : shorten(title, 72));
 	const fs::path cwd = session_->cwd();
 	std::string where = files::generic(cwd);
@@ -453,6 +482,11 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		}
 		break;
 	case kDiffAll: self->show_all_diffs(); break;
+	case kHideTests:
+		hide_tests() = !hide_tests();
+		save_hide_tests();
+		post_ui([self] { self->update_files(); });
+		break;
 	case kFileDiff: self->show_diff(b->group, b->path); break;
 	// the rows are rebuilt by these: the work goes to the next frame with copies
 	case kFileRevert: {
@@ -604,6 +638,9 @@ std::vector<ReviewFile> changes_since(const fs::path& cwd, const fs::path& root,
 	const ProcessResult ns = Process::run({ "git", "--no-optional-locks", "diff", "--raw", "--numstat", "--no-renames", "-z", base, "--", "." }, cwd);
 	const ProcessResult un = untracked.get();
 	std::vector<ReviewFile> list = parse_raw_numstat(ns.out, un.out);
+	// new files that are no file of this repository's own: a nested repository / worktree
+	// ("worktrees/x/", its own group), dependencies and build output
+	std::erase_if(list, [](const ReviewFile& f) { return f.status == '?' && skip_untracked(f.path); });
 	// counting new files reads them: a burst of thousands (a generated folder) is left uncounted
 	size_t counted = 0;
 	for (ReviewFile& f : list) {
@@ -648,7 +685,9 @@ void AgentView::refresh_changes() {
 	for (const std::string& dir : session_->conversation().touched_dirs()) touched.push_back({ normalize_tool_path(dir, cwd, home), true });
 	std::weak_ptr<bool> alive = alive_;
 	auto cache = toplevels_;
-	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache] {
+	const std::vector<std::string> candidates = app_.config().review_base_branches;
+	const bool recorded_base = record && !record->base_rev.empty() && record->base_rev != "HEAD";
+	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache, candidates, recorded_base] {
 		profile::Scope total_time("changes.refresh (worker)");
 		auto groups = std::make_shared<std::vector<ChangeGroup>>();
 		// a base that exists: the recorded one, else where HEAD was when the session started,
@@ -675,10 +714,29 @@ void AgentView::refresh_changes() {
 			ChangeGroup own;
 			own.root = own_top;
 			own.own = true;
-			own.base = usable_base(own_top, own_base);
+			// a base recorded when the session started here; else the branch against its base branch
+			if (!recorded_base) {
+				const ReviewBase rb = choose_review_base(own_top, candidates);
+				if (!rb.commit.empty()) {
+					own.base = rb.commit;
+					own.base_label = rb.label;
+				}
+			}
+			if (own.base.empty()) own.base = usable_base(own_top, own_base);
 			own.name = own_top.filename().string();
 			own.files = changes_since(cwd, own_top, own.base, own.error);
 			own.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, own_top).out);
+			{
+				// a worktree (its git folder is not the common one): "api ⎇ CLOUD-48434-integracao"
+				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, own_top).out;
+				const size_t nl = dirs.find('\n');
+				const std::string git_dir = trimmed(dirs.substr(0, nl));
+				const std::string common = nl == std::string::npos ? std::string() : trimmed(dirs.substr(nl + 1));
+				std::error_code error;
+				const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? own_top / common : fs::path(common), error);
+				own.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
+				if (own.worktree) own.name = common_abs.parent_path().filename().string() + " \xE2\x8E\x87 " + own_top.filename().string();
+			}
 			for (ReviewFile& f : own.files) {
 				if (const auto it = edits->find(files::generic(own_top / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
 			}
@@ -734,7 +792,11 @@ void AgentView::refresh_changes() {
 					return g;
 				}
 				// where HEAD was when the session started (a branch made during it: its branch point)
-				g.base = usable_base(t.root, std::string());
+				// the branch against the newest merge-base with its base branches (develop, release/*...):
+				// what was committed on it shows too, not only what is not committed yet
+				const ReviewBase rb = choose_review_base(t.root, candidates);
+				g.base = rb.commit.empty() ? usable_base(t.root, std::string()) : rb.commit;
+				g.base_label = rb.label;
 				g.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, t.root).out);
 				// a worktree: its git folder is not the repository's common one
 				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, t.root).out;
@@ -812,12 +874,17 @@ void AgentView::update_files() {
 		file_bindings_.push_back({ this, what, path, group });
 		Rbutton_set_clicked_callback(button, &AgentView::on_clicked, &file_bindings_.back());
 	};
+	const bool skip_tests = hide_tests();
+	set_class(tests_button_, "active", skip_tests);
+	size_t tests_hidden = 0;
+	auto hidden = [&](const ReviewFile& f) { return skip_tests && is_test_path(f.path); };
 	for (size_t gi = 0; gi < groups_.size(); ++gi) {
 		const ChangeGroup& g = groups_[gi];
 		if (g.files.empty() && !g.own && g.root.empty()) continue;
 		const bool collapsed = collapsed_groups_.count(files::generic(g.root)) > 0;
 		int g_added = 0, g_removed = 0;
 		for (const ReviewFile& f : g.files) {
+			if (hidden(f)) continue;
 			g_added += std::max(0, f.added);
 			g_removed += std::max(0, f.removed);
 		}
@@ -825,7 +892,7 @@ void AgentView::update_files() {
 			const bool outside = g.root.empty();
 			const bool linkable = !outside && !g.own && !in_workspace(g.root);
 			const std::string tip = outside ? std::string("Files Claude edited outside any git repository: click one to open it")
-				: files::generic(g.root) + (g.base.empty() ? std::string() : "\nsince " + g.base.substr(0, 10));
+				: files::generic(g.root) + (!g.base_label.empty() ? "\nvs " + g.base_label : g.base.empty() ? std::string() : "\nsince " + g.base.substr(0, 10));
 			// two lines: the name with its actions, then branch / worktree / counts (narrow panes stay readable)
 			const std::string xml = std::format(
 				R"(<VBox Spacing="0" Slot.Padding="2,8,2,2">
@@ -840,12 +907,14 @@ void AgentView::update_files() {
 						<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">{}</Label>
 						<Border Class="chip-violet" Padding="5,0" Slot.VAlign="Center" Visibility="{}"><Label Class="t-violet" FontSize="9">worktree</Label></Border>
 						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
+						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
 					</HBox>
 				</VBox>)",
 				xml_escape(tip), collapsed ? "▸" : "▾", xml_escape(shorten(g.name, 34)),
 				linkable ? "Visible" : "Collapsed", outside ? "Collapsed" : "Visible", outside || g.files.empty() ? "Collapsed" : "Visible",
 				xml_escape(shorten(g.branch, 30)), g.worktree ? "Visible" : "Collapsed",
-				outside ? std::format("{} file{}", g.files.size(), g.files.size() == 1 ? "" : "s") : std::format("+{} −{}", g_added, g_removed));
+				outside ? std::format("{} file{}", g.files.size(), g.files.size() == 1 ? "" : "s") : std::format("+{} −{}", g_added, g_removed),
+				g.base_label.empty() ? std::string() : xml_escape("vs " + shorten(g.base_label, 40)));
 			if (const Rid header = Rwidget_create_from_xml(xml.c_str(), xml.size()); header != R_INVALID_ID) {
 				Rwidget_add_child(files_, header);
 				bind_button(header, "toggle", kGroupToggle, gi, {});
@@ -860,6 +929,10 @@ void AgentView::update_files() {
 			}
 		}
 		for (const ReviewFile& f : g.files) {
+			if (hidden(f)) {
+				++tests_hidden;
+				continue;
+			}
 			++total;
 			const bool done = r && r->reviewed.count(review_key(g, f));
 			reviewed += done ? 1 : 0;
@@ -913,8 +986,9 @@ void AgentView::update_files() {
 	if (total == 0 && !own_error.empty()) set_text(files_stats_, "Cannot read the changes: " + shorten(own_error, 200));
 	else
 		set_text(files_stats_, total == 0 ? std::string("No change since the session started")
-			: std::format("+{} −{} · {} by Claude · {}/{} reviewed{}", added, removed, by_claude, reviewed, total,
-				groups_.size() > 1 ? std::format(" · {} places", groups_.size()) : std::string()));
+			: std::format("+{} −{} · {} by Claude · {}/{} reviewed{}{}", added, removed, by_claude, reviewed, total,
+				groups_.size() > 1 ? std::format(" · {} places", groups_.size()) : std::string(),
+				tests_hidden ? std::format(" · {} test{} hidden", tests_hidden, tests_hidden == 1 ? "" : "s") : std::string()));
 }
 
 void AgentView::show_diff(size_t group, const std::string& path) {

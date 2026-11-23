@@ -209,6 +209,7 @@ void ResumePicker::fill() {
 	for (const Hit& h : hits) {
 		const PastSession& s = sessions_[h.index];
 		std::string title = s.title.empty() ? std::string("(no prompt)") : s.title;
+		if (const std::string ticket = ticket_title(fs::path(s.cwd)); !ticket.empty()) title = ticket + "  \xE2\x80\x94  " + title;
 		if (title.size() > 90) {
 			size_t cut = 88;
 			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;

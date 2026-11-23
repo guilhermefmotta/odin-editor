@@ -43,6 +43,7 @@ public:
 	struct ChangeGroup {
 		fs::path root; // empty: files outside any repository
 		std::string name, branch, base, error;
+		std::string base_label; // "origin/develop @ 1a2b3c4": what the branch is compared with
 		bool own = false;      // the session's own repository
 		bool worktree = false; // a linked worktree (git worktree add)
 		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
@@ -60,6 +61,8 @@ public:
 	void show();
 	// takes the tab out of the panes; the session keeps running (another workspace is open)
 	void detach();
+	// its tab is in one of the panes (a session opened here, wherever it runs)
+	bool in_panes() const;
 	void focus_composer();
 	// starts Claude now (a new session: its models and permission mode show at once)
 	void start_now();
@@ -130,6 +133,7 @@ private:
 	bool refreshing_ = false, refresh_again_ = false;
 	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	Rid tests_button_ = R_INVALID_ID;
 };
 
 } // namespace claude

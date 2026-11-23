@@ -34,6 +34,10 @@ struct Config {
 	int max_index_entries = 300000; // files and folders the workspace index keeps
 	// [claude] show_in_explorer: the explorer's "Claude" group (the projects sessions work in)
 	bool claude_show_in_explorer = true;
+	// [review] base_branches: what a branch / worktree is compared with in the Changes of a
+	// session (the newest merge-base wins); "origin/release/*" takes the highest version
+	std::vector<std::string> review_base_branches = { "origin/master", "origin/main", "origin/develop",
+		"origin/projeto-financeiro-develop", "origin/release/*", "origin/HEAD" };
 	std::vector<LspServerConfig> lsp_servers;
 
 	void load_file(const fs::path& path); // lays the file over the current values

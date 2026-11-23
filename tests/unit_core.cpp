@@ -19,6 +19,7 @@
 #include <cstring>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -644,6 +645,104 @@ void test_file_index(const ed::fs::path& dir) {
 	CHECK(find("new.txt") != files.end() && find("new.txt")->status == '?');
 }
 
+
+// git in a test folder (identity given: CI machines have none)
+std::string git_in(const ed::fs::path& dir, std::vector<std::string> args) {
+	std::vector<std::string> argv = { "git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false" };
+	argv.insert(argv.end(), args.begin(), args.end());
+	std::string out = ed::Process::run(argv, dir).out;
+	while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+	return out;
+}
+
+void commit_line(const ed::fs::path& dir, const std::string& file, const std::string& line) {
+	std::string text;
+	ed::files::read(dir / file, text);
+	ed::files::write(dir / file, text + line + "\n");
+	git_in(dir, { "add", "-A" });
+	git_in(dir, { "commit", "-q", "-m", line });
+}
+
+void test_review(const ed::fs::path& dir) {
+	using namespace ed::claude;
+	// tab titles of a ticket's worktree
+	CHECK(ticket_title("/w/worktrees/CLOUD-41111-integracao") == "CLOUD-41111 \xC2\xB7 integracao");
+	CHECK(ticket_title("/w/worktrees/CLOUD-41111/integracao") == "CLOUD-41111 \xC2\xB7 integracao");
+	CHECK(ticket_title("C:/Users/g/worktrees/fin-frontend/CLOUD-48171-frontend/src") == "CLOUD-48171 \xC2\xB7 frontend");
+	CHECK(ticket_title("/home/me/dev/git-crab").empty());
+	CHECK(ticket_title("/w/cloud-1-x").empty()); // lower case: no ticket
+	// test files
+	CHECK(is_test_path("src/test/java/a/FooTest.java"));
+	CHECK(is_test_path("app/FooTests.java") && is_test_path("app/FooIT.java"));
+	CHECK(is_test_path("web/a.spec.ts") && is_test_path("web/a.test.tsx") && is_test_path("x/__tests__/b.js"));
+	CHECK(is_test_path("pkg/a_test.go") && is_test_path("py/test_a.py") && is_test_path("tests/x.txt"));
+	CHECK(!is_test_path("src/main/java/a/Foo.java") && !is_test_path("web/contest.ts") && !is_test_path("latest/a.ts"));
+	// untracked entries that are no files of the repository
+	CHECK(skip_untracked("worktrees/x/") && skip_untracked("web/node_modules/a/i.js") && skip_untracked("target/a.class"));
+	CHECK(!skip_untracked("src/new.ts") && !skip_untracked("builder/a.ts"));
+	// versions
+	CHECK(version_less("origin/release/1.9.9", "origin/release/1.10.2"));
+	CHECK(!version_less("origin/release/1.10.0", "origin/release/1.9.0"));
+	CHECK(version_less("release/2", "release/2.1"));
+	// <task-notification> in a user turn
+	{
+		const auto pieces = split_task_notifications(
+			"before\n<task-notification>\n<task-id>b3s</task-id>\n<status>killed</status>\n<summary>Background command &quot;npm&quot; was stopped</summary>\n"
+			"<output-file>/tmp/x/b3s.output</output-file>\n<usage><subagent_tokens>21400</subagent_tokens><tool_uses>12</tool_uses><duration_ms>125000</duration_ms></usage>\n"
+			"</task-notification>\nafter");
+		CHECK(pieces.size() == 3);
+		if (pieces.size() == 3) {
+			CHECK(!pieces[0].note && pieces[0].text == "before" && pieces[2].text == "after");
+			CHECK(pieces[1].note && pieces[1].task.task_id == "b3s" && pieces[1].task.status == "killed");
+			CHECK(pieces[1].task.summary == "Background command \"npm\" was stopped" && pieces[1].task.output_file == "/tmp/x/b3s.output");
+			CHECK(pieces[1].task.tokens == 21400 && pieces[1].task.tool_uses == 12 && pieces[1].task.duration_ms == 125000);
+			CHECK(describe_task(pieces[1].task) == "killed \xC2\xB7 2m 05s \xC2\xB7 21.4k tokens \xC2\xB7 12 tools");
+		}
+		const auto partial = split_task_notifications("<task-notification><task-id>t1</task-id><status>completed</status>");
+		CHECK(partial.size() == 1 && partial[0].note && partial[0].task.task_id == "t1" && partial[0].task.tokens == -1);
+		Conversation c;
+		c.add_user("<task-notification><task-id>t2</task-id><status>completed</status></task-notification>");
+		CHECK(c.size() == 1 && c.title().empty());
+	}
+	// the base of a branch: the newest merge-base with the base branches
+	const ed::fs::path repo = dir / "review_repo";
+	ed::fs::create_directories(repo);
+	git_in(repo, { "init", "-q", "-b", "main" });
+	commit_line(repo, "a.txt", "c1");
+	const std::string c1 = git_in(repo, { "rev-parse", "HEAD" });
+	git_in(repo, { "update-ref", "refs/remotes/origin/release/1.9.0", c1 });
+	commit_line(repo, "a.txt", "c2");
+	const std::string c2 = git_in(repo, { "rev-parse", "HEAD" });
+	git_in(repo, { "update-ref", "refs/remotes/origin/develop", c2 });
+	// release/1.10.0 branches from c1 (not in the feature's history)
+	git_in(repo, { "checkout", "-q", "-b", "rel", c1 });
+	commit_line(repo, "r.txt", "r1");
+	git_in(repo, { "update-ref", "refs/remotes/origin/release/1.10.0", git_in(repo, { "rev-parse", "HEAD" }) });
+	// the feature: 3 commits on develop
+	git_in(repo, { "checkout", "-q", "-b", "fix/CLOUD-48434", c2 });
+	commit_line(repo, "b.txt", "f1");
+	commit_line(repo, "b.txt", "f2");
+	commit_line(repo, "b.txt", "f3");
+	const ReviewBase base = choose_review_base(repo, { "origin/master", "origin/develop", "origin/release/*" });
+	CHECK(base.commit == c2);
+	CHECK(base.label.starts_with("origin/develop @ "));
+	const ReviewBase release = choose_review_base(repo, { "origin/release/*" });
+	CHECK(release.label.starts_with("origin/release/1.10.0"));
+	CHECK(git_in(repo, { "diff", "--numstat", base.commit }) == "3\t0\tb.txt");
+	CHECK(choose_review_base(repo, { "origin/nope" }).commit.empty());
+	// untracked: a nested worktree and dependencies are not files of the repository
+	git_in(repo, { "worktree", "add", "-q", "worktrees/x", "-b", "wt" });
+	ed::fs::create_directories(repo / "worktrees" / "x" / "node_modules");
+	ed::files::write(repo / "worktrees" / "x" / "n.txt", "n\n");
+	ed::fs::create_directories(repo / "node_modules" / "p");
+	ed::files::write(repo / "node_modules" / "p" / "i.js", "x\n");
+	ed::files::write(repo / "new.txt", "n\n");
+	const std::string others = ed::Process::run({ "git", "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", "." }, repo).out;
+	std::vector<ReviewFile> list = parse_raw_numstat("", others);
+	std::erase_if(list, [](const ReviewFile& f) { return f.status == '?' && skip_untracked(f.path); });
+	CHECK(list.size() == 1 && !list.empty() && list[0].path == "new.txt");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -659,6 +758,7 @@ int main() {
 	test_claude_history();
 	test_syntax_tokenize();
 	test_file_index(dir);
+	test_review(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

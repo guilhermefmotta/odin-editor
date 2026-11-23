@@ -114,6 +114,25 @@ std::vector<ReviewFile> parse_changes(std::string_view name_status, std::string_
 // adds the line counts of `git diff --numstat -z` to the files (untracked ones are counted by the caller)
 void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat);
 // both from one `git diff --raw --numstat --no-renames -z` (+ `ls-files --others -z`)
+// "CLOUD-41111 · integracao" for a session in .../CLOUD-41111-integracao or .../CLOUD-41111/integracao
+// (a ticket's worktree); "" when no folder of the path names a ticket
+std::string ticket_title(const fs::path& cwd);
+// a test file (test/, tests/, __tests__/, src/test/, *Test.java, *.spec.ts, *_test.go...)
+bool is_test_path(std::string_view path);
+// untracked entries that are no files of the repository's own: nested repositories /
+// worktrees ("dir/"), dependency and build folders
+bool skip_untracked(std::string_view path);
+
+// "release/1.10.2" > "release/1.9.9": the numbers compare as numbers
+bool version_less(std::string_view a, std::string_view b);
+// the base a branch is reviewed against: of the candidates that exist (a "*" pattern means its
+// highest version), the one whose merge-base with HEAD is the closest. Runs git: a worker thread.
+struct ReviewBase {
+	std::string commit; // "" when no candidate exists
+	std::string label;  // "origin/develop @ 1a2b3c4"
+};
+ReviewBase choose_review_base(const fs::path& root, const std::vector<std::string>& candidates);
+
 std::vector<ReviewFile> parse_raw_numstat(std::string_view raw_numstat, std::string_view untracked);
 
 // a path from a tool call made absolute: "~/x" in the home folder, relative ones in

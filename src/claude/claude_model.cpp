@@ -2,6 +2,7 @@
 
 #include "core/json.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 
 #include <algorithm>
 #include <map>
@@ -726,6 +727,138 @@ std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched,
 	}
 	if (!outside.files.empty()) groups.push_back(std::move(outside));
 	return groups;
+}
+
+namespace {
+
+// "CLOUD-41111" at the start of `name`: letters/digits (first a letter, upper case), '-', digits
+size_t ticket_length(std::string_view name) {
+	size_t i = 0;
+	if (i >= name.size() || !(name[i] >= 'A' && name[i] <= 'Z')) return 0;
+	while (i < name.size() && ((name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= '0' && name[i] <= '9'))) ++i;
+	if (i < 2 || i >= name.size() || name[i] != '-') return 0;
+	const size_t digits = ++i;
+	while (i < name.size() && name[i] >= '0' && name[i] <= '9') ++i;
+	return i > digits ? i : 0;
+}
+
+bool ends_with_ci(std::string_view s, std::string_view suffix) {
+	if (s.size() < suffix.size()) return false;
+	for (size_t i = 0; i < suffix.size(); ++i) {
+		if (std::tolower(static_cast<unsigned char>(s[s.size() - suffix.size() + i])) != std::tolower(static_cast<unsigned char>(suffix[i]))) return false;
+	}
+	return true;
+}
+
+} // namespace
+
+std::string ticket_title(const fs::path& cwd) {
+	std::vector<std::string> parts;
+	for (const auto& part : cwd) {
+		const std::string p = part.string();
+		if (!p.empty() && p != "/" && p != "\\") parts.push_back(p);
+	}
+	// the deepest folder that starts with a ticket id
+	for (size_t i = parts.size(); i-- > 0;) {
+		const std::string& name = parts[i];
+		const size_t n = ticket_length(name);
+		if (n == 0) continue;
+		std::string role = name.substr(n);
+		while (!role.empty() && (role.front() == '-' || role.front() == '_' || role.front() == ' ' || role.front() == '.')) role.erase(0, 1);
+		if (role.empty() && i + 1 < parts.size()) role = parts[i + 1]; // .../CLOUD-41111/integracao
+		return role.empty() ? name.substr(0, n) : name.substr(0, n) + " \xC2\xB7 " + role;
+	}
+	return {};
+}
+
+bool is_test_path(std::string_view path) {
+	std::string p(path);
+	std::replace(p.begin(), p.end(), '\\', '/');
+	const std::string wrapped = "/" + p;
+	for (std::string_view dir : { "/test/", "/tests/", "/__tests__/", "/src/test/" }) {
+		if (wrapped.find(dir) != std::string::npos) return true;
+	}
+	const std::string_view name = std::string_view(p).substr(p.rfind('/') == std::string::npos ? 0 : p.rfind('/') + 1);
+	for (std::string_view suffix : { "Test.java", "Tests.java", "IT.java", ".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx",
+			 ".spec.js", ".test.js", ".spec.jsx", ".test.jsx", "_test.go", "_test.py", "Test.kt", "Tests.kt", "_test.dart" }) {
+		if (name.size() > suffix.size() && name.ends_with(suffix)) return true;
+	}
+	if (name.starts_with("test_") && ends_with_ci(name, ".py")) return true;
+	return false;
+}
+
+bool skip_untracked(std::string_view path) {
+	if (path.empty() || path.back() == '/') return true; // a nested repository / worktree: its own group
+	const std::string wrapped = "/" + std::string(path) + "/";
+	for (std::string_view dir : { "/node_modules/", "/target/", "/dist/", "/build/" }) {
+		if (wrapped.find(dir) != std::string::npos) return true;
+	}
+	return false;
+}
+
+bool version_less(std::string_view a, std::string_view b) {
+	size_t i = 0, j = 0;
+	while (i < a.size() && j < b.size()) {
+		const bool da = std::isdigit(static_cast<unsigned char>(a[i])) != 0, db = std::isdigit(static_cast<unsigned char>(b[j])) != 0;
+		if (da && db) {
+			size_t ei = i, ej = j;
+			while (ei < a.size() && std::isdigit(static_cast<unsigned char>(a[ei]))) ++ei;
+			while (ej < b.size() && std::isdigit(static_cast<unsigned char>(b[ej]))) ++ej;
+			std::string_view na = a.substr(i, ei - i), nb = b.substr(j, ej - j);
+			while (na.size() > 1 && na.front() == '0') na.remove_prefix(1);
+			while (nb.size() > 1 && nb.front() == '0') nb.remove_prefix(1);
+			if (na.size() != nb.size()) return na.size() < nb.size();
+			if (na != nb) return na < nb;
+			i = ei;
+			j = ej;
+			continue;
+		}
+		if (a[i] != b[j]) return a[i] < b[j];
+		++i;
+		++j;
+	}
+	return a.size() - i < b.size() - j;
+}
+
+namespace {
+std::string first_line(const std::string& s) {
+	std::string out = s.substr(0, s.find('\n'));
+	while (!out.empty() && (out.back() == '\r' || out.back() == ' ')) out.pop_back();
+	return out;
+}
+} // namespace
+
+ReviewBase choose_review_base(const fs::path& root, const std::vector<std::string>& candidates) {
+	ReviewBase best;
+	int best_distance = -1;
+	for (const std::string& candidate : candidates) {
+		std::string ref = candidate;
+		if (const size_t star = ref.find('*'); star != std::string::npos) {
+			// "origin/release/*": its highest version
+			const std::string prefix = ref.substr(0, star);
+			const ProcessResult list = Process::run({ "git", "for-each-ref", "--format=%(refname:short)", "refs/remotes/" + prefix, "refs/heads/" + prefix }, root);
+			std::string top;
+			std::istringstream in(list.out);
+			for (std::string line; std::getline(in, line);) {
+				line = first_line(line);
+				if (!line.empty() && (top.empty() || version_less(top, line))) top = line;
+			}
+			if (top.empty()) continue;
+			ref = top;
+		}
+		const ProcessResult mb = Process::run({ "git", "merge-base", "HEAD", ref }, root);
+		const std::string base = first_line(mb.out);
+		if (!mb.started || mb.exit_code != 0 || base.empty()) continue;
+		// the closest base: the fewest commits from it to HEAD
+		const ProcessResult count = Process::run({ "git", "rev-list", "--count", base + "..HEAD" }, root);
+		const int distance = std::atoi(first_line(count.out).c_str());
+		if (best_distance < 0 || distance < best_distance) {
+			best_distance = distance;
+			best.commit = base;
+			best.label = ref + " @ " + base.substr(0, 7);
+		}
+	}
+	return best;
 }
 
 } // namespace ed::claude

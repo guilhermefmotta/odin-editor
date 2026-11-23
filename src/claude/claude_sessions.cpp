@@ -783,12 +783,12 @@ void ClaudeSessions::update_working() {
 		auto rank = [](Status s) { return s == Status::Waiting ? 2 : s == Status::Working ? 1 : 0; };
 		return rank(a) >= rank(b) ? a : b;
 	};
-	const WorkspaceRoots& roots = app_.workspace().roots();
 	// newest sessions first
 	std::vector<std::pair<int64_t, claude::AgentView*>> order;
 	for (const auto& v : views_) {
 		const SessionRecord* r = record(v->key());
-		if (r && in_workspace(r->repo, r->cwd)) order.emplace_back(r->updated, v.get());
+		// this workspace's sessions, and any session open in a tab (resumed from another project)
+		if (r && (in_workspace(r->repo, r->cwd) || v->in_panes())) order.emplace_back(r->updated, v.get());
 	}
 	std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 	for (const auto& [updated, v] : order) {
@@ -797,7 +797,7 @@ void ClaudeSessions::update_working() {
 		const auto& groups = v->groups();
 		for (size_t gi = 0; gi < groups.size(); ++gi) {
 			const auto& g = groups[gi];
-			if (g.own) continue; // the session's own repository: a root already
+			// the session's own repository: shown there when it is a folder of the workspace
 			if (g.root.empty()) {
 				for (const claude::ReviewFile& f : g.files) {
 					const fs::path p(f.path);
@@ -808,8 +808,8 @@ void ClaudeSessions::update_working() {
 				if (outside.session.empty()) outside.session = v->key();
 				continue;
 			}
-			// a folder of the workspace already (a root, or inside one): shown there
-			if (!g.worktree && roots.root_of(g.root) >= 0) continue;
+			// everything the session touches is listed, inside the workspace's folders too: this
+			// section is what to review of the sessions (the explorer shows the folders themselves)
 			auto it = std::find_if(out.begin(), out.end(), [&](const WorkingProject& w) { return files::same_path(w.root, g.root); });
 			if (it == out.end()) {
 				WorkingProject w;

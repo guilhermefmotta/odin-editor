@@ -95,6 +95,27 @@ void Conversation::clear() {
 }
 
 void Conversation::add_user(std::string text) {
+	// background tasks Claude Code reports inside a user turn: compact cards, not raw XML
+	if (text.find("<task-notification") != std::string::npos) {
+		for (UserPiece& piece : split_task_notifications(text)) {
+			if (!piece.note) {
+				if (piece.text.empty()) continue;
+				if (title_.empty()) title_ = one_line(piece.text, 80);
+				Block& b = push(Block::Kind::User);
+				b.text = std::move(piece.text);
+				continue;
+			}
+			const TaskNote& t = piece.task;
+			Block& b = push(Block::Kind::Tool);
+			b.tool_name = "Task";
+			b.tool_arg = !t.summary.empty() ? one_line(t.summary, 140) : !t.task_id.empty() ? t.task_id : std::string("background task");
+			b.tool_id = t.tool_use_id.empty() ? "task-" + t.task_id : "task-" + t.tool_use_id;
+			b.result = describe_task(t) + (t.output_file.empty() ? std::string() : "\n" + t.output_file);
+			b.state = t.status == "completed" || t.status.empty() ? Block::State::Done : Block::State::Failed;
+			b.collapsed = true;
+		}
+		return;
+	}
 	if (title_.empty()) title_ = one_line(text, 80);
 	Block& b = push(Block::Kind::User);
 	b.text = std::move(text);
@@ -439,6 +460,108 @@ std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view
 	std::vector<std::string> argv = command_words(cmd);
 	argv.insert(argv.end(), args.begin(), args.end());
 	return argv;
+}
+
+namespace {
+
+std::string_view between(std::string_view text, std::string_view open, std::string_view close) {
+	const size_t a = text.find(open);
+	if (a == std::string_view::npos) return {};
+	const size_t from = a + open.size();
+	const size_t b = text.find(close, from);
+	return text.substr(from, b == std::string_view::npos ? std::string_view::npos : b - from);
+}
+
+std::string trim_copy(std::string_view s) {
+	while (!s.empty() && (s.front() == ' ' || s.front() == '\n' || s.front() == '\r' || s.front() == '\t')) s.remove_prefix(1);
+	while (!s.empty() && (s.back() == ' ' || s.back() == '\n' || s.back() == '\r' || s.back() == '\t')) s.remove_suffix(1);
+	return std::string(s);
+}
+
+// &amp; &lt; &gt; &quot; &#39;: the summary is XML text
+std::string xml_unescape(std::string_view s) {
+	std::string out;
+	out.reserve(s.size());
+	for (size_t i = 0; i < s.size(); ++i) {
+		if (s[i] != '&') {
+			out += s[i];
+			continue;
+		}
+		static const std::pair<std::string_view, char> named[] = { { "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' }, { "&quot;", '"' }, { "&#39;", '\'' }, { "&apos;", '\'' } };
+		bool done = false;
+		for (const auto& [entity, c] : named) {
+			if (s.substr(i, entity.size()) == entity) {
+				out += c;
+				i += entity.size() - 1;
+				done = true;
+				break;
+			}
+		}
+		if (!done) out += '&';
+	}
+	return out;
+}
+
+int64_t number_in(std::string_view text, std::string_view tag) {
+	const std::string open = "<" + std::string(tag) + ">", close = "</" + std::string(tag) + ">";
+	const std::string value = trim_copy(between(text, open, close));
+	if (value.empty()) return -1;
+	int64_t n = 0;
+	for (char c : value) {
+		if (c < '0' || c > '9') return -1;
+		n = n * 10 + (c - '0');
+	}
+	return n;
+}
+
+} // namespace
+
+std::vector<UserPiece> split_task_notifications(std::string_view text) {
+	std::vector<UserPiece> pieces;
+	auto add_text = [&](std::string_view t) {
+		std::string trimmed = trim_copy(t);
+		if (!trimmed.empty()) pieces.push_back({ false, std::move(trimmed), {} });
+	};
+	constexpr std::string_view kOpen = "<task-notification>", kClose = "</task-notification>";
+	size_t at = 0;
+	while (at < text.size()) {
+		const size_t open = text.find(kOpen, at);
+		if (open == std::string_view::npos) {
+			add_text(text.substr(at));
+			break;
+		}
+		add_text(text.substr(at, open - at));
+		const size_t body_from = open + kOpen.size();
+		const size_t close = text.find(kClose, body_from);
+		const std::string_view body = text.substr(body_from, close == std::string_view::npos ? std::string_view::npos : close - body_from);
+		UserPiece piece;
+		piece.note = true;
+		TaskNote& t = piece.task;
+		t.task_id = trim_copy(between(body, "<task-id>", "</task-id>"));
+		t.tool_use_id = trim_copy(between(body, "<tool-use-id>", "</tool-use-id>"));
+		t.status = trim_copy(between(body, "<status>", "</status>"));
+		t.summary = xml_unescape(trim_copy(between(body, "<summary>", "</summary>")));
+		t.output_file = trim_copy(between(body, "<output-file>", "</output-file>"));
+		const std::string_view usage = between(body, "<usage>", "</usage>");
+		t.tokens = number_in(usage.empty() ? body : usage, "subagent_tokens");
+		if (t.tokens < 0) t.tokens = number_in(usage.empty() ? body : usage, "total_tokens");
+		t.duration_ms = number_in(usage.empty() ? body : usage, "duration_ms");
+		t.tool_uses = number_in(usage.empty() ? body : usage, "tool_uses");
+		pieces.push_back(std::move(piece));
+		at = close == std::string_view::npos ? text.size() : close + kClose.size();
+	}
+	return pieces;
+}
+
+std::string describe_task(const TaskNote& t) {
+	std::string out = t.status.empty() ? std::string("finished") : t.status;
+	if (t.duration_ms >= 0) {
+		const int64_t s = t.duration_ms / 1000;
+		out += s >= 60 ? std::format(" · {}m {:02}s", s / 60, s % 60) : std::format(" · {:.1f} s", static_cast<double>(t.duration_ms) / 1000.0);
+	}
+	if (t.tokens >= 0) out += " · " + humanize_tokens(t.tokens) + " tokens";
+	if (t.tool_uses >= 0) out += std::format(" · {} tool{}", t.tool_uses, t.tool_uses == 1 ? "" : "s");
+	return out;
 }
 
 } // namespace ed::claude

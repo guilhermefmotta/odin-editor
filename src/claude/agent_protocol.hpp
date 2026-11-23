@@ -133,6 +133,22 @@ bool is_edit_tool(std::string_view name);
 // "✓ 3 turns · 12.4 s · $0.0123 · 12.3k in / 845 out"
 std::string format_turn(const TurnStats& stats);
 
+// A <task-notification> Claude Code puts in a user turn (a background task / subagent ended)
+struct TaskNote {
+	std::string task_id, tool_use_id, status, summary, output_file;
+	int64_t tokens = -1, duration_ms = -1, tool_uses = -1;
+};
+// the text of a user turn cut into plain text and task notifications, in order (tolerant:
+// a missing closing tag ends the note at the end of the text)
+struct UserPiece {
+	bool note = false;
+	std::string text; // plain text (trimmed); empty for a note
+	TaskNote task;
+};
+std::vector<UserPiece> split_task_notifications(std::string_view text);
+// "completed · 2m 05s · 21.4k tokens · 12 tools"
+std::string describe_task(const TaskNote& note);
+
 // the argv that starts a headless session (through the login shell on Unix, so
 // `claude` is found on the PATH the user's profile sets); CUSTOM_EDITOR_CLAUDE_CMD overrides `claude`
 std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode);
