@@ -229,7 +229,7 @@ void Explorer::init() {
 
 	// sections
 	c.add("explorer.section.files", "Explorer: Toggle File Explorer Section", "", [this] { set_collapsed(kFiles, !sections_[kFiles].collapsed, true); });
-	c.add("explorer.section.places", "Explorer: Toggle Places Section", "", [this] { set_collapsed(kPlaces, !sections_[kPlaces].collapsed, true); });
+	c.add("explorer.section.places", "Explorer: Toggle Touched Section", "", [this] { set_collapsed(kPlaces, !sections_[kPlaces].collapsed, true); });
 	c.add("explorer.section.ai", "Explorer: Toggle AI Sessions Section", "", [this] { set_collapsed(kAi, !sections_[kAi].collapsed, true); });
 	c.add("explorer.section.outline", "Explorer: Toggle Outline Section", "", [this] {
 		set_collapsed(kOutline, !sections_[kOutline].collapsed, true);
@@ -381,7 +381,7 @@ void Explorer::balance_panes() {
 void Explorer::update_headers() {
 	const bool ai_enabled = app_.config().claude_show_in_explorer;
 	sections_[kFiles].count = std::to_string(app_.workspace().files().size());
-	sections_[kPlaces].count = std::to_string(places_count_);
+	sections_[kPlaces].count = std::to_string(touched_count_);
 	sections_[kAi].count = std::to_string(sessions_count_);
 	sections_[kOutline].count.clear();
 	bool any_open = false;
@@ -496,7 +496,7 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 		return Rwidget_get_child_count(strip_);
 	}();
 	Rwidget_insert_child(strip_, x.strip_head, strip_index);
-	Rslot_set_fill(x.strip_head, 0.0f);
+	Rslot_set_auto(x.strip_head); // its own height (a fill of 0 left it none: the collapsed panel's header vanished)
 	extras_.push_back(std::move(x));
 	update_headers();
 }
@@ -589,6 +589,14 @@ void Explorer::refresh_claude() {
 	// a session started working somewhere: the sections open, unless the user closed them (closed while empty)
 	if (!sections_[kPlaces].touched) sections_[kPlaces].collapsed = places_count_ == 0;
 	if (!sections_[kAi].touched) sections_[kAi].collapsed = sessions_count_ == 0;
+	// a Claude session's workspace: what it touched on top, its places' full tree closed below
+	// (one click away); an ordinary folder keeps its tree open
+	const bool session = !app_.claude().context_session().empty();
+	SectionUi& tree = sections_[kFiles];
+	if (!tree.touched && session != tree.session_default) {
+		tree.session_default = session;
+		tree.collapsed = session;
+	}
 	update_headers();
 }
 
@@ -612,8 +620,11 @@ void Explorer::refresh_places() {
 	if (places_list_ == R_INVALID_ID) return;
 	Rwidget_clear_children(places_list_);
 	place_bindings_.clear();
+	file_bindings_.clear();
 	const auto& projects = app_.claude().working_projects();
 	places_count_ = projects.size();
+	touched_count_ = 0;
+	for (const auto& p : projects) touched_count_ += p.files.size();
 	// the room of a row's second line: the list's width less the dot, the counts column and padding
 	float lx = 0, ly = 0, lw = 0, lh = 0;
 	Rwidget_get_rect(places_list_, &lx, &ly, &lw, &lh);
@@ -687,7 +698,65 @@ void Explorer::refresh_places() {
 		place_bindings_.push_back({ this, i, {} });
 		Rbutton_set_clicked_callback(row, &Explorer::on_place_clicked, &place_bindings_.back());
 		Rwidget_set_event_callback(row, &Explorer::on_place_event, &place_bindings_.back());
+		add_touched_files(i);
 	}
+}
+
+// TOUCHED, under its place: one row per file. Claude's review requests first (a flag and its
+// note), then what Claude edited, then the rest; reviewed files dimmed with a check.
+void Explorer::add_touched_files(size_t place) {
+	const auto& p = app_.claude().working_projects()[place];
+	constexpr size_t kMaxRows = 60;
+	const size_t shown = std::min(p.files.size(), kMaxRows);
+	for (size_t f = 0; f < shown; ++f) {
+		const auto& file = p.files[f];
+		const fs::path path(file.path);
+		std::string name = path.filename().string();
+		std::string folder = files::generic(path.parent_path());
+		if (p.root.empty()) folder = claude::middle_ellipsis(folder, 36); // outside git: absolute
+		const char* letter_class = file.status == 'A' || file.status == '?' ? "t-emerald" : file.status == 'D' ? "t-red" : file.status == ' ' ? "dim" : "t-amber";
+		const std::string letter = file.status == '?' ? "A" : file.status == ' ' ? "\xC2\xB7" : std::string(1, file.status);
+		std::string right;
+		if (file.added >= 0) right = std::format("+{} \xE2\x88\x92{}", file.added, std::max(0, file.removed));
+		const char* mark = file.reviewed ? "\xE2\x9C\x93" : file.review_requested ? "\xE2\x9A\x91" : ""; // ✓ ⚑
+		const char* mark_class = file.reviewed ? "t-emerald" : "t-amber";
+		const std::string note = file.note.empty() ? std::string() : claude::middle_ellipsis(file.note, 90);
+		const std::string tip = (p.root.empty() ? file.path : files::generic(p.root / path)) +
+			(file.note.empty() ? std::string() : "\n" + file.note) + "\nclick: its diff";
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Class="{}" Tooltip="{}"><HBox Spacing="6" Slot.Padding="18,1,2,1">
+				<Label Class="{}" FontSize="10" MinWidth="10" Slot.VAlign="Center">{}</Label>
+				<VBox Slot.Fill="1" Spacing="0">
+					<HBox Spacing="6"><Label FontSize="12" Class="{}">{}</Label><Label Class="dim" FontSize="10" Slot.VAlign="Center" Slot.Fill="1">{}</Label></HBox>
+					<Label Class="t-amber" FontSize="10" Wrap="true" Visibility="{}">{}</Label>
+				</VBox>
+				<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
+				<Label Class="{}" FontSize="11" MinWidth="10" Slot.VAlign="Center">{}</Label>
+			</HBox></Button>)",
+			"", escape_xml(tip), letter_class, letter, file.reviewed ? "dim" : "", escape_xml(name), escape_xml(folder),
+			note.empty() ? "Collapsed" : "Visible", escape_xml(note), right, mark_class, mark);
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(places_list_, row);
+		file_bindings_.push_back({ this, place, file.path });
+		Rbutton_set_clicked_callback(row, &Explorer::on_touched_file_clicked, &file_bindings_.back());
+	}
+	if (p.files.size() > shown) {
+		const std::string more = std::format(R"(<Label Class="dim" FontSize="10" Slot.Padding="22,1">{} more: click the place for its Changes</Label>)", p.files.size() - shown);
+		const Rid l = Rwidget_create_from_xml(more.c_str(), more.size());
+		if (l != R_INVALID_ID) Rwidget_add_child(places_list_, l);
+	}
+}
+
+void Explorer::on_touched_file_clicked(Rid, void* user_data) {
+	auto* b = static_cast<RowBinding*>(user_data);
+	Explorer* self = b->self;
+	const size_t index = b->index;
+	const std::string path = b->key;
+	post_ui([self, index, path] {
+		const auto& list = self->app_.claude().working_projects();
+		if (index < list.size()) self->app_.claude().open_touched(list[index], path);
+	});
 }
 
 void Explorer::refit() {
@@ -713,7 +782,14 @@ void Explorer::refresh_sessions() {
 			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
 			title = title.substr(0, cut) + "\xE2\x80\xA6";
 		}
-		const std::string state = !r.open ? "saved" : r.status == claude::Status::Working ? "working" : r.status == claude::Status::Waiting ? "needs you" : "open";
+		std::string state = !r.open ? "saved" : r.status == claude::Status::Working ? "working" : r.status == claude::Status::Waiting ? "needs you" : "open";
+		// what Claude reported (set_status): its words instead
+		if (const auto* st = app_.claude().session_status(r.key); st && !st->text.empty()) {
+			state = claude::middle_ellipsis(st->text, 48);
+			if (st->state == "waiting") dot_class = "t-amber";
+			else if (st->state == "error") dot_class = "t-red";
+			else if (st->state == "done") dot_class = "t-cyan";
+		}
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>

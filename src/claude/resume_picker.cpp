@@ -71,7 +71,7 @@ bool ResumePicker::build() {
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
-	panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Resume a Claude Session", "sparkle", "claude.resume");
+	panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Workspace: a Claude Session", "sparkle", "claude.resume");
 	const std::string xml = files::generic(app_.ui_dir() / "panels" / "claude_resume.xml");
 	const Rid page = Rwidget_create_from_xml_file(xml.c_str());
 	if (page == R_INVALID_ID) return false;

@@ -425,7 +425,7 @@ void AgentView::update_header() {
 	const std::string id = session_->session_id();
 	std::string line = id.empty() ? where : std::format("{}  ·  {}", where, id.substr(0, 8));
 	if (!agent_status_.empty()) {
-		const char* mark = agent_state_ == "error" ? "â" : agent_state_ == "done" ? "â" : agent_state_ == "waiting" ? "â" : "â";
+		const char* mark = agent_state_ == "error" ? "\xE2\x9C\x95" : agent_state_ == "done" ? "\xE2\x9C\x93" : agent_state_ == "waiting" ? "\xE2\x97\x86" : "\xE2\x97\x8F";
 		line += std::format("  ·  {} {}", mark, shorten(agent_status_, 60));
 	}
 	set_text(cwd_label_, line);

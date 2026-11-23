@@ -439,7 +439,7 @@ void Workspace::init() {
 	auto& c = app_.commands();
 	c.add("workspace.recent", "Open Recent File (not open in a tab)", "", [this] { switch_to_recent(); });
 	c.add("workspace.reindex", "Reindex Workspace Files", "", [this] { reindex(); });
-	c.add("file.open_folder", "Open Workspace Folder...", "Mod+Shift+K", [this] { choose_folder(); });
+	c.add("file.open_folder", "Open Folder (no Claude)...", "Mod+Shift+K", [this] { choose_folder(); });
 	c.add("workspace.open_file", "Open Workspace File...", "", [this] {
 		ask_path(Ask::OpenFile, "Open a .ced-workspace file", [this](fs::path p) { open_workspace_file(p); });
 	});

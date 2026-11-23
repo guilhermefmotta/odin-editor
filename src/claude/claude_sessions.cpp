@@ -94,6 +94,8 @@ void ClaudeSessions::init() {
 	// in the folder of the current file (several roots: its root), else the first one
 	// where it runs is asked (recent repositories / worktrees); the session becomes the context
 	c.add("claude.new", "Claude: New Session...", "", [this] { choose_new_session(); });
+	// the primary way in: a workspace is a Claude session (an existing one, or a new one)
+	c.add("workspace.new", "New Workspace... (Claude session)", "", [this] { show_start_screen(); });
 	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
@@ -1410,6 +1412,22 @@ bool ClaudeSessions::show_session_diff(const std::string& key, const fs::path& f
 	v->show_all_diffs();
 	message = "Showing everything the session changed";
 	return true;
+}
+
+void ClaudeSessions::open_touched(const WorkingProject& project, const std::string& path) {
+	const fs::path full = project.root.empty() ? fs::path(path) : project.root / fs::path(path);
+	const auto file = std::find_if(project.files.begin(), project.files.end(), [&](const WorkingProject::File& f) { return f.path == path; });
+	claude::AgentView* v = view_of(project.session);
+	if (v && !project.root.empty() && file != project.files.end() && file->status != ' ') {
+		const auto& groups = v->groups();
+		for (size_t gi = 0; gi < groups.size(); ++gi) {
+			if (files::same_path(groups[gi].root, project.root)) {
+				v->show_diff(gi, path);
+				return;
+			}
+		}
+	}
+	app_.docs().open(full);
 }
 
 } // namespace ed

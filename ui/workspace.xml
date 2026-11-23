@@ -72,22 +72,22 @@
 							<Separator/>
 							<!-- sections: each resizable, a click on its header collapses it to the strip below -->
 							<Splitter Name="explorer.sections" Orientation="Vertical" Slot.Fill="1" MinPaneSize="30">
-								<VBox Name="sec.files" Slot.Fill="3">
+								<VBox Name="sec.places" Slot.Fill="3">
+									<HBox Name="sec.places.bar" Spacing="4" Slot.Padding="6,6,10,2">
+										<Button Name="sec.places.toggle" Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.places.label" Class="section">▾  TOUCHED</Label></Button>
+										<Label Name="sec.places.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Checkbox Name="sec.places.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+									</HBox>
+									<!-- TOUCHED: what the sessions changed, by place (a repository checkout / worktree header, then its files; Claude's review requests first) -->
+									<ScrollBox Slot.Fill="1"><VBox Name="places.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
+								</VBox>
+								<VBox Name="sec.files" Slot.Fill="2">
 									<HBox Name="sec.files.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.files.toggle" Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.files.label" Class="section">▾  FILE EXPLORER</Label></Button>
 										<Label Name="sec.files.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
 										<Checkbox Name="sec.files.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 									</HBox>
 									<TreeView Name="explorer" Slot.Fill="1"/>
-								</VBox>
-								<VBox Name="sec.places" Slot.Fill="2">
-									<HBox Name="sec.places.bar" Spacing="4" Slot.Padding="6,6,10,2">
-										<Button Name="sec.places.toggle" Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.places.label" Class="section">▾  PLACES</Label></Button>
-										<Label Name="sec.places.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
-										<Checkbox Name="sec.places.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
-									</HBox>
-									<!-- one row per repository checkout / worktree the sessions work in: a click shows it in Changes -->
-									<ScrollBox Slot.Fill="1"><VBox Name="places.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
 								</VBox>
 								<VBox Name="sec.ai" Slot.Fill="1">
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
@@ -107,15 +107,15 @@
 								</VBox>
 							</Splitter>
 							<VBox Name="explorer.strip">
+								<HBox Name="sec.places.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
+									<Button Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.places.label2" Class="section">▸  TOUCHED</Label></Button>
+									<Label Name="sec.places.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Checkbox Name="sec.places.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
+								</HBox>
 								<HBox Name="sec.files.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.files.label2" Class="section">▸  FILE EXPLORER</Label></Button>
 									<Label Name="sec.files.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
 									<Checkbox Name="sec.files.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
-								</HBox>
-								<HBox Name="sec.places.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
-									<Button Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.places.label2" Class="section">▸  PLACES</Label></Button>
-									<Label Name="sec.places.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
-									<Checkbox Name="sec.places.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 								</HBox>
 								<HBox Name="sec.ai.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.ai.label2" Class="section">▸  AI SESSIONS</Label></Button>

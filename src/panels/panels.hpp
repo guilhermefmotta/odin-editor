@@ -57,6 +57,7 @@ private:
 		std::string selected;          // the item whose scope filters the Changes
 		std::set<std::string> running; // "<item>\n<action>" while its command runs
 		bool footer_open = false;
+		bool auto_collapsed = false; // the Claude panel closed itself while empty (reopens with activity)
 		std::deque<Binding> bindings; // the callbacks' user data of its rows (rebuilt with them)
 	};
 	enum { kRow, kAction, kFile, kLink, kFooter, kFooterEntry, kInstall };

@@ -70,6 +70,7 @@ private:
 		std::string count;
 		int scope = -1; // the Workspace::Scope its "Search" checkboxes switch, -1 none
 		Rid search = R_INVALID_ID, strip_search = R_INVALID_ID;
+		bool session_default = false; // FILE EXPLORER closed by itself in a session's workspace
 	};
 
 	void build_sections();
@@ -88,10 +89,12 @@ private:
 	void open_context_menu(float x, float y);
 	void open_place_menu(size_t index, float x, float y);
 	void refresh_places();
+	void add_touched_files(size_t place);
 	void refresh_sessions();
 	static void on_place_clicked(Rid button, void* user_data);
 	static int on_place_event(Rid row, const REvent* event, void* user_data);
 	static void on_session_clicked(Rid button, void* user_data);
+	static void on_touched_file_clicked(Rid button, void* user_data);
 	// the selected row of either tree, and its file on disk
 	const TreeRow* selected() const;
 	static void on_filter_changed(Rid input, const char* text, void* user_data);
@@ -106,11 +109,12 @@ private:
 	};
 	std::deque<RowBinding> place_bindings_, session_bindings_;
 	Rid places_list_ = R_INVALID_ID, sessions_list_ = R_INVALID_ID;
-	size_t places_count_ = 0, sessions_count_ = 0;
+	size_t places_count_ = 0, sessions_count_ = 0, touched_count_ = 0;
+	std::deque<RowBinding> file_bindings_; // TOUCHED file rows: the place, the file's path
 	float places_width_ = 0.0f; // the width the PLACES labels were fitted to
 	std::array<SectionUi, kSections> sections_{ {
 		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
-		{ "places", "PLACES", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
+		{ "places", "TOUCHED", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
 		{ "ai", "AI SESSIONS" },
 		{ "outline", "OUTLINE / SYMBOLS" },
 	} };

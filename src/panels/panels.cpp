@@ -221,6 +221,20 @@ void ExternalPanels::rebuild(size_t index) {
 		Rwidget_add_child(p.list, l);
 	};
 	const panels::PanelState& st = p.state;
+	// the Claude panel stays out of the way while it has nothing (its header in the strip), and
+	// opens by itself with the first activity (unless the user opened / closed it meanwhile)
+	if (p.claude && panels::load_integration_state().installed) {
+		Explorer& ex = app_.explorer();
+		const std::string section = "panel." + p.config.id;
+		const bool empty = st.status == panels::PanelState::Status::Missing || st.items.empty();
+		if (empty && !p.auto_collapsed && !ex.section_collapsed(section)) {
+			p.auto_collapsed = true;
+			ex.set_section_collapsed(section, true);
+		} else if (!empty && p.auto_collapsed) {
+			p.auto_collapsed = false;
+			if (ex.section_collapsed(section)) ex.set_section_collapsed(section, false);
+		}
+	}
 	if (st.status == panels::PanelState::Status::Missing) {
 		if (p.claude) {
 			const panels::IntegrationState is = panels::load_integration_state();

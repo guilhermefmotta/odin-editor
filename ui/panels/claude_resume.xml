@@ -5,10 +5,10 @@
   Up / Down move, Enter resumes it as an agent tab, Mod+Enter in a terminal, Esc closes.
 -->
 <VBox Spacing="8" Slot.Padding="12,8,12,10">
-	<!-- the start screen's ways in besides a session: a new one (in a folder you pick), a project -->
+	<!-- the start screen: a workspace is a Claude session (pick one below, or a new one); a plain folder is secondary -->
 	<HBox Spacing="6">
-		<Button Name="resume.new" Style="Primary" Tooltip="Start Claude in a folder you pick (its own context)">New Claude Session…</Button>
-		<Button Name="resume.folder" Style="Flat" Tooltip="Open a folder or .ced-workspace (project mode)">Open Folder…</Button>
+		<Button Name="resume.new" Style="Primary" Tooltip="A new Claude session in a folder you pick: the workspace is built around it (what it touches, its places)">New Workspace… (Claude session)</Button>
+		<Button Name="resume.folder" Style="Flat" Tooltip="Open a folder or .ced-workspace without a Claude session (project mode)">Open Folder (no Claude)…</Button>
 		<Button Name="resume.project" Style="Flat" Tooltip="The last project opened">Back to Project</Button>
 		<Spacer Slot.Fill="1"/>
 	</HBox>

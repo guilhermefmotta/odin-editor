@@ -120,6 +120,8 @@ public:
 	const std::vector<ReviewMark>& review_marks(const std::string& key) const;
 	// the review diff: of a file, of a place, or of everything the session changed
 	bool show_session_diff(const std::string& key, const fs::path& file, const fs::path& place, std::string& message);
+	// a TOUCHED row: the file's diff in its session's tab (the file itself when git sees no change)
+	void open_touched(const WorkingProject& project, const std::string& path);
 	// PLACES: the Changes of the agent tabs show this place (its session's tab comes forward)
 	void select_place(const WorkingProject& project);
 	const fs::path& selected_place() const { return selected_place_; }
