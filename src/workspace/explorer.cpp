@@ -316,6 +316,26 @@ void Explorer::set_collapsed(Section section, bool collapsed, bool by_user) {
 	if (by_user && app_.workspace().has_folder()) app_.session().save_tabs(app_.workspace().key());
 }
 
+// Opening a pane: once the splitter was dragged its weights are heights in logical units,
+// and a reopened pane would keep its old small weight (almost no height, headers piled up).
+// So every visible pane gets its current height as weight, and the opening one the average.
+void Explorer::open_pane_fairly(Rid pane) {
+	if (splitter_ == R_INVALID_ID || pane == R_INVALID_ID || Rwidget_get_visibility(pane) == R_VISIBLE) return;
+	float total = 0.0f;
+	int open = 0;
+	for (int i = 0; i < Rwidget_get_child_count(splitter_); ++i) {
+		const Rid child = Rwidget_get_child(splitter_, i);
+		if (child == pane || Rwidget_get_visibility(child) != R_VISIBLE) continue;
+		float x = 0, y = 0, w = 0, h = 0;
+		Rwidget_get_rect(child, &x, &y, &w, &h);
+		if (h <= 1.0f) continue;
+		Rslot_set_fill(child, h);
+		total += h;
+		++open;
+	}
+	Rslot_set_fill(pane, open > 0 ? std::max(120.0f, total / static_cast<float>(open + 1)) : 1.0f);
+}
+
 void Explorer::update_headers() {
 	const bool ai_enabled = app_.config().claude_show_in_explorer;
 	sections_[kFiles].count = std::to_string(app_.workspace().files().size());
@@ -328,6 +348,7 @@ void Explorer::update_headers() {
 		const bool hidden = (i == kAi || i == kPlaces) && !ai_enabled;
 		const bool open = !hidden && !s.collapsed;
 		any_open = any_open || open;
+		if (open) open_pane_fairly(s.pane);
 		set_visible(s.pane, open);
 		set_visible(s.strip_head, !hidden && s.collapsed);
 		set_text(app_.widget(std::format("sec.{}.label", s.id).c_str()), std::format("\xE2\x96\xBC  {}", s.title));  // ▾
@@ -337,6 +358,7 @@ void Explorer::update_headers() {
 	}
 	for (ExtraSection& x : extras_) {
 		any_open = any_open || !x.collapsed;
+		if (!x.collapsed) open_pane_fairly(x.pane);
 		set_visible(x.pane, !x.collapsed);
 		set_visible(x.strip_head, x.collapsed);
 		set_text(x.label, std::format("\xE2\x96\xBC  {}", x.title));
@@ -397,7 +419,7 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 			</HBox>
 		</VBox>)", command);
 	const std::string strip_xml = std::format(
-		R"(<HBox Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
+		R"(<HBox Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 			<Button Style="Flat" OnClicked="{}" Slot.Fill="1" Tooltip="Expand"><Label Name="x.label" Class="section"/></Button>
 			<Label Name="x.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
 		</HBox>)", command);
@@ -421,6 +443,11 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 		return Rwidget_get_child_count(splitter_);
 	}();
 	Rwidget_insert_child(splitter_, x.pane, outline_index);
+	// a slot belongs to the parent: the XML's Slot.Fill of a pane made on its own is not kept,
+	// and a splitter pane of weight 0 gets no height (its header then lands on the next one)
+	Rslot_set_fill(x.pane, 2.0f);
+	// hidden until update_headers opens it: it then gets a fair share like any reopened pane
+	set_visible(x.pane, false);
 	const int strip_index = [&] {
 		for (int i = 0; i < Rwidget_get_child_count(strip_); ++i) {
 			if (Rwidget_get_child(strip_, i) == sections_[kOutline].strip_head) return i;
@@ -428,6 +455,7 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 		return Rwidget_get_child_count(strip_);
 	}();
 	Rwidget_insert_child(strip_, x.strip_head, strip_index);
+	Rslot_set_fill(x.strip_head, 0.0f);
 	extras_.push_back(std::move(x));
 	update_headers();
 }
