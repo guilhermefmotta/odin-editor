@@ -124,7 +124,29 @@ void Config::load_file(const fs::path& path) {
 	}
 }
 
-fs::path Config::user_file() { return files::config_dir() / "editor.toml"; }
+// editor.toml beside the executable when there is one (a portable copy carries its settings);
+// on Windows the first run also writes it there, so it sits next to custom_editor.exe.
+// Elsewhere, or when that folder is not writable (Program Files), the user's config folder.
+fs::path Config::user_file() {
+	static const fs::path chosen = [] {
+		const fs::path exe = files::executable_dir();
+		std::error_code error;
+		const fs::path beside = exe / "editor.toml";
+		// inside a macOS .app bundle the folder belongs to the bundle: never there
+		const bool bundle = files::generic(exe).find(".app/Contents/") != std::string::npos;
+		if (!bundle && fs::exists(beside, error)) return beside;
+#ifdef _WIN32
+		// writable? (a probe file, removed at once)
+		const fs::path probe = exe / ".custom_editor_write_test";
+		if (files::write(probe, "")) {
+			fs::remove(probe, error);
+			return beside;
+		}
+#endif
+		return files::config_dir() / "editor.toml";
+	}();
+	return chosen;
+}
 
 void Config::write_default(const Config& c) {
 	const fs::path path = user_file();

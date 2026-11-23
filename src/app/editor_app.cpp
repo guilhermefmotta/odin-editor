@@ -75,21 +75,9 @@ void EditorApp::load_theme_and_fonts() {
 	const std::string theme_path = files::generic(ui_dir_ / "themes" / "obsidian_glass.xml");
 	if (Rtheme_load(theme_path.c_str())) Rtheme_use(config_.theme.c_str());
 
-	// the code font of the design (JetBrains Mono) when installed, else the bundled Fira Code
+	// the code font: [font] path when set, else Fira Code (compiled into the executable)
 	std::vector<fs::path> candidates;
 	if (!config_.font_path.empty()) candidates.emplace_back(config_.font_path);
-#ifdef __APPLE__
-	candidates.push_back(files::home() / "Library/Fonts/JetBrainsMonoNerdFont-Regular.ttf");
-	candidates.push_back(files::home() / "Library/Fonts/JetBrainsMono-Regular.ttf");
-	candidates.emplace_back("/Library/Fonts/JetBrainsMono-Regular.ttf");
-#elif defined(_WIN32)
-	if (const char* local = std::getenv("LOCALAPPDATA")) candidates.push_back(fs::path(local) / "Microsoft/Windows/Fonts/JetBrainsMono-Regular.ttf");
-	candidates.emplace_back("C:/Windows/Fonts/JetBrainsMono-Regular.ttf");
-#else
-	candidates.push_back(files::home() / ".local/share/fonts/JetBrainsMono-Regular.ttf");
-	candidates.emplace_back("/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf");
-	candidates.emplace_back("/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf");
-#endif
 	candidates.push_back(ui_dir_ / "fonts" / "FiraCode-Regular.ttf");
 	std::error_code error;
 	for (const auto& path : candidates) {
@@ -257,6 +245,8 @@ int EditorApp::run_automated(int frames) {
 
 int EditorApp::run(int argc, char** argv) {
 	find_paths();
+	// the settings file exists from the first run (beside the .exe on Windows)
+	Config::write_default(config_);
 	config_.load_file(Config::user_file());
 
 	environment::prepare(); // PATH of the login shell, the Vulkan library on macOS

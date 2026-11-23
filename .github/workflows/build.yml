@@ -89,6 +89,7 @@ jobs:
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.exe
           if-no-files-found: error
 
   release:
@@ -103,6 +104,7 @@ jobs:
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:
+          # Windows ships as the bare custom_editor.exe (windows.yml), not a zip
           files: |
-            artifacts/**/*.zip
-            artifacts/**/*.tar.gz
+            artifacts/custom_editor-macos-arm64/*.zip
+            artifacts/custom_editor-linux-x64/*.tar.gz
