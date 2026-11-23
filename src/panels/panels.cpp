@@ -551,8 +551,17 @@ void ExternalPanels::offer_integration() {
 	panels::IntegrationState state = panels::load_integration_state();
 	// installed by an older editor (or from another folder): updated quietly, so Claude gets the
 	// current MCP tools and the program path its MCP server runs
-	if (panels::integration_outdated(state)) {
+	// once per plugin version (never every start: the `claude` CLI is run for it)
+	if (panels::integration_outdated(state) && state.attempted != panels::kPluginVersion) {
+		state.attempted = panels::kPluginVersion;
+		panels::save_integration_state(state);
 		update_integration_quietly();
+		return;
+	}
+	// this copy of the program is not the one Claude's MCP server runs: ask, don't do it behind your back
+	if (panels::integration_moved(state)) {
+		app_.toast().show(Toast::Kind::Info, "The Claude integration runs another copy of the editor (moved or a new download).",
+			"Update", [this] { install_integration(); }, 20.0);
 		return;
 	}
 	if (state.offered || state.installed) return;

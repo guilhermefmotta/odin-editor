@@ -149,7 +149,10 @@ bool start(const std::vector<std::string>& argv, const fs::path& cwd, Pipes& pip
 	if (separate_err && !make_pipe(pipes.err_read, pipes.err_write, true)) return false;
 	STARTUPINFOW si{};
 	si.cb = sizeof(si);
-	si.dwFlags = STARTF_USESTDHANDLES;
+	// no window ever: CREATE_NO_WINDOW gives a console program a hidden console, and
+	// SW_HIDE covers programs that open a window of their own (cmd /c, PowerShell)
+	si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
 	si.hStdInput = pipes.in_read;
 	si.hStdOutput = pipes.out_write;
 	si.hStdError = separate_err ? pipes.err_write : pipes.out_write;

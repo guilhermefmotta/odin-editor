@@ -165,7 +165,11 @@ std::string mcp_json(const fs::path& exe) {
 }
 
 bool integration_outdated(const IntegrationState& state) {
-	return state.installed && (state.version != kPluginVersion || state.exe != files::generic(files::executable_path()));
+	return state.installed && state.version != kPluginVersion;
+}
+
+bool integration_moved(const IntegrationState& state) {
+	return state.installed && state.version == kPluginVersion && state.exe != files::generic(files::executable_path());
 }
 
 bool write_plugin_files() {
@@ -217,13 +221,14 @@ IntegrationState load_integration_state() {
 		state.marketplace_added = (*v)["marketplace_added"].as_bool();
 		state.version = (*v)["version"].as_string();
 		state.exe = (*v)["exe"].as_string();
+		state.attempted = (*v)["attempted"].as_string();
 	}
 	return state;
 }
 
 void save_integration_state(const IntegrationState& state) {
 	files::write(state_file(), Json::object({ { "installed", state.installed }, { "offered", state.offered },
-								   { "marketplace_added", state.marketplace_added }, { "version", state.version }, { "exe", state.exe } })
+								   { "marketplace_added", state.marketplace_added }, { "version", state.version }, { "exe", state.exe }, { "attempted", state.attempted } })
 								   .dump() + "\n");
 }
 

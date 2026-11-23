@@ -43,6 +43,7 @@ struct IntegrationState {
 	bool marketplace_added = false; // by the editor (removed again on uninstall)
 	std::string version;            // the plugin version installed
 	std::string exe;                // the program its MCP server runs
+	std::string attempted;          // a version the quiet update already tried (no retry every start)
 };
 IntegrationState load_integration_state();
 void save_integration_state(const IntegrationState& state);
@@ -52,6 +53,8 @@ bool install_integration(std::string& log);
 bool uninstall_integration(std::string& log);
 // installed, but an older version or another program path: install again (an update)
 bool integration_outdated(const IntegrationState& state);
+// installed by this version, but its MCP server runs another copy of the program (moved, a new download)
+bool integration_moved(const IntegrationState& state);
 
 // one line in the log from the editor itself, for the sessions it runs (a turn ended: "Stop";
 // it waits for an answer: "Notification"): the panel works even when the plugin does not load
