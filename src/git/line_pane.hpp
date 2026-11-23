@@ -26,6 +26,7 @@ public:
 		int tag = -1;                // what the row belongs to (hunk, conflict), for the owner
 		std::string actions;         // up to 2 clickable glyphs at the left edge ("»×")
 		int mark_from = -1, mark_to = -1; // bytes of text emphasized (the words that changed)
+		uint8_t lang = 0;            // language of the text (language_id), 0: no colors
 	};
 
 	LinePane(Rid font, float font_size);
@@ -44,6 +45,10 @@ public:
 	// the same rows changed in place (tints, actions): call redraw() after
 	std::vector<Row>& edit_rows() { return rows_; }
 	void redraw() const;
+	// a language for Row::lang (a name, another name or an extension: "TypeScript", "ts"); 0 when empty
+	uint8_t language_id(const std::string& name);
+	// syntax colors: on by default for rows with a language
+	void set_syntax(bool on) { syntax_ = on; }
 
 	int cursor() const { return cursor_; }
 	// inclusive, ordered; from == to when one row is selected
@@ -75,6 +80,8 @@ private:
 	int row_at(float y) const;
 	void scroll_by(float dx, float dy, bool from_user);
 	void clamp_scroll();
+	// the syntax runs of rows [0, upto), computed in order (comments and strings span lines)
+	void ensure_spans(int upto);
 	float gutter_width() const;
 	float actions_width() const;
 	float max_scroll_y() const;
@@ -90,6 +97,18 @@ private:
 	bool any_actions_ = false, action_column_ = false;
 
 	std::vector<Row> rows_;
+	// syntax colors, computed lazily up to the last row painted: per row its runs;
+	// the lexer's state per side of the diff (old: '-', new: '+' and context)
+	struct Span {
+		int start, end;
+		RToken token;
+	};
+	std::vector<std::vector<Span>> spans_;
+	int spans_done_ = 0;
+	int state_old_ = 0, state_new_ = 0;
+	uint8_t state_lang_ = 0;
+	std::vector<std::string> languages_; // language_id - 1 -> name
+	bool syntax_ = true;
 	int cursor_ = 0, anchor_ = 0;
 	float scroll_x_ = 0.0f, scroll_y_ = 0.0f;
 	float width_ = 0.0f, height_ = 0.0f; // of the last paint

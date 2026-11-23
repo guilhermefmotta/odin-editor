@@ -15,6 +15,7 @@
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <set>
 #include <string>
 
@@ -526,6 +527,45 @@ void test_claude_history() {
 	CHECK(fuzzy_rank("", "anything") == 0);
 }
 
+// Rsyntax_tokenize_line (Raven patch 0010): what the diff view colors with
+void test_syntax_tokenize() {
+	RInitDesc desc{};
+	desc.backend = R_BACKEND_NULL;
+	desc.headless = R_TRUE;
+	if (!Rinit_ex(&desc)) {
+		CHECK(false);
+		return;
+	}
+	RTokenSpan spans[64];
+	int count = 0;
+	auto token_at = [&](int byte) {
+		for (int i = 0; i < count; ++i) {
+			if (byte >= spans[i].start && byte < spans[i].end) return spans[i].token;
+		}
+		return R_TOKEN_TEXT;
+	};
+	// C: a type, a function, a number, a comment that goes on to the next line
+	const char* c1 = "int square(int x) { return 42; } /* open";
+	int state = Rsyntax_tokenize_line("C", c1, static_cast<int>(std::strlen(c1)), 0, spans, 64, &count);
+	CHECK(count > 0);
+	CHECK(token_at(0) == R_TOKEN_TYPE);     // int (a type for C's lexer)
+	CHECK(token_at(4) == R_TOKEN_FUNCTION); // square
+	CHECK(token_at(27) == R_TOKEN_NUMBER);  // 42
+	CHECK(state != 0);                      // inside the comment
+	const char* c2 = "still comment */ int y;";
+	state = Rsyntax_tokenize_line("C", c2, static_cast<int>(std::strlen(c2)), state, spans, 64, &count);
+	CHECK(token_at(0) == R_TOKEN_COMMENT);
+	CHECK(token_at(17) == R_TOKEN_TYPE);    // int, after the comment closed
+	// TypeScript by its extension: a string and a keyword
+	const char* ts = "const name = \"x\";";
+	Rsyntax_tokenize_line("ts", ts, static_cast<int>(std::strlen(ts)), 0, spans, 64, &count);
+	CHECK(token_at(0) == R_TOKEN_KEYWORD);
+	CHECK(token_at(13) == R_TOKEN_STRING);
+	// an unknown language: nothing, state 0
+	CHECK(Rsyntax_tokenize_line("no-such-language", ts, 5, 0, spans, 64, &count) == 0 && count == 0);
+	Rshutdown();
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -539,6 +579,7 @@ int main() {
 	test_claude_layout();
 	test_semantic_tokens();
 	test_claude_history();
+	test_syntax_tokenize();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

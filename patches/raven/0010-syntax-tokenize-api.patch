@@ -1,0 +1,61 @@
+diff --git a/include/raven/raven_text_editor.h b/include/raven/raven_text_editor.h
+index 7b25289..009258f 100644
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -300,6 +300,25 @@ extern "C" {
+ 	 */
+ 	RAVEN_API RToken Rtext_editor_get_token(Rid editor, int line, int column);
+ 
++	/** A run of bytes of a line with one kind of token (Rsyntax_tokenize_line). */
++	typedef struct RTokenSpan {
++		int start, end; /* bytes of the line, end excluded */
++		RToken token;
++	} RTokenSpan;
++
++	/**
++	 * @brief Colors a line of text outside any editor (a diff, a preview): the
++	 * runs of the line that are not plain text, in order. `language` is a name
++	 * (Rlanguage_register), another name of it or an extension ("ts").
++	 * `state` is what the line starts in: 0 at the top of a text, else what the
++	 * line before returned (a comment or a string that goes on). At most `max`
++	 * spans are written; `count` (may be NULL) gets how many. Reads only the
++	 * languages: call it from any thread once they are registered.
++	 * @return The state of the next line; 0 for an unknown language.
++	 */
++	RAVEN_API int Rsyntax_tokenize_line(const char* language, const char* text, int length, int state,
++		RTokenSpan* spans, int max, int* count);
++
+ 	/* ---- help while typing ---- */
+ 
+ 	/** @brief R_FALSE stops the editor from proposing words by itself; Ctrl+Space still does. On by default. */
+diff --git a/src/widgets/syntax.c b/src/widgets/syntax.c
+index 571f861..1d72304 100644
+--- a/src/widgets/syntax.c
++++ b/src/widgets/syntax.c
+@@ -1423,3 +1423,26 @@ const char* Rlanguage_for_file(const char* path) {
+ 	}
+ 	return NULL;
+ }
++
++int Rsyntax_tokenize_line(const char* language, const char* text, int length, int state,
++	RTokenSpan* spans, int max, int* count) {
++	rvn_span_t inner[256];
++	const rvn_language_t* found;
++	int n = 0, i, next;
++	if (count) *count = 0;
++	if (!g_rvn.initialized || !text || length < 0) return 0;
++	found = rvn_language_find(language);
++	if (!found) return 0;
++	next = (int)rvn_syntax_line(found, text, length, (uint8_t)(state & 0xFF), spans ? inner : NULL,
++		spans ? (int)(sizeof(inner) / sizeof(inner[0])) : 0, &n);
++	if (spans) {
++		if (n > max) n = max;
++		for (i = 0; i < n; i++) {
++			spans[i].start = inner[i].start;
++			spans[i].end = inner[i].end;
++			spans[i].token = rvn_token_public((rvn_token_t)inner[i].token);
++		}
++		if (count) *count = n;
++	}
++	return next;
++}

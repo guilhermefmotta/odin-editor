@@ -110,8 +110,52 @@ void LinePane::redraw() const {
 	if (widget_ != R_INVALID_ID) Rwidget_invalidate(widget_);
 }
 
+uint8_t LinePane::language_id(const std::string& name) {
+	if (name.empty()) return 0;
+	for (size_t i = 0; i < languages_.size(); ++i) {
+		if (languages_[i] == name) return static_cast<uint8_t>(i + 1);
+	}
+	if (languages_.size() >= 250) return 0;
+	languages_.push_back(name);
+	return static_cast<uint8_t>(languages_.size());
+}
+
+void LinePane::ensure_spans(int upto) {
+	upto = std::min(upto, static_cast<int>(rows_.size()));
+	if (spans_.size() != rows_.size()) spans_.resize(rows_.size());
+	RTokenSpan buffer[256];
+	for (; spans_done_ < upto; ++spans_done_) {
+		const Row& row = rows_[static_cast<size_t>(spans_done_)];
+		std::vector<Span>& out = spans_[static_cast<size_t>(spans_done_)];
+		out.clear();
+		// a hunk or a file starts again: comments / strings of the lines before do not go on
+		if (row.lang == 0 || row.tint == Tint::Hunk || row.tint == Tint::Header || row.lang != state_lang_) {
+			state_old_ = state_new_ = 0;
+			state_lang_ = row.lang;
+		}
+		if (row.lang == 0 || row.tint == Tint::Hunk || row.tint == Tint::Header || row.tint == Tint::Muted) continue;
+		const char* language = languages_[static_cast<size_t>(row.lang - 1)].c_str();
+		const int length = static_cast<int>(row.text.size());
+		int count = 0;
+		if (row.sign == '-') {
+			state_old_ = Rsyntax_tokenize_line(language, row.text.data(), length, state_old_, buffer, 256, &count);
+		} else {
+			const int before_old = state_old_;
+			state_new_ = Rsyntax_tokenize_line(language, row.text.data(), length, state_new_, buffer, 256, &count);
+			// context lines are on both sides: the old side goes on through them too
+			if (row.sign != '+') state_old_ = Rsyntax_tokenize_line(language, row.text.data(), length, before_old, nullptr, 0, nullptr);
+		}
+		out.reserve(static_cast<size_t>(count));
+		for (int i = 0; i < count; ++i) out.push_back({ buffer[i].start, buffer[i].end, buffer[i].token });
+	}
+}
+
 void LinePane::set_rows(std::vector<Row> rows, bool keep_view) {
 	rows_ = std::move(rows);
+	spans_.clear();
+	spans_done_ = 0;
+	state_old_ = state_new_ = 0;
+	state_lang_ = 0;
 	int biggest = 1;
 	max_cols_ = 0;
 	any_actions_ = false;
@@ -261,6 +305,7 @@ void LinePane::paint(RPainter* painter, float width, float height) {
 	const int visible_cols = static_cast<int>((width - text_x) / cell_w_) + 3;
 	char number[16];
 
+	if (syntax_) ensure_spans(last);
 	for (int r = first; r < last; ++r) {
 		const Row& row = rows_[static_cast<size_t>(r)];
 		const float y = static_cast<float>(r) * line_h_ - scroll_y_;
@@ -310,11 +355,37 @@ void LinePane::paint(RPainter* painter, float width, float height) {
 		const size_t from = byte_of_column(row.text, first_col);
 		if (from < row.text.size()) {
 			const size_t to = from + byte_of_column(row.text.substr(from), visible_cols);
-			const std::string part = row.text.substr(from, to - from);
 			Rgba color = text;
 			if (row.tint == Tint::Hunk) color = kCyan;
 			else if (row.tint == Tint::Header || row.tint == Tint::Muted) color = dim;
-			draw_text(text_x + static_cast<float>(first_col) * cell_w_ - scroll_x_, y + text_dy, part.c_str(), color);
+			const std::vector<Span>* spans =
+				syntax_ && static_cast<size_t>(r) < spans_.size() && !spans_[static_cast<size_t>(r)].empty() ? &spans_[static_cast<size_t>(r)] : nullptr;
+			if (!spans) {
+				const std::string part = row.text.substr(from, to - from);
+				draw_text(text_x + static_cast<float>(first_col) * cell_w_ - scroll_x_, y + text_dy, part.c_str(), color);
+			} else {
+				// the visible bytes in runs: plain text in the text color, tokens in theirs
+				auto piece = [&](size_t a, size_t b, Rgba c) {
+					a = std::max(a, from);
+					b = std::min(b, to);
+					if (b <= a) return;
+					const std::string part = row.text.substr(a, b - a);
+					draw_text(text_x + static_cast<float>(columns_of(row.text, a)) * cell_w_ - scroll_x_, y + text_dy, part.c_str(), c);
+				};
+				size_t at = from;
+				for (const Span& span : *spans) {
+					const size_t s0 = static_cast<size_t>(std::max(0, span.start)), s1 = static_cast<size_t>(std::max(span.start, span.end));
+					if (s1 <= at) continue;
+					if (s0 >= to) break;
+					piece(at, s0, color);
+					Rgba c = color;
+					Rtheme_get_token_color(span.token, &c.r, &c.g, &c.b, &c.a);
+					if (c.a <= 0.0f) c = color; // the theme leaves this kind to the text color
+					piece(std::max(at, s0), s1, c);
+					at = std::max(at, s1);
+				}
+				piece(at, to, color);
+			}
 		}
 		Rdraw_pop_clip_rect(painter);
 	}

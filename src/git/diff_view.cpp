@@ -37,6 +37,27 @@ std::string expand_tabs(std::string_view text, int tab = 4) {
 }
 
 // a new file as a diff that adds all of it (what `git diff` would show once it is tracked)
+// the language name of a file ("TypeScript"), "" when none
+std::string language_of(const std::string& path) {
+	const char* language = Rlanguage_for_file(path.c_str());
+	return language ? language : "";
+}
+
+// the file a header line of a diff names: "diff --git a/x b/y" -> y, "+++ b/y" -> y
+std::string header_file(std::string_view line) {
+	if (line.starts_with("+++ ")) {
+		std::string_view p = line.substr(4);
+		if (p == "/dev/null") return {};
+		if (p.starts_with("b/")) p.remove_prefix(2);
+		return std::string(p);
+	}
+	if (line.starts_with("diff --git ")) {
+		const size_t b = line.rfind(" b/");
+		if (b != std::string_view::npos) return std::string(line.substr(b + 3));
+	}
+	return {};
+}
+
 std::string untracked_diff(const std::string& path, const std::string& content) {
 	int lines = 0;
 	std::string body;
@@ -79,6 +100,8 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 	diff = dm::parse(text);
 	std::vector<LinePane::Row> rows;
 	rows.reserve(diff.lines.size());
+	// syntax colors: the language of the file each line belongs to (from the file headers)
+	uint8_t lang = path.empty() ? 0 : pane->language_id(language_of(path));
 	for (const dm::Line& l : diff.lines) {
 		LinePane::Row row;
 		row.old_no = l.old_no;
@@ -88,6 +111,7 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 		case dm::LineKind::Header:
 			row.text = expand_tabs(l.text);
 			row.tint = LinePane::Tint::Header;
+			if (const std::string file = header_file(l.text); !file.empty()) lang = pane->language_id(language_of(file));
 			break;
 		case dm::LineKind::Hunk:
 			row.text = expand_tabs(l.text);
@@ -101,6 +125,7 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 		case dm::LineKind::Removed:
 		case dm::LineKind::Context:
 			row.text = expand_tabs(l.text.empty() ? std::string_view() : std::string_view(l.text).substr(1));
+			row.lang = lang;
 			if (l.kind == dm::LineKind::Added) {
 				row.tint = LinePane::Tint::Added;
 				row.sign = '+';

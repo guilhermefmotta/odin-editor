@@ -228,12 +228,16 @@ void ConflictView::fill_side(Side side, const std::string& text, bool from_blob)
 	std::vector<LinePane::Row> rows;
 	size_t start = 0;
 	int number = 1;
+	// syntax colors of the file's language
+	const char* language = Rlanguage_for_file(path_.c_str());
+	const uint8_t lang = language ? pane->language_id(language) : 0;
 	while (start <= text.size()) {
 		size_t end = text.find('\n', start);
 		if (end == std::string::npos) end = text.size();
 		LinePane::Row row;
 		row.text = expand_tabs(std::string_view(text).substr(start, end - start));
 		row.new_no = number++;
+		row.lang = lang;
 		rows.push_back(std::move(row));
 		if (end == text.size()) break;
 		start = end + 1;
