@@ -17,6 +17,7 @@
 #include "app/module.hpp"
 #include "claude/agent_view.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/resume_picker.hpp"
 #include "core/raven.hpp"
 
 #include <Raven.h>
@@ -92,6 +93,9 @@ private:
 	void close_view(const std::string& key);
 	void toggle();
 	void stop_selected();
+	// a session from Claude Code's history of any project: an agent tab (or the TUI) in its folder
+	void resume_past(const claude::PastSession& session, bool terminal);
+	std::unique_ptr<claude::ResumePicker> picker_;
 	void attention(const std::string& key);
 	// recomputes working_ from the open sessions' change groups; the explorer and the index follow
 	void update_working();

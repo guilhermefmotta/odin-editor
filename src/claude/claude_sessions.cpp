@@ -131,6 +131,22 @@ void ClaudeSessions::init() {
 	c.add("claude.allow_always", "Claude: Always Allow", "", [answer] { answer(claude::Block::Answer::AlwaysAllowed); });
 	c.add("claude.deny", "Claude: Deny", "", [answer] { answer(claude::Block::Answer::Denied); });
 	c.add("claude.refresh", "Claude: Refresh Sessions", "", [this] { scan_history(); });
+	// every session on this machine, not only this workspace's
+	c.add("claude.resume_any", "Claude: Resume Session from Any Project...", "Mod+Shift+R", [this] {
+		if (!picker_) {
+			claude::ResumePicker::Host host;
+			host.records = [this] { return records_; };
+			host.live_status = [this](const std::string& id) {
+				for (const auto& r : records_) {
+					if (r.claude_id == id && (view_of(r.key) || live_of(r.key))) return r.status;
+				}
+				return Status::Stopped;
+			};
+			host.resume = [this](const claude::PastSession& session, bool terminal) { resume_past(session, terminal); };
+			picker_ = std::make_unique<claude::ResumePicker>(app_, std::move(host));
+		}
+		picker_->open();
+	});
 	c.add("claude.send_file", "Claude: Send Current File to Session", "", [this] {
 		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) send_paths({ doc->path() });
 	});
@@ -329,6 +345,46 @@ void ClaudeSessions::toggle() {
 		return;
 	}
 	new_session(folder);
+}
+
+void ClaudeSessions::resume_past(const claude::PastSession& session, bool terminal) {
+	std::error_code error;
+	if (!fs::is_directory(fs::path(session.cwd), error)) {
+		// the folder moved or was deleted: Claude Code resumes in the folder it is started in
+		if (!confirm(app_.window(), "Resume Claude session",
+			std::format("The folder of this session no longer exists:\n{}\n\nPick another folder to resume it in?", session.cwd)))
+			return;
+		claude::PastSession moved = session;
+		app_.workspace().ask_path(Workspace::Ask::Folder, "Resume the session in", [this, moved](fs::path folder) mutable {
+			moved.cwd = files::generic(folder);
+			resume_past(moved, false);
+		});
+		return;
+	}
+	// the record this editor keeps of it, or a new one
+	SessionRecord* r = nullptr;
+	for (auto& rec : records_) {
+		if (rec.claude_id == session.id) r = &rec;
+	}
+	if (!r) {
+		SessionRecord fresh;
+		fresh.key = "h-" + session.id;
+		fresh.claude_id = session.id;
+		fresh.history = true;
+		records_.push_back(std::move(fresh));
+		r = &records_.back();
+	}
+	r->cwd = session.cwd;
+	r->repo = files::generic(claude::find_repo_root(fs::path(session.cwd)));
+	if (r->title.empty()) r->title = session.title;
+	if (!session.transcript.empty()) r->transcript = session.transcript;
+	r->updated = std::max(r->updated, session.updated);
+	if (!r->started) r->started = session.updated;
+	save();
+	const std::string key = r->key;
+	if (terminal) open_in_terminal(key);
+	else if (SessionRecord* rec = record(key)) open_view(*rec, false);
+	refresh_list();
 }
 
 void ClaudeSessions::stop_selected() {

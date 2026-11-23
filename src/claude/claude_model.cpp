@@ -279,12 +279,120 @@ std::vector<std::string> notify_argv(std::string_view title, std::string_view bo
 //  Claude Code's transcripts
 // ---------------------------------------------------------------------------
 
+fs::path claude_home() {
+	if (const char* home = std::getenv(kHomeEnv); home && *home) return fs::path(home);
+	return files::home() / ".claude";
+}
+
 fs::path projects_dir(const fs::path& repo) {
 	std::string slug = files::generic(repo);
 	for (char& c : slug) {
 		if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
 	}
-	return files::home() / ".claude" / "projects" / slug;
+	return claude_home() / "projects" / slug;
+}
+
+std::string decode_project_folder(std::string_view name, const std::function<bool(const std::string& path)>& is_dir) {
+	// the parts between the dashes (empty ones kept: "a--b" was "a/.b", "a/_b"...)
+	std::vector<std::string> parts;
+	size_t start = 0;
+	while (true) {
+		const size_t dash = name.find('-', start);
+		parts.emplace_back(name.substr(start, dash == std::string_view::npos ? std::string_view::npos : dash - start));
+		if (dash == std::string_view::npos) break;
+		start = dash + 1;
+	}
+	std::string base;
+	size_t i = 0;
+	if (name.size() >= 3 && std::isalpha(static_cast<unsigned char>(name[0])) && name[1] == '-' && name[2] == '-') {
+		base = std::string(1, name[0]) + ":"; // a Windows drive: "C:\" became "C--"
+		parts.erase(parts.begin(), parts.begin() + 2); // "C", "" (the ':' and the '\')
+	} else if (!parts.empty() && parts[0].empty()) {
+		i = 1; // a leading '/'
+	}
+	constexpr const char* kJoins = "-._ ";
+	while (i < parts.size()) {
+		// the longest run of parts from i that is an existing folder
+		bool found = false;
+		for (size_t j = parts.size(); j > i && !found; --j) {
+			for (const char* join = kJoins; *join && !found; ++join) {
+				// an empty part before a word: the joiner was doubled ("a--b" = "a-.b"...): keep it as the joiner
+				std::string component;
+				for (size_t k = i; k < j; ++k) {
+					if (k > i) component += *join;
+					component += parts[k];
+				}
+				if (component.empty()) continue;
+				const std::string candidate = base + "/" + component;
+				if (is_dir(candidate)) {
+					base = candidate;
+					i = j;
+					found = true;
+				}
+				if (j == i + 1) break; // one part: the joiner does not matter
+			}
+		}
+		if (!found) {
+			// nothing on disk matches (a deleted folder): the rest, one folder per part
+			for (; i < parts.size(); ++i) {
+				if (!parts[i].empty()) base += "/" + parts[i];
+			}
+		}
+	}
+	return base.empty() ? "/" : base;
+}
+
+std::string transcript_cwd(std::string_view head) {
+	size_t start = 0;
+	for (int n = 0; n < 50 && start < head.size(); ++n) {
+		size_t end = head.find('\n', start);
+		if (end == std::string_view::npos) end = head.size();
+		const std::string_view line = head.substr(start, end - start);
+		start = end + 1;
+		if (line.find("\"cwd\"") == std::string_view::npos) continue;
+		if (const auto v = Json::parse(line); v && v->is_object()) {
+			const std::string& cwd = (*v)["cwd"].as_string();
+			if (!cwd.empty()) return cwd;
+		}
+	}
+	return {};
+}
+
+std::string relative_time(int64_t now, int64_t then) {
+	if (then <= 0) return "";
+	const int64_t d = std::max<int64_t>(0, now - then);
+	if (d < 60) return "just now";
+	if (d < 3600) return std::format("{} min ago", d / 60);
+	if (d < 86400) return std::format("{} h ago", d / 3600);
+	if (d < 86400 * 30) return std::format("{} d ago", d / 86400);
+	if (d < 86400 * 365) return std::format("{} mo ago", d / (86400 * 30));
+	return std::format("{} y ago", d / (86400 * 365));
+}
+
+int fuzzy_rank(std::string_view query, std::string_view text) {
+	if (query.empty()) return 0;
+	auto lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
+	auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+	int score = 0, run = 0;
+	size_t t = 0;
+	for (size_t q = 0; q < query.size(); ++q) {
+		const char want = lower(query[q]);
+		if (want == ' ') continue; // spaces separate words of the query
+		size_t found = std::string_view::npos;
+		for (size_t k = t; k < text.size(); ++k) {
+			if (lower(text[k]) == want) {
+				found = k;
+				break;
+			}
+		}
+		if (found == std::string_view::npos) return -1;
+		run = found == t && q > 0 ? run + 1 : 0;
+		score += 10 + run * 15;                                   // runs of characters
+		if (found == 0 || !word(text[found - 1])) score += 25;    // starts of words
+		score -= static_cast<int>(std::min<size_t>(found - t, 20)); // gaps cost a little
+		t = found + 1;
+	}
+	return std::max(1, score - static_cast<int>(std::min<size_t>(text.size(), 200) / 20));
 }
 
 namespace {

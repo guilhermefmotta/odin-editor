@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Claude: Resume Session from Any Project" (src/claude/resume_picker.cpp), the
+  content of a modal: every Claude Code session on this machine, newest first.
+  Up / Down move, Enter resumes it as an agent tab, Mod+Enter in a terminal, Esc closes.
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<TextInput Name="resume.filter" Placeholder="Filter by prompt or project..."/>
+	<ListView Name="resume.list" Slot.Fill="1" MinHeight="180"/>
+	<Label Name="resume.path" Class="dim" FontSize="11" Wrap="true">—</Label>
+	<HBox Spacing="8">
+		<Label Name="resume.count" Class="muted" FontSize="11" Slot.VAlign="Center" Slot.Fill="1">Reading sessions...</Label>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter resume · Mod+Enter in terminal · Esc close</Label>
+	</HBox>
+</VBox>

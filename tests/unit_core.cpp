@@ -15,6 +15,7 @@
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
+#include <set>
 #include <string>
 
 namespace {
@@ -494,6 +495,37 @@ void test_semantic_tokens() {
 	CHECK(ed::lsp::decode_semantic_tokens(bad, types, mods, text, false).empty());
 }
 
+void test_claude_history() {
+	using namespace ed::claude;
+	// a fake disk for the decoder
+	const std::set<std::string> dirs = { "/Users", "/Users/me", "/Users/me/dev", "/Users/me/dev/c_custom_editor",
+		"/Users/me/dev/git-crab", "/Users/me/.config", "/Users/me/my app", "C:/Users", "C:/Users/me", "C:/Users/me/dev",
+		"C:/Users/me/dev/financeiro-gestaofinanceira-backend", "/Users/me/dev/site.com" };
+	auto is_dir = [&](const std::string& p) { return dirs.count(p) > 0; };
+	CHECK(decode_project_folder("-Users-me-dev-c-custom-editor", is_dir) == "/Users/me/dev/c_custom_editor");
+	CHECK(decode_project_folder("-Users-me-dev-git-crab", is_dir) == "/Users/me/dev/git-crab");
+	CHECK(decode_project_folder("-Users-me--config", is_dir) == "/Users/me/.config");
+	CHECK(decode_project_folder("-Users-me-my-app", is_dir) == "/Users/me/my app");
+	CHECK(decode_project_folder("-Users-me-dev-site-com", is_dir) == "/Users/me/dev/site.com");
+	CHECK(decode_project_folder("C--Users-me-dev-financeiro-gestaofinanceira-backend", is_dir) == "C:/Users/me/dev/financeiro-gestaofinanceira-backend");
+	// a folder that is gone: one folder per part after what exists
+	CHECK(decode_project_folder("-Users-me-gone-away", is_dir) == "/Users/me/gone/away");
+	// the cwd recorded in the transcript wins over the decoding
+	CHECK(transcript_cwd("{\"type\":\"summary\"}\n{\"type\":\"user\",\"cwd\":\"/Users/me/dev/x\",\"message\":{}}\n") == "/Users/me/dev/x");
+	CHECK(transcript_cwd("{\"type\":\"summary\"}\n").empty());
+	CHECK(relative_time(1000, 990) == "just now");
+	CHECK(relative_time(10000, 10000 - 5 * 60) == "5 min ago");
+	CHECK(relative_time(100000, 100000 - 2 * 3600) == "2 h ago");
+	CHECK(relative_time(10000000, 10000000 - 3 * 86400) == "3 d ago");
+	CHECK(relative_time(100000000, 100000000 - 70 * 86400) == "2 mo ago");
+	CHECK(relative_time(5, 0).empty());
+	CHECK(fuzzy_rank("crab", "fix the git-crab graph") > 0);
+	CHECK(fuzzy_rank("xyz", "git-crab") < 0);
+	CHECK(fuzzy_rank("gc", "git-crab") > fuzzy_rank("gc", "logic"));          // starts of words
+	CHECK(fuzzy_rank("graph", "graph view") > fuzzy_rank("graph", "g r a p h")); // runs
+	CHECK(fuzzy_rank("", "anything") == 0);
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -506,6 +538,7 @@ int main() {
 	test_workspace(dir);
 	test_claude_layout();
 	test_semantic_tokens();
+	test_claude_history();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

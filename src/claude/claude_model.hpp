@@ -74,8 +74,25 @@ std::vector<std::string> launch_argv(const fs::path& settings, std::string_view 
 std::vector<std::string> notify_argv(std::string_view title, std::string_view body);
 
 // ---- Claude Code's own files ----
-// ~/.claude/projects/<cwd with every non-alphanumeric character as '-'>
+// Claude Code's folder: $CUSTOM_EDITOR_CLAUDE_HOME (tests) or ~/.claude (%USERPROFILE%\.claude)
+inline constexpr const char* kHomeEnv = "CUSTOM_EDITOR_CLAUDE_HOME";
+fs::path claude_home();
+// <claude home>/projects/<cwd with every non-alphanumeric character as '-'>
 fs::path projects_dir(const fs::path& repo);
+// The folder a projects/<name> stands for. The name is lossy ('/', '.', '_', ' ',
+// ':' all became '-'), so the path is rebuilt against the disk: at each level the
+// longest run of parts that names an existing folder, joined by '-', '.', '_' or
+// ' ' (tried in that order). "-Users-me-dev-a-b" -> "/Users/me/dev/a-b";
+// "C--Users-me-dev" -> "C:/Users/me/dev". What cannot be matched is appended
+// with '/' between the parts. is_dir answers for the disk (a fake in tests).
+std::string decode_project_folder(std::string_view name, const std::function<bool(const std::string& path)>& is_dir);
+// the working folder recorded in a transcript's first lines ("cwd"), "" when none
+std::string transcript_cwd(std::string_view head);
+// "just now", "5 min ago", "2 h ago", "3 d ago", "4 mo ago", "2 y ago"
+std::string relative_time(int64_t now, int64_t then);
+// fuzzy match of a query in a text, case-insensitive: -1 when the characters are not
+// all there in order; higher for runs, starts of words and earlier matches
+int fuzzy_rank(std::string_view query, std::string_view text);
 struct TranscriptInfo {
 	std::string title;                     // first user prompt
 	std::vector<std::string> edited_files; // file_path of Edit / Write / MultiEdit / NotebookEdit, in order

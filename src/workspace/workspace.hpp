@@ -97,10 +97,12 @@ public:
 
 	void touch_recent(const fs::path& path);
 	const std::vector<std::string>& recents() const { return recents_; }
-private:
-	void set_roots(WorkspaceRoots roots, fs::path file, bool switching);
+
+	// the system's folder / file dialog (async on macOS); done runs on the UI thread with the choice
 	enum class Ask { Folder, OpenFile, SaveFile };
 	void ask_path(Ask kind, const std::string& prompt, std::function<void(fs::path)> done);
+private:
+	void set_roots(WorkspaceRoots roots, fs::path file, bool switching);
 	void load_recents();
 	void save_recents() const;
 	void switch_to_recent();
