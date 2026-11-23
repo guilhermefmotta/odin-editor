@@ -9,6 +9,7 @@
 #include "git/git_model.hpp"
 #include "claude/agent_protocol.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/session_workspace.hpp"
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
 #include "lsp/lsp_util.hpp"
@@ -987,6 +988,62 @@ void test_place_rule(const ed::fs::path& dir) {
 	CHECK(fit_place_detail("api", false, "", 100, measure) == "api \xC2\xB7 main checkout");
 }
 
+// a place lookup for the tests: "repo*" folders are places, "sub" belongs to its parent's
+ed::fs::path fake_place(const ed::fs::path& dir, const ed::fs::path&) {
+	const std::string name = dir.filename().string();
+	if (name.rfind("repo", 0) == 0) return dir;
+	if (name == "sub" && dir.parent_path().filename().string().rfind("repo", 0) == 0) return dir.parent_path();
+	return {};
+}
+
+void test_session_workspace(const ed::fs::path& dir) {
+	using namespace ed::claude;
+	// the start screen: arguments open project mode, none the session picker
+	CHECK(start_mode({}) == StartMode::Picker);
+	CHECK(start_mode({ "--verbose" }) == StartMode::Picker);
+	CHECK(start_mode({ "/home/x/dev/app" }) == StartMode::Project);
+	CHECK(start_mode({ "-v", "C:/work/main.c" }) == StartMode::Project);
+
+	// places: the session's own first, then the touched ones, no duplicates, no removed, no non-git
+	const ed::fs::path home = dir / "home";
+	const ed::fs::path dev = home / "dev";
+	std::error_code error;
+	ed::fs::create_directories(dev / "repoA" / "sub", error);
+	ed::fs::create_directories(dev / "plain", error);
+	auto places = session_places_with(&fake_place, dev / "repoA" / "sub", { dev / "repoB", dev / "notrepo", dev / "repoA", dev / "repoC" },
+		{ dev / "repoC" }, home);
+	CHECK(places.size() == 2);
+	CHECK(places.size() == 2 && places[0] == dev / "repoA" && places[1] == dev / "repoB");
+	// a removed place stays out even when the session runs in it... unless nothing else is left
+	places = session_places_with(&fake_place, dev / "repoA", { dev / "repoB" }, { dev / "repoB" }, home);
+	CHECK(places.size() == 1 && places[0] == dev / "repoA");
+	// a session in a folder that is no repository and touched none: that folder, so the explorer shows something
+	places = session_places_with(&fake_place, dev / "plain", {}, {}, home);
+	CHECK(places.size() == 1 && places[0] == dev / "plain");
+	// ...but never the home folder nor a drive's root
+	CHECK(session_places_with(&fake_place, home, {}, {}, home).empty());
+	CHECK(session_places_with(&fake_place, dev / "plain" / "missing", {}, {}, home).empty());
+	// a session above its repositories (~/dev): only what it touched
+	places = session_places_with(&fake_place, dev, { dev / "repoB" / "sub", dev / "repoA" }, {}, home);
+	CHECK(places.size() == 2 && places[0] == dev / "repoB" && places[1] == dev / "repoA");
+
+	// removed places persist
+	const ed::fs::path removed_file = dir / "sw" / "k.removed";
+	CHECK(save_removed_to(removed_file, { "C:/Users/x/worktrees/a", "/home/x/dev/b" }));
+	const auto removed = load_removed_from(removed_file);
+	CHECK(removed.size() == 2 && removed[0] == ed::fs::path("C:/Users/x/worktrees/a") && removed[1] == ed::fs::path("/home/x/dev/b"));
+	CHECK(load_removed_from(dir / "sw" / "none.removed").empty());
+
+	// a session's workspace file: named by its key (made safe), recognized, and back to the key
+	const ed::fs::path f = session_workspace_file("h-1111-aaaa");
+	CHECK(f.filename() == "h-1111-aaaa.ced-workspace");
+	CHECK(is_session_workspace(f));
+	CHECK(session_key_of(f) == "h-1111-aaaa");
+	CHECK(session_workspace_file("a/b:c").filename() == "a_b_c.ced-workspace");
+	CHECK(!is_session_workspace(dir / "mono.ced-workspace"));
+	CHECK(session_key_of(dir / "mono.ced-workspace").empty());
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1006,6 +1063,7 @@ int main() {
 	test_places(dir);
 	test_place_rule(dir);
 	test_panels(dir);
+	test_session_workspace(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

@@ -10,6 +10,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/session_workspace.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/link_parse.cpp

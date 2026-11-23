@@ -42,6 +42,17 @@ public:
 	void open_workspace_file(const fs::path& file);
 	// several roots in the same workspace
 	void add_folder(const fs::path& path);
+	// several at once (one rescan); the ones already in are skipped. Returns how many joined.
+	size_t add_folders(const std::vector<fs::path>& paths);
+	// A Claude session as the context: the header shows its name instead of the folders'.
+	// Cleared when a project (folder / workspace file that is not a session's) opens.
+	void set_context_label(std::string label);
+	const std::string& context_label() const { return context_label_; }
+	// the last project (a folder or a .ced-workspace that is not a session's) left for a
+	// session: "Back to Project" opens it again
+	const fs::path& last_project() const { return last_project_; }
+	void set_last_project(fs::path project) { last_project_ = std::move(project); }
+	bool back_to_project();
 	void remove_folder(size_t index);
 	bool save_workspace_as(const fs::path& file);
 	// asks for a folder / a workspace file (system dialogs) and opens it
@@ -113,6 +124,8 @@ private:
 
 	WorkspaceRoots roots_;
 	fs::path file_;
+	std::string context_label_;
+	fs::path last_project_;
 	std::vector<fs::path> claude_roots_;
 	std::array<bool, static_cast<size_t>(Scope::Count)> searched_{ true, false };
 	void rebuild_files(); // files() from entries() and the scopes searched

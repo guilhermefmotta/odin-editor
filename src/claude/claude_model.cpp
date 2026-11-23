@@ -147,6 +147,9 @@ void save_records(const fs::path& file, const std::vector<SessionRecord>& record
 			escape(r.cwd), escape(r.model), escape(r.mode));
 		for (const auto& path : r.reviewed) out += "reviewed\t" + escape(path) + "\n";
 	}
+	// a first run: the folder does not exist yet
+	std::error_code error;
+	fs::create_directories(file.parent_path(), error);
 	files::write(file, out);
 }
 

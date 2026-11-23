@@ -2,6 +2,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/session.hpp"
+#include "claude/session_workspace.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
@@ -44,6 +45,7 @@ const fs::path& Workspace::current_root() const {
 }
 
 std::string Workspace::display_name() const {
+	if (!context_label_.empty()) return context_label_;
 	if (roots_.empty()) return "No folder";
 	const size_t projects = roots_.size();
 	if (!file_.empty()) {
@@ -256,6 +258,54 @@ void Workspace::add_folder(const fs::path& path) {
 		absolute.filename().string(), roots_.size());
 }
 
+size_t Workspace::add_folders(const std::vector<fs::path>& paths) {
+	if (paths.empty()) return 0;
+	if (roots_.empty()) {
+		open_folder(paths.front());
+		return add_folders(std::vector<fs::path>(paths.begin() + 1, paths.end())) + 1;
+	}
+	std::vector<fs::path> folders;
+	std::vector<std::string> names;
+	for (const WorkspaceRoot& r : roots_.list()) {
+		folders.push_back(r.path);
+		names.push_back(r.name);
+	}
+	std::error_code error;
+	for (const fs::path& p : paths) {
+		const fs::path absolute = fs::weakly_canonical(p, error);
+		if (error || !fs::is_directory(absolute, error)) continue;
+		if (roots_.root_of(absolute) >= 0 && std::any_of(roots_.list().begin(), roots_.list().end(),
+			[&](const WorkspaceRoot& r) { return files::same_path(r.path, absolute); }))
+			continue;
+		folders.push_back(absolute);
+	}
+	WorkspaceRoots next(folders, names);
+	const size_t added = next.size() - roots_.size();
+	if (added == 0) return 0;
+	set_roots(std::move(next), file_, false);
+	if (!file_.empty()) save_workspace_as(file_);
+	return added;
+}
+
+void Workspace::set_context_label(std::string label) {
+	if (label == context_label_) return;
+	context_label_ = std::move(label);
+	app_.refresh_chrome();
+}
+
+bool Workspace::back_to_project() {
+	if (last_project_.empty()) return false;
+	std::error_code error;
+	if (!fs::exists(last_project_, error)) {
+		app_.status("The last project is gone: {}", files::generic(last_project_));
+		return false;
+	}
+	const fs::path project = last_project_;
+	if (WorkspaceFile::is_workspace_file(project)) open_workspace_file(project);
+	else open_folder(project);
+	return true;
+}
+
 void Workspace::remove_folder(size_t index) {
 	if (index >= roots_.size() || roots_.size() < 2) return;
 	std::vector<fs::path> folders;
@@ -266,6 +316,12 @@ void Workspace::remove_folder(size_t index) {
 		names.push_back(roots_.list()[i].name);
 	}
 	if (folders.empty()) return; // the last folder of the workspace stays
+	// a session's place taken out: it is not added back by itself when the session touches it again
+	if (const std::string key = claude::session_key_of(file_); !key.empty()) {
+		std::vector<fs::path> removed = claude::load_removed(key);
+		removed.push_back(roots_.list()[index].path);
+		claude::save_removed(key, removed);
+	}
 	set_roots(WorkspaceRoots(folders, names), file_, false);
 	if (!file_.empty()) save_workspace_as(file_);
 }
@@ -285,8 +341,11 @@ bool Workspace::save_workspace_as(const fs::path& file) {
 	}
 	const bool renamed = !files::same_path(file_, target);
 	file_ = target;
-	if (renamed) app_.status("Saved the workspace as {}", files::generic(target));
-	touch_recent(target);
+	// a session's workspace is the editor's own bookkeeping: no message, not a recent file
+	if (!claude::is_session_workspace(target)) {
+		if (renamed) app_.status("Saved the workspace as {}", files::generic(target));
+		touch_recent(target);
+	}
 	app_.refresh_chrome();
 	return true;
 }
@@ -299,6 +358,10 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 		claude_roots_.clear();
 		searched_ = { true, false }; // the new workspace's come back with its tabs
 	}
+	// a project left for a session: "Back to Project" returns to it; a project opened: its own name
+	const bool session_now = claude::is_session_workspace(file);
+	if (project_change && !roots_.empty() && !claude::is_session_workspace(file_)) last_project_ = old_key;
+	if (!session_now) context_label_.clear();
 	if (project_change && !roots_.empty()) {
 		// the tabs of the workspace being left are kept for when it is opened again
 		app_.session().save_tabs(old_key);
