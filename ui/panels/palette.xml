@@ -9,6 +9,10 @@
 	<VBox>
 		<HBox Name="pal.header" Spacing="12" Slot.Padding="18,14,14,14">
 			<Image Name="pal.icon" Width="22" Height="22" Slot.VAlign="Center"/>
+			<!-- the mode (Commands, Go to Line, Symbols): a chip, not a character of the query -->
+			<Border Name="pal.mode.box" Class="chip-cyan" Padding="8,3" Slot.VAlign="Center" Visibility="Collapsed">
+				<Label Name="pal.mode" Class="t-cyan" FontSize="12">Commands</Label>
+			</Border>
 			<TextInput Name="pal.input" Placeholder="Search files by name" Slot.Fill="1" Metric.ControlHeight="34"/>
 			<Border Class="chip" Padding="8,3" Slot.VAlign="Center"><Label FontSize="11" Class="muted">ESC</Label></Border>
 		</HBox>

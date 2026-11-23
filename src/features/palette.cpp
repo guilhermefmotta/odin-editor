@@ -31,7 +31,7 @@ constexpr const char* kRowXml = R"(
 		<Border Name="r.icobox" Class="chip" Padding="7" Slot.VAlign="Center"><Image Name="r.icon" Width="18" Height="18"/></Border>
 		<VBox Slot.Fill="1" Slot.VAlign="Center" Spacing="2">
 			<HBox Spacing="8">
-				<Label Name="r.name" Markdown="true" Slot.VAlign="Center"/>
+				<Label Name="r.name" Markdown="true" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
 				<Border Name="r.badgebox" Class="chip-violet" Padding="5,0" Slot.VAlign="Center"><Label Name="r.badge" FontSize="10" Class="t-amber"/></Border>
 				<Border Name="r.langbox" Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="r.lang" FontSize="10" Class="muted"/></Border>
 			</HBox>
@@ -68,7 +68,13 @@ std::string highlighted(const std::string& name, const std::vector<int>& matched
 				++m;
 				++end;
 			}
-			out += "**" + escape_markdown(std::string_view(name).substr(i, end - i)) + "**";
+			// a bold run never starts or ends with a space ("** Resume**" would be literal stars)
+			size_t a = i, b = end;
+			while (a < b && name[a] == ' ') ++a;
+			while (b > a && name[b - 1] == ' ') --b;
+			out += escape_markdown(std::string_view(name).substr(i, a - i));
+			if (b > a) out += "**" + escape_markdown(std::string_view(name).substr(a, b - a)) + "**";
+			out += escape_markdown(std::string_view(name).substr(b, end - b));
 			i = end;
 		} else {
 			size_t end = i + 1;
@@ -237,6 +243,8 @@ bool Palette::build() {
 		Rwidget_set_event_callback(row.box, &Palette::on_row_event, this);
 		set_visible(row.box, false);
 	}
+	mode_box_ = find_widget(root_, "pal.mode.box");
+	mode_label_ = find_widget(root_, "pal.mode");
 	Rtext_input_set_changed_callback(input_, &Palette::on_changed, this);
 	Rwidget_set_event_callback(input_, &Palette::on_input_event, this);
 	return true;
@@ -260,8 +268,20 @@ bool Palette::is_open() const { return open_ && root_ != R_INVALID_ID && Rpopup_
 
 void Palette::open(std::string_view prefix) {
 	if (!build()) return;
-	const std::string text(prefix);
+	std::string text(prefix);
+	// ">", ":" and "@" choose the mode, shown as a chip: deleting the query keeps it
+	mode_ = Mode::Files;
+	if (!text.empty()) {
+		const Mode m = mode_of_prefix(text[0]);
+		if (m != Mode::Files) {
+			mode_ = m;
+			text.erase(0, 1);
+		}
+	}
+	show_mode();
+	setting_text_ = true;
 	Rtext_input_set_text(input_, text.c_str());
+	setting_text_ = false;
 	selected_ = 0;
 	place();
 	Rwidget_focus(input_);
@@ -290,22 +310,36 @@ std::string Palette::query_text() const {
 	return text ? text : "";
 }
 
-Palette::Mode Palette::mode_of(const std::string& text) const {
-	if (!text.empty()) {
-		if (text[0] == '>') return Mode::Commands;
-		if (text[0] == ':') return Mode::Line;
-		if (text[0] == '@') return Mode::Symbols;
-	}
+Palette::Mode Palette::mode_of_prefix(char c) {
+	if (c == '>') return Mode::Commands;
+	if (c == ':') return Mode::Line;
+	if (c == '@') return Mode::Symbols;
 	return Mode::Files;
+}
+
+Palette::Mode Palette::mode_of(const std::string&) const { return mode_; }
+
+void Palette::show_mode() {
+	static const char* const names[] = { "", "Commands", "Go to Line", "Symbols" };
+	const bool shown = mode_ != Mode::Files;
+	set_visible(mode_box_, shown);
+	if (shown) set_text(mode_label_, names[static_cast<int>(mode_)]);
+	if (input_ != R_INVALID_ID) {
+		const char* hint = mode_ == Mode::Commands ? "Type a command (Backspace on empty: files)"
+			: mode_ == Mode::Line ? "Line number (:line or line:column)"
+			: mode_ == Mode::Symbols ? "Symbol in this file"
+			: "Search files by name (> commands, : line, @ symbols)";
+		Rwidget_set_attribute(input_, "Placeholder", hint);
+	}
 }
 
 void Palette::update() {
 	const std::string text = query_text();
-	switch (mode_of(text)) {
+	switch (mode_) {
 	case Mode::Files: update_files(text); break;
-	case Mode::Commands: update_commands(text.substr(1)); break;
-	case Mode::Line: update_line(text.substr(1)); break;
-	case Mode::Symbols: update_symbols(text.substr(1)); break;
+	case Mode::Commands: update_commands(text); break;
+	case Mode::Line: update_line(text); break;
+	case Mode::Symbols: update_symbols(text); break;
 	}
 }
 
@@ -602,7 +636,19 @@ void Palette::accept(bool keep_open) {
 
 void Palette::on_changed(Rid, const char*, void* user_data) {
 	auto* self = static_cast<Palette*>(user_data);
-	if (!self->open_) return;
+	if (!self->open_ || self->setting_text_) return;
+	// ">", ":" or "@" typed first in the file search: that mode, as a chip
+	if (self->mode_ == Mode::Files) {
+		const std::string text = self->query_text();
+		if (!text.empty() && mode_of_prefix(text[0]) != Mode::Files) {
+			self->mode_ = mode_of_prefix(text[0]);
+			++self->generation_; // a file search still running must not fill the list
+			self->show_mode();
+			self->setting_text_ = true;
+			Rtext_input_set_text(self->input_, text.substr(1).c_str());
+			self->setting_text_ = false;
+		}
+	}
 	self->selected_ = 0;
 	self->update();
 }
@@ -619,6 +665,17 @@ int Palette::on_input_event(Rid, const REvent* event, void* user_data) {
 	case R_KEY_KP_ENTER: self->accept(false); return R_TRUE;
 	case R_KEY_TAB: self->accept(true); return R_TRUE;
 	case R_KEY_ESCAPE: self->close(); return R_TRUE;
+	case R_KEY_BACKSPACE:
+		// on an empty query: back from a mode to the file search
+		if (self->mode_ != Mode::Files && self->query_text().empty()) {
+			self->mode_ = Mode::Files;
+			++self->generation_;
+			self->show_mode();
+			self->selected_ = 0;
+			self->update();
+			return R_TRUE;
+		}
+		return R_FALSE;
 	default: return R_FALSE;
 	}
 }

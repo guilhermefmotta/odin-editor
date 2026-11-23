@@ -74,6 +74,11 @@ private:
 	void place();
 	std::string query_text() const;
 	Mode mode_of(const std::string& text) const;
+	static Mode mode_of_prefix(char c);
+	void show_mode();
+	Mode mode_ = Mode::Files; // shown as a chip beside the query, not typed into it
+	bool setting_text_ = false;
+	Rid mode_box_ = R_INVALID_ID, mode_label_ = R_INVALID_ID;
 
 	static void on_changed(Rid input, const char* text, void* user_data);
 	static int on_input_event(Rid input, const REvent* event, void* user_data);
