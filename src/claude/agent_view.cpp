@@ -635,18 +635,40 @@ void AgentView::refresh_changes() {
 	auto cache = toplevels_;
 	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache] {
 		auto groups = std::make_shared<std::vector<ChangeGroup>>();
-		// the session's own repository, limited to its folder (a project of a monorepo)
-		ChangeGroup own;
-		own.root = own_root;
-		own.own = true;
-		own.base = own_base;
-		own.name = own_root.filename().string();
-		own.files = changes_since(cwd, own_root, own_base, own.error);
-		own.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, own_root).out);
-		for (ReviewFile& f : own.files) {
-			if (const auto it = edits->find(files::generic(own_root / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
+		// a base that exists: the recorded one, else where HEAD was when the session started,
+		// else HEAD, else the empty tree (a repository with no commit yet)
+		auto usable_base = [&](const fs::path& root, std::string base) {
+			auto exists = [&](const std::string& rev) {
+				const ProcessResult r = Process::run({ "git", "rev-parse", "--verify", "-q", rev + "^{commit}" }, root);
+				return r.started && r.exit_code == 0;
+			};
+			if (!base.empty() && exists(base)) return base;
+			if (started > 0) {
+				std::string before = trimmed(Process::run({ "git", "rev-list", "-1", std::format("--before=@{}", started), "HEAD" }, root).out);
+				if (!before.empty()) return before;
+			}
+			if (exists("HEAD")) return std::string("HEAD");
+			return std::string("4b825dc642cb6eb9a060e54bf8d69288fbee4904"); // git's empty tree
+		};
+		// the session's own repository, limited to its folder (a project of a monorepo). A folder
+		// that is no repository (Claude started in ~/dev, above several repos) has none: what it
+		// touched is grouped by repository below. (git diff outside a repository compares paths
+		// instead: "Could not access 'HEAD'".)
+		const fs::path own_top = toplevel_of(cwd);
+		if (!own_top.empty()) {
+			ChangeGroup own;
+			own.root = own_top;
+			own.own = true;
+			own.base = usable_base(own_top, own_base);
+			own.name = own_top.filename().string();
+			own.files = changes_since(cwd, own_top, own.base, own.error);
+			own.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, own_top).out);
+			for (ReviewFile& f : own.files) {
+				if (const auto it = edits->find(files::generic(own_top / fs::path(f.path))); it != edits->end()) f.claude_edits = it->second;
+			}
+			groups->push_back(std::move(own));
 		}
-		groups->push_back(std::move(own));
+		(void)own_root;
 		// the rest: other repositories, worktrees, files outside git
 		auto resolve = [&](const fs::path& dir) {
 			const std::string key = files::generic(dir);
@@ -660,7 +682,7 @@ void AgentView::refresh_changes() {
 			return root;
 		};
 		for (const TouchedGroup& t : group_by_root(touched, resolve)) {
-			if (!t.root.empty() && files::same_path(t.root, own_root)) continue; // the group above
+			if (!t.root.empty() && !own_top.empty() && files::same_path(t.root, own_top)) continue; // the group above
 			ChangeGroup g;
 			g.root = t.root;
 			if (t.root.empty()) {
@@ -676,8 +698,7 @@ void AgentView::refresh_changes() {
 				continue;
 			}
 			// where HEAD was when the session started (a branch made during it: its branch point)
-			if (started > 0) g.base = trimmed(Process::run({ "git", "rev-list", "-1", std::format("--before=@{}", started), "HEAD" }, t.root).out);
-			if (g.base.empty()) g.base = "HEAD";
+			g.base = usable_base(t.root, std::string());
 			g.branch = trimmed(Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD" }, t.root).out);
 			// a worktree: its git folder is not the repository's common one
 			const std::string git_dir = trimmed(Process::run({ "git", "rev-parse", "--absolute-git-dir" }, t.root).out);
