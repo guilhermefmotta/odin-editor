@@ -42,6 +42,15 @@ public:
 	// the AI SESSIONS section again (the projects the sessions work in changed)
 	void refresh_claude();
 
+	// Sections other modules add (external panels): `content` under a header row with
+	// the title, a count and the chevron; placed above OUTLINE / SYMBOLS, collapsible and
+	// resizable like the others. `toggle_command`: what the header click runs.
+	void add_section(const std::string& id, const std::string& title, Rid content, const std::string& toggle_command);
+	void remove_section(const std::string& id);
+	void set_section_count(const std::string& id, const std::string& count);
+	void set_section_collapsed(const std::string& id, bool collapsed);
+	bool section_collapsed(const std::string& id) const;
+
 	// collapsed flags and sizes of the sections, for the session file ("c0,h0;c1,h1;c2,h2")
 	std::string sections_state() const;
 	void apply_sections_state(std::string_view state);
@@ -86,6 +95,14 @@ private:
 		{ "ai", "AI SESSIONS", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
 		{ "outline", "OUTLINE / SYMBOLS" },
 	} };
+	struct ExtraSection {
+		std::string id, title, count;
+		Rid pane = R_INVALID_ID, strip_head = R_INVALID_ID, label = R_INVALID_ID, label2 = R_INVALID_ID;
+		Rid count_label = R_INVALID_ID, count_label2 = R_INVALID_ID;
+		bool collapsed = false;
+	};
+	std::vector<ExtraSection> extras_;
+	ExtraSection* extra(const std::string& id);
 	Rid splitter_ = R_INVALID_ID, strip_ = R_INVALID_ID;
 	Rid filter_ = R_INVALID_ID, root_label_ = R_INVALID_ID, branch_label_ = R_INVALID_ID;
 	Rid menu_ = R_INVALID_ID, ai_menu_ = R_INVALID_ID;

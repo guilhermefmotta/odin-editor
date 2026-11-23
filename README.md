@@ -153,6 +153,61 @@ languages = ["c", "cpp"]
 `Mod+,` opens the file (it is created with these defaults the first time). The session
 and recent files live in the same folder.
 
+## External panels
+
+A program writes a JSON file; the editor shows it as a collapsible section of the
+explorer sidebar and runs a command when you click one of its actions. The editor
+never interprets ids or labels.
+
+```toml
+[[panels]]
+id = "esteira"
+title = "Esteira"
+source = "C:/Users/me/dev/docs/metricas/esteira-estado.json"
+action = ["node", "C:/Users/me/.claude/scripts/esteira-acao.js"]   # + <action.id> <item.id>
+shortcut = "Mod+Shift+E"   # optional: toggles the section
+```
+
+The file (format version 1; only `version`, `items[].id`, `items[].label`, `items[].state`
+are required, unknown fields are ignored):
+
+```json
+{ "version": 1, "title": "Esteira", "generated_at": "2026-11-23T14:02:11Z",
+  "items": [ { "id": "opaque", "label": "main text", "subtitle": "second line", "detail": "status",
+               "state": "attention", "message": "what is expected of you",
+               "actions": [ { "id": "decide", "label": "Decide" } ],
+               "files": [ { "label": "X.java", "path": "C:/abs/X.java", "line": 212, "line_end": 230 } ],
+               "scope_paths": [ "C:/abs/work-folder" ],
+               "link": { "label": "MR 412", "url": "https://..." }, "updated_at": "..." } ],
+  "footer": { "label": "done today: 2", "entries": [ { "label": "13:40 ...", "path": "C:/abs/e.md" } ] } }
+```
+
+- `state`: attention, error, running, idle, done (shown in that order). The section header
+  counts `attention`; the status bar sums them across panels (click: the next one).
+- The file is watched (kqueue / inotify / ReadDirectoryChangesW on its folder, so a writer's
+  temporary + rename is seen), read on a worker 200 ms after the last change, and the section
+  is redrawn only when the text changed. A missing file shows "No state".
+- An action runs `action` + `<action.id> <item.id>` as separate arguments (no shell), in
+  `scope_paths[0]`, off the UI thread, its button disabled meanwhile:
+  exit 0: a toast with the last line of stdout; exit 3: the Claude agent tab working in
+  `scope_paths[0]` (a live one, else a new session) gets stdout in its prompt, not sent;
+  any other exit: an error toast with stderr and "View output".
+- Selecting an item narrows the Changes of the agent tabs to the groups of its `scope_paths`.
+- Commands: `panels.toggle.<id>`, `panels.refresh`, `panels.next_attention`.
+
+### Claude Code integration
+
+The "Claude" panel shows Claude Code sessions that ended (done) or wait for you
+(attention), from a Claude Code plugin the editor ships. "Claude: Install Integration"
+(offered once at a first start when `claude` is on PATH) writes a local marketplace in
+`<config>/claude-plugin/` and runs `claude plugin marketplace add <that folder>` and
+`claude plugin install custom-editor-events@custom-editor`; "Claude: Uninstall Integration"
+runs `claude plugin uninstall` and `claude plugin marketplace remove` (when the editor added
+it). The editor never edits `~/.claude/settings.json` itself. The plugin's hooks (Stop,
+SubagentStop, Notification; a POSIX sh script, a PowerShell script on Windows, both exit 0)
+append one JSON line per call to `<config>/claude-events.jsonl`. `[claude] integration_panel =
+false` hides the panel.
+
 ## Architecture
 
 ```

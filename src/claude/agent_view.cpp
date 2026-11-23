@@ -267,8 +267,8 @@ void AgentView::show() {
 		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) tabs = docs.pane(i).tabs;
 	}
 	const SessionRecord* r = host_.record(key_);
-	// a ticket's worktree names the tab ("CLOUD-41111 · integracao"): many tickets stay findable
-	std::string title = ticket_title(session_->cwd());
+	// a session in a folder that is no workspace root (a worktree, a subproject) is named after it
+	std::string title = folder_title(session_->cwd(), workspace_root_paths());
 	if (title.empty()) title = r && !r->title.empty() ? r->title : session_->conversation().title();
 	if (title.empty()) title = "Claude";
 	if (title.size() > 28) {
@@ -293,6 +293,15 @@ void AgentView::focus_composer() {
 void AgentView::start_now() {
 	session_->start();
 	update_header();
+}
+
+void AgentView::set_composer_text(const std::string& text) {
+	if (composer_ == R_INVALID_ID) return;
+	Rtext_editor_set_text(composer_, text.c_str());
+	const int lines = Rtext_editor_get_line_count(composer_);
+	const char* last = Rtext_editor_get_line(composer_, lines - 1);
+	Rtext_editor_set_cursor(composer_, lines - 1, last ? static_cast<int>(std::string_view(last).size()) : 0);
+	focus_composer();
 }
 
 void AgentView::insert_mention(const std::string& text) {
@@ -383,8 +392,8 @@ void AgentView::update_header() {
 	if (!valid()) return;
 	const SessionRecord* r = host_.record(key_);
 	std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
-	if (const std::string ticket = ticket_title(session_->cwd()); !ticket.empty())
-		title = title.empty() ? ticket : ticket + "  \xE2\x80\x94  " + title; // "CLOUD-41111 · integracao — first prompt"
+	if (const std::string folder = folder_title(session_->cwd(), workspace_root_paths()); !folder.empty())
+		title = title.empty() ? folder : folder + "  \xE2\x80\x94  " + title; // "integracao — first prompt"
 	set_text(title_, title.empty() ? std::string("New session") : shorten(title, 72));
 	const fs::path cwd = session_->cwd();
 	std::string where = files::generic(cwd);
@@ -652,6 +661,12 @@ std::vector<ReviewFile> changes_since(const fs::path& cwd, const fs::path& root,
 
 } // namespace
 
+std::vector<fs::path> AgentView::workspace_root_paths() const {
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
+	return roots;
+}
+
 bool AgentView::in_workspace(const fs::path& root) const { return app_.workspace().roots().root_of(root) >= 0; }
 
 std::string AgentView::review_key(const ChangeGroup& group, const ReviewFile& file) const {
@@ -878,9 +893,34 @@ void AgentView::update_files() {
 	set_class(tests_button_, "active", skip_tests);
 	size_t tests_hidden = 0;
 	auto hidden = [&](const ReviewFile& f) { return skip_tests && is_test_path(f.path); };
+	// a panel item selected elsewhere narrows the groups to its folders
+	auto under = [](const std::string& path, const std::string& dir) {
+		return path.size() >= dir.size() && files::same_path(fs::path(path.substr(0, dir.size())), fs::path(dir)) &&
+			(path.size() == dir.size() || path[dir.size()] == '/');
+	};
+	auto in_scope = [&](const ChangeGroup& g) {
+		if (scope_filter_.empty()) return true;
+		for (const fs::path& scope : scope_filter_) {
+			const std::string sp = files::generic(scope);
+			if (!g.root.empty()) {
+				const std::string root = files::generic(g.root);
+				if (under(sp, root) || under(root, sp)) return true;
+			} else {
+				for (const ReviewFile& f : g.files) {
+					if (under(f.path, sp)) return true;
+				}
+			}
+		}
+		return false;
+	};
+	size_t scoped_out = 0;
 	for (size_t gi = 0; gi < groups_.size(); ++gi) {
 		const ChangeGroup& g = groups_[gi];
 		if (g.files.empty() && !g.own && g.root.empty()) continue;
+		if (!in_scope(g)) {
+			++scoped_out;
+			continue;
+		}
 		const bool collapsed = collapsed_groups_.count(files::generic(g.root)) > 0;
 		int g_added = 0, g_removed = 0;
 		for (const ReviewFile& f : g.files) {
@@ -989,6 +1029,15 @@ void AgentView::update_files() {
 			: std::format("+{} −{} · {} by Claude · {}/{} reviewed{}{}", added, removed, by_claude, reviewed, total,
 				groups_.size() > 1 ? std::format(" · {} places", groups_.size()) : std::string(),
 				tests_hidden ? std::format(" · {} test{} hidden", tests_hidden, tests_hidden == 1 ? "" : "s") : std::string()));
+	if (!scope_filter_.empty())
+		set_text(files_stats_, std::format("Only the selected panel item's folders ({} other place{} hidden) · ", scoped_out, scoped_out == 1 ? "" : "s") +
+			std::string(Rlabel_get_text(files_stats_) ? Rlabel_get_text(files_stats_) : ""));
+}
+
+void AgentView::set_scope_filter(std::vector<fs::path> scope) {
+	if (scope == scope_filter_) return;
+	scope_filter_ = std::move(scope);
+	update_files();
 }
 
 void AgentView::show_diff(size_t group, const std::string& path) {

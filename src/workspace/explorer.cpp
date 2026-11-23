@@ -422,6 +422,15 @@ void Explorer::update_headers() {
 		set_text(app_.widget(std::format("sec.{}.count", s.id).c_str()), s.count);
 		set_text(app_.widget(std::format("sec.{}.count2", s.id).c_str()), s.count);
 	}
+	for (ExtraSection& x : extras_) {
+		any_open = any_open || !x.collapsed;
+		set_visible(x.pane, !x.collapsed);
+		set_visible(x.strip_head, x.collapsed);
+		set_text(x.label, std::format("\xE2\x96\xBC  {}", x.title));
+		set_text(x.label2, std::format("\xE2\x96\xB6  {}", x.title));
+		set_text(x.count_label, x.count);
+		set_text(x.count_label2, x.count);
+	}
 	// every section collapsed: the strip of headers is all there is
 	set_visible(splitter_, any_open);
 	for (const SectionUi& s : sections_) {
@@ -444,6 +453,103 @@ void Explorer::set_searched(int scope, bool included) {
 		? std::format("{} {} search.", sections_[static_cast<size_t>(scope == 0 ? kFiles : kAi)].title, included ? "is in" : "is out of")
 		: std::string(Workspace::kNothingSearched);
 	app_.status("{}", message);
+}
+
+Explorer::ExtraSection* Explorer::extra(const std::string& id) {
+	for (ExtraSection& x : extras_) {
+		if (x.id == id) return &x;
+	}
+	return nullptr;
+}
+
+void Explorer::add_section(const std::string& id, const std::string& title, Rid content, const std::string& toggle_command) {
+	if (splitter_ == R_INVALID_ID || strip_ == R_INVALID_ID || extra(id)) return;
+	auto escape = [](const std::string& text) {
+		std::string out;
+		for (char c : text) {
+			if (c == '&') out += "&amp;";
+			else if (c == '<') out += "&lt;";
+			else if (c == '>') out += "&gt;";
+			else if (c == '"') out += "&quot;";
+			else out += c;
+		}
+		return out;
+	};
+	const std::string command = escape(toggle_command);
+	const std::string pane_xml = std::format(
+		R"(<VBox Slot.Fill="2">
+			<HBox Spacing="4" Slot.Padding="6,6,10,2">
+				<Button Style="Flat" OnClicked="{}" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="x.label" Class="section"/></Button>
+				<Label Name="x.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+			</HBox>
+		</VBox>)", command);
+	const std::string strip_xml = std::format(
+		R"(<HBox Spacing="4" Slot.Padding="6,4,10,2" Visibility="Collapsed">
+			<Button Style="Flat" OnClicked="{}" Slot.Fill="1" Tooltip="Expand"><Label Name="x.label" Class="section"/></Button>
+			<Label Name="x.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+		</HBox>)", command);
+	ExtraSection x;
+	x.id = id;
+	x.title = title;
+	x.pane = Rwidget_create_from_xml(pane_xml.c_str(), pane_xml.size());
+	x.strip_head = Rwidget_create_from_xml(strip_xml.c_str(), strip_xml.size());
+	if (x.pane == R_INVALID_ID || x.strip_head == R_INVALID_ID) return;
+	x.label = Rwidget_find(x.pane, "x.label");
+	x.count_label = Rwidget_find(x.pane, "x.count");
+	x.label2 = Rwidget_find(x.strip_head, "x.label");
+	x.count_label2 = Rwidget_find(x.strip_head, "x.count");
+	Rwidget_add_child(x.pane, content);
+	Rslot_set_fill(content, 1.0f);
+	// above OUTLINE / SYMBOLS, after the other panels
+	const int outline_index = [&] {
+		for (int i = 0; i < Rwidget_get_child_count(splitter_); ++i) {
+			if (Rwidget_get_child(splitter_, i) == sections_[kOutline].pane) return i;
+		}
+		return Rwidget_get_child_count(splitter_);
+	}();
+	Rwidget_insert_child(splitter_, x.pane, outline_index);
+	const int strip_index = [&] {
+		for (int i = 0; i < Rwidget_get_child_count(strip_); ++i) {
+			if (Rwidget_get_child(strip_, i) == sections_[kOutline].strip_head) return i;
+		}
+		return Rwidget_get_child_count(strip_);
+	}();
+	Rwidget_insert_child(strip_, x.strip_head, strip_index);
+	extras_.push_back(std::move(x));
+	update_headers();
+}
+
+void Explorer::remove_section(const std::string& id) {
+	for (auto it = extras_.begin(); it != extras_.end(); ++it) {
+		if (it->id != id) continue;
+		if (Rwidget_is_valid(it->pane)) Rwidget_destroy(it->pane);
+		if (Rwidget_is_valid(it->strip_head)) Rwidget_destroy(it->strip_head);
+		extras_.erase(it);
+		update_headers();
+		return;
+	}
+}
+
+void Explorer::set_section_count(const std::string& id, const std::string& count) {
+	if (ExtraSection* x = extra(id); x && x->count != count) {
+		x->count = count;
+		set_text(x->count_label, count);
+		set_text(x->count_label2, count);
+	}
+}
+
+void Explorer::set_section_collapsed(const std::string& id, bool collapsed) {
+	if (ExtraSection* x = extra(id); x && x->collapsed != collapsed) {
+		x->collapsed = collapsed;
+		update_headers();
+	}
+}
+
+bool Explorer::section_collapsed(const std::string& id) const {
+	for (const ExtraSection& x : extras_) {
+		if (x.id == id) return x.collapsed;
+	}
+	return true;
 }
 
 std::string Explorer::sections_state() const {

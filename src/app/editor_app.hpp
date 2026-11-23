@@ -34,6 +34,8 @@ class ClaudeSessions;
 class LspManager;
 class Debugger;
 class Session;
+class ExternalPanels;
+class Toast;
 
 class EditorApp {
 public:
@@ -67,6 +69,8 @@ public:
 	LspManager& lsp() { return *lsp_; }
 	Debugger& debugger() { return *debugger_; }
 	Session& session() { return *session_; }
+	ExternalPanels& panels() { return *panels_; }
+	Toast& toast() { return *toast_; }
 
 	// a widget of the window by name (reports a missing one)
 	Rid widget(const char* name) const;
@@ -120,6 +124,8 @@ private:
 	std::unique_ptr<LspManager> lsp_;
 	std::unique_ptr<Debugger> debugger_;
 	std::unique_ptr<Session> session_;
+	std::unique_ptr<ExternalPanels> panels_;
+	std::unique_ptr<Toast> toast_;
 };
 
 } // namespace ed

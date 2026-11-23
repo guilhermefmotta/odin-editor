@@ -20,6 +20,13 @@ struct LspServerConfig {
 	int priority = 0;
 };
 
+// [[panels]]: a section of the sidebar drawn from a JSON file another program writes,
+// and the command its actions run (+ <action id> <item id>)
+struct PanelConfig {
+	std::string id, title, source, shortcut;
+	std::vector<std::string> action;
+};
+
 struct Config {
 	int tab_size = 4;
 	bool use_spaces = false;
@@ -39,6 +46,9 @@ struct Config {
 	std::vector<std::string> review_base_branches = { "origin/master", "origin/main", "origin/develop",
 		"origin/projeto-financeiro-develop", "origin/release/*", "origin/HEAD" };
 	std::vector<LspServerConfig> lsp_servers;
+	std::vector<PanelConfig> panels;
+	// [claude] integration_panel: the "Claude" panel fed by the editor's Claude Code plugin
+	bool claude_integration_panel = true;
 
 	void load_file(const fs::path& path); // lays the file over the current values
 	static fs::path user_file();

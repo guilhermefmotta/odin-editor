@@ -9,6 +9,7 @@
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
+#include "core/toast.hpp"
 #include "debug/debugger.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -18,6 +19,7 @@
 #include "features/palette.hpp"
 #include "git/git.hpp"
 #include "lsp/lsp_manager.hpp"
+#include "panels/panels.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
@@ -182,6 +184,7 @@ void EditorApp::on_frame(double, void* user_data) {
 	if (active && !app->window_active_) {
 		app->docs_->reload_changed();
 		app->git_->refresh();
+		if (app->panels_) app->panels_->refresh_all(); // panels whose folder could not be watched
 	}
 	app->window_active_ = active;
 }
@@ -308,9 +311,11 @@ int EditorApp::run(int argc, char** argv) {
 	lsp_ = std::make_unique<LspManager>(*this);
 	debugger_ = std::make_unique<Debugger>(*this);
 	session_ = std::make_unique<Session>(*this);
+	panels_ = std::make_unique<ExternalPanels>(*this);
+	toast_ = std::make_unique<Toast>(*this);
 	modules_ = { layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), session_.get() };
+		lsp_.get(), debugger_.get(), session_.get(), panels_.get() };
 
 	register_commands();
 	for (Module* module : modules_) module->init();

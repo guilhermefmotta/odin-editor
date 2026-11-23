@@ -48,6 +48,13 @@ public:
 	// the repository one of them is in (a project of a monorepo)
 	bool in_workspace(const std::string& repo, const std::string& cwd) const;
 	void workspace_changed(bool switched);
+	// the agent tab running in `cwd` (a live one is reused, else a new session there)
+	// with `text` in its prompt, not sent: an external panel's action asked for a conversation
+	void prompt_in(const fs::path& cwd, const std::string& text);
+	// shows the tab of Claude Code session `claude_id` (resuming it when no tab has it)
+	void focus_session(const std::string& claude_id, const fs::path& cwd);
+	// the Changes of every agent tab show only the groups of these folders (empty: all)
+	void set_changes_scope(const std::vector<fs::path>& scope);
 
 	// What the sessions of this workspace work in outside its roots, for the
 	// explorer's "Claude" group: worktrees (of the workspace's repositories or
@@ -122,6 +129,7 @@ private:
 	fs::path dir_; // ~/.config/custom_editor/claude
 	std::vector<claude::SessionRecord> records_;
 	std::vector<std::unique_ptr<claude::AgentView>> views_;
+	std::vector<fs::path> changes_scope_; // an external panel item's folders
 	std::vector<Live> live_;
 	std::string selected_key_;
 	int counter_ = 0;

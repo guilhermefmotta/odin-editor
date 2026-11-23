@@ -114,9 +114,9 @@ std::vector<ReviewFile> parse_changes(std::string_view name_status, std::string_
 // adds the line counts of `git diff --numstat -z` to the files (untracked ones are counted by the caller)
 void apply_numstat(std::vector<ReviewFile>& files, std::string_view numstat);
 // both from one `git diff --raw --numstat --no-renames -z` (+ `ls-files --others -z`)
-// "CLOUD-41111 · integracao" for a session in .../CLOUD-41111-integracao or .../CLOUD-41111/integracao
-// (a ticket's worktree); "" when no folder of the path names a ticket
-std::string ticket_title(const fs::path& cwd);
+// the name of a session's folder for its tab when it is not a root of the workspace
+// (a worktree, a subproject): "" for a workspace root, whose sessions keep their prompt
+std::string folder_title(const fs::path& cwd, const std::vector<fs::path>& workspace_roots);
 // a test file (test/, tests/, __tests__/, src/test/, *Test.java, *.spec.ts, *_test.go...)
 bool is_test_path(std::string_view path);
 // untracked entries that are no files of the repository's own: nested repositories /

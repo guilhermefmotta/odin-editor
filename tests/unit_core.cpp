@@ -12,10 +12,12 @@
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
 #include "lsp/lsp_util.hpp"
+#include "panels/panel_model.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -666,11 +668,10 @@ void commit_line(const ed::fs::path& dir, const std::string& file, const std::st
 void test_review(const ed::fs::path& dir) {
 	using namespace ed::claude;
 	// tab titles of a ticket's worktree
-	CHECK(ticket_title("/w/worktrees/CLOUD-41111-integracao") == "CLOUD-41111 \xC2\xB7 integracao");
-	CHECK(ticket_title("/w/worktrees/CLOUD-41111/integracao") == "CLOUD-41111 \xC2\xB7 integracao");
-	CHECK(ticket_title("C:/Users/g/worktrees/fin-frontend/CLOUD-48171-frontend/src") == "CLOUD-48171 \xC2\xB7 frontend");
-	CHECK(ticket_title("/home/me/dev/git-crab").empty());
-	CHECK(ticket_title("/w/cloud-1-x").empty()); // lower case: no ticket
+	CHECK(folder_title("/w/worktrees/CLOUD-41111-integracao", { "/w/api" }) == "CLOUD-41111-integracao");
+	CHECK(folder_title("/w/api/", { "/w/api" }).empty()); // the workspace root: the prompt names it
+	CHECK(folder_title("C:/Users/g/worktrees/front/x", { "C:/Users/g/dev" }) == "x");
+	CHECK(folder_title("/home/me/dev/git-crab", {}) == "git-crab");
 	// test files
 	CHECK(is_test_path("src/test/java/a/FooTest.java"));
 	CHECK(is_test_path("app/FooTests.java") && is_test_path("app/FooIT.java"));
@@ -743,6 +744,87 @@ void test_review(const ed::fs::path& dir) {
 	CHECK(list.size() == 1 && !list.empty() && list[0].path == "new.txt");
 }
 
+
+void test_panels(const ed::fs::path& dir) {
+	using namespace ed::panels;
+	// a valid panel, every field
+	const char* full = R"({"version":1,"title":"Esteira","generated_at":"2026-11-23T14:02:11Z",
+		"items":[
+			{"id":"b","label":"done one","state":"done"},
+			{"id":"a","label":"main","subtitle":"sub","detail":"status","state":"attention","message":"decide",
+			 "actions":[{"id":"decidir-eu","label":"Decidir eu"},{"id":"noid"}],
+			 "files":[{"label":"X.java","path":"C:/abs/X.java","line":212,"line_end":230},{"path":"/abs/y.ts"}],
+			 "scope_paths":["C:/abs/pasta"],"link":{"label":"MR 412","url":"https://x"},"updated_at":"t","future_field":{"x":1}},
+			{"id":"c","label":"broken","state":"error"},
+			{"id":"r","label":"run","state":"running"}],
+		"footer":{"label":"feito hoje: 2","entries":[{"label":"13:40 x","path":"C:/abs/e.md"}]}})";
+	PanelState p = parse_panel(full);
+	CHECK(p.status == PanelState::Status::Ok);
+	CHECK(p.version == 1 && p.title == "Esteira" && p.warning.empty());
+	CHECK(p.items.size() == 4);
+	CHECK(p.items[0].id == "a" && p.items[1].id == "c" && p.items[2].id == "r" && p.items[3].id == "b"); // attention, error, running, done
+	CHECK(p.attention() == 1);
+	CHECK(p.items[0].actions.size() == 2 && p.items[0].actions[1].label == "noid");
+	CHECK(p.items[0].files.size() == 2 && p.items[0].files[0].line == 212 && p.items[0].files[0].line_end == 230 && p.items[0].files[1].label == "y.ts");
+	CHECK(p.items[0].scope_paths.size() == 1 && p.items[0].link_url == "https://x" && p.items[0].message == "decide");
+	CHECK(p.footer_label == "feito hoje: 2" && p.footer.size() == 1);
+	// invalid
+	CHECK(parse_panel("{not json").status == PanelState::Status::Invalid);
+	CHECK(parse_panel("[1,2]").status == PanelState::Status::Invalid);
+	CHECK(parse_panel(R"({"items":[]})").status == PanelState::Status::Invalid); // no version
+	// unknown fields, items without required fields, a newer version
+	PanelState newer = parse_panel(R"({"version":2,"new_thing":true,"items":[{"id":"x","label":"ok","state":"idle"},{"id":"y","state":"idle"},{"id":"z","label":"z","state":"weird"}]})");
+	CHECK(newer.status == PanelState::Status::Ok && newer.items.size() == 1 && !newer.warning.empty());
+	// a missing file
+	CHECK(load_panel((dir / "no-such-panel.json").string()).status == PanelState::Status::Missing);
+	CHECK(load_panel("").status == PanelState::Status::Missing);
+	// the action's argv and the exit contract
+	const std::vector<std::string> argv = action_argv({ "node", "C:/x/acao.js" }, "decidir-eu", "item 1");
+	CHECK(argv.size() == 4 && argv[2] == "decidir-eu" && argv[3] == "item 1");
+	CHECK(classify_action(true, 0, "a\nlast line\n", "").kind == ActionOutcome::Kind::Done);
+	CHECK(classify_action(true, 0, "a\nlast line\n", "").text == "last line");
+	CHECK(classify_action(true, 3, "talk about X\n", "").kind == ActionOutcome::Kind::Conversation);
+	CHECK(classify_action(true, 1, "", "boom\n").kind == ActionOutcome::Kind::Failed && classify_action(true, 1, "", "boom\n").text == "boom");
+	CHECK(classify_action(false, -1, "", "").kind == ActionOutcome::Kind::Failed);
+	// the executor with a fake script: echoes its arguments, exits 0, 1, 3
+#ifdef _WIN32
+	const ed::fs::path script = dir / "fake_action.cmd";
+	ed::files::write(script, "@echo off\r\necho args %1 %2\r\necho oops 1>&2\r\nexit /b %FAKE_EXIT%\r\n");
+	auto run = [&](int code) {
+		_putenv_s("FAKE_EXIT", std::to_string(code).c_str());
+		return ed::Process::run(action_argv({ "cmd", "/c", script.string() }, "act", "item"), dir);
+	};
+#else
+	const ed::fs::path script = dir / "fake_action.sh";
+	ed::files::write(script, "#!/bin/sh\necho \"args $1 $2\"\necho oops >&2\nexit $FAKE_EXIT\n");
+	auto run = [&](int code) {
+		setenv("FAKE_EXIT", std::to_string(code).c_str(), 1);
+		return ed::Process::run(action_argv({ "sh", script.string() }, "act", "item"), dir);
+	};
+#endif
+	for (int code : { 0, 1, 3 }) {
+		const ed::ProcessResult r = run(code);
+		const ActionOutcome o = classify_action(r.started, r.exit_code, r.out, r.err);
+		CHECK(r.started && r.exit_code == code);
+		CHECK(r.out.find("args act item") != std::string::npos);
+		if (code == 0) CHECK(o.kind == ActionOutcome::Kind::Done && o.text.find("args act item") == 0);
+		if (code == 1) CHECK(o.kind == ActionOutcome::Kind::Failed && o.text.find("oops") != std::string::npos);
+		if (code == 3) CHECK(o.kind == ActionOutcome::Kind::Conversation && o.text.find("args act item") == 0);
+	}
+	// the Claude integration's event log: one item per session, the last event wins
+	const char* log = "{\"session\":\"s1\",\"cwd\":\"/w/a\",\"event\":\"Notification\",\"time\":\"t1\",\"message\":\"needs you\"}\n"
+					  "{\"session\":\"s2\",\"cwd\":\"/w/b\",\"event\":\"Stop\",\"time\":\"t2\",\"message\":\"\"}\n"
+					  "garbage line\n"
+					  "{\"session\":\"s1\",\"cwd\":\"/w/a\",\"event\":\"Stop\",\"time\":\"t3\",\"message\":\"\"}\n"
+					  "{\"session\":\"s3\",\"cwd\":\"/w/c\",\"event\":\"Notification\",\"time\":\"t4\",\"message\":\"permission\"}\n";
+	const PanelState c = claude_events_panel(log);
+	CHECK(c.items.size() == 3 && c.attention() == 1);
+	CHECK(c.items[0].id == "s3" && c.items[0].state == ItemState::Attention && c.items[0].message == "permission");
+	CHECK(c.items[1].state == ItemState::Done && c.items[1].id == "s1"); // its Stop came after its Notification
+	CHECK(c.items[0].scope_paths.size() == 1 && c.items[0].scope_paths[0] == "/w/c" && c.items[0].label == "c");
+	CHECK(!c.items[0].actions.empty() && c.items[0].actions[0].id == "focus");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -759,6 +841,7 @@ int main() {
 	test_syntax_tokenize();
 	test_file_index(dir);
 	test_review(dir);
+	test_panels(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

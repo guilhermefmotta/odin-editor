@@ -70,6 +70,10 @@ public:
 	void load_transcript(const fs::path& jsonl);
 	// "@path " typed into the composer
 	void insert_mention(const std::string& text);
+	// replaces what the composer holds (not sent), and gives it the keyboard
+	void set_composer_text(const std::string& text);
+	// only the change groups of these folders (an external panel's selected item); empty: all
+	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
 	// one diff tab of everything the session changed
 	void show_all_diffs();
@@ -96,6 +100,8 @@ private:
 	void choose_mode();
 	void sync_record();
 	std::string base() const;
+	std::vector<fs::path> workspace_root_paths() const;
+	std::vector<fs::path> scope_filter_;
 	fs::path repo() const;
 
 	static void on_clicked(Rid button, void* user_data);

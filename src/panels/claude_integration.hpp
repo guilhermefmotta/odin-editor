@@ -1,0 +1,46 @@
+// The editor's Claude Code plugin: hooks (Stop, SubagentStop, Notification)
+// that append one JSON line per call to <config>/claude-events.jsonl, which the
+// "Claude" panel shows. It is installed with Claude Code's own CLI, from a
+// local marketplace the editor writes in <config>/claude-plugin/:
+//   claude plugin marketplace add <config>/claude-plugin
+//   claude plugin install custom-editor-events@custom-editor
+// and removed the same way (uninstall, then marketplace remove when the editor
+// added it). The user's settings are never edited by the editor itself.
+#pragma once
+
+#include <filesystem>
+#include <functional>
+#include <string>
+
+namespace ed::panels {
+
+namespace fs = std::filesystem;
+
+inline constexpr const char* kMarketplace = "custom-editor";
+inline constexpr const char* kPlugin = "custom-editor-events";
+
+fs::path events_log();   // <config>/claude-events.jsonl
+fs::path plugin_root();  // <config>/claude-plugin (the local marketplace)
+
+// the plugin's files, written (again) under plugin_root(); the hook scripts carry
+// the log's path. Returns false when they cannot be written.
+bool write_plugin_files();
+// the hook script's text for this platform (for the tests: ≤ 100 lines)
+std::string hook_script();
+
+struct IntegrationState {
+	bool installed = false;
+	bool offered = false;          // asked once, at a first start
+	bool marketplace_added = false; // by the editor (removed again on uninstall)
+};
+IntegrationState load_integration_state();
+void save_integration_state(const IntegrationState& state);
+
+// Blocking (run them on a worker): the `claude` CLI calls. `log` gets what ran and its output.
+bool install_integration(std::string& log);
+bool uninstall_integration(std::string& log);
+
+// keeps the log small: when it is over `max_bytes`, its last half is kept
+void trim_events_log(size_t max_bytes = 2 * 1024 * 1024);
+
+} // namespace ed::panels

@@ -309,6 +309,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 		app_.status("Claude: cannot build the agent view.");
 		return nullptr;
 	}
+	if (!changes_scope_.empty()) v->set_scope_filter(changes_scope_);
 	v->show();
 	if (start) v->start_now();
 	else {
@@ -345,6 +346,51 @@ void ClaudeSessions::toggle() {
 		return;
 	}
 	new_session(folder);
+}
+
+void ClaudeSessions::prompt_in(const fs::path& cwd, const std::string& text) {
+	if (cwd.empty()) {
+		app_.status("Claude: the item has no folder (scope_paths) to talk about.");
+		return;
+	}
+	// a live tab working in that folder first
+	for (auto& v : views_) {
+		if (v->valid() && files::same_path(v->session().cwd(), cwd)) {
+			v->show();
+			v->set_composer_text(text);
+			return;
+		}
+	}
+	new_session(cwd);
+	if (!records_.empty()) {
+		if (claude::AgentView* v = view_of(records_.front().key)) v->set_composer_text(text);
+	}
+}
+
+void ClaudeSessions::set_changes_scope(const std::vector<fs::path>& scope) {
+	changes_scope_ = scope;
+	for (auto& v : views_) {
+		if (v->valid()) v->set_scope_filter(scope);
+	}
+}
+
+void ClaudeSessions::focus_session(const std::string& claude_id, const fs::path& cwd) {
+	for (auto& v : views_) {
+		const SessionRecord* r = record(v->key());
+		if (v->valid() && r && r->claude_id == claude_id) {
+			v->show();
+			v->focus_composer();
+			return;
+		}
+	}
+	// not open here: resume it from its transcript
+	claude::PastSession past;
+	past.id = claude_id;
+	past.cwd = files::generic(cwd);
+	const fs::path transcript = claude::projects_dir(cwd) / (claude_id + ".jsonl");
+	std::error_code error;
+	if (fs::exists(transcript, error)) past.transcript = files::generic(transcript);
+	resume_past(past, false);
 }
 
 void ClaudeSessions::resume_past(const claude::PastSession& session, bool terminal) {

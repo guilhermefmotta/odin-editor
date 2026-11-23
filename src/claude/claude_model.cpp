@@ -731,17 +731,6 @@ std::vector<TouchedGroup> group_by_root(const std::vector<TouchedPath>& touched,
 
 namespace {
 
-// "CLOUD-41111" at the start of `name`: letters/digits (first a letter, upper case), '-', digits
-size_t ticket_length(std::string_view name) {
-	size_t i = 0;
-	if (i >= name.size() || !(name[i] >= 'A' && name[i] <= 'Z')) return 0;
-	while (i < name.size() && ((name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= '0' && name[i] <= '9'))) ++i;
-	if (i < 2 || i >= name.size() || name[i] != '-') return 0;
-	const size_t digits = ++i;
-	while (i < name.size() && name[i] >= '0' && name[i] <= '9') ++i;
-	return i > digits ? i : 0;
-}
-
 bool ends_with_ci(std::string_view s, std::string_view suffix) {
 	if (s.size() < suffix.size()) return false;
 	for (size_t i = 0; i < suffix.size(); ++i) {
@@ -752,23 +741,18 @@ bool ends_with_ci(std::string_view s, std::string_view suffix) {
 
 } // namespace
 
-std::string ticket_title(const fs::path& cwd) {
-	std::vector<std::string> parts;
-	for (const auto& part : cwd) {
-		const std::string p = part.string();
-		if (!p.empty() && p != "/" && p != "\\") parts.push_back(p);
+std::string folder_title(const fs::path& cwd, const std::vector<fs::path>& workspace_roots) {
+	if (cwd.empty()) return {};
+	auto bare = [](fs::path p) {
+		while (!p.empty() && p.filename().empty() && p.has_relative_path()) p = p.parent_path(); // a trailing '/'
+		return p;
+	};
+	const fs::path p = bare(cwd);
+	for (const fs::path& root : workspace_roots) {
+		if (files::same_path(bare(root), p)) return {}; // the workspace itself: the prompt names it
 	}
-	// the deepest folder that starts with a ticket id
-	for (size_t i = parts.size(); i-- > 0;) {
-		const std::string& name = parts[i];
-		const size_t n = ticket_length(name);
-		if (n == 0) continue;
-		std::string role = name.substr(n);
-		while (!role.empty() && (role.front() == '-' || role.front() == '_' || role.front() == ' ' || role.front() == '.')) role.erase(0, 1);
-		if (role.empty() && i + 1 < parts.size()) role = parts[i + 1]; // .../CLOUD-41111/integracao
-		return role.empty() ? name.substr(0, n) : name.substr(0, n) + " \xC2\xB7 " + role;
-	}
-	return {};
+	const std::string name = p.filename().string();
+	return name == "/" || name == "\\" ? std::string() : name;
 }
 
 bool is_test_path(std::string_view path) {

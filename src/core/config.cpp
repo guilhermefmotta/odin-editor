@@ -55,6 +55,7 @@ void Config::load_file(const fs::path& path) {
 	if (!files::read(path, text)) return;
 	std::string section;
 	LspServerConfig* server = nullptr;
+	PanelConfig* panel = nullptr;
 	size_t start = 0;
 	while (start <= text.size()) {
 		size_t end = text.find('\n', start);
@@ -67,9 +68,13 @@ void Config::load_file(const fs::path& path) {
 			const size_t close = line.find(']');
 			section = std::string(line.substr(table_array ? 2 : 1, close == std::string_view::npos ? 0 : close - (table_array ? 2 : 1)));
 			server = nullptr;
+			panel = nullptr;
 			if (table_array && section == "lsp.servers") {
 				lsp_servers.emplace_back();
 				server = &lsp_servers.back();
+			} else if (table_array && section == "panels") {
+				panels.emplace_back();
+				panel = &panels.back();
 			}
 			continue;
 		}
@@ -92,6 +97,7 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "claude") {
 			// (auto_link_roots of an older version is ignored)
 			if (key == "show_in_explorer") claude_show_in_explorer = as_bool(value);
+			else if (key == "integration_panel") claude_integration_panel = as_bool(value);
 		} else if (section == "review") {
 			if (key == "base_branches") {
 				std::vector<std::string> list = array(raw);
@@ -100,6 +106,12 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "performance") {
 			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
 			else if (key == "max_index_entries") max_index_entries = std::max(1000, std::atoi(value.c_str()));
+		} else if (panel) {
+			if (key == "id") panel->id = value;
+			else if (key == "title") panel->title = value;
+			else if (key == "source") panel->source = value;
+			else if (key == "shortcut") panel->shortcut = value;
+			else if (key == "action") panel->action = array(raw);
 		} else if (server) {
 			if (key == "id") server->id = value;
 			else if (key == "name") server->name = value;
@@ -127,7 +139,11 @@ void Config::write_default(const Config& c) {
 		"[font]\nsize = {}\n# path = \"/path/to/font.ttf\"\n\n"
 		"[performance]\nmax_file_size_kb = {}\n# files and folders the workspace index keeps (big monorepos: raise it)\nmax_index_entries = {}\n\n"
 		"[claude]\nshow_in_explorer = true   # the explorer's \"Claude\" group: projects the sessions work in\n\n"
-		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n",
+		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n\n"
+		"# A sidebar panel drawn from a JSON file another program writes (README: External panels);\n"
+		"# its actions run `action` + <action id> <item id>.\n"
+		"# [[panels]]\n# id = \"esteira\"\n# title = \"Esteira\"\n# source = \"C:/path/to/state.json\"\n"
+		"# action = [\"node\", \"C:/path/to/action.js\"]\n# shortcut = \"Mod+Shift+E\"\n",
 		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb, c.max_index_entries));
 }
 

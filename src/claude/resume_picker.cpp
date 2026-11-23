@@ -2,6 +2,7 @@
 
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
+#include "workspace/workspace.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
 
@@ -206,10 +207,12 @@ void ResumePicker::fill() {
 	shown_.clear();
 	texts_.clear();
 	const int64_t now = now_seconds();
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
 	for (const Hit& h : hits) {
 		const PastSession& s = sessions_[h.index];
 		std::string title = s.title.empty() ? std::string("(no prompt)") : s.title;
-		if (const std::string ticket = ticket_title(fs::path(s.cwd)); !ticket.empty()) title = ticket + "  \xE2\x80\x94  " + title;
+		if (const std::string folder = folder_title(fs::path(s.cwd), roots); !folder.empty()) title = folder + "  \xE2\x80\x94  " + title;
 		if (title.size() > 90) {
 			size_t cut = 88;
 			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;

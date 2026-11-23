@@ -1,0 +1,538 @@
+#include "panels/panels.hpp"
+
+#include "app/editor_app.hpp"
+#include "claude/claude_sessions.hpp"
+#include "core/files.hpp"
+#include "core/profile.hpp"
+#include "core/process.hpp"
+#include "core/toast.hpp"
+#include "editor/document_manager.hpp"
+#include "panels/claude_integration.hpp"
+#include "workspace/explorer.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+#include <string>
+
+namespace ed {
+
+namespace {
+
+constexpr double kDebounce = 0.2;
+
+const char* state_class(panels::ItemState state) {
+	switch (state) {
+	case panels::ItemState::Attention: return "t-amber";
+	case panels::ItemState::Error: return "t-red";
+	case panels::ItemState::Running: return "t-cyan";
+	case panels::ItemState::Done: return "t-emerald";
+	case panels::ItemState::Idle: return "dim";
+	}
+	return "dim";
+}
+
+const char* state_glyph(panels::ItemState state) {
+	switch (state) {
+	case panels::ItemState::Attention: return "\xE2\x97\x86"; // ◆
+	case panels::ItemState::Error: return "\xE2\x9C\x95";     // ✕
+	case panels::ItemState::Running: return "\xE2\x97\x8F";   // ●
+	case panels::ItemState::Done: return "\xE2\x9C\x93";      // ✓
+	case panels::ItemState::Idle: return "\xE2\x97\x8B";      // ○
+	}
+	return "\xE2\x97\x8B";
+}
+
+Rid make(const char* xml) { return Rwidget_create_from_xml(xml, std::char_traits<char>::length(xml)); }
+
+} // namespace
+
+ExternalPanels::ExternalPanels(EditorApp& app) : Module(app) {}
+
+ExternalPanels::~ExternalPanels() { *alive_ = false; }
+
+void ExternalPanels::init() {
+	status_button_ = app_.widget("status.panels"); // its click runs panels.next_attention (the XML)
+	const Config& c = app_.config();
+	if (c.claude_integration_panel) {
+		PanelConfig claude;
+		claude.id = "claude";
+		claude.title = "Claude";
+		add_panel(std::move(claude), true);
+	}
+	for (const PanelConfig& p : c.panels) {
+		if (p.id.empty() || p.id == "claude") continue;
+		add_panel(p, false);
+	}
+	auto& cmds = app_.commands();
+	cmds.add("panels.refresh", "Panels: Refresh", "", [this] { refresh_all(); });
+	cmds.add("panels.next_attention", "Panels: Next Item Waiting for Me", "", [this] { next_attention(); });
+	cmds.add("claude.integration.install", "Claude: Install Integration (editor plugin for Claude Code)", "", [this] { install_integration(); });
+	cmds.add("claude.integration.uninstall", "Claude: Uninstall Integration", "", [this] { uninstall_integration(); });
+	panels::trim_events_log();
+	update_counts();
+	offer_integration();
+}
+
+void ExternalPanels::shutdown() {
+	*alive_ = false;
+	for (auto& p : panels_) {
+		p->watcher.stop();
+		p->debounce.cancel();
+	}
+}
+
+std::string ExternalPanels::source_of(const Panel& p) const {
+	return p.claude ? files::generic(panels::events_log()) : p.config.source;
+}
+
+void ExternalPanels::add_panel(PanelConfig config, bool claude) {
+	auto panel = std::make_unique<Panel>();
+	panel->config = std::move(config);
+	panel->claude = claude;
+	if (panel->config.title.empty()) panel->config.title = panel->config.id;
+	const size_t index = panels_.size();
+	// the section's body: a scrolling list of rows, rebuilt when the file changes
+	panel->content = make(R"(<ScrollBox Slot.Fill="1" Slot.Padding="4,0"><VBox Name="list" Spacing="2" Slot.Padding="0,0,0,6"/></ScrollBox>)");
+	if (panel->content == R_INVALID_ID) return;
+	panel->list = Rwidget_find(panel->content, "list");
+	std::string title = panel->config.title;
+	std::transform(title.begin(), title.end(), title.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+	const std::string toggle = "panels.toggle." + panel->config.id;
+	app_.explorer().add_section("panel." + panel->config.id, title, panel->content, toggle);
+	const std::string id = panel->config.id;
+	app_.commands().add(toggle, std::format("Panels: Toggle {}", panel->config.title), panel->config.shortcut, [this, id] {
+		Explorer& ex = app_.explorer();
+		ex.set_section_collapsed("panel." + id, !ex.section_collapsed("panel." + id));
+	});
+	panels_.push_back(std::move(panel));
+	watch(index);
+	schedule_read(index);
+}
+
+void ExternalPanels::watch(size_t index) {
+	Panel& p = *panels_[index];
+	const std::string source = source_of(p);
+	if (source.empty()) return;
+	std::error_code error;
+	const fs::path path(source);
+	if (p.claude) fs::create_directories(path.parent_path(), error); // the log's folder: the editor's own
+	std::weak_ptr<bool> alive = alive_;
+	// the watcher's thread asks the UI thread to read (debounced there)
+	if (!p.watcher.start(path, [this, alive, index] {
+			post_ui([this, alive, index] {
+				if (const auto a = alive.lock(); a && *a) schedule_read(index);
+			});
+		}))
+		app_.status("Panel {}: cannot watch {} (it is read again when the window is activated)", p.config.title, source);
+}
+
+void ExternalPanels::schedule_read(size_t index) {
+	if (index >= panels_.size()) return;
+	panels_[index]->debounce.start(kDebounce, false, [this, index] { read(index); });
+}
+
+void ExternalPanels::refresh_all() {
+	for (size_t i = 0; i < panels_.size(); ++i) {
+		// a folder created after the start can be watched now
+		if (!panels_[i]->watcher.watching()) watch(i);
+		read(i);
+	}
+}
+
+void ExternalPanels::read(size_t index) {
+	Panel& p = *panels_[index];
+	const std::string source = source_of(p);
+	const int generation = ++p.generation;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, index, source, generation] {
+		std::string text;
+		const bool ok = !source.empty() && files::read(source, text);
+		if (!ok) text = std::string("\x01missing"); // not a JSON text: tells "no file" apart from "empty"
+		post_ui([this, alive, index, generation, text = std::move(text)]() mutable {
+			const auto a = alive.lock();
+			if (!a || !*a || index >= panels_.size() || panels_[index]->generation != generation) return;
+			apply(index, std::move(text));
+		});
+	});
+}
+
+void ExternalPanels::apply(size_t index, std::string text) {
+	Panel& p = *panels_[index];
+	// the same text: nothing to redraw
+	if (p.read_once && text == p.text) return;
+	p.read_once = true;
+	p.text = std::move(text);
+	if (p.text == "\x01missing") {
+		p.state = {};
+		p.state.status = panels::PanelState::Status::Missing;
+	} else if (p.claude) {
+		p.state = panels::claude_events_panel(p.text);
+	} else {
+		p.state = panels::parse_panel(p.text);
+	}
+	// items that are gone leave the expanded / selected sets
+	std::set<std::string> ids;
+	for (const auto& item : p.state.items) ids.insert(item.id);
+	std::erase_if(p.expanded, [&](const std::string& id) { return !ids.count(id); });
+	if (!p.selected.empty() && !ids.count(p.selected)) {
+		p.selected.clear();
+		app_.claude().set_changes_scope({});
+	}
+	rebuild(index);
+	update_counts();
+}
+
+int ExternalPanels::attention_total() const {
+	int total = 0;
+	for (const auto& p : panels_) total += p->state.attention();
+	return total;
+}
+
+void ExternalPanels::update_counts() {
+	for (const auto& p : panels_) {
+		const int n = p->state.attention();
+		const size_t items = p->state.items.size();
+		app_.explorer().set_section_count("panel." + p->config.id,
+			n > 0 ? std::format("\xE2\x97\x86 {}", n) : items > 0 ? std::to_string(items) : std::string());
+	}
+	const int total = attention_total();
+	if (status_button_ != R_INVALID_ID) {
+		set_text(status_button_, std::format("\xE2\x97\x86 {} waiting", total));
+		set_visible(status_button_, total > 0);
+	}
+}
+
+void ExternalPanels::rebuild(size_t index) {
+	Panel& p = *panels_[index];
+	if (p.list == R_INVALID_ID) return;
+	profile::Scope time("panels.rebuild"); // EDITOR_PROFILE=1: one line per rebuild (none while the file does not change)
+	Rwidget_clear_children(p.list);
+	p.bindings.clear();
+	auto bind = [&](Rid button, int what, const std::string& item, size_t i) {
+		if (button == R_INVALID_ID) return;
+		p.bindings.push_back({ this, index, item, what, i });
+		Rbutton_set_clicked_callback(button, &ExternalPanels::on_clicked, &p.bindings.back());
+	};
+	auto note = [&](const std::string& text, const char* cls) {
+		const Rid l = make(R"(<Label Wrap="true" FontSize="12" Slot.Padding="8,4"/>)");
+		set_text(l, text);
+		set_class(l, cls, true);
+		Rwidget_add_child(p.list, l);
+	};
+	const panels::PanelState& st = p.state;
+	if (st.status == panels::PanelState::Status::Missing) {
+		if (p.claude) {
+			const panels::IntegrationState is = panels::load_integration_state();
+			note(is.installed ? "No Claude Code session has ended yet." : "The Claude Code integration is not installed.", "muted");
+			if (!is.installed) {
+				const Rid b = make(R"(<Button Style="Flat" Slot.HAlign="Left" Slot.Padding="6,0"/>)");
+				Rbutton_set_text(b, "Install integration");
+				Rwidget_add_child(p.list, b);
+				bind(b, kInstall, {}, 0);
+			}
+		} else {
+			note(std::format("No state ({} not found)", p.config.source.empty() ? std::string("no source") : files::name_of(p.config.source)), "muted");
+		}
+		return;
+	}
+	if (st.status == panels::PanelState::Status::Invalid) {
+		note("Cannot read the panel: " + st.error, "t-red");
+		return;
+	}
+	if (!st.warning.empty()) note(st.warning, "t-amber");
+	if (st.items.empty()) note("Nothing here.", "muted");
+	for (const panels::Item& item : st.items) {
+		const bool open = p.expanded.count(item.id) > 0;
+		const Rid row = make(R"(<Button Style="Flat" Slot.HAlign="Fill">
+				<HBox Spacing="6">
+					<Label Name="g" Slot.VAlign="Top"/>
+					<VBox Slot.Fill="1" Spacing="1">
+						<Label Name="l" Wrap="true"/>
+						<Label Name="s" Class="dim" FontSize="11" Wrap="true"/>
+					</VBox>
+					<Label Name="d" Class="dim" FontSize="11" Slot.VAlign="Top"/>
+				</HBox>
+			</Button>)");
+		if (row == R_INVALID_ID) continue;
+		const Rid glyph = Rwidget_find(row, "g");
+		set_text(glyph, state_glyph(item.state));
+		set_class(glyph, state_class(item.state), true);
+		set_text(Rwidget_find(row, "l"), item.label);
+		set_text(Rwidget_find(row, "s"), item.subtitle);
+		set_visible(Rwidget_find(row, "s"), !item.subtitle.empty());
+		set_text(Rwidget_find(row, "d"), item.detail);
+		set_class(row, "active", item.id == p.selected);
+		Rwidget_set_tooltip(row, item.detail.empty() ? item.label.c_str() : (item.label + "\n" + item.detail).c_str());
+		Rwidget_add_child(p.list, row);
+		bind(row, kRow, item.id, 0);
+		if (!open) continue;
+		// expanded: what is expected of me, the actions, the files, the link
+		const Rid body = make(R"(<VBox Spacing="4" Slot.Padding="24,0,6,8"/>)");
+		Rwidget_add_child(p.list, body);
+		if (!item.message.empty()) {
+			const Rid m = make(R"(<Label Wrap="true" FontSize="12"/>)");
+			set_text(m, item.message);
+			if (item.state == panels::ItemState::Attention) set_class(m, "t-amber", true);
+			Rwidget_add_child(body, m);
+		}
+		if (!item.actions.empty()) {
+			const Rid actions = make(R"(<WrapBox Spacing="4"/>)");
+			Rwidget_add_child(body, actions);
+			for (size_t i = 0; i < item.actions.size(); ++i) {
+				const Rid b = make(R"(<Button Style="Primary"/>)");
+				const bool busy = p.running.count(item.id + "\n" + item.actions[i].id) > 0;
+				Rbutton_set_text(b, busy ? (item.actions[i].label + " \xE2\x80\xA6").c_str() : item.actions[i].label.c_str());
+				Rwidget_set_enabled(b, busy ? R_FALSE : R_TRUE);
+				Rwidget_add_child(actions, b);
+				bind(b, kAction, item.id, i);
+			}
+		}
+		for (size_t i = 0; i < item.files.size(); ++i) {
+			const panels::ItemFile& f = item.files[i];
+			const Rid b = make(R"(<Button Style="Flat" Slot.HAlign="Left"/>)");
+			const std::string text = f.line > 0 ? std::format("{}:{}{}", f.label, f.line, f.line_end > f.line ? std::format("-{}", f.line_end) : std::string())
+												 : f.label;
+			Rbutton_set_text(b, text.c_str());
+			Rwidget_set_tooltip(b, f.path.c_str());
+			set_class(b, "t-cyan", true);
+			Rwidget_add_child(body, b);
+			bind(b, kFile, item.id, i);
+		}
+		if (!item.link_url.empty()) {
+			const Rid b = make(R"(<Button Style="Flat" Slot.HAlign="Left"/>)");
+			Rbutton_set_text(b, ("\xE2\x86\x97 " + item.link_label).c_str()); // ↗
+			Rwidget_set_tooltip(b, item.link_url.c_str());
+			Rwidget_add_child(body, b);
+			bind(b, kLink, item.id, 0);
+		}
+	}
+	// the footer: its label, its entries when opened
+	if (!st.footer_label.empty() || !st.footer.empty()) {
+		const Rid b = make(R"(<Button Style="Flat" Slot.HAlign="Fill" Slot.Padding="0,6,0,0"/>)");
+		const std::string label = st.footer_label.empty() ? std::string("History") : st.footer_label;
+		Rbutton_set_text(b, std::format("{}  {}", p.footer_open ? "\xE2\x96\xBE" : "\xE2\x96\xB8", label).c_str());
+		set_class(b, "dim", true);
+		Rwidget_add_child(p.list, b);
+		bind(b, kFooter, {}, 0);
+		if (p.footer_open) {
+			for (size_t i = 0; i < st.footer.size(); ++i) {
+				const Rid e = make(R"(<Button Style="Flat" Slot.HAlign="Left" Slot.Padding="16,0,0,0"/>)");
+				Rbutton_set_text(e, st.footer[i].label.c_str());
+				if (!st.footer[i].path.empty()) Rwidget_set_tooltip(e, st.footer[i].path.c_str());
+				Rwidget_add_child(p.list, e);
+				bind(e, kFooterEntry, {}, i);
+			}
+		}
+	}
+}
+
+void ExternalPanels::on_clicked(Rid, void* user_data) {
+	const Binding b = *static_cast<const Binding*>(user_data); // copied: the rows may be rebuilt
+	b.self->clicked(b);
+}
+
+void ExternalPanels::clicked(const Binding& b) {
+	if (b.panel >= panels_.size()) return;
+	Panel& p = *panels_[b.panel];
+	const panels::Item* item = nullptr;
+	for (const auto& it : p.state.items) {
+		if (it.id == b.item) item = &it;
+	}
+	switch (b.what) {
+	case kRow: {
+		if (!item) return;
+		const bool open = p.expanded.count(item->id) > 0;
+		if (open) p.expanded.erase(item->id);
+		else p.expanded.insert(item->id);
+		// the selected item narrows the Changes to its folders; clicking it again lets go
+		if (p.selected == item->id && open) {
+			p.selected.clear();
+			app_.claude().set_changes_scope({});
+		} else {
+			for (auto& other : panels_) other->selected.clear();
+			p.selected = item->id;
+			std::vector<fs::path> scope(item->scope_paths.begin(), item->scope_paths.end());
+			app_.claude().set_changes_scope(scope);
+		}
+		for (size_t i = 0; i < panels_.size(); ++i) rebuild(i);
+		break;
+	}
+	case kAction:
+		if (item && b.index < item->actions.size()) run_action(b.panel, *item, item->actions[b.index]);
+		break;
+	case kFile:
+		if (item && b.index < item->files.size()) open_file(item->files[b.index]);
+		break;
+	case kLink:
+		if (item && !item->link_url.empty()) Ropen_url(item->link_url.c_str());
+		break;
+	case kFooter:
+		p.footer_open = !p.footer_open;
+		rebuild(b.panel);
+		break;
+	case kFooterEntry:
+		if (b.index < p.state.footer.size() && !p.state.footer[b.index].path.empty()) app_.docs().open(fs::path(p.state.footer[b.index].path));
+		break;
+	case kInstall: install_integration(); break;
+	default: break;
+	}
+}
+
+void ExternalPanels::open_file(const panels::ItemFile& file) {
+	const fs::path path(file.path);
+	if (file.line <= 0) {
+		app_.docs().open(path);
+		return;
+	}
+	Document* doc = app_.docs().open_at(path, { file.line - 1, 0 }, 0);
+	if (!doc) return;
+	// line..line_end selected: the place the panel points at
+	const int last = std::max(file.line, file.line_end) - 1;
+	if (last < doc->line_count()) {
+		doc->select({ file.line - 1, 0 }, { last, static_cast<int>(doc->line(last).size()) });
+		doc->scroll_to_line(file.line - 1);
+	}
+}
+
+void ExternalPanels::show_output(const std::string& title, const std::string& text) {
+	Document* doc = app_.docs().create_untitled();
+	if (!doc) return;
+	doc->set_text(text);
+	doc->set_modified(false);
+	app_.status("{}", title);
+}
+
+void ExternalPanels::run_action(size_t index, const panels::Item& item, const panels::ItemAction& action) {
+	Panel& p = *panels_[index];
+	// the Claude panel's own action: the session's tab
+	if (p.claude) {
+		if (action.id == "focus") app_.claude().focus_session(item.id, item.scope_paths.empty() ? fs::path() : fs::path(item.scope_paths.front()));
+		return;
+	}
+	if (p.config.action.empty()) {
+		app_.toast().show(Toast::Kind::Error, std::format("Panel {} has no action command (editor.toml: action = [...])", p.config.title));
+		return;
+	}
+	const std::string key = item.id + "\n" + action.id;
+	if (p.running.count(key)) return; // its button is disabled; a second press waits
+	p.running.insert(key);
+	rebuild(index);
+	const std::vector<std::string> argv = panels::action_argv(p.config.action, action.id, item.id);
+	const fs::path cwd = item.scope_paths.empty() ? files::home() : fs::path(item.scope_paths.front());
+	const std::string scope = item.scope_paths.empty() ? std::string() : item.scope_paths.front();
+	const std::string label = action.label;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, index, key, argv, cwd, scope, label] {
+		std::error_code error;
+		const fs::path where = fs::is_directory(cwd, error) ? cwd : files::home();
+		ProcessResult r = Process::run(argv, where);
+		post_ui([this, alive, index, key, scope, label, r = std::move(r)] {
+			const auto a = alive.lock();
+			if (!a || !*a || index >= panels_.size()) return;
+			Panel& p = *panels_[index];
+			p.running.erase(key);
+			rebuild(index);
+			const panels::ActionOutcome outcome = panels::classify_action(r.started, r.exit_code, r.out, r.err);
+			switch (outcome.kind) {
+			case panels::ActionOutcome::Kind::Done:
+				app_.toast().show(Toast::Kind::Info, outcome.text.empty() ? label + ": done" : outcome.text);
+				break;
+			case panels::ActionOutcome::Kind::Conversation:
+				// "needs a conversation": the Claude session of that folder, with the text in its prompt
+				app_.claude().prompt_in(scope.empty() ? fs::path() : fs::path(scope), outcome.text);
+				app_.toast().show(Toast::Kind::Info, label + ": the prompt is ready in the Claude session");
+				break;
+			case panels::ActionOutcome::Kind::Failed: {
+				const std::string full = std::format("{} (exit {})\n\n--- stdout ---\n{}\n--- stderr ---\n{}", label, r.started ? r.exit_code : -1, r.out, r.err);
+				const std::string first = outcome.text.substr(0, outcome.text.find('\n'));
+				app_.toast().show(Toast::Kind::Error, std::format("{} failed: {}", label, first), "View output", [this, label, full] { show_output(label + " output", full); });
+				break;
+			}
+			}
+			schedule_read(index); // the program most likely wrote its new state
+		});
+	});
+}
+
+void ExternalPanels::next_attention() {
+	for (size_t i = 0; i < panels_.size(); ++i) {
+		Panel& p = *panels_[i];
+		for (const auto& item : p.state.items) {
+			if (item.state != panels::ItemState::Attention || p.expanded.count(item.id)) continue;
+			p.expanded.insert(item.id);
+			app_.explorer().set_section_collapsed("panel." + p.config.id, false);
+			rebuild(i);
+			app_.status("{}: {}", p.config.title, item.label);
+			return;
+		}
+	}
+	app_.status("Nothing waits for you in the panels.");
+}
+
+void ExternalPanels::install_integration() {
+	if (integration_busy_) return;
+	integration_busy_ = true;
+	app_.status("Claude: installing the integration...");
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive] {
+		std::string log;
+		const bool ok = panels::install_integration(log);
+		post_ui([this, alive, ok, log] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			integration_busy_ = false;
+			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed: sessions that end or wait for you show in the Claude panel.");
+			else app_.toast().show(Toast::Kind::Error, "Claude integration: install failed", "View output", [this, log] { show_output("claude plugin install", log); });
+			refresh_all();
+			for (size_t i = 0; i < panels_.size(); ++i) {
+				if (panels_[i]->claude) rebuild(i);
+			}
+		});
+	});
+}
+
+void ExternalPanels::uninstall_integration() {
+	if (integration_busy_) return;
+	integration_busy_ = true;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive] {
+		std::string log;
+		const bool ok = panels::uninstall_integration(log);
+		post_ui([this, alive, ok, log] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			integration_busy_ = false;
+			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration removed.");
+			else app_.toast().show(Toast::Kind::Error, "Claude integration: uninstall failed", "View output", [this, log] { show_output("claude plugin uninstall", log); });
+			for (size_t i = 0; i < panels_.size(); ++i) {
+				if (panels_[i]->claude) {
+					panels_[i]->read_once = false; // its "not installed" note
+					read(i);
+				}
+			}
+		});
+	});
+}
+
+void ExternalPanels::offer_integration() {
+	if (!app_.config().claude_integration_panel) return;
+	panels::IntegrationState state = panels::load_integration_state();
+	if (state.offered || state.installed) return;
+	// only where Claude Code is installed
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive] {
+		const bool has_claude = !Process::which("claude").empty();
+		post_ui([this, alive, has_claude] {
+			const auto a = alive.lock();
+			if (!a || !*a || !has_claude) return;
+			panels::IntegrationState s = panels::load_integration_state();
+			s.offered = true;
+			panels::save_integration_state(s);
+			app_.toast().show(Toast::Kind::Info, "Show Claude Code sessions that end or wait for you in a sidebar panel?", "Install",
+				[this] { install_integration(); }, 15.0);
+		});
+	});
+}
+
+} // namespace ed

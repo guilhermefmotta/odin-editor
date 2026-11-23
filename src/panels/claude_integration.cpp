@@ -1,0 +1,205 @@
+#include "panels/claude_integration.hpp"
+
+#include "core/files.hpp"
+#include "core/json.hpp"
+#include "core/process.hpp"
+
+#include <format>
+
+namespace ed::panels {
+
+namespace {
+
+fs::path state_file() { return files::config_dir() / "claude-integration.json"; }
+
+std::string json_string(std::string_view text) {
+	std::string out;
+	append_quoted(out, text);
+	return out;
+}
+
+#ifdef _WIN32
+// PowerShell: reads the hook's JSON from stdin, appends one line; never fails the hook
+constexpr const char* kScript = R"PS(# Custom Editor: one line per Claude Code hook call, for the editor's "Claude" panel.
+param([string]$Event = "")
+$ErrorActionPreference = "SilentlyContinue"
+try {
+	$raw = [Console]::In.ReadToEnd()
+	$hook = $raw | ConvertFrom-Json
+	$message = ""
+	if ($hook.message) { $message = [string]$hook.message }
+	elseif ($hook.last_assistant_message) { $message = [string]$hook.last_assistant_message }
+	if ($message.Length -gt 200) { $message = $message.Substring(0, 200) }
+	$name = $Event
+	if (-not $name) { $name = [string]$hook.hook_event_name }
+	$line = [ordered]@{
+		session = [string]$hook.session_id
+		cwd = [string]$hook.cwd
+		event = $name
+		time = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+		message = $message
+	} | ConvertTo-Json -Compress
+	$utf8 = New-Object System.Text.UTF8Encoding $false
+	[System.IO.File]::AppendAllText("@LOG@", $line + "`n", $utf8)
+} catch { }
+exit 0
+)PS";
+#else
+// POSIX sh with sed only (no jq, no node): the values are taken as they are escaped in
+// the hook's JSON, so the line written is JSON too
+constexpr const char* kScript = R"SH(#!/bin/sh
+# Custom Editor: one line per Claude Code hook call, for the editor's "Claude" panel.
+event="$1"
+input=$(cat 2>/dev/null)
+field() {
+	printf '%s' "$input" | tr '\n' ' ' | sed -n -E "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"(([^\"\\\\]|\\\\.)*)\".*/\\1/p" | head -n 1
+}
+session=$(field session_id)
+cwd=$(field cwd)
+[ -z "$event" ] && event=$(field hook_event_name)
+message=$(field message)
+[ -z "$message" ] && message=$(field last_assistant_message)
+# at most 200 characters, never ending inside an escape
+message=$(printf '%s' "$message" | cut -c1-200 | sed -E 's/\\u[0-9a-fA-F]{0,3}$//; s/(^|[^\\])(\\\\)*\\$/\1\2/')
+time=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+printf '{"session":"%s","cwd":"%s","event":"%s","time":"%s","message":"%s"}\n' \
+	"$session" "$cwd" "$event" "$time" "$message" >> "@LOG@" 2>/dev/null
+exit 0
+)SH";
+#endif
+
+std::string replace_all(std::string text, std::string_view what, std::string_view with) {
+	for (size_t at = 0; (at = text.find(what, at)) != std::string::npos; at += with.size()) text.replace(at, what.size(), with);
+	return text;
+}
+
+std::string hook_command(const char* event) {
+#ifdef _WIN32
+	return std::format("powershell -NoProfile -ExecutionPolicy Bypass -File \"${{CLAUDE_PLUGIN_ROOT}}\\hooks\\event.ps1\" {}", event);
+#else
+	return std::format("sh \"${{CLAUDE_PLUGIN_ROOT}}/hooks/event.sh\" {}", event);
+#endif
+}
+
+ProcessResult run_claude(const std::vector<std::string>& args, std::string& log) {
+	std::vector<std::string> argv = { "claude" };
+	argv.insert(argv.end(), args.begin(), args.end());
+	std::string line;
+	for (const auto& a : argv) line += (line.empty() ? "" : " ") + a;
+	const ProcessResult r = Process::run(argv, files::home());
+	log += std::format("$ {}\n{}{}(exit {})\n", line, r.out, r.err, r.started ? r.exit_code : -1);
+	return r;
+}
+
+} // namespace
+
+fs::path events_log() { return files::config_dir() / "claude-events.jsonl"; }
+fs::path plugin_root() { return files::config_dir() / "claude-plugin"; }
+
+std::string hook_script() {
+	std::string log = files::generic(events_log());
+#ifdef _WIN32
+	log = replace_all(log, "/", "\\");
+#endif
+	return replace_all(kScript, "@LOG@", log);
+}
+
+bool write_plugin_files() {
+	const fs::path root = plugin_root();
+	const fs::path plugin = root / kPlugin;
+	std::error_code error;
+	fs::create_directories(root / ".claude-plugin", error);
+	fs::create_directories(plugin / ".claude-plugin", error);
+	fs::create_directories(plugin / "hooks", error);
+	const std::string marketplace = std::format(
+		"{{\n  \"name\": \"{}\",\n  \"owner\": {{ \"name\": \"Custom Editor\" }},\n"
+		"  \"plugins\": [ {{ \"name\": \"{}\", \"source\": \"./{}\", \"description\": \"Tells Custom Editor when Claude Code sessions finish or wait for you\" }} ]\n}}\n",
+		kMarketplace, kPlugin, kPlugin);
+	const std::string manifest = std::format(
+		"{{\n  \"name\": \"{}\",\n  \"version\": \"1.0.0\",\n  \"description\": \"Writes one line per Stop / SubagentStop / Notification to the Custom Editor's event log\"\n}}\n",
+		kPlugin);
+	auto entry = [](const char* event) {
+		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook_command(event)));
+	};
+	const std::string hooks = std::format("{{\n  \"hooks\": {{\n{},\n{},\n{}\n  }}\n}}\n", entry("Stop"), entry("SubagentStop"), entry("Notification"));
+	bool ok = files::write(root / ".claude-plugin" / "marketplace.json", marketplace);
+	ok = files::write(plugin / ".claude-plugin" / "plugin.json", manifest) && ok;
+	ok = files::write(plugin / "hooks" / "hooks.json", hooks) && ok;
+#ifdef _WIN32
+	ok = files::write(plugin / "hooks" / "event.ps1", hook_script()) && ok;
+#else
+	ok = files::write(plugin / "hooks" / "event.sh", hook_script()) && ok;
+	fs::permissions(plugin / "hooks" / "event.sh", fs::perms::owner_exec | fs::perms::group_exec, fs::perm_options::add, error);
+#endif
+	return ok;
+}
+
+IntegrationState load_integration_state() {
+	IntegrationState state;
+	std::string text;
+	if (!files::read(state_file(), text)) return state;
+	if (const auto v = Json::parse(text); v && v->is_object()) {
+		state.installed = (*v)["installed"].as_bool();
+		state.offered = (*v)["offered"].as_bool();
+		state.marketplace_added = (*v)["marketplace_added"].as_bool();
+	}
+	return state;
+}
+
+void save_integration_state(const IntegrationState& state) {
+	files::write(state_file(), std::format("{{\"installed\":{},\"offered\":{},\"marketplace_added\":{}}}\n", state.installed, state.offered,
+								   state.marketplace_added));
+}
+
+bool install_integration(std::string& log) {
+	if (!write_plugin_files()) {
+		log += "cannot write the plugin files in " + files::generic(plugin_root()) + "\n";
+		return false;
+	}
+	IntegrationState state = load_integration_state();
+	// the local marketplace: added unless Claude Code knows it already
+	const ProcessResult list = run_claude({ "plugin", "marketplace", "list" }, log);
+	if (!list.started) {
+		log += "`claude` was not found on PATH\n";
+		return false;
+	}
+	if (list.out.find(kMarketplace) == std::string::npos) {
+		const ProcessResult add = run_claude({ "plugin", "marketplace", "add", files::generic(plugin_root()) }, log);
+		if (add.exit_code != 0) return false;
+		state.marketplace_added = true;
+	} else {
+		run_claude({ "plugin", "marketplace", "update", kMarketplace }, log); // the scripts may have changed
+	}
+	const ProcessResult install = run_claude({ "plugin", "install", std::format("{}@{}", kPlugin, kMarketplace), "--scope", "user" }, log);
+	state.installed = install.exit_code == 0;
+	state.offered = true;
+	save_integration_state(state);
+	return state.installed;
+}
+
+bool uninstall_integration(std::string& log) {
+	IntegrationState state = load_integration_state();
+	const ProcessResult r = run_claude({ "plugin", "uninstall", std::format("{}@{}", kPlugin, kMarketplace), "--scope", "user" }, log);
+	if (!r.started) return false;
+	bool ok = r.exit_code == 0;
+	if (state.marketplace_added) {
+		const ProcessResult rm = run_claude({ "plugin", "marketplace", "remove", kMarketplace }, log);
+		ok = ok && rm.exit_code == 0;
+		if (rm.exit_code == 0) state.marketplace_added = false;
+	}
+	if (ok) state.installed = false;
+	state.offered = true;
+	save_integration_state(state);
+	return ok;
+}
+
+void trim_events_log(size_t max_bytes) {
+	std::string text;
+	if (!files::read(events_log(), text) || text.size() <= max_bytes) return;
+	size_t cut = text.size() - max_bytes / 2;
+	cut = text.find('\n', cut);
+	if (cut == std::string::npos) return;
+	files::write(events_log(), text.substr(cut + 1));
+}
+
+} // namespace ed::panels
