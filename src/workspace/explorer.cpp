@@ -336,6 +336,48 @@ void Explorer::open_pane_fairly(Rid pane) {
 	Rslot_set_fill(pane, open > 0 ? std::max(120.0f, total / static_cast<float>(open + 1)) : 1.0f);
 }
 
+// No open section may be squeezed to (almost) nothing — its header would land on the next
+// one. The splitter's weights become heights in logical units once dragged, so whenever an
+// open pane is under 40 units (just opened, or kept a stale small weight), every open pane
+// gets its height as weight and the squeezed ones a fair default. Checked again once laid out.
+void Explorer::balance_panes() {
+	if (splitter_ == R_INVALID_ID || Rwidget_get_visibility(splitter_) != R_VISIBLE) return;
+	struct Pane {
+		Rid id;
+		float h;
+	};
+	std::vector<Pane> open;
+	bool squeezed = false, laid_out = false;
+	for (int i = 0; i < Rwidget_get_child_count(splitter_); ++i) {
+		const Rid child = Rwidget_get_child(splitter_, i);
+		if (Rwidget_get_visibility(child) != R_VISIBLE) continue;
+		float x = 0, y = 0, w = 0, h = 0;
+		Rwidget_get_rect(child, &x, &y, &w, &h);
+		open.push_back({ child, h });
+		squeezed = squeezed || h < 40.0f;
+		laid_out = laid_out || h > 1.0f;
+	}
+	if (!squeezed || open.empty()) return;
+	float total = 0.0f;
+	int sized = 0;
+	for (const Pane& p : open) {
+		if (p.h >= 40.0f) {
+			total += p.h;
+			++sized;
+		}
+	}
+	const float fair = sized > 0 ? std::max(140.0f, total / static_cast<float>(sized + 1)) : 200.0f;
+	for (const Pane& p : open) Rslot_set_fill(p.id, p.h >= 40.0f ? p.h : fair);
+	// not laid out yet (first frame, or just shown): look again after the next layout
+	if (!laid_out && !balance_pending_) {
+		balance_pending_ = true;
+		post_ui([this] {
+			balance_pending_ = false;
+			balance_panes();
+		});
+	}
+}
+
 void Explorer::update_headers() {
 	const bool ai_enabled = app_.config().claude_show_in_explorer;
 	sections_[kFiles].count = std::to_string(app_.workspace().files().size());
@@ -348,7 +390,6 @@ void Explorer::update_headers() {
 		const bool hidden = (i == kAi || i == kPlaces) && !ai_enabled;
 		const bool open = !hidden && !s.collapsed;
 		any_open = any_open || open;
-		if (open) open_pane_fairly(s.pane);
 		set_visible(s.pane, open);
 		set_visible(s.strip_head, !hidden && s.collapsed);
 		set_text(app_.widget(std::format("sec.{}.label", s.id).c_str()), std::format("\xE2\x96\xBC  {}", s.title));  // ▾
@@ -358,7 +399,6 @@ void Explorer::update_headers() {
 	}
 	for (ExtraSection& x : extras_) {
 		any_open = any_open || !x.collapsed;
-		if (!x.collapsed) open_pane_fairly(x.pane);
 		set_visible(x.pane, !x.collapsed);
 		set_visible(x.strip_head, x.collapsed);
 		set_text(x.label, std::format("\xE2\x96\xBC  {}", x.title));
@@ -368,6 +408,7 @@ void Explorer::update_headers() {
 	}
 	// every section collapsed: the strip of headers is all there is
 	set_visible(splitter_, any_open);
+	balance_panes();
 	for (const SectionUi& s : sections_) {
 		if (s.scope < 0) continue;
 		const int on = app_.workspace().searched(static_cast<Workspace::Scope>(s.scope)) ? R_TRUE : R_FALSE;
@@ -592,6 +633,22 @@ void Explorer::refresh_places() {
 			: claude::place_label(p.branch, p.head, p.repo, p.worktree, p.base_label, 30);
 		// the second line fitted to the row: the base is never cut, the repository's name shrinks first
 		if (!outside) label.detail = claude::fit_place_detail(p.repo, p.worktree, p.base_label, detail_width, measure10);
+		// the first line (branch + "principal" chip) must leave room for the counts column on the right
+		if (!outside && lw > 0) {
+			auto measure = [](float size, std::string_view text) {
+				float w = 0, h = 0;
+				Rfont_measure_text(Rfont_get_default(), size, std::string(text).c_str(), &w, &h);
+				return w;
+			};
+			const std::string counts_text = std::format("+{} \xE2\x88\x92{}", p.added, p.removed);
+			const std::string reviewed_text = std::format("{}/{} reviewed", p.reviewed, p.listed);
+			const float right = std::max(measure(10.0f, counts_text), measure(10.0f, reviewed_text));
+			const float chip = label.main_checkout ? measure(9.0f, "principal") + 16.0f : 0.0f;
+			const float room = std::max(40.0f, lw - 16.0f - 18.0f - right - 14.0f - chip);
+			for (size_t chars = label.title.size(); chars > 6 && measure(12.0f, label.title) > room; --chars) {
+				label.title = claude::middle_ellipsis(p.branch.empty() ? label.title : p.branch, chars);
+			}
+		}
 		const bool active = outside ? outside_selected : (!outside_selected && !selected.empty() && files::same_path(selected, p.root));
 		// a session busy in it: a dot (working), a diamond (waiting for you)
 		std::string dot;

@@ -76,6 +76,8 @@ private:
 	void set_collapsed(Section section, bool collapsed, bool by_user);
 	void update_headers();
 	void open_pane_fairly(Rid pane);
+	void balance_panes();
+	bool balance_pending_ = false;
 	void set_searched(int scope, bool included);
 
 	std::string target_folder() const; // where "new file" goes
