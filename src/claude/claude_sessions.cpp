@@ -9,6 +9,7 @@
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
+#include "panels/claude_integration.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/explorer.hpp"
@@ -447,12 +448,21 @@ void ClaudeSessions::stop_selected() {
 	refresh_list();
 }
 
+void ClaudeSessions::refit() {
+	for (const auto& v : views_) {
+		if (v->valid() && v->in_panes()) v->refit();
+	}
+}
+
 void ClaudeSessions::attention(const std::string& key) {
 	const SessionRecord* r = record(key);
 	claude::AgentView* v = view_of(key);
 	if (!r || !v) return;
 	const bool waiting = v->session().state() == claude::AgentSession::State::Waiting;
 	const std::string name = r->title.empty() ? fs::path(r->repo).filename().string() : r->title;
+	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
+	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
+		waiting ? std::string("Claude asks for permission") : r->title);
 	if (waiting) app_.status("Claude ({}) asks for permission", name);
 	else app_.status("Claude ({}) finished", name);
 	// a desktop notification only when the editor is not in front

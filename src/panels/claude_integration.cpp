@@ -4,6 +4,8 @@
 #include "core/json.hpp"
 #include "core/process.hpp"
 
+#include <cstdio>
+#include <ctime>
 #include <format>
 
 namespace ed::panels {
@@ -73,11 +75,19 @@ std::string replace_all(std::string text, std::string_view what, std::string_vie
 	return text;
 }
 
+// The script by its absolute path in the editor's own copy of the plugin (<config>/claude-plugin),
+// forward slashes: the same text works in Git Bash, cmd and PowerShell. ${CLAUDE_PLUGIN_ROOT} is
+// not used: Claude Code leaves it to the shell to expand, and on Windows the hooks run in a shell
+// (PowerShell, cmd) where "${CLAUDE_PLUGIN_ROOT}" is no environment variable: the script was
+// never found and no event was ever written.
 std::string hook_command(const char* event) {
+	const std::string script = files::generic(plugin_root() / kPlugin / "hooks" /
 #ifdef _WIN32
-	return std::format("powershell -NoProfile -ExecutionPolicy Bypass -File \"${{CLAUDE_PLUGIN_ROOT}}\\hooks\\event.ps1\" {}", event);
+		"event.ps1");
+	return std::format("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" {}", script, event);
 #else
-	return std::format("sh \"${{CLAUDE_PLUGIN_ROOT}}/hooks/event.sh\" {}", event);
+		"event.sh");
+	return std::format("sh \"{}\" {}", script, event);
 #endif
 }
 
@@ -182,6 +192,15 @@ bool uninstall_integration(std::string& log) {
 	const ProcessResult r = run_claude({ "plugin", "uninstall", std::format("{}@{}", kPlugin, kMarketplace), "--scope", "user" }, log);
 	if (!r.started) return false;
 	bool ok = r.exit_code == 0;
+	// Claude Code only marks the plugin's cached copy as orphaned: it is the editor's, removed here
+	{
+		std::error_code error;
+		const fs::path cache = files::home() / ".claude" / "plugins" / "cache" / kMarketplace;
+		if (fs::exists(cache, error)) {
+			fs::remove_all(cache, error);
+			log += error ? "cannot remove " + files::generic(cache) + ": " + error.message() + "\n" : "removed " + files::generic(cache) + "\n";
+		}
+	}
 	if (state.marketplace_added) {
 		const ProcessResult rm = run_claude({ "plugin", "marketplace", "remove", kMarketplace }, log);
 		ok = ok && rm.exit_code == 0;
@@ -191,6 +210,34 @@ bool uninstall_integration(std::string& log) {
 	state.offered = true;
 	save_integration_state(state);
 	return ok;
+}
+
+void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message) {
+	if (message.size() > 200) {
+		size_t cut = 200;
+		while (cut > 0 && (static_cast<unsigned char>(message[cut]) & 0xC0) == 0x80) --cut;
+		message.resize(cut);
+	}
+	auto time_now = [] {
+		const std::time_t t = std::time(nullptr);
+		std::tm tm{};
+#ifdef _WIN32
+		gmtime_s(&tm, &t);
+#else
+		gmtime_r(&t, &tm);
+#endif
+		char buf[32];
+		std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
+		return std::string(buf);
+	};
+	const std::string line = std::format("{{\"session\":{},\"cwd\":{},\"event\":{},\"time\":{},\"message\":{},\"source\":\"editor\"}}\n",
+		json_string(session), json_string(cwd), json_string(event), json_string(time_now()), json_string(message));
+	std::error_code error;
+	fs::create_directories(events_log().parent_path(), error);
+	if (std::FILE* f = std::fopen(files::generic(events_log()).c_str(), "ab")) {
+		std::fwrite(line.data(), 1, line.size(), f);
+		std::fclose(f);
+	}
 }
 
 void trim_events_log(size_t max_bytes) {

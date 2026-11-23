@@ -40,6 +40,10 @@ void save_integration_state(const IntegrationState& state);
 bool install_integration(std::string& log);
 bool uninstall_integration(std::string& log);
 
+// one line in the log from the editor itself, for the sessions it runs (a turn ended: "Stop";
+// it waits for an answer: "Notification"): the panel works even when the plugin does not load
+void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message = {});
+
 // keeps the log small: when it is over `max_bytes`, its last half is kept
 void trim_events_log(size_t max_bytes = 2 * 1024 * 1024);
 

@@ -17,6 +17,7 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <cstdlib>
 #include <format>
@@ -544,13 +545,25 @@ void Explorer::refresh_places() {
 	place_bindings_.clear();
 	const auto& projects = app_.claude().working_projects();
 	places_count_ = projects.size();
+	// the room of a row's second line: the list's width less the dot, the counts column and padding
+	float lx = 0, ly = 0, lw = 0, lh = 0;
+	Rwidget_get_rect(places_list_, &lx, &ly, &lw, &lh);
+	places_width_ = lw;
+	auto measure10 = [](std::string_view text) {
+		float w = 0, h = 0;
+		Rfont_measure_text(Rfont_get_default(), 10.0f, std::string(text).c_str(), &w, &h);
+		return w;
+	};
+	const float detail_width = lw > 0 ? std::max(60.0f, lw - 16.0f - measure10("0/00 reviewed") - 40.0f) : 220.0f;
 	const fs::path& selected = app_.claude().selected_place();
 	const bool outside_selected = app_.claude().selected_outside();
 	for (size_t i = 0; i < projects.size(); ++i) {
 		const auto& p = projects[i];
 		const bool outside = p.root.empty();
-		const claude::PlaceLabel label = outside ? claude::PlaceLabel{ "Outside git", std::format("{} file{} outside any repository", p.outside.size(), p.outside.size() == 1 ? "" : "s"), false }
+		claude::PlaceLabel label = outside ? claude::PlaceLabel{ "Outside git", std::format("{} file{} outside any repository", p.outside.size(), p.outside.size() == 1 ? "" : "s"), false }
 			: claude::place_label(p.branch, p.head, p.repo, p.worktree, p.base_label, 30);
+		// the second line fitted to the row: the base is never cut, the repository's name shrinks first
+		if (!outside) label.detail = claude::fit_place_detail(p.repo, p.worktree, p.base_label, detail_width, measure10);
 		const bool active = outside ? outside_selected : (!outside_selected && !selected.empty() && files::same_path(selected, p.root));
 		// a session busy in it: a dot (working), a diamond (waiting for you)
 		std::string dot;
@@ -590,6 +603,13 @@ void Explorer::refresh_places() {
 		Rbutton_set_clicked_callback(row, &Explorer::on_place_clicked, &place_bindings_.back());
 		Rwidget_set_event_callback(row, &Explorer::on_place_event, &place_bindings_.back());
 	}
+}
+
+void Explorer::refit() {
+	if (places_list_ == R_INVALID_ID || places_count_ == 0) return;
+	float x = 0, y = 0, w = 0, h = 0;
+	Rwidget_get_rect(places_list_, &x, &y, &w, &h);
+	if (w > 0 && std::fabs(w - places_width_) > 4.0f) refresh_places();
 }
 
 // AI SESSIONS: the sessions only (their places are under PLACES)

@@ -13,6 +13,7 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <future>
 #include <mutex>
@@ -612,22 +613,6 @@ struct AgentView::ToplevelCache {
 
 namespace {
 
-// `git rev-parse --show-toplevel` of a folder (of its nearest existing parent)
-fs::path toplevel_of(const fs::path& dir) {
-	std::error_code error;
-	fs::path d = dir;
-	while (!d.empty() && !fs::is_directory(d, error)) {
-		if (d == d.parent_path()) return {};
-		d = d.parent_path();
-	}
-	if (d.empty()) return {};
-	const ProcessResult r = Process::run({ "git", "rev-parse", "--show-toplevel" }, d);
-	if (!r.started || r.exit_code != 0) return {};
-	std::string out = r.out;
-	while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-	return out.empty() ? fs::path() : fs::path(out);
-}
-
 std::string trimmed(std::string s) {
 	while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
 	return s;
@@ -750,10 +735,9 @@ void AgentView::refresh_changes() {
 		// a place is a folder with a .git of its own; the home folder (a dotfiles repository) and a
 		// drive's root never are, even when git says they are the top of a repository
 		const fs::path home_dir = files::home();
-		auto place_of = [&](const fs::path& dir) {
-			const fs::path top = toplevel_of(dir);
-			return top.empty() || never_a_place(top, home_dir) ? fs::path() : top;
-		};
+		// one rule for every place (claude::place_rule): a .git of its own, the top of a work tree,
+		// not home nor a drive, no mere folder of other checkouts
+		auto place_of = [&](const fs::path& dir) { return place_of_dir(dir, home_dir); };
 		// a folder makes a repository a place only when it is a part of it (tracked at HEAD):
 		// a "worktrees" folder that just lies under some repository is not
 		auto dir_counts = [&](const fs::path& root, const fs::path& dir) {
@@ -902,6 +886,16 @@ void AgentView::refresh_changes() {
 	});
 }
 
+void AgentView::refit() {
+	if (!valid() || files_ == R_INVALID_ID || groups_.empty()) return;
+	float x = 0, y = 0, w = 0, h = 0;
+	Rwidget_get_rect(files_, &x, &y, &w, &h);
+	if (w > 0 && std::fabs(w - fitted_width_) > 4.0f) {
+		fitted_width_ = w;
+		update_files();
+	}
+}
+
 void AgentView::update_link_roots() {
 	if (!chat_) return;
 	// where relative paths in Claude's text are looked for: its folder, its repository,
@@ -999,8 +993,19 @@ void AgentView::update_files() {
 			const std::string tip = outside ? std::string("Files Claude edited outside any git repository: click one to open it")
 				: files::generic(g.root) + (!g.base_label.empty() ? "\nvs " + g.base_label : g.base.empty() ? std::string() : "\nsince " + g.base.substr(0, 10));
 			// the branch names the place; under it "<repo> · worktree · vs origin/develop"; counts on the right
-			const PlaceLabel label = outside ? PlaceLabel{ "Outside git", "files outside any repository", false }
+			PlaceLabel label = outside ? PlaceLabel{ "Outside git", "files outside any repository", false }
 				: place_label(g.branch, g.head, g.repo.empty() ? g.name : g.repo, g.worktree, g.base_label, 30);
+			// the second line fitted to the pane: the base is never cut, the repository's name shrinks first
+			if (!outside) {
+				float fx = 0, fy = 0, fw = 0, fh = 0;
+				Rwidget_get_rect(files_, &fx, &fy, &fw, &fh);
+				label.detail = fit_place_detail(g.repo.empty() ? g.name : g.repo, g.worktree, g.base_label, fw > 0 ? std::max(60.0f, fw - 40.0f) : 220.0f,
+					[](std::string_view text) {
+						float w = 0, h = 0;
+						Rfont_measure_text(Rfont_get_default(), 10.0f, std::string(text).c_str(), &w, &h);
+						return w;
+					});
+			}
 			const auto [g_reviewed, g_total] = reviewed_of(gi);
 			const std::string xml = std::format(
 				// line 1 the branch (the whole width), line 2 where it is, line 3 counts and actions

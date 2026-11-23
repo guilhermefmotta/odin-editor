@@ -913,6 +913,80 @@ void test_panels(const ed::fs::path& dir) {
 	CHECK(!c.items[0].actions.empty() && c.items[0].actions[0].id == "focus");
 }
 
+// one rule for every PLACE, Windows-style paths too; and the label's base is never cut
+void test_place_rule(const ed::fs::path& dir) {
+	using namespace ed::claude;
+	CHECK(same_folder("C:\\Users\\g\\worktrees\\", "c:/Users/g/worktrees"));
+	CHECK(same_folder("C:/Users/G", "c:\\users\\g") && !same_folder("C:/Users/g", "C:/Users/g/worktrees"));
+	PlaceFacts ok;
+	ok.has_git_entry = ok.work_tree = ok.has_commits = true;
+	ok.toplevel = "C:/Users/g/worktrees/api/CLOUD-1";
+	CHECK(place_rule("C:\\Users\\g\\worktrees\\api\\CLOUD-1", "C:\\Users\\g", ok));
+	// the "worktrees" folder inside a dotfiles home: git's top is the home -> no place
+	PlaceFacts above = ok;
+	above.toplevel = "C:/Users/g";
+	CHECK(!place_rule("C:/Users/g/worktrees", "C:\\Users\\g", above));
+	CHECK(!place_rule("C:/Users/g", "C:\\Users\\g\\", above)); // the home itself
+	PlaceFacts no_git = ok;
+	no_git.has_git_entry = false;
+	no_git.toplevel = "C:/Users/g/worktrees";
+	CHECK(!place_rule("C:/Users/g/worktrees", "C:/Users/g", no_git)); // no .git of its own
+	PlaceFacts container = ok;
+	container.toplevel = "C:/Users/g/worktrees";
+	container.has_commits = false;
+	container.has_nested = true;
+	CHECK(!place_rule("C:/Users/g/worktrees", "C:/Users/g", container)); // `git init` in a folder of checkouts
+	container.has_nested = false;
+	CHECK(place_rule("C:/Users/g/worktrees", "C:/Users/g", container)); // a fresh repository is a place
+	PlaceFacts bare = ok;
+	bare.work_tree = false;
+	CHECK(!place_rule("C:/Users/g/worktrees/api/CLOUD-1", "C:/Users/g", bare));
+	PlaceFacts drive = ok;
+	drive.toplevel = "C:/";
+	CHECK(!place_rule("C:\\", "C:/Users/g", drive));
+	// real repositories: a home that is a repository with a "worktrees" folder in it (no .git) holding
+	// a worktree; the folder is no place, the worktree is
+	const ed::fs::path home = dir / "place_home";
+	std::error_code error;
+	ed::fs::remove_all(home, error);
+	ed::fs::create_directories(home / "worktrees", error);
+	auto git = [](const ed::fs::path& in, std::vector<std::string> args) {
+		args.insert(args.begin(), "git");
+		return ed::Process::run(args, in);
+	};
+	git(home, { "init", "-q" });
+	git(home, { "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "home" });
+	const ed::fs::path app = home / "app";
+	ed::fs::create_directories(app, error);
+	ed::files::write(app / "a.txt", "a\n");
+	git(app, { "init", "-q" });
+	git(app, { "add", "." });
+	git(app, { "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init" });
+	git(app, { "worktree", "add", "-q", "-b", "fix/x", ed::files::generic(home / "worktrees" / "fix-x") });
+	CHECK(place_of_dir(home / "worktrees", home).empty());
+	CHECK(!place_of_dir(home / "worktrees" / "fix-x", home).empty());
+	CHECK(!place_of_dir(app, home).empty());
+	CHECK(place_of_dir(home, home).empty());
+	ed::fs::remove_all(home, error);
+
+	// the base first: the repository's name shrinks, then "worktree" turns into a glyph
+	auto measure = [](std::string_view t) {
+		float n = 0;
+		for (unsigned char c : t) n += (c & 0xC0) != 0x80; // one unit per character
+		return n;
+	};
+	const std::string repo = "financeiro-gestaofinanceira-backend";
+	const std::string full = fit_place_detail(repo, true, "origin/develop @ 1a2b3c4", 200, measure);
+	CHECK(full == repo + " \xC2\xB7 worktree \xC2\xB7 vs origin/develop");
+	const std::string tight = fit_place_detail(repo, true, "origin/develop", 40, measure);
+	CHECK(tight.ends_with("vs origin/develop") && tight.find("worktree") != std::string::npos); // the name shrank first
+	CHECK(tight.starts_with("\xE2\x80\xA6")); // its end stays ("…-backend", "…ackend")
+	const std::string tighter = fit_place_detail(repo, true, "origin/develop", 24, measure);
+	CHECK(tighter.ends_with("vs origin/develop") && tighter.find("worktree") == std::string::npos); // then the glyph
+	CHECK(fit_place_detail(repo, true, "origin/develop", 5, measure) == "vs origin/develop"); // never cut
+	CHECK(fit_place_detail("api", false, "", 100, measure) == "api \xC2\xB7 main checkout");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -930,6 +1004,7 @@ int main() {
 	test_file_index(dir);
 	test_review(dir);
 	test_places(dir);
+	test_place_rule(dir);
 	test_panels(dir);
 	std::error_code error;
 	ed::fs::remove_all(dir, error);

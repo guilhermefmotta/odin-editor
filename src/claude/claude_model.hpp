@@ -169,6 +169,25 @@ bool has_own_git(const fs::path& dir);
 // files of `root` that lie in a nested repository or worktree (a folder under root with a .git
 // of its own) are not root's: drops them. Paths relative to root, '/' or '\\' separators.
 void drop_nested_repos(const fs::path& root, std::vector<ReviewFile>& files);
+// What decides whether a folder is a PLACE (a checkout or worktree to review): it has a .git of
+// its own (folder or gitdir file), git says it is the top of a work tree, it is not the home folder
+// nor a drive's root, and it is no mere container (a repository without a single commit holding
+// other repositories / worktrees, e.g. a "worktrees" folder someone ran `git init` in).
+struct PlaceFacts {
+	bool has_git_entry = false; // <dir>/.git exists
+	std::string toplevel;       // `git rev-parse --show-toplevel` run in dir ("" when it failed)
+	bool work_tree = false;     // `--is-inside-work-tree` said true (a bare repository is no place)
+	bool has_commits = false;   // HEAD resolves to a commit
+	bool has_nested = false;    // a child or grandchild folder has a .git of its own
+};
+bool place_rule(const std::string& dir, const std::string& home, const PlaceFacts& facts);
+// the same folder written two ways ("C:\Users\x\" / "c:/Users/x"): '\' and '/' alike, no
+// trailing separator, case-insensitive on Windows-style paths and on Windows / macOS
+bool same_folder(std::string_view a, std::string_view b);
+// the place a folder belongs to: its git top-level when that passes place_rule, else empty
+// (runs git; call it off the UI thread)
+fs::path place_of_dir(const fs::path& dir, const fs::path& home);
+
 // "fix/CLOUD-48434-…-integration" cut in the middle (UTF-8 safe), never at the end
 std::string middle_ellipsis(std::string_view text, size_t max_chars);
 // how a place reads: its branch first ("fix/CLOUD-48434"; detached HEAD: the short sha),
@@ -179,6 +198,13 @@ struct PlaceLabel {
 };
 PlaceLabel place_label(const std::string& branch, const std::string& head, const std::string& repo, bool worktree, const std::string& base_label,
 	size_t max_title = 34);
+
+// The second line of a place's label fitted to `max_width` (measure: the width of a text):
+// "<repo> · worktree · vs origin/develop". The base is never cut; when space is short the
+// repository's name shrinks first ("…-backend", then shorter), then "worktree" becomes "⎇"
+// ("main checkout": "main"), then the name goes. Without a base: "<repo> · worktree".
+std::string fit_place_detail(const std::string& repo, bool worktree, const std::string& base_label, float max_width,
+	const std::function<float(std::string_view)>& measure);
 
 // repository root above dir (a .git folder or file), dir itself when none
 fs::path find_repo_root(const fs::path& dir);

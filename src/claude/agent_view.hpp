@@ -82,6 +82,8 @@ public:
 	// only the change groups of these folders (an external panel's selected item); empty: all
 	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
+	// after a frame: the Changes headers fitted again when the pane's width changed
+	void refit();
 	// one diff tab of everything the session changed
 	void show_all_diffs();
 	const std::vector<ChangeGroup>& groups() const { return groups_; }
@@ -126,6 +128,7 @@ private:
 	Rid title_ = R_INVALID_ID, cwd_label_ = R_INVALID_ID, state_ = R_INVALID_ID, state_box_ = R_INVALID_ID;
 	Rid model_button_ = R_INVALID_ID, mode_button_ = R_INVALID_ID, send_button_ = R_INVALID_ID, stop_button_ = R_INVALID_ID;
 	Rid files_ = R_INVALID_ID, files_count_ = R_INVALID_ID, files_stats_ = R_INVALID_ID;
+	float fitted_width_ = 0.0f;
 	Rid menu_ = R_INVALID_ID;
 	std::vector<std::string> menu_values_;
 	bool menu_is_model_ = false;

@@ -868,6 +868,85 @@ bool never_a_place(const fs::path& dir, const fs::path& home) {
 	return g.size() == 2 && std::isalpha(static_cast<unsigned char>(g[0])) && g[1] == ':';
 }
 
+namespace {
+std::string folder_key(std::string_view path) {
+	std::string s(path);
+	std::replace(s.begin(), s.end(), '\\', '/');
+	// "//" -> "/" (but keep a UNC "//server" start)
+	for (size_t at = 1; (at = s.find("//", at)) != std::string::npos;) s.erase(at, 1);
+	while (s.size() > 1 && s.back() == '/' && !(s.size() == 3 && s[1] == ':')) s.pop_back();
+	return s;
+}
+bool windows_style(std::string_view s) { return s.size() >= 2 && std::isalpha(static_cast<unsigned char>(s[0])) && s[1] == ':'; }
+} // namespace
+
+bool same_folder(std::string_view a, std::string_view b) {
+	const std::string x = folder_key(a), y = folder_key(b);
+	if (x.size() != y.size()) return false;
+	bool fold = windows_style(x) || windows_style(y);
+#if defined(_WIN32) || defined(__APPLE__)
+	fold = true;
+#endif
+	if (!fold) return x == y;
+	return std::equal(x.begin(), x.end(), y.begin(), [](char c, char d) {
+		return std::tolower(static_cast<unsigned char>(c)) == std::tolower(static_cast<unsigned char>(d));
+	});
+}
+
+bool place_rule(const std::string& dir, const std::string& home, const PlaceFacts& facts) {
+	if (dir.empty() || !facts.has_git_entry || !facts.work_tree || facts.toplevel.empty()) return false;
+	if (!same_folder(facts.toplevel, dir)) return false; // git says the repository starts above
+	if (!home.empty() && same_folder(dir, home)) return false;
+	const std::string key = folder_key(dir);
+	if (key == "/" || (key.size() <= 3 && windows_style(key))) return false; // "/", "C:", "C:/"
+	if (!facts.has_commits && facts.has_nested) return false; // a container of other checkouts
+	return true;
+}
+
+fs::path place_of_dir(const fs::path& dir, const fs::path& home) {
+	std::error_code error;
+	fs::path d = dir;
+	while (!d.empty() && !fs::is_directory(d, error)) {
+		if (d == d.parent_path()) return {};
+		d = d.parent_path();
+	}
+	if (d.empty()) return {};
+	const ProcessResult top = Process::run({ "git", "rev-parse", "--show-toplevel" }, d);
+	if (!top.started || top.exit_code != 0) return {};
+	std::string toplevel = top.out;
+	while (!toplevel.empty() && (toplevel.back() == '\n' || toplevel.back() == '\r')) toplevel.pop_back();
+	if (toplevel.empty()) return {};
+	const fs::path root(toplevel);
+	PlaceFacts facts;
+	facts.toplevel = toplevel;
+	facts.has_git_entry = fs::exists(root / ".git", error);
+	const ProcessResult wt = Process::run({ "git", "rev-parse", "--is-inside-work-tree" }, root);
+	facts.work_tree = wt.started && wt.exit_code == 0 && wt.out.starts_with("true");
+	const ProcessResult head = Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD^{commit}" }, root);
+	facts.has_commits = head.started && head.exit_code == 0;
+	if (!facts.has_commits) {
+		// a folder of checkouts: one of its children or grandchildren has a .git of its own
+		int seen = 0;
+		for (fs::directory_iterator it(root, error), end; !error && it != end && seen < 400 && !facts.has_nested; it.increment(error)) {
+			if (!it->is_directory(error) || it->path().filename() == ".git") continue;
+			++seen;
+			if (fs::exists(it->path() / ".git", error)) facts.has_nested = true;
+			for (fs::directory_iterator jt(it->path(), error), jend; !error && jt != jend && seen < 400 && !facts.has_nested; jt.increment(error)) {
+				++seen;
+				if (jt->is_directory(error) && fs::exists(jt->path() / ".git", error)) facts.has_nested = true;
+			}
+			error.clear();
+		}
+	}
+	// symlinks and short names (macOS /var -> /private/var, Windows 8.3 "GUILHE~1"): both sides
+	// resolved before they are compared, as git resolves its own answer
+	const fs::path real_root = fs::weakly_canonical(root, error);
+	error.clear();
+	const fs::path real_home = home.empty() ? fs::path() : fs::weakly_canonical(home, error);
+	facts.toplevel = files::generic(real_root.empty() ? root : real_root);
+	return place_rule(facts.toplevel, files::generic(real_home.empty() ? home : real_home), facts) ? root : fs::path();
+}
+
 bool has_own_git(const fs::path& dir) {
 	std::error_code error;
 	return !dir.empty() && fs::exists(dir / ".git", error);
@@ -918,6 +997,48 @@ PlaceLabel place_label(const std::string& branch, const std::string& head, const
 	label.detail += worktree ? " \xC2\xB7 worktree" : " \xC2\xB7 main checkout";
 	if (!base.empty()) label.detail += " \xC2\xB7 vs " + base;
 	return label;
+}
+
+std::string fit_place_detail(const std::string& repo, bool worktree, const std::string& base_label, float max_width,
+	const std::function<float(std::string_view)>& measure) {
+	std::string base = base_label;
+	if (const size_t at = base.find(" @ "); at != std::string::npos) base.resize(at); // "origin/develop @ 1a2b3c4"
+	const std::string dot = " \xC2\xB7 ";
+	auto join = [&](const std::string& r, const std::string& kind) {
+		std::string out = r;
+		if (!kind.empty()) out += (out.empty() ? "" : dot) + kind;
+		if (!base.empty()) out += (out.empty() ? "" : dot) + "vs " + base;
+		return out;
+	};
+	auto fits = [&](const std::string& text) { return measure(text) <= max_width; };
+	// the repository's name, shorter and shorter: as it is, "…-backend" (its last part), then
+	// cut in the middle down to 4 characters, then nothing
+	// the end of a name tells repositories apart ("…-backend" / "…-frontend"): it is what stays,
+	// one character fewer each time from its start, down to three
+	std::vector<std::string> names = { repo };
+	std::vector<size_t> starts; // code point starts
+	for (size_t i = 0; i < repo.size(); ++i) {
+		if ((static_cast<unsigned char>(repo[i]) & 0xC0) != 0x80) starts.push_back(i);
+	}
+	const size_t first_tail = [&] {
+		const size_t at = repo.find_last_of("-_");
+		return at != std::string::npos && at > 0 ? at : 0; // "…-backend" first, when there is a "-"
+	}();
+	for (size_t k = 1; k + 3 <= starts.size(); ++k) {
+		if (starts[k] < first_tail) continue;
+		names.push_back("\xE2\x80\xA6" + repo.substr(starts[k]));
+	}
+	names.push_back("");
+	const std::string kind_long = worktree ? "worktree" : "main checkout";
+	const std::string kind_short = worktree ? "\xE2\x8E\x87" : "main";
+	for (const std::string& kind : { kind_long, kind_short }) {
+		for (const std::string& name : names) {
+			const std::string text = join(name, kind);
+			if (fits(text)) return text;
+		}
+	}
+	// nothing fits: the base alone, whole (it is what this line is for)
+	return base.empty() ? kind_short : "vs " + base;
 }
 
 } // namespace ed::claude

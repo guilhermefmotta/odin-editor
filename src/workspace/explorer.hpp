@@ -27,6 +27,8 @@ namespace ed {
 
 class Explorer : public Module {
 public:
+	// after a frame: the PLACES rows are fitted again when their width changed (labels never cut the base)
+	void refit();
 	explicit Explorer(EditorApp& app);
 	~Explorer() override;
 	void init() override;
@@ -102,6 +104,7 @@ private:
 	std::deque<RowBinding> place_bindings_, session_bindings_;
 	Rid places_list_ = R_INVALID_ID, sessions_list_ = R_INVALID_ID;
 	size_t places_count_ = 0, sessions_count_ = 0;
+	float places_width_ = 0.0f; // the width the PLACES labels were fitted to
 	std::array<SectionUi, kSections> sections_{ {
 		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
 		{ "places", "PLACES", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },

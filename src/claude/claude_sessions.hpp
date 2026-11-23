@@ -34,6 +34,8 @@ namespace fs = std::filesystem;
 
 class ClaudeSessions : public Module {
 public:
+	// after a frame: the agent tabs' Changes headers fitted to their width
+	void refit();
 	explicit ClaudeSessions(EditorApp& app);
 	~ClaudeSessions() override;
 	void init() override;

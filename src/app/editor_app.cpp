@@ -167,6 +167,8 @@ int EditorApp::on_window_event(Rid window, const REvent* event, void* user_data)
 void EditorApp::on_frame(double, void* user_data) {
 	auto* app = static_cast<EditorApp*>(user_data);
 	app->status_bar_->refresh_position();
+	app->explorer_->refit(); // labels fitted to the sidebar's width (cheap when it did not change)
+	app->claude_->refit();
 	// back from another program: what it changed on disk shows up (no polling)
 	const bool active = Rwindow_is_active(app->window_) != 0;
 	if (active && !app->window_active_) {
