@@ -18,6 +18,7 @@
 #include <format>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 namespace ed::claude {
@@ -25,7 +26,8 @@ namespace ed::claude {
 namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
-	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces };
+	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
+	kAiRevert };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -45,11 +47,21 @@ bool& show_all_places() {
 	static bool value = review_settings_text().find("all_places=1") != std::string::npos;
 	return value;
 }
+// the AI CHANGES / GIT CHANGES sections open (both by default)
+bool& ai_open() {
+	static bool value = review_settings_text().find("ai_open=0") == std::string::npos;
+	return value;
+}
+bool& git_open() {
+	static bool value = review_settings_text().find("git_open=0") == std::string::npos;
+	return value;
+}
 void save_review_settings() {
 	std::error_code error;
 	fs::create_directories(files::config_dir() / "claude", error);
 	files::write(files::config_dir() / "claude" / "review.txt",
-		std::format("hide_tests={}\nall_places={}\n", hide_tests() ? 1 : 0, show_all_places() ? 1 : 0));
+		std::format("hide_tests={}\nall_places={}\nai_open={}\ngit_open={}\n", hide_tests() ? 1 : 0, show_all_places() ? 1 : 0,
+			ai_open() ? 1 : 0, git_open() ? 1 : 0));
 }
 
 std::string xml_escape(std::string_view text) {
@@ -165,6 +177,7 @@ AgentView::~AgentView() {
 		Rwidget_destroy(root_);
 	}
 	if (menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+	if (ai_menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(ai_menu_)) Rwidget_destroy(ai_menu_);
 	session_.reset(); // ends the process
 }
 
@@ -258,6 +271,18 @@ void AgentView::build() {
 	tests_button_ = find_widget(root_, "agent.files.tests");
 	bind("agent.files.all", kAllPlaces);
 	all_button_ = find_widget(root_, "agent.files.all");
+	bind("agent.ai.toggle", kAiToggle);
+	bind("agent.git.toggle", kGitToggle);
+	bind("agent.ai.diff_all", kAiDiffAll);
+	ai_files_ = find_widget(root_, "agent.ai.files");
+	ai_count_ = find_widget(root_, "agent.ai.count");
+	ai_stats_ = find_widget(root_, "agent.ai.stats");
+	ai_note_ = find_widget(root_, "agent.ai.note");
+	ai_body_ = find_widget(root_, "agent.ai.body");
+	git_body_ = find_widget(root_, "agent.git.body");
+	ai_toggle_label_ = find_widget(root_, "agent.ai.toggle.label");
+	git_toggle_label_ = find_widget(root_, "agent.git.toggle.label");
+	update_sections();
 }
 
 void AgentView::detach() {
@@ -525,6 +550,23 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		save_review_settings();
 		post_ui([self] { self->update_files(); });
 		break;
+	case kAiToggle:
+		ai_open() = !ai_open();
+		save_review_settings();
+		post_ui([self] { self->update_sections(); });
+		break;
+	case kGitToggle:
+		git_open() = !git_open();
+		save_review_settings();
+		post_ui([self] { self->update_sections(); });
+		break;
+	case kAiDiffAll: self->show_ai_all(); break;
+	case kAiDiff: self->show_ai_diff(b->path); break;
+	case kAiRevert: {
+		const std::string path = b->path;
+		post_ui([self, path] { self->revert_ai(path); });
+		break;
+	}
 	case kFileDiff: self->show_diff(b->group, b->path); break;
 	// the rows are rebuilt by these: the work goes to the next frame with copies
 	case kFileRevert: {
@@ -704,6 +746,7 @@ std::string AgentView::review_key(const ChangeGroup& group, const ReviewFile& fi
 }
 
 void AgentView::refresh_changes() {
+	refresh_ai();
 	if (refreshing_) {
 		refresh_again_ = true;
 		return;
@@ -1361,6 +1404,441 @@ void AgentView::revert_group(size_t index) {
 			if (!a || !*a) return;
 			if (!error.empty()) app_.status("Cannot revert: {}", error);
 			else app_.status("Reverted the session's changes in {}", files::generic(root));
+			app_.docs().reload_changed();
+			app_.git().refresh();
+			refresh_changes();
+		});
+	});
+}
+
+// ---------------------------------------------------------------------------
+//  AI CHANGES: the session's own edits, from its transcript (claude/ai_changes)
+// ---------------------------------------------------------------------------
+
+struct AgentView::AiState {
+	std::mutex mutex;
+	AiChangeLog log;
+	fs::path transcript; // read incrementally; another one (the id became known): read anew
+	struct Counted {
+		uintmax_t size = 0;
+		int64_t mtime = 0;
+		size_t baseline = 0;
+		int added = 0, removed = 0;
+	};
+	std::unordered_map<std::string, Counted> counts; // path -> the last +/− (a refresh recounts changed files only)
+};
+
+namespace {
+
+std::optional<std::string> read_disk(const fs::path& path) {
+	std::error_code error;
+	if (!fs::is_regular_file(path, error)) return std::nullopt;
+	std::string text;
+	if (!files::read(path, text)) return std::nullopt;
+	return text;
+}
+
+int line_count(std::string_view text) {
+	if (text.empty()) return 0;
+	return static_cast<int>(std::count(text.begin(), text.end(), '\n')) + (text.back() == '\n' ? 0 : 1);
+}
+
+fs::path ai_temp_file(const std::string& key, const std::string& path) {
+	const fs::path dir = fs::temp_directory_path() / "custom_editor_ai";
+	std::error_code error;
+	fs::create_directories(dir, error);
+	return dir / std::format("{:016x}.before", std::hash<std::string>{}(key + "\n" + path));
+}
+
+// `git diff --no-index` of the baseline and the file, its paths named `shown`
+// (absent: /dev/null on that side)
+std::string baseline_diff(const std::string& key, const std::string& path, const AiBaseline& base, bool exists, const std::string& shown,
+	bool numstat_only, int* added = nullptr, int* removed = nullptr) {
+	const fs::path before = ai_temp_file(key, path);
+	if (!base.absent) files::write(before, base.text);
+	std::vector<std::string> argv = { "git", "diff", "--no-index", "--no-color" };
+	if (numstat_only) argv.push_back("--numstat");
+	argv.push_back("--");
+	argv.push_back(base.absent ? std::string("/dev/null") : files::generic(before));
+	argv.push_back(exists ? path : std::string("/dev/null"));
+	const ProcessResult r = Process::run(argv, fs::temp_directory_path());
+	std::error_code error;
+	fs::remove(before, error);
+	if (numstat_only) {
+		if (added) *added = std::atoi(r.out.c_str());
+		if (removed) {
+			const size_t tab = r.out.find('\t');
+			*removed = tab == std::string::npos ? 0 : std::atoi(r.out.c_str() + tab + 1);
+		}
+		return {};
+	}
+	// the temporary names become the file's
+	std::string out;
+	size_t start = 0;
+	while (start < r.out.size()) {
+		size_t end = r.out.find('\n', start);
+		if (end == std::string::npos) end = r.out.size();
+		std::string_view line(r.out.data() + start, end - start);
+		if (line.starts_with("diff --git ")) out += std::format("diff --git a/{0} b/{0}", shown);
+		else if (line.starts_with("--- a/")) out += "--- a/" + shown;
+		else if (line.starts_with("+++ b/")) out += "+++ b/" + shown;
+		else out += line;
+		out += '\n';
+		start = end + 1;
+	}
+	return out;
+}
+
+} // namespace
+
+fs::path AgentView::transcript_path() const {
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	if (r && !r->transcript.empty()) return fs::path(r->transcript);
+	std::string id = session_->session_id();
+	if (id.empty() && r) id = r->claude_id;
+	if (id.empty()) return {};
+	return projects_dir(session_->cwd()) / (id + ".jsonl");
+}
+
+std::string AgentView::shown_path(const fs::path& path) const {
+	auto inside = [&](const fs::path& root) -> std::string {
+		if (root.empty()) return {};
+		const std::string rel = files::relative_to(path, root);
+		return rel.empty() || rel.starts_with("..") ? std::string() : rel;
+	};
+	if (std::string rel = inside(session_->cwd()); !rel.empty()) return rel;
+	for (const fs::path& root : workspace_root_paths()) {
+		if (std::string rel = inside(root); !rel.empty()) return root.filename().string() + "/" + rel;
+	}
+	if (std::string rel = inside(files::home()); !rel.empty()) return "~/" + rel;
+	return files::generic(path);
+}
+
+void AgentView::refresh_ai() {
+	if (ai_refreshing_) {
+		ai_again_ = true;
+		return;
+	}
+	const fs::path transcript = transcript_path();
+	if (transcript.empty()) {
+		update_ai();
+		return;
+	}
+	ai_refreshing_ = true;
+	if (!ai_) ai_ = std::make_shared<AiState>();
+	const int generation = ++ai_generation_;
+	std::weak_ptr<bool> alive = alive_;
+	auto state = ai_;
+	const std::string key = key_;
+	run_async([this, alive, state, transcript, generation, key] {
+		profile::Scope time("changes.ai (worker)");
+		auto rows = std::make_shared<std::vector<AiRow>>();
+		bool commands = false;
+		{
+			std::lock_guard lock(state->mutex);
+			if (!files::same_path(state->transcript, transcript)) {
+				state->log = AiChangeLog{};
+				state->counts.clear();
+				state->transcript = transcript;
+			}
+			state->log.read_session(transcript);
+			commands = state->log.ran_commands();
+			for (const AiFile& f : state->log.files()) {
+				AiRow row;
+				row.path = f.path;
+				row.edits = static_cast<int>(f.steps.size());
+				const std::optional<std::string> disk = read_disk(fs::path(f.path));
+				const AiBaseline base = ai_baseline(f, disk);
+				if (!base.known) {
+					row.state = '?';
+					row.added = f.added;
+					row.removed = f.removed;
+				} else if (base.absent) {
+					row.state = disk ? 'A' : 'R';
+					row.added = disk ? line_count(*disk) : 0;
+				} else if (!disk) {
+					row.state = 'D';
+					row.removed = line_count(base.text);
+				} else if (*disk == base.text) {
+					row.state = 'R';
+				} else {
+					row.state = 'M';
+					// recounted only when the file or its baseline changed
+					std::error_code error;
+					const uintmax_t size = disk->size();
+					const auto mtime = fs::last_write_time(fs::path(f.path), error).time_since_epoch().count();
+					const size_t baseline = std::hash<std::string>{}(base.text);
+					AiState::Counted& c = state->counts[f.path];
+					if (c.size != size || c.mtime != static_cast<int64_t>(mtime) || c.baseline != baseline) {
+						c = AiState::Counted{ size, static_cast<int64_t>(mtime), baseline, 0, 0 };
+						baseline_diff(key, f.path, base, true, {}, true, &c.added, &c.removed);
+					}
+					row.added = c.added;
+					row.removed = c.removed;
+				}
+				rows->push_back(std::move(row));
+			}
+		}
+		post_ui([this, alive, rows, commands, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			ai_refreshing_ = false;
+			if (generation == ai_generation_) {
+				ai_rows_ = std::move(*rows);
+				for (AiRow& r : ai_rows_) r.shown = shown_path(fs::path(r.path));
+				ai_commands_ = commands;
+				update_ai();
+			}
+			if (std::exchange(ai_again_, false)) refresh_ai();
+		});
+	});
+}
+
+void AgentView::update_sections() {
+	if (!valid()) return;
+	set_visible(ai_body_, ai_open());
+	set_visible(git_body_, git_open());
+	set_text(ai_toggle_label_, ai_open() ? "▾ AI CHANGES" : "▸ AI CHANGES");
+	set_text(git_toggle_label_, git_open() ? "▾ GIT CHANGES" : "▸ GIT CHANGES");
+}
+
+void AgentView::update_ai() {
+	if (!valid() || ai_files_ == R_INVALID_ID) return;
+	Rwidget_clear_children(ai_files_);
+	ai_bindings_.clear();
+	int added = 0, removed = 0, changed = 0, back = 0, unknown = 0;
+	constexpr size_t kMaxRows = 300;
+	size_t shown = 0;
+	for (const AiRow& r : ai_rows_) {
+		if (r.state == 'R') ++back;
+		else ++changed;
+		if (r.state == '?') ++unknown;
+		added += r.added;
+		removed += r.removed;
+		if (++shown > kMaxRows) continue;
+		const fs::path p(r.shown);
+		const std::string name = p.filename().string();
+		const std::string dir = p.has_parent_path() ? p.parent_path().generic_string() : std::string();
+		const char* color = r.state == 'A' ? "t-emerald" : r.state == 'D' ? "t-red" : r.state == 'R' ? "dim" : r.state == '?' ? "t-violet" : "t-amber";
+		const char* what = r.state == 'A' ? "created by Claude"
+			: r.state == 'D'               ? "deleted since Claude changed it"
+			: r.state == 'R'               ? "on disk as before the session (reverted, another branch): click shows Claude's steps"
+			: r.state == '?'               ? "changed outside Claude since: only Claude's own steps can be shown"
+										   : "changed by Claude";
+		const std::string tip = std::format("{}\n{} · {} step{}\nclick: diff since the session started · right click: more", r.path, what, r.edits,
+			r.edits == 1 ? "" : "s");
+		const std::string xml = std::format(
+			R"(<HBox Spacing="4" Slot.Padding="4,1,4,1">
+				<Button Name="open" Style="Flat" Slot.Fill="1" Tooltip="{}"><HBox Spacing="6">
+					<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="12">{}</Label>
+					<VBox Spacing="0" Slot.Fill="1" Opacity="{}">
+						<Label>{}</Label>
+						<Label Class="dim" FontSize="10" Visibility="{}">{}</Label>
+					</VBox>
+					<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">✦{}</Label>
+					<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
+					<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
+				</HBox></Button>
+				<Button Name="revert" Style="Flat" Tooltip="Back to how it was when the session started" Visibility="{}">↺</Button>
+			</HBox>)",
+			xml_escape(tip), color, r.state == '?' ? '~' : r.state == 'R' ? '=' : r.state, r.state == 'R' ? "0.5" : "1", xml_escape(shorten(name, 30)),
+			dir.empty() ? "Collapsed" : "Visible", xml_escape(shorten(dir, 40)), r.edits, r.added > 0 ? std::format("+{}", r.added) : std::string(),
+			r.removed > 0 ? std::format("−{}", r.removed) : std::string(), r.state == 'R' || r.state == '?' ? "Collapsed" : "Visible");
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(ai_files_, row);
+		if (const Rid open = Rwidget_find(row, "open"); open != R_INVALID_ID) {
+			ai_bindings_.push_back({ this, kAiDiff, r.path, 0 });
+			Rbutton_set_clicked_callback(open, &AgentView::on_clicked, &ai_bindings_.back());
+			Rwidget_set_event_callback(open, &AgentView::on_ai_row_event, &ai_bindings_.back());
+		}
+		if (const Rid revert = Rwidget_find(row, "revert"); revert != R_INVALID_ID) {
+			ai_bindings_.push_back({ this, kAiRevert, r.path, 0 });
+			Rbutton_set_clicked_callback(revert, &AgentView::on_clicked, &ai_bindings_.back());
+		}
+	}
+	if (shown > kMaxRows) {
+		const std::string more = std::format(R"(<Label Class="dim" Slot.Padding="8,4">… and {} more (Diff all shows every one)</Label>)", shown - kMaxRows);
+		if (const Rid label = Rwidget_create_from_xml(more.c_str(), more.size()); label != R_INVALID_ID) Rwidget_add_child(ai_files_, label);
+	}
+	set_text(ai_count_, std::to_string(changed));
+	std::string stats;
+	if (ai_rows_.empty()) stats = transcript_path().empty() ? "No change by Claude yet" : "Claude has not changed a file in this session";
+	else {
+		stats = std::format("+{} −{} · {} file{}", added, removed, changed, changed == 1 ? "" : "s");
+		if (back) stats += std::format(" · {} back as before", back);
+		if (unknown) stats += std::format(" · {} changed outside Claude too", unknown);
+	}
+	set_text(ai_stats_, stats);
+	set_visible(ai_note_, ai_commands_);
+}
+
+int AgentView::on_ai_row_event(Rid, const REvent* event, void* user_data) {
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_RIGHT) return R_FALSE;
+	auto* b = static_cast<Binding*>(user_data);
+	AgentView* self = b->self;
+	const std::string path = b->path;
+	const float x = event->x, y = event->y;
+	post_ui([self, path, x, y] { self->open_ai_menu(path, x, y); });
+	return R_TRUE;
+}
+
+void AgentView::open_ai_menu(const std::string& path, float x, float y) {
+	const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return r.path == path; });
+	if (it == ai_rows_.end()) return;
+	if (ai_menu_ != R_INVALID_ID && Rwidget_is_valid(ai_menu_)) Rwidget_destroy(ai_menu_);
+	ai_menu_ = Rwidget_create(R_WIDGET_MENU);
+	ai_menu_path_ = path;
+	auto add = [this](const char* text, uintptr_t what, bool enabled = true) {
+		const Rid item = Rmenu_add_item(ai_menu_, text);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(what));
+		Rmenu_item_set_clicked_callback(item, &AgentView::on_ai_menu_item, this);
+		if (!enabled) Rwidget_set_enabled(item, R_FALSE);
+	};
+	const bool exists = it->state != 'D' && !(it->state == 'R' && it->added == 0 && it->removed == 0 && !fs::exists(fs::path(path)));
+	add("Open File", 1, exists);
+	add("Diff Since the Session Started", 2);
+	Rmenu_add_separator(ai_menu_);
+	add("Revert to the Session's Start...", 3, it->state != '?' && it->state != 'R');
+	Rmenu_add_separator(ai_menu_);
+	add("Copy Path", 4);
+	Rmenu_open(ai_menu_, app_.window(), x, y);
+}
+
+void AgentView::on_ai_menu_item(Rid item, void* user_data) {
+	auto* self = static_cast<AgentView*>(user_data);
+	const auto what = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
+	const std::string path = self->ai_menu_path_;
+	post_ui([self, what, path] {
+		switch (what) {
+		case 1: self->app_.docs().open(fs::path(path)); break;
+		case 2: self->show_ai_diff(path); break;
+		case 3: self->revert_ai(path); break;
+		case 4:
+			Rclipboard_set_text(path.c_str());
+			self->app_.status("Copied {}", path);
+			break;
+		default: break;
+		}
+	});
+}
+
+void AgentView::show_ai_diff(const std::string& path) {
+	if (!ai_) return;
+	const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return r.path == path; });
+	if (it == ai_rows_.end()) return;
+	const fs::path file(path);
+	const std::string shown = file.filename().string();
+	const std::string key = "claude-ai:" + key_ + ":" + path;
+	const std::string title = "Δ " + shown + " ✦ session";
+	std::weak_ptr<bool> alive = alive_;
+	auto state = ai_;
+	const std::string session = key_;
+	run_async([this, alive, state, path, shown, key, title, session] {
+		auto text = std::make_shared<std::string>();
+		{
+			std::lock_guard lock(state->mutex);
+			for (const AiFile& f : state->log.files()) {
+				if (f.path != path) continue;
+				const std::optional<std::string> disk = read_disk(fs::path(path));
+				const AiBaseline base = ai_baseline(f, disk);
+				*text = base.known ? baseline_diff(session, path, base, disk.has_value(), shown, false) : std::string();
+				// unknown start, or back as it was on disk (reverted, another branch): Claude's own steps
+				if (text->empty()) *text = ai_steps_diff(f, shown);
+			}
+		}
+		const fs::path dir = fs::path(path).parent_path();
+		post_ui([this, alive, text, key, title, dir] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (text->empty()) {
+				app_.status("Back as it was when the session started.");
+				return;
+			}
+			app_.git().diffs().show(key, title, *text, dir);
+		});
+	});
+}
+
+void AgentView::show_ai_all() {
+	if (!ai_ || ai_rows_.empty()) {
+		app_.status("Claude has not changed a file in this session.");
+		return;
+	}
+	const fs::path cwd = session_->cwd();
+	std::vector<std::pair<std::string, std::string>> files; // path, shown relative to cwd
+	for (const AiRow& r : ai_rows_) {
+		if (r.state == 'R') continue;
+		std::string rel = fs::path(r.path).lexically_relative(cwd).generic_string();
+		if (rel.empty()) rel = r.path;
+		files.emplace_back(r.path, rel);
+	}
+	const std::string key = "claude-ai:" + key_ + ":*";
+	const std::string title = "Δ Claude · this session";
+	std::weak_ptr<bool> alive = alive_;
+	auto state = ai_;
+	const std::string session = key_;
+	run_async([this, alive, state, files, key, title, session, cwd] {
+		auto text = std::make_shared<std::string>();
+		{
+			std::lock_guard lock(state->mutex);
+			for (const auto& [path, shown] : files) {
+				for (const AiFile& f : state->log.files()) {
+					if (f.path != path) continue;
+					const std::optional<std::string> disk = read_disk(fs::path(path));
+					const AiBaseline base = ai_baseline(f, disk);
+					*text += base.known ? baseline_diff(session, path, base, disk.has_value(), shown, false) : ai_steps_diff(f, shown);
+				}
+			}
+		}
+		post_ui([this, alive, text, key, title, cwd] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (text->empty()) {
+				app_.status("Everything is back as it was when the session started.");
+				return;
+			}
+			app_.git().diffs().show(key, title, *text, cwd);
+		});
+	});
+}
+
+void AgentView::revert_ai(const std::string& path) {
+	if (!ai_) return;
+	const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return r.path == path; });
+	if (it == ai_rows_.end() || it->state == '?' || it->state == 'R') return;
+	const bool created = it->state == 'A';
+	if (!confirm(app_.window(), "Revert file",
+			created ? std::format("Delete {}? Claude created it in this session.", it->shown)
+					: std::format("Put {} back as it was when the session started? Every change made to it since is lost (Claude's and any other).",
+						  it->shown)))
+		return;
+	std::weak_ptr<bool> alive = alive_;
+	auto state = ai_;
+	run_async([this, alive, state, path] {
+		std::string error;
+		{
+			std::lock_guard lock(state->mutex);
+			for (const AiFile& f : state->log.files()) {
+				if (f.path != path) continue;
+				const AiBaseline base = ai_baseline(f, read_disk(fs::path(path)));
+				if (!base.known) error = "the file changed outside Claude: its start is not known";
+				else if (base.absent) {
+					std::error_code ec;
+					fs::remove(fs::path(path), ec);
+					if (ec) error = ec.message();
+				} else {
+					std::error_code ec;
+					fs::create_directories(fs::path(path).parent_path(), ec);
+					if (!files::write(fs::path(path), base.text)) error = "cannot write the file";
+				}
+			}
+		}
+		post_ui([this, alive, path, error] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (!error.empty()) app_.status("Cannot revert {}: {}", fs::path(path).filename().string(), error);
+			else app_.status("Reverted {}", fs::path(path).filename().string());
 			app_.docs().reload_changed();
 			app_.git().refresh();
 			refresh_changes();

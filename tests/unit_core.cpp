@@ -9,6 +9,7 @@
 #include "core/process.hpp"
 #include "git/git_model.hpp"
 #include "claude/agent_protocol.hpp"
+#include "claude/ai_changes.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/session_workspace.hpp"
 #include "claude/link_parse.hpp"
@@ -1104,6 +1105,95 @@ void test_toml_edit() {
 	CHECK(set("", "", "theme", quote("X")) == "theme = \"X\"\n");
 }
 
+// AI CHANGES: baselines from a transcript's tool results
+std::string ai_use(const std::string& id, const std::string& name, const std::string& path) {
+	ed::Json input = ed::Json::object({ { "file_path", path } });
+	ed::Json item = ed::Json::object({ { "type", "tool_use" }, { "id", id }, { "name", name }, { "input", std::move(input) } });
+	ed::Json content = ed::Json::array();
+	content.push(std::move(item));
+	return ed::Json::object({ { "type", "assistant" }, { "message", ed::Json::object({ { "content", std::move(content) } }) } }).dump();
+}
+std::string ai_result(const std::string& id, const std::string& time, ed::Json result, bool error = false) {
+	ed::Json item = ed::Json::object({ { "type", "tool_result" }, { "tool_use_id", id }, { "is_error", error } });
+	ed::Json content = ed::Json::array();
+	content.push(std::move(item));
+	return ed::Json::object({ { "type", "user" }, { "timestamp", time }, { "message", ed::Json::object({ { "content", std::move(content) } }) },
+						 { "toolUseResult", std::move(result) } })
+		.dump();
+}
+ed::Json ai_patch(int old_start, int old_lines, int new_start, int new_lines, std::initializer_list<const char*> lines) {
+	ed::Json l = ed::Json::array();
+	for (const char* x : lines) l.push(x);
+	ed::Json hunk = ed::Json::object({ { "oldStart", old_start }, { "oldLines", old_lines }, { "newStart", new_start }, { "newLines", new_lines },
+		{ "lines", std::move(l) } });
+	ed::Json patch = ed::Json::array();
+	patch.push(std::move(hunk));
+	return patch;
+}
+
+void test_ai_changes() {
+	using namespace ed::claude;
+	const std::string a = "/w/a.txt", b = "/w/b.txt", c = "/w/c.txt", d = "/w/d.txt";
+	AiChangeLog log;
+	// a: two edits, the first records the file before it: the baseline is that, not the second's
+	log.apply_line(ai_use("t1", "Edit", a));
+	log.apply_line(ai_result("t1", "2026-01-01T00:00:01Z", ed::Json::object({ { "filePath", a }, { "originalFile", "one\ntwo\nthree\n" },
+		{ "structuredPatch", ai_patch(2, 1, 2, 1, { " one", "-two", "+TWO", " three" }) } })));
+	log.apply_line(ai_use("t2", "Edit", a));
+	log.apply_line(ai_result("t2", "2026-01-01T00:00:02Z", ed::Json::object({ { "filePath", a }, { "originalFile", "one\nTWO\nthree\n" },
+		{ "structuredPatch", ai_patch(3, 1, 3, 1, { " TWO", "-three", "+3" }) } })));
+	// b: created by Write
+	log.apply_line(ai_use("t3", "Write", b));
+	log.apply_line(ai_result("t3", "2026-01-01T00:00:03Z", ed::Json::object({ { "type", "create" }, { "filePath", b }, { "content", "new\nfile\n" },
+		{ "structuredPatch", ed::Json::array() } })));
+	// c: no originalFile (newer Claude Code): undone from the file on disk
+	log.apply_line(ai_use("t4", "Edit", c));
+	log.apply_line(ai_result("t4", "2026-01-01T00:00:04Z", ed::Json::object({ { "filePath", c }, { "originalFile", nullptr },
+		{ "structuredPatch", ai_patch(1, 2, 1, 3, { " x", "+inserted", " y" }) } })));
+	// d: a MultiEdit (originalFileContents) and a failed edit (ignored)
+	log.apply_line(ai_use("t5", "MultiEdit", d));
+	log.apply_line(ai_result("t5", "2026-01-01T00:00:05Z", ed::Json::object({ { "filePath", d }, { "originalFileContents", "k\nl\n" },
+		{ "structuredPatch", ai_patch(1, 2, 1, 2, { "-k", "+K", " l" }) } })));
+	log.apply_line(ai_use("t6", "Edit", "/w/failed.txt"));
+	log.apply_line(ai_result("t6", "2026-01-01T00:00:06Z", ed::Json::object({ { "filePath", "/w/failed.txt" } }), true));
+	log.apply_line(ai_use("t7", "Bash", ""));
+	CHECK(log.ran_commands());
+	CHECK(log.files().size() == 4);
+	CHECK(log.files()[0].path == a && log.files()[0].steps.size() == 2);
+	const AiBaseline ba = ai_baseline(log.files()[0], std::string("one\nTWO\n3\n"));
+	CHECK(ba.known && !ba.absent && ba.text == "one\ntwo\nthree\n");
+	const AiBaseline bb = ai_baseline(log.files()[1], std::string("new\nfile\n"));
+	CHECK(bb.known && bb.absent);
+	CHECK(log.files()[1].added == 2);
+	const AiBaseline bc = ai_baseline(log.files()[2], std::string("x\ninserted\ny\nz\n"));
+	CHECK(bc.known && bc.text == "x\ny\nz\n");
+	// the file moved under the hunk (edited outside the session): found nearby
+	const AiBaseline moved = ai_baseline(log.files()[2], std::string("top\nx\ninserted\ny\n"));
+	CHECK(moved.known && moved.text == "top\nx\ny\n");
+	// the hunk is gone from the file: no baseline
+	CHECK(!ai_baseline(log.files()[2], std::string("x\ny\n")).known);
+	CHECK(!ai_baseline(log.files()[2], std::nullopt).known);
+	const AiBaseline bd = ai_baseline(log.files()[3], std::string("K\nl\n"));
+	CHECK(bd.known && bd.text == "k\nl\n");
+	CHECK(ai_steps_diff(log.files()[2], "c.txt").find("+inserted") != std::string::npos);
+
+	// an earlier step that comes later (a subagent's transcript is read after the main one):
+	// the earliest content-before wins, the steps before it are undone from it
+	AiChangeLog late;
+	late.apply_line(ai_use("u2", "Edit", a));
+	late.apply_line(ai_result("u2", "2026-01-01T00:00:09Z", ed::Json::object({ { "filePath", a }, { "originalFile", "B\n" },
+		{ "structuredPatch", ai_patch(1, 1, 1, 1, { "-B", "+C" }) } })));
+	late.apply_line(ai_use("u1", "Edit", a));
+	late.apply_line(ai_result("u1", "2026-01-01T00:00:01Z", ed::Json::object({ { "filePath", a }, { "originalFile", nullptr },
+		{ "structuredPatch", ai_patch(1, 1, 1, 1, { "-A", "+B" }) } })));
+	CHECK(ai_baseline(late.files()[0], std::string("C\n")).text == "A\n");
+	// the stream's results (no timestamp, "tool_use_result")
+	AiChangeLog stream;
+	stream.apply_line(ai_use("s1", "Edit", a));
+	stream.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"s1"}]},"tool_use_result":{"filePath":"/w/a.txt","originalFile":"q\n","structuredPatch":[]}})");
+	CHECK(stream.files().size() == 1 && ai_baseline(stream.files()[0], std::string("r\n")).text == "q\n");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1125,6 +1215,7 @@ int main() {
 	test_panels(dir);
 	test_session_workspace(dir);
 	test_toml_edit();
+	test_ai_changes();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "claude/agent_session.hpp"
+#include "claude/ai_changes.hpp"
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
 
@@ -82,6 +83,17 @@ public:
 	// only the change groups of these folders (an external panel's selected item); empty: all
 	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
+	// AI CHANGES: what the session's own tools changed, from its transcript (claude/ai_changes)
+	struct AiRow {
+		std::string path;   // absolute, '/' separators
+		std::string shown;  // relative to the session's folder / a workspace root / "~/"
+		char state = 'M';   // M modified, A created, D deleted, R back as it was, ? baseline unknown
+		int added = 0, removed = 0, edits = 0;
+	};
+	void refresh_ai();
+	const std::vector<AiRow>& ai_rows() const { return ai_rows_; }
+	void show_ai_diff(const std::string& path);
+	void show_ai_all();
 	// after a frame: the Changes headers fitted again when the pane's width changed
 	void refit();
 	// one diff tab of everything the session changed
@@ -103,6 +115,14 @@ private:
 	void update_header();
 	std::string agent_status_, agent_state_;
 	void update_files();
+	void update_ai();
+	void update_sections();
+	void revert_ai(const std::string& path);
+	void open_ai_menu(const std::string& path, float x, float y);
+	static void on_ai_menu_item(Rid item, void* user_data);
+	static int on_ai_row_event(Rid widget, const REvent* event, void* user_data);
+	fs::path transcript_path() const;
+	std::string shown_path(const fs::path& path) const;
 	void revert(size_t group, const std::string& path);
 	void review_group(size_t group);
 	void revert_group(size_t group);
@@ -155,6 +175,17 @@ private:
 	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	Rid tests_button_ = R_INVALID_ID, all_button_ = R_INVALID_ID;
+	// AI CHANGES
+	struct AiState;
+	std::shared_ptr<AiState> ai_; // the transcript's log, read on workers (one refresh at a time)
+	std::vector<AiRow> ai_rows_;
+	bool ai_commands_ = false, ai_refreshing_ = false, ai_again_ = false;
+	int ai_generation_ = 0;
+	Rid ai_files_ = R_INVALID_ID, ai_count_ = R_INVALID_ID, ai_stats_ = R_INVALID_ID, ai_note_ = R_INVALID_ID;
+	Rid ai_body_ = R_INVALID_ID, git_body_ = R_INVALID_ID, ai_toggle_label_ = R_INVALID_ID, git_toggle_label_ = R_INVALID_ID;
+	std::deque<Binding> ai_bindings_;
+	Rid ai_menu_ = R_INVALID_ID;
+	std::string ai_menu_path_;
 	// the place Changes shows (PLACES in the explorer, else the session's own); "" = its own
 	fs::path selected_place_;
 	bool selected_outside_ = false; // "Outside git" picked

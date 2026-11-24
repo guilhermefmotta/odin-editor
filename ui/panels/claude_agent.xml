@@ -43,25 +43,45 @@
 				</HBox>
 			</VBox>
 		</Splitter>
-		<VBox Slot.Fill="1" Spacing="6">
-			<HBox Slot.Padding="12,10,8,0" Spacing="6">
-				<Label Class="section" Slot.VAlign="Center">CHANGES</Label>
+		<VBox Slot.Fill="1" Spacing="4">
+			<!-- AI CHANGES: what the session's own tools changed (its transcript), whatever git says -->
+			<HBox Slot.Padding="8,10,8,0" Spacing="6">
+				<Button Name="agent.ai.toggle" Style="Flat" Tooltip="What Claude's own edits changed in this session, from its transcript: commits, pushes and branch switches do not hide them"><Label Name="agent.ai.toggle.label" Class="section">▾ AI CHANGES</Label></Button>
+				<Border Class="chip-violet" Padding="6,1" Slot.VAlign="Center">
+					<Label Name="agent.ai.count" Class="t-violet" FontSize="10">0</Label>
+				</Border>
+				<Spacer Slot.Fill="1"/>
+				<Button Name="agent.ai.diff_all" Style="Flat" Tooltip="One diff of everything Claude changed since the session started">Diff all</Button>
+				<Button Name="agent.files.refresh" Style="Flat" Tooltip="Read the changes again"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
+			</HBox>
+			<VBox Name="agent.ai.body" Slot.Fill="1" Spacing="4">
+				<Label Name="agent.ai.stats" Class="dim" Slot.Padding="12,0,12,0" Wrap="true">No change by Claude yet</Label>
+				<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,0">
+					<VBox Name="agent.ai.files" Spacing="1"/>
+				</ScrollBox>
+				<Label Name="agent.ai.note" Class="dim" FontSize="10" Slot.Padding="12,0,12,4" Wrap="true" Visibility="Collapsed">Commands may have changed other files — see GIT CHANGES</Label>
+			</VBox>
+			<Separator/>
+			<!-- GIT CHANGES: the repositories the session works in, against their base -->
+			<HBox Slot.Padding="8,4,8,0" Spacing="6">
+				<Button Name="agent.git.toggle" Style="Flat" Tooltip="Every change git sees in the places the session works in (yours, commands, Claude's)"><Label Name="agent.git.toggle.label" Class="section">▾ GIT CHANGES</Label></Button>
 				<Border Class="chip-cyan" Padding="6,1" Slot.VAlign="Center">
 					<Label Name="agent.files.count" Class="t-cyan" FontSize="10">0</Label>
 				</Border>
 				<Spacer Slot.Fill="1"/>
-				<Button Name="agent.files.refresh" Style="Flat" Tooltip="Read the changes again"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
 			</HBox>
-			<Label Name="agent.files.stats" Class="dim" Slot.Padding="12,0,12,0" Wrap="true">No change yet</Label>
-			<WrapBox Spacing="4" Slot.Padding="8,0">
-				<Button Name="agent.files.review_all" Style="Flat" Tooltip="Mark every file reviewed">Review all</Button>
-				<Button Name="agent.files.diff_all" Style="Flat" Tooltip="One diff of every change">Diff all</Button>
-				<Button Name="agent.files.tests" Style="Flat" Class="active" Tooltip="Hide test files (test/, *Test.java, *.spec.ts, *_test.go...): review the implementation">Hide tests</Button>
-				<Button Name="agent.files.all" Style="Flat" Tooltip="Every place the session touched at once (off: only the place selected in PLACES, else the session's own)">All</Button>
-			</WrapBox>
-			<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,8">
-				<VBox Name="agent.files" Spacing="1"/>
-			</ScrollBox>
+			<VBox Name="agent.git.body" Slot.Fill="1" Spacing="6">
+				<Label Name="agent.files.stats" Class="dim" Slot.Padding="12,0,12,0" Wrap="true">No change yet</Label>
+				<WrapBox Spacing="4" Slot.Padding="8,0">
+					<Button Name="agent.files.review_all" Style="Flat" Tooltip="Mark every file reviewed">Review all</Button>
+					<Button Name="agent.files.diff_all" Style="Flat" Tooltip="One diff of every change">Diff all</Button>
+					<Button Name="agent.files.tests" Style="Flat" Class="active" Tooltip="Hide test files (test/, *Test.java, *.spec.ts, *_test.go...): review the implementation">Hide tests</Button>
+					<Button Name="agent.files.all" Style="Flat" Tooltip="Every place the session touched at once (off: only the place selected in PLACES, else the session's own)">All</Button>
+				</WrapBox>
+				<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,8">
+					<VBox Name="agent.files" Spacing="1"/>
+				</ScrollBox>
+			</VBox>
 		</VBox>
 	</Splitter>
 </VBox>
