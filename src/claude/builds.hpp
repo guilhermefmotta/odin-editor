@@ -81,6 +81,8 @@ public:
 	bool sync(const Activity& activity);
 	// nothing runs any more (a saved transcript): what still runs is stopped
 	void settle();
+	// the main agent's turn ended: its foreground commands ended with it (no result came: stopped)
+	void turn_ended();
 	// a background build's output, read from its file (the end of it)
 	bool set_output(const std::string& tool_use_id, std::string output, bool final);
 

@@ -431,6 +431,7 @@ void Conversation::apply_user(const Json& line) {
 }
 
 void Conversation::apply_result(const Json& line) {
+	builds_.turn_ended();
 	TurnStats s;
 	s.error = line["is_error"].as_bool() || (line["subtype"].as_string() != "success" && !line["subtype"].as_string().empty());
 	s.turns = line["num_turns"].as_int();

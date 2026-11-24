@@ -42,7 +42,10 @@ try {
 		message = $message
 	} | ConvertTo-Json -Compress
 	$utf8 = New-Object System.Text.UTF8Encoding $false
-	[System.IO.File]::AppendAllText("@LOG@", $line + "`n", $utf8)
+	$log = "@LOG@"
+	# the editor that started this Claude says where its log is
+	if ($env:CUSTOM_EDITOR_EVENTS) { $log = $env:CUSTOM_EDITOR_EVENTS }
+	[System.IO.File]::AppendAllText($log, $line + "`n", $utf8)
 } catch { }
 exit 0
 )PS";
@@ -65,7 +68,7 @@ message=$(field message)
 message=$(printf '%s' "$message" | cut -c1-200 | sed -E 's/\\u[0-9a-fA-F]{0,3}$//; s/(^|[^\\])(\\\\)*\\$/\1\2/')
 time=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 printf '{"session":"%s","cwd":"%s","event":"%s","time":"%s","message":"%s"}\n' \
-	"$session" "$cwd" "$event" "$time" "$message" >> "@LOG@" 2>/dev/null
+	"$session" "$cwd" "$event" "$time" "$message" >> "${CUSTOM_EDITOR_EVENTS:-@LOG@}" 2>/dev/null
 exit 0
 )SH";
 #endif

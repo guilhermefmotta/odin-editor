@@ -222,6 +222,7 @@ void AgentView::build() {
 	files_ = find_widget(root_, "agent.files");
 	files_count_ = find_widget(root_, "agent.files.count");
 	files_stats_ = find_widget(root_, "agent.files.stats");
+	Rwidget_set_hit_testable(files_stats_, R_TRUE); // its tooltip has the details
 
 	chat_ = std::make_unique<ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	Rwidget_add_child(find_widget(root_, "agent.chat"), chat_->widget());
@@ -298,6 +299,7 @@ void AgentView::build() {
 	ai_files_ = find_widget(root_, "agent.ai.files");
 	ai_count_ = find_widget(root_, "agent.ai.count");
 	ai_stats_ = find_widget(root_, "agent.ai.stats");
+	Rwidget_set_hit_testable(ai_stats_, R_TRUE);
 	ai_note_ = find_widget(root_, "agent.ai.note");
 	ai_body_ = find_widget(root_, "agent.ai.body");
 	git_body_ = find_widget(root_, "agent.git.body");
@@ -1428,14 +1430,15 @@ void AgentView::update_files() {
 	set_text(files_count_, std::to_string(total));
 	const std::string own_error = !groups_.empty() && groups_.front().own ? groups_.front().error : std::string();
 	if (total == 0 && !own_error.empty()) set_text(files_stats_, "Cannot read the changes: " + shorten(own_error, 200));
-	else
-		set_text(files_stats_, total == 0 ? std::string("No change since the session started")
-			: std::format("+{} −{} · {} by Claude · {}/{} reviewed{}{}", added, removed, by_claude, reviewed, total,
-				groups_.size() > 1 ? std::format(" · {} places", groups_.size()) : std::string(),
-				tests_hidden ? std::format(" · {} test{} hidden", tests_hidden, tests_hidden == 1 ? "" : "s") : std::string()));
-	if (!all && other_places > 0) {
-		const char* text = Rlabel_get_text(files_stats_);
-		set_text(files_stats_, std::string(text ? text : "") + std::format(" · {} other place{} (All shows them)", other_places, other_places == 1 ? "" : "s"));
+	else if (total == 0) set_text(files_stats_, "No change since the session started");
+	else {
+		// the line says the size; the details are in its tooltip
+		set_text(files_stats_, std::format("+{} \xE2\x88\x92{} \xC2\xB7 {}/{} reviewed", added, removed, reviewed, total));
+		std::string tip = std::format("{} changed by Claude", by_claude);
+		if (groups_.size() > 1) tip += std::format("\n{} places", groups_.size());
+		if (tests_hidden) tip += std::format("\n{} test file{} hidden (Hide tests)", tests_hidden, tests_hidden == 1 ? "" : "s");
+		if (!all && other_places > 0) tip += std::format("\n{} other place{}: All shows them", other_places, other_places == 1 ? "" : "s");
+		Rwidget_set_tooltip(files_stats_, tip.c_str());
 	}
 	if (!scope_filter_.empty())
 		set_text(files_stats_, std::format("Only the selected panel item's folders ({} other place{} hidden) · ", scoped_out, scoped_out == 1 ? "" : "s") +
@@ -1609,7 +1612,8 @@ void AgentView::update_activity() {
 			if (t.kind == SideTask::Kind::Agent) ++agents;
 			else ++commands;
 		}
-		set_visible(tasks_button_, !tasks.empty());
+		// what ran earlier is history: the chip only while something runs (or the list is open)
+		set_visible(tasks_button_, agents + commands > 0 || tasks_open_);
 		if (!tasks.empty()) {
 			std::string chip;
 			auto plural = [](size_t n, const char* one, const char* many) { return std::format("{} {}", n, n == 1 ? one : many); };
@@ -2212,10 +2216,12 @@ void AgentView::update_ai() {
 	if (ai_rows_.empty()) stats = transcript_path().empty() ? "No change by Claude yet" : "Claude has not changed a file in this session";
 	else {
 		stats = std::format("+{} −{} · {} file{}", added, removed, changed, changed == 1 ? "" : "s");
-		if (back) stats += std::format(" · {} back as before", back);
-		if (unknown) stats += std::format(" · {} changed outside Claude too", unknown);
 	}
 	set_text(ai_stats_, stats);
+	std::string ai_tip;
+	if (back) ai_tip += std::format("{} back as before (=)", back);
+	if (unknown) ai_tip += std::format("{}{} changed outside Claude too (~)", ai_tip.empty() ? "" : "\n", unknown);
+	Rwidget_set_tooltip(ai_stats_, ai_tip.c_str());
 	set_visible(ai_note_, ai_commands_);
 }
 

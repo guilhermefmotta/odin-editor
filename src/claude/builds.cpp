@@ -591,6 +591,17 @@ void BuildLog::settle() {
 	if (changed) ++revision_;
 }
 
+void BuildLog::turn_ended() {
+	bool changed = false;
+	for (Build& b : builds_) {
+		if (b.state != Build::State::Running || b.background || !b.parent.empty()) continue;
+		b.state = Build::State::Stopped;
+		if (b.ended == 0.0) b.ended = b.started;
+		changed = true;
+	}
+	if (changed) ++revision_;
+}
+
 bool BuildLog::set_output(const std::string& tool_use_id, std::string output, bool final) {
 	Build* b = find(tool_use_id);
 	if (!b) return false;

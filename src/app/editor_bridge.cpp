@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "panels/claude_integration.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/claude_sessions.hpp"
@@ -105,6 +106,9 @@ std::vector<std::string> EditorBridge::claude_env(const std::string& session_key
 	if (endpoint_.empty()) return {};
 	std::vector<std::string> env = { std::string(ipc::kEndpointEnv) + "=" + endpoint_ };
 	if (!session_key.empty()) env.push_back(std::string(ipc::kSessionEnv) + "=" + session_key);
+	// the plugin's hooks write where this editor reads (an editor with another config folder,
+	// a test, does not write into the user's log)
+	env.push_back("CUSTOM_EDITOR_EVENTS=" + files::generic(panels::events_log()));
 	return env;
 }
 
