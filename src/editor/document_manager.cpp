@@ -1,7 +1,9 @@
 #include "editor/document_manager.hpp"
+#include "claude/image_preview.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
+#include "core/raven.hpp"
 #include "core/profile.hpp"
 #include "editor/keymap.hpp"
 #include "features/find_widget.hpp"
@@ -193,6 +195,8 @@ Document* DocumentManager::open(const fs::path& requested) {
 		app_.workspace().open_folder(path);
 		return nullptr;
 	}
+	// a picture: shown in a modal, not opened as text
+	if (open_image(path)) return nullptr;
 	const auto size = fs::file_size(path, error);
 	const int limit = app_.config().max_file_size_kb;
 	if (!error && limit > 0 && size > static_cast<std::uintmax_t>(limit) * 1024u) {
@@ -870,6 +874,38 @@ void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
 	add(m, "Send to Claude", "claude.send_file");
 	add(m, "Copy Path", "file.copy_path");
 	Rmenu_open(m, app_.window(), event.x, event.y);
+}
+
+} // namespace ed
+
+namespace ed {
+
+bool DocumentManager::open_image(const fs::path& path) {
+	std::string ext = path.extension().string();
+	std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	const char* media = ext == ".png" ? "image/png" : ext == ".jpg" || ext == ".jpeg" ? "image/jpeg" : ext == ".gif" ? "image/gif"
+		: ext == ".bmp" ? "image/bmp" : ext == ".webp" ? "image/webp" : nullptr;
+	if (!media) return false;
+	std::weak_ptr<bool> alive = alive_;
+	const std::string type = media;
+	run_async([this, alive, path, type] {
+		auto image = std::make_shared<claude::BlockImage>();
+		image->name = path.filename().string();
+		image->media_type = type;
+		if (!files::read(path, image->data)) return;
+		post_ui([this, alive, image] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (!image_preview_) {
+				const Rid find = app_.widget("findwidget");
+				const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+				if (overlay == R_INVALID_ID) return;
+				image_preview_ = std::make_unique<claude::ImagePreview>(overlay, files::generic(app_.ui_dir()));
+			}
+			image_preview_->open(image);
+		});
+	});
+	return true;
 }
 
 } // namespace ed

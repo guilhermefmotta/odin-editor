@@ -10,6 +10,10 @@
 #include <memory>
 #include <vector>
 
+namespace ed::claude {
+class ImagePreview;
+}
+
 namespace ed {
 
 struct Pane {
@@ -72,7 +76,12 @@ public:
 	// a path changed in the explorer (to == nullptr: deleted)
 	void path_renamed(const fs::path& from, const fs::path* to);
 
+	// an image file: shown in a modal (false: not an image)
+	bool open_image(const fs::path& path);
+
 private:
+	std::unique_ptr<claude::ImagePreview> image_preview_;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	void notify_opened(Document& doc);
 	std::vector<std::function<void(Document&)>> opened_listeners_;
 	Rid jump_click_ = R_INVALID_ID; // the editor a Mod+click started in
