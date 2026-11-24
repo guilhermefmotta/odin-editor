@@ -31,7 +31,7 @@ namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds };
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -829,6 +829,13 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		break;
 	}
 	case kAiDiff: self->show_ai_diff(b->path); break;
+	case kAiReviewed: {
+		const std::string path = b->path;
+		post_ui([self, path] {
+			if (self->host_.review_done) self->host_.review_done(self->key_, path);
+		});
+		break;
+	}
 	case kAiRevert: {
 		const std::string path = b->path;
 		post_ui([self, path] { self->revert_ai(path); });
@@ -2161,9 +2168,27 @@ void AgentView::update_ai() {
 	int added = 0, removed = 0, changed = 0, back = 0, unknown = 0;
 	constexpr size_t kMaxRows = 300;
 	size_t shown = 0;
+	// Claude's review requests (mark_for_review) on top, flagged, with its note; then the rest
+	const auto marks = host_.review_marks ? host_.review_marks(key_) : std::vector<std::pair<std::string, std::string>>{};
+	std::vector<std::pair<AiRow, const std::string*>> order;
+	for (const auto& [path, note] : marks) {
+		const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return files::same_path(fs::path(r.path), fs::path(path)); });
+		AiRow row;
+		if (it != ai_rows_.end()) row = *it;
+		else {
+			row.path = path;
+			row.shown = shown_path(fs::path(path));
+			row.state = ' '; // asked for, no change by Claude
+		}
+		order.emplace_back(std::move(row), &note);
+	}
 	for (const AiRow& r : ai_rows_) {
+		if (std::none_of(marks.begin(), marks.end(), [&](const auto& m) { return files::same_path(fs::path(m.first), fs::path(r.path)); }))
+			order.emplace_back(r, nullptr);
+	}
+	for (const auto& [r, note] : order) {
 		if (r.state == 'R') ++back;
-		else ++changed;
+		else if (r.state != ' ') ++changed;
 		if (r.state == '?') ++unknown;
 		added += r.added;
 		removed += r.removed;
@@ -2177,25 +2202,30 @@ void AgentView::update_ai() {
 			: r.state == 'R'               ? "on disk as before the session (reverted, another branch): click shows Claude's steps"
 			: r.state == '?'               ? "changed outside Claude since: only Claude's own steps can be shown"
 										   : "changed by Claude";
-		const std::string tip = std::format("{}\n{} · {} step{}\nclick: diff since the session started · right click: more", r.path, what, r.edits,
+		std::string tip = std::format("{}\n{} · {} step{}\nclick: diff since the session started · right click: more", r.path, what, r.edits,
 			r.edits == 1 ? "" : "s");
+		if (note) tip = std::format("Claude asks you to review it: {}\n\n{}", *note, tip);
+		// a flagged row: the note in place of the folder
 		const std::string xml = std::format(
 			R"(<HBox Spacing="4" Slot.Padding="4,1,4,1">
 				<Button Name="open" Style="Flat" Slot.Fill="1" Tooltip="{}"><HBox Spacing="6">
 					<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="12">{}</Label>
 					<VBox Spacing="0" Slot.Fill="1" Opacity="{}">
 						<Label>{}</Label>
-						<Label Class="dim" FontSize="10" Visibility="{}">{}</Label>
+						<Label Class="{}" FontSize="10" Visibility="{}">{}</Label>
 					</VBox>
 					<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">✦{}</Label>
 					<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
 					<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
 				</HBox></Button>
+				<Button Name="reviewed" Style="Flat" Tooltip="Reviewed: the flag goes" Visibility="{}">✓</Button>
 				<Button Name="revert" Style="Flat" Tooltip="Back to how it was when the session started" Visibility="{}">↺</Button>
 			</HBox>)",
-			xml_escape(tip), color, r.state == '?' ? '~' : r.state == 'R' ? '=' : r.state, r.state == 'R' ? "0.5" : "1", xml_escape(shorten(name, 30)),
-			dir.empty() ? "Collapsed" : "Visible", xml_escape(shorten(dir, 40)), r.edits, r.added > 0 ? std::format("+{}", r.added) : std::string(),
-			r.removed > 0 ? std::format("−{}", r.removed) : std::string(), r.state == 'R' || r.state == '?' ? "Collapsed" : "Visible");
+			xml_escape(tip), note ? "t-amber" : color, note ? std::string("\xE2\x9A\x91") : std::string(1, r.state == '?' ? '~' : r.state == 'R' ? '=' : r.state),
+			r.state == 'R' ? "0.5" : "1", xml_escape(shorten(name, 30)), note ? "t-amber" : "dim",
+			note || !dir.empty() ? "Visible" : "Collapsed", xml_escape(note ? shorten(*note, 60) : shorten(dir, 40)), r.edits, r.added > 0 ? std::format("+{}", r.added) : std::string(),
+			r.removed > 0 ? std::format("−{}", r.removed) : std::string(), note ? "Visible" : "Collapsed",
+			r.state == 'R' || r.state == '?' || r.state == ' ' ? "Collapsed" : "Visible");
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(ai_files_, row);
@@ -2203,6 +2233,10 @@ void AgentView::update_ai() {
 			ai_bindings_.push_back({ this, kAiDiff, r.path, 0 });
 			Rbutton_set_clicked_callback(open, &AgentView::on_clicked, &ai_bindings_.back());
 			Rwidget_set_event_callback(open, &AgentView::on_ai_row_event, &ai_bindings_.back());
+		}
+		if (const Rid done = Rwidget_find(row, "reviewed"); done != R_INVALID_ID && note) {
+			ai_bindings_.push_back({ this, kAiReviewed, r.path, 0 });
+			Rbutton_set_clicked_callback(done, &AgentView::on_clicked, &ai_bindings_.back());
 		}
 		if (const Rid revert = Rwidget_find(row, "revert"); revert != R_INVALID_ID) {
 			ai_bindings_.push_back({ this, kAiRevert, r.path, 0 });
@@ -2278,9 +2312,12 @@ void AgentView::on_ai_menu_item(Rid item, void* user_data) {
 }
 
 void AgentView::show_ai_diff(const std::string& path) {
-	if (!ai_) return;
 	const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return r.path == path; });
-	if (it == ai_rows_.end()) return;
+	// asked for a review without a change by Claude: the file itself
+	if (!ai_ || it == ai_rows_.end()) {
+		if (fs::exists(fs::path(path))) app_.docs().open(fs::path(path));
+		return;
+	}
 	const fs::path file(path);
 	const std::string shown = file.filename().string();
 	const std::string key = "claude-ai:" + key_ + ":" + path;

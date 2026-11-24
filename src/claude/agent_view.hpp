@@ -46,6 +46,9 @@ public:
 		std::function<void(const std::string& key)> groups_changed; // the places the session works in changed
 		std::function<void(const std::string& key)> show_builds;    // its composer's Builds button
 		std::function<void(const std::string& key)> builds_changed; // a build started / ended
+		// files Claude asked to review (mark_for_review): absolute path, note; and one reviewed
+		std::function<std::vector<std::pair<std::string, std::string>>(const std::string& key)> review_marks;
+		std::function<void(const std::string& key, const std::string& path)> review_done;
 	};
 
 	// one group per repository / worktree the session touched, and "Outside git"
@@ -127,6 +130,8 @@ public:
 	std::string activity_summary() const { return session_->conversation().activity().summary(); }
 	// the main agent works or waits, or an agent / command it started runs
 	bool busy() const { return session_->conversation().activity().active(); }
+	// AI CHANGES again (Claude asked for a review, one was reviewed)
+	void update_ai();
 
 private:
 	void build();
@@ -134,7 +139,6 @@ private:
 	void update_header();
 	std::string agent_status_, agent_state_;
 	void update_files();
-	void update_ai();
 	void update_sections();
 	void revert_ai(const std::string& path);
 	void open_ai_menu(const std::string& path, float x, float y);

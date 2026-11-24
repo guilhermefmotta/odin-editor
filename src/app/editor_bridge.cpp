@@ -225,7 +225,7 @@ Json EditorBridge::mark_for_review(const Json& params) {
 	if (marks.empty()) return text("mark_for_review needs files: [{path, note}].", true);
 	const size_t n = marks.size();
 	app_.claude().mark_for_review(key, std::move(marks), params["summary"].as_string());
-	return text(std::format("{} file{} marked for review in the editor (TOUCHED).", n, n == 1 ? "" : "s"));
+	return text(std::format("{} file{} marked for review in the editor (top of the session's AI CHANGES, flagged).", n, n == 1 ? "" : "s"));
 }
 
 Json EditorBridge::add_place(const Json& params) {

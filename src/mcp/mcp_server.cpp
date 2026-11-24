@@ -78,7 +78,7 @@ Json Server::tools() {
 			{ "properties", Json::object({ { "files", std::move(files) }, { "summary", prop("string", "One line about the whole step") } }) },
 			{ "required", Json::array({ "files" }) } });
 		list.push(tool("mark_for_review", "Mark for review",
-			"Put files at the top of the editor's TOUCHED list with a review flag and a note, so the user reviews them. Call it "
+			"Put files at the top of the session's AI CHANGES list in the editor with a review flag and a note, so the user reviews them. Call it "
 			"when you finish a step that changed files.",
 			std::move(input), false));
 	}

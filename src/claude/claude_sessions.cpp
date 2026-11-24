@@ -353,6 +353,12 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	};
 	host.open_terminal = [this](const std::string& key) { open_in_terminal(key); };
 	host.groups_changed = [this](const std::string&) { update_working(); };
+	host.review_marks = [this](const std::string& key) {
+		std::vector<std::pair<std::string, std::string>> out;
+		for (const ReviewMark& m : review_marks(key)) out.emplace_back(m.path, m.note);
+		return out;
+	};
+	host.review_done = [this](const std::string& key, const std::string& path) { review_done(key, path); };
 	host.show_builds = [this](const std::string& key) {
 		if (builds_) builds_->open(key);
 	};
@@ -1499,11 +1505,25 @@ void ClaudeSessions::mark_for_review(const std::string& key, std::vector<ReviewM
 	std::error_code error;
 	fs::create_directories(file.parent_path(), error);
 	files::write(file, Json::object({ { "summary", summary }, { "files", std::move(files_json) } }).dump());
-	if (claude::AgentView* v = view_of(key)) v->refresh_changes();
+	if (claude::AgentView* v = view_of(key)) {
+		v->refresh_changes();
+		v->update_ai(); // the flags on top of AI CHANGES
+	}
 	attention(key);
 	app_.status("Claude asks you to review {} file{}{}", marks.size(), marks.size() == 1 ? "" : "s", summary.empty() ? std::string() : ": " + summary);
-	working_.clear(); // the TOUCHED list is rebuilt with the flags
+	working_.clear(); // the places' counts are rebuilt
 	update_working();
+}
+
+void ClaudeSessions::review_done(const std::string& key, const std::string& path) {
+	std::vector<ReviewMark>& list = reviews_of(key);
+	const size_t before = list.size();
+	std::erase_if(list, [&](const ReviewMark& m) { return files::same_path(fs::path(m.path), fs::path(path)); });
+	if (list.size() == before) return;
+	Json files_json = Json::array();
+	for (const ReviewMark& m : list) files_json.push(Json::object({ { "path", m.path }, { "note", m.note }, { "time", static_cast<double>(m.time) } }));
+	files::write(review_file(key), Json::object({ { "summary", std::string() }, { "files", std::move(files_json) } }).dump());
+	if (claude::AgentView* v = view_of(key)) v->update_ai();
 }
 
 bool ClaudeSessions::show_session_diff(const std::string& key, const fs::path& file, const fs::path& place, std::string& message) {

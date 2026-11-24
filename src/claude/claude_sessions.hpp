@@ -116,9 +116,11 @@ public:
 	bool add_session_place(const std::string& key, const fs::path& dir, std::string& message);
 	void set_session_status(const std::string& key, AgentStatus status);
 	const AgentStatus* session_status(const std::string& key) const;
-	// files Claude asks the user to review: top of TOUCHED, flagged, with the note (kept per session)
+	// files Claude asks the user to review: top of the session's AI CHANGES, flagged, with the note (kept per session)
 	void mark_for_review(const std::string& key, std::vector<ReviewMark> marks, const std::string& summary);
 	const std::vector<ReviewMark>& review_marks(const std::string& key) const;
+	// the user reviewed it: the flag goes
+	void review_done(const std::string& key, const std::string& path);
 	// the review diff: of a file, of a place, or of everything the session changed
 	bool show_session_diff(const std::string& key, const fs::path& file, const fs::path& place, std::string& message);
 	// a TOUCHED row: the file's diff in its session's tab (the file itself when git sees no change)
