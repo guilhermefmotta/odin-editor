@@ -1,0 +1,33 @@
+From: guilhermefmotta
+Subject: cocoa: a drop carries where it was dropped
+
+performDragOperation sent RVN_PEVENT_DROP at (0, 0): the core looked for the
+target widget at the top left corner, so a widget's drop callback never got
+files dropped from Finder.
+---
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -410,6 +410,10 @@
+ - (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender { (void)sender; return YES; }
+ - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+     NSPasteboard* board = [sender draggingPasteboard];
++    /* where it was dropped: the core finds the widget under it (0, 0 would be the top left) */
++    NSPoint at = [self convertPoint:[sender draggingLocation] fromView:nil];
++    float scale = rvn_cocoa_scale(ravenWindow);
++    int drop_x = (int)lrint(at.x * scale), drop_y = (int)lrint(at.y * scale);
+     NSArray* urls = [board readObjectsForClasses:@[[NSURL class]] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@(YES)}];
+     if (urls && [urls count]) {
+         NSUInteger i, n = [urls count];
+@@ -419,10 +423,10 @@
+             NSString* s = [[urls objectAtIndex:i] path];
+             if (s) { NSData* utf8 = [s dataUsingEncoding:NSUTF8StringEncoding]; NSString* stable = [[[NSString alloc] initWithData:utf8 encoding:NSUTF8StringEncoding] autorelease]; [strings addObject:stable ? stable : @""]; paths[i] = [[strings objectAtIndex:i] UTF8String]; }
+         }
+-        rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_DROP; e.drop_paths = paths; e.drop_count = (int)n; rvn_cocoa_emit(ravenWindow, &e); free(paths); return YES;
++        rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_DROP; e.x = drop_x; e.y = drop_y; e.drop_paths = paths; e.drop_count = (int)n; rvn_cocoa_emit(ravenWindow, &e); free(paths); return YES;
+     }
+     NSString* text = [board stringForType:NSPasteboardTypeString];
+-    if (text) { rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_DROP; e.drop_text = [text UTF8String]; rvn_cocoa_emit(ravenWindow, &e); return YES; }
++    if (text) { rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_DROP; e.x = drop_x; e.y = drop_y; e.drop_text = [text UTF8String]; rvn_cocoa_emit(ravenWindow, &e); return YES; }
+     return NO;
+ }
+ @end
