@@ -134,6 +134,7 @@ void AgentSession::drain() {
 			conversation_.add_notice(std::format("Claude Code exited ({}){}{}", code, tail.empty() ? "" : "\n", tail), true);
 		}
 		process_.reset();
+		conversation_.settle(); // nothing of it runs any more
 		set_state(State::Exited);
 	}
 	if (changed && on_changed) on_changed();
@@ -191,6 +192,7 @@ bool AgentSession::send(const std::string& text) {
 	if (text.empty()) return false;
 	if (!running() && !start()) return false;
 	conversation_.add_user(text);
+	conversation_.activity().begin_turn();
 	write(user_message_line(text));
 	set_state(State::Working);
 	if (on_changed) on_changed();
@@ -227,6 +229,7 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 	++b.revision;
 	const bool allow = answer == Block::Answer::Allowed || answer == Block::Answer::AlwaysAllowed;
 	write(permission_response_line(b.request_id, allow, b.input_json, b.suggestions_json, answer == Block::Answer::AlwaysAllowed));
+	conversation_.activity().permission_answered();
 	// still waiting on another one?
 	bool waiting = false;
 	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);

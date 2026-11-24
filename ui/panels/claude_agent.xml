@@ -23,14 +23,33 @@
 	<Separator/>
 	<Splitter Name="agent.split" Slot.Fill="1" MinPaneSize="220">
 		<Splitter Orientation="Vertical" Slot.Fill="3" MinPaneSize="70">
-			<!-- the @file suggestions float over the bottom of the conversation, right above the composer -->
-			<Overlay Slot.Fill="6">
-				<VBox Name="agent.chat"/>
-				<Border Name="agent.mentions.box" Class="overlay" Padding="4" Visibility="Collapsed"
-					Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
-					<ListView Name="agent.mentions" MinHeight="150" MaxHeight="200"/>
-				</Border>
-			</Overlay>
+			<VBox Slot.Fill="6" Spacing="0">
+				<!-- the @file suggestions float over the bottom of the conversation, right above the composer -->
+				<Overlay Slot.Fill="1">
+					<VBox Name="agent.chat"/>
+					<Border Name="agent.mentions.box" Class="overlay" Padding="4" Visibility="Collapsed"
+						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
+						<ListView Name="agent.mentions" MinHeight="150" MaxHeight="200"/>
+					</Border>
+				</Overlay>
+				<!-- what the session does now (claude/activity): its step, and the agents / commands it started.
+				     Hidden when nothing runs and nothing was started. -->
+				<VBox Name="agent.activity" Visibility="Collapsed" Spacing="4" Slot.Padding="14,4,14,0">
+					<Border Name="agent.tasks.box" Class="plate" Padding="4" Visibility="Collapsed">
+						<ScrollBox MaxHeight="220">
+							<VBox Name="agent.tasks" Spacing="1"/>
+						</ScrollBox>
+					</Border>
+					<HBox Spacing="8" Slot.Padding="4,0,0,0">
+						<Label Name="agent.activity.spin" Class="t-violet" FontSize="13" Slot.VAlign="Center">◐</Label>
+						<Label Name="agent.activity.text" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+						<Label Name="agent.activity.meta" Class="dim" Slot.VAlign="Center" Wrap="false"/>
+						<Button Name="agent.activity.tasks" Style="Flat" Visibility="Collapsed" Tooltip="The agents and background commands this session started (click: show / hide)">
+							<Label Name="agent.activity.tasks.label" FontSize="11" Class="t-violet">agents</Label>
+						</Button>
+					</HBox>
+				</VBox>
+			</VBox>
 			<VBox Slot.Fill="1" Spacing="6" Slot.Padding="14,8,14,10">
 				<Border Class="plate" Padding="2" Slot.Fill="1">
 					<VBox Name="agent.composer" Slot.Fill="1"/>

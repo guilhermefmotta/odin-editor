@@ -16,6 +16,7 @@
 // the chat view paints.
 #pragma once
 
+#include "claude/activity.hpp"
 #include "core/json.hpp"
 
 #include <cstdint>
@@ -94,6 +95,11 @@ public:
 	bool take_files_touched();
 	// the first prompt, shortened (a session's title)
 	const std::string& title() const { return title_; }
+	// what the session is doing: its step, its subagents and background commands (claude/activity)
+	Activity& activity() { return activity_; }
+	const Activity& activity() const { return activity_; }
+	// nothing runs any more (a saved transcript, the process ended)
+	void settle();
 
 private:
 	Block& push(Block::Kind kind);
@@ -103,6 +109,8 @@ private:
 	void apply_result(const Json& line);
 	void apply_control_request(const Json& line);
 	void note_edit(const std::string& name, const Json& input);
+	// the cards of Agent / Bash calls that run in the background follow their task
+	void sync_side_cards();
 	int find_tool(std::string_view id) const;
 	// a tool's argument, paths shown relative to where the session runs
 	std::string argument(std::string_view name, const Json& input) const;
@@ -114,6 +122,8 @@ private:
 	std::vector<std::pair<std::string, int>> edited_;
 	std::vector<std::string> touched_dirs_;
 	std::string title_;
+	Activity activity_;
+	uint32_t synced_tasks_ = UINT32_MAX;
 	// partial messages: the message being streamed and its blocks by content index
 	std::string stream_message_;
 	std::unordered_map<int, size_t> stream_blocks_;

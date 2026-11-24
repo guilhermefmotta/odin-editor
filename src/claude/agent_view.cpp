@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "app/editor_bridge.hpp"
 #include "claude/mention_picker.hpp"
+#include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
@@ -27,7 +28,7 @@ namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert };
+	kAiRevert, kTasksToggle, kTaskRow };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -140,10 +141,12 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	std::weak_ptr<bool> alive = alive_;
 	session_->on_changed = [this] {
 		if (chat_) chat_->refresh();
+		update_activity();
 	};
 	session_->on_state = [this] {
 		update_header();
 		sync_record();
+		update_activity();
 	};
 	session_->on_turn_finished = [this] {
 		sync_record();
@@ -282,6 +285,15 @@ void AgentView::build() {
 	git_body_ = find_widget(root_, "agent.git.body");
 	ai_toggle_label_ = find_widget(root_, "agent.ai.toggle.label");
 	git_toggle_label_ = find_widget(root_, "agent.git.toggle.label");
+	activity_box_ = find_widget(root_, "agent.activity");
+	activity_spin_ = find_widget(root_, "agent.activity.spin");
+	activity_text_ = find_widget(root_, "agent.activity.text");
+	activity_meta_ = find_widget(root_, "agent.activity.meta");
+	tasks_button_ = find_widget(root_, "agent.activity.tasks");
+	tasks_label_ = find_widget(root_, "agent.activity.tasks.label");
+	tasks_box_ = find_widget(root_, "agent.tasks.box");
+	tasks_list_ = find_widget(root_, "agent.tasks");
+	bind("agent.activity.tasks", kTasksToggle);
 	update_sections();
 }
 
@@ -309,7 +321,7 @@ void AgentView::show() {
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) tabs = docs.pane(i).tabs;
 	}
-	const std::string title = "✦ " + tab_title();
+	const std::string title = tab_mark() + tab_title();
 	if (tabs == R_INVALID_ID) {
 		tabs = docs.pane(docs.active_pane()).tabs;
 		Rtab_view_add_tab(tabs, title.c_str(), root_);
@@ -368,6 +380,7 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 		}
 		conversation->take_turn_finished();
 		conversation->take_files_touched();
+		conversation->settle(); // a saved session: what it did, nothing running
 		post_ui([this, alive, conversation] {
 			const auto a = alive.lock();
 			if (!a || !*a || session_->running() || session_->conversation().size() > 0) return;
@@ -378,6 +391,7 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 				chat_->scroll_to_bottom();
 			}
 			update_header();
+			update_activity();
 			transcript_pending_ = false;
 			refresh_changes();
 		});
@@ -561,6 +575,16 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		post_ui([self] { self->update_sections(); });
 		break;
 	case kAiDiffAll: self->show_ai_all(); break;
+	case kTasksToggle:
+		self->tasks_open_ = !self->tasks_open_;
+		self->tasks_revision_ = UINT32_MAX;
+		post_ui([self] { self->update_activity(); });
+		break;
+	case kTaskRow: {
+		const std::string id = b->path;
+		post_ui([self, id] { self->open_task(id); });
+		break;
+	}
 	case kAiDiff: self->show_ai_diff(b->path); break;
 	case kAiRevert: {
 		const std::string path = b->path;
@@ -1229,8 +1253,208 @@ void AgentView::update_tab_title() {
 	if (!valid()) return;
 	const DocumentManager& docs = app_.docs();
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
-		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) Rtab_view_set_tab_title(docs.pane(i).tabs, root_, ("✦ " + tab_title()).c_str());
+		if (Rtab_view_find_tab(docs.pane(i).tabs, root_) >= 0) Rtab_view_set_tab_title(docs.pane(i).tabs, root_, (tab_mark() + tab_title()).c_str());
 	}
+}
+
+std::string AgentView::tab_mark() const {
+	const Activity& a = session_->conversation().activity();
+	if (a.phase() == Activity::Phase::Permission) return "\xE2\x97\x86 "; // ◆
+	if (a.phase() != Activity::Phase::Idle) return "\xE2\x97\x8F "; // ●
+	if (a.running() > 0) return "\xE2\x97\x8C "; // ◌ only side work runs
+	return "\xE2\x9C\xA6 "; // ✦
+}
+
+namespace {
+
+const char* task_glyph(const SideTask& t) {
+	switch (t.state) {
+	case SideTask::State::Running: return "\xE2\x97\x8F"; // ●
+	case SideTask::State::Done: return "\xE2\x9C\x93";    // ✓
+	case SideTask::State::Failed: return "\xE2\x9C\x95";  // ✕
+	case SideTask::State::Stopped: return "\xE2\x96\xA0"; // ■
+	case SideTask::State::Unknown: break;
+	}
+	return "?";
+}
+
+const char* task_class(const SideTask& t) {
+	switch (t.state) {
+	case SideTask::State::Running: return t.kind == SideTask::Kind::Agent ? "t-violet" : "t-cyan";
+	case SideTask::State::Done: return "t-emerald";
+	case SideTask::State::Failed: return "t-red";
+	case SideTask::State::Stopped: return "muted";
+	case SideTask::State::Unknown: break;
+	}
+	return "dim";
+}
+
+std::string task_title(const SideTask& t) {
+	if (!t.description.empty()) return t.description;
+	if (!t.command.empty()) return t.command;
+	if (!t.summary.empty()) return t.summary;
+	return t.task_id.empty() ? std::string("task") : t.task_id;
+}
+
+std::string task_kind(const SideTask& t) {
+	std::string kind = t.kind == SideTask::Kind::Agent ? (t.agent_type.empty() ? std::string("agent") : t.agent_type)
+		: t.kind == SideTask::Kind::Bash ? std::string("command") : std::string("task");
+	if (t.background) kind += " \xC2\xB7 background";
+	return kind;
+}
+
+} // namespace
+
+void AgentView::update_activity() {
+	if (!valid() || activity_box_ == R_INVALID_ID) return;
+	const Activity& a = session_->conversation().activity();
+	const double now = Activity::now();
+	const bool active = a.active();
+	const bool shown = active || !a.tasks().empty();
+	set_visible(activity_box_, shown);
+	if (shown) {
+		const bool asking = a.phase() == Activity::Phase::Permission;
+		const bool side_only = a.phase() == Activity::Phase::Idle && a.running() > 0;
+		std::string text = a.label(now);
+		if (text.empty()) text = "Idle";
+		set_text(activity_text_, shorten(text, 120));
+		set_class(activity_text_, "t-amber", asking);
+		set_class(activity_text_, "t-cyan", side_only);
+		set_class(activity_text_, "muted", !active);
+		static const char* const kFrames[] = { "\xE2\x97\x90", "\xE2\x97\x93", "\xE2\x97\x91", "\xE2\x97\x92" }; // ◐◓◑◒
+		set_visible(activity_spin_, active);
+		set_text(activity_spin_, asking ? "\xE2\x97\x86" : kFrames[spin_ % 4]);
+		set_class(activity_spin_, "t-amber", asking);
+		set_class(activity_spin_, "t-violet", !asking && !side_only);
+		set_class(activity_spin_, "t-cyan", side_only);
+		const std::string meta = a.phase() != Activity::Phase::Idle && a.turn_since() > 0.0
+			? "turn " + Activity::elapsed(now - a.turn_since())
+			: a.last_turn();
+		set_text(activity_meta_, meta);
+		// the side work: "2 agents · 1 command running ▾", or what ran
+		const auto& tasks = a.tasks();
+		size_t agents = 0, commands = 0;
+		for (const SideTask& t : tasks) {
+			if (t.state != SideTask::State::Running) continue;
+			if (t.kind == SideTask::Kind::Agent) ++agents;
+			else ++commands;
+		}
+		set_visible(tasks_button_, !tasks.empty());
+		if (!tasks.empty()) {
+			std::string chip;
+			auto plural = [](size_t n, const char* one, const char* many) { return std::format("{} {}", n, n == 1 ? one : many); };
+			if (agents + commands > 0) {
+				if (agents > 0) chip = plural(agents, "agent", "agents");
+				if (commands > 0) chip += (chip.empty() ? "" : " \xC2\xB7 ") + plural(commands, "command", "commands");
+				chip += " running";
+			} else {
+				chip = plural(tasks.size(), "agent / task", "agents / tasks") + " started";
+			}
+			set_text(tasks_label_, chip);
+		}
+	}
+	set_visible(tasks_box_, shown && tasks_open_ && !a.tasks().empty());
+	if (tasks_open_ && shown) {
+		if (a.tasks_revision() != tasks_revision_) rebuild_tasks();
+		else {
+			// only the elapsed times move
+			for (const TaskRow& row : task_rows_) {
+				for (const SideTask& t : a.tasks()) {
+					if (t.tool_use_id == row.tool_use_id && t.state == SideTask::State::Running) set_text(row.state, shorten(Activity::describe(t, now), 110));
+				}
+			}
+		}
+	}
+	// the viewer of a running agent follows its state
+	if (viewer_ && viewer_->visible()) {
+		for (const SideTask& t : a.tasks()) viewer_->update_state(t.tool_use_id, Activity::describe(t, now), t.state == SideTask::State::Running);
+	}
+	// animate only while something runs: no frame at all when idle
+	if (active && !activity_timer_.active()) {
+		activity_timer_.start(0.25, true, [this] {
+			++spin_;
+			update_activity();
+		});
+	} else if (!active) {
+		activity_timer_.cancel();
+	}
+	// the tab and the sessions list follow (only when the words change)
+	const std::string summary = a.summary() + "|" + tab_mark();
+	if (summary != summary_) {
+		summary_ = summary;
+		update_tab_title();
+		if (host_.changed) host_.changed(key_);
+	}
+}
+
+void AgentView::rebuild_tasks() {
+	if (tasks_list_ == R_INVALID_ID) return;
+	const Activity& a = session_->conversation().activity();
+	tasks_revision_ = a.tasks_revision();
+	Rwidget_clear_children(tasks_list_);
+	task_rows_.clear();
+	task_bindings_.clear();
+	// running first (in the order they started), then the ended ones, the latest first
+	std::vector<const SideTask*> order;
+	for (const SideTask& t : a.tasks()) {
+		if (t.state == SideTask::State::Running) order.push_back(&t);
+	}
+	for (size_t i = a.tasks().size(); i-- > 0;) {
+		if (a.tasks()[i].state != SideTask::State::Running) order.push_back(&a.tasks()[i]);
+	}
+	if (order.size() > 40) order.resize(40);
+	const double now = Activity::now();
+	for (const SideTask* t : order) {
+		const bool can_open = t->kind == SideTask::Kind::Agent || !t->output_file.empty();
+		const std::string tip = t->kind == SideTask::Kind::Agent ? "click: what this agent does (its conversation)"
+			: !t->output_file.empty() ? "click: open its output\n" + t->output_file
+			: t->command;
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Tooltip="{}"><HBox Spacing="8" Slot.Padding="6,3,6,3">
+				<Label Class="{}" FontSize="11" Slot.VAlign="Top">{}</Label>
+				<VBox Slot.Fill="1" Spacing="0">
+					<HBox Spacing="6"><Label FontSize="12" Wrap="false">{}</Label><Label Class="dim" Wrap="false" Slot.VAlign="Center">{}</Label></HBox>
+					<Label Name="task.state" Class="{}" Wrap="false">{}</Label>
+				</VBox>
+			</HBox></Button>)",
+			xml_escape(tip), task_class(*t), task_glyph(*t), xml_escape(shorten(task_title(*t), 70)), xml_escape(task_kind(*t)),
+			t->state == SideTask::State::Failed ? "t-red" : "dim", xml_escape(shorten(Activity::describe(*t, now), 110)));
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(tasks_list_, row);
+		task_rows_.push_back({ t->tool_use_id, find_widget(row, "task.state") });
+		if (can_open) {
+			task_bindings_.push_back({ this, kTaskRow, t->tool_use_id.empty() ? t->task_id : t->tool_use_id });
+			Rbutton_set_clicked_callback(row, &AgentView::on_clicked, &task_bindings_.back());
+		}
+	}
+}
+
+void AgentView::open_task(const std::string& id) {
+	const Activity& a = session_->conversation().activity();
+	const SideTask* task = nullptr;
+	for (const SideTask& t : a.tasks()) {
+		if ((!t.tool_use_id.empty() && t.tool_use_id == id) || (!t.task_id.empty() && t.task_id == id)) task = &t;
+	}
+	if (!task) return;
+	if (task->kind != SideTask::Kind::Agent) {
+		if (!task->output_file.empty()) app_.docs().open(fs::path(task->output_file));
+		return;
+	}
+	const fs::path transcript = transcript_path();
+	if (transcript.empty()) {
+		app_.status("This session has no transcript yet.");
+		return;
+	}
+	if (!viewer_) viewer_ = std::make_unique<SubagentViewer>(app_);
+	SubagentViewer::Target target;
+	target.title = task_title(*task);
+	target.state = task_kind(*task) + " \xC2\xB7 " + Activity::describe(*task, Activity::now());
+	target.dir = transcript.parent_path() / transcript.stem() / "subagents";
+	target.agent_id = task->agent_id;
+	target.tool_use_id = task->tool_use_id;
+	target.live = task->state == SideTask::State::Running;
+	viewer_->open(std::move(target));
 }
 
 void AgentView::set_scope_filter(std::vector<fs::path> scope) {

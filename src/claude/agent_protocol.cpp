@@ -89,6 +89,8 @@ void Conversation::clear() {
 	edited_.clear();
 	touched_dirs_.clear();
 	title_.clear();
+	activity_ = Activity();
+	synced_tasks_ = UINT32_MAX;
 	stream_message_.clear();
 	stream_blocks_.clear();
 	stream_tool_input_.clear();
@@ -182,6 +184,12 @@ bool Conversation::apply_line(std::string_view text) {
 
 bool Conversation::apply(const Json& line) {
 	const std::string& type = line["type"].as_string();
+	// a subagent's own messages (Agent / Task tool): its step in the activity, not the main chat
+	if (const Json& parent = line["parent_tool_use_id"]; parent.is_string() && !parent.as_string().empty() &&
+		(type == "assistant" || type == "user" || type == "stream_event")) {
+		return activity_.apply(line);
+	}
+	const bool active = activity_.apply(line);
 	if (type == "system") {
 		if (line["subtype"].as_string() == "init") {
 			info_.session_id = line["session_id"].as_string();
@@ -189,7 +197,8 @@ bool Conversation::apply(const Json& line) {
 			info_.permission_mode = line["permissionMode"].as_string();
 			info_.cwd = line["cwd"].as_string();
 		}
-		return false; // hooks and the rest: not shown
+		sync_side_cards();
+		return active; // hooks and the rest: not shown (task_* lines: the activity)
 	}
 	if (type == "stream_event") apply_stream_event(line["event"]);
 	else if (type == "assistant") apply_assistant(line["message"]);
@@ -200,9 +209,47 @@ bool Conversation::apply(const Json& line) {
 		Block& b = push(Block::Kind::Notice);
 		b.text = "Summary: " + line["summary"].as_string();
 	}
-	else return false;
+	else {
+		sync_side_cards();
+		return active;
+	}
 	if (!line["session_id"].as_string().empty() && info_.session_id.empty()) info_.session_id = line["session_id"].as_string();
+	sync_side_cards();
 	return true;
+}
+
+void Conversation::settle() {
+	activity_.settle();
+	sync_side_cards();
+}
+
+void Conversation::sync_side_cards() {
+	if (activity_.tasks_revision() == synced_tasks_) return;
+	synced_tasks_ = activity_.tasks_revision();
+	// a tool call that started background work shows that work's state, not "the call returned"
+	for (const SideTask& t : activity_.tasks()) {
+		if (!t.background || t.tool_use_id.empty()) continue;
+		const int at = find_tool(t.tool_use_id);
+		if (at < 0) continue;
+		Block& b = blocks_[static_cast<size_t>(at)];
+		Block::State want = b.state;
+		switch (t.state) {
+		case SideTask::State::Running: want = Block::State::Running; break;
+		case SideTask::State::Done: want = Block::State::Done; break;
+		case SideTask::State::Failed:
+		case SideTask::State::Stopped: want = Block::State::Failed; break;
+		case SideTask::State::Unknown: want = Block::State::Done; break;
+		}
+		std::string result = b.result;
+		if (t.state == SideTask::State::Running) result = "running in the background";
+		else if (t.state == SideTask::State::Unknown) result = "no end recorded";
+		else if (!t.summary.empty()) result = t.summary;
+		if (want != b.state || result != b.result) {
+			b.state = want;
+			b.result = std::move(result);
+			++b.revision;
+		}
+	}
 }
 
 void Conversation::apply_stream_event(const Json& event) {
@@ -339,8 +386,14 @@ void Conversation::apply_result(const Json& line) {
 	last_turn_ = s;
 	turn_finished_ = true;
 	// tools still "running" when the turn ended (interrupted): stopped
+	auto in_background = [this](const std::string& id) {
+		for (const SideTask& t : activity_.tasks()) {
+			if (t.background && t.state == SideTask::State::Running && t.tool_use_id == id) return true;
+		}
+		return false;
+	};
 	for (Block& b : blocks_) {
-		if (b.kind == Block::Kind::Tool && b.state == Block::State::Running) {
+		if (b.kind == Block::Kind::Tool && b.state == Block::State::Running && !in_background(b.tool_id)) {
 			b.state = Block::State::Failed;
 			if (b.result.empty()) b.result = "(interrupted)";
 			++b.revision;

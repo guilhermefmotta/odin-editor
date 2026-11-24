@@ -9,6 +9,7 @@
 #include "claude/ai_changes.hpp"
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
+#include "core/raven.hpp"
 
 #include <Raven.h>
 
@@ -22,6 +23,10 @@
 namespace ed {
 
 class MentionPicker;
+
+namespace claude {
+class SubagentViewer;
+}
 
 class EditorApp;
 
@@ -108,6 +113,10 @@ public:
 	void set_agent_status(std::string text, std::string state);
 	// a repository / worktree the session works in becomes a folder of the workspace
 	void keep_group(size_t group);
+	// the sessions list: "working · 2 agents", "needs you", "2 agents running", "" (claude/activity)
+	std::string activity_summary() const { return session_->conversation().activity().summary(); }
+	// the main agent works or waits, or an agent / command it started runs
+	bool busy() const { return session_->conversation().activity().active(); }
 
 private:
 	void build();
@@ -190,8 +199,28 @@ private:
 	fs::path selected_place_;
 	bool selected_outside_ = false; // "Outside git" picked
 	std::string tab_title() const;
+	// "✦ " idle, "◆ " asking, "● " working (and "⧉2 " agents running): the tab says what the session does
+	std::string tab_mark() const;
 	size_t picked_group() const;
 	void update_tab_title();
+	// the activity bar over the composer: the step now, the agents and commands started (claude/activity)
+	void update_activity();
+	void rebuild_tasks();
+	void open_task(const std::string& tool_use_id);
+	Rid activity_box_ = R_INVALID_ID, activity_spin_ = R_INVALID_ID, activity_text_ = R_INVALID_ID, activity_meta_ = R_INVALID_ID;
+	Rid tasks_button_ = R_INVALID_ID, tasks_label_ = R_INVALID_ID, tasks_box_ = R_INVALID_ID, tasks_list_ = R_INVALID_ID;
+	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
+	int spin_ = 0;
+	bool tasks_open_ = false;
+	uint32_t tasks_revision_ = UINT32_MAX;
+	std::string summary_; // the last activity summary given to the sessions list
+	struct TaskRow {
+		std::string tool_use_id;
+		Rid state = R_INVALID_ID;
+	};
+	std::vector<TaskRow> task_rows_;
+	std::deque<Binding> task_bindings_;
+	std::unique_ptr<SubagentViewer> viewer_;
 };
 
 } // namespace claude

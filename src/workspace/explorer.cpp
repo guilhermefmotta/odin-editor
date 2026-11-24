@@ -782,6 +782,7 @@ void Explorer::refresh_sessions() {
 	if (sessions_list_ == R_INVALID_ID) return;
 	Rwidget_clear_children(sessions_list_);
 	session_bindings_.clear();
+	busy_dots_.clear();
 	const auto rows = app_.claude().explorer_sessions();
 	sessions_count_ = rows.size();
 	for (size_t i = 0; i < rows.size(); ++i) {
@@ -794,24 +795,45 @@ void Explorer::refresh_sessions() {
 			title = title.substr(0, cut) + "\xE2\x80\xA6";
 		}
 		std::string state = !r.open ? "saved" : r.status == claude::Status::Working ? "working" : r.status == claude::Status::Waiting ? "needs you" : "open";
-		// what Claude reported (set_status): its words instead
+		// what it does now: its step and the agents it started (claude/activity)
+		if (!r.activity.empty()) {
+			state = r.activity;
+			dot_class = r.activity == "needs you" ? "t-amber" : "t-emerald";
+		}
+		// what Claude reported (set_status): its words too
 		if (const auto* st = app_.claude().session_status(r.key); st && !st->text.empty()) {
-			state = claude::middle_ellipsis(st->text, 48);
-			if (st->state == "waiting") dot_class = "t-amber";
-			else if (st->state == "error") dot_class = "t-red";
-			else if (st->state == "done") dot_class = "t-cyan";
+			state = r.activity.empty() ? claude::middle_ellipsis(st->text, 48) : r.activity + " \xC2\xB7 " + claude::middle_ellipsis(st->text, 36);
+			if (r.activity.empty()) {
+				if (st->state == "waiting") dot_class = "t-amber";
+				else if (st->state == "error") dot_class = "t-red";
+				else if (st->state == "done") dot_class = "t-cyan";
+			}
 		}
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
-				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
+				<Label Name="session.dot" Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
 				<VBox Slot.Fill="1" Spacing="0"><Label FontSize="12">{}</Label><Label Class="dim" FontSize="10">{}</Label></VBox>
 			</HBox></Button>)",
 			dot_class, "\xE2\x97\x8F", escape_xml(title), escape_xml(r.folder + " \xC2\xB7 " + state));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(sessions_list_, row);
+		if (r.busy && r.activity != "needs you") busy_dots_.push_back(find_widget(row, "session.dot"));
 		session_bindings_.push_back({ this, i, r.key });
 		Rbutton_set_clicked_callback(row, &Explorer::on_session_clicked, &session_bindings_.back());
+	}
+	// the dot of a session at work pulses (a timer only while one works: no frame when idle)
+	if (busy_dots_.empty()) {
+		pulse_.cancel();
+	} else if (!pulse_.active()) {
+		pulse_.start(0.6, true, [this] {
+			pulse_on_ = !pulse_on_;
+			for (const Rid dot : busy_dots_) {
+				if (dot == R_INVALID_ID || !Rwidget_is_valid(dot)) continue;
+				set_class(dot, "t-emerald", !pulse_on_);
+				set_class(dot, "dim", pulse_on_);
+			}
+		});
 	}
 }
 

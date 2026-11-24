@@ -44,6 +44,8 @@ public:
 	}
 	// PLACES and AI SESSIONS again (what the sessions work in, their state, changed)
 	void refresh_claude();
+	// AI SESSIONS only (a session's activity changed: working, its agents)
+	void refresh_session_rows() { refresh_sessions(); }
 
 	// Sections other modules add (external panels): `content` under a header row with
 	// the title, a count and the chevron; placed above OUTLINE / SYMBOLS, collapsible and
@@ -108,6 +110,9 @@ private:
 		std::string key; // the session's key
 	};
 	std::deque<RowBinding> place_bindings_, session_bindings_;
+	std::vector<Rid> busy_dots_; // AI SESSIONS: the dots of the sessions at work
+	Timer pulse_;
+	bool pulse_on_ = false;
 	Rid places_list_ = R_INVALID_ID, sessions_list_ = R_INVALID_ID;
 	size_t places_count_ = 0, sessions_count_ = 0, touched_count_ = 0;
 	std::deque<RowBinding> file_bindings_; // TOUCHED file rows: the place, the file's path

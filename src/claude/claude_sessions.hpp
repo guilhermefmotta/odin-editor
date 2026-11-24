@@ -132,6 +132,8 @@ public:
 		std::string key, title, folder;
 		claude::Status status = claude::Status::Stopped;
 		bool open = false;
+		std::string activity; // "working · 2 agents", "needs you", "2 agents running" (claude/activity)
+		bool busy = false;    // something of it runs: its dot pulses
 	};
 	std::vector<SessionRow> explorer_sessions(size_t max = 15) const;
 	// its tab (opened, resumed when needed)

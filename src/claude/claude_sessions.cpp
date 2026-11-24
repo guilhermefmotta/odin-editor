@@ -317,6 +317,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 		save_timer_.start(0.4, false, [this] {
 			save();
 			refresh_list();
+			app_.explorer().refresh_session_rows(); // its activity ("working · 2 agents")
 		});
 		update_status_bar();
 	};
@@ -1054,6 +1055,12 @@ std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t
 		row.folder = where.filename().string();
 		row.status = r->status;
 		row.open = open;
+		for (const auto& view : views_) {
+			if (view->key() == r->key && view->valid()) {
+				row.activity = view->activity_summary();
+				row.busy = view->busy();
+			}
+		}
 		rows.push_back(std::move(row));
 	}
 	return rows;

@@ -1194,6 +1194,102 @@ void test_ai_changes() {
 	CHECK(stream.files().size() == 1 && ai_baseline(stream.files()[0], std::string("r\n")).text == "q\n");
 }
 
+double g_fake_now = 1000.0;
+double fake_now() { return g_fake_now; }
+
+void test_activity() {
+	using ed::claude::Activity;
+	using ed::claude::Conversation;
+	using ed::claude::SideTask;
+	Activity::set_clock(&fake_now);
+	g_fake_now = 1000.0;
+	Conversation c;
+	const Activity& a = c.activity();
+	CHECK(!a.active() && a.label(g_fake_now).empty() && a.summary().empty());
+	c.activity().begin_turn();
+	CHECK(a.phase() == Activity::Phase::Working && a.summary() == "working");
+	// thinking, from the partial stream
+	c.apply_line(R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}},"parent_tool_use_id":null})");
+	CHECK(a.phase() == Activity::Phase::Thinking);
+	g_fake_now = 1012.0;
+	CHECK(a.label(g_fake_now) == "Thinking\xE2\x80\xA6 12s");
+	// a tool, its argument from the whole message
+	c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"Bash"}},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"npm test"}}]},"parent_tool_use_id":null})");
+	CHECK(a.phase() == Activity::Phase::Tool && a.tool() == "Bash");
+	g_fake_now = 1053.0;
+	CHECK(a.label(g_fake_now) == "Running npm test \xC2\xB7 41s");
+	// a permission asked, then answered
+	c.apply_line(R"({"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm -rf build"},"tool_use_id":"t1"}})");
+	CHECK(a.phase() == Activity::Phase::Permission && a.summary() == "needs you");
+	CHECK(a.label(g_fake_now).starts_with("Waiting for your permission"));
+	c.activity().permission_answered();
+	CHECK(a.phase() == Activity::Phase::Tool);
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"parent_tool_use_id":null})");
+	CHECK(a.phase() == Activity::Phase::Working);
+	// a background agent: launched, its own steps (parent_tool_use_id), progress, its end
+	c.apply_line(R"({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"ag1","name":"Agent","input":{"description":"Port the parser","subagent_type":"general-purpose","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+	CHECK(a.tasks().size() == 1 && a.tasks()[0].kind == SideTask::Kind::Agent && a.tasks()[0].background);
+	CHECK(a.tasks()[0].description == "Port the parser" && a.tasks()[0].agent_type == "general-purpose");
+	c.apply_line(R"({"type":"system","subtype":"task_started","task_id":"a77","tool_use_id":"ag1","description":"Port the parser","task_type":"local_agent","is_backgrounded":true})");
+	c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ag1","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: a77 (internal ID)"}]}]},"parent_tool_use_id":null})j");
+	CHECK(a.tasks()[0].state == SideTask::State::Running && a.tasks()[0].agent_id == "a77" && a.running_agents() == 1);
+	const size_t blocks = c.size();
+	c.apply_line(R"({"type":"assistant","message":{"id":"s1","content":[{"type":"tool_use","id":"x1","name":"Read","input":{"file_path":"/w/parser.cpp"}}]},"parent_tool_use_id":"ag1"})");
+	CHECK(c.size() == blocks); // a subagent's message is not the main chat's
+	CHECK(a.tasks()[0].doing == "Reading /w/parser.cpp");
+	c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}},"parent_tool_use_id":"ag1"})");
+	CHECK(a.tasks()[0].doing == "Thinking");
+	CHECK(a.phase() == Activity::Phase::Working); // the main step did not change
+	c.apply_line(R"({"type":"system","subtype":"task_progress","task_id":"a77","tool_use_id":"ag1","usage":{"total_tokens":21400,"tool_uses":12,"duration_ms":125000},"last_tool_name":"Edit"})");
+	CHECK(a.tasks()[0].tokens == 21400 && a.tasks()[0].doing == "Editing");
+	// the turn ends while the agent runs: waiting on it
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":3,"duration_ms":61000,"total_cost_usd":0.42,"usage":{"input_tokens":1000,"output_tokens":200}})");
+	CHECK(a.phase() == Activity::Phase::Idle && a.active());
+	auto card = [](const Conversation& conv, const char* id) -> const ed::claude::Block* {
+		for (const auto& b : conv.blocks()) {
+			if (b.kind == ed::claude::Block::Kind::Tool && b.tool_id == id) return &b;
+		}
+		return nullptr;
+	};
+	// the Agent call's card follows the agent, not "the call returned", and the turn's end does not fail it
+	CHECK(card(c, "ag1") && card(c, "ag1")->state == ed::claude::Block::State::Running && card(c, "ag1")->result == "running in the background");
+	CHECK(a.label(g_fake_now) == "Waiting: 1 background agent");
+	CHECK(a.summary() == "1 agent running");
+	CHECK(a.last_turn().starts_with("last turn 1m 01s") && a.last_turn().ends_with("$0.42"));
+	// a background command
+	c.activity().begin_turn();
+	c.apply_line(R"({"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"make -j8","run_in_background":true}}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"Command running in background with ID: bx9. Output is being written to: /tmp/bx9.output"}]},"parent_tool_use_id":null})");
+	CHECK(a.tasks().size() == 2 && a.tasks()[1].kind == SideTask::Kind::Bash && a.tasks()[1].task_id == "bx9");
+	CHECK(a.summary() == "working \xC2\xB7 1 agent");
+	// ends: the system notification for the agent, the <task-notification> text for the command
+	c.apply_line(R"({"type":"system","subtype":"task_notification","task_id":"a77","tool_use_id":"ag1","status":"completed","summary":"Parser ported","output_file":"/tmp/a77.output","usage":{"total_tokens":30000,"tool_uses":20,"duration_ms":200000}})");
+	CHECK(a.tasks()[0].state == SideTask::State::Done && a.tasks()[0].summary == "Parser ported" && a.running_agents() == 0);
+	CHECK(card(c, "ag1")->state == ed::claude::Block::State::Done && card(c, "ag1")->result == "Parser ported");
+	CHECK(Activity::describe(a.tasks()[0], g_fake_now) == "done \xC2\xB7 3m 20s \xC2\xB7 30.0k tokens \xC2\xB7 20 tools");
+	c.apply_line(R"({"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>bx9</task-id>\n<tool-use-id>b1</tool-use-id>\n<status>failed</status>\n<summary>make failed</summary>\n</task-notification>"}})");
+	CHECK(a.tasks()[1].state == SideTask::State::Failed && a.running() == 0);
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"duration_ms":1000,"usage":{}})");
+	CHECK(!a.active() && a.summary().empty());
+	// a foreground agent: done with its tool result
+	Conversation f;
+	f.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"fg","name":"Task","input":{"description":"Find uses","subagent_type":"Explore"}}]}})");
+	CHECK(f.activity().running_agents() == 1 && !f.activity().tasks()[0].background);
+	f.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"fg","content":"Found 3 uses"}]}})");
+	CHECK(f.activity().tasks()[0].state == SideTask::State::Done && f.activity().tasks()[0].summary == "Found 3 uses");
+	// a saved transcript: what ran without an end is not "running"
+	Conversation h;
+	h.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"bg","name":"Agent","input":{"description":"Long job","run_in_background":true}}]}})");
+	h.settle();
+	CHECK(h.activity().tasks()[0].state == SideTask::State::Unknown && !h.activity().active());
+	CHECK(Activity::describe(h.activity().tasks()[0], g_fake_now) == "no end recorded");
+	CHECK(card(h, "bg") && card(h, "bg")->state == ed::claude::Block::State::Done && card(h, "bg")->result == "no end recorded");
+	CHECK(Activity::elapsed(5) == "5s" && Activity::elapsed(125) == "2m 05s" && Activity::elapsed(3720) == "1h 02m");
+	Activity::set_clock(nullptr);
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1216,6 +1312,7 @@ int main() {
 	test_session_workspace(dir);
 	test_toml_edit();
 	test_ai_changes();
+	test_activity();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
