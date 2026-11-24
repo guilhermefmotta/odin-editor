@@ -99,6 +99,23 @@ std::string arg_of(std::string_view tool, const Json& input) {
 	return tool_argument(tool, input);
 }
 
+bool is_plan_tool(std::string_view name) { return name == "TodoWrite" || name == "TaskCreate" || name == "TaskUpdate"; }
+
+PlanItem::Status plan_status(std::string_view status) {
+	if (status == "in_progress") return PlanItem::Status::InProgress;
+	if (status == "completed") return PlanItem::Status::Completed;
+	return PlanItem::Status::Pending;
+}
+
+// "Task #12 created successfully: ..." -> "12"
+std::string created_id(std::string_view text) {
+	const size_t at = text.find("Task #");
+	if (at == std::string_view::npos) return {};
+	size_t i = at + 6, end = i;
+	while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) ++end;
+	return std::string(text.substr(i, end - i));
+}
+
 } // namespace
 
 void Activity::set_clock(Clock clock) { g_clock = clock ? clock : &steady_now; }
@@ -210,7 +227,9 @@ bool Activity::apply(const Json& line) {
 				tool_id_ = id;
 				set_phase(Phase::Tool, name, arg_of(name, input));
 			}
-			if (is_agent_tool(name)) {
+			if (is_plan_tool(name)) {
+				apply_plan_call(name, input, id);
+			} else if (is_agent_tool(name)) {
 				SideTask& t = find_or_add(id, {});
 				t.kind = SideTask::Kind::Agent;
 				t.description = input["description"].as_string();
@@ -245,6 +264,7 @@ bool Activity::apply(const Json& line) {
 			if (kind != "tool_result") continue;
 			const std::string& id = item["tool_use_id"].as_string();
 			if (id == tool_id_ && phase_ != Phase::Permission) set_phase(Phase::Working);
+			if (apply_plan_result(id, text_of(item["content"]))) continue;
 			SideTask* t = find(id, {});
 			if (!t) continue;
 			const std::string text = text_of(item["content"]);
@@ -421,6 +441,122 @@ void Activity::apply_note(std::string_view text) {
 	}
 }
 
+PlanItem* Activity::plan_item(std::string_view id) {
+	if (id.empty()) return nullptr;
+	for (PlanItem& item : plan_) {
+		if (item.id == id) return &item;
+	}
+	return nullptr;
+}
+
+void Activity::set_status(PlanItem& item, PlanItem::Status status) {
+	if (item.status == status && item.since > 0.0) return;
+	item.status = status;
+	item.since = now();
+}
+
+bool Activity::apply_plan_call(std::string_view name, const Json& input, std::string_view tool_use_id) {
+	if (name == "TodoWrite") {
+		// the whole list each time: an item keeps its "since" when its words and status stay
+		std::vector<PlanItem> next;
+		size_t index = 0;
+		for (const Json& todo : input["todos"].items()) {
+			PlanItem item;
+			item.id = std::to_string(++index);
+			item.subject = todo["content"].as_string();
+			item.active_form = todo["activeForm"].as_string();
+			item.status = plan_status(todo["status"].as_string());
+			for (const PlanItem& old : plan_) {
+				if (old.subject == item.subject && old.status == item.status) item.since = old.since;
+			}
+			if (item.since == 0.0) item.since = now();
+			next.push_back(std::move(item));
+		}
+		plan_ = std::move(next);
+		++plan_revision_;
+		return true;
+	}
+	if (name == "TaskCreate") {
+		// its id comes with the result ("Task #4 created successfully: ...")
+		for (const PlanItem& item : plan_) {
+			if (item.pending_use == tool_use_id) return false; // the same call again (stream, then message)
+		}
+		PlanItem item;
+		item.pending_use = tool_use_id;
+		item.subject = input["subject"].as_string();
+		item.active_form = input["activeForm"].as_string();
+		item.since = now();
+		plan_.push_back(std::move(item));
+		++plan_revision_;
+		return true;
+	}
+	if (name == "TaskUpdate") {
+		const Json& id_value = input["taskId"];
+		const std::string id = id_value.is_number() ? std::to_string(static_cast<int64_t>(id_value.as_number())) : id_value.as_string();
+		PlanItem* item = plan_item(id);
+		const std::string& status = input["status"].as_string();
+		if (!item) {
+			// created before what we read (a resumed session): known from now on
+			if (id.empty() || status == "deleted") return false;
+			PlanItem added;
+			added.id = id;
+			added.subject = std::format("Task #{}", id);
+			plan_.push_back(std::move(added));
+			item = &plan_.back();
+		}
+		if (status == "deleted") {
+			std::erase_if(plan_, [&](const PlanItem& p) { return p.id == id; });
+			++plan_revision_;
+			return true;
+		}
+		if (!status.empty()) set_status(*item, plan_status(status));
+		if (const std::string& subject = input["subject"].as_string(); !subject.empty()) item->subject = subject;
+		if (const std::string& form = input["activeForm"].as_string(); !form.empty()) item->active_form = form;
+		++plan_revision_;
+		return true;
+	}
+	return false;
+}
+
+bool Activity::apply_plan_result(std::string_view tool_use_id, std::string_view text) {
+	for (PlanItem& item : plan_) {
+		if (item.pending_use.empty() || item.pending_use != tool_use_id) continue;
+		item.pending_use.clear();
+		item.id = created_id(text);
+		if (item.id.empty()) std::erase_if(plan_, [&](const PlanItem& p) { return &p == &item; }); // it failed
+		++plan_revision_;
+		return true;
+	}
+	return false;
+}
+
+size_t Activity::plan_done() const {
+	return static_cast<size_t>(std::count_if(plan_.begin(), plan_.end(), [](const PlanItem& p) { return p.status == PlanItem::Status::Completed; }));
+}
+
+const PlanItem* Activity::plan_current() const {
+	for (const PlanItem& p : plan_) {
+		if (p.status == PlanItem::Status::InProgress) return &p;
+	}
+	for (const PlanItem& p : plan_) {
+		if (p.status == PlanItem::Status::Pending) return &p;
+	}
+	return nullptr;
+}
+
+std::string Activity::plan_line() const {
+	if (plan_.empty()) return {};
+	const size_t done = plan_done();
+	if (done == plan_.size()) return std::format("{}/{} done", done, plan_.size());
+	std::string line = std::format("{}/{}", done, plan_.size());
+	if (const PlanItem* p = plan_current()) {
+		const std::string& words = p->status == PlanItem::Status::InProgress && !p->active_form.empty() ? p->active_form : p->subject;
+		line += " \xC2\xB7 " + short_line(words, 60);
+		if (p->status == PlanItem::Status::Pending) line += " (next)";
+	}
+	return line;
+}
+
 std::string Activity::elapsed(double seconds) {
 	const auto s = static_cast<int64_t>(std::max(0.0, seconds));
 	if (s < 60) return std::format("{}s", s);
@@ -442,12 +578,41 @@ std::string Activity::label(double at) const {
 	}
 	const size_t n = running();
 	if (n == 0) return {};
-	const size_t agents = running_agents();
-	if (agents == n) return std::format("Waiting: {} background agent{}", n, n == 1 ? "" : "s");
-	return std::format("Waiting: {} background task{}", n, n == 1 ? "" : "s");
+	// the turn is over, side work runs: say which, for how long, and what it does now
+	const SideTask* latest = nullptr;
+	for (const SideTask& t : tasks_) {
+		if (t.state == SideTask::State::Running && (!latest || t.doing_since > latest->doing_since)) latest = &t;
+	}
+	auto name_of = [](const SideTask& t) {
+		if (t.kind == SideTask::Kind::Bash) return std::format("command {}", short_line(t.description.empty() ? t.command : t.description, 50));
+		const std::string who = t.agent_type.empty() || t.agent_type == "general-purpose" ? std::string("agent") : t.agent_type;
+		return t.description.empty() ? who : std::format("{} ({})", who, short_line(t.description, 50));
+	};
+	std::string out;
+	if (n == 1) {
+		out = "Waiting for " + name_of(*latest);
+		if (latest->started > 0.0 && at - latest->started >= 1.0) out += " \xC2\xB7 " + elapsed(at - latest->started);
+	} else {
+		const size_t agents = running_agents();
+		out = agents == n ? std::format("Waiting: {} background agents", n) : std::format("Waiting: {} background tasks", n);
+		out += " \xC2\xB7 " + name_of(*latest);
+	}
+	if (!latest->doing.empty()) out += " \xE2\x80\x94 " + latest->doing;
+	return out;
 }
 
 std::string Activity::summary() const {
+	std::string state = state_summary();
+	const size_t done = plan_done();
+	if (!plan_.empty() && done < plan_.size()) {
+		// "working · 3/7 · Reviewing M4"
+		const std::string line = plan_line();
+		state = state.empty() ? line : state + " \xC2\xB7 " + line;
+	}
+	return state;
+}
+
+std::string Activity::state_summary() const {
 	if (phase_ == Phase::Permission) return "needs you";
 	const size_t agents = running_agents(), n = running();
 	auto side = [&] {

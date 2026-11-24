@@ -482,7 +482,28 @@ bool is_edit_tool(std::string_view name) {
 }
 
 std::string tool_argument(std::string_view name, const Json& input) {
-	(void)name;
+	// the plan tools: what changed, in one line ("3/7 · Reviewing M4", "#4 → completed")
+	if (name == "TodoWrite") {
+		size_t done = 0, total = 0;
+		std::string current;
+		for (const Json& todo : input["todos"].items()) {
+			++total;
+			const std::string& status = todo["status"].as_string();
+			if (status == "completed") ++done;
+			else if (status == "in_progress" && current.empty()) {
+				current = todo["activeForm"].as_string().empty() ? todo["content"].as_string() : todo["activeForm"].as_string();
+			}
+		}
+		return current.empty() ? std::format("{}/{}", done, total) : std::format("{}/{} \xC2\xB7 {}", done, total, one_line(current, 100));
+	}
+	if (name == "TaskCreate") return one_line(input["subject"].as_string(), 120);
+	if (name == "TaskUpdate") {
+		const Json& id = input["taskId"];
+		std::string out = "#" + (id.is_number() ? std::to_string(static_cast<int64_t>(id.as_number())) : id.as_string());
+		if (const std::string& status = input["status"].as_string(); !status.empty()) out += " \xE2\x86\x92 " + status;
+		if (const std::string& subject = input["subject"].as_string(); !subject.empty()) out += " " + one_line(subject, 80);
+		return out;
+	}
 	for (const char* key : { "file_path", "notebook_path", "path" }) {
 		if (const std::string& p = input[key].as_string(); !p.empty()) return p;
 	}
@@ -500,7 +521,8 @@ std::string format_turn(const TurnStats& s) {
 	if (s.turns > 0) out += std::format(" · {} turn{}", s.turns, s.turns == 1 ? "" : "s");
 	if (s.seconds > 0.0) out += s.seconds >= 60.0 ? std::format(" · {}m {:02}s", static_cast<int>(s.seconds) / 60, static_cast<int>(s.seconds) % 60)
 											   : std::format(" · {:.1f} s", s.seconds);
-	if (s.cost_usd > 0.0) out += std::format(" · ${:.4f}", s.cost_usd);
+	if (s.cost_usd >= 0.01) out += std::format(" · ${:.2f}", s.cost_usd);
+	else if (s.cost_usd > 0.0) out += " · <$0.01";
 	if (s.input_tokens || s.output_tokens) out += std::format(" · {} in / {} out", humanize_tokens(s.input_tokens), humanize_tokens(s.output_tokens));
 	return out;
 }

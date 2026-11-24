@@ -30,7 +30,7 @@ namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow };
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -59,12 +59,17 @@ bool& git_open() {
 	static bool value = review_settings_text().find("git_open=0") == std::string::npos;
 	return value;
 }
+// the plan card under the activity bar (closed by default)
+bool& plan_open() {
+	static bool value = review_settings_text().find("plan_open=1") != std::string::npos;
+	return value;
+}
 void save_review_settings() {
 	std::error_code error;
 	fs::create_directories(files::config_dir() / "claude", error);
 	files::write(files::config_dir() / "claude" / "review.txt",
-		std::format("hide_tests={}\nall_places={}\nai_open={}\ngit_open={}\n", hide_tests() ? 1 : 0, show_all_places() ? 1 : 0,
-			ai_open() ? 1 : 0, git_open() ? 1 : 0));
+		std::format("hide_tests={}\nall_places={}\nai_open={}\ngit_open={}\nplan_open={}\n", hide_tests() ? 1 : 0, show_all_places() ? 1 : 0,
+			ai_open() ? 1 : 0, git_open() ? 1 : 0, plan_open() ? 1 : 0));
 }
 
 std::string xml_escape(std::string_view text) {
@@ -301,6 +306,11 @@ void AgentView::build() {
 	tasks_box_ = find_widget(root_, "agent.tasks.box");
 	tasks_list_ = find_widget(root_, "agent.tasks");
 	bind("agent.activity.tasks", kTasksToggle);
+	plan_button_ = find_widget(root_, "agent.activity.plan");
+	plan_label_ = find_widget(root_, "agent.activity.plan.label");
+	plan_box_ = find_widget(root_, "agent.plan.box");
+	plan_list_ = find_widget(root_, "agent.plan");
+	bind("agent.activity.plan", kPlanToggle);
 	update_sections();
 }
 
@@ -695,6 +705,12 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kTasksToggle:
 		self->tasks_open_ = !self->tasks_open_;
 		self->tasks_revision_ = UINT32_MAX;
+		post_ui([self] { self->update_activity(); });
+		break;
+	case kPlanToggle:
+		plan_open() = !plan_open();
+		save_review_settings();
+		self->plan_revision_ = UINT32_MAX;
 		post_ui([self] { self->update_activity(); });
 		break;
 	case kTaskRow: {
@@ -1427,7 +1443,7 @@ void AgentView::update_activity() {
 	const Activity& a = session_->conversation().activity();
 	const double now = Activity::now();
 	const bool active = a.active();
-	const bool shown = active || !a.tasks().empty();
+	const bool shown = active || !a.tasks().empty() || !a.plan().empty();
 	set_visible(activity_box_, shown);
 	if (shown) {
 		const bool asking = a.phase() == Activity::Phase::Permission;
@@ -1468,6 +1484,20 @@ void AgentView::update_activity() {
 				chip = plural(tasks.size(), "agent / task", "agents / tasks") + " started";
 			}
 			set_text(tasks_label_, chip);
+		}
+	}
+	// the plan: "Plan 3/7 · Reviewing M4" on the bar, its steps in a card
+	set_visible(plan_button_, shown && !a.plan().empty());
+	if (!a.plan().empty()) {
+		// the card open shows the step: the chip just counts (room for what is awaited)
+		const std::string count = std::format("Plan {}/{}", a.plan_done(), a.plan().size());
+		set_text(plan_label_, plan_open() ? count : shorten("Plan " + a.plan_line(), 70));
+	}
+	set_visible(plan_box_, shown && plan_open() && !a.plan().empty());
+	if (shown && plan_open() && !a.plan().empty()) {
+		if (a.plan_revision() != plan_revision_) rebuild_plan();
+		else if (plan_time_ != R_INVALID_ID) {
+			if (const PlanItem* p = a.plan_current(); p && p->status == PlanItem::Status::InProgress) set_text(plan_time_, Activity::elapsed(now - p->since));
 		}
 	}
 	set_visible(tasks_box_, shown && tasks_open_ && !a.tasks().empty());
@@ -1544,6 +1574,36 @@ void AgentView::rebuild_tasks() {
 			task_bindings_.push_back({ this, kTaskRow, t->tool_use_id.empty() ? t->task_id : t->tool_use_id });
 			Rbutton_set_clicked_callback(row, &AgentView::on_clicked, &task_bindings_.back());
 		}
+	}
+}
+
+void AgentView::rebuild_plan() {
+	if (plan_list_ == R_INVALID_ID) return;
+	const Activity& a = session_->conversation().activity();
+	plan_revision_ = a.plan_revision();
+	Rwidget_clear_children(plan_list_);
+	plan_time_ = R_INVALID_ID;
+	const double now = Activity::now();
+	const PlanItem* current = a.plan_current();
+	for (const PlanItem& p : a.plan()) {
+		const bool doing = p.status == PlanItem::Status::InProgress;
+		const bool done = p.status == PlanItem::Status::Completed;
+		// ✓ done (dim), ◐ in progress (with its time), ○ to do; the next one when nothing is in progress
+		const char* glyph = done ? "\xE2\x9C\x93" : doing ? "\xE2\x97\x90" : "\xE2\x97\x8B";
+		const char* glyph_class = done ? "t-emerald" : doing ? "t-cyan" : "dim";
+		const char* text_class = done ? "dim" : doing ? "t-cyan" : &p == current ? "" : "muted";
+		const std::string words = doing && !p.active_form.empty() ? p.active_form : p.subject;
+		const std::string xml = std::format(
+			R"(<HBox Spacing="8" Slot.Padding="6,2,6,2">
+				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
+				<Label Class="{}" FontSize="12" Wrap="false" Slot.Fill="1" Slot.VAlign="Center" Tooltip="{}">{}</Label>
+				<Label Name="plan.time" Class="dim" Wrap="false" Slot.VAlign="Center">{}</Label>
+			</HBox>)",
+			glyph_class, glyph, text_class, xml_escape(p.subject), xml_escape(shorten(words, 110)), doing ? Activity::elapsed(now - p.since) : std::string());
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(plan_list_, row);
+		if (doing && plan_time_ == R_INVALID_ID) plan_time_ = find_widget(row, "plan.time");
 	}
 }
 

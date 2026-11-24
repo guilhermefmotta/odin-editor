@@ -216,6 +216,11 @@ private:
 	// the activity bar over the composer: the step now, the agents and commands started (claude/activity)
 	void update_activity();
 	void rebuild_tasks();
+	// the plan card: its steps (rebuilt when the plan changes; the time of the step in progress moves)
+	void rebuild_plan();
+	Rid plan_button_ = R_INVALID_ID, plan_label_ = R_INVALID_ID, plan_box_ = R_INVALID_ID, plan_list_ = R_INVALID_ID;
+	Rid plan_time_ = R_INVALID_ID; // the elapsed time of the step in progress
+	uint32_t plan_revision_ = UINT32_MAX;
 	void open_task(const std::string& tool_use_id);
 	Rid activity_box_ = R_INVALID_ID, activity_spin_ = R_INVALID_ID, activity_text_ = R_INVALID_ID, activity_meta_ = R_INVALID_ID;
 	Rid tasks_button_ = R_INVALID_ID, tasks_label_ = R_INVALID_ID, tasks_box_ = R_INVALID_ID, tasks_list_ = R_INVALID_ID;

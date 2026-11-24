@@ -35,6 +35,12 @@
 				<!-- what the session does now (claude/activity): its step, and the agents / commands it started.
 				     Hidden when nothing runs and nothing was started. -->
 				<VBox Name="agent.activity" Visibility="Collapsed" Spacing="4" Slot.Padding="14,4,14,0">
+					<!-- the plan Claude keeps (TodoWrite / TaskCreate / TaskUpdate): its steps and where it is -->
+					<Border Name="agent.plan.box" Class="plate" Padding="4" Visibility="Collapsed">
+						<ScrollBox MaxHeight="240">
+							<VBox Name="agent.plan" Spacing="0"/>
+						</ScrollBox>
+					</Border>
 					<Border Name="agent.tasks.box" Class="plate" Padding="4" Visibility="Collapsed">
 						<ScrollBox MaxHeight="220">
 							<VBox Name="agent.tasks" Spacing="1"/>
@@ -44,6 +50,9 @@
 						<Label Name="agent.activity.spin" Class="t-violet" FontSize="13" Slot.VAlign="Center">◐</Label>
 						<Label Name="agent.activity.text" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
 						<Label Name="agent.activity.meta" Class="dim" Slot.VAlign="Center" Wrap="false"/>
+						<Button Name="agent.activity.plan" Style="Flat" Visibility="Collapsed" Tooltip="Claude's plan for this task: its steps, done and to do (click: show / hide)">
+							<Label Name="agent.activity.plan.label" FontSize="11" Class="t-cyan">plan</Label>
+						</Button>
 						<Button Name="agent.activity.tasks" Style="Flat" Visibility="Collapsed" Tooltip="The agents and background commands this session started (click: show / hide)">
 							<Label Name="agent.activity.tasks.label" FontSize="11" Class="t-violet">agents</Label>
 						</Button>

@@ -42,6 +42,18 @@ struct SideTask {
 	double started = 0.0, ended = 0.0, doing_since = 0.0; // clock seconds, 0 unknown
 };
 
+// one step of the plan Claude keeps with its task list tools: TodoWrite (the whole list each
+// time) or TaskCreate / TaskUpdate (one task at a time, ids "1", "2"...)
+struct PlanItem {
+	enum class Status : uint8_t { Pending, InProgress, Completed };
+	std::string id;          // TaskCreate's id ("4"), TodoWrite: its index; "" until a TaskCreate returns
+	std::string pending_use; // the TaskCreate call waiting for its id
+	std::string subject;     // "M4: code review"
+	std::string active_form; // "Reviewing M4" (shown while in progress)
+	Status status = Status::Pending;
+	double since = 0.0;      // when it got its status (clock seconds)
+};
+
 class Activity {
 public:
 	enum class Phase : uint8_t { Idle, Working, Thinking, Writing, Tool, Permission };
@@ -76,8 +88,19 @@ public:
 	std::string label(double now) const;
 	// the sessions list: "working · 2 agents", "needs you", "2 agents running", "" (nothing)
 	std::string summary() const;
+	// the same, without the plan
+	std::string state_summary() const;
 	// the last turn's cost and tokens ("" before the first result)
 	const std::string& last_turn() const { return last_turn_; }
+
+	// the plan (main agent only; subagents keep their own lists)
+	const std::vector<PlanItem>& plan() const { return plan_; }
+	uint32_t plan_revision() const { return plan_revision_; }
+	size_t plan_done() const;
+	// the item in progress (else the first pending one), nullptr when none
+	const PlanItem* plan_current() const;
+	// "3/7 · Reviewing M4" ("" without a plan; "7/7 done" when complete)
+	std::string plan_line() const;
 
 	// "12s", "1m 05s", "1h 02m"
 	static std::string elapsed(double seconds);
@@ -92,6 +115,10 @@ private:
 	bool apply_system(const Json& line);
 	void apply_note(std::string_view text);
 	void changed_tasks() { ++tasks_revision_; }
+	bool apply_plan_call(std::string_view name, const Json& input, std::string_view tool_use_id);
+	bool apply_plan_result(std::string_view tool_use_id, std::string_view text);
+	PlanItem* plan_item(std::string_view id);
+	void set_status(PlanItem& item, PlanItem::Status status);
 
 	Phase phase_ = Phase::Idle;
 	std::string tool_, tool_arg_, tool_id_;
@@ -99,6 +126,8 @@ private:
 	std::vector<SideTask> tasks_;
 	uint32_t tasks_revision_ = 0;
 	std::string last_turn_;
+	std::vector<PlanItem> plan_;
+	uint32_t plan_revision_ = 0;
 };
 
 } // namespace ed::claude

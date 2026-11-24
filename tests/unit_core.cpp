@@ -301,7 +301,7 @@ void test_agent_protocol() {
 	CHECK(c.take_turn_finished() && !c.take_turn_finished());
 	CHECK(c.last_turn().turns == 2 && c.last_turn().input_tokens == 12300 && c.last_turn().output_tokens == 845);
 	CHECK(c.blocks().back().kind == Block::Kind::Result);
-	CHECK(c.blocks().back().text == "✓ Done · 2 turns · 12.4 s · $0.0123 · 12.3k in / 845 out");
+	CHECK(c.blocks().back().text == "✓ Done · 2 turns · 12.4 s · $0.01 · 12.3k in / 845 out");
 	CHECK(c.blocks()[3].answer == Block::Answer::Expired);
 	// a transcript: the user's prompt is a plain string; meta and command lines are hidden
 	ed::claude::Conversation t;
@@ -1256,7 +1256,8 @@ void test_activity() {
 	};
 	// the Agent call's card follows the agent, not "the call returned", and the turn's end does not fail it
 	CHECK(card(c, "ag1") && card(c, "ag1")->state == ed::claude::Block::State::Running && card(c, "ag1")->result == "running in the background");
-	CHECK(a.label(g_fake_now) == "Waiting: 1 background agent");
+	// the turn is over: which agent it waits on, and what that agent does now
+	CHECK(a.label(g_fake_now) == "Waiting for agent (Port the parser) \xE2\x80\x94 Editing");
 	CHECK(a.summary() == "1 agent running");
 	CHECK(a.last_turn().starts_with("last turn 1m 01s") && a.last_turn().ends_with("$0.42"));
 	// a background command
@@ -1352,6 +1353,73 @@ void test_attachments(const ed::fs::path& dir) {
 	CHECK(plain && (*plain)["message"]["content"].as_string() == "hi");
 }
 
+void test_plan() {
+	using ed::claude::Activity;
+	using ed::claude::Conversation;
+	using ed::claude::PlanItem;
+	Activity::set_clock(&fake_now);
+	g_fake_now = 2000.0;
+	// TodoWrite: the whole list each time
+	Conversation c;
+	const Activity& a = c.activity();
+	CHECK(a.plan().empty() && a.plan_line().empty());
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"w1","name":"TodoWrite","input":{"todos":[
+		{"content":"M1 backend","status":"completed","activeForm":"Building M1"},
+		{"content":"M4 code review","status":"in_progress","activeForm":"Reviewing M4"},
+		{"content":"M5 frontend","status":"pending","activeForm":"Building M5"}]}}]}})");
+	CHECK(a.plan().size() == 3 && a.plan_done() == 1);
+	CHECK(a.plan_line() == "1/3 \xC2\xB7 Reviewing M4");
+	CHECK(a.plan_current() && a.plan_current()->subject == "M4 code review");
+	CHECK(a.summary() == "working \xC2\xB7 1/3 \xC2\xB7 Reviewing M4"); // the sessions list
+	g_fake_now = 2130.0;
+	// the next list: M4 done, M5 in progress; an unchanged item keeps its time
+	c.apply_line(R"({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"w2","name":"TodoWrite","input":{"todos":[
+		{"content":"M1 backend","status":"completed","activeForm":"Building M1"},
+		{"content":"M4 code review","status":"completed","activeForm":"Reviewing M4"},
+		{"content":"M5 frontend","status":"in_progress","activeForm":"Building M5"}]}}]}})");
+	CHECK(a.plan_done() == 2 && a.plan()[0].since == 2000.0 && a.plan()[2].since == 2130.0);
+	CHECK(a.plan_line() == "2/3 \xC2\xB7 Building M5");
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w2","content":"Todos have been modified successfully."}]}})");
+	CHECK(a.plan().size() == 3);
+	// TaskCreate / TaskUpdate: one task at a time, its id from the result
+	Conversation t;
+	const Activity& b = t.activity();
+	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[
+		{"type":"tool_use","id":"c1","name":"TaskCreate","input":{"subject":"Port the parser","description":"...","activeForm":"Porting the parser"}},
+		{"type":"tool_use","id":"c2","name":"TaskCreate","input":{"subject":"Write tests","description":"..."}}]}})");
+	CHECK(b.plan().size() == 2 && b.plan()[0].id.empty());
+	t.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"Task #1 created successfully: Port the parser"},
+		{"type":"tool_result","tool_use_id":"c2","content":"Task #2 created successfully: Write tests"}]}})");
+	CHECK(b.plan()[0].id == "1" && b.plan()[1].id == "2");
+	CHECK(b.plan_line() == "0/2 \xC2\xB7 Port the parser (next)");
+	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"u1","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]}})");
+	CHECK(b.plan()[0].status == PlanItem::Status::InProgress && b.plan_line() == "0/2 \xC2\xB7 Porting the parser");
+	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"u2","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}},
+		{"type":"tool_use","id":"u3","name":"TaskUpdate","input":{"taskId":"2","status":"in_progress","activeForm":"Writing tests"}}]}})");
+	CHECK(b.plan_done() == 1 && b.plan_line() == "1/2 \xC2\xB7 Writing tests");
+	// deleted: gone; a task created before what was read: known from its update
+	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"u4","name":"TaskUpdate","input":{"taskId":"2","status":"deleted"}},
+		{"type":"tool_use","id":"u5","name":"TaskUpdate","input":{"taskId":"7","status":"in_progress","subject":"Ship it"}}]}})");
+	CHECK(b.plan().size() == 2 && b.plan()[1].id == "7" && b.plan()[1].subject == "Ship it");
+	// a failed create is dropped
+	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"c3","name":"TaskCreate","input":{"subject":"Nope"}}]}})");
+	t.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c3","is_error":true,"content":"Error: no task list"}]}})");
+	CHECK(b.plan().size() == 2);
+	// a subagent's own list is not the session's plan
+	t.apply_line(R"({"type":"assistant","message":{"id":"s","content":[{"type":"tool_use","id":"w9","name":"TodoWrite","input":{"todos":[{"content":"x","status":"pending"}]}}]},"parent_tool_use_id":"ag1"})");
+	CHECK(b.plan().size() == 2);
+	// all done
+	t.apply_line(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"u6","name":"TaskUpdate","input":{"taskId":"7","status":"completed"}}]}})");
+	CHECK(b.plan_line() == "2/2 done" && b.plan_current() == nullptr);
+	// the plan cards say what changed, in one line
+	CHECK(ed::claude::tool_argument("TodoWrite", ed::Json::parse(R"({"todos":[{"content":"A","status":"completed"},{"content":"B","status":"in_progress","activeForm":"Doing B"},{"content":"C","status":"pending"}]})").value()) == "1/3 \xC2\xB7 Doing B");
+	CHECK(ed::claude::tool_argument("TaskUpdate", ed::Json::parse(R"({"taskId":"4","status":"completed"})").value()) == "#4 \xE2\x86\x92 completed");
+	ed::claude::TurnStats stats;
+	stats.cost_usd = 32.4054;
+	CHECK(ed::claude::format_turn(stats).find("$32.41") != std::string::npos);
+	Activity::set_clock(nullptr);
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1376,6 +1444,7 @@ int main() {
 	test_toml_edit();
 	test_ai_changes();
 	test_activity();
+	test_plan();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
