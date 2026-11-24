@@ -461,8 +461,12 @@ void AgentView::on_attachment_removed(Rid button, void* user_data) {
 
 int AgentView::on_drop(Rid, const RDropEvent* event, void* user_data) {
 	auto* self = static_cast<AgentView*>(user_data);
-	if (event->path_count <= 0) return R_FALSE; // text and drags inside the editor: not here
+	// a drag inside the editor (a tab, a tree row): not here
+	if (event->drag_type != nullptr || event->drag_source != R_INVALID_ID) return R_FALSE;
+	// while a drag from another application moves, the system gives no paths yet (macOS,
+	// Windows): taking it here is what lets the drop come at all
 	if (event->phase != R_DROP_DROPPED) return R_TRUE;
+	if (event->path_count <= 0) return R_FALSE; // dropped text: not files
 	std::vector<fs::path> paths;
 	for (int i = 0; i < event->path_count; ++i) paths.emplace_back(event->paths[i]); // UTF-8 (the process code page on Windows)
 	self->accept_files(paths);

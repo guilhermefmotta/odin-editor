@@ -135,6 +135,17 @@ void MentionPicker::fill(const std::string& query) {
 	}
 	std::vector<std::shared_ptr<const std::vector<std::string>>> sources = { ws_paths_ };
 	size_t count = ws_paths_->size();
+	// the workspace's index has nothing of the session's folder (a folder the index skips, an
+	// index still loading, a folder outside it): that folder is read itself, paths relative to it
+	if (ws_paths_->empty() && !cwd_.empty()) {
+		const std::string key = "\x02" + files::generic(cwd_);
+		if (const auto it = extra_files_.find(key); it != extra_files_.end()) {
+			sources.push_back(it->second);
+			count += it->second->size();
+		} else {
+			scan(cwd_, key, true);
+		}
+	}
 	for (const fs::path& extra : extra_roots_) {
 		const auto it = extra_files_.find(files::generic(extra));
 		if (it == extra_files_.end()) continue; // still being scanned: it fills in when done
@@ -186,11 +197,14 @@ void MentionPicker::fill(const std::string& query) {
 
 void MentionPicker::set_extra_roots(std::vector<fs::path> roots) {
 	extra_roots_ = std::move(roots);
-	for (const fs::path& root : extra_roots_) {
-		const std::string key = files::generic(root);
-		if (extra_files_.count(key) || scanning_.count(key)) continue;
-		scanning_.insert(key);
-		run_async([this, alive = alive_, root, key] {
+	for (const fs::path& root : extra_roots_) scan(root, files::generic(root), false);
+}
+
+void MentionPicker::scan(const fs::path& root, const std::string& key, bool relative) {
+	if (extra_files_.count(key) || scanning_.count(key)) return;
+	scanning_.insert(key);
+	{
+		run_async([this, alive = alive_, root, key, relative] {
 			auto list = std::make_shared<std::vector<std::string>>();
 			// depth-first, the workspace's skipped folders left out, bounded
 			std::vector<std::pair<fs::path, int>> stack = { { root, 0 } };
@@ -202,7 +216,7 @@ void MentionPicker::set_extra_roots(std::vector<fs::path> roots) {
 					if (name == ".git" || name == ".DS_Store") continue;
 					std::error_code error;
 					const bool is_dir = entry.is_directory(error);
-					list->push_back(files::generic(entry.path()) + (is_dir ? "/" : ""));
+					list->push_back((relative ? files::relative_to(entry.path(), root) : files::generic(entry.path())) + (is_dir ? "/" : ""));
 					if (is_dir && depth < 32 && !Workspace::skipped_dir(name)) stack.emplace_back(entry.path(), depth + 1);
 				}
 			}
@@ -210,7 +224,9 @@ void MentionPicker::set_extra_roots(std::vector<fs::path> roots) {
 				if (!*alive) return;
 				scanning_.erase(key);
 				extra_files_[key] = list;
-				if (visible_) update(); // the list open while it was read: refreshed
+				// the list open, or an @ typed while it was read: refreshed
+				Token token;
+				if (visible_ || token_at_caret(token)) update();
 			});
 		});
 	}

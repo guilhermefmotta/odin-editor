@@ -36,6 +36,8 @@ public:
 	bool handle_key(const REvent& event);
 	bool visible() const { return visible_; }
 	void hide();
+	// reads a folder's files on a worker into extra_files_[key] (relative: paths relative to it)
+	void scan(const fs::path& root, const std::string& key, bool relative);
 	// the repositories / worktrees the session works in outside the workspace: offered
 	// too (absolute paths), whether or not they are in the workspace's search
 	void set_extra_roots(std::vector<fs::path> roots);
