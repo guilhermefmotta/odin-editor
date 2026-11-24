@@ -1,0 +1,320 @@
+diff --git a/include/raven/raven_resources.h b/include/raven/raven_resources.h
+index eb638ce..cee039d 100644
+--- a/include/raven/raven_resources.h
++++ b/include/raven/raven_resources.h
+@@ -74,6 +74,14 @@ extern "C" {
+ 	 * every feature off. The styles Raven derives from the font follow it.
+ 	 */
+ 	RAVEN_API void Rfont_set_features(Rid font, const char* features);
++
++	/**
++	 * @brief How much small text (below ~22 device pixels: a 1x screen) is
++	 * darkened and placed by thirds of a pixel: 0 = coverage as rasterized,
++	 * 1 = default, up to 2. Glyphs already cached keep their look: set it
++	 * before the first frame.
++	 */
++	RAVEN_API void Rfont_set_text_contrast(float amount);
+ 	/** @return R_TRUE when the font has substitutions turned on (some of the features asked exist in it). */
+ 	RAVEN_API int Rfont_has_features(Rid font);
+ 
+diff --git a/src/platform/cocoa/cocoa_platform.m b/src/platform/cocoa/cocoa_platform.m
+index d3d49e5..07ea66d 100644
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -69,6 +69,13 @@ static struct {
+ } g_cocoa;
+ 
+ static float rvn_cocoa_scale(rvn_pwindow_t* window) {
++    /* RAVEN_SCALE=1: a Retina screen drawn as a 1x one (to see what low-DPI screens show) */
++    static float forced = -1.0f;
++    if (forced < 0.0f) {
++        const char* env = getenv("RAVEN_SCALE");
++        forced = env ? (float)atof(env) : 0.0f;
++    }
++    if (forced > 0.0f) return forced;
+     NSScreen* screen = window && window->handle ? [window->handle screen] : [NSScreen mainScreen];
+     CGFloat scale = screen ? [screen backingScaleFactor] : 1.0;
+     return scale > 0.0 ? (float)scale : 1.0f;
+diff --git a/src/render/font.c b/src/render/font.c
+index ec0bfdc..46e6b8a 100644
+--- a/src/render/font.c
++++ b/src/render/font.c
+@@ -190,10 +190,50 @@ static void rvn_atlas_mark_dirty(rvn_atlas_page_t* page, int x, int y, int w, in
+  *  Glyph raster cache
+  * ------------------------------------------------------------------------- */
+ 
+-/* font serial (20 bits) | quantized size (16 bits) | style (2 bits) | glyph index (26 bits) */
+-static uint64_t rvn_glyph_key(const rvn_font_t* font, int glyph, uint32_t size_q, uint32_t style) {
++/* font serial (20 bits) | quantized size (16 bits) | style (2 bits) | subpixel step (2 bits) | glyph index (24 bits;
++ * a font has at most 65535 glyphs) */
++static uint64_t rvn_glyph_key(const rvn_font_t* font, int glyph, uint32_t size_q, uint32_t style, uint32_t sub) {
+ 	return ((uint64_t)(font->serial & 0xFFFFFu) << 44) | ((uint64_t)(size_q & 0xFFFFu) << 28) |
+-		((uint64_t)(style & 3u) << 26) | ((uint64_t)glyph & 0x3FFFFFFu);
++		((uint64_t)(style & 3u) << 26) | ((uint64_t)(sub & 3u) << 24) | ((uint64_t)glyph & 0xFFFFFFu);
++}
++
++/*
++ * Small text (a 1x screen: Windows at 100%, an ordinary monitor). Below
++ * RVN_SMALL_TEXT_PX device pixels a glyph is placed by thirds of a pixel
++ * (even spacing instead of gaps of one pixel more or less), and its coverage
++ * is raised: blending happens on sRGB values, which makes antialiased strokes
++ * look thin and grey, light text on a dark background most of all. At 2x
++ * (Retina) text is above the limit and drawn as before.
++ */
++#define RVN_SMALL_TEXT_PX 22.0f
++#define RVN_SUBPIXEL_STEPS 3
++
++/* Rfont_set_text_contrast: 0 (coverage as rasterized) .. 1 (default) .. 2 */
++static float g_rvn_text_contrast = 1.0f;
++
++void Rfont_set_text_contrast(float amount) {
++	g_rvn_text_contrast = amount < 0.0f ? 0.0f : amount > 2.0f ? 2.0f : amount;
++}
++
++/* 0 (none) .. 1 (full): how much a size gets the small text treatment */
++static float rvn_small_text(float size_px) {
++	float t = (RVN_SMALL_TEXT_PX - size_px) / 8.0f;
++	return t <= 0.0f ? 0.0f : t >= 1.0f ? 1.0f : t;
++}
++
++/* coverage^(1/gamma), the gamma growing as the text gets smaller */
++static void rvn_glyph_contrast(uint8_t* pixels, int w, int h, int stride, float size_px) {
++	uint8_t table[256];
++	float t = rvn_small_text(size_px) * g_rvn_text_contrast;
++	float inverse;
++	int i, x, y;
++	if (t <= 0.0f) return;
++	inverse = 1.0f / (1.0f + 0.65f * t);
++	for (i = 0; i < 256; i++) table[i] = (uint8_t)(powf((float)i / 255.0f, inverse) * 255.0f + 0.5f);
++	for (y = 0; y < h; y++) {
++		uint8_t* row = pixels + (size_t)y * (size_t)stride;
++		for (x = 0; x < w; x++) row[x] = table[row[x]];
++	}
+ }
+ 
+ static void rvn_glyph_pack(const rvn_glyph_t* glyph, uint64_t value[2]) {
+@@ -266,14 +306,18 @@ static uint8_t* rvn_glyph_styled(rvn_font_t* font, int glyph_index, float size_p
+ }
+ 
+ /* Rasterizes a glyph into the atlas and publishes it. Caller holds the mutex. */
+-static void rvn_glyph_create(rvn_font_t* font, int glyph_index, uint32_t size_q, uint32_t style, uint64_t key, rvn_glyph_t* glyph) {
++static void rvn_glyph_create(rvn_font_t* font, int glyph_index, uint32_t size_q, uint32_t style, uint32_t sub, uint64_t key,
++	rvn_glyph_t* glyph) {
+ 	uint64_t value[2];
+ 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0, w, h;
+ 	float size_px = (float)size_q * 0.25f;
++	float shift = (float)sub / (float)RVN_SUBPIXEL_STEPS;
+ 	uint8_t* styled = NULL;
+ 
+ 	memset(glyph, 0, sizeof(*glyph));
+-	rvn_ttf_glyph_box(font->ttf, glyph_index, size_px, &x0, &y0, &x1, &y1);
++	if (style) shift = 0.0f; /* (styled glyphs are made from the plain bitmap) */
++	if (shift > 0.0f) rvn_ttf_glyph_box_subpixel(font->ttf, glyph_index, size_px, shift, &x0, &y0, &x1, &y1);
++	else rvn_ttf_glyph_box(font->ttf, glyph_index, size_px, &x0, &y0, &x1, &y1);
+ 	w = x1 - x0;
+ 	h = y1 - y0;
+ 	if (style && w > 0 && h > 0) styled = rvn_glyph_styled(font, glyph_index, size_px, style, &x0, y0, &w, h);
+@@ -283,9 +327,12 @@ static void rvn_glyph_create(rvn_font_t* font, int glyph_index, uint32_t size_q,
+ 		if (styled) {
+ 			int row;
+ 			for (row = 0; row < h; row++) memcpy(target + (size_t)row * RVN_ATLAS_SIZE, styled + (size_t)row * (size_t)w, (size_t)w);
++		} else if (shift > 0.0f) {
++			rvn_ttf_render_subpixel(font->ttf, glyph_index, size_px, shift, target, w, h, RVN_ATLAS_SIZE);
+ 		} else {
+ 			rvn_ttf_render(font->ttf, glyph_index, size_px, target, w, h, RVN_ATLAS_SIZE);
+ 		}
++		if (!rvn_ttf_has_color(font->ttf)) rvn_glyph_contrast(target, w, h, RVN_ATLAS_SIZE, size_px);
+ 		rvn_atlas_mark_dirty(page, glyph->x, glyph->y, w, h);
+ 		glyph->w = (uint16_t)w;
+ 		glyph->h = (uint16_t)h;
+@@ -299,8 +346,8 @@ static void rvn_glyph_create(rvn_font_t* font, int glyph_index, uint32_t size_q,
+ }
+ 
+ /* Lock-free when the glyph is cached; rasterizes it under the mutex otherwise. */
+-static void rvn_glyph_get(rvn_font_t* font, int glyph_index, uint32_t size_q, uint32_t style, rvn_glyph_t* glyph) {
+-	uint64_t key = rvn_glyph_key(font, glyph_index, size_q, style);
++static void rvn_glyph_get(rvn_font_t* font, int glyph_index, uint32_t size_q, uint32_t style, uint32_t sub, rvn_glyph_t* glyph) {
++	uint64_t key = rvn_glyph_key(font, glyph_index, size_q, style, sub);
+ 	uint64_t value[2];
+ 	if (rvn_lfmap_find(&g_fonts.glyphs, key, value)) {
+ 		rvn_glyph_unpack(value, glyph);
+@@ -309,7 +356,7 @@ static void rvn_glyph_get(rvn_font_t* font, int glyph_index, uint32_t size_q, ui
+ 	rvn_mutex_lock(&g_fonts.mutex);
+ 	/* another thread may have created it while we were waiting */
+ 	if (rvn_lfmap_find(&g_fonts.glyphs, key, value)) rvn_glyph_unpack(value, glyph);
+-	else rvn_glyph_create(font, glyph_index, size_q, style, key, glyph);
++	else rvn_glyph_create(font, glyph_index, size_q, style, sub, key, glyph);
+ 	rvn_mutex_unlock(&g_fonts.mutex);
+ }
+ 
+@@ -738,6 +785,7 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 	const float inv_atlas = 1.0f / (float)RVN_ATLAS_SIZE;
+ 	char* visual = NULL;
+ 	uint16_t shaped[RVN_SHAPE_MAX_RUN];
++	int subpixel;
+ 	int shaped_count = 0, shaped_index = 0;
+ 
+ 	if (!font || !text || (color >> 24) == 0) return;
+@@ -765,6 +813,7 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 
+ 	end = text + length;
+ 	pen = x;
++	subpixel = font->style == 0 && rvn_small_text(size_px) > 0.0f;
+ 	baseline = floorf(y + (font->ascent + font->line_gap * 0.5f) * size_px + 0.5f);
+ 
+ 	/* ligatures and contextual forms: one glyph per character, the advances kept */
+@@ -792,6 +841,7 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 
+ 		if (entry.glyph >= 0 && codepoint != ' ') {
+ 			float gx = floorf(pen + 0.5f);
++			uint32_t sub = 0;
+ 			int layer_glyphs[16];
+ 			uint32_t layer_colors[16];
+ 			int layers = 0, layer;
+@@ -804,6 +854,16 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 				layer_glyphs[0] = entry.glyph;
+ 				layer_colors[0] = 0;
+ 				layers = 1;
++				/* small plain text: placed by thirds of a pixel */
++				if (subpixel) {
++					float steps = floorf((pen - floorf(pen)) * (float)RVN_SUBPIXEL_STEPS + 0.5f);
++					gx = floorf(pen);
++					if (steps >= (float)RVN_SUBPIXEL_STEPS) {
++						gx += 1.0f;
++						steps = 0.0f;
++					}
++					sub = (uint32_t)steps;
++				}
+ 			}
+ 			/* cheap horizontal rejection before touching the cache */
+ 			if (gx + size_px * 2.0f >= clip.x0) for (layer = 0; layer < layers; layer++) {
+@@ -814,7 +874,7 @@ void rvn_text_draw(rvn_drawlist_t* list, rvn_font_t* font, float size_px, float
+ 					uint32_t alpha = ((layer_colors[layer] >> 24) * (color >> 24) + 127u) / 255u;
+ 					layer_color = (layer_colors[layer] & 0x00FFFFFFu) | (alpha << 24);
+ 				}
+-				rvn_glyph_get(entry.font, layer_glyphs[layer], size_q, font->style, &glyph);
++				rvn_glyph_get(entry.font, layer_glyphs[layer], size_q, font->style, sub, &glyph);
+ 				if (glyph.w > 0) {
+ 					float x0 = gx + (float)glyph.offset_x;
+ 					float y0 = baseline + (float)glyph.offset_y;
+diff --git a/src/render/font.h b/src/render/font.h
+index b406275..b18d5a7 100644
+--- a/src/render/font.h
++++ b/src/render/font.h
+@@ -106,6 +106,9 @@ void  rvn_ttf_vmetrics(rvn_ttf_t* ttf, float* ascent, float* descent, float* lin
+ void  rvn_ttf_glyph_box(rvn_ttf_t* ttf, int glyph, float size_px, int* x0, int* y0, int* x1, int* y1);
+ /** Rasterizes a glyph as 8-bit coverage into `out` (width x height, `stride` bytes per row). */
+ void  rvn_ttf_render(rvn_ttf_t* ttf, int glyph, float size_px, uint8_t* out, int width, int height, int stride);
++/** The same, with the pen moved right by `shift_x` (0..1) pixel: glyphs placed between pixels at small sizes. */
++void  rvn_ttf_glyph_box_subpixel(rvn_ttf_t* ttf, int glyph, float size_px, float shift_x, int* x0, int* y0, int* x1, int* y1);
++void  rvn_ttf_render_subpixel(rvn_ttf_t* ttf, int glyph, float size_px, float shift_x, uint8_t* out, int width, int height, int stride);
+ /**
+  * The same glyph with thicker strokes: the glyph and itself moved right by
+  * `spread` pixels (a part of a pixel is fine), both drawn from the outline so
+diff --git a/src/render/font_raster.c b/src/render/font_raster.c
+index 0ae53b4..6955d77 100644
+--- a/src/render/font_raster.c
++++ b/src/render/font_raster.c
+@@ -46,6 +46,8 @@ enum { RVN_GLYPH_UNKNOWN, RVN_GLYPH_GOOD, RVN_GLYPH_BAD };
+ struct rvn_ttf_t {
+ 	stbtt_fontinfo info;
+ 	float units_per_em;
++	/* the top of 'x' in font units (0: unknown): small text keeps it on a whole pixel */
++	float x_height;
+ 	size_t size;
+ 	int glyph_count, long_metrics;
+ 	/* TrueType outlines (0 for CFF): where the tables are, and the format of loca */
+@@ -387,6 +389,29 @@ int rvn_ttf_glyph_index(rvn_ttf_t* ttf, uint32_t codepoint) {
+ 	return glyph > 0 && glyph < ttf->glyph_count ? glyph : 0;
+ }
+ 
++/*
++ * The vertical scale of a glyph at a size: small text (a 1x screen) is
++ * stretched a little so that the x-height is a whole number of pixels: the
++ * tops of the lowercase letters and the baseline both fall on pixel edges,
++ * sharp instead of a grey row. Widths do not change.
++ */
++static float rvn_ttf_scale_y(rvn_ttf_t* ttf, float size_px, float scale) {
++	float height, target;
++	if (size_px >= 22.0f) return scale;
++	if (ttf->x_height == 0.0f) {
++		int glyph = rvn_ttf_glyph_index(ttf, 'x'), x0 = 0, y0 = 0, x1 = 0, y1 = 0;
++		ttf->x_height = -1.0f;
++		if (glyph > 0 && rvn_ttf_glyph_good(ttf, glyph, 0) && stbtt_GetGlyphBox(&ttf->info, glyph, &x0, &y0, &x1, &y1) && y1 > 0) {
++			ttf->x_height = (float)y1;
++		}
++	}
++	if (ttf->x_height <= 0.0f) return scale;
++	height = ttf->x_height * scale;
++	if (height < 3.0f) return scale;
++	target = floorf(height + 0.5f);
++	return scale * target / height;
++}
++
+ float rvn_ttf_advance(rvn_ttf_t* ttf, int glyph) {
+ 	int advance = 0, bearing = 0;
+ 	if (glyph < 0 || glyph >= ttf->glyph_count) return 0.0f;
+@@ -404,37 +429,57 @@ void rvn_ttf_vmetrics(rvn_ttf_t* ttf, float* ascent, float* descent, float* line
+ 
+ void rvn_ttf_glyph_box(rvn_ttf_t* ttf, int glyph, float size_px, int* x0, int* y0, int* x1, int* y1) {
+ 	float scale = stbtt_ScaleForMappingEmToPixels(&ttf->info, size_px);
++	float scale_y = rvn_ttf_scale_y(ttf, size_px, scale);
+ 	if (!rvn_ttf_glyph_good(ttf, glyph, 0)) {
+ 		*x0 = *y0 = *x1 = *y1 = 0;
+ 		return;
+ 	}
+-	stbtt_GetGlyphBitmapBox(&ttf->info, glyph, scale, scale, x0, y0, x1, y1);
++	stbtt_GetGlyphBitmapBox(&ttf->info, glyph, scale, scale_y, x0, y0, x1, y1);
++}
++
++void rvn_ttf_glyph_box_subpixel(rvn_ttf_t* ttf, int glyph, float size_px, float shift_x, int* x0, int* y0, int* x1, int* y1) {
++	float scale = stbtt_ScaleForMappingEmToPixels(&ttf->info, size_px);
++	float scale_y = rvn_ttf_scale_y(ttf, size_px, scale);
++	if (!rvn_ttf_glyph_good(ttf, glyph, 0)) {
++		*x0 = *y0 = *x1 = *y1 = 0;
++		return;
++	}
++	stbtt_GetGlyphBitmapBoxSubpixel(&ttf->info, glyph, scale, scale_y, shift_x, 0.0f, x0, y0, x1, y1);
++}
++
++void rvn_ttf_render_subpixel(rvn_ttf_t* ttf, int glyph, float size_px, float shift_x, uint8_t* out, int width, int height, int stride) {
++	float scale = stbtt_ScaleForMappingEmToPixels(&ttf->info, size_px);
++	float scale_y = rvn_ttf_scale_y(ttf, size_px, scale);
++	if (!rvn_ttf_glyph_good(ttf, glyph, 0)) return;
++	stbtt_MakeGlyphBitmapSubpixel(&ttf->info, out, width, height, stride, scale, scale_y, shift_x, 0.0f, glyph);
+ }
+ 
+ void rvn_ttf_render(rvn_ttf_t* ttf, int glyph, float size_px, uint8_t* out, int width, int height, int stride) {
+ 	float scale = stbtt_ScaleForMappingEmToPixels(&ttf->info, size_px);
++	float scale_y = rvn_ttf_scale_y(ttf, size_px, scale);
+ 	if (!rvn_ttf_glyph_good(ttf, glyph, 0)) return;
+-	stbtt_MakeGlyphBitmap(&ttf->info, out, width, height, stride, scale, scale, glyph);
++	stbtt_MakeGlyphBitmap(&ttf->info, out, width, height, stride, scale, scale_y, glyph);
+ }
+ 
+ void rvn_ttf_render_bold(rvn_ttf_t* ttf, int glyph, float size_px, float spread, uint8_t* out, int width, int height, int stride) {
+ 	float scale = stbtt_ScaleForMappingEmToPixels(&ttf->info, size_px);
++	float scale_y = rvn_ttf_scale_y(ttf, size_px, scale);
+ 	int ax0, ay0, ax1, ay1, copies = spread > 1.0f ? (int)ceilf(spread) : 1, copy;
+ 	if (!rvn_ttf_glyph_good(ttf, glyph, 0)) return;
+-	stbtt_GetGlyphBitmapBox(&ttf->info, glyph, scale, scale, &ax0, &ay0, &ax1, &ay1);
+-	stbtt_MakeGlyphBitmap(&ttf->info, out, width, height, stride, scale, scale, glyph);
++	stbtt_GetGlyphBitmapBox(&ttf->info, glyph, scale, scale_y, &ax0, &ay0, &ax1, &ay1);
++	stbtt_MakeGlyphBitmap(&ttf->info, out, width, height, stride, scale, scale_y, glyph);
+ 	/* the outline again, moved right by a part of a pixel (by steps of at most one), kept where it is the darker of the two */
+ 	for (copy = 1; copy <= copies; copy++) {
+ 		float shift = spread * (float)copy / (float)copies;
+ 		float whole = floorf(shift);
+ 		int bx0, by0, bx1, by1, w, h, x, y, dx;
+ 		uint8_t* moved;
+-		stbtt_GetGlyphBitmapBoxSubpixel(&ttf->info, glyph, scale, scale, shift - whole, 0.0f, &bx0, &by0, &bx1, &by1);
++		stbtt_GetGlyphBitmapBoxSubpixel(&ttf->info, glyph, scale, scale_y, shift - whole, 0.0f, &bx0, &by0, &bx1, &by1);
+ 		w = bx1 - bx0;
+ 		h = by1 - by0;
+ 		if (w <= 0 || h <= 0) continue;
+ 		moved = (uint8_t*)rvn_calloc((size_t)w * (size_t)h);
+-		stbtt_MakeGlyphBitmapSubpixel(&ttf->info, moved, w, h, w, scale, scale, shift - whole, 0.0f, glyph);
++		stbtt_MakeGlyphBitmapSubpixel(&ttf->info, moved, w, h, w, scale, scale_y, shift - whole, 0.0f, glyph);
+ 		dx = bx0 - ax0 + (int)whole;
+ 		for (y = 0; y < h; y++) {
+ 			int oy = y + by0 - ay0;

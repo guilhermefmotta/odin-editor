@@ -38,6 +38,8 @@ struct Config {
 	bool insert_final_newline = false;
 	float ui_scale = 1.0f; // [ui] scale: the whole interface (Rset_ui_scale)
 	float font_size = 14.0f;
+	// [font] contrast: small text on 1x screens darkened and placed by thirds of a pixel (0 off, 1, up to 2)
+	float text_contrast = 1.0f;
 	float zoom = 1.0f;
 	KeymapMode keymap = KeymapMode::Default;
 	std::string theme = "ObsidianGlass";
@@ -58,7 +60,7 @@ struct Config {
 
 	void load_file(const fs::path& path); // lays the file over the current values
 	static fs::path user_file();
-	static void write_default(const Config& config); // never overwrites
+	static bool write_default(const Config& config); // never overwrites; true when it wrote the file
 };
 
 } // namespace ed

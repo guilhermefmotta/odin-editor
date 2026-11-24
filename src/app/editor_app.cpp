@@ -11,6 +11,7 @@
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
+#include "core/toml_edit.hpp"
 #include "core/profile.hpp"
 #include "core/toast.hpp"
 #include "debug/debugger.hpp"
@@ -35,6 +36,9 @@
 namespace ed {
 
 namespace {
+
+// [ui] scale written on a first run on a 1x screen
+constexpr double kLowDpiScale = 1.15;
 
 void on_raven_error(RError code, RSeverity severity, const char* detail) {
 	std::fprintf(stderr, "[Raven] %s (%s): %s\n", Rerror_to_string(code), Rseverity_to_string(severity), detail);
@@ -290,7 +294,7 @@ int EditorApp::run_automated(int frames) {
 int EditorApp::run(int argc, char** argv) {
 	find_paths();
 	// the settings file exists from the first run (beside the .exe on Windows)
-	Config::write_default(config_);
+	const bool first_run = Config::write_default(config_);
 	config_.load_file(Config::user_file());
 
 	profile::mark("config loaded");
@@ -318,6 +322,7 @@ int EditorApp::run(int argc, char** argv) {
 	// subfolders for *.xml / *.csv to auto-declare (Windows: System32 alone has thousands of files)
 	Rxml_set_auto_load(R_FALSE);
 	if (embedded_ui_) assets::mount(ui_dir_);
+	Rfont_set_text_contrast(config_.text_contrast); // before any glyph is drawn
 	{
 		profile::Scope theme_time("startup.theme+fonts+icons");
 		load_theme_and_fonts();
@@ -331,6 +336,16 @@ int EditorApp::run(int argc, char** argv) {
 	if (window_ == R_INVALID_ID) {
 		Rshutdown();
 		return 1;
+	}
+	// a first run on a 1x screen (Windows at 100%, an ordinary monitor): text drawn at its size
+	// in pixels looks small there (a Retina screen doubles it), so the interface starts 15% larger
+	if (first_run && Rwindow_get_scale(window_) < 1.25f && config_.ui_scale == 1.0f) {
+		config_.ui_scale = static_cast<float>(kLowDpiScale);
+		Rset_ui_scale(config_.ui_scale);
+		std::string text;
+		if (files::read(Config::user_file(), text)) {
+			files::write(Config::user_file(), toml_edit::set(std::move(text), "ui", "scale", toml_edit::number(kLowDpiScale)));
+		}
 	}
 	// the icon of the window (Linux taskbars; Windows takes the .exe's, macOS the bundle's)
 	if (std::string png; assets::read(ui_dir_ / "app_icon.png", png)) {

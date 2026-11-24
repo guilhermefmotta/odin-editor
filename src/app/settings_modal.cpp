@@ -111,6 +111,7 @@ bool SettingsModal::build() {
 	bind_check("set.ligatures", kLigatures);
 	bind_spin("set.size", kSize, 8, 32, 1, 0);
 	bind_spin("set.scale", kScale, 0.75, 2.0, 0.05, 2);
+	bind_spin("set.contrast", kContrast, 0.0, 2.0, 0.25, 2);
 	bind_combo("set.keymap", kKeymap, { "Default", "Vim", "Emacs" });
 	bind_spin("set.maxfile", kMaxFile, 64, 1024 * 1024, 1024, 0);
 	bind_spin("set.maxindex", kMaxIndex, 1000, 5000000, 10000, 0);
@@ -198,6 +199,7 @@ void SettingsModal::fill() {
 	Rspin_box_set_value(find("set.size"), c.font_size);
 	Rcheckbox_set_checked(find("set.ligatures"), c.ligatures);
 	Rspin_box_set_value(find("set.scale"), c.ui_scale);
+	Rspin_box_set_value(find("set.contrast"), c.text_contrast);
 	Rcombo_box_set_selected(find("set.keymap"), static_cast<int>(c.keymap));
 	Rspin_box_set_value(find("set.maxfile"), c.max_file_size_kb);
 	Rspin_box_set_value(find("set.maxindex"), c.max_index_entries);
@@ -418,6 +420,12 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		c.ui_scale = static_cast<float>(number);
 		Rset_ui_scale(c.ui_scale);
 		write("ui", "scale", toml_edit::number(std::round(number * 100.0) / 100.0));
+		break;
+	case kContrast:
+		// (glyphs already drawn keep their look: it takes effect at the next start)
+		c.text_contrast = static_cast<float>(number);
+		write("font", "contrast", toml_edit::number(std::round(number * 100.0) / 100.0));
+		app_.status("Text contrast: applies the next time the editor starts.");
 		break;
 	case kKeymap:
 		c.keymap = static_cast<KeymapMode>(std::clamp(index, 0, 2));

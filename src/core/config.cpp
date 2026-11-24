@@ -100,6 +100,7 @@ void Config::load_file(const fs::path& path) {
 			if (key == "size") font_size = std::max(6.0f, static_cast<float>(std::atof(value.c_str())));
 			else if (key == "path") font_path = value;
 			else if (key == "ligatures") ligatures = as_bool(value);
+			else if (key == "contrast") text_contrast = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.0f, 2.0f);
 		} else if (section == "claude") {
 			// (auto_link_roots of an older version is ignored)
 			if (key == "show_in_explorer") claude_show_in_explorer = as_bool(value);
@@ -154,10 +155,10 @@ fs::path Config::user_file() {
 	return chosen;
 }
 
-void Config::write_default(const Config& c) {
+bool Config::write_default(const Config& c) {
 	const fs::path path = user_file();
 	std::error_code error;
-	if (fs::exists(path, error)) return;
+	if (fs::exists(path, error)) return false;
 	const char* keymap = c.keymap == KeymapMode::Vim ? "vim" : c.keymap == KeymapMode::Emacs ? "emacs" : "default";
 	files::write(path, std::format(
 		"# Custom Editor settings (same format as the Odin editor's editor.toml)\n"
@@ -173,6 +174,7 @@ void Config::write_default(const Config& c) {
 		"# [[panels]]\n# id = \"esteira\"\n# title = \"Esteira\"\n# source = \"C:/path/to/state.json\"\n"
 		"# action = [\"node\", \"C:/path/to/action.js\"]\n# shortcut = \"Mod+Shift+E\"\n",
 		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb, c.max_index_entries));
+	return fs::exists(path, error);
 }
 
 } // namespace ed

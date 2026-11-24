@@ -66,6 +66,12 @@
 					<Label Slot.VAlign="Center" Width="120"></Label>
 					<Checkbox Name="set.ligatures">Ligatures  (-&gt;  !=  ===  when the font has them)</Checkbox>
 				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="120">Text contrast</Label>
+					<SpinBox Name="set.contrast" Width="100"/>
+					<Label Class="dim" Slot.VAlign="Center" Slot.Fill="1">1x screens · 0 off, 1 default · next start</Label>
+				</HBox>
+				<Label Class="dim" Wrap="true" Slot.Padding="128,2,0,0">A screen at 100% scaling (not Retina / HiDPI) draws text at its size in pixels: a UI scale of 1.15–1.25 reads best there.</Label>
 			</VBox>
 			<!-- 2 Keymap -->
 			<VBox Spacing="10">
