@@ -48,6 +48,16 @@ uint32_t decode(std::string_view s, size_t& i) {
 	return cp;
 }
 
+// the operators the code font draws as one sign (Fira Code: -> => != ...), longest first
+constexpr std::string_view kSigns[] = { "<==>", "<=>", "===", "!==", "==>", "<==", "->", "=>", "<-", "!=", "<=", ">=", "|>", "::" };
+
+size_t sign_at(std::string_view text, size_t i) {
+	for (std::string_view sign : kSigns) {
+		if (text.substr(i, sign.size()) == sign) return sign.size();
+	}
+	return 0;
+}
+
 // `code` and **strong** inside a line; the markers are dropped
 template <class Fn>
 void inline_runs(std::string_view line, Fn&& emit) {
@@ -142,7 +152,9 @@ void ChatView::scroll_to_bottom() {
 //  Measuring and wrapping
 // ---------------------------------------------------------------------------
 
-Rid ChatView::font_of(Style style) const { return style == Style::Code || style == Style::Mono ? code_font_ : ui_font_; }
+Rid ChatView::font_of(Style style) const {
+	return style == Style::Code || style == Style::Mono || style == Style::Sign ? code_font_ : ui_font_;
+}
 
 float ChatView::size_of(Style style) const {
 	switch (style) {
@@ -349,14 +361,30 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 		std::vector<Word> words;
 		inline_runs(body, [&](std::string_view part, int kind) {
 			const Style s = kind == 1 ? Style::Code : kind == 2 ? Style::Strong : style;
+			// plain prose: operators are pieces of their own in the code font (its ligatures)
+			const bool signs = s == Style::Normal && code_font_ != ui_font_;
+			auto push = [&](size_t from, size_t to, Style piece_style) {
+				std::string w(part.substr(from, to - from));
+				const float width_of = advance(font_of(piece_style), size_of(piece_style), w);
+				words.push_back({ std::move(w), piece_style, width_of, static_cast<size_t>(part.data() + from - text.data()) });
+			};
 			size_t i = 0;
 			while (i < part.size()) {
 				size_t j = i;
-				while (j < part.size() && part[j] != ' ') ++j;
+				size_t sign = 0;
+				while (j < part.size() && part[j] != ' ' && !(signs && (sign = sign_at(part, j)) > 0)) ++j;
+				if (sign > 0) {
+					if (j > i) push(i, j, s);
+					// the spaces after it keep the prose font (a monospace space is wider)
+					size_t k = j + sign;
+					push(j, k, Style::Sign);
+					while (k < part.size() && part[k] == ' ') ++k;
+					if (k > j + sign) push(j + sign, k, s);
+					i = k;
+					continue;
+				}
 				while (j < part.size() && part[j] == ' ') ++j;
-				std::string w(part.substr(i, j - i));
-				const float width_of = advance(font_of(s), size_of(s), w);
-				words.push_back({ std::move(w), s, width_of, static_cast<size_t>(part.data() + i - text.data()) });
+				push(i, j, s);
 				i = j;
 			}
 		});

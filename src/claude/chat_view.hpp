@@ -60,7 +60,8 @@ public:
 	void select_all();
 
 private:
-	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono };
+	// Sign: an operator in prose (-> => != ...) drawn with the code font, so its ligature shows
+	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono, Sign };
 	static constexpr size_t kNoSource = static_cast<size_t>(-1);
 	struct Run {
 		std::string text;

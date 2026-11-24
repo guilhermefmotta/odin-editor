@@ -227,7 +227,9 @@ void AgentView::build() {
 	Rtext_editor_set_word_wrap(composer_, R_TRUE);
 	Rtext_editor_set_completion(composer_, R_FALSE);
 	Rtext_editor_set_auto_pairs(composer_, R_FALSE);
-	Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size + 1.0f);
+	// the code font when it draws ligatures: what you type shows -> => != as one sign
+	if (app_.config().ligatures && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(composer_, app_.code_font(), app_.config().font_size);
+	else Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size + 1.0f);
 	Rtext_editor_set_placeholder(composer_, "Ask Claude… (@path mentions a file; Explorer › Send to Claude adds one)");
 	Rwidget_set_event_callback(composer_, &AgentView::on_composer_event, this);
 	Rwidget_add_child(find_widget(root_, "agent.composer"), composer_);
