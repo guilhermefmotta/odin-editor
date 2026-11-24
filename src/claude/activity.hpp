@@ -114,6 +114,7 @@ private:
 	SideTask& find_or_add(std::string_view tool_use_id, std::string_view task_id);
 	void apply_sub(const std::string& parent, const Json& line);
 	bool apply_system(const Json& line);
+	bool apply_live_set(const Json& live);
 	void apply_note(std::string_view text);
 	void changed_tasks() { ++tasks_revision_; }
 	bool apply_plan_call(std::string_view name, const Json& input, std::string_view tool_use_id);

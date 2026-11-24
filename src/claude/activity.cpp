@@ -63,8 +63,8 @@ SideTask::State state_of(std::string_view status) {
 	if (status == "completed" || status == "done" || status == "success") return SideTask::State::Done;
 	if (status == "failed" || status == "error") return SideTask::State::Failed;
 	if (status == "stopped" || status == "killed" || status == "cancelled") return SideTask::State::Stopped;
-	if (status == "running" || status == "pending") return SideTask::State::Running;
-	return SideTask::State::Done;
+	// "paused" and statuses this editor does not know yet: not over (the end comes as its own event)
+	return SideTask::State::Running;
 }
 
 std::string humanize_tokens(int64_t n) {
@@ -381,8 +381,55 @@ void Activity::apply_sub(const std::string& parent, const Json& line) {
 	}
 }
 
+// Claude Code's level signal: every background task alive now (replace semantics). A task
+// missing from it has ended, whatever bookend was missed; one in it runs.
+bool Activity::apply_live_set(const Json& live) {
+	if (!live.is_array()) return false;
+	std::vector<const SideTask*> alive;
+	for (const Json& item : live.items()) {
+		if (!item["parent_task_id"].as_string().empty()) continue; // a subagent's own task: under it, not here
+		const std::string& id = item["task_id"].as_string();
+		if (id.empty()) continue;
+		SideTask* t = find({}, id);
+		if (!t) {
+			// its Agent / Bash call, by the description, before the call's result named it
+			const std::string& description = item["description"].as_string();
+			for (auto it = tasks_.rbegin(); it != tasks_.rend() && !t; ++it) {
+				if (it->task_id.empty() && it->agent_id.empty() && !description.empty() && it->description == description) t = &*it;
+			}
+			if (t) t->task_id = id;
+		}
+		if (!t) {
+			t = &find_or_add({}, id);
+			t->description = item["description"].as_string();
+		}
+		const std::string& type = item["task_type"].as_string();
+		if (type == "local_agent" || type == "remote_agent") t->kind = SideTask::Kind::Agent;
+		else if (type == "local_bash") t->kind = SideTask::Kind::Bash;
+		if (t->agent_type.empty()) t->agent_type = item["subagent_type"].as_string();
+		if (t->kind == SideTask::Kind::Agent && t->agent_id.empty()) t->agent_id = id;
+		t->background = true;
+		if (t->state != SideTask::State::Running) {
+			t->state = SideTask::State::Running;
+			t->ended = 0.0;
+		}
+		alive.push_back(t);
+	}
+	for (SideTask& t : tasks_) {
+		if (t.state != SideTask::State::Running || !t.background) continue;
+		if (std::find(alive.begin(), alive.end(), &t) != alive.end()) continue;
+		if (t.task_id.empty() && t.agent_id.empty()) continue; // launched, not in the set yet
+		t.state = SideTask::State::Done;
+		t.ended = now();
+		t.doing.clear();
+	}
+	changed_tasks();
+	return true;
+}
+
 bool Activity::apply_system(const Json& line) {
 	const std::string& subtype = line["subtype"].as_string();
+	if (subtype == "background_tasks_changed") return apply_live_set(line["tasks"]);
 	if (!subtype.starts_with("task_")) return false;
 	const std::string& tool_use_id = line["tool_use_id"].as_string();
 	const std::string& task_id = line["task_id"].as_string();

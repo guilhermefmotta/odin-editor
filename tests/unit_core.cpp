@@ -1297,6 +1297,50 @@ void test_tool_groups() {
 	CHECK(g.size() == 1 && g[0].end == 2);
 }
 
+void test_place_scope() {
+	using ed::WorkspaceRoots;
+	using ed::place_scope_key;
+	using ed::place_in_scope;
+	// several roots: a root's shown name; a folder inside one; a worktree outside them (absolute)
+	const WorkspaceRoots roots({ ed::fs::path("/w/pagamentos/api"), ed::fs::path("/w/pagamentos/billing") });
+	CHECK(place_scope_key(roots, {}).empty());
+	const std::string api = place_scope_key(roots, "/w/pagamentos/api");
+	CHECK(api == "api");
+	CHECK(place_scope_key(roots, "/w/pagamentos/api/src") == "api/src");
+	CHECK(place_scope_key(roots, "/home/u/worktrees/billing-fix") == "/home/u/worktrees/billing-fix");
+	// one root: itself is everything
+	const WorkspaceRoots one({ ed::fs::path("/w/svc") });
+	CHECK(place_scope_key(one, "/w/svc").empty());
+	CHECK(place_scope_key(one, "/w/svc/mod") == "mod");
+	// entries in scope: the folder itself and below it, never a sibling with the same prefix
+	CHECK(place_in_scope("", "anything/at/all"));
+	CHECK(place_in_scope("api", "api") && place_in_scope("api", "api/main.go"));
+	CHECK(!place_in_scope("api", "api-gateway/main.go") && !place_in_scope("api", "billing/x"));
+	CHECK(place_in_scope("/home/u/worktrees/billing-fix", "/home/u/worktrees/billing-fix/pom.xml"));
+	CHECK(!place_in_scope("/home/u/worktrees/billing-fix", "/home/u/worktrees/billing-fix2/pom.xml"));
+	// Windows paths, '/' separated as the index keeps them
+	CHECK(place_in_scope("C:/Users/g/worktrees/api-fix", "C:/Users/g/worktrees/api-fix/src/A.java"));
+	CHECK(!place_in_scope("C:/Users/g/worktrees/api-fix", "C:/Users/g/worktrees/api-fixes/src/A.java"));
+}
+
+void test_activity_live_set() {
+	using namespace ed::claude;
+	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
+	Conversation c;
+	const Activity& a = c.activity();
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"ag7","name":"Agent","input":{"description":"Places scope","subagent_type":"fork","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+	c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ag7","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: a7 (internal ID)"}]}]},"parent_tool_use_id":null})j");
+	c.apply_line(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a7","task_type":"local_agent","subagent_type":"fork","description":"Places scope"},{"task_id":"n1","task_type":"local_bash","description":"inner","parent_task_id":"a7"}]})");
+	CHECK(a.tasks().size() == 1 && a.running_agents() == 1);
+	c.apply_line(R"({"type":"system","subtype":"task_updated","task_id":"a7","patch":{"status":"paused"}})");
+	CHECK(a.running_agents() == 1);
+	c.apply_line(R"({"type":"system","subtype":"background_tasks_changed","tasks":[]})");
+	CHECK(a.running_agents() == 0 && a.tasks()[0].state == SideTask::State::Done);
+	// a task the set names that no call announced: listed
+	c.apply_line(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b9","task_type":"local_bash","description":"npm run watch"}]})");
+	CHECK(a.running() == 1);
+}
+
 void test_activity_no_duplicate() {
 	using namespace ed::claude;
 	// task_started without the tool call's id, before the call's result: one entry, not two
@@ -1718,6 +1762,8 @@ int main() {
 	test_ai_changes();
 	test_activity();
 	test_activity_no_duplicate();
+	test_activity_live_set();
+	test_place_scope();
 	test_tool_labels();
 	test_tool_groups();
 	test_image_previews();
