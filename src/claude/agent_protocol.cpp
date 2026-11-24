@@ -481,6 +481,64 @@ std::string permission_response_line(std::string_view request_id, bool allow, st
 	return line.dump() + "\n";
 }
 
+std::vector<AskQuestion> ask_questions(std::string_view input_json) {
+	std::vector<AskQuestion> out;
+	const auto input = Json::parse(input_json);
+	if (!input) return out;
+	for (const Json& q : (*input)["questions"].items()) {
+		AskQuestion question;
+		question.question = q["question"].as_string();
+		question.header = q["header"].as_string();
+		question.multi = q["multiSelect"].as_bool();
+		for (const Json& o : q["options"].items()) {
+			AskOption option;
+			option.label = o["label"].as_string();
+			option.description = o["description"].as_string();
+			option.preview = o["preview"].as_string();
+			constexpr std::string_view kMark = "(Recommended)";
+			if (option.label.ends_with(kMark)) {
+				option.recommended = true;
+				option.label.resize(option.label.size() - kMark.size());
+				while (!option.label.empty() && option.label.back() == ' ') option.label.pop_back();
+			}
+			if (!option.label.empty()) question.options.push_back(std::move(option));
+		}
+		if (!question.question.empty()) out.push_back(std::move(question));
+	}
+	return out;
+}
+
+std::string ask_answer(const AskQuestion& question, const std::vector<size_t>& picked, std::string_view other) {
+	std::string answer;
+	for (size_t i : picked) {
+		if (i >= question.options.size()) continue;
+		if (!answer.empty()) answer += ", ";
+		answer += question.options[i].label;
+	}
+	std::string_view typed = other;
+	while (!typed.empty() && (typed.front() == ' ' || typed.front() == '\n')) typed.remove_prefix(1);
+	while (!typed.empty() && (typed.back() == ' ' || typed.back() == '\n')) typed.remove_suffix(1);
+	if (!typed.empty()) {
+		if (!answer.empty()) answer += ", ";
+		answer += typed;
+	}
+	return answer;
+}
+
+std::string question_response_line(std::string_view request_id, std::string_view input_json,
+	const std::vector<std::pair<std::string, std::string>>& answers) {
+	Json input = Json::parse(input_json).value_or(Json::object());
+	Json map = Json::object();
+	for (const auto& [question, answer] : answers) {
+		if (!answer.empty()) map.set(question, Json(answer));
+	}
+	input.set("answers", std::move(map));
+	Json answer = Json::object({ { "behavior", "allow" }, { "updatedInput", std::move(input) } });
+	Json line = Json::object({ { "type", "control_response" },
+		{ "response", Json::object({ { "subtype", "success" }, { "request_id", Json(request_id) }, { "response", std::move(answer) } }) } });
+	return line.dump() + "\n";
+}
+
 // ---------------------------------------------------------------------------
 //  Helpers
 // ---------------------------------------------------------------------------

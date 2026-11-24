@@ -529,14 +529,20 @@ void ClaudeSessions::attention(const std::string& key) {
 	if (!r || !v) return;
 	const bool waiting = v->session().state() == claude::AgentSession::State::Waiting;
 	const std::string name = r->title.empty() ? fs::path(r->repo).filename().string() : r->title;
+	// a question (AskUserQuestion) or a tool to allow
+	bool question = false;
+	for (const claude::Block& b : v->session().conversation().blocks()) {
+		if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) question = b.tool_name == claude::kAskTool;
+	}
+	const std::string asks = question ? "Claude asks you a question" : "Claude asks for permission";
 	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
-		waiting ? std::string("Claude asks for permission") : r->title);
-	if (waiting) app_.status("Claude ({}) asks for permission", name);
+		waiting ? asks : r->title);
+	if (waiting) app_.status("{} ({})", asks, name);
 	else app_.status("Claude ({}) finished", name);
 	// a desktop notification only when the editor is not in front
 	if (!Rwindow_is_active(app_.window())) notify("Claude: " + fs::path(r->cwd.empty() ? r->repo : r->cwd).filename().string(),
-		waiting ? "Claude asks for permission" : "Claude finished the turn");
+		waiting ? asks : std::string("Claude finished the turn"));
 }
 
 // Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl), off the UI thread.

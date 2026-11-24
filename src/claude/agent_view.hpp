@@ -9,6 +9,7 @@
 #include "claude/ai_changes.hpp"
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/question_dialog.hpp"
 #include "core/raven.hpp"
 
 #include <Raven.h>
@@ -94,6 +95,8 @@ public:
 	// only the change groups of these folders (an external panel's selected item); empty: all
 	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
+	// Claude's AskUserQuestion: its dialog (the block, or the newest one waiting when npos)
+	void ask(size_t block = static_cast<size_t>(-1));
 	// AI CHANGES: what the session's own tools changed, from its transcript (claude/ai_changes)
 	struct AiRow {
 		std::string path;   // absolute, '/' separators
@@ -168,6 +171,7 @@ private:
 	std::unique_ptr<AgentSession> session_;
 	std::unique_ptr<ChatView> chat_;
 	std::unique_ptr<MentionPicker> mentions_;
+	std::unique_ptr<QuestionDialog> questions_;
 	std::vector<ImageAttachment> attachments_;
 	std::vector<Rid> attachment_buttons_; // their × buttons, in the same order
 	Rid attachments_box_ = R_INVALID_ID;
@@ -232,6 +236,8 @@ private:
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	int spin_ = 0;
 	bool tasks_open_ = false;
+	bool tasks_toggled_ = false; // the user opened / closed the list: no longer opened by itself
+	bool tasks_auto_ = false;    // shown by itself while something runs: the running ones only
 	uint32_t tasks_revision_ = UINT32_MAX;
 	std::string summary_; // the last activity summary given to the sessions list
 	struct TaskRow {

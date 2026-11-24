@@ -1,4 +1,5 @@
 #include "app/editor_app.hpp"
+#include "claude/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
 
 #include "app/layout.hpp"
@@ -241,6 +242,7 @@ int EditorApp::run_automated(int frames) {
 				}
 			}
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
+			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
 			else if (command == "right") { // a right click where the pointer is
 				Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, R_TRUE);

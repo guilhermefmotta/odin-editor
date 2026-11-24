@@ -233,9 +233,35 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 	b.answer = answer;
 	++b.revision;
 	const bool allow = answer == Block::Answer::Allowed || answer == Block::Answer::AlwaysAllowed;
-	write(permission_response_line(b.request_id, allow, b.input_json, b.suggestions_json, answer == Block::Answer::AlwaysAllowed));
+	if (b.tool_name == kAskTool && !allow) {
+		write(permission_response_line(b.request_id, false, b.input_json, {}, false,
+			"The user skipped the question. Go on with your best judgement; you can ask again later if it still matters."));
+	} else {
+		write(permission_response_line(b.request_id, allow, b.input_json, b.suggestions_json, answer == Block::Answer::AlwaysAllowed));
+	}
 	conversation_.activity().permission_answered();
 	// still waiting on another one?
+	bool waiting = false;
+	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);
+	set_state(waiting ? State::Waiting : State::Working);
+	if (on_changed) on_changed();
+}
+
+void AgentSession::answer_questions(size_t index, const std::vector<std::pair<std::string, std::string>>& answers) {
+	if (index >= conversation_.size()) return;
+	Block& b = conversation_.block(index);
+	if (b.kind != Block::Kind::Approval || b.answer != Block::Answer::Pending) return;
+	b.answer = Block::Answer::Allowed;
+	// what was answered, on the card
+	b.result.clear();
+	for (const auto& [question, answer] : answers) {
+		if (answer.empty()) continue;
+		if (!b.result.empty()) b.result += "\n";
+		b.result += question + " \xE2\x86\x92 " + answer;
+	}
+	++b.revision;
+	write(question_response_line(b.request_id, b.input_json, answers));
+	conversation_.activity().permission_answered();
 	bool waiting = false;
 	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);
 	set_state(waiting ? State::Waiting : State::Working);

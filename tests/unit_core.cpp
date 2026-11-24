@@ -1198,6 +1198,24 @@ void test_ai_changes() {
 double g_fake_now = 1000.0;
 double fake_now() { return g_fake_now; }
 
+void test_activity_no_duplicate() {
+	using namespace ed::claude;
+	// task_started without the tool call's id, before the call's result: one entry, not two
+	Conversation c;
+	const Activity& a = c.activity();
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"ag9","name":"Agent","input":{"description":"Dialog in editor","subagent_type":"fork","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"system","subtype":"task_started","task_id":"a99","description":"Dialog in editor","task_type":"local_agent","is_backgrounded":true})");
+	c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ag9","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: a99 (internal ID)"}]}]},"parent_tool_use_id":null})j");
+	CHECK(a.tasks().size() == 1 && a.running_agents() == 1 && a.tasks()[0].agent_type == "fork");
+	// an entry made by a task event that matched nothing first: folded in by the agent id
+	Conversation d;
+	d.apply_line(R"({"type":"system","subtype":"task_started","task_id":"b1","description":"Other words","task_type":"local_agent"})");
+	d.apply_line(R"({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"ag2","name":"Agent","input":{"description":"Review","subagent_type":"code-reviewer","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+	d.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ag2","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: b1 (internal ID)"}]}]},"parent_tool_use_id":null})j");
+	CHECK(d.activity().tasks().size() == 1 && d.activity().running_agents() == 1);
+	CHECK(d.activity().tasks()[0].description == "Review");
+}
+
 void test_activity() {
 	using ed::claude::Activity;
 	using ed::claude::Conversation;
@@ -1547,6 +1565,35 @@ void test_builds() {
 	Activity::set_clock(nullptr);
 }
 
+void test_ask_user_question() {
+	using namespace ed::claude;
+	const std::string input = R"j({"questions":[{"question":"Which approach?","header":"Approach","multiSelect":false,
+		"options":[{"label":"Patch Raven (Recommended)","description":"fix at the source"},{"label":"Work around","description":"in the editor","preview":"code"}]},
+		{"question":"Which platforms?","header":"OS","multiSelect":true,"options":[{"label":"Windows"},{"label":"macOS"},{"label":"Linux"}]}]})j";
+	const auto qs = ask_questions(input);
+	CHECK(qs.size() == 2);
+	CHECK(qs[0].options.size() == 2 && qs[0].options[0].label == "Patch Raven" && qs[0].options[0].recommended);
+	CHECK(!qs[0].options[1].recommended && qs[0].options[1].preview == "code");
+	CHECK(qs[1].multi && qs[1].header == "OS");
+	CHECK(ask_answer(qs[0], { 0 }, "") == "Patch Raven");
+	CHECK(ask_answer(qs[1], { 0, 2 }, "") == "Windows, Linux");
+	CHECK(ask_answer(qs[1], { 1 }, "  BSD too \n") == "macOS, BSD too");
+	CHECK(ask_answer(qs[0], {}, "something else") == "something else");
+	CHECK(ask_answer(qs[0], { 9 }, "").empty());
+	const auto line = ed::Json::parse(question_response_line("r7", input, { { "Which approach?", "Patch Raven" }, { "Which platforms?", "Windows, Linux" } }));
+	CHECK(line.has_value());
+	const ed::Json& response = (*line)["response"];
+	CHECK((*line)["type"].as_string() == "control_response" && response["request_id"].as_string() == "r7");
+	const ed::Json& answer = response["response"];
+	CHECK(answer["behavior"].as_string() == "allow");
+	CHECK(answer["updatedInput"]["questions"].size() == 2); // the input goes back whole
+	CHECK(answer["updatedInput"]["answers"]["Which approach?"].as_string() == "Patch Raven");
+	CHECK(answer["updatedInput"]["answers"]["Which platforms?"].as_string() == "Windows, Linux");
+	// an empty answer is left out
+	const auto partial = ed::Json::parse(question_response_line("r8", input, { { "Which approach?", "" }, { "Which platforms?", "macOS" } }));
+	CHECK(!(*partial)["response"]["response"]["updatedInput"]["answers"].has("Which approach?"));
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1571,8 +1618,10 @@ int main() {
 	test_toml_edit();
 	test_ai_changes();
 	test_activity();
+	test_activity_no_duplicate();
 	test_plan();
 	test_builds();
+	test_ask_user_question();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

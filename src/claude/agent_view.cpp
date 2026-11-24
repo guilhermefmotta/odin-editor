@@ -169,6 +169,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_->on_approval = [this] {
 		show();
 		if (host_.attention) host_.attention(key_);
+		ask(); // a question from Claude: its dialog at once
 	};
 	update_header();
 	// a saved session loads its transcript next (load_transcript): one refresh after it, not two
@@ -227,6 +228,7 @@ void AgentView::build() {
 	chat_->set_conversation(&session_->conversation());
 	chat_->set_placeholder(std::format("Ask Claude to change something in {}", session_->cwd().filename().string()));
 	chat_->on_answer = [this](size_t block, Block::Answer answer) { session_->answer(block, answer); };
+	chat_->on_ask = [this](size_t block) { ask(block); };
 	chat_->on_open_path = [this](const std::string& path) {
 		fs::path p(path);
 		if (p.is_relative()) p = session_->cwd() / p;
@@ -476,6 +478,44 @@ int AgentView::on_drop(Rid, const RDropEvent* event, void* user_data) {
 	return R_TRUE;
 }
 
+void AgentView::ask(size_t block) {
+	const Conversation& c = session_->conversation();
+	auto waiting = [&](size_t i) {
+		const Block& b = c.blocks()[i];
+		return b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending && b.tool_name == kAskTool;
+	};
+	if (block == static_cast<size_t>(-1)) {
+		for (size_t i = c.size(); i-- > 0;) {
+			if (waiting(i)) {
+				block = i;
+				break;
+			}
+		}
+	}
+	if (block >= c.size() || !waiting(block)) return;
+	if (!questions_) questions_ = std::make_unique<QuestionDialog>(app_);
+	if (questions_->is_open()) return;
+	std::vector<AskQuestion> list = ask_questions(c.blocks()[block].input_json);
+	if (list.empty()) {
+		session_->answer(block, Block::Answer::Denied); // nothing to show: skipped, Claude goes on
+		return;
+	}
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	const std::string who = r && !r->title.empty() ? r->title : session_->cwd().filename().string();
+	const std::string request = c.blocks()[block].request_id;
+	std::weak_ptr<bool> alive = alive_;
+	questions_->open(std::move(list), who, [this, alive, block, request](bool answered, std::vector<std::pair<std::string, std::string>> answers) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		// the same request still (a session restarted meanwhile has other blocks)
+		const Conversation& now = session_->conversation();
+		if (block >= now.size() || now.blocks()[block].request_id != request) return;
+		if (answered) session_->answer_questions(block, answers);
+		else session_->answer(block, Block::Answer::Denied);
+		chat_->refresh();
+	});
+}
+
 void AgentView::insert_mention(const std::string& text) {
 	if (composer_ == R_INVALID_ID) return;
 	const char* current = Rtext_editor_get_text(composer_);
@@ -713,7 +753,8 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		break;
 	case kAiDiffAll: self->show_ai_all(); break;
 	case kTasksToggle:
-		self->tasks_open_ = !self->tasks_open_;
+		self->tasks_open_ = !(self->tasks_open_ || self->tasks_auto_);
+		self->tasks_toggled_ = true;
 		self->tasks_revision_ = UINT32_MAX;
 		post_ui([self] { self->update_activity(); });
 		break;
@@ -1439,8 +1480,23 @@ std::string task_title(const SideTask& t) {
 	return t.task_id.empty() ? std::string("task") : t.task_id;
 }
 
+// whose agent it is: Claude Code's own (general-purpose, Explore, Plan...), a copy of this
+// session (fork), one of a plugin ("plugin:name"), or one of yours (.claude/agents)
+std::string agent_origin(const std::string& type) {
+	if (type.empty()) return "agent";
+	if (type == "fork") return "fork of this session";
+	static const char* const kBuiltIn[] = { "general-purpose", "Explore", "Plan", "statusline-setup", "claude-code-guide", "web-fetch",
+		"output-style-setup" };
+	for (const char* b : kBuiltIn) {
+		if (type == b) return "built-in \xC2\xB7 " + type;
+	}
+	if (const size_t colon = type.find(':'); colon != std::string::npos)
+		return "plugin " + type.substr(0, colon) + " \xC2\xB7 " + type.substr(colon + 1);
+	return "your agent \xC2\xB7 " + type;
+}
+
 std::string task_kind(const SideTask& t) {
-	std::string kind = t.kind == SideTask::Kind::Agent ? (t.agent_type.empty() ? std::string("agent") : t.agent_type)
+	std::string kind = t.kind == SideTask::Kind::Agent ? agent_origin(t.agent_type)
 		: t.kind == SideTask::Kind::Bash ? std::string("command") : std::string("task");
 	if (t.background) kind += " \xC2\xB7 background";
 	return kind;
@@ -1524,8 +1580,16 @@ void AgentView::update_activity() {
 			if (const PlanItem* p = a.plan_current(); p && p->status == PlanItem::Status::InProgress) set_text(plan_time_, Activity::elapsed(now - p->since));
 		}
 	}
-	set_visible(tasks_box_, shown && tasks_open_ && !a.tasks().empty());
-	if (tasks_open_ && shown) {
+	// while agents or commands run, they are listed by themselves (what each does, no click),
+	// until the list is opened or closed by hand
+	const bool auto_list = !tasks_toggled_ && a.running() > 0;
+	if (auto_list != tasks_auto_) {
+		tasks_auto_ = auto_list;
+		tasks_revision_ = UINT32_MAX;
+	}
+	const bool list_open = tasks_open_ || tasks_auto_;
+	set_visible(tasks_box_, shown && list_open && !a.tasks().empty());
+	if (list_open && shown) {
 		if (a.tasks_revision() != tasks_revision_) rebuild_tasks();
 		else {
 			// only the elapsed times move
@@ -1570,7 +1634,7 @@ void AgentView::rebuild_tasks() {
 	for (const SideTask& t : a.tasks()) {
 		if (t.state == SideTask::State::Running) order.push_back(&t);
 	}
-	for (size_t i = a.tasks().size(); i-- > 0;) {
+	for (size_t i = a.tasks().size(); i-- > 0 && !(tasks_auto_ && !tasks_open_);) {
 		if (a.tasks()[i].state != SideTask::State::Running) order.push_back(&a.tasks()[i]);
 	}
 	if (order.size() > 40) order.resize(40);

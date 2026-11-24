@@ -175,6 +175,33 @@ SideTask* Activity::find(std::string_view tool_use_id, std::string_view task_id)
 	return nullptr;
 }
 
+// an entry made from a task event before its Agent call was known: folded into the call's entry
+SideTask* Activity::merge_into(SideTask& keep, std::string_view id) {
+	const SideTask* keep_ptr = &keep;
+	const size_t keep_index = static_cast<size_t>(keep_ptr - tasks_.data());
+	for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
+		if (&*it == keep_ptr || (it->task_id != id && it->agent_id != id)) continue;
+		if (keep.task_id.empty()) keep.task_id = it->task_id;
+		if (keep.doing.empty()) {
+			keep.doing = it->doing;
+			keep.doing_since = it->doing_since;
+		}
+		if (keep.agent_type.empty()) keep.agent_type = it->agent_type;
+		if (keep.tokens < 0) keep.tokens = it->tokens;
+		if (keep.tool_uses < 0) keep.tool_uses = it->tool_uses;
+		if (it->state != SideTask::State::Running && keep.state == SideTask::State::Running) {
+			keep.state = it->state;
+			keep.ended = it->ended;
+			keep.summary = it->summary;
+		}
+		const size_t erased = static_cast<size_t>(&*it - tasks_.data());
+		tasks_.erase(it);
+		changed_tasks();
+		return &tasks_[erased < keep_index ? keep_index - 1 : keep_index]; // the vector moved
+	}
+	return &keep;
+}
+
 SideTask& Activity::find_or_add(std::string_view tool_use_id, std::string_view task_id) {
 	if (SideTask* t = find(tool_use_id, task_id)) return *t;
 	SideTask& t = tasks_.emplace_back();
@@ -279,7 +306,10 @@ bool Activity::apply(const Json& line) {
 			} else if (text.find("Async agent launched") != std::string::npos || text.find("agentId") != std::string::npos) {
 				// launched in the background: it ends with a notification
 				t->background = t->background || text.find("Async agent launched") != std::string::npos;
-				if (std::string agent = word_after(text, "agentId"); !agent.empty()) t->agent_id = agent;
+				if (std::string agent = word_after(text, "agentId"); !agent.empty()) {
+					t->agent_id = agent;
+					t = merge_into(*t, agent);
+				}
 				if (!t->background) {
 					t->state = failed ? SideTask::State::Failed : SideTask::State::Done;
 					t->ended = now();
@@ -355,6 +385,18 @@ bool Activity::apply_system(const Json& line) {
 	const std::string& tool_use_id = line["tool_use_id"].as_string();
 	const std::string& task_id = line["task_id"].as_string();
 	if (subtype == "task_started") {
+		// without the tool call's id, the Agent / Bash call it came from is the running one with
+		// the same description and no task id yet: one entry, not two
+		if (!find(tool_use_id, task_id)) {
+			const std::string& description = line["description"].as_string();
+			for (auto it = tasks_.rbegin(); it != tasks_.rend(); ++it) {
+				if (it->state == SideTask::State::Running && it->task_id.empty() && it->agent_id.empty() && !description.empty() &&
+					it->description == description) {
+					it->task_id = task_id;
+					break;
+				}
+			}
+		}
 		SideTask& t = find_or_add(tool_use_id, task_id);
 		if (t.task_id.empty()) t.task_id = task_id;
 		const std::string& task_type = line["task_type"].as_string();
@@ -573,6 +615,7 @@ std::string Activity::label(double at) const {
 	case Phase::Working: return "Working\xE2\x80\xA6" + (t >= 1.0 ? " " + elapsed(t) : std::string());
 	case Phase::Tool: return step_of(tool_, tool_arg_) + time;
 	case Phase::Permission:
+		if (tool_ == kAskTool) return "Claude is asking you" + time;
 		return tool_.empty() ? std::string("Waiting for your permission") : std::format("Waiting for your permission: {}", step_of(tool_, tool_arg_));
 	case Phase::Idle: break;
 	}

@@ -514,6 +514,25 @@ void ChatView::layout_block(size_t index, float width) {
 		l.box_x = kPadX;
 		l.box_w = inner;
 		y = kCardPad;
+		if (b.tool_name == kAskTool) {
+			// Claude's questions: answered in a dialog (Answer…), what was answered shown here
+			Line head;
+			head.y = y;
+			head.h = line_height(Style::Normal);
+			head.runs.push_back({ "Claude is asking you", Style::Strong, kPadX + kCardPad });
+			l.lines.push_back(std::move(head));
+			y += line_height(Style::Normal) + 2.0f;
+			for (const AskQuestion& q : ask_questions(b.input_json)) {
+				const std::string line = q.header.empty() ? q.question : "[" + q.header + "]  " + q.question;
+				wrap_plain(line, kNoSource, ui_font_, font_size_, kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Normal, l.lines, y);
+			}
+			if (!b.result.empty()) {
+				y += 4.0f;
+				wrap_plain(b.result, kNoSource, ui_font_, size_of(Style::Dim), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Dim, l.lines, y);
+			}
+			y += 8.0f + kButtonH + kCardPad;
+			break;
+		}
 		Line head;
 		head.y = y;
 		head.h = line_height(Style::Normal);
@@ -767,8 +786,11 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					Action action;
 					bool primary;
 				};
-				for (const Button& button : { Button{ "Allow once", Action::Allow, true }, Button{ "Always allow", Action::Always, false },
-						 Button{ "Deny", Action::Deny, false } }) {
+				const bool ask = b.tool_name == kAskTool;
+				const std::initializer_list<Button> approval = { Button{ "Allow once", Action::Allow, true }, Button{ "Always allow", Action::Always, false },
+					Button{ "Deny", Action::Deny, false } };
+				const std::initializer_list<Button> question = { Button{ "Answer\xE2\x80\xA6", Action::Allow, true }, Button{ "Skip", Action::Deny, false } };
+				for (const Button& button : ask ? question : approval) {
 					const float w = advance(ui_font_, font_size_, button.label) + 24.0f;
 					rect(bx, by, w, kButtonH, 6.0f, button.primary ? fade(accent, 0.85f) : Rgba{ 1, 1, 1, 0.07f });
 					if (!button.primary) outline(bx, by, w, kButtonH, 6.0f, Rgba{ 1, 1, 1, 0.14f });
@@ -778,10 +800,13 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					bx += w + 8.0f;
 				}
 			} else {
-				const char* said = b.answer == Block::Answer::Allowed ? "✓ Allowed once"
+				const bool ask = b.tool_name == kAskTool;
+				const char* said = ask && b.answer == Block::Answer::Allowed ? "✓ Answered"
+					: ask && b.answer == Block::Answer::Denied ? "· Skipped"
+					: b.answer == Block::Answer::Allowed ? "✓ Allowed once"
 					: b.answer == Block::Answer::AlwaysAllowed ? "✓ Always allowed"
 					: b.answer == Block::Answer::Denied ? "✕ Denied" : "· Expired";
-				const Rgba c = b.answer == Block::Answer::Denied ? kRed : b.answer == Block::Answer::Expired ? dim : kGreen;
+				const Rgba c = ask && b.answer == Block::Answer::Denied ? dim : b.answer == Block::Answer::Denied ? kRed : b.answer == Block::Answer::Expired ? dim : kGreen;
 				draw(ui_font_, font_size_, bx, by + 4.0f, said, c);
 			}
 			break;
@@ -863,7 +888,12 @@ bool ChatView::handle(const REvent& event) {
 				}
 				break;
 			case Action::Allow:
-				if (on_answer) on_answer(h->block, Block::Answer::Allowed);
+				// a question is answered in its dialog, not allowed as is (Claude would get no answer)
+				if (b.tool_name == kAskTool) {
+					if (on_ask) on_ask(h->block);
+				} else if (on_answer) {
+					on_answer(h->block, Block::Answer::Allowed);
+				}
 				break;
 			case Action::Always:
 				if (on_answer) on_answer(h->block, Block::Answer::AlwaysAllowed);

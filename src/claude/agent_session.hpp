@@ -56,6 +56,9 @@ public:
 	void stop();
 	// the answer to an approval block (can_use_tool)
 	void answer(size_t block, Block::Answer answer);
+	// the answers to Claude's AskUserQuestion block ({question, answer}); skipping it is
+	// answer(block, Denied), which tells Claude the user skipped the question
+	void answer_questions(size_t block, const std::vector<std::pair<std::string, std::string>>& answers);
 	// the stderr of the process (its last few KB), for errors
 	const std::string& errors() const { return errors_; }
 

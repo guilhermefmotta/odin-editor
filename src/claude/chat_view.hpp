@@ -42,6 +42,8 @@ public:
 
 	// the user answered an approval card
 	std::function<void(size_t block, Block::Answer answer)> on_answer;
+	// an AskUserQuestion card's Answer… button: its dialog
+	std::function<void(size_t block)> on_ask;
 	// a file path in a tool card was clicked
 	std::function<void(const std::string& path)> on_open_path;
 	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;

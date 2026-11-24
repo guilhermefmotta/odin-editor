@@ -145,6 +145,27 @@ std::string control_request_line(std::string_view request_id, Json request);
 std::string permission_response_line(std::string_view request_id, bool allow, std::string_view input_json,
 	std::string_view suggestions_json, bool always, std::string_view deny_message = {});
 
+// AskUserQuestion: Claude's questions come as a can_use_tool request for that tool; the host
+// answers "allow" with the input plus `answers` ({question text: answer}) — Claude Code then
+// tells Claude "Your questions have been answered: ...". Allowed without answers, Claude reads
+// "The user did not answer the questions."
+inline constexpr std::string_view kAskTool = "AskUserQuestion";
+struct AskOption {
+	std::string label, description, preview;
+	bool recommended = false; // its label ends with "(Recommended)" (shown without it)
+};
+struct AskQuestion {
+	std::string question, header;
+	bool multi = false;
+	std::vector<AskOption> options;
+};
+std::vector<AskQuestion> ask_questions(std::string_view input_json);
+// what is sent for one question: the labels picked (", " between them), then the typed text
+std::string ask_answer(const AskQuestion& question, const std::vector<size_t>& picked, std::string_view other);
+// the answer to the can_use_tool of AskUserQuestion
+std::string question_response_line(std::string_view request_id, std::string_view input_json,
+	const std::vector<std::pair<std::string, std::string>>& answers);
+
 // "src/app/main.cpp", "git status -s", "**/*.cpp": what a tool works on, for its card
 std::string tool_argument(std::string_view name, const Json& input);
 bool is_edit_tool(std::string_view name);
