@@ -382,7 +382,7 @@ void Explorer::balance_panes() {
 void Explorer::update_headers() {
 	const bool ai_enabled = app_.config().claude_show_in_explorer;
 	sections_[kFiles].count = std::to_string(app_.workspace().files().size());
-	sections_[kPlaces].count = std::to_string(touched_count_);
+	sections_[kPlaces].count = std::to_string(places_count_);
 	sections_[kAi].count = std::to_string(sessions_count_);
 	sections_[kOutline].count.clear();
 	bool any_open = false;
@@ -707,53 +707,7 @@ void Explorer::refresh_places() {
 		place_bindings_.push_back({ this, i, {} });
 		Rbutton_set_clicked_callback(row, &Explorer::on_place_clicked, &place_bindings_.back());
 		Rwidget_set_event_callback(row, &Explorer::on_place_event, &place_bindings_.back());
-		add_touched_files(i);
-	}
-}
-
-// TOUCHED, under its place: one row per file. Claude's review requests first (a flag and its
-// note), then what Claude edited, then the rest; reviewed files dimmed with a check.
-void Explorer::add_touched_files(size_t place) {
-	const auto& p = app_.claude().working_projects()[place];
-	constexpr size_t kMaxRows = 60;
-	const size_t shown = std::min(p.files.size(), kMaxRows);
-	for (size_t f = 0; f < shown; ++f) {
-		const auto& file = p.files[f];
-		const fs::path path(file.path);
-		std::string name = path.filename().string();
-		std::string folder = files::generic(path.parent_path());
-		if (p.root.empty()) folder = claude::middle_ellipsis(folder, 36); // outside git: absolute
-		const char* letter_class = file.status == 'A' || file.status == '?' ? "t-emerald" : file.status == 'D' ? "t-red" : file.status == ' ' ? "dim" : "t-amber";
-		const std::string letter = file.status == '?' ? "A" : file.status == ' ' ? "\xC2\xB7" : std::string(1, file.status);
-		std::string right;
-		if (file.added >= 0) right = std::format("+{} \xE2\x88\x92{}", file.added, std::max(0, file.removed));
-		const char* mark = file.reviewed ? "\xE2\x9C\x93" : file.review_requested ? "\xE2\x9A\x91" : ""; // ✓ ⚑
-		const char* mark_class = file.reviewed ? "t-emerald" : "t-amber";
-		const std::string note = file.note.empty() ? std::string() : claude::middle_ellipsis(file.note, 90);
-		const std::string tip = (p.root.empty() ? file.path : files::generic(p.root / path)) +
-			(file.note.empty() ? std::string() : "\n" + file.note) + "\nclick: its diff";
-		const std::string xml = std::format(
-			R"(<Button Style="Flat" Class="{}" Tooltip="{}"><HBox Spacing="6" Slot.Padding="18,1,2,1">
-				<Label Class="{}" FontSize="10" MinWidth="10" Slot.VAlign="Center">{}</Label>
-				<VBox Slot.Fill="1" Spacing="0">
-					<HBox Spacing="6"><Label FontSize="12" Class="{}">{}</Label><Label Class="dim" FontSize="10" Slot.VAlign="Center" Slot.Fill="1">{}</Label></HBox>
-					<Label Class="t-amber" FontSize="10" Wrap="true" Visibility="{}">{}</Label>
-				</VBox>
-				<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
-				<Label Class="{}" FontSize="11" MinWidth="10" Slot.VAlign="Center">{}</Label>
-			</HBox></Button>)",
-			"", escape_xml(tip), letter_class, letter, file.reviewed ? "dim" : "", escape_xml(name), escape_xml(folder),
-			note.empty() ? "Collapsed" : "Visible", escape_xml(note), right, mark_class, mark);
-		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
-		if (row == R_INVALID_ID) continue;
-		Rwidget_add_child(places_list_, row);
-		file_bindings_.push_back({ this, place, file.path });
-		Rbutton_set_clicked_callback(row, &Explorer::on_touched_file_clicked, &file_bindings_.back());
-	}
-	if (p.files.size() > shown) {
-		const std::string more = std::format(R"(<Label Class="dim" FontSize="10" Slot.Padding="22,1">{} more: click the place for its Changes</Label>)", p.files.size() - shown);
-		const Rid l = Rwidget_create_from_xml(more.c_str(), more.size());
-		if (l != R_INVALID_ID) Rwidget_add_child(places_list_, l);
+		// the files are in the session's AI CHANGES / GIT CHANGES: here, the places only
 	}
 }
 

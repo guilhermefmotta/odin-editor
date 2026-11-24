@@ -91,7 +91,6 @@ private:
 	void open_context_menu(float x, float y);
 	void open_place_menu(size_t index, float x, float y);
 	void refresh_places();
-	void add_touched_files(size_t place);
 	void refresh_sessions();
 	static void on_place_clicked(Rid button, void* user_data);
 	static int on_place_event(Rid row, const REvent* event, void* user_data);
