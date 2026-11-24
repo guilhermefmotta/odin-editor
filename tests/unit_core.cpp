@@ -9,6 +9,7 @@
 #include "core/process.hpp"
 #include "git/git_model.hpp"
 #include "claude/agent_protocol.hpp"
+#include "claude/attachments.hpp"
 #include "claude/ai_changes.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/session_workspace.hpp"
@@ -1290,6 +1291,67 @@ void test_activity() {
 	Activity::set_clock(nullptr);
 }
 
+void test_attachments(const ed::fs::path& dir) {
+	using namespace ed::claude;
+	CHECK(base64("") == "");
+	CHECK(base64("f") == "Zg==");
+	CHECK(base64("fo") == "Zm8=");
+	CHECK(base64("foo") == "Zm9v");
+	CHECK(base64("foobar") == "Zm9vYmFy");
+	CHECK(image_media_type("a/b.PNG") == "image/png");
+	CHECK(image_media_type("x.jpeg") == "image/jpeg");
+	CHECK(image_media_type("x.webp") == "image/webp");
+	CHECK(image_media_type("x.svg").empty());
+	// mentions: relative below the session's folder, absolute outside, quoted with spaces, folders end with '/'
+	const ed::fs::path root = dir / "attach";
+	ed::fs::create_directories(root / "src" / "my dir");
+	ed::files::write(root / "src" / "main.go", "package main\n");
+	CHECK(mention_for(root / "src" / "main.go", root) == "@src/main.go ");
+	CHECK(mention_for(root / "src" / "my dir", root) == "@\"src/my dir/\" ");
+	CHECK(mention_for(root / "src" / "main.go", root / "other") == "@" + ed::files::generic(root / "src" / "main.go") + " ");
+#if defined(_WIN32) || defined(__APPLE__)
+	// a session's folder spelled in another case (Claude reports its cwd its own way)
+	std::string upper = ed::files::generic(root);
+	for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+	CHECK(ed::files::relative_to(root / "src" / "main.go", ed::fs::path(upper)) == "src/main.go");
+#endif
+	// an image file: read for sending; anything else refused
+	std::string error;
+	ed::files::write(root / "shot.png", std::string("\x89PNG\r\n\x1a\n", 8) + "data");
+	const auto file = image_from_file(root / "shot.png", error);
+	CHECK(file && file->media_type == "image/png" && file->name == "shot.png" && file->data.size() == 12);
+	CHECK(!image_from_file(root / "src" / "main.go", error) && !error.empty());
+	// pixels: a PNG; too big for 5 MB (noise does not compress): halved until it fits
+	std::vector<unsigned char> small(4 * 4 * 4, 200);
+	const auto png = image_from_rgba(small.data(), 4, 4, "pasted-1.png", error);
+	CHECK(png && png->data.compare(0, 8, std::string("\x89PNG\r\n\x1a\n", 8)) == 0 && png->width == 4);
+	std::vector<unsigned char> noise(static_cast<size_t>(2400) * 2400 * 4);
+	unsigned seed = 12345;
+	for (auto& b : noise) {
+		seed = seed * 1103515245u + 12345u;
+		b = static_cast<unsigned char>(seed >> 16);
+	}
+	const auto big = image_from_rgba(noise.data(), 2400, 2400, "pasted-2.png", error);
+	CHECK(big && big->data.size() <= kMaxImageBytes && big->width < 2400 && big->width >= 600);
+	// the message: image blocks first, then the text; Claude Code reads @mentions in the text itself
+	const auto line = ed::Json::parse(user_message_line("look @src/main.go", { *file }));
+	CHECK(line && (*line)["type"].as_string() == "user");
+	if (line) {
+		const ed::Json& content = (*line)["message"]["content"];
+		CHECK(content.is_array() && content.size() == 2);
+		if (content.is_array() && content.size() == 2) {
+			CHECK(content[0]["type"].as_string() == "image");
+			CHECK(content[0]["source"]["type"].as_string() == "base64");
+			CHECK(content[0]["source"]["media_type"].as_string() == "image/png");
+			CHECK(content[0]["source"]["data"].as_string() == base64(file->data));
+			CHECK(content[1]["type"].as_string() == "text" && content[1]["text"].as_string() == "look @src/main.go");
+		}
+	}
+	// no image: the plain string content, as before
+	const auto plain = ed::Json::parse(user_message_line("hi", {}));
+	CHECK(plain && (*plain)["message"]["content"].as_string() == "hi");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1299,6 +1361,7 @@ int main() {
 	test_json();
 	test_git_model();
 	test_agent_protocol();
+	test_attachments(dir);
 	test_workspace(dir);
 	test_claude_layout();
 	test_semantic_tokens();

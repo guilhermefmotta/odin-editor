@@ -1,0 +1,199 @@
+diff --git a/include/raven/raven_core.h b/include/raven/raven_core.h
+index 3f2f41a..c71f049 100644
+--- a/include/raven/raven_core.h
++++ b/include/raven/raven_core.h
+@@ -497,6 +497,14 @@ extern "C" {
+ 	/** @return The clipboard text, or "" when empty. Valid until the next call. */
+ 	RAVEN_API const char* Rclipboard_get_text(void);
+ 
++	/**
++	 * @brief The image on the clipboard (a screenshot, an image copied from a
++	 * browser) as RGBA8 pixels, straight alpha, rows top to bottom.
++	 * @return NULL when there is none (or the window system cannot give one:
++	 * Linux for now). Valid until the next call.
++	 */
++	RAVEN_API const unsigned char* Rclipboard_get_image(int* width, int* height);
++
+ 
+ 	/* ============================================================================
+ 	 *  ERROR HANDLING
+diff --git a/src/platform/platform.h b/src/platform/platform.h
+index a1b5fa1..24c41ef 100644
+--- a/src/platform/platform.h
++++ b/src/platform/platform.h
+@@ -331,6 +331,8 @@ typedef struct rvn_platform_t {
+ 	void  (*clipboard_set_html)(const char* text, const char* html);
+ 	/** Returns a rvn_alloc'ed string, or NULL. */
+ 	char* (*clipboard_get)(void);
++	/** Optional (may be NULL): the clipboard's image as RGBA8 (rvn_alloc'ed), or NULL. */
++	uint8_t* (*clipboard_get_image)(int* width, int* height);
+ 
+ 	/**
+ 	 * Optional (may be NULL). Called repeatedly while the UI thread is blocked
+diff --git a/src/core/context.c b/src/core/context.c
+index 099ffdb..a51da7c 100644
+--- a/src/core/context.c
++++ b/src/core/context.c
+@@ -579,6 +579,24 @@ const char* Rclipboard_get_text(void) {
+ 	return g_rvn.clipboard ? g_rvn.clipboard : "";
+ }
+ 
++const unsigned char* Rclipboard_get_image(int* width, int* height) {
++	static uint8_t* pixels = NULL;
++	int w = 0, h = 0;
++	if (width) *width = 0;
++	if (height) *height = 0;
++	RVN_API_GUARD(NULL);
++	rvn_free(pixels);
++	pixels = g_rvn.platform->clipboard_get_image ? g_rvn.platform->clipboard_get_image(&w, &h) : NULL;
++	if (!pixels || w <= 0 || h <= 0) {
++		rvn_free(pixels);
++		pixels = NULL;
++		return NULL;
++	}
++	if (width) *width = w;
++	if (height) *height = h;
++	return pixels;
++}
++
+ /* ---------------------------------------------------------------------------
+  *  Main loop
+  * ------------------------------------------------------------------------- */
+diff --git a/src/platform/win32/win32_platform.c b/src/platform/win32/win32_platform.c
+index 8f74eb9..a081e2b 100644
+--- a/src/platform/win32/win32_platform.c
++++ b/src/platform/win32/win32_platform.c
+@@ -1818,6 +1818,85 @@ static char* rvn_win32_clipboard_get(void) {
+ 	return text;
+ }
+ 
++uint8_t* rvn_image_decode(const uint8_t* data, size_t size, int* width, int* height);
++
++/* a device independent bitmap (CF_DIB / CF_DIBV5): 24 or 32 bits, BI_RGB or BI_BITFIELDS */
++static uint8_t* rvn_win32_dib_to_rgba(const uint8_t* dib, size_t size, int* width, int* height) {
++	const BITMAPINFOHEADER* header = (const BITMAPINFOHEADER*)dib;
++	const uint8_t* bits;
++	uint8_t* out;
++	size_t stride, offset;
++	int w, h, top_down, bpp, x, y, any_alpha = 0;
++	if (size < sizeof(BITMAPINFOHEADER) || header->biSize < sizeof(BITMAPINFOHEADER)) return NULL;
++	w = header->biWidth;
++	h = header->biHeight < 0 ? -header->biHeight : header->biHeight;
++	top_down = header->biHeight < 0;
++	bpp = header->biBitCount;
++	if (w <= 0 || h <= 0 || w > 32768 || h > 32768 || (bpp != 24 && bpp != 32)) return NULL;
++	if (header->biCompression != BI_RGB && header->biCompression != BI_BITFIELDS) return NULL;
++	offset = header->biSize;
++	/* BITMAPINFOHEADER with BI_BITFIELDS: three masks follow it (BGRA order assumed, as every screenshot tool writes) */
++	if (header->biCompression == BI_BITFIELDS && header->biSize == sizeof(BITMAPINFOHEADER)) offset += 12;
++	offset += (size_t)header->biClrUsed * 4;
++	stride = (((size_t)w * (size_t)bpp + 31) / 32) * 4;
++	if (offset > size || stride * (size_t)h > size - offset) return NULL;
++	bits = dib + offset;
++	out = (uint8_t*)rvn_alloc((size_t)w * (size_t)h * 4);
++	if (!out) return NULL;
++	for (y = 0; y < h; ++y) {
++		const uint8_t* row = bits + stride * (size_t)(top_down ? y : h - 1 - y);
++		uint8_t* dst = out + (size_t)y * (size_t)w * 4;
++		for (x = 0; x < w; ++x) {
++			const uint8_t* px = row + (size_t)x * (size_t)(bpp / 8);
++			dst[x * 4 + 0] = px[2];
++			dst[x * 4 + 1] = px[1];
++			dst[x * 4 + 2] = px[0];
++			dst[x * 4 + 3] = bpp == 32 ? px[3] : 255;
++			if (bpp == 32 && px[3] != 0) any_alpha = 1;
++		}
++	}
++	/* 32 bits with an alpha that is all 0: an opaque image that does not use it */
++	if (bpp == 32 && !any_alpha) {
++		for (x = 0; x < w * h; ++x) out[x * 4 + 3] = 255;
++	}
++	*width = w;
++	*height = h;
++	return out;
++}
++
++static uint8_t* rvn_win32_clipboard_get_image(int* width, int* height) {
++	uint8_t* pixels = NULL;
++	HANDLE memory;
++	const UINT png = RegisterClipboardFormatW(L"PNG");
++	if (!OpenClipboard(NULL)) return NULL;
++	/* PNG first (keeps transparency: browsers, the Snipping Tool), else the bitmap */
++	memory = png && IsClipboardFormatAvailable(png) ? GetClipboardData(png) : NULL;
++	if (memory) {
++		const uint8_t* data = (const uint8_t*)GlobalLock(memory);
++		if (data) {
++			pixels = rvn_image_decode(data, (size_t)GlobalSize(memory), width, height);
++			GlobalUnlock(memory);
++		}
++	}
++	if (!pixels) {
++		const UINT formats[2] = { CF_DIBV5, CF_DIB };
++		int i;
++		for (i = 0; i < 2 && !pixels; ++i) {
++			memory = IsClipboardFormatAvailable(formats[i]) ? GetClipboardData(formats[i]) : NULL;
++			if (!memory) continue;
++			{
++				const uint8_t* data = (const uint8_t*)GlobalLock(memory);
++				if (data) {
++					pixels = rvn_win32_dib_to_rgba(data, (size_t)GlobalSize(memory), width, height);
++					GlobalUnlock(memory);
++				}
++			}
++		}
++	}
++	CloseClipboard();
++	return pixels;
++}
++
+ /* ---------------------------------------------------------------------------
+  *  Events
+  * ------------------------------------------------------------------------- */
+@@ -1948,6 +2027,7 @@ const rvn_platform_t* rvn_platform_win32(void) {
+ 		.wake = rvn_win32_wake,
+ 		.clipboard_set = rvn_win32_clipboard_set,
+ 		.clipboard_get = rvn_win32_clipboard_get,
++		.clipboard_get_image = rvn_win32_clipboard_get_image,
+ 		.wait_service = rvn_win32_wait_service,
+ 		.a11y_event = rvn_win32_a11y_event,
+ 		.a11y_announce = rvn_win32_a11y_announce,
+diff --git a/src/platform/cocoa/cocoa_platform.m b/src/platform/cocoa/cocoa_platform.m
+index 07ea66d..2dcf16b 100644
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -1277,6 +1277,26 @@ static char* rvn_cocoa_clipboard_get(void) {
+     if (!value) return NULL;
+     const char* utf8 = [value UTF8String]; return utf8 ? rvn_strdup(utf8) : NULL;
+ }
++uint8_t* rvn_image_decode(const uint8_t* data, size_t size, int* width, int* height);
++/* the clipboard's image: PNG as it is, anything else AppKit reads (TIFF of screenshots, PDF) made PNG first */
++static uint8_t* rvn_cocoa_clipboard_get_image(int* width, int* height) {
++    uint8_t* pixels = NULL;
++    @autoreleasepool {
++        NSPasteboard* board = [NSPasteboard generalPasteboard];
++        NSData* data = [board dataForType:NSPasteboardTypePNG];
++        if (!data) {
++            NSData* tiff = [board dataForType:NSPasteboardTypeTIFF];
++            if (!tiff) {
++                NSImage* image = [[[NSImage alloc] initWithPasteboard:board] autorelease];
++                tiff = image ? [image TIFFRepresentation] : nil;
++            }
++            NSBitmapImageRep* rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
++            data = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] : nil;
++        }
++        if (data && [data length] > 0) pixels = rvn_image_decode((const uint8_t*)[data bytes], (size_t)[data length], width, height);
++    }
++    return pixels;
++}
+ 
+ /* ---------------------------------------------------------------------------
+  *  Accessibility: VoiceOver (NSAccessibility)
+@@ -1619,7 +1639,7 @@ const rvn_platform_t* rvn_platform_cocoa(void) {
+         .tray_set_title = rvn_cocoa_tray_set_title, .tray_get_rect = rvn_cocoa_tray_get_rect,
+         .window_get_native = rvn_cocoa_window_get_native, .child_create = rvn_cocoa_child_create,
+         .child_set_rect = rvn_cocoa_child_set_rect, .pump = rvn_cocoa_pump, .wake = rvn_cocoa_wake,
+-        .clipboard_set = rvn_cocoa_clipboard_set, .clipboard_get = rvn_cocoa_clipboard_get,
++        .clipboard_set = rvn_cocoa_clipboard_set, .clipboard_get = rvn_cocoa_clipboard_get, .clipboard_get_image = rvn_cocoa_clipboard_get_image,
+         .a11y_event = rvn_cocoa_a11y_event, .a11y_announce = rvn_cocoa_a11y_announce,
+         .a11y_active = rvn_cocoa_a11y_active, .a11y_settings = rvn_cocoa_a11y_settings,
+         .accent_color = rvn_cocoa_accent_color, .notify = rvn_cocoa_notify,

@@ -55,8 +55,10 @@
 					<VBox Name="agent.composer" Slot.Fill="1"/>
 				</Border>
 				<HBox Spacing="6">
+					<!-- images dropped or pasted (Mod+V) into the composer: sent with the next message (they take the hint's place) -->
+					<HBox Name="agent.attachments" Spacing="6" Visibility="Collapsed" Slot.Fill="1" Slot.VAlign="Center"/>
 					<Label Name="agent.hint" Class="dim" Slot.VAlign="Center" Slot.Fill="1">Enter to send · Shift+Enter new line · Esc stops</Label>
-					<Button Name="agent.mention" Style="Flat" Tooltip="Mention the current file (@path)">@ file</Button>
+					<Button Name="agent.mention" Style="Flat" Tooltip="Mention a file (@path): the list of the workspace's files, the open ones first. Files dropped here are mentioned too; images are attached">@ file</Button>
 					<Button Name="agent.stop" Style="Flat" Tooltip="Stop the turn (Esc)">Stop</Button>
 					<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>
 				</HBox>

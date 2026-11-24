@@ -86,6 +86,9 @@ endif()
 # other builds use the copy compiled into the executable.
 target_compile_definitions(editor PRIVATE $<$<CONFIG:Debug>:EDITOR_UI_DIR="${CMAKE_CURRENT_SOURCE_DIR}/ui">)
 
+# stb_image_write: third-party code, its warnings are not ours
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/core/png_encode.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
+
 if(MSVC)
 	target_compile_options(editor PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
 else()

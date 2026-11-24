@@ -130,8 +130,16 @@ std::string generic(const fs::path& path) { return path.generic_string(); }
 std::string relative_to(const fs::path& path, const fs::path& root) {
 	if (root.empty()) return generic(path);
 	const std::string p = generic(path), r = generic(root);
-	if (p.size() > r.size() && p.compare(0, r.size(), r) == 0 && p[r.size()] == '/') return p.substr(r.size() + 1);
-	return p;
+	if (p.size() <= r.size() || p[r.size()] != '/') return p;
+#if defined(_WIN32) || defined(__APPLE__)
+	// case-insensitive file systems: "c:/Users/x" is below "C:/users" (Claude reports its cwd its own way)
+	const bool below = std::equal(r.begin(), r.end(), p.begin(), [](char a, char b) {
+		return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+	});
+#else
+	const bool below = p.compare(0, r.size(), r) == 0;
+#endif
+	return below ? p.substr(r.size() + 1) : p;
 }
 
 std::string name_of(std::string_view path) {

@@ -50,6 +50,8 @@ public:
 	bool start();
 	// starts the process when needed (resuming the session), then sends the turn
 	bool send(const std::string& text);
+	// with images (dropped or pasted in the composer): sent as image blocks
+	bool send(const std::string& text, const std::vector<ImageAttachment>& images);
 	void interrupt();
 	void stop();
 	// the answer to an approval block (can_use_tool)

@@ -2,12 +2,14 @@
 
 #include "app/editor_app.hpp"
 #include "app/editor_bridge.hpp"
+#include "claude/attachments.hpp"
 #include "claude/mention_picker.hpp"
 #include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
 #include "core/raven.hpp"
+#include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "git/diff_view.hpp"
@@ -254,6 +256,11 @@ void AgentView::build() {
 	mentions_ = std::make_unique<MentionPicker>(app_, composer_, find_widget(root_, "agent.mentions.box"), find_widget(root_, "agent.mentions"),
 		session_->cwd());
 	Rtext_editor_set_changed_callback(composer_, [](Rid, void* user_data) { static_cast<AgentView*>(user_data)->mentions_->update(); }, this);
+	// files dragged from Explorer / Finder onto the composer or the conversation: images are
+	// attached, other files mentioned (the window's own drop, which opens files, is not used here)
+	attachments_box_ = find_widget(root_, "agent.attachments");
+	Rwidget_set_drop_callback(composer_, &AgentView::on_drop, this);
+	Rwidget_set_drop_callback(chat_->widget(), &AgentView::on_drop, this);
 
 	auto bind = [this](const char* name, int what) {
 		const Rid button = find_widget(root_, name);
@@ -349,6 +356,109 @@ void AgentView::set_composer_text(const std::string& text) {
 	focus_composer();
 }
 
+namespace {
+
+std::string escape_xml_text(std::string_view text) {
+	std::string out;
+	for (const char c : text) {
+		switch (c) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		default: out += c;
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+void AgentView::accept_files(const std::vector<fs::path>& paths) {
+	std::string mentions;
+	for (const fs::path& path : paths) {
+		if (!image_media_type(path).empty()) {
+			std::string error;
+			if (auto image = image_from_file(path, error)) attachments_.push_back(std::move(*image));
+			else app_.toast().show(Toast::Kind::Error, error);
+			continue;
+		}
+		mentions += mention_for(path, session_->cwd());
+	}
+	if (!mentions.empty()) insert_mention(mentions);
+	show_attachments();
+	focus_composer();
+}
+
+bool AgentView::paste_image() {
+	const char* text = Rclipboard_get_text();
+	if (text && *text) return false; // text wins (a file copied in Explorer / Finder also carries its icon)
+	int width = 0, height = 0;
+	const unsigned char* pixels = Rclipboard_get_image(&width, &height);
+	if (!pixels) return false;
+	std::string error;
+	auto image = image_from_rgba(pixels, width, height, std::format("pasted-{}.png", attachments_.size() + 1), error);
+	if (!image) {
+		app_.toast().show(Toast::Kind::Error, error);
+		return true;
+	}
+	attachments_.push_back(std::move(*image));
+	show_attachments();
+	return true;
+}
+
+void AgentView::show_attachments() {
+	if (attachments_box_ == R_INVALID_ID) return;
+	Rwidget_clear_children(attachments_box_);
+	attachment_buttons_.clear();
+	for (const ImageAttachment& image : attachments_) {
+		const double kb = static_cast<double>(image.data.size()) / 1024.0;
+		const std::string size = kb >= 1024.0 ? std::format("{:.1f} MB", kb / 1024.0) : std::format("{:.0f} KB", kb);
+		const std::string dims = image.width > 0 ? std::format(" · {}×{}", image.width, image.height) : std::string();
+		const std::string xml = std::format(
+			R"xml(<Border Class="plate" Padding="6,0,0,0" Tooltip="Sent with the next message">
+				<HBox Spacing="6">
+					<Label Class="t-violet" FontSize="11" Slot.VAlign="Center">IMG</Label>
+					<Label FontSize="12" Slot.VAlign="Center" Wrap="false">{}</Label>
+					<Label Class="dim" FontSize="11" Slot.VAlign="Center" Wrap="false">{}{}</Label>
+					<Button Name="remove" Style="Flat" Tooltip="Remove">×</Button>
+				</HBox>
+			</Border>)xml",
+			escape_xml_text(image.name), size, dims);
+		const Rid chip = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (chip == R_INVALID_ID) continue;
+		Rwidget_add_child(attachments_box_, chip);
+		const Rid remove = find_widget(chip, "remove");
+		attachment_buttons_.push_back(remove);
+		Rbutton_set_clicked_callback(remove, &AgentView::on_attachment_removed, this);
+	}
+	set_visible(attachments_box_, !attachments_.empty());
+	set_visible(find_widget(root_, "agent.hint"), attachments_.empty());
+}
+
+void AgentView::on_attachment_removed(Rid button, void* user_data) {
+	auto* self = static_cast<AgentView*>(user_data);
+	const auto it = std::find(self->attachment_buttons_.begin(), self->attachment_buttons_.end(), button);
+	if (it == self->attachment_buttons_.end()) return;
+	const auto index = static_cast<size_t>(it - self->attachment_buttons_.begin());
+	if (index < self->attachments_.size()) self->attachments_.erase(self->attachments_.begin() + static_cast<std::ptrdiff_t>(index));
+	// the chips are rebuilt after this click has returned (the button is one of them)
+	std::weak_ptr<bool> alive = self->alive_;
+	post_ui([self, alive] {
+		if (const auto a = alive.lock(); a && *a) self->show_attachments();
+	});
+}
+
+int AgentView::on_drop(Rid, const RDropEvent* event, void* user_data) {
+	auto* self = static_cast<AgentView*>(user_data);
+	if (event->path_count <= 0) return R_FALSE; // text and drags inside the editor: not here
+	if (event->phase != R_DROP_DROPPED) return R_TRUE;
+	std::vector<fs::path> paths;
+	for (int i = 0; i < event->path_count; ++i) paths.emplace_back(event->paths[i]); // UTF-8 (the process code page on Windows)
+	self->accept_files(paths);
+	return R_TRUE;
+}
+
 void AgentView::insert_mention(const std::string& text) {
 	if (composer_ == R_INVALID_ID) return;
 	const char* current = Rtext_editor_get_text(composer_);
@@ -406,12 +516,14 @@ void AgentView::send() {
 	if (composer_ == R_INVALID_ID) return;
 	const char* raw = Rtext_editor_get_text(composer_);
 	const std::string text = trim(raw ? raw : "");
-	if (text.empty()) return;
+	if (text.empty() && attachments_.empty()) return;
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) {
 		// Claude Code queues a message sent mid-turn; say so
 		app_.status("Claude is busy: the message is queued for after this turn.");
 	}
-	if (!session_->send(text)) return;
+	if (!session_->send(text, attachments_)) return;
+	attachments_.clear();
+	show_attachments();
 	Rtext_editor_set_text(composer_, "");
 	if (chat_) chat_->scroll_to_bottom();
 	sync_record();
@@ -424,6 +536,13 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 	if (event->type != R_EVENT_KEY_DOWN) return R_FALSE;
 	if (self->mentions_ && self->mentions_->handle_key(*event)) return R_TRUE; // the @file list first
 	const bool shift = (event->modifiers & R_MOD_SHIFT) != 0;
+#ifdef __APPLE__
+	constexpr Ruint kPasteMod = R_MOD_SUPER;
+#else
+	constexpr Ruint kPasteMod = R_MOD_CTRL;
+#endif
+	// Mod+V with an image on the clipboard (a screenshot): attached; text pastes as always
+	if (event->key == R_KEY_V && (event->modifiers & (kPasteMod | R_MOD_SHIFT | R_MOD_ALT)) == kPasteMod && self->paste_image()) return R_TRUE;
 	if ((event->key == R_KEY_ENTER || event->key == R_KEY_KP_ENTER) && !shift && !Rtext_editor_is_completing(self->composer_)) {
 		self->send();
 		return R_TRUE;
@@ -532,11 +651,9 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kSend: self->send(); break;
 	case kStop: self->session_->interrupt(); break;
 	case kMention:
-		if (Document* doc = self->app_.docs().current(); doc && !doc->untitled()) {
-			std::string rel = files::relative_to(doc->path(), self->session_->cwd());
-			if (rel.empty() || rel.starts_with("..")) rel = files::generic(doc->path());
-			self->insert_mention("@" + rel + " ");
-		}
+		// "@" at the end of the message: the list of files opens (the open ones first)
+		self->insert_mention("@");
+		if (self->mentions_) self->mentions_->update();
 		break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;

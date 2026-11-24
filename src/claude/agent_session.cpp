@@ -188,12 +188,17 @@ void AgentSession::handle(std::string_view text) {
 	}
 }
 
-bool AgentSession::send(const std::string& text) {
-	if (text.empty()) return false;
+bool AgentSession::send(const std::string& text) { return send(text, {}); }
+
+bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images) {
+	if (text.empty() && images.empty()) return false;
 	if (!running() && !start()) return false;
-	conversation_.add_user(text);
+	// the chat shows the images as a line each under the text
+	std::string shown = text;
+	for (const ImageAttachment& image : images) shown += (shown.empty() ? "" : "\n") + std::string("[image: ") + image.name + "]";
+	conversation_.add_user(shown);
 	conversation_.activity().begin_turn();
-	write(user_message_line(text));
+	write(user_message_line(text, images));
 	set_state(State::Working);
 	if (on_changed) on_changed();
 	return true;

@@ -83,6 +83,8 @@ public:
 	void load_transcript(const fs::path& jsonl);
 	// "@path " typed into the composer
 	void insert_mention(const std::string& text);
+	// files dropped on the composer or the chat (and EDITOR_RUN drop:): images attached, others mentioned
+	void accept_files(const std::vector<fs::path>& paths);
 	// replaces what the composer holds (not sent), and gives it the keyboard
 	void set_composer_text(const std::string& text);
 	// only the change groups of these folders (an external panel's selected item); empty: all
@@ -149,6 +151,11 @@ private:
 
 	static void on_clicked(Rid button, void* user_data);
 	static int on_composer_event(Rid editor, const REvent* event, void* user_data);
+	static int on_drop(Rid target, const RDropEvent* event, void* user_data);
+	static void on_attachment_removed(Rid button, void* user_data);
+	// images go with the next message (chips above the composer); other files become "@path "
+	void show_attachments();
+	bool paste_image();
 	static void on_root_destroyed(Rid widget, void* user_data);
 	static void on_menu_item(Rid item, void* user_data);
 
@@ -158,6 +165,9 @@ private:
 	std::unique_ptr<AgentSession> session_;
 	std::unique_ptr<ChatView> chat_;
 	std::unique_ptr<MentionPicker> mentions_;
+	std::vector<ImageAttachment> attachments_;
+	std::vector<Rid> attachment_buttons_; // their × buttons, in the same order
+	Rid attachments_box_ = R_INVALID_ID;
 	Rid root_ = R_INVALID_ID, composer_ = R_INVALID_ID;
 	Rid title_ = R_INVALID_ID, cwd_label_ = R_INVALID_ID, state_ = R_INVALID_ID, state_box_ = R_INVALID_ID;
 	Rid model_button_ = R_INVALID_ID, mode_button_ = R_INVALID_ID, send_button_ = R_INVALID_ID, stop_button_ = R_INVALID_ID;

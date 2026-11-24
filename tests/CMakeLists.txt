@@ -13,6 +13,8 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/session_workspace.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
@@ -27,6 +29,7 @@ endif()
 if(MSVC)
 	target_compile_options(editor_unit_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
+set_source_files_properties(${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 add_test(NAME unit_core COMMAND editor_unit_tests)
 # Claude's MCP tools: the protocol against a fake editor, the IPC channel for real
 add_executable(editor_mcp_tests

@@ -478,6 +478,15 @@ void ClaudeSessions::stop_selected() {
 	refresh_list();
 }
 
+void ClaudeSessions::drop_files(const std::vector<fs::path>& paths) {
+	for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
+		if ((*it)->valid() && (*it)->in_panes()) {
+			(*it)->accept_files(paths);
+			return;
+		}
+	}
+}
+
 void ClaudeSessions::refit() {
 	for (const auto& v : views_) {
 		if (v->valid() && v->in_panes()) v->refit();

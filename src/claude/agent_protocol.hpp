@@ -17,6 +17,7 @@
 #pragma once
 
 #include "claude/activity.hpp"
+#include "claude/attachments.hpp"
 #include "core/json.hpp"
 
 #include <cstdint>
@@ -132,6 +133,8 @@ private:
 
 // ---- lines the host writes on stdin ----
 std::string user_message_line(std::string_view text);
+// with images: content blocks, the images first, then the text
+std::string user_message_line(std::string_view text, const std::vector<ImageAttachment>& images);
 std::string control_request_line(std::string_view request_id, Json request);
 // the answer to can_use_tool
 std::string permission_response_line(std::string_view request_id, bool allow, std::string_view input_json,

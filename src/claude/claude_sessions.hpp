@@ -164,6 +164,10 @@ private:
 	void save() const;
 	void scan_history();
 	claude::AgentView* view_of(const std::string& key);
+public:
+	// tests (EDITOR_RUN drop:path): files dropped on the agent tab in front
+	void drop_files(const std::vector<fs::path>& paths);
+private:
 	claude::AgentView* open_view(claude::SessionRecord& record, bool start);
 	void close_view(const std::string& key);
 	void toggle();

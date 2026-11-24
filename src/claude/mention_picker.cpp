@@ -103,7 +103,11 @@ void MentionPicker::fill(const std::string& query) {
 	// below it ("api/" with several roots, "apps/web/" for a project of a monorepo)
 	std::string prefix;
 	const int cwd_root = cwd_.empty() ? -1 : ws.roots().root_of(cwd_);
-	if (cwd_root >= 0) {
+	// the session runs outside the workspace's folders (Claude in ~/dev, the workspace one repo
+	// below it; another checkout): relative paths would point elsewhere, absolute ones never do
+	const bool absolute = !cwd_.empty() && cwd_root < 0;
+	if (absolute) prefix = "\x01"; // no workspace path starts with it: the list is rebuilt when this changes
+	else if (cwd_root >= 0) {
 		prefix = ws.relative(cwd_);
 		if (!ws.roots().multi() && files::same_path(cwd_, root)) prefix.clear();
 		else prefix += '/';
@@ -115,6 +119,10 @@ void MentionPicker::fill(const std::string& query) {
 		list->reserve(entries.size());
 		for (const IndexEntry& e : entries) {
 			if (e.root < 0) continue; // the Claude group's projects: below, always
+			if (absolute) {
+				list->push_back(files::generic(ws.absolute(e.path)) + (e.is_dir ? "/" : ""));
+				continue;
+			}
 			if (!prefix.empty() && (e.path.size() <= prefix.size() || e.path.compare(0, prefix.size(), prefix) != 0)) continue;
 			std::string rel = e.path.substr(prefix.size());
 			if (e.is_dir) rel += '/';

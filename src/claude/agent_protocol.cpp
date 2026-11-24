@@ -436,6 +436,20 @@ std::string user_message_line(std::string_view text) {
 	return line.dump() + "\n";
 }
 
+std::string user_message_line(std::string_view text, const std::vector<ImageAttachment>& images) {
+	if (images.empty()) return user_message_line(text);
+	Json content = Json::array();
+	for (const ImageAttachment& image : images) {
+		Json source = Json::object({ { "type", "base64" }, { "media_type", Json(image.media_type) }, { "data", Json(base64(image.data)) } });
+		content.push(Json::object({ { "type", "image" }, { "source", std::move(source) } }));
+	}
+	if (!text.empty()) content.push(Json::object({ { "type", "text" }, { "text", Json(text) } }));
+	Json line = Json::object({ { "type", "user" },
+		{ "message", Json::object({ { "role", "user" }, { "content", std::move(content) } }) },
+		{ "parent_tool_use_id", Json() } });
+	return line.dump() + "\n";
+}
+
 std::string control_request_line(std::string_view request_id, Json request) {
 	Json line = Json::object({ { "type", "control_request" }, { "request_id", Json(request_id) }, { "request", std::move(request) } });
 	return line.dump() + "\n";
