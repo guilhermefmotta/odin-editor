@@ -125,6 +125,9 @@ public:
 	void open_touched(const WorkingProject& project, const std::string& path);
 	// PLACES: the Changes of the agent tabs show this place (its session's tab comes forward)
 	void select_place(const WorkingProject& project);
+	// PLACES' first row: the session's folder (the workspace's in a folder's workspace), everything
+	void select_all_places();
+	std::string all_places_label();
 	const fs::path& selected_place() const { return selected_place_; }
 	bool selected_outside() const { return selected_outside_; }
 
@@ -191,6 +194,10 @@ private:
 	std::vector<WorkingProject> working_;
 	fs::path selected_place_;
 	bool selected_outside_ = false;
+	std::string scope_restored_for_; // the workspace / session whose saved PLACES choice was applied
+	std::string scope_owner() const; // what the PLACES choice is saved for: the session, else the workspace
+	void apply_place(const fs::path& root, bool outside, bool save);
+	void restore_place();
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	std::map<std::string, AgentStatus> statuses_;
 	mutable std::map<std::string, std::vector<ReviewMark>> reviews_; // loaded on first use, saved per session

@@ -91,6 +91,15 @@ public:
 	// for search UIs when nothing is included
 	static constexpr const char* kNothingSearched = "No folders included in search: check \"Search\" in the Explorer";
 
+	// The explorer's PLACES: the tree, quick open and search in files limited to one folder
+	// (a root, a folder inside one, or a Claude project outside them); empty: everything.
+	void set_place_scope(const fs::path& folder);
+	const fs::path& place_scope() const { return place_scope_; }
+	// the scope as an index path: "" everything, "api" (a root of several), "/abs/worktree" (outside the roots)
+	const std::string& place_scope_key() const { return place_scope_key_; }
+	bool in_place_scope(const IndexEntry& e) const { return place_in_scope(place_scope_key_, e.path); }
+	static bool place_in_scope(std::string_view key, std::string_view path) { return ed::place_in_scope(key, path); }
+
 	// after the workspace changed (another project, or a root added / removed);
 	// switched: another project (the tabs were replaced)
 	void on_changed(std::function<void(bool switched)> listener) { changed_listeners_.push_back(std::move(listener)); }
@@ -103,6 +112,8 @@ public:
 	size_t max_entries() const;
 	// folders and files, breadth-first (each folder: folders before files); skipped folders not descended
 	const std::vector<IndexEntry>& entries() const { return entries_; }
+	// changes when entries() is replaced, not when it grows (a new buffer can reuse the old address)
+	uint64_t index_revision() const { return index_revision_; }
 	// the files searched (quick open, search in files): the scopes checked in the explorer
 	const std::vector<const IndexEntry*>& files() const { return files_; }
 	void on_indexed(std::function<void()> listener) { listeners_.push_back(std::move(listener)); }
@@ -127,6 +138,9 @@ private:
 	std::string context_label_;
 	fs::path last_project_;
 	std::vector<fs::path> claude_roots_;
+	fs::path place_scope_;
+	std::string place_scope_key_;
+	uint64_t index_revision_ = 0;
 	std::array<bool, static_cast<size_t>(Scope::Count)> searched_{ true, false };
 	void rebuild_files(); // files() from entries() and the scopes searched
 	void append_files(size_t first); // files() of the entries from `first` on

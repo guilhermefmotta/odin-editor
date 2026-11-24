@@ -8,6 +8,7 @@
 #include "app/status_bar.hpp"
 #include "core/command_registry.hpp"
 #include "core/files.hpp"
+#include "core/json.hpp"
 #include "core/process.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -1079,17 +1080,75 @@ void ClaudeSessions::update_working() {
 	}
 	app_.workspace().set_claude_roots(std::move(extra));
 	app_.explorer().refresh_claude();
+	restore_place();
 }
 
-void ClaudeSessions::select_place(const WorkingProject& project) {
-	selected_place_ = project.root;
-	selected_outside_ = project.root.empty();
+namespace {
+// PLACES' choice per session / workspace: <config>/place-scope.json {"<owner>": "<folder>"}
+fs::path place_scope_file() { return files::config_dir() / "place-scope.json"; }
+
+Json read_place_scopes() {
+	std::string text;
+	if (files::read(place_scope_file(), text)) {
+		if (auto v = Json::parse(text); v && v->is_object()) return std::move(*v);
+	}
+	return Json::object();
+}
+} // namespace
+
+std::string ClaudeSessions::scope_owner() const {
+	if (!context_key_.empty()) return "session:" + context_key_;
+	return "workspace:" + files::generic(app_.workspace().key());
+}
+
+void ClaudeSessions::apply_place(const fs::path& root, bool outside, bool save) {
+	selected_place_ = root;
+	selected_outside_ = outside;
 	for (auto& v : views_) {
 		if (v->valid()) v->select_place(selected_place_, selected_outside_);
 	}
+	// the tree, quick open and search in files follow the place ("Outside git": everything)
+	app_.workspace().set_place_scope(outside ? fs::path() : root);
+	if (save && !app_.workspace().roots().empty()) {
+		Json all = read_place_scopes();
+		all.set(scope_owner(), Json(files::generic(outside ? fs::path() : root)));
+		files::write(place_scope_file(), all.dump() + "\n");
+	}
+	app_.explorer().rebuild();
+}
+
+void ClaudeSessions::select_place(const WorkingProject& project) {
+	apply_place(project.root, project.root.empty(), true);
 	// the tab of the session that works there comes forward, with its Changes on that place
 	if (claude::AgentView* v = view_of(project.session); v && v->valid()) v->show();
-	app_.explorer().refresh_claude();
+}
+
+void ClaudeSessions::select_all_places() { apply_place({}, false, true); }
+
+std::string ClaudeSessions::all_places_label() {
+	if (const SessionRecord* r = context_key_.empty() ? nullptr : record(context_key_)) {
+		const fs::path where = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
+		if (!where.filename().empty()) return where.filename().string();
+	}
+	return app_.workspace().display_name();
+}
+
+// the place chosen last time in this session / workspace, once its places are known
+void ClaudeSessions::restore_place() {
+	const std::string owner = scope_owner();
+	if (owner == scope_restored_for_ || working_.empty()) return;
+	scope_restored_for_ = owner;
+	const std::string saved = read_place_scopes()[owner].as_string();
+	if (saved.empty()) {
+		if (!selected_place_.empty()) apply_place({}, false, false);
+		return;
+	}
+	for (const WorkingProject& w : working_) {
+		if (!w.root.empty() && files::same_path(w.root, fs::path(saved))) {
+			apply_place(w.root, false, false);
+			return;
+		}
+	}
 }
 
 std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t max) const {

@@ -222,6 +222,7 @@ private:
 	// the place Changes shows (PLACES in the explorer, else the session's own); "" = its own
 	fs::path selected_place_;
 	bool selected_outside_ = false; // "Outside git" picked
+	bool places_all_ = true;        // PLACES' "all" row picked: every group shown
 	std::string tab_title() const;
 	// "✦ " idle, "◆ " asking, "● " working (and "⧉2 " agents running): the tab says what the session does
 	std::string tab_mark() const;

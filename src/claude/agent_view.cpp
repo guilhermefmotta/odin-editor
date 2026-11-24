@@ -1296,7 +1296,7 @@ void AgentView::update_files() {
 	};
 	size_t scoped_out = 0;
 	// one place at a time unless "all": the one picked in PLACES, else the session's own, else the first
-	const bool all = show_all_places() || !scope_filter_.empty();
+	const bool all = show_all_places() || places_all_ || !scope_filter_.empty();
 	set_class(all_button_, "active", show_all_places());
 	const size_t picked = all ? groups_.size() : picked_group();
 	size_t other_places = 0;
@@ -1457,9 +1457,11 @@ size_t AgentView::picked_group() const {
 }
 
 void AgentView::select_place(const fs::path& root, bool outside) {
-	if (files::same_path(root, selected_place_) && outside == selected_outside_) return;
+	if (files::same_path(root, selected_place_) && outside == selected_outside_ && places_all_ == (root.empty() && !outside)) return;
 	selected_place_ = root;
 	selected_outside_ = outside;
+	// PLACES' "all" row: every group
+	places_all_ = root.empty() && !outside;
 	update_files();
 }
 

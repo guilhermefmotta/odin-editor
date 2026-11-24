@@ -143,6 +143,7 @@ void Workspace::apply_index(std::vector<IndexEntry> entries, bool replace, bool 
 			replace ? "whole index" : "first batch");
 	}
 	if (replace) {
+		++index_revision_;
 		entries_ = std::move(entries);
 		showing_cache_ = indexing_;
 		// later batches append without moving what files_ points to
@@ -175,10 +176,21 @@ void Workspace::rebuild_files() {
 
 void Workspace::append_files(size_t first) {
 	const bool folders = searched(Scope::Folders), claude = searched(Scope::Claude);
+	// a place chosen in PLACES: that place, whatever the scopes (it was chosen to be looked in)
+	const bool scoped = !place_scope_key_.empty();
 	for (size_t i = first; i < entries_.size(); ++i) {
 		const IndexEntry& e = entries_[i];
-		if (!e.is_dir && (e.root >= 0 ? folders : claude)) files_.push_back(&e);
+		if (e.is_dir) continue;
+		if (scoped ? in_place_scope(e) : (e.root >= 0 ? folders : claude)) files_.push_back(&e);
 	}
+}
+
+void Workspace::set_place_scope(const fs::path& folder) {
+	std::string key = ed::place_scope_key(roots_, folder);
+	if (key == place_scope_key_ && files::same_path(folder, place_scope_)) return;
+	place_scope_ = folder;
+	place_scope_key_ = std::move(key);
+	rebuild_files(); // a filter of the index: no rescan
 }
 
 void Workspace::set_searched(Scope scope, bool included) {
@@ -369,6 +381,9 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	}
 	roots_ = std::move(roots);
 	file_ = std::move(file);
+	// the place chosen in PLACES: another project starts with everything; a root added keeps it
+	if (project_change) place_scope_.clear();
+	place_scope_key_ = ed::place_scope_key(roots_, place_scope_);
 	// the workspace's own editor.toml (of its first folder) goes over the user's
 	std::error_code error;
 	if (fs::exists(folder() / "editor.toml", error)) {
@@ -379,6 +394,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	++generation_; // a scan of the old roots is dropped
 	generation_alive_->store(generation_);
 	entries_.clear();
+	++index_revision_;
 	files_.clear();
 	app_.explorer().rebuild();
 	reindex();

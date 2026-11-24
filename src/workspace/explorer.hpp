@@ -63,6 +63,7 @@ public:
 private:
 	class WorkspaceSource;
 	enum Section { kFiles, kPlaces, kAi, kOutline, kSections };
+	static constexpr size_t kAllPlaces = static_cast<size_t>(-1); // PLACES' "(all)" row
 	struct SectionUi {
 		const char* id;    // "files", "ai", "outline"
 		const char* title; // "FILE EXPLORER"
@@ -120,7 +121,7 @@ private:
 	float places_outer_width_ = 0.0f;
 	std::array<SectionUi, kSections> sections_{ {
 		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
-		{ "places", "TOUCHED", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
+		{ "places", "PLACES", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
 		{ "ai", "AI SESSIONS" },
 		{ "outline", "OUTLINE / SYMBOLS" },
 	} };

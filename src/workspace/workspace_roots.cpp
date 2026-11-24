@@ -188,4 +188,13 @@ std::string WorkspaceFile::to_text(const fs::path& base) const {
 
 bool WorkspaceFile::save(const fs::path& file) const { return files::write(file, to_text(file.parent_path())); }
 
+std::string place_scope_key(const WorkspaceRoots& roots, const fs::path& folder) {
+	if (folder.empty()) return {};
+	if (roots.root_of(folder) >= 0) {
+		if (!roots.multi() && files::same_path(folder, roots.primary())) return {};
+		return roots.relative(folder);
+	}
+	return files::generic(folder); // a Claude project: its entries have absolute paths
+}
+
 } // namespace ed

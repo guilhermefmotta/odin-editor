@@ -59,21 +59,25 @@ public:
 		profile::Scope t("explorer.index");
 		const auto& entries = app_.workspace().entries();
 		size_t first = indexed_;
-		if (force || entries.data() != indexed_data_ || entries.size() < indexed_) {
+		const uint64_t revision = app_.workspace().index_revision();
+		if (force || revision != indexed_revision_ || entries.data() != indexed_data_ || entries.size() < indexed_) {
 			children_.clear();
 			first = 0;
 		}
 		for (size_t i = first; i < entries.size(); ++i) {
 			const IndexEntry& e = entries[i];
-			if (e.root >= 0) children_[parent_of(e.path)].push_back(static_cast<int>(i));
+			// Claude's projects too (absolute paths): never under "", shown when one is the place chosen
+			children_[parent_of(e.path)].push_back(static_cast<int>(i));
 		}
 		indexed_data_ = entries.data();
 		indexed_ = entries.size();
+		indexed_revision_ = revision;
 	}
 
 	std::vector<TreeRow> roots() override {
 		if (!explorer_.filter_text_.empty()) return filtered();
-		return children_of("");
+		// a place chosen in PLACES: its folder's content
+		return children_of(app_.workspace().place_scope_key());
 	}
 	std::vector<TreeRow> children(const TreeRow& parent) override { return children_of(parent.key); }
 
@@ -135,9 +139,12 @@ private:
 		size_t matches = 0;
 		for (const IndexEntry& entry : app_.workspace().entries()) {
 			const IndexEntry* e = &entry; // every file of the folders, searched or not
-			if (e->is_dir || e->root < 0 || !contains_ci(e->path, explorer_.filter_text_)) continue;
+			const std::string& scope = app_.workspace().place_scope_key();
+			if (e->is_dir || (e->root < 0 && scope.empty()) || !Workspace::place_in_scope(scope, e->path) ||
+				!contains_ci(e->path, explorer_.filter_text_))
+				continue;
 			std::vector<TreeRow>* level = &top;
-			size_t start = 0;
+			size_t start = scope.empty() ? 0 : scope.size() + 1; // the folders below the place
 			for (size_t slash; (slash = e->path.find('/', start)) != std::string::npos; start = slash + 1) {
 				const std::string so_far = e->path.substr(0, slash);
 				auto it = std::find_if(level->begin(), level->end(), [&](const TreeRow& r) { return r.key == so_far; });
@@ -166,6 +173,7 @@ private:
 	const Explorer& explorer_;
 	std::unordered_map<std::string, std::vector<int>> children_;
 	const IndexEntry* indexed_data_ = nullptr;
+	uint64_t indexed_revision_ = UINT64_MAX;
 	size_t indexed_ = 0;
 };
 
@@ -388,7 +396,8 @@ void Explorer::update_headers() {
 	bool any_open = false;
 	for (int i = 0; i < kSections; ++i) {
 		SectionUi& s = sections_[static_cast<size_t>(i)];
-		const bool hidden = (i == kAi || i == kPlaces) && !ai_enabled;
+		// PLACES: only with two places or more (one is the tree itself)
+		const bool hidden = ((i == kAi || i == kPlaces) && !ai_enabled) || (i == kPlaces && places_count_ < 2);
 		const bool open = !hidden && !s.collapsed;
 		any_open = any_open || open;
 		set_visible(s.pane, open);
@@ -646,6 +655,28 @@ void Explorer::refresh_places() {
 	const float detail_width = lw > 0 ? std::max(60.0f, lw - 16.0f - measure10("0/00 reviewed") - 40.0f) : 220.0f;
 	const fs::path& selected = app_.claude().selected_place();
 	const bool outside_selected = app_.claude().selected_outside();
+	// the first row: everything (the session's folder), the tree's default
+	if (places_count_ >= 2) {
+		int added = 0, removed = 0;
+		for (const auto& p : projects) {
+			added += p.added;
+			removed += p.removed;
+		}
+		const bool all_active = selected.empty() && !outside_selected;
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Class="{}" Tooltip="Every place: the tree, Changes, quick open and search over all of them"><HBox Spacing="6" Slot.Padding="2,2">
+				<Label Class="dim" FontSize="11" Slot.VAlign="Center" MinWidth="10">◉</Label>
+				<Label FontSize="12" Wrap="false" Slot.VAlign="Center">{}</Label>
+				<Label Class="dim" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">all</Label>
+				<Label Class="dim" FontSize="10" Slot.VAlign="Center">+{} −{}</Label>
+			</HBox></Button>)",
+			all_active ? "active" : "", escape_xml(app_.claude().all_places_label()), added, removed);
+		if (const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size()); row != R_INVALID_ID) {
+			Rwidget_add_child(places_list_, row);
+			place_bindings_.push_back({ this, kAllPlaces, {} });
+			Rbutton_set_clicked_callback(row, &Explorer::on_place_clicked, &place_bindings_.back());
+		}
+	}
 	for (size_t i = 0; i < projects.size(); ++i) {
 		const auto& p = projects[i];
 		const bool outside = p.root.empty();
@@ -797,6 +828,10 @@ void Explorer::on_place_clicked(Rid, void* user_data) {
 	const size_t index = b->index;
 	// the rows are rebuilt by the selection: next frame
 	post_ui([self, index] {
+		if (index == kAllPlaces) {
+			self->app_.claude().select_all_places();
+			return;
+		}
 		const auto& list = self->app_.claude().working_projects();
 		if (index < list.size()) self->app_.claude().select_place(list[index]);
 	});

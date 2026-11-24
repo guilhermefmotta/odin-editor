@@ -80,4 +80,12 @@ struct WorkspaceFile {
 	bool save(const fs::path& file) const;
 };
 
+// The explorer's PLACES scope as an index path: "" (everything, or the only root itself), the
+// shown path of a root / a folder inside one, or the absolute '/' path of a folder outside the roots.
+std::string place_scope_key(const WorkspaceRoots& roots, const fs::path& folder);
+// an index path in that scope: the folder itself or below it (never a sibling sharing its prefix)
+inline bool place_in_scope(std::string_view key, std::string_view path) {
+	return key.empty() || path == key || (path.size() > key.size() && path.compare(0, key.size(), key) == 0 && path[key.size()] == '/');
+}
+
 } // namespace ed
