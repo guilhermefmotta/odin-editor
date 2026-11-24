@@ -463,8 +463,9 @@ void AgentView::on_attachment_removed(Rid button, void* user_data) {
 
 int AgentView::on_drop(Rid, const RDropEvent* event, void* user_data) {
 	auto* self = static_cast<AgentView*>(user_data);
-	// a drag inside the editor (a tab, a tree row): not here
-	if (event->drag_type != nullptr || event->drag_source != R_INVALID_ID) return R_FALSE;
+	// a drag inside the editor (a tab, a tree row) has a type: not here. (drag_source is 0, not
+	// R_INVALID_ID, in a drop from another application: it tells nothing)
+	if (event->drag_type != nullptr) return R_FALSE;
 	// while a drag from another application moves, the system gives no paths yet (macOS,
 	// Windows): taking it here is what lets the drop come at all
 	if (event->phase != R_DROP_DROPPED) return R_TRUE;

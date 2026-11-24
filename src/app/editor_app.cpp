@@ -227,6 +227,19 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
 			else if (command.starts_with("drop:")) claude_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
+			else if (command.starts_with("osdrop:")) {
+				// osdrop:x:y:path — a drop from another application, through the window as the system sends it
+				const std::string arg(command.substr(7));
+				const size_t a = arg.find(':'), b = a == std::string::npos ? a : arg.find(':', a + 1);
+				if (b != std::string::npos) {
+					const float x = std::stof(arg.substr(0, a)), y = std::stof(arg.substr(a + 1, b - a - 1));
+					const std::string path = arg.substr(b + 1);
+					const char* paths[] = { path.c_str() };
+					const int over = Rwindow_inject_drag(window_, x, y, R_TRUE);
+					const int taken = Rwindow_inject_drop(window_, x, y, paths, 1, nullptr);
+					std::fprintf(stderr, "osdrop %.0f,%.0f drag=%d drop=%d\n", x, y, over, taken);
+				}
+			}
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
 			else if (command == "right") { // a right click where the pointer is
