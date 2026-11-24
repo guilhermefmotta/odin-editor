@@ -733,6 +733,10 @@ void test_review(const ed::fs::path& dir) {
 	CHECK(release.label.starts_with("origin/release/1.10.0"));
 	CHECK(git_in(repo, { "diff", "--numstat", base.commit }) == "3\t0\tb.txt");
 	CHECK(choose_review_base(repo, { "origin/nope" }).commit.empty());
+	// on the base branch itself, everything pushed: no base (the session's start is used instead)
+	git_in(repo, { "checkout", "-q", "-b", "dev-local", c2 });
+	CHECK(choose_review_base(repo, { "origin/develop", "origin/release/*" }).commit.empty());
+	git_in(repo, { "checkout", "-q", "fix/CLOUD-48434" });
 	// untracked: a nested worktree and dependencies are not files of the repository
 	git_in(repo, { "worktree", "add", "-q", "worktrees/x", "-b", "wt" });
 	ed::fs::create_directories(repo / "worktrees" / "x" / "node_modules");

@@ -842,6 +842,9 @@ ReviewBase choose_review_base(const fs::path& root, const std::vector<std::strin
 		// the closest base: the fewest commits from it to HEAD
 		const ProcessResult count = Process::run({ "git", "rev-list", "--count", base + "..HEAD" }, root);
 		const int distance = std::atoi(first_line(count.out).c_str());
+		// HEAD is the base itself (on main, everything pushed): no base, the caller compares with
+		// where HEAD was when the session started, so its commits still show
+		if (distance == 0) return ReviewBase{};
 		if (best_distance < 0 || distance < best_distance) {
 			best_distance = distance;
 			best.commit = base;

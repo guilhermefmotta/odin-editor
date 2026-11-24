@@ -740,7 +740,8 @@ void AgentView::refresh_changes() {
 				const ProcessResult r = Process::run({ "git", "rev-parse", "--verify", "-q", rev + "^{commit}" }, root);
 				return r.started && r.exit_code == 0;
 			};
-			if (!base.empty() && exists(base)) return base;
+			// "HEAD" is no recorded base: it moves with every commit (a commit would hide the work)
+			if (!base.empty() && base != "HEAD" && exists(base)) return base;
 			if (started > 0) {
 				std::string before = trimmed(Process::run({ "git", "rev-list", "-1", std::format("--before=@{}", started), "HEAD" }, root).out);
 				if (!before.empty()) return before;
