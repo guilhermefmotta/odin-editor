@@ -112,6 +112,8 @@ private:
 	size_t places_count_ = 0, sessions_count_ = 0, touched_count_ = 0;
 	std::deque<RowBinding> file_bindings_; // TOUCHED file rows: the place, the file's path
 	float places_width_ = 0.0f; // the width the PLACES labels were fitted to
+	// the sidebar's width at the last rebuild: refit() rebuilds only when the sidebar is resized
+	float places_outer_width_ = 0.0f;
 	std::array<SectionUi, kSections> sections_{ {
 		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
 		{ "places", "TOUCHED", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },

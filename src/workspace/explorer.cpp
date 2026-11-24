@@ -634,6 +634,10 @@ void Explorer::refresh_places() {
 	float lx = 0, ly = 0, lw = 0, lh = 0;
 	Rwidget_get_rect(places_list_, &lx, &ly, &lw, &lh);
 	places_width_ = lw;
+	{
+		float sx = 0, sy = 0, sh = 0;
+		Rwidget_get_rect(splitter_, &sx, &sy, &places_outer_width_, &sh);
+	}
 	auto measure10 = [](std::string_view text) {
 		float w = 0, h = 0;
 		Rfont_measure_text(Rfont_get_default(), 10.0f, std::string(text).c_str(), &w, &h);
@@ -766,9 +770,11 @@ void Explorer::on_touched_file_clicked(Rid, void* user_data) {
 
 void Explorer::refit() {
 	if (places_list_ == R_INVALID_ID || places_count_ == 0) return;
+	// the sidebar's width, not the list's: the list's changes with its scroll bar, which a
+	// rebuild shows or hides (a rebuild every frame, a busy CPU)
 	float x = 0, y = 0, w = 0, h = 0;
-	Rwidget_get_rect(places_list_, &x, &y, &w, &h);
-	if (w > 0 && std::fabs(w - places_width_) > 4.0f) refresh_places();
+	Rwidget_get_rect(splitter_, &x, &y, &w, &h);
+	if (w > 0 && std::fabs(w - places_outer_width_) > 4.0f) refresh_places();
 }
 
 // AI SESSIONS: the sessions only (their places are under PLACES)
