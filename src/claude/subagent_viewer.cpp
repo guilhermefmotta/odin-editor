@@ -11,8 +11,6 @@
 
 namespace ed::claude {
 
-namespace {
-
 // subagents/agent-<id>.jsonl, or the one whose .meta.json names the tool call
 fs::path find_transcript(const fs::path& dir, const std::string& agent_id, const std::string& tool_use_id) {
 	std::error_code error;
@@ -33,8 +31,6 @@ fs::path find_transcript(const fs::path& dir, const std::string& agent_id, const
 	}
 	return {};
 }
-
-} // namespace
 
 SubagentViewer::SubagentViewer(EditorApp& app) : app_(app) {}
 

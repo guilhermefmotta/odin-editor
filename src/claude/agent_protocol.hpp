@@ -17,6 +17,7 @@
 #pragma once
 
 #include "claude/activity.hpp"
+#include "claude/builds.hpp"
 #include "claude/attachments.hpp"
 #include "core/json.hpp"
 
@@ -99,6 +100,9 @@ public:
 	// what the session is doing: its step, its subagents and background commands (claude/activity)
 	Activity& activity() { return activity_; }
 	const Activity& activity() const { return activity_; }
+	// the builds and tests it (and its subagents) ran (claude/builds)
+	BuildLog& builds() { return builds_; }
+	const BuildLog& builds() const { return builds_; }
 	// nothing runs any more (a saved transcript, the process ended)
 	void settle();
 
@@ -124,6 +128,7 @@ private:
 	std::vector<std::string> touched_dirs_;
 	std::string title_;
 	Activity activity_;
+	BuildLog builds_;
 	uint32_t synced_tasks_ = UINT32_MAX;
 	// partial messages: the message being streamed and its blocks by content index
 	std::string stream_message_;

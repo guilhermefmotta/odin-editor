@@ -30,7 +30,7 @@ namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle };
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -276,6 +276,8 @@ void AgentView::build() {
 	bind("agent.send", kSend);
 	bind("agent.stop", kStop);
 	bind("agent.mention", kMention);
+	bind("agent.builds", kBuilds);
+	builds_button_ = find_widget(root_, "agent.builds");
 	bind("agent.model", kModel);
 	bind("agent.mode", kMode);
 	bind("agent.terminal", kTerminal);
@@ -668,6 +670,9 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		// "@" at the end of the message: the list of files opens (the open ones first)
 		self->insert_mention("@");
 		if (self->mentions_) self->mentions_->update();
+		break;
+	case kBuilds:
+		if (self->host_.show_builds) self->host_.show_builds(self->key_);
 		break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;
@@ -1444,6 +1449,20 @@ std::string task_kind(const SideTask& t) {
 
 void AgentView::update_activity() {
 	if (!valid() || activity_box_ == R_INVALID_ID) return;
+	// the builds it ran (claude/builds): the composer's button, and "Builds..." hears about it
+	if (const BuildLog& log = session_->conversation().builds(); log.revision() != builds_revision_) {
+		builds_revision_ = log.revision();
+		if (builds_button_ != R_INVALID_ID) {
+			const size_t running = log.running();
+			size_t failed = 0;
+			if (!log.builds().empty() && log.builds().back().state == Build::State::Failed) failed = 1;
+			std::string label = running > 0 ? std::format("Builds \xC2\xB7 {}", running) : std::string("Builds");
+			Rbutton_set_text(builds_button_, label.c_str());
+			set_class(builds_button_, "t-cyan", running > 0);
+			set_class(builds_button_, "t-red", running == 0 && failed > 0);
+		}
+		if (host_.builds_changed) host_.builds_changed(key_);
+	}
 	const Activity& a = session_->conversation().activity();
 	const double now = Activity::now();
 	const bool active = a.active();

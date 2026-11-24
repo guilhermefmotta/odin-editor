@@ -53,6 +53,9 @@ struct Config {
 	// session (the newest merge-base wins); "origin/release/*" takes the highest version
 	std::vector<std::string> review_base_branches = { "origin/master", "origin/main", "origin/develop",
 		"origin/projeto-financeiro-develop", "origin/release/*", "origin/HEAD" };
+	// [builds] patterns: the commands of Claude that are builds or tests ("go build|test", "mvn",
+	// "gradlew"...: claude/builds.hpp); empty: the built-in list
+	std::vector<std::string> build_patterns;
 	std::vector<LspServerConfig> lsp_servers;
 	std::vector<PanelConfig> panels;
 	// [claude] integration_panel: the "Claude" panel fed by the editor's Claude Code plugin

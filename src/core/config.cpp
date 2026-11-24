@@ -110,6 +110,8 @@ void Config::load_file(const fs::path& path) {
 				std::vector<std::string> list = array(raw);
 				if (!list.empty()) review_base_branches = std::move(list);
 			}
+		} else if (section == "builds") {
+			if (key == "patterns") build_patterns = array(raw);
 		} else if (section == "performance") {
 			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
 			else if (key == "max_index_entries") max_index_entries = std::max(1000, std::atoi(value.c_str()));

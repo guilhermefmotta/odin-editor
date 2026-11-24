@@ -96,6 +96,29 @@ void ClaudeSessions::init() {
 	c.add("claude.new", "Claude: New Session...", "", [this] { choose_new_session(); });
 	// the primary way in: a workspace is a Claude session (an existing one, or a new one)
 	c.add("workspace.new", "New Workspace... (Claude session)", "", [this] { show_start_screen(); });
+	claude::BuildLog::set_patterns(app_.config().build_patterns);
+	builds_ = std::make_unique<claude::BuildCenter>(app_, [this] {
+		std::vector<claude::BuildCenter::Source> out;
+		for (const auto& v : views_) {
+			if (!v || !v->valid()) continue;
+			claude::BuildCenter::Source s;
+			s.key = v->key();
+			s.title = session_title(v->key());
+			s.conversation = &v->session().conversation();
+			s.cwd = files::generic(v->session().cwd());
+			if (const fs::path t = v->transcript_path(); !t.empty()) s.subagents = t.parent_path() / t.stem() / "subagents";
+			out.push_back(std::move(s));
+		}
+		return out;
+	});
+	// the builds and tests Claude runs (go build / test, mvn, gradle...): the session in front first
+	c.add("builds.show", "Builds... (Claude's builds and tests)", "Mod+Shift+B", [this] {
+		const claude::AgentView* front = nullptr;
+		for (const auto& v : views_) {
+			if (v && v->valid() && v->key() == context_key_) front = v.get();
+		}
+		builds_->open(front ? front->key() : std::string());
+	});
 	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
@@ -177,6 +200,7 @@ void ClaudeSessions::init() {
 
 void ClaudeSessions::shutdown() {
 	*alive_ = false;
+	builds_.reset();
 	poll_timer_.cancel();
 	save_timer_.cancel();
 	for (auto& r : records_) r.status = Status::Stopped;
@@ -328,6 +352,12 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	};
 	host.open_terminal = [this](const std::string& key) { open_in_terminal(key); };
 	host.groups_changed = [this](const std::string&) { update_working(); };
+	host.show_builds = [this](const std::string& key) {
+		if (builds_) builds_->open(key);
+	};
+	host.builds_changed = [this](const std::string&) {
+		if (builds_) builds_->changed();
+	};
 	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
 	claude::AgentView* v = views_.back().get();
 	if (!v->valid()) {

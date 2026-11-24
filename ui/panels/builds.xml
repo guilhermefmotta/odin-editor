@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Builds and tests Claude ran (src/claude/build_center.cpp), in a modal: newest first,
+  a session's or all sessions'. The selected one: its errors (Enter / double click opens
+  the file at the line) and its output.
+-->
+<VBox Spacing="6" Slot.Padding="12,6,12,10">
+	<HBox Spacing="8">
+		<Label Name="builds.scope" Class="t-cyan" FontSize="12" Slot.VAlign="Center" Slot.Fill="1"/>
+		<Button Name="builds.all" Style="Flat" Tooltip="This session's builds, or every session's">All sessions</Button>
+	</HBox>
+	<ListView Name="builds.list" MinHeight="110" MaxHeight="210"/>
+	<HBox Spacing="8">
+		<Label Name="builds.title" Class="section" Slot.VAlign="Center" Slot.Fill="1"/>
+		<Button Name="builds.copy" Style="Flat" Tooltip="Copy the output">Copy output</Button>
+	</HBox>
+	<ListView Name="builds.errors" MaxHeight="130" Visibility="Collapsed"/>
+	<VBox Name="builds.output.box" Slot.Fill="1" MinHeight="160"/>
+	<HBox Spacing="8">
+		<Label Name="builds.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ builds · Enter on an error opens the file · Esc</Label>
+	</HBox>
+</VBox>

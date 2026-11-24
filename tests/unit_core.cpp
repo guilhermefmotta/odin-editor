@@ -1420,6 +1420,133 @@ void test_plan() {
 	Activity::set_clock(nullptr);
 }
 
+void test_builds() {
+	using namespace ed::claude;
+	const auto& pats = BuildLog::patterns();
+	std::string cwd = "/repo";
+	// detection: programs by name, chained commands, cd before, prefixes
+	CHECK(match_build("go test ./...", pats, cwd) == "go test ./...");
+	cwd = "/repo";
+	CHECK(match_build("cd backend && go build ./... 2>&1 | tail -20", pats, cwd) == "go build ./... 2>&1");
+	cwd = "/repo";
+	CHECK(match_build("cd backend && go build ./...", pats, cwd) == "go build ./..." && cwd == "/repo/backend");
+	cwd = "/repo";
+	CHECK(match_build("cd C:/work/api && ./mvnw -q compile", pats, cwd) == "./mvnw -q compile" && cwd == "C:/work/api");
+	cwd = "/repo";
+	CHECK(!match_build("mvnw.cmd test", pats, cwd).empty());
+	CHECK(!match_build("gradlew.bat build --info", pats, cwd).empty());
+	CHECK(!match_build("CGO_ENABLED=0 timeout 600 go test -run TestX ./pkg", pats, cwd).empty());
+	CHECK(!match_build("git status; npm run build", pats, cwd).empty());
+	CHECK(!match_build("yarn test", pats, cwd).empty());
+	CHECK(match_build("go mod tidy", pats, cwd).empty());
+	CHECK(match_build("git log --oneline", pats, cwd).empty());
+	CHECK(match_build("echo 'go test'", pats, cwd).empty());
+	CHECK(match_build("npm install", pats, cwd).empty());
+	CHECK(!match_build("javac -d out src/Main.java", pats, cwd).empty());
+	// verdicts
+	CHECK(exit_code_of("Exit code 2\nfoo") == 2 && exit_code_of("ok") == -1);
+	CHECK(judge("ok  \tgithub.com/x/y\t0.2s\n", false, -1) == Build::State::Passed);
+	CHECK(judge("--- FAIL: TestX (0.00s)\nFAIL\n", false, -1) == Build::State::Failed);
+	CHECK(judge("[INFO] BUILD FAILURE\n", false, 0) == Build::State::Failed);
+	CHECK(judge("BUILD SUCCESSFUL in 3s\n", false, 0) == Build::State::Passed);
+	CHECK(judge("", true, 1) == Build::State::Failed);
+	CHECK(strip_ansi("\x1b[31mFAIL\x1b[0m\r\n") == "FAIL\n");
+
+	// go build
+	{
+		const auto e = parse_build_errors("# example.com/api/internal\n./internal/handler.go:42:9: undefined: parseBody\ninternal/x.go:7: missing return\n");
+		CHECK(e.size() == 2);
+		CHECK(e.size() == 2 && e[0].path == "./internal/handler.go" && e[0].line == 42 && e[0].column == 9 && e[0].message == "undefined: parseBody");
+		CHECK(e.size() == 2 && e[1].path == "internal/x.go" && e[1].line == 7 && e[1].column == 0);
+	}
+	// go test
+	{
+		const auto e = parse_build_errors("=== RUN   TestParse\n    parse_test.go:34: got 3, want 4\n--- FAIL: TestParse (0.00s)\nFAIL\nFAIL\texample.com/api\t0.012s\n");
+		CHECK(e.size() == 2);
+		CHECK(e.size() == 2 && e[0].path == "parse_test.go" && e[0].line == 34 && e[0].message == "got 3, want 4");
+		CHECK(e.size() == 2 && e[1].path.empty() && e[1].message == "TestParse failed");
+	}
+	// Windows paths
+	{
+		const auto e = parse_build_errors("C:\\Users\\guilherme motta\\api\\main.go:3:2: \"fmt\" imported and not used\n");
+		CHECK(e.size() == 1 && e[0].path == "C:\\Users\\guilherme motta\\api\\main.go" && e[0].line == 3 && e[0].column == 2);
+		CHECK(resolve_build_path("C:\\a\\b.go", "/x") == "C:/a/b.go");
+		CHECK(resolve_build_path("./b.go", "C:\\a") == "C:/a/b.go");
+		CHECK(resolve_build_path("/abs/b.go", "/x") == "/abs/b.go");
+	}
+	// javac
+	{
+		const auto e = parse_build_errors("src/main/java/com/x/Main.java:12: error: cannot find symbol\n    foo();\n    ^\nsrc/A.java:3: warning: [deprecation] old\n1 error\n");
+		CHECK(e.size() == 2 && e[0].path == "src/main/java/com/x/Main.java" && e[0].line == 12 && e[0].message == "cannot find symbol" && !e[0].warning);
+		CHECK(e.size() == 2 && e[1].warning);
+	}
+	// maven (errors repeated in the summary: once)
+	{
+		const char* out = "[INFO] Compiling 12 source files\n"
+						  "[ERROR] /home/u/api/src/main/java/com/x/Svc.java:[45,17] cannot find symbol\n"
+						  "[WARNING] /home/u/api/src/main/java/com/x/Old.java:[9,3] deprecated\n"
+						  "[ERROR] COMPILATION ERROR :\n"
+						  "[ERROR] /home/u/api/src/main/java/com/x/Svc.java:[45,17] cannot find symbol\n"
+						  "[INFO] BUILD FAILURE\n"
+						  "[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:compile\n";
+		const auto e = parse_build_errors(out);
+		CHECK(e.size() == 2 && e[0].path == "/home/u/api/src/main/java/com/x/Svc.java" && e[0].line == 45 && e[0].column == 17 && e[0].message == "cannot find symbol");
+		CHECK(e.size() == 2 && e[1].warning && e[1].line == 9);
+		CHECK(judge(out, false, -1) == Build::State::Failed);
+	}
+	// maven on Windows, surefire
+	{
+		const auto e = parse_build_errors("[ERROR] C:\\work\\api\\src\\main\\java\\X.java:[7] ';' expected\n"
+										  "[ERROR] Tests run: 5, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.2 s <<< FAILURE! - in com.x.SvcTest\n"
+										  "[ERROR] Tests run: 9, Failures: 1, Errors: 0, Skipped: 0\n"
+										  "\tat com.x.SvcTest.parse(SvcTest.java:31)\n");
+		CHECK(e.size() == 2 && e[0].path == "C:\\work\\api\\src\\main\\java\\X.java" && e[0].line == 7 && e[0].column == 0 && e[0].message == "';' expected");
+		CHECK(e.size() == 2 && e[1].path.empty() && e[1].message.find("com.x.SvcTest") != std::string::npos);
+	}
+	// gradle / kotlin
+	{
+		const auto e = parse_build_errors("> Task :app:compileKotlin FAILED\n"
+										  "e: file:///C:/work/app/src/main/kotlin/App.kt:12:5 Unresolved reference: foo\n"
+										  "e: file:///home/u/app/src/B.kt:3:1 Expecting member declaration\n"
+										  "w: /home/u/app/src/C.kt: (4, 9): Parameter 'x' is never used\n"
+										  "FAILURE: Build failed with an exception.\nBUILD FAILED in 4s\n");
+		CHECK(e.size() == 3 && e[0].path == "C:/work/app/src/main/kotlin/App.kt" && e[0].line == 12 && e[0].column == 5 && e[0].message == "Unresolved reference: foo");
+		CHECK(e.size() == 3 && e[1].path == "/home/u/app/src/B.kt" && e[1].line == 3);
+		CHECK(e.size() == 3 && e[2].warning && e[2].line == 4 && e[2].column == 9 && e[2].message == "Parameter 'x' is never used");
+	}
+	CHECK(parse_build_errors("all good\nok  \texample.com/x\t0.1s\nhttps://x.org/a\n").empty());
+	CHECK(short_command("go   test\n ./...", 40) == "go test ./...");
+	CHECK(short_command(std::string(100, 'a'), 20).size() < 30);
+
+	// the log: a foreground build, a subagent's background build, a command that is no build
+	Activity::set_clock(&fake_now);
+	g_fake_now = 50.0;
+	Conversation c;
+	c.apply_line(R"({"type":"system","subtype":"init","session_id":"s","cwd":"/repo"})");
+	c.apply_line(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"go test ./...","description":"Run tests"}},{"type":"tool_use","id":"t0","name":"Bash","input":{"command":"ls"}}]}})");
+	const BuildLog& log = c.builds();
+	CHECK(log.builds().size() == 1 && log.running() == 1 && log.builds()[0].cwd == "/repo" && log.builds()[0].parent.empty());
+	g_fake_now = 53.0;
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Exit code 1\n    a_test.go:9: boom\n--- FAIL: TestA (0.00s)\nFAIL"}]}})");
+	CHECK(log.builds()[0].state == Build::State::Failed && log.builds()[0].exit_code == 1 && log.builds()[0].ended == 53.0);
+	// a subagent (its lines carry the Agent call's id) runs maven in the background
+	c.apply_line(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"ag","name":"Agent","input":{"description":"Port","subagent_type":"general-purpose","run_in_background":true}}]}})");
+	c.apply_line(R"({"type":"assistant","parent_tool_use_id":"ag","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"cd api && ./mvnw -q compile","run_in_background":true}}]}})");
+	CHECK(log.builds().size() == 2 && log.builds()[1].parent == "ag" && log.builds()[1].background && log.builds()[1].cwd == "/repo/api");
+	c.apply_line(R"({"type":"user","parent_tool_use_id":"ag","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"Command running in background with ID: b77. Output is being written to: /tmp/tasks/b77.output"}]}})");
+	CHECK(log.builds()[1].state == Build::State::Running && log.builds()[1].output_file == "/tmp/tasks/b77.output");
+	BuildLog copy = c.builds();
+	CHECK(copy.set_output("t2", "[ERROR] /repo/api/X.java:[3,1] boom\n[INFO] BUILD FAILURE\n", false));
+	CHECK(!copy.set_output("t2", "[ERROR] /repo/api/X.java:[3,1] boom\n[INFO] BUILD FAILURE\n", false));
+	// a transcript's own folder wins over the session's
+	Conversation t;
+	t.apply_line(R"({"type":"assistant","cwd":"/other","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"gradle build"}}]}})");
+	CHECK(t.builds().builds().size() == 1 && t.builds().builds()[0].cwd == "/other");
+	t.settle();
+	CHECK(t.builds().builds()[0].state == Build::State::Stopped && t.builds().running() == 0);
+	Activity::set_clock(nullptr);
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1445,6 +1572,7 @@ int main() {
 	test_ai_changes();
 	test_activity();
 	test_plan();
+	test_builds();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

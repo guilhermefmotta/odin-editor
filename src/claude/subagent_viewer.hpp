@@ -22,6 +22,10 @@ namespace claude {
 
 class ChatView;
 
+// a subagent's transcript in <session>/subagents: agent-<id>.jsonl, else the one whose
+// .meta.json names the Agent tool call; empty when none
+fs::path find_transcript(const fs::path& dir, const std::string& agent_id, const std::string& tool_use_id);
+
 class SubagentViewer {
 public:
 	explicit SubagentViewer(EditorApp& app);

@@ -90,6 +90,7 @@ void Conversation::clear() {
 	touched_dirs_.clear();
 	title_.clear();
 	activity_ = Activity();
+	builds_ = BuildLog();
 	synced_tasks_ = UINT32_MAX;
 	stream_message_.clear();
 	stream_blocks_.clear();
@@ -184,6 +185,11 @@ bool Conversation::apply_line(std::string_view text) {
 
 bool Conversation::apply(const Json& line) {
 	const std::string& type = line["type"].as_string();
+	// builds: the main agent's and its subagents' commands (a transcript line names its folder)
+	{
+		const std::string& line_cwd = line["cwd"].as_string();
+		builds_.apply(line, line_cwd.empty() ? info_.cwd : line_cwd);
+	}
 	// a subagent's own messages (Agent / Task tool): its step in the activity, not the main chat
 	if (const Json& parent = line["parent_tool_use_id"]; parent.is_string() && !parent.as_string().empty() &&
 		(type == "assistant" || type == "user" || type == "stream_event")) {
@@ -220,11 +226,13 @@ bool Conversation::apply(const Json& line) {
 
 void Conversation::settle() {
 	activity_.settle();
+	builds_.settle();
 	sync_side_cards();
 }
 
 void Conversation::sync_side_cards() {
 	if (activity_.tasks_revision() == synced_tasks_) return;
+	builds_.sync(activity_);
 	synced_tasks_ = activity_.tasks_revision();
 	// a tool call that started background work shows that work's state, not "the call returned"
 	for (const SideTask& t : activity_.tasks()) {

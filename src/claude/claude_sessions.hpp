@@ -16,6 +16,7 @@
 
 #include "app/module.hpp"
 #include "claude/agent_view.hpp"
+#include "claude/build_center.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/folder_picker.hpp"
 #include "claude/resume_picker.hpp"
@@ -177,6 +178,8 @@ private:
 	std::unique_ptr<claude::ResumePicker> picker_;
 	void ensure_picker();
 	std::unique_ptr<claude::FolderPicker> folder_picker_;
+	// "Builds...": the builds and tests of the open sessions (claude/build_center)
+	std::unique_ptr<claude::BuildCenter> builds_;
 	// the context's session: the places it touches join the workspace as it works
 	void auto_add_places();
 	std::string context_key_;

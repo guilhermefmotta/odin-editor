@@ -42,6 +42,8 @@ public:
 		std::function<void(const std::string& key)> closed;    // the tab was closed
 		std::function<void(const std::string& key)> open_terminal;
 		std::function<void(const std::string& key)> groups_changed; // the places the session works in changed
+		std::function<void(const std::string& key)> show_builds;    // its composer's Builds button
+		std::function<void(const std::string& key)> builds_changed; // a build started / ended
 	};
 
 	// one group per repository / worktree the session touched, and "Outside git"
@@ -63,6 +65,8 @@ public:
 	AgentView& operator=(const AgentView&) = delete;
 
 	const std::string& key() const { return key_; }
+	// the session's transcript (~/.claude/projects/<folder>/<id>.jsonl), empty before it has an id
+	fs::path transcript_path() const;
 	// Changes shows this place only (unless "all" is on): a repository / worktree root, or
 	// "Outside git" when `outside`; an empty root goes back to the session's own place
 	void select_place(const fs::path& root, bool outside = false);
@@ -132,7 +136,6 @@ private:
 	void open_ai_menu(const std::string& path, float x, float y);
 	static void on_ai_menu_item(Rid item, void* user_data);
 	static int on_ai_row_event(Rid widget, const REvent* event, void* user_data);
-	fs::path transcript_path() const;
 	std::string shown_path(const fs::path& path) const;
 	void revert(size_t group, const std::string& path);
 	void review_group(size_t group);
@@ -224,6 +227,8 @@ private:
 	void open_task(const std::string& tool_use_id);
 	Rid activity_box_ = R_INVALID_ID, activity_spin_ = R_INVALID_ID, activity_text_ = R_INVALID_ID, activity_meta_ = R_INVALID_ID;
 	Rid tasks_button_ = R_INVALID_ID, tasks_label_ = R_INVALID_ID, tasks_box_ = R_INVALID_ID, tasks_list_ = R_INVALID_ID;
+	Rid builds_button_ = R_INVALID_ID;
+	uint32_t builds_revision_ = UINT32_MAX;
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	int spin_ = 0;
 	bool tasks_open_ = false;
