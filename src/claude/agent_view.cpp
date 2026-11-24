@@ -1706,15 +1706,15 @@ void AgentView::rebuild_tasks() {
 			: !t->output_file.empty() ? "click: open its output\n" + t->output_file
 			: t->command;
 		const std::string xml = std::format(
-			R"(<Button Style="Flat" Tooltip="{}"><HBox Spacing="8" Slot.Padding="6,3,6,3">
-				<Label Class="{}" FontSize="11" Slot.VAlign="Top">{}</Label>
-				<VBox Slot.Fill="1" Spacing="0">
-					<HBox Spacing="6"><Label FontSize="12" Wrap="false">{}</Label><Label Class="dim" Wrap="false" Slot.VAlign="Center">{}</Label></HBox>
-					<Label Name="task.state" Class="{}" Wrap="false">{}</Label>
-				</VBox>
+			// one line: glyph, what it is, whose, then what it does now and its time on the right
+			R"(<Button Style="Flat" Tooltip="{}"><HBox Spacing="8" Slot.Padding="6,1,6,1">
+				<Label Class="{}" FontSize="10" Slot.VAlign="Center">{}</Label>
+				<Label FontSize="12" Wrap="false" Slot.VAlign="Center">{}</Label>
+				<Label Class="dim" FontSize="11" Wrap="false" Slot.VAlign="Center">{}</Label>
+				<Label Name="task.state" Class="{}" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">{}</Label>
 			</HBox></Button>)",
-			xml_escape(tip), task_class(*t), task_glyph(*t), xml_escape(shorten(task_title(*t), 70)), xml_escape(task_kind(*t)),
-			t->state == SideTask::State::Failed ? "t-red" : "dim", xml_escape(shorten(Activity::describe(*t, now), 110)));
+			xml_escape(tip), task_class(*t), task_glyph(*t), xml_escape(shorten(task_title(*t), 48)), xml_escape(task_kind(*t)),
+			t->state == SideTask::State::Failed ? "t-red" : "dim", xml_escape(shorten(Activity::describe(*t, now), 70)));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(tasks_list_, row);

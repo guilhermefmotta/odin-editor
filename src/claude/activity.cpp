@@ -96,6 +96,8 @@ std::string step_of(std::string_view tool, std::string_view arg) {
 // a tool's argument: the description of an agent, the command of Bash
 std::string arg_of(std::string_view tool, const Json& input) {
 	if (is_agent_tool(tool)) return input["description"].as_string();
+	// a command: what Claude says it does ("Run the unit tests"), not the shell line
+	if (tool == "Bash" && !input["description"].as_string().empty()) return input["description"].as_string();
 	return tool_argument(tool, input);
 }
 
@@ -385,6 +387,8 @@ bool Activity::apply_system(const Json& line) {
 	const std::string& tool_use_id = line["tool_use_id"].as_string();
 	const std::string& task_id = line["task_id"].as_string();
 	if (subtype == "task_started") {
+		// a command in the foreground is the current step (the bar's line), not side work
+		if (line["task_type"].as_string() == "local_bash" && !line["is_backgrounded"].as_bool() && !find(tool_use_id, task_id)) return true;
 		// without the tool call's id, the Agent / Bash call it came from is the running one with
 		// the same description and no task id yet: one entry, not two
 		if (!find(tool_use_id, task_id)) {
