@@ -96,6 +96,17 @@ std::string_view trim_left(std::string_view s) {
 	return s;
 }
 
+// what a step's card says: its label ("Locate summary line builders"), else its argument
+const std::string& header_of(const Block& b) { return b.label.empty() ? b.tool_arg : b.label; }
+// the raw argument (a command, a path) is shown expanded when the header says something else
+bool raw_hidden(const Block& b) { return !b.label.empty() && !b.tool_arg.empty() && b.label != b.tool_arg; }
+
+// the tool's name as a small tag at the right of its card ("Bash", "Read", "mark_for_review")
+std::string short_tool_name(std::string_view name) {
+	if (name.starts_with("mcp__")) return std::string(name.substr(name.rfind("__") + 2));
+	return std::string(name);
+}
+
 const char* tool_glyph(Block::State state) {
 	switch (state) {
 	case Block::State::Running: return "●";
@@ -452,7 +463,7 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 
 float ChatView::tool_arg_room(const Block& b, float inner) const {
 	const std::string name = b.tool_name.empty() ? std::string("Tool") : b.tool_name;
-	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, font_size_, name) - 10.0f;
+	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, size_of(Style::Dim), short_tool_name(name)) - 16.0f;
 }
 
 void ChatView::layout_block(size_t index, float width) {
@@ -510,9 +521,9 @@ void ChatView::layout_block(size_t index, float width) {
 		l.box_w = inner;
 		y = kToolHeader;
 		// expanded: the whole argument (a long command, a deep path), wrapped, above the result
-		if (!b.collapsed && !b.tool_arg.empty() && advance(code_font_, size_of(Style::Mono), b.tool_arg) > tool_arg_room(b, inner)) {
+		if (!b.collapsed && !b.tool_arg.empty() && (raw_hidden(b) || advance(ui_font_, font_size_, header_of(b)) > tool_arg_room(b, inner))) {
 			y += 4.0f;
-			wrap_plain(b.tool_arg, kNoSource, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Accent, l.lines, y);
+			wrap_plain(b.tool_arg, kNoSource, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
 			y += 2.0f;
 		}
 		if (!b.collapsed && !b.result.empty()) {
@@ -586,13 +597,31 @@ void ChatView::relayout(float width) {
 		if (l.revision != b.revision || l.width != width || l.collapsed != b.collapsed)
 			layout_block(i, width);
 	}
+	// steps in a row: one line for the group, its steps only when it is open
+	groups_ = group_tools(conversation_->blocks());
+	group_at_.assign(n, -1);
+	row_top_.assign(n, -1.0f);
+	for (size_t g = 0; g < groups_.size(); ++g) {
+		for (size_t i = groups_[g].first; i < groups_[g].end; ++i) group_at_[i] = static_cast<int>(g);
+	}
 	offsets_.resize(n + 1);
 	float y = 16.0f;
 	for (size_t i = 0; i < n; ++i) {
+		if (group_at_[i] >= 0 && groups_[static_cast<size_t>(group_at_[i])].first == i) {
+			row_top_[i] = y;
+			y += kToolHeader + kGap;
+		}
 		offsets_[i] = y;
+		if (hidden(i)) continue;
 		y += layouts_[i].height + kGap;
 	}
 	offsets_[n] = y + 8.0f;
+}
+
+bool ChatView::hidden(size_t block) const {
+	if (block >= group_at_.size() || group_at_[block] < 0) return false;
+	const ToolGroup& g = groups_[static_cast<size_t>(group_at_[block])];
+	return !open_groups_.count(conversation_->blocks()[g.first].tool_id);
 }
 
 float ChatView::max_scroll() const { return std::max(0.0f, content_height() - height_); }
@@ -718,6 +747,48 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		return;
 	}
 
+	// a group of steps: "✓ 3 steps · Locate summary line builders · Read both summary builders · …"
+	auto paint_group_row = [&](size_t index, float top) {
+		if (top > height || top + kToolHeader < 0.0f) return;
+		const ToolGroup& g = groups_[index];
+		const auto& all = conversation_->blocks();
+		const bool open = open_groups_.count(all[g.first].tool_id) > 0;
+		const float x0 = kPadX, w = std::max(80.0f, width - 2.0f * kPadX);
+		const bool hot = hover_group_ == static_cast<int>(g.first);
+		rect(x0, top, w, kToolHeader, 8.0f, Rgba{ 1, 1, 1, hot ? 0.055f : 0.03f });
+		outline(x0, top, w, kToolHeader, 8.0f, Rgba{ 1, 1, 1, 0.07f });
+		const float ty = top + std::floor((kToolHeader - font_size_ * 1.2f) * 0.5f);
+		float x = x0 + kCardPad;
+		const Block::State st = g.running ? Block::State::Running : g.failed ? Block::State::Failed : Block::State::Done;
+		const Rgba state = g.running ? kAmber : g.failed ? kRed : kGreen;
+		draw(ui_font_, font_size_, x, ty, tool_glyph(st), state);
+		x += 18.0f;
+		const std::string count = std::format("{} steps", g.steps);
+		draw(ui_font_, font_size_, x, ty, count, Rgba{ 1, 1, 1, 0.95f });
+		x += advance(ui_font_, font_size_, count);
+		// the running / failed step first, then the others in order
+		// the step it names first (running: amber, failed: red), then the others, dim
+		const std::string lead = " \xC2\xB7 " + header_of(all[g.shown]);
+		std::string words;
+		for (size_t k = g.first; k < g.end && words.size() < 400; ++k) {
+			if (k == g.shown || all[k].kind != Block::Kind::Tool || header_of(all[k]).empty()) continue;
+			words += " \xC2\xB7 " + header_of(all[k]);
+		}
+		const float right = x0 + w - kCardPad - 16.0f;
+		if (right > x) {
+			const Measure measure = [&](std::string_view piece) { return advance(ui_font_, font_size_, piece); };
+			Rdraw_push_clip_rect(painter, x, top, right - x, kToolHeader);
+			const std::string first = ellipsize_end(lead, right - x, measure);
+			draw(ui_font_, font_size_, x, ty, first, g.running ? kAmber : g.failed ? kRed : dim);
+			const float after = x + measure(first);
+			if (first == lead && right > after + 20.0f && !words.empty())
+				draw(ui_font_, font_size_, after, ty, ellipsize_end(words, right - after, measure), fade(dim, 0.8f));
+			Rdraw_pop_clip_rect(painter);
+		}
+		draw(ui_font_, font_size_, x0 + w - kCardPad - 10.0f, ty, open ? "\xE2\x96\xBE" : "\xE2\x96\xB8", dim);
+		hits_.push_back({ x0, top, w, kToolHeader, g.first, Action::ToggleGroup });
+	};
+
 	// the first block on screen (binary search over the tops)
 	const auto& blocks = conversation_->blocks();
 	size_t first = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, scroll_) - offsets_.begin());
@@ -725,6 +796,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	for (size_t i = first; i < blocks.size(); ++i) {
 		const float top = offsets_[i] - scroll_;
 		if (top > height) break;
+		if (row_top_[i] >= 0.0f) paint_group_row(static_cast<size_t>(group_at_[i]), row_top_[i] - scroll_);
+		if (hidden(i)) continue;
 		const Block& b = blocks[i];
 		if (!b.streamed && layouts_[i].links_revision != b.revision &&
 			(b.kind == Block::Kind::Text || b.kind == Block::Kind::User || b.kind == Block::Kind::Tool))
@@ -787,22 +860,29 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			float x = l.box_x + kCardPad;
 			draw(ui_font_, font_size_, x, ty, tool_glyph(b.state), state);
 			x += 18.0f;
-			const std::string name = b.tool_name.empty() ? std::string("Tool") : b.tool_name;
-			draw(ui_font_, font_size_, x, ty, name, Rgba{ 1, 1, 1, 0.95f });
-			x += advance(ui_font_, font_size_, name) + 10.0f;
-			const float right = l.box_x + l.box_w - kCardPad - 16.0f;
-			if (!b.tool_arg.empty() && right > x) {
-				// one line: "…" in the middle of a path (its file name stays), at the end of a command
-				const Measure measure = [&](std::string_view piece) { return advance(code_font_, size_of(Style::Mono), piece); };
-				const bool path_like = is_edit_tool(b.tool_name) || b.tool_name == "Read" || b.tool_name == "Glob" || b.tool_name == "Grep";
-				const std::string shown = path_like ? ellipsize_middle(b.tool_arg, right - x, measure) : ellipsize_end(b.tool_arg, right - x, measure);
+			// what it does, in words; the tool's name small and dim at the right
+			const std::string tag = short_tool_name(b.tool_name.empty() ? std::string("Tool") : b.tool_name);
+			const float tag_w = advance(ui_font_, size_of(Style::Dim), tag);
+			const bool expandable = !b.result.empty() || raw_hidden(b);
+			const float tag_x = l.box_x + l.box_w - kCardPad - (expandable ? 18.0f : 0.0f) - tag_w;
+			draw(ui_font_, size_of(Style::Dim), tag_x, ty + 1.0f, tag, fade(dim, 0.8f));
+			const float right = tag_x - 12.0f;
+			const std::string& header = header_of(b);
+			if (!header.empty() && right > x) {
+				const bool file = is_edit_tool(b.tool_name) || b.tool_name == "Read";
+				const bool words = !b.label.empty();
+				// words in the UI font; a bare argument (no label) in the code font as before
+				const Rid font = words ? ui_font_ : code_font_;
+				const float size = words ? font_size_ : size_of(Style::Mono);
+				const Measure measure = [&](std::string_view piece) { return advance(font, size, piece); };
+				const bool path_like = !words && (file || b.tool_name == "Glob" || b.tool_name == "Grep");
+				const std::string shown = path_like ? ellipsize_middle(header, right - x, measure) : ellipsize_end(header, right - x, measure);
 				Rdraw_push_clip_rect(painter, x, top, right - x, kToolHeader);
-				draw(code_font_, size_of(Style::Mono), x, ty + 1.0f, shown, is_edit_tool(b.tool_name) || b.tool_name == "Read" ? kCyan : dim);
+				draw(font, size, x, ty + (words ? 0.0f : 1.0f), shown, file ? kCyan : Rgba{ 1, 1, 1, 0.9f });
 				Rdraw_pop_clip_rect(painter);
-				if (is_edit_tool(b.tool_name) || b.tool_name == "Read")
-					hits_.push_back({ x, top, std::min(right - x, advance(code_font_, size_of(Style::Mono), b.tool_arg)), kToolHeader, i, Action::OpenPath });
+				if (file) hits_.push_back({ x, top, std::min(right - x, measure(header)), kToolHeader, i, Action::OpenPath });
 			}
-			if (!b.result.empty()) draw(ui_font_, font_size_, l.box_x + l.box_w - kCardPad - 10.0f, ty, b.collapsed ? "▸" : "▾", dim);
+			if (expandable) draw(ui_font_, font_size_, l.box_x + l.box_w - kCardPad - 10.0f, ty, b.collapsed ? "▸" : "▾", dim);
 			hits_.push_back({ l.box_x, top, l.box_w, kToolHeader, i, Action::Toggle });
 			if (!b.collapsed && !l.lines.empty()) {
 				rect(l.box_x + 1.0f, top + kToolHeader, l.box_w - 2.0f, 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
@@ -920,8 +1000,15 @@ bool ChatView::handle(const REvent& event) {
 			// buttons: act at once, no selection
 			Block& b = conversation_->block(h->block);
 			switch (h->action) {
+			case Action::ToggleGroup: {
+				// open / closed, kept while the view lives (by the first step's id: it stays when steps are added)
+				const std::string& key = b.tool_id;
+				if (!open_groups_.erase(key)) open_groups_.insert(key);
+				stick_bottom_ = false;
+				break;
+			}
 			case Action::Toggle:
-				if (!(b.kind == Block::Kind::Tool && b.result.empty())) {
+				if (!(b.kind == Block::Kind::Tool && b.result.empty() && !raw_hidden(b))) {
 					b.collapsed = !b.collapsed;
 					stick_bottom_ = false;
 				}
@@ -1005,7 +1092,12 @@ bool ChatView::handle(const REvent& event) {
 		const Hit* h = hit_at(event.local_x, event.local_y);
 		const bool clickable = h && h->action != Action::Select;
 		Rwidget_set_cursor(widget_, clickable ? R_CURSOR_HAND : (h ? R_CURSOR_IBEAM : R_CURSOR_ARROW));
-		const int over = h && conversation_->blocks()[h->block].kind == Block::Kind::Tool ? static_cast<int>(h->block) : -1;
+		const int group = h && h->action == Action::ToggleGroup ? static_cast<int>(h->block) : -1;
+		const int over = h && group < 0 && conversation_->blocks()[h->block].kind == Block::Kind::Tool ? static_cast<int>(h->block) : -1;
+		if (group != hover_group_) {
+			hover_group_ = group;
+			refresh();
+		}
 		const int link_block = h && h->action == Action::OpenLink ? static_cast<int>(h->block) : -1;
 		const int link = h && h->action == Action::OpenLink ? h->index : -1;
 		if (over != hover_ || link_block != hover_link_block_ || link != hover_link_) {

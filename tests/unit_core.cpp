@@ -1229,6 +1229,74 @@ void test_image_previews() {
 	CHECK(without_image_lines("a\n[image: x.png]\nb") == "a\nb");
 }
 
+void test_tool_labels() {
+	using namespace ed::claude;
+	auto J = [](const char* text) { return *ed::Json::parse(text); };
+	// a description wins
+	CHECK(tool_label("Bash", J(R"({"command":"cd /w; grep -n x a.cpp","description":"Locate summary line builders"})"), "/w") == "Locate summary line builders");
+	// cd dropped, flags dropped, paths below the session shown relative
+	CHECK(command_label("cd /w/proj; grep -n \"back as before\" /w/proj/src/a.cpp", "/w/proj") == "grep \"back as before\" src/a.cpp");
+	CHECK(command_label("cd /w && sed -n 1420,1440p src/claude/agent_view.cpp") == "sed 1420,1440p src/claude/agent_view.cpp");
+	// a here-document to an interpreter
+	CHECK(command_label("cd /w; python3 - <<'EOF'\np='x'\nprint(p)\nEOF") == "python3 script");
+	CHECK(command_label("python3 -c 'print(1)'") == "python3 inline script");
+	// git's options with values, a pipe: the first command
+	CHECK(command_label("cd /w; git -c user.name=x -c user.email=y commit -q -m \"msg\"") == "git commit");
+	CHECK(command_label("git log --oneline -3 | head -1") == "git log");
+	CHECK(command_label("cmake --build build -j8 2>&1 | grep error") == "cmake --build build");
+	CHECK(command_label("FOO=1 timeout 30 go test ./...") == "go test ./...");
+	// Windows: cd /d, Set-Location, a program with its extension, a shell's command string
+	CHECK(command_label("cd /d C:\\work\\api && mvnw.cmd -q compile") == "mvnw -q compile" || command_label("cd /d C:\\work\\api && mvnw.cmd -q compile") == "mvnw compile");
+	CHECK(command_label("Set-Location C:\\w; Get-ChildItem -Recurse src") == "Get-ChildItem src");
+	CHECK(command_label("bash -c \"cd /w && make test\"") == "make test");
+	// the other tools
+	CHECK(tool_label("Read", J(R"({"file_path":"/w/src/agent_view.cpp","offset":1420,"limit":21})")) == "Read agent_view.cpp:1420\xE2\x80\x93" "1440");
+	CHECK(tool_label("Read", J(R"({"file_path":"/w/a.cpp"})")) == "Read a.cpp");
+	CHECK(tool_label("Edit", J(R"({"file_path":"/w/a.cpp","old_string":"x","new_string":"a\nb\nc"})")) == "Edit a.cpp (+3 \xE2\x88\x92" "1)");
+	CHECK(tool_label("Grep", J(R"({"pattern":"foo","path":"/w/src"})"), "/w") == "Search \"foo\" in src");
+	CHECK(tool_label("WebFetch", J(R"({"url":"https://example.com/a/b"})")) == "Fetch example.com");
+	CHECK(tool_label("Agent", J(R"({"description":"Review M4","subagent_type":"code-reviewer"})")) == "Agent: Review M4 (code-reviewer)");
+	CHECK(tool_label("mcp__custom-editor__mark_for_review", J(R"({})")) == "mark for review");
+}
+
+void test_tool_groups() {
+	using namespace ed::claude;
+	auto tool = [](const char* id, Block::State st, const char* name = "Bash") {
+		Block b;
+		b.kind = Block::Kind::Tool;
+		b.tool_id = id;
+		b.tool_name = name;
+		b.label = id;
+		b.state = st;
+		return b;
+	};
+	Block text;
+	text.kind = Block::Kind::Text;
+	Block think;
+	think.kind = Block::Kind::Thinking;
+	using S = Block::State;
+	// three steps (thinking between) then text, then one step alone
+	std::vector<Block> blocks = { tool("a", S::Done), think, tool("b", S::Done), tool("c", S::Done), text, tool("d", S::Done) };
+	auto g = group_tools(blocks);
+	CHECK(g.size() == 1 && g[0].first == 0 && g[0].end == 4 && g[0].steps == 3 && !g[0].failed && !g[0].running && g[0].shown == 0);
+	// a failure is named first; the last running: the group runs and names it
+	blocks = { tool("a", S::Done), tool("b", S::Failed), tool("c", S::Running) };
+	g = group_tools(blocks);
+	CHECK(g.size() == 1 && g[0].failed && g[0].running && g[0].shown == 2);
+	blocks = { tool("a", S::Done), tool("b", S::Failed) };
+	g = group_tools(blocks);
+	CHECK(g.size() == 1 && g[0].failed && g[0].shown == 1);
+	// the plan, an agent, a background command split groups and stay alone
+	Block bg = tool("bg", S::Running);
+	bg.input_json = R"({"command":"sleep 9","run_in_background":true})";
+	blocks = { tool("a", S::Done), tool("p", S::Done, "TodoWrite"), tool("b", S::Done), bg, tool("c", S::Done), tool("e", S::Done, "Agent") };
+	CHECK(group_tools(blocks).empty());
+	// thinking at the end is not part of it
+	blocks = { tool("a", S::Done), tool("b", S::Done), think };
+	g = group_tools(blocks);
+	CHECK(g.size() == 1 && g[0].end == 2);
+}
+
 void test_activity_no_duplicate() {
 	using namespace ed::claude;
 	// task_started without the tool call's id, before the call's result: one entry, not two
@@ -1650,6 +1718,8 @@ int main() {
 	test_ai_changes();
 	test_activity();
 	test_activity_no_duplicate();
+	test_tool_labels();
+	test_tool_groups();
 	test_image_previews();
 	test_plan();
 	test_builds();

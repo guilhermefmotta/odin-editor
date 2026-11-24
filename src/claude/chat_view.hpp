@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ed::claude {
@@ -97,7 +98,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -149,6 +150,13 @@ private:
 	Conversation* conversation_ = nullptr;
 	std::vector<Layout> layouts_;
 	std::vector<float> offsets_; // top of each block, plus the end
+	// consecutive tool steps shown as one row (claude::group_tools): recomputed with the offsets
+	std::vector<ToolGroup> groups_;
+	std::vector<int> group_at_;   // per block: the group it is in, -1 none
+	std::vector<float> row_top_;  // per block: the top of its group's row when it starts one, else -1
+	std::unordered_set<std::string> open_groups_; // groups expanded, by their first step's id
+	int hover_group_ = -1;
+	bool hidden(size_t block) const;
 	std::vector<Hit> hits_;
 	std::string placeholder_;
 	float width_ = 0.0f, height_ = 0.0f;

@@ -56,6 +56,7 @@ struct Block {
 	// tools
 	std::string tool_name; // "Edit"
 	std::string tool_arg;  // "src/app/main.cpp", "git status"
+	std::string label;     // what the step does, for its card ("Locate summary line builders", "Read main.cpp:10–40")
 	std::string tool_id;
 	std::string result;    // the head of the tool's output
 	std::vector<BlockImageRef> images; // a user message's images, shown above its text
@@ -185,6 +186,26 @@ std::string question_response_line(std::string_view request_id, std::string_view
 // "src/app/main.cpp", "git status -s", "**/*.cpp": what a tool works on, for its card
 std::string tool_argument(std::string_view name, const Json& input);
 bool is_edit_tool(std::string_view name);
+// What a step does, in words for its card: Claude's description of a command, else the
+// command's program and main argument; "Read main.cpp:10–40", "Edit main.cpp (+3 −1)",
+// "Search \"foo\" in src/". `cwd`: the session's folder (paths below it are shown relative).
+std::string tool_label(std::string_view name, const Json& input, std::string_view cwd = {});
+// a shell command in a few words: a leading `cd dir;` / `cd /d C:\x &&` / Set-Location left out,
+// the first program and its main arguments ("git commit", "cmake --build build", "python3 script")
+std::string command_label(std::string_view command, std::string_view cwd = {});
+
+// Consecutive tool steps (no text between them, thinking allowed) shown as one row.
+struct ToolGroup {
+	size_t first = 0, end = 0; // blocks [first, end)
+	size_t steps = 0;          // the tool blocks in it
+	bool running = false;      // its last step runs
+	bool failed = false;
+	size_t shown = 0;          // the step the row names first: the running / failed one, else `first`
+};
+// a step that can be grouped: not the plan, an agent, a question, a background command, a task card
+bool groupable_tool(const Block& block);
+// the groups of two steps or more, in order
+std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks);
 // "✓ 3 turns · 12.4 s · $0.0123 · 12.3k in / 845 out"
 std::string format_turn(const TurnStats& stats);
 

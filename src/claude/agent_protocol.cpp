@@ -4,6 +4,8 @@
 #include "core/files.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <cstdlib>
 #include <format>
 
@@ -319,7 +321,10 @@ void Conversation::apply_stream_event(const Json& event) {
 			partial += delta["partial_json"].as_string();
 			// the argument shows as soon as it parses (file_path comes first)
 			if (b.tool_arg.empty()) {
-				if (const auto input = Json::parse(partial)) b.tool_arg = argument(b.tool_name, *input);
+				if (const auto input = Json::parse(partial)) {
+					b.tool_arg = argument(b.tool_name, *input);
+					b.label = tool_label(b.tool_name, *input, info_.cwd);
+				}
 			}
 		} else return;
 		++b.revision;
@@ -341,6 +346,7 @@ void Conversation::apply_assistant(const Json& message) {
 			b.tool_name = item["name"].as_string();
 			b.tool_id = tool_id;
 			b.tool_arg = argument(b.tool_name, item["input"]);
+			b.label = tool_label(b.tool_name, item["input"], info_.cwd);
 			b.input_json = item["input"].dump();
 			b.streamed = false;
 			b.message_id = id;
@@ -630,6 +636,308 @@ std::string tool_argument(std::string_view name, const Json& input) {
 	if (const std::string& d = input["description"].as_string(); !d.empty()) return one_line(d, 120);
 	if (const std::string& p = input["prompt"].as_string(); !p.empty()) return one_line(p, 120);
 	return {};
+}
+
+namespace {
+
+std::string base_name(std::string_view path) {
+	while (!path.empty() && (path.back() == '/' || path.back() == '\\')) path.remove_suffix(1);
+	const size_t slash = path.find_last_of("/\\");
+	return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
+}
+
+std::string below(std::string_view path, std::string_view cwd) {
+	while (!cwd.empty() && (cwd.back() == '/' || cwd.back() == '\\')) cwd.remove_suffix(1);
+	if (!cwd.empty() && path.size() > cwd.size() + 1 && path.starts_with(cwd) && (path[cwd.size()] == '/' || path[cwd.size()] == '\\'))
+		return std::string(path.substr(cwd.size() + 1));
+	return std::string(path);
+}
+
+size_t line_count(std::string_view text) {
+	if (text.empty()) return 0;
+	size_t n = static_cast<size_t>(std::count(text.begin(), text.end(), '\n'));
+	return text.back() == '\n' ? n : n + 1;
+}
+
+// the words of a shell command, quotes kept as written; segments end at && || ; | and new lines
+std::vector<std::vector<std::string>> shell_segments(std::string_view command) {
+	std::vector<std::vector<std::string>> segments(1);
+	std::string word;
+	char quote = 0;
+	auto end_word = [&] {
+		if (!word.empty()) segments.back().push_back(std::move(word));
+		word.clear();
+	};
+	auto end_segment = [&] {
+		end_word();
+		if (!segments.back().empty()) segments.emplace_back();
+	};
+	for (size_t i = 0; i < command.size(); ++i) {
+		const char c = command[i];
+		if (quote) {
+			word += c;
+			if (c == quote) quote = 0;
+			else if (c == '\\' && quote == '"' && i + 1 < command.size()) word += command[++i];
+			continue;
+		}
+		if (c == '\'' || c == '"') {
+			quote = c;
+			word += c;
+		} else if (c == '\\' && i + 1 < command.size() && command[i + 1] != '\n') {
+			word += c;
+			word += command[++i];
+		} else if (c == ' ' || c == '\t' || c == '\r') {
+			end_word();
+		} else if (c == '\n' || c == ';') {
+			end_segment();
+		} else if (c == '&' && i + 1 < command.size() && command[i + 1] == '&') {
+			end_segment();
+			++i;
+		} else if (c == '|') {
+			end_segment();
+			if (i + 1 < command.size() && command[i + 1] == '|') ++i;
+		} else {
+			word += c;
+		}
+	}
+	end_word();
+	if (segments.back().empty()) segments.pop_back();
+	return segments;
+}
+
+std::string unquote(std::string_view word) {
+	if (word.size() >= 2 && (word.front() == '"' || word.front() == '\'') && word.back() == word.front()) return std::string(word.substr(1, word.size() - 2));
+	return std::string(word);
+}
+
+std::string lower(std::string text) {
+	for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return text;
+}
+
+// "git", "python3", "cmake": a program word without its folder and Windows extension
+std::string program_of(std::string_view word) {
+	std::string name = base_name(unquote(word));
+	const std::string low = lower(name);
+	for (const char* ext : { ".exe", ".cmd", ".bat", ".ps1" }) {
+		if (low.size() > std::strlen(ext) && low.ends_with(ext)) return name.substr(0, name.size() - std::strlen(ext));
+	}
+	return name;
+}
+
+bool changes_folder(const std::vector<std::string>& words) {
+	if (words.empty()) return false;
+	const std::string p = lower(program_of(words[0]));
+	return p == "cd" || p == "pushd" || p == "chdir" || p == "set-location" || p == "sl" ||
+		(p == "set" && words.size() > 1 && words[1].starts_with('-')); // set -e, set -o pipefail
+}
+
+std::string describe_segment(const std::vector<std::string>& words, std::string_view cwd, int depth);
+
+std::string describe_words(std::string_view command, std::string_view cwd, int depth) {
+	const auto segments = shell_segments(command);
+	for (const auto& words : segments) {
+		if (words.empty() || changes_folder(words)) continue;
+		std::string out = describe_segment(words, cwd, depth);
+		if (!out.empty()) return out;
+	}
+	return {};
+}
+
+std::string describe_segment(const std::vector<std::string>& words, std::string_view cwd, int depth) {
+	size_t i = 0;
+	// VAR=value, env, time, sudo, nice, exec, timeout N before the program
+	while (i < words.size()) {
+		const std::string& w = words[i];
+		const size_t eq = w.find('=');
+		if (eq != std::string::npos && eq > 0 && w.find_first_of("\"'/") > eq) {
+			++i;
+			continue;
+		}
+		const std::string p = program_of(w);
+		if (p == "env" || p == "time" || p == "sudo" || p == "nice" || p == "exec" || p == "command") {
+			++i;
+			continue;
+		}
+		if (p == "timeout" && i + 1 < words.size()) {
+			i += 2;
+			continue;
+		}
+		break;
+	}
+	if (i >= words.size()) return {};
+	const std::string program = program_of(words[i]);
+	const std::string low = lower(program);
+	++i;
+	// a shell running a command string: that command
+	if (depth < 2 && (low == "sh" || low == "bash" || low == "zsh" || low == "cmd" || low == "powershell" || low == "pwsh")) {
+		for (size_t k = i; k + 1 < words.size(); ++k) {
+			const std::string flag = lower(words[k]);
+			if (flag == "-c" || flag == "/c" || flag == "-command") return describe_words(unquote(words[k + 1]), cwd, depth + 1);
+		}
+	}
+	const bool interpreter = low.starts_with("python") || low == "node" || low == "ruby" || low == "perl" || low == "sh" ||
+		low == "bash" || low == "zsh" || low == "deno" || low == "bun";
+	std::vector<std::string> main;
+	for (; i < words.size() && main.size() < 2; ++i) {
+		const std::string& w = words[i];
+		if (w.starts_with("<<")) {
+			if (interpreter) return program + " script";
+			break; // a here-document: its text is no argument
+		}
+		if (w == "<" || w == ">" || w == ">>" || w == "2>" || w == "&>") {
+			++i;
+			continue;
+		}
+		if (w.starts_with('>') || w.starts_with("2>") || w.starts_with("1>") || w.starts_with("&>") || w.starts_with('<')) continue;
+		if (w == "-" && interpreter) return program + " script";
+		if (w.starts_with('-') && w.size() > 1) {
+			if (interpreter && (w == "-c" || w == "-e")) return program + " inline script";
+			if (low == "cmake" && main.empty() && (w == "--build" || w == "--install" || w == "-S")) {
+				main.push_back(w);
+				continue;
+			}
+			// flags that take the next word (git -c k=v, -C dir, -m message, -f file, -o out)
+			if (w == "-c" || w == "-C" || w == "-m" || w == "-f" || w == "-o" || w == "-e" || w == "-F") ++i;
+			continue;
+		}
+		main.push_back(w.starts_with('/') || (w.size() > 2 && w[1] == ':') ? below(w, cwd) : w);
+	}
+	std::string out = program;
+	for (const std::string& m : main) out += " " + m;
+	return out;
+}
+
+} // namespace
+
+std::string command_label(std::string_view command, std::string_view cwd) {
+	std::string out = describe_words(command, cwd, 0);
+	if (out.empty()) out = one_line(command, 120);
+	return one_line(out, 120);
+}
+
+std::string tool_label(std::string_view name, const Json& input, std::string_view cwd) {
+	if (name == "Bash" || name == "PowerShell") {
+		if (const std::string& d = input["description"].as_string(); !d.empty()) return one_line(d, 120);
+		return command_label(input["command"].as_string(), cwd);
+	}
+	const std::string file = base_name(input["file_path"].as_string().empty() ? input["notebook_path"].as_string() : input["file_path"].as_string());
+	if (name == "Read" && !file.empty()) {
+		const int64_t offset = input["offset"].is_number() ? static_cast<int64_t>(input["offset"].as_number()) : 0;
+		const int64_t limit = input["limit"].is_number() ? static_cast<int64_t>(input["limit"].as_number()) : 0;
+		if (offset > 0 && limit > 0) return std::format("Read {}:{}\xE2\x80\x93{}", file, offset, offset + limit - 1);
+		if (offset > 0) return std::format("Read {} from line {}", file, offset);
+		if (limit > 0) return std::format("Read {}:1\xE2\x80\x93{}", file, limit);
+		return "Read " + file;
+	}
+	if ((name == "Edit" || name == "MultiEdit") && !file.empty()) {
+		size_t added = 0, removed = 0;
+		if (name == "Edit") {
+			added = line_count(input["new_string"].as_string());
+			removed = line_count(input["old_string"].as_string());
+		} else {
+			for (const Json& e : input["edits"].items()) {
+				added += line_count(e["new_string"].as_string());
+				removed += line_count(e["old_string"].as_string());
+			}
+		}
+		return std::format("Edit {} (+{} \xE2\x88\x92{})", file, added, removed);
+	}
+	if (name == "Write" && !file.empty()) return std::format("Write {} ({} line{})", file, line_count(input["content"].as_string()),
+		line_count(input["content"].as_string()) == 1 ? "" : "s");
+	if (name == "NotebookEdit" && !file.empty()) return "Edit " + file;
+	if (name == "Grep") {
+		std::string out = "Search \"" + one_line(input["pattern"].as_string(), 60) + "\"";
+		if (const std::string& p = input["path"].as_string(); !p.empty()) out += " in " + below(p, cwd);
+		else if (const std::string& g = input["glob"].as_string(); !g.empty()) out += " in " + g;
+		return out;
+	}
+	if (name == "Glob") {
+		std::string out = "Find " + one_line(input["pattern"].as_string(), 80);
+		if (const std::string& p = input["path"].as_string(); !p.empty()) out += " in " + below(p, cwd);
+		return out;
+	}
+	if (name == "WebFetch") {
+		std::string url = input["url"].as_string();
+		if (const size_t scheme = url.find("://"); scheme != std::string::npos) url = url.substr(scheme + 3);
+		return "Fetch " + url.substr(0, url.find('/'));
+	}
+	if (name == "WebSearch") return "Search the web: " + one_line(input["query"].as_string(), 80);
+	if (name == "Agent" || name == "Task") {
+		const std::string& d = input["description"].as_string();
+		const std::string& type = input["subagent_type"].as_string();
+		if (!d.empty()) return "Agent: " + one_line(d, 90) + (type.empty() ? std::string() : " (" + type + ")");
+	}
+	const std::string arg = tool_argument(name, input);
+	if (name == "TodoWrite" || name == "TaskCreate" || name == "TaskUpdate") return arg;
+	// an MCP tool: its own name without the server prefix (mcp__server__tool)
+	std::string shown(name);
+	if (name.starts_with("mcp__")) {
+		const size_t last = name.rfind("__");
+		shown = std::string(name.substr(last + 2));
+		std::replace(shown.begin(), shown.end(), '_', ' ');
+	}
+	return arg.empty() ? shown : shown + " " + below(arg, cwd);
+}
+
+bool groupable_tool(const Block& b) {
+	if (b.kind != Block::Kind::Tool || b.tool_id.starts_with("task-")) return false;
+	static constexpr std::string_view kAlone[] = { "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "Agent", "Task", "AskUserQuestion",
+		"ExitPlanMode" };
+	for (std::string_view n : kAlone) {
+		if (b.tool_name == n) return false;
+	}
+	// a command left running in the background: its card says so, on its own
+	return b.input_json.find("\"run_in_background\":true") == std::string::npos;
+}
+
+std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks) {
+	std::vector<ToolGroup> out;
+	size_t i = 0;
+	while (i < blocks.size()) {
+		if (!groupable_tool(blocks[i])) {
+			++i;
+			continue;
+		}
+		ToolGroup g;
+		g.first = i;
+		size_t j = i, last_tool = i;
+		while (j < blocks.size()) {
+			if (groupable_tool(blocks[j])) {
+				++g.steps;
+				last_tool = j;
+				++j;
+				continue;
+			}
+			// thinking between two steps belongs to the group
+			if (blocks[j].kind == Block::Kind::Thinking) {
+				size_t k = j;
+				while (k < blocks.size() && blocks[k].kind == Block::Kind::Thinking) ++k;
+				if (k < blocks.size() && groupable_tool(blocks[k])) {
+					j = k;
+					continue;
+				}
+			}
+			break;
+		}
+		g.end = last_tool + 1;
+		if (g.steps >= 2) {
+			g.shown = g.first;
+			for (size_t k = g.first; k < g.end; ++k) {
+				if (blocks[k].kind == Block::Kind::Tool && blocks[k].state == Block::State::Failed && !g.failed) {
+					g.failed = true;
+					g.shown = k;
+				}
+			}
+			if (blocks[last_tool].state == Block::State::Running) {
+				g.running = true;
+				g.shown = last_tool;
+			}
+			out.push_back(g);
+		}
+		i = g.end;
+	}
+	return out;
 }
 
 std::string format_turn(const TurnStats& s) {
