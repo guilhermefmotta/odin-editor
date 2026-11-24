@@ -934,8 +934,14 @@ void ClaudeSessions::update_working() {
 	std::vector<std::pair<int64_t, claude::AgentView*>> order;
 	for (const auto& v : views_) {
 		const SessionRecord* r = record(v->key());
-		// this workspace's sessions, and any session open in a tab (resumed from another project)
-		if (r && (in_workspace(r->repo, r->cwd) || v->in_panes())) order.emplace_back(r->updated, v.get());
+		if (!r) continue;
+		// a session's workspace: that session's places only (another session's work is in its own)
+		if (!context_key_.empty()) {
+			if (v->key() == context_key_) order.emplace_back(r->updated, v.get());
+			continue;
+		}
+		// a folder's workspace: its sessions, and any session open in a tab (resumed from another project)
+		if (in_workspace(r->repo, r->cwd) || v->in_panes()) order.emplace_back(r->updated, v.get());
 	}
 	std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 	for (const auto& [updated, v] : order) {
