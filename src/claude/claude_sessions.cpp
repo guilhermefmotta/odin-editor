@@ -540,9 +540,23 @@ void ClaudeSessions::attention(const std::string& key) {
 		waiting ? asks : r->title);
 	if (waiting) app_.status("{} ({})", asks, name);
 	else app_.status("Claude ({}) finished", name);
-	// a desktop notification only when the editor is not in front
-	if (!Rwindow_is_active(app_.window())) notify("Claude: " + fs::path(r->cwd.empty() ? r->repo : r->cwd).filename().string(),
-		waiting ? asks : std::string("Claude finished the turn"));
+	// a desktop notification only when the editor is not in front; it says what Claude said last
+	if (!Rwindow_is_active(app_.window())) {
+		std::string said;
+		const auto& blocks = v->session().conversation().blocks();
+		for (size_t i = blocks.size(); i-- > 0 && said.empty();) {
+			if (blocks[i].kind == claude::Block::Kind::User) break;
+			if (blocks[i].kind != claude::Block::Kind::Text) continue;
+			std::string_view t = blocks[i].text;
+			while (!t.empty() && (t.front() == '\n' || t.front() == ' ')) t.remove_prefix(1);
+			said = std::string(t.substr(0, t.find('\n')));
+		}
+		for (char& c : said) {
+			if (c == '*' || c == '`') c = ' ';
+		}
+		if (said.size() > 160) said = claude::middle_ellipsis(said, 160);
+		notify("Claude \xC2\xB7 " + name, waiting ? asks : said.empty() ? std::string("Finished") : said);
+	}
 }
 
 // Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl), off the UI thread.
