@@ -193,10 +193,16 @@ bool AgentSession::send(const std::string& text) { return send(text, {}); }
 bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images) {
 	if (text.empty() && images.empty()) return false;
 	if (!running() && !start()) return false;
-	// the chat shows the images as a line each under the text
-	std::string shown = text;
-	for (const ImageAttachment& image : images) shown += (shown.empty() ? "" : "\n") + std::string("[image: ") + image.name + "]";
-	conversation_.add_user(shown);
+	// the chat shows the images themselves above the text
+	std::vector<BlockImageRef> shown;
+	for (const ImageAttachment& image : images) {
+		auto ref = std::make_shared<BlockImage>();
+		ref->name = image.name;
+		ref->media_type = image.media_type;
+		ref->data = image.data;
+		shown.push_back(std::move(ref));
+	}
+	conversation_.add_user(text, std::move(shown));
 	conversation_.activity().begin_turn();
 	write(user_message_line(text, images));
 	set_state(State::Working);

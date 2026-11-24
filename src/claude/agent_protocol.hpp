@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -31,6 +32,19 @@
 namespace ed::claude {
 
 namespace fs = std::filesystem;
+
+// an image of a user message: one the composer sent (its bytes), or one of a transcript
+// (base64, decoded when it is shown)
+struct BlockImage {
+	std::string name;       // "shot.png", "image 1"
+	std::string media_type; // image/png...
+	std::string data;       // the bytes, or base64 text when `base64`; empty: too much to keep
+	bool base64 = false;
+};
+using BlockImageRef = std::shared_ptr<const BlockImage>;
+
+// text without the "[image: name]" lines older editors put under a message with images
+std::string without_image_lines(std::string_view text);
 
 struct Block {
 	enum class Kind : uint8_t { User, Text, Thinking, Tool, Approval, Result, Notice, Error };
@@ -44,6 +58,7 @@ struct Block {
 	std::string tool_arg;  // "src/app/main.cpp", "git status"
 	std::string tool_id;
 	std::string result;    // the head of the tool's output
+	std::vector<BlockImageRef> images; // a user message's images, shown above its text
 	State state = State::Running;
 	bool collapsed = true;
 	// approvals (can_use_tool)
@@ -79,7 +94,7 @@ public:
 	Block& block(size_t index) { return blocks_[index]; }
 	size_t size() const { return blocks_.size(); }
 	// the user's own message, shown at once (the stream does not echo it)
-	void add_user(std::string text);
+	void add_user(std::string text, std::vector<BlockImageRef> images = {});
 	void add_notice(std::string text, bool error = false);
 	void clear();
 
@@ -121,6 +136,7 @@ private:
 	std::string argument(std::string_view name, const Json& input) const;
 
 	std::vector<Block> blocks_;
+	size_t image_bytes_ = 0; // the images' bytes kept (a transcript can hold many)
 	SessionInfo info_;
 	TurnStats last_turn_;
 	bool turn_finished_ = false, files_touched_ = false;

@@ -4,6 +4,7 @@
 #include "core/png_encode.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cctype>
 #include <format>
 #include <vector>
@@ -133,6 +134,46 @@ std::string base64(std::string_view bytes) {
 		out += kTable[(v >> 12) & 63];
 		out += i + 1 < bytes.size() ? kTable[(v >> 6) & 63] : '=';
 		out += '=';
+	}
+	return out;
+}
+
+Extent fit_extent(int width, int height, float max_w, float max_h) {
+	if (width <= 0 || height <= 0) return { 0.0f, 0.0f };
+	const float scale = std::min({ 1.0f, max_w / static_cast<float>(width), max_h / static_cast<float>(height) });
+	return { static_cast<float>(width) * scale, static_cast<float>(height) * scale };
+}
+
+float thumbnail_width(int width, int height, float thumb_height) {
+	if (width <= 0 || height <= 0) return std::round(thumb_height * 4.0f / 3.0f);
+	const float aspect = std::clamp(static_cast<float>(width) / static_cast<float>(height), 0.4f, 3.0f) /* very long or tall: cut */;
+	return std::round(thumb_height * aspect);
+}
+
+std::optional<std::string> base64_decode(std::string_view text) {
+	auto value = [](char c) -> int {
+		if (c >= 'A' && c <= 'Z') return c - 'A';
+		if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+		if (c >= '0' && c <= '9') return c - '0' + 52;
+		if (c == '+' || c == '-') return 62;
+		if (c == '/' || c == '_') return 63;
+		return -1;
+	};
+	std::string out;
+	out.reserve(text.size() / 4 * 3);
+	unsigned buffer = 0;
+	int bits = 0;
+	for (const char c : text) {
+		if (c == '=') break;
+		if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+		const int v = value(c);
+		if (v < 0) return std::nullopt;
+		buffer = (buffer << 6) | static_cast<unsigned>(v);
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out += static_cast<char>((buffer >> bits) & 0xFFu);
+		}
 	}
 	return out;
 }

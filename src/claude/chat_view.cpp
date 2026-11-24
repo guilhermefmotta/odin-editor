@@ -1,5 +1,7 @@
 #include "claude/chat_view.hpp"
 
+#include "claude/image_preview.hpp"
+
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
 
@@ -38,6 +40,7 @@ constexpr float kGap = 12.0f;       // between blocks
 constexpr float kCardPad = 10.0f;   // inside cards and bubbles
 constexpr float kToolHeader = 28.0f;
 constexpr float kButtonH = 26.0f;
+constexpr float kThumbH = 72.0f; // a user message's pictures
 
 uint32_t decode(std::string_view s, size_t& i) {
 	const unsigned char c = static_cast<unsigned char>(s[i++]);
@@ -465,7 +468,15 @@ void ChatView::layout_block(size_t index, float width) {
 	case Block::Kind::User: {
 		const float max_w = std::min(inner * 0.82f, 720.0f);
 		std::vector<Line> lines;
-		float yy = kCardPad;
+		// its pictures in a row above the bubble
+		l.thumbs_h = b.images.empty() ? 0.0f : kThumbH + 8.0f;
+		if (b.text.empty()) {
+			l.box_w = 0.0f;
+			l.box_x = width - kPadX;
+			y = l.thumbs_h - 8.0f;
+			break;
+		}
+		float yy = l.thumbs_h + kCardPad;
 		wrap_markdown(b.text, 0.0f, max_w - 2.0f * kCardPad, Style::Normal, lines, yy);
 		float widest = 0.0f;
 		for (const Line& line : lines) {
@@ -721,12 +732,40 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const Layout& l = layouts_[i];
 		const bool selected = static_cast<int>(i) == selected_;
 		switch (b.kind) {
-		case Block::Kind::User:
-			rect(l.box_x, top, l.box_w, l.height, 12.0f, fade(accent, selected && !any_selection ? 0.24f : 0.14f));
-			outline(l.box_x, top, l.box_w, l.height, 12.0f, fade(accent, 0.30f));
+		case Block::Kind::User: {
+			// the pictures, right aligned like the bubble; a click shows one whole
+			float right = width - kPadX;
+			for (size_t k = b.images.size(); k-- > 0;) {
+				int iw = 0, ih = 0;
+				bool failed = false;
+				const Rid texture = Thumbnails::get().texture(b.images[k], [this] { refresh(); }, &iw, &ih, &failed);
+				const float tw = thumbnail_width(iw, ih, kThumbH);
+				const float x = right - tw;
+				rect(x, top, tw, kThumbH, 8.0f, Rgba{ 1, 1, 1, 0.04f });
+				if (texture != R_INVALID_ID) {
+					// cover: the middle of a picture longer or taller than the box
+					Rdraw_push_clip_rect(painter, x, top, tw, kThumbH);
+					const float scale = std::max(tw / static_cast<float>(std::max(1, iw)), kThumbH / static_cast<float>(std::max(1, ih)));
+					const float dw = static_cast<float>(iw) * scale, dh = static_cast<float>(ih) * scale;
+					Rdraw_image(painter, texture, x + (tw - dw) * 0.5f, top + (kThumbH - dh) * 0.5f, dw, dh, 1, 1, 1, 1);
+					Rdraw_pop_clip_rect(painter);
+				} else {
+					const char* label = failed ? "IMG" : "\xE2\x80\xA6";
+					const float lw = advance(ui_font_, size_of(Style::Dim), label);
+					draw(ui_font_, size_of(Style::Dim), x + (tw - lw) * 0.5f, top + kThumbH * 0.5f - 8.0f, label, kViolet);
+				}
+				outline(x, top, tw, kThumbH, 8.0f, fade(accent, 0.30f));
+				hits_.push_back({ x, top, tw, kThumbH, i, Action::OpenImage, static_cast<int>(k) });
+				right = x - 8.0f;
+			}
+			if (l.box_w <= 0.0f) break;
+			const float bubble_top = top + l.thumbs_h, bubble_h = l.height - l.thumbs_h;
+			rect(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(accent, selected && !any_selection ? 0.24f : 0.14f));
+			outline(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(accent, 0.30f));
 			draw_lines(l, top, i);
-			hits_.push_back({ l.box_x, top, l.box_w, l.height, i, Action::Select });
+			hits_.push_back({ l.box_x, bubble_top, l.box_w, bubble_h, i, Action::Select });
 			break;
+		}
 		case Block::Kind::Text:
 			if (selected && !any_selection) rect(kPadX - 8.0f, top - 4.0f, width - 2.0f * kPadX + 16.0f, l.height + 8.0f, 6.0f, Rgba{ 1, 1, 1, 0.03f });
 			draw_lines(l, top, i);
@@ -900,6 +939,12 @@ bool ChatView::handle(const REvent& event) {
 				break;
 			case Action::Deny:
 				if (on_answer) on_answer(h->block, Block::Answer::Denied);
+				break;
+			case Action::OpenImage:
+				if (on_open_image && h->block < conversation_->size()) {
+					const auto& images = conversation_->blocks()[h->block].images;
+					if (h->index >= 0 && static_cast<size_t>(h->index) < images.size()) on_open_image(images[static_cast<size_t>(h->index)]);
+				}
 				break;
 			default: break;
 			}

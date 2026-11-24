@@ -46,6 +46,8 @@ public:
 	std::function<void(size_t block)> on_ask;
 	// a file path in a tool card was clicked
 	std::function<void(const std::string& path)> on_open_path;
+	// a picture of a user message clicked: shown whole
+	std::function<void(const BlockImageRef& image)> on_open_image;
 	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;
 	// end_line: the last line of a range ":32-36", 0 = none; other_pane: Mod+click)
 	std::function<void(const std::filesystem::path& path, int line, int column, int end_line, bool other_pane)> on_open_location;
@@ -83,6 +85,7 @@ private:
 		bool collapsed = false;
 		float height = 0.0f;
 		float box_x = 0.0f, box_w = 0.0f; // the card or bubble around the lines
+		float thumbs_h = 0.0f;            // a user message's pictures, above its bubble
 		std::vector<Line> lines;
 		// file references found in the source (kept across re-layouts of the same revision)
 		struct Link {
@@ -94,7 +97,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;

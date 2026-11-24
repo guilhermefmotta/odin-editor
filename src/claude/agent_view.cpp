@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "app/editor_bridge.hpp"
 #include "claude/attachments.hpp"
+#include "claude/image_preview.hpp"
 #include "claude/mention_picker.hpp"
 #include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
@@ -229,6 +230,7 @@ void AgentView::build() {
 	chat_->set_placeholder(std::format("Ask Claude to change something in {}", session_->cwd().filename().string()));
 	chat_->on_answer = [this](size_t block, Block::Answer answer) { session_->answer(block, answer); };
 	chat_->on_ask = [this](size_t block) { ask(block); };
+	chat_->on_open_image = [this](const BlockImageRef& image) { open_image(image); };
 	chat_->on_open_path = [this](const std::string& path) {
 		fs::path p(path);
 		if (p.is_relative()) p = session_->cwd() / p;
@@ -393,7 +395,7 @@ void AgentView::accept_files(const std::vector<fs::path>& paths) {
 	for (const fs::path& path : paths) {
 		if (!image_media_type(path).empty()) {
 			std::string error;
-			if (auto image = image_from_file(path, error)) attachments_.push_back(std::move(*image));
+			if (auto image = image_from_file(path, error)) add_attachment(std::move(*image));
 			else app_.toast().show(Toast::Kind::Error, error);
 			continue;
 		}
@@ -416,38 +418,91 @@ bool AgentView::paste_image() {
 		app_.toast().show(Toast::Kind::Error, error);
 		return true;
 	}
-	attachments_.push_back(std::move(*image));
+	add_attachment(std::move(*image));
 	show_attachments();
 	return true;
+}
+
+void AgentView::add_attachment(ImageAttachment image) {
+	auto ref = std::make_shared<BlockImage>();
+	ref->name = image.name;
+	ref->media_type = image.media_type;
+	ref->data = image.data;
+	attachment_refs_.push_back(std::move(ref));
+	attachments_.push_back(std::move(image));
+}
+
+void AgentView::open_image(const BlockImageRef& image) {
+	if (!preview_) {
+		const Rid find = app_.widget("findwidget");
+		const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+		if (overlay == R_INVALID_ID) return;
+		preview_ = std::make_unique<ImagePreview>(overlay, files::generic(app_.ui_dir()));
+	}
+	preview_->open(image);
 }
 
 void AgentView::show_attachments() {
 	if (attachments_box_ == R_INVALID_ID) return;
 	Rwidget_clear_children(attachments_box_);
 	attachment_buttons_.clear();
-	for (const ImageAttachment& image : attachments_) {
+	attachment_thumbs_.clear();
+	constexpr float kThumb = 56.0f;
+	for (size_t i = 0; i < attachments_.size(); ++i) {
+		const ImageAttachment& image = attachments_[i];
+		const BlockImageRef ref = i < attachment_refs_.size() ? attachment_refs_[i] : nullptr;
 		const double kb = static_cast<double>(image.data.size()) / 1024.0;
 		const std::string size = kb >= 1024.0 ? std::format("{:.1f} MB", kb / 1024.0) : std::format("{:.0f} KB", kb);
-		const std::string dims = image.width > 0 ? std::format(" · {}×{}", image.width, image.height) : std::string();
+		const std::string dims = image.width > 0 ? std::format(" \xC2\xB7 {}\xC3\x97{}", image.width, image.height) : std::string();
+		// the picture (a click shows it whole), its name and size, × removes it
+		int w = image.width, h = image.height;
+		bool failed = false;
+		std::weak_ptr<bool> alive = alive_;
+		const Rid texture = Thumbnails::get().texture(ref, [this, alive] {
+			if (const auto a = alive.lock(); a && *a) show_attachments();
+		}, &w, &h, &failed);
+		const float tw = thumbnail_width(w, h, kThumb);
 		const std::string xml = std::format(
-			R"xml(<Border Class="plate" Padding="6,0,0,0" Tooltip="Sent with the next message">
-				<HBox Spacing="6">
-					<Label Class="t-violet" FontSize="11" Slot.VAlign="Center">IMG</Label>
-					<Label FontSize="12" Slot.VAlign="Center" Wrap="false">{}</Label>
-					<Label Class="dim" FontSize="11" Slot.VAlign="Center" Wrap="false">{}{}</Label>
-					<Button Name="remove" Style="Flat" Tooltip="Remove">×</Button>
+			R"xml(<Border Class="plate" Padding="4,4,2,4" Tooltip="Sent with the next message">
+				<HBox Spacing="8">
+					<Button Name="thumb" Style="Flat" Padding="0" Tooltip="Show the image"><Border Width="{}" Height="{}">{}</Border></Button>
+					<VBox Spacing="2" Slot.VAlign="Center">
+						<Label FontSize="12" Wrap="false">{}</Label>
+						<Label Class="dim" FontSize="11" Wrap="false">{}{}</Label>
+					</VBox>
+					<Button Name="remove" Style="Flat" Tooltip="Remove" Slot.VAlign="Top">×</Button>
 				</HBox>
 			</Border>)xml",
-			escape_xml_text(image.name), size, dims);
+			tw, kThumb,
+			texture != R_INVALID_ID ? std::string(R"(<Image Name="img" Slot.HAlign="Fill" Slot.VAlign="Fill"/>)")
+									: std::string(R"(<Label Class="t-violet" FontSize="11" Slot.HAlign="Center" Slot.VAlign="Center">IMG</Label>)"),
+			escape_xml_text(shorten(image.name, 40)), size, dims);
 		const Rid chip = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (chip == R_INVALID_ID) continue;
 		Rwidget_add_child(attachments_box_, chip);
+		if (texture != R_INVALID_ID) {
+			const Rid img = find_widget(chip, "img");
+			Rimage_set_texture(img, texture);
+			Rimage_set_stretch(img, R_STRETCH_COVER);
+			Rimage_set_corner_radius(img, 6.0f);
+		}
 		const Rid remove = find_widget(chip, "remove");
 		attachment_buttons_.push_back(remove);
 		Rbutton_set_clicked_callback(remove, &AgentView::on_attachment_removed, this);
+		const Rid thumb = find_widget(chip, "thumb");
+		attachment_thumbs_.push_back(thumb);
+		Rbutton_set_clicked_callback(thumb, &AgentView::on_attachment_clicked, this);
 	}
 	set_visible(attachments_box_, !attachments_.empty());
 	set_visible(find_widget(root_, "agent.hint"), attachments_.empty());
+}
+
+void AgentView::on_attachment_clicked(Rid button, void* user_data) {
+	auto* self = static_cast<AgentView*>(user_data);
+	const auto it = std::find(self->attachment_thumbs_.begin(), self->attachment_thumbs_.end(), button);
+	if (it == self->attachment_thumbs_.end()) return;
+	const auto index = static_cast<size_t>(it - self->attachment_thumbs_.begin());
+	if (index < self->attachment_refs_.size()) self->open_image(self->attachment_refs_[index]);
 }
 
 void AgentView::on_attachment_removed(Rid button, void* user_data) {
@@ -456,6 +511,7 @@ void AgentView::on_attachment_removed(Rid button, void* user_data) {
 	if (it == self->attachment_buttons_.end()) return;
 	const auto index = static_cast<size_t>(it - self->attachment_buttons_.begin());
 	if (index < self->attachments_.size()) self->attachments_.erase(self->attachments_.begin() + static_cast<std::ptrdiff_t>(index));
+	if (index < self->attachment_refs_.size()) self->attachment_refs_.erase(self->attachment_refs_.begin() + static_cast<std::ptrdiff_t>(index));
 	// the chips are rebuilt after this click has returned (the button is one of them)
 	std::weak_ptr<bool> alive = self->alive_;
 	post_ui([self, alive] {
@@ -580,6 +636,7 @@ void AgentView::send() {
 	}
 	if (!session_->send(text, attachments_)) return;
 	attachments_.clear();
+	attachment_refs_.clear();
 	show_attachments();
 	Rtext_editor_set_text(composer_, "");
 	if (chat_) chat_->scroll_to_bottom();

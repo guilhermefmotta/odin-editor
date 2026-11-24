@@ -97,7 +97,25 @@ void Conversation::clear() {
 	stream_tool_input_.clear();
 }
 
-void Conversation::add_user(std::string text) {
+// "[image: shot.png]" lines the composer used to add under the text
+std::string without_image_lines(std::string_view text) {
+	std::string out;
+	size_t start = 0;
+	while (start <= text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string_view::npos) end = text.size();
+		const std::string_view line = text.substr(start, end - start);
+		if (!(line.starts_with("[image: ") && line.ends_with("]"))) {
+			if (!out.empty()) out += '\n';
+			out.append(line);
+		}
+		if (end == text.size()) break;
+		start = end + 1;
+	}
+	return out;
+}
+
+void Conversation::add_user(std::string text, std::vector<BlockImageRef> images) {
 	// background tasks Claude Code reports inside a user turn: compact cards, not raw XML
 	if (text.find("<task-notification") != std::string::npos) {
 		for (UserPiece& piece : split_task_notifications(text)) {
@@ -119,9 +137,10 @@ void Conversation::add_user(std::string text) {
 		}
 		return;
 	}
-	if (title_.empty()) title_ = one_line(text, 80);
+	if (title_.empty() && !text.empty()) title_ = one_line(text, 80);
 	Block& b = push(Block::Kind::User);
 	b.text = std::move(text);
+	b.images = std::move(images);
 }
 
 void Conversation::add_notice(std::string text, bool error) {
@@ -361,11 +380,31 @@ void Conversation::apply_user(const Json& line) {
 		add_user(content.as_string());
 		return;
 	}
+	// the images of the message (a transcript: base64), kept up to a bound
+	constexpr size_t kMaxImageBytes = 64u * 1024u * 1024u;
+	std::vector<BlockImageRef> images;
+	const size_t before = blocks_.size();
+	for (const Json& item : content.items()) {
+		if (item["type"].as_string() != "image" || line["isMeta"].as_bool()) continue;
+		const Json& source = item["source"];
+		auto image = std::make_shared<BlockImage>();
+		image->name = std::format("image {}", images.size() + 1);
+		image->media_type = source["media_type"].as_string();
+		if (source["type"].as_string() == "base64" && image_bytes_ + source["data"].as_string().size() <= kMaxImageBytes) {
+			image->data = source["data"].as_string();
+			image->base64 = true;
+			image_bytes_ += image->data.size();
+		}
+		images.push_back(std::move(image));
+	}
 	for (const Json& item : content.items()) {
 		const std::string& kind = item["type"].as_string();
 		if (kind == "text") {
 			const std::string& text = item["text"].as_string();
-			if (!line["isMeta"].as_bool() && !hidden_user_text(text)) add_user(text);
+			if (!line["isMeta"].as_bool() && !hidden_user_text(text)) {
+				// the composer's own "[image: name]" lines (older editors): the pictures stand for them
+				add_user(images.empty() ? text : without_image_lines(text), std::exchange(images, {}));
+			}
 		} else if (kind == "tool_result") {
 			const int at = find_tool(item["tool_use_id"].as_string());
 			if (at < 0) continue;
@@ -377,6 +416,16 @@ void Conversation::apply_user(const Json& line) {
 			++b.revision;
 			if (!failed && is_edit_tool(b.tool_name)) files_touched_ = true;
 			if (!failed && b.tool_name == "Bash") files_touched_ = true; // a command may write files too
+		}
+	}
+	// images without text: a message of their own
+	if (!images.empty()) {
+		if (blocks_.size() > before && blocks_.back().kind == Block::Kind::User) {
+			Block& last = blocks_.back();
+			for (auto& image : images) last.images.push_back(std::move(image));
+			++last.revision;
+		} else {
+			add_user(std::string(), std::move(images));
 		}
 	}
 }

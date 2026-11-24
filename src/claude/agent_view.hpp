@@ -9,6 +9,7 @@
 #include "claude/ai_changes.hpp"
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/image_preview.hpp"
 #include "claude/question_dialog.hpp"
 #include "core/raven.hpp"
 
@@ -159,6 +160,9 @@ private:
 	static int on_composer_event(Rid editor, const REvent* event, void* user_data);
 	static int on_drop(Rid target, const RDropEvent* event, void* user_data);
 	static void on_attachment_removed(Rid button, void* user_data);
+	static void on_attachment_clicked(Rid button, void* user_data);
+	void add_attachment(ImageAttachment image);
+	void open_image(const BlockImageRef& image);
 	// images go with the next message (chips above the composer); other files become "@path "
 	void show_attachments();
 	bool paste_image();
@@ -174,6 +178,9 @@ private:
 	std::unique_ptr<QuestionDialog> questions_;
 	std::vector<ImageAttachment> attachments_;
 	std::vector<Rid> attachment_buttons_; // their × buttons, in the same order
+	std::vector<BlockImageRef> attachment_refs_; // their pictures (thumbnails), in the same order
+	std::vector<Rid> attachment_thumbs_;         // the thumbnail buttons, in the same order
+	std::unique_ptr<ImagePreview> preview_;
 	Rid attachments_box_ = R_INVALID_ID;
 	Rid root_ = R_INVALID_ID, composer_ = R_INVALID_ID;
 	Rid title_ = R_INVALID_ID, cwd_label_ = R_INVALID_ID, state_ = R_INVALID_ID, state_box_ = R_INVALID_ID;

@@ -1198,6 +1198,37 @@ void test_ai_changes() {
 double g_fake_now = 1000.0;
 double fake_now() { return g_fake_now; }
 
+void test_image_previews() {
+	using namespace ed::claude;
+	// sizes: shape kept, never larger, a 4:3 box when unknown, very long pictures cut
+	const Extent e = fit_extent(2880, 1800, 900.0f, 600.0f);
+	CHECK(std::fabs(e.width - 900.0f) < 0.5f && std::fabs(e.height - 562.5f) < 0.5f);
+	const Extent small = fit_extent(100, 50, 900.0f, 600.0f);
+	CHECK(small.width == 100.0f && small.height == 50.0f);
+	CHECK(fit_extent(0, 10, 100.0f, 100.0f).width == 0.0f);
+	CHECK(thumbnail_width(0, 0, 72.0f) == 96.0f);
+	CHECK(thumbnail_width(1600, 900, 72.0f) == 128.0f);
+	CHECK(thumbnail_width(10000, 100, 72.0f) == 216.0f); // 3:1 at most
+	CHECK(thumbnail_width(100, 10000, 72.0f) == 29.0f);  // 0.4 at least
+	// base64 both ways
+	const std::string bytes("\x89PNG\r\n\x1a\n\x00\xff", 10);
+	CHECK(base64_decode(base64(bytes)) == bytes);
+	CHECK(base64_decode("aGVs\nbG8=") == std::string("hello"));
+	CHECK(!base64_decode("@@@").has_value());
+	// a transcript's message with an image: one user block with its picture, text kept
+	Conversation c;
+	c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}},{"type":"text","text":"what is this?\n[image: shot.png]"}]}})");
+	CHECK(c.size() == 1 && c.blocks()[0].kind == Block::Kind::User);
+	CHECK(c.blocks()[0].text == "what is this?" && c.blocks()[0].images.size() == 1);
+	CHECK(c.blocks()[0].images[0]->base64 && c.blocks()[0].images[0]->media_type == "image/png");
+	CHECK(c.title() == "what is this?");
+	// images alone: a message of their own
+	Conversation d;
+	d.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"AAAA"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}})");
+	CHECK(d.size() == 1 && d.blocks()[0].images.size() == 2 && d.blocks()[0].text.empty());
+	CHECK(without_image_lines("a\n[image: x.png]\nb") == "a\nb");
+}
+
 void test_activity_no_duplicate() {
 	using namespace ed::claude;
 	// task_started without the tool call's id, before the call's result: one entry, not two
@@ -1619,6 +1650,7 @@ int main() {
 	test_ai_changes();
 	test_activity();
 	test_activity_no_duplicate();
+	test_image_previews();
 	test_plan();
 	test_builds();
 	test_ask_user_question();

@@ -40,4 +40,14 @@ std::string mention_for(const fs::path& path, const fs::path& cwd);
 
 std::string base64(std::string_view bytes);
 
+struct Extent {
+	float width = 0.0f, height = 0.0f;
+};
+// `width` x `height` made to fit in max_w x max_h, its shape kept (never larger than it is)
+Extent fit_extent(int width, int height, float max_w, float max_h);
+// a thumbnail's width for a picture of `height` (0 when not known yet: a 4:3 box)
+float thumbnail_width(int width, int height, float thumb_height);
+
+// base64 text back to bytes (whitespace skipped); nullopt when it is not base64
+std::optional<std::string> base64_decode(std::string_view text);
 } // namespace ed::claude
