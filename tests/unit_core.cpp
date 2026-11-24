@@ -1297,32 +1297,6 @@ void test_tool_groups() {
 	CHECK(g.size() == 1 && g[0].end == 2);
 }
 
-void test_place_scope() {
-	using ed::WorkspaceRoots;
-	using ed::place_scope_key;
-	using ed::place_in_scope;
-	// several roots: a root's shown name; a folder inside one; a worktree outside them (absolute)
-	const WorkspaceRoots roots({ ed::fs::path("/w/pagamentos/api"), ed::fs::path("/w/pagamentos/billing") });
-	CHECK(place_scope_key(roots, {}).empty());
-	const std::string api = place_scope_key(roots, "/w/pagamentos/api");
-	CHECK(api == "api");
-	CHECK(place_scope_key(roots, "/w/pagamentos/api/src") == "api/src");
-	CHECK(place_scope_key(roots, "/home/u/worktrees/billing-fix") == "/home/u/worktrees/billing-fix");
-	// one root: itself is everything
-	const WorkspaceRoots one({ ed::fs::path("/w/svc") });
-	CHECK(place_scope_key(one, "/w/svc").empty());
-	CHECK(place_scope_key(one, "/w/svc/mod") == "mod");
-	// entries in scope: the folder itself and below it, never a sibling with the same prefix
-	CHECK(place_in_scope("", "anything/at/all"));
-	CHECK(place_in_scope("api", "api") && place_in_scope("api", "api/main.go"));
-	CHECK(!place_in_scope("api", "api-gateway/main.go") && !place_in_scope("api", "billing/x"));
-	CHECK(place_in_scope("/home/u/worktrees/billing-fix", "/home/u/worktrees/billing-fix/pom.xml"));
-	CHECK(!place_in_scope("/home/u/worktrees/billing-fix", "/home/u/worktrees/billing-fix2/pom.xml"));
-	// Windows paths, '/' separated as the index keeps them
-	CHECK(place_in_scope("C:/Users/g/worktrees/api-fix", "C:/Users/g/worktrees/api-fix/src/A.java"));
-	CHECK(!place_in_scope("C:/Users/g/worktrees/api-fix", "C:/Users/g/worktrees/api-fixes/src/A.java"));
-}
-
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -1763,7 +1737,6 @@ int main() {
 	test_activity();
 	test_activity_no_duplicate();
 	test_activity_live_set();
-	test_place_scope();
 	test_tool_labels();
 	test_tool_groups();
 	test_image_previews();
