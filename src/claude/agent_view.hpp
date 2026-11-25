@@ -62,6 +62,7 @@ public:
 		bool own = false;      // the session's own repository
 		bool worktree = false; // a linked worktree (git worktree add)
 		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
+		int conflicts = 0;             // files with merge conflicts (git diff --diff-filter=U)
 	};
 
 	AgentView(EditorApp& app, Host host, const SessionRecord& record);
@@ -249,6 +250,8 @@ private:
 	int spin_ = 0;
 	bool tasks_open_ = false;
 	Rid changes_filter_ = R_INVALID_ID;
+	Rid conflicts_banner_ = R_INVALID_ID;
+	fs::path conflicts_root_;
 	std::string filter_text_; // lower case
 	bool matches_filter(std::string_view path) const;
 	bool tasks_toggled_ = false; // the user opened / closed the list: no longer opened by itself

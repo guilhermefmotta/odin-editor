@@ -901,6 +901,29 @@ void ClaudeSessions::on_send_clicked(Rid item, void* user_data) {
 	post_ui([self, key, paths = std::move(paths)] { self->send_to(key, paths); });
 }
 
+claude::AgentView* ClaudeSessions::draft_target() {
+	claude::AgentView* v = context_key_.empty() ? nullptr : view_of(context_key_);
+	if (!v) {
+		for (const auto& view : views_) {
+			const SessionRecord* r = record(view->key());
+			if (view->valid() && r && in_workspace(r->repo, r->cwd)) {
+				v = view.get();
+				break;
+			}
+		}
+	}
+	return v;
+}
+
+bool ClaudeSessions::draft(const std::string& text) {
+	claude::AgentView* v = draft_target();
+	if (!v) return false;
+	v->show();
+	v->insert_mention(text);
+	app_.status("A request is in the Claude composer: check it and press Enter.");
+	return true;
+}
+
 void ClaudeSessions::send_to(const std::string& key, const std::vector<fs::path>& paths) {
 	claude::AgentView* v = view_of(key);
 	const SessionRecord* r = record(key);

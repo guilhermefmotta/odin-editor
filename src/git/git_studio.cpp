@@ -1,6 +1,7 @@
 #include "git/git_studio.hpp"
 
 #include "app/editor_app.hpp"
+#include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "git/git.hpp"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <sstream>
 
 namespace ed {
 
@@ -65,6 +67,37 @@ std::string GitStudio::message() const {
 void GitStudio::clear_message() { Rtext_input_set_text(message_, ""); }
 void GitStudio::set_output(const std::string& text) { set_text(output_, text); }
 
+void GitStudio::set_operation(const std::string& line, const gitmodel::Operation& op, int conflicts) {
+	set_visible(mergebar_, !line.empty());
+	if (line.empty()) return;
+	set_text(find_widget(root_, "git.op.line"), line);
+	set_visible(find_widget(root_, "git.op.resolve"), conflicts > 0);
+	set_visible(find_widget(root_, "git.op.claude"), conflicts > 0 && app_.claude().can_draft()); // only with a session to ask
+	using Kind = gitmodel::Operation::Kind;
+	const char* verb = op.kind == Kind::None ? "merge" : gitmodel::operation_verb(op.kind);
+	std::string go = std::string("Continue ") + verb;
+	if (op.kind == Kind::Rebase && op.total > 0) go += std::format(" ({}/{})", op.step, op.total);
+	const Rid cont = find_widget(root_, "git.op.continue");
+	Rbutton_set_text(cont, go.c_str());
+	Rwidget_set_enabled(cont, conflicts == 0 ? R_TRUE : R_FALSE);
+	set_class(cont, "t-emerald", conflicts == 0);
+	Rbutton_set_text(find_widget(root_, "git.op.abort"), (std::string("Abort ") + verb).c_str());
+	// conflicts without an operation (git stash pop / apply): nothing to continue or abort, resolve and stage
+	set_visible(cont, op.active());
+	set_visible(find_widget(root_, "git.op.abort"), op.active());
+	// everything resolved in a merge: git's prepared message in the box, ready to commit
+	if (conflicts == 0 && op.kind == Kind::Merge && !op.message.empty() && message().find_first_not_of(" \t\r\n") == std::string::npos) {
+		std::string msg;
+		std::istringstream in(op.message);
+		for (std::string l; std::getline(in, l);) {
+			if (!l.empty() && l.front() == '#') continue; // git's comments
+			msg += l + "\n";
+		}
+		while (!msg.empty() && (msg.back() == '\n' || msg.back() == ' ')) msg.pop_back();
+		Rtext_input_set_text(message_, msg.c_str());
+	}
+}
+
 // ---------------------------------------------------------------------------
 //  Filling
 // ---------------------------------------------------------------------------
@@ -84,7 +117,6 @@ void GitStudio::update() {
 	set_visible(find_widget(root_, "git.repo.pick"), app_.workspace().roots().multi());
 	const int conflicts = st.count_conflicts();
 	set_visible(conflicts_chip_, conflicts > 0);
-	set_visible(mergebar_, conflicts > 0);
 	set_text(conflicts_, std::format("{} Conflict{}", conflicts, conflicts == 1 ? "" : "s"));
 	const int staged = st.count_staged();
 	set_text(staged_, std::format("{} staged", staged));
@@ -123,8 +155,9 @@ void GitStudio::update() {
 			if (info.section == Section::Staged) letter = e->index == 'A' ? 'A' : e->index == 'D' ? 'D' : e->index == 'R' ? 'R' : 'M';
 			else if (info.section == Section::Modified) letter = e->worktree == 'D' ? 'D' : 'M';
 			rows_.push_back({ info.section, e->path, false });
-			const std::string text = e->orig_path.empty() ? std::format("{}   {}", letter, e->path)
-															: std::format("{}   {} ← {}", letter, e->path, e->orig_path);
+			std::string text = e->orig_path.empty() ? std::format("{}   {}", letter, e->path)
+													  : std::format("{}   {} ← {}", letter, e->path, e->orig_path);
+			if (info.section == Section::Unmerged) text += "   \xC2\xB7 " + gitmodel::conflict_kind(*e); // both modified, deleted by them...
 			const Rid item = Rtree_view_add_item(tree_, header, text.c_str());
 			Rtree_item_set_user_handle(item, &rows_.back());
 			if (Rid icon = app_.icons().for_file(e->path); icon != R_INVALID_ID) Rtree_item_set_icon(item, icon, 0, 0, 1, 1);
@@ -189,7 +222,7 @@ void GitStudio::discard_selection() {
 void GitStudio::activate(const Row& row) {
 	if (row.is_header) return;
 	switch (row.section) {
-	case Section::Unmerged: git_.open_conflicts(row.path); break;
+	case Section::Unmerged: git_.resolve(row.path); break; // Git Studio steps aside for the resolver
 	case Section::Staged: git_.open_diff(row.path, true, false); break;
 	case Section::Modified: git_.open_diff(row.path, false, false); break;
 	case Section::Untracked: git_.open_diff(row.path, false, true); break;

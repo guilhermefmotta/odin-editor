@@ -23,12 +23,18 @@
 		<Button Style="Flat" OnClicked="git.pull" Tooltip="Pull">Pull</Button>
 		<Button Style="Flat" OnClicked="git.push" Tooltip="Push">Push</Button>
 	</HBox>
-	<Border Name="git.mergebar" Class="chip" Padding="8,4" Slot.Padding="14,0" Visibility="Collapsed">
-		<HBox Spacing="6">
-			<Label Class="t-amber" Slot.VAlign="Center" Slot.Fill="1">Merge in progress</Label>
-			<Button Style="Flat" OnClicked="git.merge_continue">Continue</Button>
-			<Button Style="Flat" OnClicked="git.merge_abort">Abort</Button>
-		</HBox>
+	<!-- a merge / rebase / cherry-pick in progress: what, how many conflicts, and what to do -->
+	<Border Name="git.mergebar" Class="chip" Padding="10,6" Slot.Padding="14,0" Visibility="Collapsed">
+		<VBox Spacing="4">
+			<Label Name="git.op.line" Class="t-amber" Wrap="true">Merge in progress</Label>
+			<HBox Spacing="4">
+				<Button Name="git.op.resolve" Style="Primary" OnClicked="git.resolve" Tooltip="Open the next conflicted file in the resolver">Resolve…</Button>
+				<Button Name="git.op.claude" Style="Flat" OnClicked="git.ask_claude" Tooltip="Write a request in the Claude session's composer: resolve these conflicts and stage them">Ask Claude</Button>
+				<Spacer Slot.Fill="1"/>
+				<Button Name="git.op.continue" Style="Flat" OnClicked="git.merge_continue" Tooltip="Commit the merge / go on with the rebase or cherry-pick (every conflict resolved)">Continue</Button>
+				<Button Name="git.op.abort" Style="Flat" OnClicked="git.merge_abort" Tooltip="Back to the state before it started">Abort</Button>
+			</HBox>
+		</VBox>
 	</Border>
 	<!-- wraps onto a second line when the sidebar is narrow -->
 	<WrapBox Spacing="2" Slot.Padding="10,0">

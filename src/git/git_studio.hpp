@@ -2,6 +2,8 @@
 // (virtualized) tree, actions on the selection, commit box, recent commits, branch picker.
 #pragma once
 
+#include "git/git_model.hpp"
+
 #include "core/draggable.hpp"
 
 #include <Raven.h>
@@ -25,6 +27,8 @@ public:
 	std::string message() const;
 	void clear_message();
 	void set_output(const std::string& text);
+	// the operation in progress: its banner (line "" hides it)
+	void set_operation(const std::string& line, const gitmodel::Operation& op, int conflicts);
 
 	void stage_selection();
 	void unstage_selection();

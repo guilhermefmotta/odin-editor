@@ -1,4 +1,5 @@
 #include "git/conflict_view.hpp"
+#include "app/layout.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
@@ -195,10 +196,24 @@ void ConflictView::load(const std::string& path, std::string content) {
 	set_text(title_, path);
 
 	blobs_ = doc_.count() == 0;
+	// the sides named after the branches: in a rebase "ours" is the branch rebased onto, "theirs"
+	// the commit being replayed (git's own naming, upside down for most people)
+	const gitmodel::Operation& op = git_.operation();
+	const std::string branch = git_.branch().empty() || git_.branch() == "(detached)" ? std::string("HEAD") : git_.branch();
+	std::string ours_name = "HEAD \xC2\xB7 " + branch, theirs_name = op.incoming;
+	if (op.kind == gitmodel::Operation::Kind::Rebase) {
+		ours_name = (op.incoming.empty() ? std::string("upstream") : op.incoming) + " (rebased onto)";
+		theirs_name = (op.head_name.empty() ? std::string("your commit") : op.head_name) + " (being replayed)";
+	}
+	kind_.clear();
+	for (const auto& e : git_.status().entries) {
+		if (e.path == path) kind_ = gitmodel::conflict_kind(e);
+	}
 	if (!blobs_) {
 		const merge::Conflict& first = doc_.conflict(0);
-		set_text(ours_label_, "Ours · " + (first.label[0].empty() ? std::string("HEAD") : first.label[0]));
-		set_text(theirs_label_, "Theirs · " + (first.label[1].empty() ? std::string("incoming") : first.label[1]));
+		if (theirs_name.empty()) theirs_name = first.label[1].empty() ? std::string("incoming") : first.label[1];
+		set_text(ours_label_, "Ours \xC2\xB7 " + ours_name);
+		set_text(theirs_label_, "Theirs \xC2\xB7 " + theirs_name);
 		fill_side(Side::Ours, doc_.side_text(Side::Ours), false);
 		fill_side(Side::Theirs, doc_.side_text(Side::Theirs), false);
 		current_ = std::max(0, doc_.next_unresolved(-1, 1));
@@ -207,8 +222,8 @@ void ConflictView::load(const std::string& path, std::string content) {
 		return;
 	}
 	// no markers (deleted on one side, binary...): the sides are the stage blobs :2 and :3
-	set_text(ours_label_, "Ours · stage :2");
-	set_text(theirs_label_, "Theirs · stage :3");
+	set_text(ours_label_, "Ours \xC2\xB7 " + ours_name);
+	set_text(theirs_label_, "Theirs \xC2\xB7 " + (theirs_name.empty() ? std::string("incoming") : theirs_name));
 	fill_side(Side::Ours, "…", true);
 	fill_side(Side::Theirs, "…", true);
 	refresh_state();
@@ -311,8 +326,13 @@ void ConflictView::refresh_state() {
 
 	const int resolved = doc_.resolved_count();
 	if (blobs_) {
-		set_text(progress_, "no conflict markers");
-		set_text(position_, "take a whole side, or edit the result and save");
+		// what kind of conflict, and what each whole-file button does for it
+		set_text(progress_, kind_.empty() ? std::string("no conflict markers") : kind_);
+		const char* hint = kind_ == "deleted by us" ? "our side deleted it: Use Theirs File keeps their version, Use Ours File deletes it"
+			: kind_ == "deleted by them" ? "their side deleted it: Use Ours File keeps our version, Use Theirs File deletes it"
+			: kind_ == "both deleted" ? "both sides deleted it: Use Ours File removes it"
+										: "take a whole side, or edit the result and save";
+		set_text(position_, hint);
 	} else {
 		set_text(progress_, std::format("{} / {} resolved", resolved, doc_.count()));
 		const char* states[] = { "unresolved", "ours", "theirs", "both", "edited" };
@@ -409,13 +429,15 @@ void ConflictView::save_and_stage() {
 	const std::string done = path_;
 	Rwidget_destroy(root_);
 	root_ = R_INVALID_ID;
-	// on to the next conflicted file, if any
-	for (const auto& e : git_.status().entries) {
-		if (e.conflicted() && e.path != done) {
-			open(e.path);
-			break;
-		}
+	// on to the next conflicted file, if any; none left: Git Studio, to continue
+	const std::string next = git_.next_conflict(done);
+	if (!next.empty()) {
+		open(next);
+		return;
 	}
+	const gitmodel::Operation& op = git_.operation();
+	app_.status("Every conflict is resolved: {} can go on (Git Studio › Continue).", op.active() ? gitmodel::operation_verb(op.kind) : "the merge");
+	app_.layout().open_panel(ToolPanel::Git);
 }
 
 void ConflictView::use_file(Side side) {

@@ -197,6 +197,8 @@ Document* DocumentManager::open(const fs::path& requested) {
 	}
 	// a picture: shown in a modal, not opened as text
 	if (open_image(path)) return nullptr;
+	// a file with merge conflicts: the resolver (ours | result | theirs), not raw markers
+	if (app_.git().open_if_conflicted(path)) return nullptr;
 	const auto size = fs::file_size(path, error);
 	const int limit = app_.config().max_file_size_kb;
 	if (!error && limit > 0 && size > static_cast<std::uintmax_t>(limit) * 1024u) {

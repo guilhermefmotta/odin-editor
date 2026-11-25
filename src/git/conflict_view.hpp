@@ -54,6 +54,7 @@ private:
 	std::unique_ptr<LinePane> ours_, theirs_;
 	merge::MergeDoc doc_;
 	std::string path_;
+	std::string kind_; // "both modified", "deleted by them"...
 	bool crlf_ = false;
 	bool applying_ = false, syncing_ = false;
 	bool blobs_ = false; // no markers: the sides are the stage blobs

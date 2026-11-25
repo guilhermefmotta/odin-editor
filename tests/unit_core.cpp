@@ -217,6 +217,73 @@ void test_json() {
 }
 
 // history graph lanes, stash / tag lists, whole-file blame
+void test_git_conflicts() {
+	using namespace ed::gitmodel;
+	// porcelain v2: unmerged entries ("u XY sub m1 m2 m3 mW h1 h2 h3 path") and their kinds
+	const char raw[] = "# branch.head feature/x\0u UU N... 100644 100644 100644 100644 a b c api/handler.go\0"
+		"u AA N... 000000 100644 100644 100644 a b c config.yml\0u DU N... 100644 000000 100644 100644 a b c NOTES.md\0"
+		"u UD N... 100644 100644 000000 100644 a b c gone.txt\0" "1 M. N... 100644 100644 100644 a b src/ok.go\0";
+	const RepoStatus st = parse_status_v2(std::string_view(raw, sizeof(raw) - 1));
+	CHECK(st.branch == "feature/x" && st.count_conflicts() == 4);
+	if (st.entries.size() == 5) {
+		CHECK(conflict_kind(st.entries[0]) == "both modified" && !conflict_is_deletion(st.entries[0]));
+		CHECK(conflict_kind(st.entries[1]) == "both added");
+		CHECK(conflict_kind(st.entries[2]) == "deleted by us" && conflict_is_deletion(st.entries[2]));
+		CHECK(conflict_kind(st.entries[3]) == "deleted by them" && conflict_is_deletion(st.entries[3]));
+		CHECK(!st.entries[4].conflicted());
+	} else {
+		CHECK(st.entries.size() == 5);
+	}
+
+	// operations in progress, from git's files
+	auto files = [](std::map<std::string, std::string> m) {
+		return [m](std::string_view name) -> std::optional<std::string> {
+			const auto it = m.find(std::string(name));
+			if (it == m.end()) return std::nullopt;
+			return it->second;
+		};
+	};
+	Operation merge = detect_operation(files({ { "MERGE_HEAD", "a1b2c3d4e5\n" }, { "MERGE_MSG", "Merge branch 'develop' into feature/x\n\n# Conflicts:\n" } }));
+	CHECK(merge.kind == Operation::Kind::Merge && merge.incoming == "develop");
+	CHECK(describe_operation(merge, "feature/x", 3) == "Merging develop \xE2\x86\x92 feature/x \xC2\xB7 3 conflicts");
+	CHECK(describe_operation(merge, "feature/x", 0) == "Merging develop \xE2\x86\x92 feature/x \xC2\xB7 resolved, ready to continue");
+	CHECK(merge_source("Merge remote-tracking branch 'origin/release/2.4' into develop") == "origin/release/2.4");
+	CHECK(merge_source("Merge commit 'abc123'") == "abc123");
+	const Operation rebase = detect_operation(files({ { "rebase-merge/head-name", "refs/heads/feature/x\n" }, { "rebase-merge/onto", "ffee11\n" },
+		{ "rebase-merge/msgnum", "2\n" }, { "rebase-merge/end", "3\n" } }));
+	CHECK(rebase.kind == Operation::Kind::Rebase && rebase.head_name == "feature/x" && rebase.step == 2 && rebase.total == 3 && rebase.head_sha == "ffee11");
+	Operation named = rebase;
+	named.incoming = "develop";
+	CHECK(describe_operation(named, "(detached)", 1) == "Rebasing feature/x onto develop \xC2\xB7 2/3 \xC2\xB7 1 conflict");
+	const Operation apply = detect_operation(files({ { "rebase-apply/next", "1" }, { "rebase-apply/last", "4" }, { "rebase-apply/head-name", "refs/heads/x" } }));
+	CHECK(apply.kind == Operation::Kind::Rebase && apply.step == 1 && apply.total == 4 && apply.head_name == "x");
+	const Operation am = detect_operation(files({ { "rebase-apply/next", "1" }, { "rebase-apply/applying", "" } }));
+	CHECK(am.kind == Operation::Kind::None); // git am, not a rebase
+	const Operation pick = detect_operation(files({ { "CHERRY_PICK_HEAD", "0123456789\n" } }));
+	CHECK(pick.kind == Operation::Kind::CherryPick && pick.incoming == "0123456" && std::string(operation_verb(pick.kind)) == "cherry-pick");
+	CHECK(detect_operation(files({ { "REVERT_HEAD", "9876543210" } })).kind == Operation::Kind::Revert);
+	CHECK(!detect_operation(files({})).active());
+
+	// markers: diff3 base, CRLF, labels; resolutions give exact text
+	const std::string text = "a\r\n<<<<<<< HEAD\r\nours 1\r\nours 2\r\n||||||| base\r\nold\r\n=======\r\ntheirs\r\n>>>>>>> develop\r\nz\r\n"
+		"<<<<<<< HEAD\r\nx\r\n=======\r\ny\r\n>>>>>>> develop\r\n";
+	const auto blocks = parse_conflicts(text);
+	CHECK(blocks.size() == 2);
+	if (blocks.size() == 2) {
+		CHECK(blocks[0].ours_label == "HEAD" && blocks[0].theirs_label == "develop" && blocks[0].line == 1);
+		CHECK(blocks[0].ours.size() == 2 && blocks[0].ours[1] == "ours 2" && blocks[0].has_base && blocks[0].base.size() == 1 && blocks[0].base[0] == "old");
+		CHECK(blocks[0].theirs.size() == 1 && blocks[0].theirs[0] == "theirs" && !blocks[1].has_base);
+		CHECK(resolve_conflicts(text, blocks, { Resolution::Ours, Resolution::Theirs }, "\r\n") == "a\r\nours 1\r\nours 2\r\nz\r\ny\r\n");
+		CHECK(resolve_conflicts(text, blocks, { Resolution::Both, Resolution::Base }, "\r\n") == "a\r\nours 1\r\nours 2\r\ntheirs\r\nz\r\n");
+		CHECK(resolve_conflicts(text, blocks, { Resolution::Base, Resolution::None }, "\r\n") ==
+			"a\r\nold\r\nz\r\n<<<<<<< HEAD\r\nx\r\n=======\r\ny\r\n>>>>>>> develop\r\n");
+	}
+	// a big file with 50 conflicts parses at once
+	std::string big;
+	for (int i = 0; i < 50; ++i) big += "line\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> b\n" + std::string(200, 'x') + "\n";
+	CHECK(parse_conflicts(big).size() == 50);
+}
+
 void test_git_model() {
 	using namespace ed::gitmodel;
 	// M merges F into B; F branches from A:   M -> B -> A, M -> F -> A
@@ -1949,6 +2016,7 @@ int main() {
 	test_process(dir);
 	test_json();
 	test_git_model();
+	test_git_conflicts();
 	test_agent_protocol();
 	test_attachments(dir);
 	test_workspace(dir);

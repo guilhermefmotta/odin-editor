@@ -170,6 +170,7 @@ std::vector<ConflictBlock> parse_conflicts(std::string_view content) {
 			state = State::Ours;
 		} else if (state == State::Ours && starts_with(line, "|||||||")) {
 			state = State::Base;
+			current.has_base = true;
 		} else if ((state == State::Ours || state == State::Base) && starts_with(line, "=======")) {
 			state = State::Theirs;
 		} else if (state == State::Theirs && starts_with(line, ">>>>>>>")) {
@@ -181,6 +182,8 @@ std::vector<ConflictBlock> parse_conflicts(std::string_view content) {
 			current.ours.emplace_back(line);
 		} else if (state == State::Theirs) {
 			current.theirs.emplace_back(line);
+		} else if (state == State::Base) {
+			current.base.emplace_back(line);
 		}
 		pos = next;
 		++line_number;
@@ -210,6 +213,7 @@ std::string resolve_conflicts(std::string_view content, const std::vector<Confli
 			append_lines(b.ours);
 			append_lines(b.theirs);
 			break;
+		case Resolution::Base: append_lines(b.base); break;
 		case Resolution::None: out.append(content.substr(b.start, b.end - b.start)); break;
 		}
 		pos = b.end;
@@ -424,6 +428,129 @@ FileBlame parse_blame(std::string_view output) {
 		else if (starts_with(line, "summary ")) e.summary = std::string(line.substr(8));
 	}
 	return blame;
+}
+
+} // namespace ed::gitmodel
+
+namespace ed::gitmodel {
+
+std::string conflict_kind(const StatusEntry& e) {
+	const std::string xy{ e.index, e.worktree };
+	if (xy == "UU") return "both modified";
+	if (xy == "AA") return "both added";
+	if (xy == "DU") return "deleted by us";
+	if (xy == "UD") return "deleted by them";
+	if (xy == "AU") return "added by us";
+	if (xy == "UA") return "added by them";
+	if (xy == "DD") return "both deleted";
+	return "conflict";
+}
+
+bool conflict_is_deletion(const StatusEntry& e) {
+	return e.conflicted() && (e.index == 'D' || e.worktree == 'D');
+}
+
+namespace {
+
+std::string first_line_of(std::string_view text) {
+	const size_t nl = text.find_first_of("\r\n");
+	std::string out(text.substr(0, nl));
+	while (!out.empty() && (out.back() == ' ' || out.back() == '\t')) out.pop_back();
+	return out;
+}
+
+int to_int(const std::optional<std::string>& text) {
+	if (!text) return 0;
+	int n = 0;
+	for (char c : *text) {
+		if (c < '0' || c > '9') break;
+		n = n * 10 + (c - '0');
+	}
+	return n;
+}
+
+std::string short_ref(std::string ref) {
+	for (const char* prefix : { "refs/heads/", "refs/remotes/", "refs/tags/" }) {
+		if (ref.starts_with(prefix)) return ref.substr(std::string_view(prefix).size());
+	}
+	return ref;
+}
+
+} // namespace
+
+std::string merge_source(std::string_view msg) {
+	const std::string line = first_line_of(msg);
+	// Merge branch 'develop' into x / Merge remote-tracking branch 'origin/develop' / Merge tag 'v1' / Merge commit 'abc'
+	const size_t q = line.find('\'');
+	if (line.starts_with("Merge ") && q != std::string::npos) {
+		const size_t end = line.find('\'', q + 1);
+		if (end != std::string::npos) return line.substr(q + 1, end - q - 1);
+	}
+	return {};
+}
+
+Operation detect_operation(const std::function<std::optional<std::string>(std::string_view name)>& read) {
+	Operation op;
+	auto text = [&](std::string_view name) {
+		const auto t = read(name);
+		return t ? first_line_of(*t) : std::string();
+	};
+	if (const auto dir = read("rebase-merge/head-name"); dir || read("rebase-merge/msgnum")) {
+		op.kind = Operation::Kind::Rebase;
+		op.head_name = short_ref(text("rebase-merge/head-name"));
+		op.head_sha = text("rebase-merge/onto");
+		op.step = to_int(read("rebase-merge/msgnum"));
+		op.total = to_int(read("rebase-merge/end"));
+	} else if (read("rebase-apply/next") && !read("rebase-apply/applying")) {
+		op.kind = Operation::Kind::Rebase;
+		op.head_name = short_ref(text("rebase-apply/head-name"));
+		op.head_sha = text("rebase-apply/onto");
+		op.step = to_int(read("rebase-apply/next"));
+		op.total = to_int(read("rebase-apply/last"));
+	} else if (const auto merge = read("MERGE_HEAD")) {
+		op.kind = Operation::Kind::Merge;
+		op.head_sha = first_line_of(*merge);
+	} else if (const auto pick = read("CHERRY_PICK_HEAD")) {
+		op.kind = Operation::Kind::CherryPick;
+		op.head_sha = first_line_of(*pick);
+	} else if (const auto revert = read("REVERT_HEAD")) {
+		op.kind = Operation::Kind::Revert;
+		op.head_sha = first_line_of(*revert);
+	}
+	if (op.kind == Operation::Kind::None) return op;
+	if (const auto msg = read("MERGE_MSG")) op.message = *msg;
+	if (op.kind == Operation::Kind::Merge) op.incoming = merge_source(op.message);
+	if (op.incoming.empty() && op.head_sha.size() >= 7) op.incoming = op.head_sha.substr(0, 7);
+	return op;
+}
+
+const char* operation_verb(Operation::Kind kind) {
+	switch (kind) {
+	case Operation::Kind::Merge: return "merge";
+	case Operation::Kind::Rebase: return "rebase";
+	case Operation::Kind::CherryPick: return "cherry-pick";
+	case Operation::Kind::Revert: return "revert";
+	case Operation::Kind::None: break;
+	}
+	return "";
+}
+
+std::string describe_operation(const Operation& op, std::string_view branch, int conflicts) {
+	std::string out;
+	const std::string here = branch.empty() ? std::string("HEAD") : std::string(branch);
+	switch (op.kind) {
+	case Operation::Kind::Merge: out = "Merging " + (op.incoming.empty() ? std::string("a branch") : op.incoming) + " \xE2\x86\x92 " + here; break;
+	case Operation::Kind::Rebase:
+		out = "Rebasing " + (op.head_name.empty() ? here : op.head_name) + (op.incoming.empty() ? std::string() : " onto " + op.incoming);
+		if (op.total > 0) out += " \xC2\xB7 " + std::to_string(op.step) + "/" + std::to_string(op.total);
+		break;
+	case Operation::Kind::CherryPick: out = "Cherry-picking " + op.incoming + " onto " + here; break;
+	case Operation::Kind::Revert: out = "Reverting " + op.incoming + " on " + here; break;
+	case Operation::Kind::None: out = "Conflicts on " + here; break;
+	}
+	if (conflicts > 0) out += " \xC2\xB7 " + std::to_string(conflicts) + (conflicts == 1 ? " conflict" : " conflicts");
+	else if (op.active()) out += " \xC2\xB7 resolved, ready to continue";
+	return out;
 }
 
 } // namespace ed::gitmodel

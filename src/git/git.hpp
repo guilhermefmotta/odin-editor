@@ -4,6 +4,9 @@
 // worker thread through one serial queue, so two commands never overlap.
 #pragma once
 
+#include "core/file_watcher.hpp"
+#include "core/raven.hpp"
+
 #include "app/module.hpp"
 #include "core/raven.hpp"
 #include "core/process.hpp"
@@ -43,6 +46,22 @@ public:
 	const std::string& branch() const { return status_.branch; }
 	const fs::path& repo_root() const { return root_; }
 	const gitmodel::RepoStatus& status() const { return status_; }
+	// the merge / rebase / cherry-pick / revert in progress (kind None: none)
+	const gitmodel::Operation& operation() const { return op_; }
+	// "Merging develop → feature/x · 3 conflicts" ("" when nothing is in progress and no conflict)
+	std::string operation_line() const;
+	// opens the resolver on the first conflicted file (or `path`), closing Git Studio
+	void resolve(const std::string& path = {});
+	// the next conflicted file after `path`, "" when none is left
+	std::string next_conflict(const std::string& path) const;
+	// a file of the repository with conflicts (absolute path): its resolver opens instead of the editor
+	bool open_if_conflicted(const fs::path& file);
+	// shows the repository of `folder` (a worktree of the session...) and resolves its conflicts
+	void resolve_in(const fs::path& folder);
+	// continue / abort the operation in progress (merge, rebase, cherry-pick, revert)
+	void operation_continue();
+	void operation_abort();
+	void ask_claude();
 	const std::vector<gitmodel::Commit>& commits() const { return commits_; }
 	bool in_repo() const { return !root_.empty(); }
 
@@ -90,6 +109,14 @@ private:
 
 	fs::path root_;
 	gitmodel::RepoStatus status_;
+	gitmodel::Operation op_;
+	fs::path git_dir_;
+	std::unique_ptr<FileWatcher> watcher_;
+	fs::path watched_;
+	Timer watch_timer_;
+	std::string toasted_; // the operation a toast was shown for
+	bool resolve_after_refresh_ = false;
+	void update_operation_ui();
 	std::vector<gitmodel::Commit> commits_;
 	std::deque<Job> queue_;
 	bool running_ = false;

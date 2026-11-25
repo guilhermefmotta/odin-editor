@@ -222,6 +222,14 @@ void AgentView::build() {
 	files_ = find_widget(root_, "agent.files");
 	files_count_ = find_widget(root_, "agent.files.count");
 	files_stats_ = find_widget(root_, "agent.files.stats");
+	conflicts_banner_ = find_widget(root_, "agent.git.conflicts");
+	if (conflicts_banner_ != R_INVALID_ID) {
+		Rbutton_set_clicked_callback(conflicts_banner_, [](Rid, void* user_data) {
+			auto* self = static_cast<AgentView*>(user_data);
+			const fs::path root = self->conflicts_root_;
+			post_ui([self, root] { self->app_.git().resolve_in(root); });
+		}, this);
+	}
 	Rwidget_set_hit_testable(files_stats_, R_TRUE); // its tooltip has the details
 
 	chat_ = std::make_unique<ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
@@ -1224,6 +1232,13 @@ void AgentView::refresh_changes() {
 		}
 		for (auto& f : pending) groups->push_back(f.get());
 		for (ChangeGroup& g : *groups) sort_claude_first(g); // Claude's files first, then the rest
+		// files with merge conflicts in each place (a merge / rebase left half done)
+		for (ChangeGroup& g : *groups) {
+			if (g.root.empty()) continue;
+			const ProcessResult u = Process::run({ "git", "diff", "--name-only", "--diff-filter=U" }, g.root);
+			if (u.exit_code != 0) continue;
+			for (char c : u.out) g.conflicts += c == '\n' ? 1 : 0;
+		}
 		post_ui([this, alive, generation, groups] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
@@ -1451,6 +1466,23 @@ void AgentView::update_files() {
 		if (const Rid label = Rwidget_create_from_xml(more.c_str(), more.size()); label != R_INVALID_ID) Rwidget_add_child(files_, label);
 	}
 	set_text(files_count_, std::to_string(total));
+	// a place with merge conflicts: a banner on top, to the resolver
+	int conflicts = 0;
+	conflicts_root_.clear();
+	std::string where;
+	for (const ChangeGroup& g : groups_) {
+		if (g.conflicts <= 0) continue;
+		conflicts += g.conflicts;
+		if (conflicts_root_.empty()) {
+			conflicts_root_ = g.root;
+			where = g.branch.empty() ? g.name : g.branch;
+		}
+	}
+	if (conflicts_banner_ != R_INVALID_ID) {
+		set_visible(conflicts_banner_, conflicts > 0);
+		if (conflicts > 0)
+			Rbutton_set_text(conflicts_banner_, std::format("\xE2\x9A\xA0 {} conflict{} in {} \xC2\xB7 Resolve\xE2\x80\xA6", conflicts, conflicts == 1 ? "" : "s", where).c_str());
+	}
 	const std::string own_error = !groups_.empty() && groups_.front().own ? groups_.front().error : std::string();
 	if (total == 0 && !own_error.empty()) set_text(files_stats_, "Cannot read the changes: " + shorten(own_error, 200));
 	else if (total == 0) set_text(files_stats_, "No change since the session started");

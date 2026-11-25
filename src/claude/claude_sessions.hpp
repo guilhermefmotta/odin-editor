@@ -47,6 +47,10 @@ public:
 	// "@path" mentions of files / folders put in a session's composer (relative
 	// to where it runs): straight in with one open session, a menu to pick with several
 	void send_paths(std::vector<fs::path> paths);
+	// `text` written in the composer of the session at hand (the context's, else the one open in
+	// the workspace), shown and focused, not sent: false when no session is open
+	bool draft(const std::string& text);
+	bool can_draft() { return draft_target() != nullptr; }
 	// a new agent session running in a folder; it becomes the editor's context
 	void new_session(const fs::path& cwd);
 	// A session as the editor's context: its places (the repository / worktree it runs in and the
@@ -204,6 +208,7 @@ private:
 	std::map<std::string, AgentStatus> statuses_;
 	mutable std::map<std::string, std::vector<ReviewMark>> reviews_; // loaded on first use, saved per session
 	std::vector<ReviewMark>& reviews_of(const std::string& key) const;
+	claude::AgentView* draft_target();
 
 	// terminal sessions
 	Live* live_of(const std::string& key);

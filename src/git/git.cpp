@@ -2,6 +2,9 @@
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
+#include "core/toast.hpp"
+#include "core/modal_panel.hpp"
+#include "claude/claude_sessions.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
@@ -136,9 +139,10 @@ void Git::refresh() {
 	}
 	refresh_queued_ = true;
 	struct Result {
-		fs::path root;
+		fs::path root, git_dir;
 		gitmodel::RepoStatus status;
 		std::vector<gitmodel::Commit> commits;
+		gitmodel::Operation op;
 	};
 	auto result = std::make_shared<Result>();
 	const int generation = generation_;
@@ -150,10 +154,39 @@ void Git::refresh() {
 		const ProcessResult st = Process::run(
 			git_argv({ "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z" }), result->root);
 		if (st.exit_code == 0) result->status = gitmodel::parse_status_v2(st.out);
+		// a merge / rebase / cherry-pick in progress: the files git keeps in its folder (a worktree has its own)
+		const ProcessResult gd = Process::run(git_argv({ "rev-parse", "--absolute-git-dir" }), result->root);
+		if (gd.exit_code == 0) {
+			result->git_dir = fs::path(trim_line(gd.out));
+			const fs::path dir = result->git_dir;
+			result->op = gitmodel::detect_operation([&dir](std::string_view name) -> std::optional<std::string> {
+				std::string text;
+				std::error_code error;
+				if (!fs::exists(dir / fs::path(std::string(name)), error)) return std::nullopt;
+				files::read(dir / fs::path(std::string(name)), text);
+				return text;
+			});
+			gitmodel::Operation& op = result->op;
+			if (op.kind == gitmodel::Operation::Kind::Rebase && !op.head_sha.empty()) {
+				// onto what: a branch name for the sha ("develop", "origin/develop")
+				const ProcessResult n = Process::run(git_argv({ "name-rev", "--name-only", "--no-undefined", op.head_sha }), result->root);
+				std::string name = n.exit_code == 0 ? trim_line(n.out) : std::string();
+				if (name.starts_with("remotes/")) name = name.substr(8);
+				op.incoming = !name.empty() ? name : op.head_sha.substr(0, 7);
+			} else if ((op.kind == gitmodel::Operation::Kind::CherryPick || op.kind == gitmodel::Operation::Kind::Revert) && !op.head_sha.empty()) {
+				const ProcessResult l = Process::run(git_argv({ "log", "-1", "--format=%h %s", op.head_sha }), result->root);
+				if (l.exit_code == 0 && !trim_line(l.out).empty()) op.incoming = trim_line(l.out);
+			}
+		}
 	},
 		[this, result, generation] {
 			refresh_queued_ = false;
-			if (generation == generation_) apply_status(result->root, std::move(result->status), std::move(result->commits));
+			if (generation == generation_) {
+				op_ = std::move(result->op);
+				git_dir_ = result->git_dir;
+				apply_status(result->root, std::move(result->status), std::move(result->commits));
+				update_operation_ui();
+			}
 			if (refresh_again_) {
 				refresh_again_ = false;
 				refresh();
@@ -284,17 +317,147 @@ void Git::push() {
 	}
 }
 
-void Git::merge_continue() {
+void Git::merge_continue() { operation_continue(); }
+void Git::merge_abort() { operation_abort(); }
+
+void Git::operation_continue() {
 	if (status_.count_conflicts() > 0) {
 		app_.status("Resolve the {} conflict(s) first.", status_.count_conflicts());
 		return;
 	}
-	run_mutation({ "commit", "--no-edit", "-q" }, "merge continue");
+	using Kind = gitmodel::Operation::Kind;
+	const std::string verb = gitmodel::operation_verb(op_.kind);
+	// no editor: git would wait for one (core.editor=true keeps the prepared message)
+	switch (op_.kind) {
+	case Kind::Rebase: run_mutation({ "-c", "core.editor=true", "rebase", "--continue" }, "rebase continue"); break;
+	case Kind::CherryPick: run_mutation({ "-c", "core.editor=true", "cherry-pick", "--continue" }, "cherry-pick continue"); break;
+	case Kind::Revert: run_mutation({ "-c", "core.editor=true", "revert", "--continue" }, "revert continue"); break;
+	case Kind::Merge:
+	case Kind::None: {
+		// the message of Git Studio's box when one was written, else git's prepared one
+		const std::string typed = studio_ ? studio_->message() : std::string();
+		if (typed.find_first_not_of(" \t\r\n") != std::string::npos) {
+			run({ "commit", "-q", "-F", "-" }, [this](const ProcessResult& r) {
+				app_.status(r.exit_code == 0 ? std::string("Merge committed.") : "git commit failed: " + first_line(r));
+				if (r.exit_code == 0 && studio_) studio_->clear_message();
+				reload_clean_documents();
+				refresh();
+			}, typed);
+		} else {
+			run_mutation({ "commit", "--no-edit", "-q" }, "merge continue");
+		}
+		break;
+	}
+	}
 }
 
-void Git::merge_abort() {
-	if (!confirm(app_.window(), "Abort merge", "Abort the merge and go back to the state before it?")) return;
-	run_mutation({ "merge", "--abort" }, "merge abort");
+void Git::operation_abort() {
+	using Kind = gitmodel::Operation::Kind;
+	const std::string verb = op_.kind == Kind::None ? std::string("merge") : std::string(gitmodel::operation_verb(op_.kind));
+	if (!confirm(app_.window(), "Abort " + verb, "Abort the " + verb + " and go back to the state before it? Resolutions made so far are lost.")) return;
+	run_mutation({ verb, "--abort" }, verb + " abort");
+}
+
+std::string Git::operation_line() const {
+	const int conflicts = status_.count_conflicts();
+	if (!op_.active() && conflicts == 0) return {};
+	return gitmodel::describe_operation(op_, status_.branch, conflicts);
+}
+
+std::string Git::next_conflict(const std::string& path) const {
+	bool after = path.empty();
+	std::string first;
+	for (const auto& e : status_.entries) {
+		if (!e.conflicted()) continue;
+		if (first.empty()) first = e.path;
+		if (after && e.path != path) return e.path;
+		if (e.path == path) after = true;
+	}
+	return first == path ? std::string() : first;
+}
+
+void Git::resolve(const std::string& path) {
+	const std::string target = !path.empty() ? path : next_conflict({});
+	if (target.empty()) {
+		if (op_.active()) app_.status("No conflict left: {} can continue (Git Studio › Continue).", gitmodel::operation_verb(op_.kind));
+		else app_.status("No conflict to resolve.");
+		return;
+	}
+	// the resolver takes the editor: Git Studio steps aside unless pinned
+	ModalPanel& studio = app_.layout().panel(ToolPanel::Git);
+	if (studio.visible() && !studio.pinned()) studio.close();
+	open_conflicts(target);
+}
+
+bool Git::open_if_conflicted(const fs::path& file) {
+	if (root_.empty()) return false;
+	const std::string rel = files::relative_to(file, root_);
+	if (rel.empty() || rel.starts_with("..")) return false;
+	for (const auto& e : status_.entries) {
+		if (e.conflicted() && e.path == rel) {
+			resolve(rel);
+			return true;
+		}
+	}
+	return false;
+}
+
+void Git::resolve_in(const fs::path& folder) {
+	pinned_ = folder;
+	resolve_after_refresh_ = true;
+	refresh();
+}
+
+void Git::ask_claude() {
+	std::vector<std::string> list;
+	for (const auto& e : status_.entries) {
+		if (e.conflicted()) list.push_back(e.path + " (" + gitmodel::conflict_kind(e) + ")");
+	}
+	if (list.empty()) {
+		app_.status("No conflict to resolve.");
+		return;
+	}
+	std::string text = std::format("{} in {}. Resolve the conflicts in these files, keeping the intent of both sides; ",
+		operation_line(), files::generic(root_));
+	text += "explain each choice briefly, stage the files with git add, but do not continue or commit the " +
+		std::string(op_.active() ? gitmodel::operation_verb(op_.kind) : "merge") + " (I will):\n";
+	for (const auto& l : list) text += "- " + l + "\n";
+	if (!app_.claude().draft(text)) app_.status("Open a Claude session first (Claude: New Session...).");
+}
+
+void Git::update_operation_ui() {
+	const std::string line = operation_line();
+	const int conflicts = status_.count_conflicts();
+	if (const Rid item = app_.widget("status.gitop"); item != R_INVALID_ID) {
+		set_visible(item, !line.empty());
+		if (!line.empty()) Rbutton_set_text(item, ("\xE2\x9A\xA0 " + line).c_str());
+	}
+	if (studio_) studio_->set_operation(line, op_, conflicts);
+	// once per operation with conflicts: a toast where the user is
+	const std::string key = files::generic(root_) + "|" + gitmodel::operation_verb(op_.kind) + "|" + op_.head_sha + "|" + std::to_string(op_.step);
+	if (conflicts > 0 && key != toasted_) {
+		toasted_ = key;
+		app_.toast().show(Toast::Kind::Info, line, "Resolve", [this] { resolve(); }, 12.0);
+	}
+	if (conflicts == 0) toasted_.clear();
+	if (resolve_after_refresh_) {
+		resolve_after_refresh_ = false;
+		resolve();
+	}
+	// git changes its own folder (index, MERGE_HEAD, rebase-merge/) without touching the work tree:
+	// watched, so a merge started in a terminal shows at once
+	if (!git_dir_.empty() && !files::same_path(git_dir_ / "index", watched_)) {
+		watched_ = git_dir_ / "index";
+		if (!watcher_) watcher_ = std::make_unique<FileWatcher>();
+		watcher_->stop();
+		std::weak_ptr<bool> alive = alive_;
+		watcher_->start(watched_, [this, alive] {
+			post_ui([this, alive] {
+				if (alive.expired()) return;
+				watch_timer_.start(0.4, false, [this] { refresh(); });
+			});
+		});
+	}
 }
 
 void Git::load_branches(std::function<void(std::vector<gitmodel::Branch>)> done) {
@@ -368,14 +531,16 @@ void Git::init() {
 	c.add("git.pull", "Git: Pull", "", [this] { pull(); }, repo);
 	c.add("git.push", "Git: Push", "", [this] { push(); }, repo);
 	c.add("git.checkout", "Git: Switch Branch...", "", [this] { studio_->open_branch_picker(); }, repo);
-	c.add("git.merge_continue", "Git: Continue Merge", "", [this] { merge_continue(); }, repo);
-	c.add("git.merge_abort", "Git: Abort Merge", "", [this] { merge_abort(); }, repo);
+	c.add("git.merge_continue", "Git: Continue Merge / Rebase / Cherry-pick", "", [this] { operation_continue(); }, repo);
+	c.add("git.merge_abort", "Git: Abort Merge / Rebase / Cherry-pick", "", [this] { operation_abort(); }, repo);
+	c.add("git.resolve", "Git: Resolve Conflicts...", "", [this] { resolve(); }, repo);
+	c.add("git.ask_claude", "Git: Ask Claude to Resolve the Conflicts", "", [this] { ask_claude(); }, repo);
 	c.add("git.diff_file", "Git: Diff Current File", "", [this] {
 		const std::string path = repo_relative_of_current(nullptr);
 		if (path.empty()) return;
 		for (const auto& e : status_.entries) {
 			if (e.path != path) continue;
-			if (e.conflicted()) open_conflicts(path);
+			if (e.conflicted()) resolve(path);
 			else open_diff(path, !e.modified() && e.staged(), e.untracked());
 			return;
 		}
