@@ -1085,6 +1085,13 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			draw_lines(l, top, i);
 			tint = keep;
 			hits_.push_back({ l.box_x, bubble_top, std::max(l.box_w, 40.0f), bubble_h, i, Action::Select });
+			// the mouse on it: a pin that keeps it in the session's clips
+			if (hover_text_ == static_cast<int>(i) && on_save_clip && l.box_w > 0.0f) {
+				const float pw = 26.0f, ph = 22.0f, px = l.box_x + l.box_w - pw - 6.0f, py = bubble_top + 6.0f;
+				rect(px, py, pw, ph, 6.0f, Rgba{ 0.0f, 0.0f, 0.0f, 0.45f });
+				draw(ui_font_, size_of(Style::Dim), px + 5.0f, py + 3.0f, "\xF0\x9F\x93\x8C", Rgba{ 1, 1, 1, 0.9f });
+				hits_.push_back({ px, py, pw, ph, i, Action::SaveClip });
+			}
 			break;
 		}
 		case Block::Kind::Thinking: {
@@ -1372,6 +1379,9 @@ bool ChatView::handle(const REvent& event) {
 			// buttons: act at once, no selection
 			Block& b = conversation_->block(h->block);
 			switch (h->action) {
+			case Action::SaveClip:
+				if (on_save_clip) on_save_clip(h->block, source_of(b));
+				break;
 			case Action::OpenTask: {
 				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_open_task) {
 					const std::string key = live_keys_[static_cast<size_t>(h->index)];
@@ -1524,6 +1534,14 @@ bool ChatView::handle(const REvent& event) {
 		if (group != hover_group_) {
 			hover_group_ = group;
 			refresh();
+		}
+		{
+			const int text_over = h && h->block < conversation_->size() && conversation_->blocks()[h->block].kind == Block::Kind::Text
+				? static_cast<int>(h->block) : -1;
+			if (text_over != hover_text_) {
+				hover_text_ = text_over;
+				refresh();
+			}
 		}
 		const int link_block = h && h->action == Action::OpenLink ? static_cast<int>(h->block) : -1;
 		const int link = h && h->action == Action::OpenLink ? h->index : -1;
@@ -1749,7 +1767,7 @@ void ChatView::copy_selection() const {
 }
 
 namespace {
-enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll };
+enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll, kMenuClipSelection, kMenuClipMessage, kMenuClipCode };
 
 // the fenced code block around a source offset: its content, without the ``` lines
 bool code_block_at(std::string_view text, size_t offset, std::string& out) {
@@ -1792,6 +1810,12 @@ void ChatView::open_context_menu(const REvent& event) {
 	add("Copy", kMenuCopy, has_selection());
 	add("Copy Message", kMenuCopyMessage, menu_at_.block < conversation_->size());
 	add("Copy Code Block", kMenuCopyCode, in_code);
+	if (on_save_clip) {
+		Rmenu_add_separator(menu_);
+		add("\xF0\x9F\x93\x8C Save Selection to Clips", kMenuClipSelection, has_selection());
+		add("\xF0\x9F\x93\x8C Save Message to Clips", kMenuClipMessage, menu_at_.block < conversation_->size());
+		add("\xF0\x9F\x93\x8C Save Code Block to Clips", kMenuClipCode, in_code);
+	}
 	Rmenu_add_separator(menu_);
 	add("Select All", kMenuSelectAll, true);
 	Rmenu_open(menu_, event.window, event.x, event.y);
@@ -1818,8 +1842,35 @@ void ChatView::on_menu_item(Rid item, void* user_data) {
 		}
 		break;
 	case kMenuSelectAll: self->select_all(); break;
+	case kMenuClipSelection:
+		if (self->on_save_clip && self->has_selection()) self->on_save_clip(std::min(self->anchor_, self->caret_).block, self->selected_text());
+		break;
+	case kMenuClipMessage:
+		if (self->on_save_clip && at.block < self->conversation_->size()) self->on_save_clip(at.block, self->block_text(at.block));
+		break;
+	case kMenuClipCode:
+		if (self->on_save_clip && at.block < self->conversation_->size()) {
+			std::string code;
+			if (code_block_at(self->conversation_->blocks()[at.block].text, at.offset, code)) self->on_save_clip(at.block, code);
+		}
+		break;
 	default: break;
 	}
+}
+
+std::string ChatView::block_text(size_t block) const {
+	if (!conversation_ || block >= conversation_->size()) return {};
+	const Block& b = conversation_->blocks()[block];
+	return b.kind == Block::Kind::Tool ? b.tool_name + " " + b.tool_arg + "\n" + b.result : source_of(b);
+}
+
+bool ChatView::scroll_to_block(size_t block) {
+	if (!conversation_ || block >= conversation_->size() || block >= offsets_.size()) return false;
+	scroll_ = offsets_[block] - 16.0f;
+	clamp_scroll();
+	stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+	refresh();
+	return true;
 }
 
 // ---------------------------------------------------------------------------

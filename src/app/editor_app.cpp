@@ -232,6 +232,10 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
 			else if (command.starts_with("drop:")) claude_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
+			else if (command.starts_with("clip:")) { // clip:text, a clip saved in the session in front (tests)
+				const claude::AgentView* v = claude_->focus_view();
+				if (v) claude_->save_clip(v->key(), -1, std::string(command.substr(5)), "Maestro", "\xF0\x9F\xA6\x89");
+			}
 			else if (command.starts_with("size:")) {
 				// size:w:h — the window's size (captures at other widths)
 				const std::string arg(command.substr(5));

@@ -46,6 +46,9 @@ public:
 		std::function<void(const std::string& key)> groups_changed; // the places the session works in changed
 		std::function<void(const std::string& key)> show_builds;    // its composer's Builds button
 		std::function<void(const std::string& key)> builds_changed; // a build started / ended
+		// session clips: one kept (the chat's pin / menu), the modal opened
+		std::function<void(const std::string& key, int block, const std::string& text)> save_clip;
+		std::function<void(const std::string& key)> show_clips;
 		// files Claude asked to review (mark_for_review): absolute path, note; and one reviewed
 		std::function<std::vector<std::pair<std::string, std::string>>(const std::string& key)> review_marks;
 		std::function<void(const std::string& key, const std::string& path)> review_done;
@@ -93,6 +96,15 @@ public:
 	void load_transcript(const fs::path& jsonl);
 	// "@path " typed into the composer
 	void insert_mention(const std::string& text);
+	// at the message box's caret (a clip inserted)
+	void insert_into_composer(const std::string& text);
+	// the chat scrolled to a block whose text still starts with `start`
+	bool jump_to_block(int block, const std::string& start);
+	// the text of a block, the chat's selection
+	std::string block_text(int block) const;
+	std::string chat_selection() const;
+	// the 📌 button's count
+	void set_clip_count(size_t n);
 	// files dropped on the composer or the chat (and EDITOR_RUN drop:): images attached, others mentioned
 	void accept_files(const std::vector<fs::path>& paths);
 	// replaces what the composer holds (not sent), and gives it the keyboard
@@ -269,6 +281,7 @@ private:
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	int spin_ = 0;
 	bool tasks_open_ = false;
+	Rid clips_button_ = R_INVALID_ID;
 	Rid plan_chat_ = R_INVALID_ID;
 	void update_plan_bubble(double now);
 	Rid changes_filter_ = R_INVALID_ID;

@@ -34,7 +34,7 @@ namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed };
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -294,6 +294,9 @@ void AgentView::build() {
 		}
 		return s;
 	};
+	chat_->on_save_clip = [this](size_t block, const std::string& text) {
+		if (host_.save_clip) host_.save_clip(key_, static_cast<int>(block), text);
+	};
 	chat_->on_open_location = [this](const fs::path& path, int line, int column, int end_line, bool other_pane) {
 		std::error_code missing;
 		if (!fs::exists(path, missing)) {
@@ -342,6 +345,8 @@ void AgentView::build() {
 	bind("agent.stop", kStop);
 	bind("agent.mention", kMention);
 	bind("agent.builds", kBuilds);
+	bind("agent.clips", kClips);
+	clips_button_ = find_widget(root_, "agent.clips");
 	builds_button_ = find_widget(root_, "agent.builds");
 	bind("agent.model", kModel);
 	bind("agent.mode", kMode);
@@ -846,6 +851,9 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		break;
 	case kBuilds:
 		if (self->host_.show_builds) self->host_.show_builds(self->key_);
+		break;
+	case kClips:
+		if (self->host_.show_clips) self->host_.show_clips(self->key_);
 		break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;
@@ -2778,6 +2786,35 @@ namespace ed::claude {
 void AgentView::update_plan_bubble(double) {
 	// the plan lives in the main teammate's live bubble in the chat now: no box of its own
 	if (plan_chat_ != R_INVALID_ID) set_visible(plan_chat_, false);
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+void AgentView::insert_into_composer(const std::string& text) {
+	if (composer_ == R_INVALID_ID || !Rwidget_is_valid(composer_)) return;
+	show();
+	Rtext_editor_insert_text(composer_, text.c_str());
+	focus_composer();
+}
+
+bool AgentView::jump_to_block(int block, const std::string& start) {
+	if (!chat_ || block < 0) return false;
+	const std::string text = chat_->block_text(static_cast<size_t>(block));
+	if (!start.empty() && !text.starts_with(start)) return false;
+	show();
+	return chat_->scroll_to_block(static_cast<size_t>(block));
+}
+
+std::string AgentView::block_text(int block) const { return chat_ && block >= 0 ? chat_->block_text(static_cast<size_t>(block)) : std::string(); }
+
+std::string AgentView::chat_selection() const { return chat_ && chat_->has_selection() ? chat_->selected_text() : std::string(); }
+
+void AgentView::set_clip_count(size_t n) {
+	if (clips_button_ == R_INVALID_ID || !Rwidget_is_valid(clips_button_)) return;
+	const std::string label = n == 0 ? std::string("\xF0\x9F\x93\x8C") : std::format("\xF0\x9F\x93\x8C {}", n);
+	Rbutton_set_text(clips_button_, label.c_str());
 }
 
 } // namespace ed::claude

@@ -149,6 +149,7 @@ std::string session_context() {
 		   "- editor_state: what the user has open and selected; show_diff, add_place when useful.\n"
 		   "- run_targets / run_logs / run_start / run_stop / run_restart: the services and programs the user runs in the editor "
 		   "(Docker Compose, Go, Spring Boot): read a failing service's log yourself instead of asking for it; restart it after a fix.\n"
+		   "- save_clip: when the user asks to keep something (test scenarios, a command, an id), save each piece as its own clip.\n"
 		   "Keep calls cheap: one mark_for_review per step, not per file.";
 }
 

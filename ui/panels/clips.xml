@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Session clips (src/claude/clips_modal.cpp): what was kept of a Claude session, newest first.
+  Up / Down move, Enter copies, Delete removes, Esc closes.
+-->
+<VBox Spacing="8" Slot.Padding="12,6,12,10">
+	<HBox Spacing="8">
+		<TextInput Name="clips.filter" Placeholder="Filter clips…" Slot.Fill="1"/>
+		<Button Name="clips.add" Style="Flat" Tooltip="Type or paste a clip">Add clip…</Button>
+	</HBox>
+	<Label Name="clips.empty" Class="dim" Wrap="true" Visibility="Collapsed">No clips in this session yet. In the chat: hover a message and click 📌, or right-click → Save to Clips (a selection, a message or a code block). In a file: select text and Mod+Alt+C. Claude can also save some for you (its save_clip tool): ask it.</Label>
+	<ListView Name="clips.list" Slot.Fill="2"/>
+	<!-- the selected clip, whole -->
+	<Border Class="plate" Padding="8" Slot.Fill="1">
+		<ScrollBox><Label Name="clips.preview" Wrap="true"/></ScrollBox>
+	</Border>
+	<!-- editing a clip, or a new one -->
+	<VBox Name="clips.edit" Spacing="6" Visibility="Collapsed">
+		<TextInput Name="clips.edit.label" Placeholder="Label (optional: the first line otherwise)"/>
+		<VBox Name="clips.edit.text" MinHeight="140"/>
+		<HBox Spacing="8">
+			<Spacer Slot.Fill="1"/>
+			<Button Name="clips.edit.cancel" Style="Flat">Cancel</Button>
+			<Button Name="clips.edit.save" Class="active">Save</Button>
+		</HBox>
+	</VBox>
+	<HBox Spacing="6">
+		<Label Name="clips.count" Class="t-cyan" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="clips.copy" Class="active" Tooltip="Copy the selected clip (Enter)">Copy</Button>
+		<Button Name="clips.insert" Style="Flat" Tooltip="Put it in the message box">Insert</Button>
+		<Button Name="clips.jump" Style="Flat" Tooltip="Scroll the chat to where it was said">Jump to message</Button>
+		<Button Name="clips.edit.open" Style="Flat">Edit</Button>
+		<Button Name="clips.delete" Style="Flat" Tooltip="Remove it (Delete)">Delete</Button>
+		<Button Name="clips.copy_all" Style="Flat" Tooltip="Copy every clip shown, separated by blank lines">Copy all</Button>
+	</HBox>
+</VBox>

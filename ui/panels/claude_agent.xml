@@ -18,6 +18,7 @@
 		</Border>
 		<Button Name="agent.model" Style="Flat" Tooltip="Model (click to choose)">model</Button>
 		<Button Name="agent.mode" Style="Flat" Tooltip="Permission mode (click to choose)">mode</Button>
+		<Button Name="agent.clips" Style="Flat" Tooltip="Session clips: what you kept of this session (Mod+Shift+Y)">📌</Button>
 		<Button Name="agent.terminal" Style="Flat" Tooltip="Continue this session in a terminal (claude --resume)"><Image Source="../icons/terminal.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>
 	<Separator/>

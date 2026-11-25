@@ -14,6 +14,7 @@
 #include "claude/ai_changes.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/session_workspace.hpp"
+#include "claude/clips.hpp"
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
 #include "lsp/lsp_util.hpp"
@@ -1800,6 +1801,49 @@ void test_teammate_reports() {
 	CHECK(clean_agent_report("Done.\n<usage>tokens: 3</usage>") == "Done.");
 }
 
+
+void test_clips() {
+	using namespace ed::claude;
+	ClipList list;
+	CHECK(list.add(Clip{ .text = "   \n" }).empty()); // nothing to keep
+	const std::string a = list.add(Clip{ .text = "```gherkin\nCenario: login ok\n```", .source = "Revi", .created = 100 });
+	const std::string b = list.add(Clip{ .text = "SELECT 1;", .label = "probe", .created = 200 });
+	CHECK(!a.empty() && !b.empty() && a != b);
+	CHECK(list.items().size() == 2 && list.items()[0].id == b); // newest first
+	CHECK(list.find(a)->title() == "Cenario: login ok");      // the fence skipped
+	CHECK(list.find(b)->title() == "probe");
+	CHECK(list.edit(a, "Cenario: login falha", "") && list.find(a)->text == "Cenario: login falha");
+	CHECK(!list.edit(a, "  ", "x"));
+	// JSON round trip
+	ClipList back;
+	back.from_json(list.to_json());
+	CHECK(back.items().size() == 2 && back.items()[0].label == "probe" && back.items()[1].source == "Revi" && back.items()[1].created == 100);
+	CHECK(list.remove(b) && !list.remove(b) && list.items().size() == 1);
+	// bounds: the text cut, the oldest dropped
+	ClipList big;
+	big.add(Clip{ .text = std::string(ClipList::kMaxBytes + 10, 'x') });
+	CHECK(big.items()[0].text.size() == ClipList::kMaxBytes);
+	for (size_t i = 0; i < ClipList::kMaxClips + 5; ++i) big.add(Clip{ .text = std::format("clip {}", i) });
+	CHECK(big.items().size() == ClipList::kMaxClips && big.items()[0].text == std::format("clip {}", ClipList::kMaxClips + 4));
+	// a broken file: an empty list, no crash
+	ClipList broken;
+	broken.from_json("{ not json");
+	CHECK(broken.items().empty());
+	broken.from_json(R"({"clips":[{"text":"ok"},{"no":"text"},5]})");
+	CHECK(broken.items().size() == 1 && broken.items()[0].text == "ok" && !broken.items()[0].id.empty());
+	// persisted next to the session's workspace file
+	const ed::fs::path dir = ed::fs::temp_directory_path() / "ce_clips_test";
+	ed::fs::remove_all(dir);
+	ClipList saved(dir / "s.clips.json");
+	saved.add(Clip{ .text = "keep me" });
+	CHECK(saved.save());
+	ClipList loaded(dir / "s.clips.json");
+	loaded.load();
+	CHECK(loaded.items().size() == 1 && loaded.items()[0].text == "keep me");
+	ed::fs::remove_all(dir);
+	CHECK(clips_file("h-1234").filename().string() == "h-1234.clips.json");
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2455,6 +2499,7 @@ int main() {
 	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_clips();
 	test_teammate_reports();
 	test_turns();
 	test_teammates();

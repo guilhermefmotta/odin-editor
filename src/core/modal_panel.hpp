@@ -32,6 +32,8 @@ public:
 
 	Rid content() const { return content_; }
 	bool visible() const { return visible_; }
+	// the header's title (shown in capitals)
+	void set_title(const std::string& title);
 	bool pinned() const { return pinned_; }
 
 	void open(bool pin = false);
@@ -57,7 +59,7 @@ private:
 	static int on_grip_event(Rid grip, const REvent* event, void* user_data);
 
 	Rid overlay_ = R_INVALID_ID, box_ = R_INVALID_ID, content_ = R_INVALID_ID;
-	Rid pin_ = R_INVALID_ID, close_ = R_INVALID_ID, grip_ = R_INVALID_ID;
+	Rid pin_ = R_INVALID_ID, close_ = R_INVALID_ID, grip_ = R_INVALID_ID, title_ = R_INVALID_ID;
 	std::unique_ptr<Draggable> drag_;
 	bool visible_ = false, pinned_ = false, sized_ = false;
 	float width_ = 0.0f, height_ = 0.0f;

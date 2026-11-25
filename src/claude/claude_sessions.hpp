@@ -18,6 +18,8 @@
 #include "claude/agent_view.hpp"
 #include "claude/build_center.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/clips.hpp"
+#include "claude/clips_modal.hpp"
 #include "claude/folder_picker.hpp"
 #include "claude/resume_picker.hpp"
 #include "core/raven.hpp"
@@ -176,6 +178,16 @@ private:
 	void scan_history();
 	claude::AgentView* view_of(const std::string& key);
 public:
+	// session clips (src/claude/clips.*): the list of a session, one saved (who said it found from
+	// the block when not given), the selection of the chat / the file in front, the modal
+	claude::ClipList* clips_of(const std::string& key);
+	void clips_changed(const std::string& key);
+	void save_clip(const std::string& key, int block, const std::string& text, std::string source = {}, std::string emoji = {});
+	void save_selection_clip();
+	void show_clips(const std::string& key);
+
+private:
+public:
 	// the session the editor shows (the context's, else the one selected): what the team does now
 	claude::AgentView* focus_view();
 	// told when a session's activity changed (its step, its agents)
@@ -197,6 +209,8 @@ private:
 	std::unique_ptr<claude::FolderPicker> folder_picker_;
 	// "Builds...": the builds and tests of the open sessions (claude/build_center)
 	std::unique_ptr<claude::BuildCenter> builds_;
+	std::map<std::string, std::unique_ptr<claude::ClipList>> clips_; // per session, loaded on first use
+	std::unique_ptr<claude::ClipsModal> clips_modal_;
 	// the context's session: the places it touches join the workspace as it works
 	void auto_add_places();
 	std::string context_key_;

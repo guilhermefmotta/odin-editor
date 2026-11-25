@@ -156,6 +156,26 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	else if (method == "mark_for_review") result = mark_for_review(params);
 	else if (method == "add_place") result = add_place(params);
 	else if (method == "set_status") result = set_status(params);
+	else if (method == "save_clip") {
+		const std::string key = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		const std::string clip = params["text"].as_string();
+		if (key.empty()) result = text("No Claude session of the editor matches this one: open it in the editor first.", true);
+		else if (clip.find_first_not_of(" \t\r\n") == std::string::npos) result = text("save_clip needs a text.", true);
+		else {
+			claude::ClipList* list = app_.claude().clips_of(key);
+			claude::Clip c;
+			c.text = clip;
+			c.label = params["label"].as_string();
+			c.source = "Claude";
+			if (list && !list->add(std::move(c)).empty()) {
+				list->save();
+				app_.claude().clips_changed(key);
+				result = text(std::format("Saved to the session's clips ({} now).", list->items().size()));
+			} else {
+				result = text("Could not save the clip.", true);
+			}
+		}
+	}
 	else if (method == "remember") {
 		const std::string id = params["teammate"].as_string();
 		const std::string note = params["text"].as_string();

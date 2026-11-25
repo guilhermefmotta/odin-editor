@@ -94,6 +94,12 @@ public:
 	std::function<std::vector<LiveRow>()> live;
 	// a background task's line clicked: its conversation
 	std::function<void(const std::string& key)> on_open_task;
+	// "Save to clips": the text, the block it came from (its pin button, the menu)
+	std::function<void(size_t block, const std::string& text)> on_save_clip;
+	// scrolls to a block (its top near the top of the view); false when it is not there
+	bool scroll_to_block(size_t block);
+	// the text of a block as it would be copied
+	std::string block_text(size_t block) const;
 	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
 	void set_link_roots(std::vector<std::filesystem::path> roots) {
 		if (roots == link_roots_) return;
@@ -151,7 +157,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -234,6 +240,7 @@ private:
 	float thumb_grab_ = 0.0f;
 	int selected_ = -1;
 	int hover_ = -1;
+	int hover_text_ = -1; // the message under the mouse: its pin button
 	int hover_link_block_ = -1, hover_link_ = -1;
 	Pos anchor_, caret_;
 	bool selecting_ = false, dragged_ = false;

@@ -122,6 +122,12 @@ void ClaudeSessions::init() {
 		}
 		builds_->open(front ? front->key() : std::string());
 	});
+	// session clips: what was kept of a session (a scenario, a command, an id), copied in one click
+	c.add("claude.clips", "Session Clips...", "Mod+Shift+Y", [this] {
+		const claude::AgentView* v = focus_view();
+		show_clips(v ? v->key() : context_key_);
+	});
+	c.add("claude.clip_selection", "Save Selection to Session Clips", "Mod+Alt+C", [this] { save_selection_clip(); });
 	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
 	c.add("claude.new_plain", "Claude: New Session without the Team's Orchestrator (plain Claude)", "", [this] { new_session(app_.workspace().current_root(), ""); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
@@ -370,6 +376,8 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	host.builds_changed = [this](const std::string&) {
 		if (builds_) builds_->changed();
 	};
+	host.save_clip = [this](const std::string& key, int block, const std::string& text) { save_clip(key, block, text); };
+	host.show_clips = [this](const std::string& key) { show_clips(key); };
 	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
 	claude::AgentView* v = views_.back().get();
 	if (!v->valid()) {
@@ -378,6 +386,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 		return nullptr;
 	}
 	if (!changes_scope_.empty()) v->set_scope_filter(changes_scope_);
+	if (const claude::ClipList* clips = clips_of(r.key)) v->set_clip_count(clips->items().size());
 	v->show();
 	if (start) v->start_now();
 	else {
@@ -1626,6 +1635,93 @@ void ClaudeSessions::open_touched(const WorkingProject& project, const std::stri
 		}
 	}
 	app_.docs().open(full);
+}
+
+} // namespace ed
+
+namespace ed {
+
+claude::ClipList* ClaudeSessions::clips_of(const std::string& key) {
+	if (key.empty()) return nullptr;
+	auto& slot = clips_[key];
+	if (!slot) {
+		slot = std::make_unique<claude::ClipList>(claude::clips_file(key));
+		slot->load();
+	}
+	return slot.get();
+}
+
+void ClaudeSessions::clips_changed(const std::string& key) {
+	const claude::ClipList* list = clips_of(key);
+	if (claude::AgentView* v = view_of(key)) v->set_clip_count(list ? list->items().size() : 0);
+	if (clips_modal_) clips_modal_->refresh(key);
+}
+
+void ClaudeSessions::save_clip(const std::string& key, int block, const std::string& text, std::string source, std::string emoji) {
+	claude::ClipList* list = clips_of(key);
+	if (!list) return;
+	claude::Clip c;
+	c.text = text;
+	c.block = block;
+	claude::AgentView* v = view_of(key);
+	// who said it: the teammate of that message (a report), else the session's main one
+	if (source.empty() && v && block >= 0 && static_cast<size_t>(block) < v->session().conversation().size()) {
+		const claude::Block& b = v->session().conversation().blocks()[static_cast<size_t>(block)];
+		if (b.kind == claude::Block::Kind::User) source = "You";
+		else {
+			const team::Teammate& who = app_.team().who(b.agent.empty() ? v->session().agent() : b.agent);
+			source = who.name;
+			emoji = who.emoji;
+		}
+		c.block_start = v->block_text(block).substr(0, 64);
+	}
+	c.source = std::move(source);
+	c.emoji = std::move(emoji);
+	if (list->add(std::move(c)).empty()) return;
+	list->save();
+	clips_changed(key);
+	app_.toast().show(Toast::Kind::Info, "\xF0\x9F\x93\x8C Saved to the session's clips", "Open", [this, key] { show_clips(key); }, 3.0);
+}
+
+void ClaudeSessions::save_selection_clip() {
+	claude::AgentView* v = focus_view();
+	const std::string key = v ? v->key() : context_key_;
+	if (key.empty()) {
+		app_.status("Session clips: open a Claude session first.");
+		return;
+	}
+	// the chat's selection first, else the selection of the file in front
+	if (v) {
+		if (const std::string chat = v->chat_selection(); !chat.empty()) {
+			save_clip(key, -1, chat);
+			return;
+		}
+	}
+	if (Document* doc = app_.docs().current()) {
+		if (const std::string text = doc->selected_text(); !text.empty()) {
+			save_clip(key, -1, text, "You", "");
+			return;
+		}
+	}
+	app_.status("Session clips: select some text first (in the chat or in a file).");
+}
+
+void ClaudeSessions::show_clips(const std::string& key) {
+	if (!clips_modal_) {
+		claude::ClipsModal::Host host;
+		host.clips = [this](const std::string& k) { return clips_of(k); };
+		host.changed = [this](const std::string& k) { clips_changed(k); };
+		host.insert = [this](const std::string& k, const std::string& text) {
+			if (claude::AgentView* view = view_of(k)) view->insert_into_composer(text);
+		};
+		host.jump = [this](const std::string& k, int block, const std::string& start) {
+			claude::AgentView* view = view_of(k);
+			return view && view->jump_to_block(block, start);
+		};
+		host.title = [this](const std::string& k) { return session_title(k); };
+		clips_modal_ = std::make_unique<claude::ClipsModal>(app_, std::move(host));
+	}
+	clips_modal_->open(key);
 }
 
 } // namespace ed

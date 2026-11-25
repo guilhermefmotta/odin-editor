@@ -46,7 +46,7 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 			<VBox>
 				<HBox Name="modal.header" Spacing="8" Slot.Padding="12,8,8,6">
 					<Image Source="{1}{2}.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center"/>
-					<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">{3}</Label>
+					<Label Name="modal.title" Class="section" Slot.VAlign="Center" Slot.Fill="1">{3}</Label>
 					<Button Name="modal.pin" Style="Flat" Tooltip="Pin: keep it open while you work"><Image Source="{1}pin.svg" TintText="true" Width="14" Height="14"/></Button>
 					<Button Name="modal.close" Style="Flat" Tooltip="Close (Esc)"><Image Source="{1}close.svg" TintText="true" Width="13" Height="13"/></Button>
 				</HBox>
@@ -65,6 +65,7 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 	content_ = find_widget(box_, content_name.c_str());
 	pin_ = find_widget(box_, "modal.pin");
 	close_ = find_widget(box_, "modal.close");
+	title_ = find_widget(box_, "modal.title");
 	grip_ = find_widget(box_, "modal.grip");
 	Rbutton_set_clicked_callback(pin_, &ModalPanel::on_button, this);
 	Rbutton_set_clicked_callback(close_, &ModalPanel::on_button, this);
@@ -117,6 +118,12 @@ void ModalPanel::center_in_window() {
 	top = std::clamp(top, 8.0f, std::max(8.0f, oh - height_ - 8.0f));
 	drag_->set_home(Draggable::Home{ R_HALIGN_LEFT, R_VALIGN_TOP, left, top, 0.0f, 0.0f });
 	drag_->reset();
+}
+
+void ModalPanel::set_title(const std::string& title) {
+	std::string upper = title;
+	std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+	if (title_ != R_INVALID_ID) Rlabel_set_text(title_, upper.c_str());
 }
 
 void ModalPanel::raise() {

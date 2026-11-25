@@ -136,12 +136,19 @@ Json Server::tools() {
 		schema({ { "teammate", prop("string", "The teammate's agent name (\"revi\", \"maestro\")") }, { "text", prop("string", "The note, one line") } },
 			{ "teammate", "text" }),
 		false));
+	list.push(tool("save_clip", "Save to the session's clips",
+		"Keep a piece of text in the session's clips in the editor (a test scenario, a command, an id, a query) so the user copies "
+		"it in one click instead of scrolling back. Use it when the user asks to save / keep something for later.",
+		schema({ { "text", prop("string", "The text to keep, exactly as it should be copied") },
+				   { "label", prop("string", "A short title (optional; the first line otherwise)") } },
+			{ "text" }),
+		false));
 	return Json::object({ { "tools", std::move(list) } });
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 13> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
-		"ask_user", "run_targets", "run_logs", "run_start", "run_stop", "run_restart", "remember" };
+	static const std::array<const char*, 14> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+		"ask_user", "run_targets", "run_logs", "run_start", "run_stop", "run_restart", "remember", "save_clip" };
 	bool found = false;
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);
