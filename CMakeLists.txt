@@ -76,7 +76,15 @@ if(WIN32)
 	endif()
 	# UTF-8 as the process code page (paths with accents through narrow strings,
 	# getenv, std::filesystem), per-monitor DPI, long paths
-	target_sources(editor PRIVATE src/app/custom_editor.manifest src/app/custom_editor.rc)
+	if(MINGW)
+		# windres embeds the manifest; one static executable (no libstdc++ / libgcc / winpthread DLLs)
+		target_sources(editor PRIVATE src/app/custom_editor_mingw.rc)
+		target_link_options(editor PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
+		# the libraries MSVC takes from #pragma comment(lib, ...)
+		target_link_libraries(editor PRIVATE ws2_32)
+	else()
+		target_sources(editor PRIVATE src/app/custom_editor.manifest src/app/custom_editor.rc)
+	endif()
 elseif(UNIX AND NOT APPLE)
 	# runs on other distributions than the one it was built on
 	target_link_options(editor PRIVATE -static-libstdc++ -static-libgcc)
