@@ -248,6 +248,9 @@ private:
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	int spin_ = 0;
 	bool tasks_open_ = false;
+	Rid changes_filter_ = R_INVALID_ID;
+	std::string filter_text_; // lower case
+	bool matches_filter(std::string_view path) const;
 	bool tasks_toggled_ = false; // the user opened / closed the list: no longer opened by itself
 	bool tasks_auto_ = false;    // shown by itself while something runs: the running ones only
 	uint32_t tasks_revision_ = UINT32_MAX;

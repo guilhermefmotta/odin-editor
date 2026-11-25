@@ -75,8 +75,10 @@
 			</VBox>
 		</Splitter>
 		<VBox Slot.Fill="1" Spacing="4">
+			<!-- one filter for both lists: a part of the file's name or path -->
+			<TextInput Name="agent.changes.filter" Placeholder="Filter changed files..." Slot.Padding="8,8,8,0"/>
 			<!-- AI CHANGES: what the session's own tools changed (its transcript), whatever git says -->
-			<HBox Slot.Padding="8,10,8,0" Spacing="6">
+			<HBox Slot.Padding="8,4,8,0" Spacing="6">
 				<Button Name="agent.ai.toggle" Style="Flat" Tooltip="What Claude's own edits changed in this session, from its transcript: commits, pushes and branch switches do not hide them"><Label Name="agent.ai.toggle.label" Class="section">▾ AI CHANGES</Label></Button>
 				<Border Class="chip-violet" Padding="6,1" Slot.VAlign="Center">
 					<Label Name="agent.ai.count" Class="t-violet" FontSize="10">0</Label>

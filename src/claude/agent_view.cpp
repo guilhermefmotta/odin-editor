@@ -299,6 +299,17 @@ void AgentView::build() {
 	ai_files_ = find_widget(root_, "agent.ai.files");
 	ai_count_ = find_widget(root_, "agent.ai.count");
 	ai_stats_ = find_widget(root_, "agent.ai.stats");
+	changes_filter_ = find_widget(root_, "agent.changes.filter");
+	if (changes_filter_ != R_INVALID_ID) {
+		Rtext_input_set_changed_callback(changes_filter_, [](Rid, const char* text, void* user_data) {
+			auto* self = static_cast<AgentView*>(user_data);
+			self->filter_text_ = text ? text : "";
+			std::transform(self->filter_text_.begin(), self->filter_text_.end(), self->filter_text_.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			self->update_ai();
+			self->update_files();
+		}, this);
+	}
 	Rwidget_set_hit_testable(ai_stats_, R_TRUE);
 	ai_note_ = find_widget(root_, "agent.ai.note");
 	ai_body_ = find_widget(root_, "agent.ai.body");
@@ -1280,7 +1291,7 @@ void AgentView::update_files() {
 	const bool skip_tests = hide_tests();
 	set_class(tests_button_, "active", skip_tests);
 	size_t tests_hidden = 0;
-	auto hidden = [&](const ReviewFile& f) { return skip_tests && is_test_path(f.path); };
+	auto hidden = [&](const ReviewFile& f) { return (skip_tests && is_test_path(f.path)) || !matches_filter(f.path); };
 	// a panel item selected elsewhere narrows the groups to its folders
 	auto under = [](const std::string& path, const std::string& dir) {
 		return path.size() >= dir.size() && files::same_path(fs::path(path.substr(0, dir.size())), fs::path(dir)) &&
@@ -2187,6 +2198,7 @@ void AgentView::update_ai() {
 			order.emplace_back(r, nullptr);
 	}
 	for (const auto& [r, note] : order) {
+		if (!matches_filter(r.path)) continue;
 		if (r.state == 'R') ++back;
 		else if (r.state != ' ') ++changed;
 		if (r.state == '?') ++unknown;
@@ -2435,6 +2447,18 @@ void AgentView::revert_ai(const std::string& path) {
 			refresh_changes();
 		});
 	});
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+// the filter above AI CHANGES / GIT CHANGES: a part of the path, any case ("" every file)
+bool AgentView::matches_filter(std::string_view path) const {
+	if (filter_text_.empty()) return true;
+	std::string lower(path);
+	std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return lower.find(filter_text_) != std::string::npos;
 }
 
 } // namespace ed::claude
