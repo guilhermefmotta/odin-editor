@@ -20,6 +20,7 @@
 #include "panels/panel_model.hpp"
 #include "run/run_model.hpp"
 #include "team/claude_config.hpp"
+#include "team/workflow.hpp"
 #include "team/teammate.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/file_look.hpp"
@@ -1487,6 +1488,83 @@ void test_file_look() {
 	CHECK(file_look("build.bat", false, false).tint != 0);
 }
 
+void test_workflow() {
+	using namespace ed::team;
+	const ed::fs::path root = temp_dir() / "wf";
+	const ed::fs::path home = root / "home", claude = home / ".claude", proj = root / "proj";
+	std::error_code ec;
+	for (const auto& d : { claude / "agents", claude / "skills" / "dev-ia-plan", claude / "scripts", proj / ".claude" / "agents" })
+		ed::fs::create_directories(d, ec);
+	auto put = [](const ed::fs::path& f, std::string_view text) { ed::files::write(f, std::string(text)); };
+	// an Esteira-like setup: the main session orchestrates, agents end with STATUS lines
+	put(claude / "CLAUDE.md",
+		"# Esteira\nVoce e o orquestrador: planeja, delega e coordena subagents. Nao escreve codigo.\n"
+		"O orquestrador commita (1 commit por milestone).\n@regras.md\n"
+		"Cada agent termina com ## STATUS: READY | BLOCKED | ERROR.\nplan-reviewer: APPROVED | CHANGES_REQUESTED\n");
+	put(claude / "regras.md", "Regra importada: nunca push --force.\n");
+	put(claude / "agents" / "planner.md", "---\nname: planner\ndescription: produz o plano\nmodel: opus\n---\nx\n");
+	put(proj / ".claude" / "agents" / "backend.md", "---\nname: backend\ndescription: executa uma milestone\n---\nx\n");
+	put(claude / "settings.json", R"({"hooks":{"SubagentStop":[{"matcher":"^planner$","hooks":[{"type":"command","command":"node hooks/validar-plano.js"}]}]}})");
+	put(claude / "scripts" / "checar-merge.js", "x");
+	const SetupText setup = collect_setup(claude, { proj }, home);
+	CHECK(setup.text.find("Voce e o orquestrador") != std::string::npos);
+	CHECK(setup.text.find("Regra importada") != std::string::npos); // the @-import, one level
+	CHECK(setup.text.find("- planner (model opus): produz o plano") != std::string::npos);
+	CHECK(setup.text.find("- backend: executa uma milestone") != std::string::npos);
+	CHECK(setup.text.find("dev-ia-plan") != std::string::npos);
+	CHECK(setup.text.find("SubagentStop [^planner$]: node hooks/validar-plano.js") != std::string::npos);
+	CHECK(setup.text.find("checar-merge.js") != std::string::npos);
+	CHECK(setup.hash.size() == 16 && collect_setup(claude, { proj }, home).hash == setup.hash);
+	CHECK(collect_setup(claude, { proj }, home, 200).text.size() < 400); // bounded
+	// the heuristic: an orchestrator, and its status words
+	const WorkflowProfile h = heuristic_profile(setup.text);
+	CHECK(h.has_orchestrator && h.orchestrator == "claude-md" && h.source == "heuristic");
+	auto has = [](const std::vector<std::string>& v, std::string_view w) { return std::find(v.begin(), v.end(), w) != v.end(); };
+	CHECK(has(h.vocab.ok, "READY") && has(h.vocab.ok, "APPROVED") && has(h.vocab.warn, "BLOCKED") && has(h.vocab.warn, "CHANGES_REQUESTED"));
+	CHECK(has(h.vocab.error, "ERROR") && !has(h.vocab.ok, "OK"));
+	CHECK(!heuristic_profile("# My notes\nUse tabs.\n").has_orchestrator);
+	// the review's answer: in the `claude -p --output-format json` envelope, in a fence, with prose, partial
+	const std::string answer = R"({"has_orchestrator":true,"orchestrator":"claude-md","summary":"Esteira","git":{"who_commits":"o orquestrador","rules":["sem force"]},)"
+		R"("stages":[{"name":"plan","agents":["planner","plan-reviewer"],"loop_with":"plan-reviewer","max_rounds":5},{"agents":["x"]}],)"
+		R"("status_vocab":{"ok":["READY"],"warn":["BLOCKED"],"error":["ERROR"]},"agents":[{"name":"planner","role":"plano","model":"opus"},{"role":"no name"}]})";
+	const ed::Json envelope = ed::Json::object({ { "type", "result" }, { "result", answer } });
+	const auto p1 = parse_profile(envelope.dump());
+	CHECK(p1 && p1->has_orchestrator && p1->git.who_commits == "o orquestrador" && p1->git.rules.size() == 1);
+	CHECK(p1 && p1->stages.size() == 1 && p1->stages[0].max_rounds == 5 && p1->stages[0].loop_with == "plan-reviewer");
+	CHECK(p1 && p1->agents.size() == 1 && p1->agents[0].model == "opus");
+	const auto p2 = parse_profile("Here it is:\n```json\n{\"summary\": \"a {brace} inside\", \"has_orchestrator\": false}\n```\nDone.");
+	CHECK(p2 && !p2->has_orchestrator && p2->summary == "a {brace} inside" && p2->orchestrator == "none");
+	CHECK(!parse_profile("no json here") && !parse_profile(R"({"unrelated": 1})"));
+	// round trip, with the editor's own fields
+	WorkflowProfile edited = *p1;
+	edited.source = "edited";
+	edited.approved = true;
+	edited.hash = "abc";
+	const auto back = parse_profile(profile_json(edited));
+	CHECK(back && back->approved && back->source == "edited" && back->hash == "abc" && back->stages.size() == 1);
+	// the mode and Maestro's prompt
+	CHECK(adaptive_mode("auto", &h) && !adaptive_mode("auto", nullptr) && adaptive_mode("claude-md", nullptr) && !adaptive_mode("maestro", &h));
+	const Teammate maestro = builtin_team().front();
+	const std::string thin = adaptive_maestro_prompt(maestro, "## Your team\n- `planner`: produz o plano\n");
+	CHECK(thin.find("CLAUDE.md defines your workflow") != std::string::npos && thin.find("`planner`") != std::string::npos);
+	CHECK(thin.find("general-purpose, Explore, Plan") == std::string::npos); // no ban on the built-in agents
+	CHECK(thin.find("never run git commit") == std::string::npos);            // no git hand-off rule
+	CHECK(thin.find("ask_user") == std::string::npos);
+	CHECK(maestro.instructions.find("never run git commit") != std::string::npos); // the full Maestro keeps them
+	// the status a report ends with
+	const StatusVocab v = h.vocab;
+	auto st = [&](std::string_view r) { return status_of(r, v); };
+	CHECK(st("work done\n\n## STATUS: READY\n").kind == StatusKind::Ok && st("## STATUS: READY").word == "READY");
+	CHECK(st("STATUS: **BLOCKED** — needs a decision").kind == StatusKind::Warn);
+	CHECK(st("findings...\nCHANGES_REQUESTED\n").kind == StatusKind::Warn);
+	CHECK(st("# BLOCKED\nwhat is missing").kind == StatusKind::Warn);
+	CHECK(st("veredito:\n**CONCORDA**").kind == StatusKind::Ok);
+	CHECK(st("REPROVADO\ncenario 2 falhou").kind == StatusKind::Error);
+	CHECK(st("STATUS: ERROR").kind == StatusKind::Error);
+	CHECK(st("All good, nothing to report.").kind == StatusKind::None);
+	CHECK(st("the READY state of the queue").kind == StatusKind::None); // a word inside a sentence is no status
+}
+
 void test_claude_config() {
 	using namespace ed::team;
 	const ed::fs::path root = temp_dir() / "cc";
@@ -2381,6 +2459,7 @@ int main() {
 	test_turns();
 	test_teammates();
 	test_claude_config();
+	test_workflow();
 	test_file_look();
 	test_place_scope();
 	test_tool_labels();

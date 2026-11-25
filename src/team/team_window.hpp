@@ -32,6 +32,7 @@ public:
 private:
 	void build_roster();
 	void fill_roster();
+	void fill_workflow();
 	void build_form();
 	void fill_form(const team::Teammate& t);
 	team::Teammate read_form() const;
@@ -54,7 +55,9 @@ private:
 	Rid starter_ = R_INVALID_ID, filter_ = R_INVALID_ID;
 	std::string filter_text_; // lower case
 	Rid roster_ = R_INVALID_ID, cards_ = R_INVALID_ID, now_ = R_INVALID_ID, decisions_ = R_INVALID_ID;
-	std::deque<Binding> bindings_, form_bindings_;
+	std::deque<Binding> bindings_, form_bindings_, workflow_bindings_;
+	Rid workflow_ = R_INVALID_ID, workflow_text_ = R_INVALID_ID;
+	bool workflow_editing_ = false;
 
 	// the form
 	Rid form_ = R_INVALID_ID, f_name_ = R_INVALID_ID, f_role_ = R_INVALID_ID, f_description_ = R_INVALID_ID, f_color_ = R_INVALID_ID;

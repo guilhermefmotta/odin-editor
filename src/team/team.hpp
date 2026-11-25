@@ -6,13 +6,16 @@
 
 #include "team/claude_config.hpp"
 #include "team/teammate.hpp"
+#include "team/workflow.hpp"
 
 #include <Raven.h>
 
 #include <filesystem>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -78,6 +81,18 @@ public:
 	void show_presence(const std::vector<struct PresenceLine>& lines, int spin);
 	void refresh_strip();
 
+	// ---- the user's own workflow (team/workflow) ----
+	// the profile of their setup: reviewed once per setup (a cheap model, in the background), a
+	// heuristic one meanwhile; nullopt before anything was read
+	const team::WorkflowProfile* workflow() const { return profile_ ? &*profile_ : nullptr; }
+	bool reviewing() const { return reviewing_; }
+	// Maestro follows the user's CLAUDE.md instead of the editor's orchestration rules
+	bool adaptive() const;
+	// the profile as the user wants it: approved, edited (JSON), reviewed again
+	void approve_workflow();
+	bool edit_workflow(const std::string& json, std::string& error);
+	void review_workflow(bool force);
+
 	// told when the team changed (saved, removed, reloaded)
 	void listen(std::function<void()> fn) { listeners_.push_back(std::move(fn)); }
 
@@ -87,6 +102,7 @@ private:
 	std::unique_ptr<TeamWindow> window_;
 	std::vector<team::Teammate> members_;
 	std::map<std::string, Rid> textures_; // "mascot|#color"
+	std::list<std::string> texture_order_; // most recently used first (the cache is bounded)
 	std::vector<std::function<void()>> listeners_;
 	bool agents_dirty_ = true;
 	Rid strip_ = R_INVALID_ID, strip_lines_ = R_INVALID_ID;
@@ -107,6 +123,14 @@ private:
 		bool enabled = true;
 	};
 	std::map<std::string, LookEntry> looks_;
+	std::optional<team::WorkflowProfile> profile_;
+	bool reviewing_ = false;
+	std::string reviewed_hash_; // the setup a review ran (or runs) for
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	fs::path profile_file(const std::string& hash) const;
+	void save_profile() const;
+	// the orchestrator's prompt for this mode (adaptive: a thin layer over the user's CLAUDE.md)
+	std::vector<team::Teammate> roster_for_agents(std::string_view prefix, std::string& maestro_extra) const;
 };
 
 } // namespace ed

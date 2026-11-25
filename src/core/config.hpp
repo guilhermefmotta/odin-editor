@@ -56,6 +56,11 @@ struct Config {
 	// [builds] patterns: the commands of Claude that are builds or tests ("go build|test", "mvn",
 	// "gradlew"...: claude/builds.hpp); empty: the built-in list
 	std::vector<std::string> build_patterns;
+	// [team] orchestrator: "auto" (the review of the user's setup decides), "claude-md" (Maestro
+	// follows the user's own CLAUDE.md workflow), "maestro" (the editor's Maestro and its rules)
+	std::string team_orchestrator = "auto";
+	// [team] review_model: the model that reviews the user's setup once (a cheap one)
+	std::string team_review_model = "haiku";
 	std::vector<LspServerConfig> lsp_servers;
 	std::vector<PanelConfig> panels;
 	// [claude] integration_panel: the "Claude" panel fed by the editor's Claude Code plugin

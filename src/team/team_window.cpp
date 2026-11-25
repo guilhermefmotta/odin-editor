@@ -8,11 +8,13 @@
 #include "core/modal_panel.hpp"
 #include "core/process.hpp"
 #include "core/raven.hpp"
+#include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "team/presence.hpp"
 #include "team/team.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 
 namespace ed {
@@ -34,7 +36,14 @@ enum Action {
 	kCancel,
 	kDraft,
 	kStarter,
+	kWfApprove,
+	kWfEdit,
+	kWfReview,
+	kWfSave,
+	kWfCancel,
 };
+
+void app_toast_error(EditorApp& app, const std::string& text);
 
 std::string esc(std::string_view text) {
 	std::string out;
@@ -93,6 +102,8 @@ void TeamWindow::build_roster() {
 	roster_modal_ = std::make_unique<ModalPanel>(overlay_, files::generic(app_.ui_dir()), "Team", "sparkle", "team.content");
 	const std::string xml = R"x(<HBox Spacing="14" Slot.Padding="14,10,14,12">
 		<VBox Slot.Fill="3" Spacing="8">
+			<Label Class="section">YOUR WORKFLOW</Label>
+			<Border Name="team.workflow.card" Class="plate" Padding="10"><VBox Name="team.workflow" Spacing="6"/></Border>
 			<HBox Spacing="8">
 				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">YOUR TEAM</Label>
 				<Button Name="team.starter" Style="Flat" Tooltip="The editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha): on or off. Maestro always stays.">Starter pack</Button>
@@ -122,6 +133,7 @@ void TeamWindow::build_roster() {
 	Rwidget_add_child(roster_modal_->content(), roster_);
 	Rslot_set_fill(roster_, 1.0f);
 	cards_ = Rwidget_find(roster_, "team.cards");
+	workflow_ = Rwidget_find(roster_, "team.workflow");
 	now_ = Rwidget_find(roster_, "team.now");
 	decisions_ = Rwidget_find(roster_, "team.decisions");
 	bindings_.push_back({ this, kNew, {} });
@@ -149,6 +161,7 @@ void TeamWindow::open() {
 
 void TeamWindow::fill_roster() {
 	if (cards_ == R_INVALID_ID) return;
+	fill_workflow();
 	Team& team = team_;
 	Rwidget_clear_children(cards_);
 	// the bindings of the cards go with them (the New and Starter buttons' stay: the first two)
@@ -256,6 +269,23 @@ void TeamWindow::on_click(Rid, void* user_data) {
 		std::string error;
 		switch (action) {
 		case kNew: self->edit_new(); break;
+		case kWfApprove: team.approve_workflow(); break;
+		case kWfReview: team.review_workflow(true); break;
+		case kWfEdit:
+			self->workflow_editing_ = true;
+			self->fill_workflow();
+			break;
+		case kWfCancel:
+			self->workflow_editing_ = false;
+			self->fill_workflow();
+			break;
+		case kWfSave: {
+			const char* text = self->workflow_text_ != R_INVALID_ID ? Rtext_editor_get_text(self->workflow_text_) : nullptr;
+			if (team.edit_workflow(text ? text : "", error)) self->workflow_editing_ = false;
+			else app_toast_error(self->app_, error);
+			self->fill_workflow();
+			break;
+		}
 		case kEdit: self->edit(value); break;
 		case kDuplicate:
 			if (const team::Teammate* t = team.find(value)) self->edit_new(t);
@@ -477,7 +507,10 @@ team::Teammate TeamWindow::read_form() const {
 void TeamWindow::update_preview() {
 	if (form_ == R_INVALID_ID) return;
 	const team::Teammate t = read_form();
-	Rimage_set_texture(f_preview_, team_.texture(t.mascot, t.color));
+	// a color being typed (#f, #f0...) is no color yet: the preview waits for a complete one
+	const bool complete = (t.color.size() == 4 || t.color.size() == 7) && t.color[0] == '#' &&
+		std::all_of(t.color.begin() + 1, t.color.end(), [](unsigned char c) { return std::isxdigit(c) != 0; });
+	if (complete) Rimage_set_texture(f_preview_, team_.texture(t.mascot, t.color));
 	set_text(f_status_, std::format("{} \xC2\xB7 {}", t.name.empty() ? std::string("?") : t.name, t.role.empty() ? std::string("its job") : t.role));
 	auto mark = [](const std::vector<std::pair<std::string, Rid>>& group, const std::string& on) {
 		for (const auto& [value, button] : group) set_class(button, "active", value == on);
@@ -578,4 +611,94 @@ void TeamWindow::draft_with_claude() {
 	});
 }
 
+} // namespace ed
+
+namespace ed {
+
+// The review of the user's setup: what their workflow is, and how Maestro adapts to it.
+void TeamWindow::fill_workflow() {
+	if (workflow_ == R_INVALID_ID) return;
+	Rwidget_clear_children(workflow_);
+	workflow_bindings_.clear();
+	workflow_text_ = R_INVALID_ID;
+	const team::WorkflowProfile* p = team_.workflow();
+	auto add = [&](const std::string& xml) {
+		const Rid w = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (w != R_INVALID_ID) Rwidget_add_child(workflow_, w);
+		return w;
+	};
+	auto button = [&](Rid row, const char* name, int action) {
+		const Rid b = Rwidget_find(row, name);
+		if (b == R_INVALID_ID) return;
+		workflow_bindings_.push_back({ this, action, {} });
+		Rbutton_set_clicked_callback(b, &TeamWindow::on_click, &workflow_bindings_.back());
+	};
+	if (!p) {
+		add(R"(<Label Class="dim" Wrap="true">Not reviewed yet: it is read when a session starts. "Review again" reads it now.</Label>)");
+		const Rid row = add(R"(<HBox><Spacer Slot.Fill="1"/><Button Name="wf.review" Style="Flat">Review again</Button></HBox>)");
+		button(row, "wf.review", kWfReview);
+		return;
+	}
+	if (workflow_editing_) {
+		add(R"(<Label Class="dim" Wrap="true">The profile as JSON: fix what the review got wrong, then Save (it counts as approved).</Label>)");
+		workflow_text_ = Rtext_editor_create(nullptr);
+		if (workflow_text_ != R_INVALID_ID) {
+			Rtext_editor_set_line_numbers(workflow_text_, R_FALSE);
+			Rtext_editor_set_word_wrap(workflow_text_, R_TRUE);
+			Rtext_editor_set_text(workflow_text_, team::profile_json(*p).c_str());
+			Rwidget_set_size(workflow_text_, -1.0f, 220.0f);
+			Rwidget_add_child(workflow_, workflow_text_);
+		}
+		const Rid row = add(R"(<HBox Spacing="6"><Spacer Slot.Fill="1"/><Button Name="wf.cancel" Style="Flat">Cancel</Button><Button Name="wf.save" Style="Primary">Save</Button></HBox>)");
+		button(row, "wf.cancel", kWfCancel);
+		button(row, "wf.save", kWfSave);
+		return;
+	}
+	const bool adaptive = team_.adaptive();
+	const std::string mode = adaptive ? "\xF0\x9F\xA6\x89 Maestro follows your CLAUDE.md (your orchestrator runs the show)"
+									  : "\xF0\x9F\xA6\x89 Maestro orchestrates your agents (the editor's rules)";
+	const std::string state = team_.reviewing() ? "reviewing\xE2\x80\xA6" : p->approved ? "approved" : p->source == "heuristic" ? "first guess" : "to approve";
+	add(std::format(R"(<HBox Spacing="8"><Label FontSize="12" Class="t-violet" Slot.Fill="1" Wrap="true">{}</Label><Label Class="dim" FontSize="11">{}</Label></HBox>)",
+		esc(mode), esc(state)));
+	if (!p->summary.empty()) add(std::format(R"(<Label Wrap="true">{}</Label>)", esc(p->summary)));
+	if (!p->git.who_commits.empty())
+		add(std::format(R"(<Label Class="dim" Wrap="true">git: {}{}</Label>)", esc(p->git.who_commits),
+			p->git.rules.empty() ? std::string() : esc(" \xC2\xB7 " + p->git.rules.front() + (p->git.rules.size() > 1 ? std::format(" (+{})", p->git.rules.size() - 1) : ""))));
+	if (!p->stages.empty()) {
+		std::string chips = R"(<HBox Spacing="4">)";
+		for (size_t i = 0; i < p->stages.size() && i < 8; ++i) {
+			const auto& st = p->stages[i];
+			std::string label = st.name;
+			if (st.max_rounds > 0) label += std::format(" \xE2\x89\xA4{}", st.max_rounds);
+			chips += std::format(R"(<Border Class="plate" Padding="6,2,6,2"><Label FontSize="11">{}</Label></Border>)", esc(label));
+		}
+		add(chips + "</HBox>");
+	}
+	const team::StatusVocab& v = p->vocab;
+	if (!v.ok.empty() || !v.warn.empty() || !v.error.empty()) {
+		std::string chips = R"(<HBox Spacing="4"><Label Class="dim" FontSize="11" Slot.VAlign="Center">status:</Label>)";
+		auto put = [&](const std::vector<std::string>& list, const char* cls) {
+			for (const auto& w : list) chips += std::format(R"(<Label Class="{}" FontSize="11" Slot.VAlign="Center">{}</Label>)", cls, esc(w));
+		};
+		put(v.ok, "t-emerald");
+		put(v.warn, "t-amber");
+		put(v.error, "t-red");
+		add(chips + "</HBox>");
+	}
+	const Rid row = add(std::format(R"(<HBox Spacing="6"><Spacer Slot.Fill="1"/>
+		<Button Name="wf.review" Style="Flat">Review again</Button>
+		<Button Name="wf.edit" Style="Flat">Edit...</Button>
+		<Button Name="wf.approve" Style="Primary" Visibility="{}">Approve</Button></HBox>)",
+		p->approved ? "Collapsed" : "Visible"));
+	button(row, "wf.review", kWfReview);
+	button(row, "wf.edit", kWfEdit);
+	button(row, "wf.approve", kWfApprove);
+}
+
+} // namespace ed
+
+namespace ed {
+namespace {
+void app_toast_error(EditorApp& app, const std::string& text) { app.toast().show(Toast::Kind::Error, text); }
+} // namespace
 } // namespace ed

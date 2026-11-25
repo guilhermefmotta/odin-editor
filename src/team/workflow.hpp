@@ -1,0 +1,92 @@
+// The user's own workflow, read from their Claude Code setup. Many users already run an
+// orchestrator of their own (their CLAUDE.md drives the main session: who commits, which
+// agents, the review loops and their limits, the status words their agents end with). The
+// editor collects that setup (read only), has it reviewed once into a profile, and Maestro
+// adapts: with an orchestrator of the user's, Maestro is a thin layer that follows their
+// CLAUDE.md instead of imposing the editor's rules. Pure code (unit tested).
+#pragma once
+
+#include "team/teammate.hpp"
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ed::team {
+
+namespace fs = std::filesystem;
+
+struct StatusVocab {
+	std::vector<std::string> ok, warn, error;
+};
+// READY / APPROVED / APROVADO / CONCORDA ok, BLOCKED / CHANGES_REQUESTED / DIVERGE warn, ERROR / REPROVADO error
+StatusVocab default_vocab();
+
+struct WorkflowProfile {
+	bool has_orchestrator = false;
+	std::string orchestrator = "none"; // "claude-md" | "none"
+	std::string summary;               // 2-4 lines, in the user's language
+	struct Git {
+		std::string who_commits;
+		std::vector<std::string> rules;
+	} git;
+	struct Stage {
+		std::string name;
+		std::vector<std::string> agents;
+		std::string loop_with;
+		int max_rounds = 0;
+	};
+	std::vector<Stage> stages;
+	StatusVocab vocab;
+	std::vector<std::string> human_contact;
+	struct Artifact {
+		std::string what, path_pattern;
+	};
+	std::vector<Artifact> artifacts;
+	struct Agent {
+		std::string name, role, model;
+	};
+	std::vector<Agent> agents;
+	// the editor's own fields
+	std::string source; // "review" (a model read it), "heuristic", "edited" (the user changed it)
+	std::string hash;   // of the setup it was made from
+	bool approved = false;
+};
+
+// The setup as one text (what the review reads) and the hash of it.
+struct SetupText {
+	std::string text;
+	std::string hash;
+};
+// Read only: the global and the projects' CLAUDE.md (with the files they @-import, one level),
+// the agents (name + description), the skills' names, the hooks of settings.json (event,
+// matcher, command), the names of ~/.claude/scripts. Bounded by `cap` characters.
+SetupText collect_setup(const fs::path& claude_dir, const std::vector<fs::path>& project_roots, const fs::path& home, size_t cap = 60000);
+
+// What the review model is asked (its system prompt); the setup text goes on stdin.
+std::string review_instructions();
+// A profile from the model's answer: the JSON object found in it (fences, prose around it and
+// the `claude -p --output-format json` envelope tolerated), missing fields defaulted.
+std::optional<WorkflowProfile> parse_profile(std::string_view text);
+std::string profile_json(const WorkflowProfile& p);
+// Without a model: an orchestrator is assumed when the CLAUDE.md speaks of orchestrating /
+// delegating to agents; the status words come from the "STATUS:" lines it shows.
+WorkflowProfile heuristic_profile(std::string_view setup_text);
+
+// "auto" (the profile decides), "claude-md" (always adapt), "maestro" (the editor's Maestro)
+bool adaptive_mode(std::string_view mode, const WorkflowProfile* profile);
+// Maestro as a thin layer over the user's own workflow: who it is, that their CLAUDE.md is the
+// source of truth, the editor's tools, and the roster for reference (no orchestration rules).
+std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view roster);
+
+// The status a report ends with ("## STATUS: READY", "APPROVED", "# BLOCKED"...).
+enum class StatusKind { None, Ok, Warn, Error };
+struct StatusMark {
+	StatusKind kind = StatusKind::None;
+	std::string word;
+};
+StatusMark status_of(std::string_view report, const StatusVocab& vocab);
+
+} // namespace ed::team

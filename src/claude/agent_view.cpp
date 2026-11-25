@@ -274,6 +274,11 @@ void AgentView::build() {
 	};
 	// a teammate's report: that teammate's face and color, "via Maestro" and the task it was given;
 	// an agent outside the team speaks with the session's face, the agent's task as its note
+	chat_->report_status = [this](std::string_view report) -> std::pair<int, std::string> {
+		const team::WorkflowProfile* p = app_.team().workflow();
+		const team::StatusMark m = team::status_of(report, p ? p->vocab : team::default_vocab());
+		return { static_cast<int>(m.kind), m.word };
+	};
 	chat_->agent_speaker = [this](const std::string& agent, const std::string& task) {
 		Team& team = app_.team();
 		const team::Teammate& main = team.who(session_->agent());

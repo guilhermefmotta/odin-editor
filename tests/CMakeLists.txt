@@ -26,7 +26,8 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/lsp/lsp_util.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/panel_model.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
-	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp)
+	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
+	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp)
 target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(editor_unit_tests PRIVATE raven::raven)
 if(WIN32)

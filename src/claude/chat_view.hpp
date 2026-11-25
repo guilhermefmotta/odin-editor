@@ -63,6 +63,8 @@ public:
 	std::function<Speaker()> speaker;
 	// a teammate's report: who wrote it (its subagent_type) and the task it was given
 	std::function<Speaker(const std::string& agent, const std::string& task)> agent_speaker;
+	// the status a teammate's report ends with ("## STATUS: READY"...): 0 none, 1 ok, 2 warn, 3 error, and its word
+	std::function<std::pair<int, std::string>(std::string_view report)> report_status;
 	// who works now, at the end of the conversation: one live bubble per teammate (the main one
 	// first), with what it does and, for the main one, the plan it follows
 	struct LiveRow {
@@ -106,7 +108,7 @@ public:
 
 private:
 	// Sign: an operator in prose (-> => != ...) drawn with the code font, so its ligature shows
-	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono, Sign, Name };
+	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono, Sign, Name, StatusOk, StatusWarn };
 	static constexpr size_t kNoSource = static_cast<size_t>(-1);
 	struct Run {
 		std::string text;

@@ -571,6 +571,16 @@ void ChatView::layout_block(size_t index, float width) {
 				const Run& last = head.runs.back();
 				head.runs.push_back({ "  \xC2\xB7 " + who.via, Style::Dim, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
 			}
+			// a teammate's report: the status it ends with, as a colored word in its header
+			if (l.own_who && report_status && !l.lines.empty()) {
+				const auto [kind, word] = report_status(b.text);
+				if (kind > 0 && !word.empty()) {
+					Line& head = l.lines.back();
+					const Run& last = head.runs.back();
+					const Style st = kind == 1 ? Style::StatusOk : kind == 2 ? Style::StatusWarn : Style::Error;
+					head.runs.push_back({ "  \xE2\x97\x8F " + word, st, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
+				}
+			}
 		}
 		const std::string_view text = b.text.empty() ? std::string_view("\xE2\x80\xA6") : std::string_view(b.text);
 		bubble(col, bmax, [&](float x, float w, std::vector<Line>& out, float& yy) { wrap_markdown(text, x, w, Style::Normal, out, yy); });
@@ -862,6 +872,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		case Style::Heading: return Rgba{ 1, 1, 1, 1 };
 		case Style::Accent: return accent;
 		case Style::Error: return kRed;
+		case Style::StatusOk: return kGreen;
+		case Style::StatusWarn: return kAmber;
 		case Style::Mono: return fade(text, 0.86f);
 		case Style::Name: return tint;
 		default: return text;

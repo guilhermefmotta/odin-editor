@@ -5,7 +5,9 @@
 #include "core/assets.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "core/process.hpp"
 #include "core/raven.hpp"
+#include "core/toast.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/mascot_png.hpp"
 #include "team/team_window.hpp"
@@ -13,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <ctime>
 #include <format>
 
@@ -66,6 +69,7 @@ Team::Team(EditorApp& app) : app_(app) {
 }
 
 Team::~Team() {
+	*alive_ = false;
 	panels::set_plugin_agents(nullptr);
 	claude::set_agent_namer(nullptr);
 	for (auto& [key, texture] : textures_) {
@@ -268,12 +272,17 @@ std::string Team::agents_file() {
 	const fs::path file = personal_dir() / "agents.json";
 	// an agent added or changed in ~/.claude/agents, a project or a plugin since: read again
 	if (discovery_stamp() != discovery_stamp_) reload();
+	// the user's own workflow: Maestro adapts to it (a cached review of this setup, else the heuristic
+	// one while a review runs in the background)
+	review_workflow(false);
 	if (agents_dirty_ || agents_path_.empty()) {
 		std::vector<std::pair<fs::path, std::string>> notes;
 		for (const auto& t : members_) notes.emplace_back(notes_file(t), this->notes(t));
 		std::error_code ec;
 		fs::create_directories(file.parent_path(), ec);
-		files::write(file, team::agents_json(members_, notes, maestro_roster()));
+		std::string extra;
+		const std::vector<team::Teammate> roster = roster_for_agents({}, extra);
+		files::write(file, team::agents_json(roster, notes, extra));
 		agents_dirty_ = false;
 		agents_path_ = files::generic(file);
 	}
@@ -332,11 +341,13 @@ std::string Team::maestro_roster(std::string_view prefix) const { return team::m
 std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
 	std::vector<std::pair<std::string, std::string>> out;
 	constexpr std::string_view kPrefix = "custom-editor-events:";
-	for (const auto& t : members_) {
+	std::string extra;
+	const std::vector<team::Teammate> roster = roster_for_agents(kPrefix, extra);
+	for (const auto& t : roster) {
 		if (!team::editor_own(t) || !t.enabled) continue;
 		team::Teammate copy = t;
 		copy.instructions = team::full_prompt(t, notes_file(t), notes(t));
-		if (t.orchestrator) copy.instructions += "\n" + maestro_roster(kPrefix);
+		if (t.orchestrator && !extra.empty()) copy.instructions += "\n" + extra;
 		out.emplace_back(t.id + ".md", team::to_markdown(copy, false));
 	}
 	return out;
@@ -344,12 +355,35 @@ std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
 
 Rid Team::texture(std::string_view mascot, std::string_view color) {
 	const std::string key = std::format("{}|{}", mascot, color);
-	if (const auto it = textures_.find(key); it != textures_.end() && Rtexture_is_valid(it->second)) return it->second;
+	auto touch = [&] {
+		std::erase(texture_order_, key);
+		texture_order_.push_front(key);
+	};
+	if (const auto it = textures_.find(key); it != textures_.end() && Rtexture_is_valid(it->second)) {
+		touch();
+		return it->second;
+	}
 	std::string svg;
 	if (!assets::read(app_.ui_dir() / "icons" / "mascots" / (std::string(mascot) + ".svg"), svg)) return R_INVALID_ID;
 	svg = team::recolor_svg(svg, mascot, color);
 	const Rid t = Rtexture_create_from_svg(svg.data(), svg.size(), 1.0f);
 	textures_[key] = t;
+	touch();
+	// bounded: the least recently used faces nobody on the team wears go (colors tried in the form,
+	// teammates removed); the team's own faces stay, the widgets showing them keep valid textures
+	constexpr size_t kMaxTextures = 128;
+	for (auto it = texture_order_.end(); textures_.size() > kMaxTextures && it != texture_order_.begin();) {
+		--it;
+		const std::string& old = *it;
+		if (old == key) continue;
+		const bool worn = std::any_of(members_.begin(), members_.end(), [&](const team::Teammate& m) { return std::format("{}|{}", m.mascot, m.color) == old; });
+		if (worn) continue;
+		if (const auto found = textures_.find(old); found != textures_.end()) {
+			if (found->second != R_INVALID_ID && Ris_initialized() && Rtexture_is_valid(found->second)) Rtexture_destroy(found->second);
+			textures_.erase(found);
+		}
+		it = texture_order_.erase(it);
+	}
 	return t;
 }
 
@@ -460,6 +494,133 @@ void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 		Rslot_set_padding(img, 0.0f, 0.0f, 0.0f, dy);
 		Rwidget_set_opacity(img, lines.empty() || busy || std::any_of(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == id; }) ? 1.0f : 0.55f);
 	}
+}
+
+} // namespace ed
+
+namespace ed {
+
+// ---------------------------------------------------------------------------
+//  The user's own workflow: reviewed once per setup, Maestro adapts to it
+// ---------------------------------------------------------------------------
+
+fs::path Team::profile_file(const std::string& hash) const { return files::config_dir() / "team" / ("profile-" + hash + ".json"); }
+
+void Team::save_profile() const {
+	if (!profile_ || profile_->hash.empty()) return;
+	std::error_code ec;
+	fs::create_directories(profile_file(profile_->hash).parent_path(), ec);
+	files::write(profile_file(profile_->hash), team::profile_json(*profile_));
+}
+
+bool Team::adaptive() const { return team::adaptive_mode(app_.config().team_orchestrator, workflow()); }
+
+std::vector<team::Teammate> Team::roster_for_agents(std::string_view prefix, std::string& maestro_extra) const {
+	std::vector<team::Teammate> roster = members_;
+	maestro_extra = maestro_roster(prefix);
+	if (!adaptive()) return roster;
+	// the user's CLAUDE.md runs the show: Maestro is a thin layer (the roster for reference inside it)
+	for (team::Teammate& t : roster) {
+		if (t.orchestrator) t.instructions = team::adaptive_maestro_prompt(t, maestro_extra);
+	}
+	maestro_extra.clear();
+	return roster;
+}
+
+void Team::approve_workflow() {
+	if (!profile_) return;
+	profile_->approved = true;
+	save_profile();
+	changed();
+}
+
+bool Team::edit_workflow(const std::string& json, std::string& error) {
+	auto p = team::parse_profile(json);
+	if (!p) {
+		error = "Not a workflow profile (JSON with has_orchestrator, summary, stages...)";
+		return false;
+	}
+	p->source = "edited";
+	p->hash = profile_ ? profile_->hash : std::string();
+	p->approved = true;
+	profile_ = std::move(*p);
+	save_profile();
+	agents_dirty_ = true;
+	changed();
+	return true;
+}
+
+// The setup is read (small files) where this is called; the review itself runs on a worker and
+// never blocks: until it answers, a cached profile of the same setup or the heuristic one serves.
+void Team::review_workflow(bool force) {
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
+	const fs::path home = files::home();
+	const team::SetupText setup = team::collect_setup(team::claude_dir(home), roots, home);
+	if (!force && profile_ && profile_->hash == setup.hash && (reviewing_ || profile_->source != "heuristic")) return;
+	if (!force) {
+		std::string text;
+		if (files::read(profile_file(setup.hash), text)) {
+			if (auto cached = team::parse_profile(text)) {
+				cached->hash = setup.hash;
+				profile_ = std::move(*cached);
+				agents_dirty_ = true;
+				if (profile_->source != "heuristic") return;
+			}
+		}
+	}
+	if (!profile_ || profile_->hash != setup.hash) {
+		profile_ = team::heuristic_profile(setup.text);
+		profile_->hash = setup.hash;
+		agents_dirty_ = true;
+	}
+	if (reviewing_ && reviewed_hash_ == setup.hash) return;
+	reviewing_ = true;
+	reviewed_hash_ = setup.hash;
+	changed();
+	const std::string model = app_.config().team_review_model;
+	const fs::path cwd = files::config_dir() / "team" / "review";
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, setup, model, cwd] {
+		std::optional<team::WorkflowProfile> reviewed;
+		// nothing to review, or a stand-in claude (tests, a wrapper): the heuristic profile stays
+		const char* stand_in = std::getenv("CUSTOM_EDITOR_CLAUDE_CMD");
+		const bool review = !setup.text.empty() && !(stand_in && *stand_in) && !Process::which("claude").empty();
+		if (review) {
+			std::error_code ec;
+			fs::create_directories(cwd, ec);
+			// no tools, no MCP, no settings (no hooks of theirs fire), no session kept: just an answer
+			const ProcessResult r = Process::run({ "claude", "-p", "--model", model, "--output-format", "json", "--tools", "",
+													 "--strict-mcp-config", "--no-session-persistence", "--system-prompt", team::review_instructions() },
+				cwd, setup.text);
+			if (r.started && r.exit_code == 0) reviewed = team::parse_profile(r.out);
+		}
+		post_ui([this, alive, setup, reviewed] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (reviewed_hash_ == setup.hash) reviewing_ = false;
+			if (!reviewed || (profile_ && profile_->hash != setup.hash)) {
+				changed();
+				return;
+			}
+			const bool first = !profile_ || profile_->source == "heuristic";
+			team::WorkflowProfile p = *reviewed;
+			p.source = "review";
+			p.hash = setup.hash;
+			p.approved = false;
+			profile_ = std::move(p);
+			save_profile();
+			agents_dirty_ = true;
+			changed();
+			if (first) {
+				std::string line = profile_->has_orchestrator ? "your CLAUDE.md runs its own orchestrator; Maestro follows it"
+															  : "no orchestrator of your own; Maestro orchestrates your agents";
+				const team::Teammate& m = maestro();
+				app_.toast().show_as(texture(m.mascot, m.color), Toast::Kind::Info, std::format("{} Maestro reviewed your setup: {}", m.emoji, line),
+					"Review", [this] { app_.commands().run("team.show"); }, 12.0);
+			}
+		});
+	});
 }
 
 } // namespace ed
