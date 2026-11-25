@@ -144,16 +144,6 @@ void EditorApp::register_commands() {
 		Config::write_default(config_);
 		docs_->open(Config::user_file());
 	});
-	auto theme = [this](const char* name) {
-		return [this, name] {
-			Rtheme_use(name);
-			config_.theme = name;
-		};
-	};
-	commands_.add("theme.obsidian", "Theme: Obsidian Glass", "", theme("ObsidianGlass"));
-	commands_.add("theme.dark", "Theme: Raven Dark", "", theme("RavenDark"));
-	commands_.add("theme.light", "Theme: Raven Light", "", theme("RavenLight"));
-	commands_.add("theme.glass", "Theme: Raven Glass Dark", "", theme("RavenGlassDark"));
 }
 
 int EditorApp::on_close(Rid, void* user_data) {
