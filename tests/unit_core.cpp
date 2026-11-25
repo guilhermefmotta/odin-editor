@@ -419,8 +419,10 @@ void test_claude_layout() {
 	CHECK(normalize_tool_path("~/worktrees/a/b.ts", cwd, home) == ed::fs::path("/home/me/worktrees/a/b.ts"));
 	CHECK(normalize_tool_path("src/x.c", cwd, home) == ed::fs::path("/home/me/repo/src/x.c"));
 	CHECK(normalize_tool_path("../other/y.c", cwd, home) == ed::fs::path("/home/me/other/y.c"));
-	const auto dirs = bash_dirs("W=~/worktrees/fin/CLOUD-1; cd \"$W\" && git -C ~/worktrees/fin/CLOUD-1 status; cd /tmp/x && pushd 'a b'");
+	const auto dirs = bash_dirs("W=~/worktrees/fin/CLOUD-1; cd \"$W\" && git -C ~/worktrees/fin/CLOUD-1 commit -m x; cd /tmp/x && pushd 'a b'");
 	CHECK(dirs.size() == 3 && dirs[0] == "~/worktrees/fin/CLOUD-1" && dirs[1] == "/tmp/x" && dirs[2] == "a b");
+	// a look in another repository is no work there
+	CHECK(bash_dirs("git -C ~/dev/other status --short | head -3; git -C ~/dev/other -c color.ui=never log -1").empty());
 
 	// grouping: two repositories (one twice), a folder, a file outside git
 	int asked = 0;

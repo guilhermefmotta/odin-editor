@@ -694,7 +694,15 @@ std::vector<std::string> bash_dirs(std::string_view command) {
 		else if (words[i] == "git") {
 			for (size_t j = i + 1; j + 1 < words.size() && words[j].starts_with("-"); ++j) {
 				if (words[j] == "-C") {
-					add(words[j + 1]);
+					// a look (git -C x status / log / diff...) is no work there: only commands that change it
+					static const char* const kReads[] = { "status", "log", "diff", "show", "rev-parse", "ls-files", "branch", "remote",
+						"config", "describe", "blame", "grep", "shortlog", "reflog", "cat-file", "for-each-ref", "rev-list", "fetch",
+						"ls-remote", "merge-base", "name-rev", "show-ref", "symbolic-ref", "help", "version" };
+					size_t sub = j + 2;
+					while (sub < words.size() && words[sub].starts_with("-")) sub += (words[sub] == "-C" || words[sub] == "-c") ? 2 : 1;
+					const bool read = sub < words.size() &&
+						std::any_of(std::begin(kReads), std::end(kReads), [&](const char* r) { return words[sub] == r; });
+					if (!read) add(words[j + 1]);
 					break;
 				}
 			}
