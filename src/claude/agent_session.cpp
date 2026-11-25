@@ -1,7 +1,9 @@
 #include "claude/agent_session.hpp"
 
+#include "core/files.hpp"
 #include "core/raven.hpp"
 
+#include <cstdio>
 #include <format>
 #include <mutex>
 
@@ -140,9 +142,35 @@ void AgentSession::drain() {
 	if (changed && on_changed) on_changed();
 }
 
+// The background-task events and what the editor made of them, for diagnosis
+// (<config>/logs/activity.log, kept under 1 MB).
+static void log_task_event(std::string_view line, const Activity& activity) {
+	const fs::path file = files::config_dir() / "logs" / "activity.log";
+	std::error_code error;
+	fs::create_directories(file.parent_path(), error);
+	if (const auto size = fs::file_size(file, error); !error && size > 1024 * 1024) fs::rename(file, file.string() + ".1", error);
+	std::string text(line.substr(0, 1500));
+	text += std::format("\n  -> running {} agents {} tasks {}\n", activity.running(), activity.running_agents(), activity.tasks().size());
+	if (std::FILE* f = std::fopen(file.string().c_str(), "ab")) {
+		std::fwrite(text.data(), 1, text.size(), f);
+		std::fclose(f);
+	}
+}
+
 void AgentSession::handle(std::string_view text) {
 	while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
 	if (text.empty() || text.front() != '{') return;
+	struct Log {
+		std::string_view text;
+		const Activity& activity;
+		bool on;
+		~Log() {
+			if (on) log_task_event(text, activity);
+		}
+	} log{ text, conversation_.activity(),
+		text.find("\"subtype\":\"task_") != std::string_view::npos || text.find("background_tasks_changed") != std::string_view::npos ||
+			(text.find("\"tool_use\"") != std::string_view::npos && text.find("\"name\":\"Agent\"") != std::string_view::npos &&
+				text.find("\"type\":\"assistant\"") != std::string_view::npos) };
 	const auto value = Json::parse(text);
 	if (!value || !value->is_object()) return;
 	const Json& line = *value;
