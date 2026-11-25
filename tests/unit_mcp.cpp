@@ -83,17 +83,18 @@ void test_mcp_protocol() {
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"));
 	CHECK(r["result"].is_object());
 
-	// tools/list: the seven tools, each with an object input schema
+	// tools/list: the twelve tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json& tools = r["result"]["tools"];
-	CHECK(tools.size() == 7);
+	CHECK(tools.size() == 12);
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
 		CHECK(t["inputSchema"]["type"].as_string() == "object");
 		CHECK(!t["description"].as_string().empty());
 	}
-	for (const char* n : { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user" })
+	for (const char* n : { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user", "run_targets",
+			 "run_logs", "run_start", "run_stop", "run_restart" })
 		CHECK(std::find(names.begin(), names.end(), n) != names.end());
 
 	// tools/call: forwarded with the session and the folder
@@ -106,6 +107,21 @@ void test_mcp_protocol() {
 	CHECK(r["result"]["content"][0]["type"].as_string() == "text");
 	CHECK(r["result"]["content"][0]["text"].as_string() == "done: mark_for_review");
 	CHECK(!r["result"]["isError"].as_bool());
+	// the run tools: forwarded with their arguments; run_logs needs a target
+	r = parse(server.handle(
+		R"({"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"run_logs","arguments":{"target":"api","tail":50,"grep":"panic"}}})"));
+	CHECK(editor.last_method == "run_logs");
+	CHECK(editor.last_params["target"].as_string() == "api");
+	CHECK(editor.last_params["tail"].as_int() == 50);
+	CHECK(editor.last_params["grep"].as_string() == "panic");
+	CHECK(r["result"]["content"][0]["text"].as_string() == "done: run_logs");
+	for (const Json& t : tools.items()) {
+		if (t["name"].as_string() == "run_logs") CHECK(t["inputSchema"]["required"][0].as_string() == "target");
+		if (t["name"].as_string() == "run_targets") CHECK(t["annotations"]["readOnlyHint"].as_bool());
+		if (t["name"].as_string() == "run_restart") CHECK(t["inputSchema"]["properties"]["rebuild"]["type"].as_string() == "boolean");
+	}
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"run_restart","arguments":{"target":"api","rebuild":true}}})"));
+	CHECK(editor.last_method == "run_restart" && editor.last_params["rebuild"].as_bool());
 	// a tool error from the editor
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_place","arguments":{"path":"/x"}}})"));
 	CHECK(r["result"]["isError"].as_bool());

@@ -104,11 +104,38 @@ Json Server::tools() {
 				{ "question" }),
 			false));
 	}
+	list.push(tool("run_targets", "Run targets",
+		"What can run in the user's places, with its state and ports: Docker Compose services (and the whole project), Go main "
+		"packages, Spring Boot apps (Maven / Gradle), [[run]] targets of editor.toml. Read it before run_logs / run_start.",
+		schema({}, {}), true));
+	list.push(tool("run_logs", "Run logs",
+		"The last lines of a target's log (a Compose service's from docker compose logs, a program's as the editor ran it). Use it "
+		"to see why a service fails (a stack trace, a panic) instead of asking the user to copy it.",
+		schema({ { "target", prop("string", "Target id, name or Compose service name (run_targets lists them)") },
+			{ "tail", prop("integer", "How many lines, from the end (default 200, at most 2000)") },
+			{ "since_seconds", prop("integer", "Only the lines of the last N seconds") },
+			{ "grep", prop("string", "Only lines holding this text (any case)") } },
+			{ "target" }),
+		true));
+	list.push(tool("run_start", "Run start",
+		"Start a target in the editor (docker compose up -d for a service; the program otherwise). Its log follows in the editor.",
+		schema({ { "target", prop("string", "Target id or name") }, { "rebuild", prop("boolean", "Compose: build the image again (up --build)") } },
+			{ "target" }),
+		false));
+	list.push(tool("run_stop", "Run stop", "Stop a target the editor runs (docker compose stop for a service).",
+		schema({ { "target", prop("string", "Target id or name") } }, { "target" }), false));
+	list.push(tool("run_restart", "Run restart",
+		"Restart a target after a change (docker compose restart, or up --build with rebuild; a program is stopped and started "
+		"again).",
+		schema({ { "target", prop("string", "Target id or name") }, { "rebuild", prop("boolean", "Compose: build the image again") } },
+			{ "target" }),
+		false));
 	return Json::object({ { "tools", std::move(list) } });
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 7> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user" };
+	static const std::array<const char*, 12> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+		"ask_user", "run_targets", "run_logs", "run_start", "run_stop", "run_restart" };
 	bool found = false;
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);

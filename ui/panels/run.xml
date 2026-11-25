@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Run (src/run/run_center.cpp), in a modal: what the places can run (Docker Compose
+  services, Go mains, Spring Boot with Maven / Gradle, [[run]] in editor.toml) on the
+  left; the selected one's log on the right, with the errors and stack frames found in
+  it (Enter / double click opens the file at the line).
+-->
+<VBox Spacing="6" Slot.Padding="12,6,12,10">
+	<HBox Spacing="12" Slot.Fill="1">
+		<VBox Spacing="6" Width="330">
+			<ListView Name="run.targets" Slot.Fill="1"/>
+		</VBox>
+		<VBox Spacing="6" Slot.Fill="1">
+			<HBox Spacing="8">
+				<Label Name="run.title" Class="section" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+				<Button Name="run.start" Style="Flat" Tooltip="Start it">Run</Button>
+				<Button Name="run.stop" Style="Flat" Tooltip="Stop it">Stop</Button>
+				<Button Name="run.restart" Style="Flat" Tooltip="Stop and start it again">Restart</Button>
+				<Button Name="run.rebuild" Style="Flat" Tooltip="docker compose up -d --build: the image built again from your code">Rebuild</Button>
+			</HBox>
+			<Label Name="run.hint" Class="dim" FontSize="11" Wrap="true"/>
+			<HBox Spacing="8">
+				<TextInput Name="run.filter" Placeholder="Filter the log..." Slot.Fill="1"/>
+				<Button Name="run.follow" Style="Flat" Class="active" Tooltip="Keep the end of the log in view">Following</Button>
+				<Button Name="run.clear" Style="Flat" Tooltip="Clear the log shown here">Clear</Button>
+			</HBox>
+			<ListView Name="run.errors" MaxHeight="120" Visibility="Collapsed"/>
+			<VBox Name="run.log.box" Slot.Fill="1" MinHeight="200"/>
+		</VBox>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Name="run.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Enter on an error opens the file · Esc</Label>
+	</HBox>
+</VBox>

@@ -39,6 +39,8 @@ private:
 	Json mark_for_review(const Json& params);
 	Json add_place(const Json& params);
 	Json set_status(const Json& params);
+	Json run_targets();
+	Json run_action(const std::string& method, const Json& params);
 
 	// ask_user: one dialog at a time, the others wait their turn
 	struct Question {

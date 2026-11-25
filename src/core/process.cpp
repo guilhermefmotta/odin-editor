@@ -144,7 +144,7 @@ bool make_pipe(HANDLE& read, HANDLE& write, bool parent_reads) {
 }
 
 bool start(const std::vector<std::string>& argv, const fs::path& cwd, Pipes& pipes, PROCESS_INFORMATION& info,
-	const std::vector<std::string>& extra_env, bool separate_err) {
+	const std::vector<std::string>& extra_env, bool separate_err, DWORD extra_flags = 0) {
 	if (!make_pipe(pipes.in_read, pipes.in_write, false) || !make_pipe(pipes.out_read, pipes.out_write, true)) return false;
 	if (separate_err && !make_pipe(pipes.err_read, pipes.err_write, true)) return false;
 	STARTUPINFOW si{};
@@ -159,7 +159,7 @@ bool start(const std::vector<std::string>& argv, const fs::path& cwd, Pipes& pip
 	std::wstring line = Process::windows_command_line(argv);
 	std::wstring env = environment_block(extra_env);
 	const std::wstring dir = cwd.empty() ? std::wstring() : cwd.wstring();
-	const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+	const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | extra_flags,
 		env.data(), dir.empty() ? nullptr : dir.c_str(), &si, &info);
 	CloseHandle(pipes.in_read);
 	CloseHandle(pipes.out_write);
@@ -214,12 +214,26 @@ public:
 		if (pipes_.err_read) CloseHandle(pipes_.err_read);
 		if (info_.hProcess) CloseHandle(info_.hProcess);
 		if (info_.hThread) CloseHandle(info_.hThread);
+		if (job_) CloseHandle(job_); // KILL_ON_JOB_CLOSE: what is left of the tree ends
 	}
 	bool launch(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
 		std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit,
-		std::function<void(std::string_view)> on_stderr) {
+		std::function<void(std::string_view)> on_stderr, bool tree = false) {
 		const bool separate = static_cast<bool>(on_stderr);
-		if (!start(argv, cwd, pipes_, info_, env, separate)) return false;
+		if (tree) {
+			// the tree in a job: started suspended, put in the job, then let go (its children join it)
+			job_ = CreateJobObjectW(nullptr, nullptr);
+			if (job_) {
+				JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+				limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+				SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+			}
+		}
+		if (!start(argv, cwd, pipes_, info_, env, separate, job_ ? CREATE_SUSPENDED : 0)) return false;
+		if (job_) {
+			AssignProcessToJobObject(job_, info_.hProcess);
+			ResumeThread(info_.hThread);
+		}
 		running_ = true;
 		if (separate) {
 			err_reader_ = std::thread([this, on_stderr = std::move(on_stderr)] {
@@ -246,11 +260,14 @@ public:
 		return running_ && WriteFile(pipes_.in_write, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
 	}
 	void terminate() override {
-		if (running_ && info_.hProcess) TerminateProcess(info_.hProcess, 1);
+		if (!running_) return;
+		if (job_) TerminateJobObject(job_, 1);
+		else if (info_.hProcess) TerminateProcess(info_.hProcess, 1);
 	}
 	bool running() const override { return running_; }
 
 private:
+	HANDLE job_ = nullptr;
 	Pipes pipes_;
 	PROCESS_INFORMATION info_{};
 	std::thread reader_, err_reader_;
@@ -265,6 +282,13 @@ std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, co
 	std::function<void(std::string_view)> on_stderr) {
 	auto process = std::make_unique<Win32Process>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
+	return process;
+}
+
+std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
+	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env) {
+	auto process = std::make_unique<Win32Process>();
+	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), {}, true)) return nullptr;
 	return process;
 }
 
@@ -305,7 +329,7 @@ std::vector<std::string> environment_with(const std::vector<std::string>& extra)
 // posix_spawn with the child's cwd set (posix_spawn_file_actions_addchdir_np where
 // available; otherwise through /bin/sh "cd").
 pid_t spawn_child(const std::vector<std::string>& argv, const fs::path& cwd, int in_fd, int out_fd, int err_fd,
-	const std::vector<std::string>& extra_env, const int* close_fds, int close_count) {
+	const std::vector<std::string>& extra_env, const int* close_fds, int close_count, bool group = false) {
 	posix_spawn_file_actions_t actions;
 	posix_spawn_file_actions_init(&actions);
 	posix_spawn_file_actions_adddup2(&actions, in_fd, 0);
@@ -337,8 +361,11 @@ pid_t spawn_child(const std::vector<std::string>& argv, const fs::path& cwd, int
 #if defined(__APPLE__)
 	// macOS: every descriptor not given by the file actions is closed in the
 	// child (pipe() and fcntl() above are two steps another thread can fall between)
-	posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+	posix_spawnattr_setflags(&attributes, static_cast<short>(POSIX_SPAWN_CLOEXEC_DEFAULT | (group ? POSIX_SPAWN_SETPGROUP : 0)));
+#else
+	if (group) posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
 #endif
+	if (group) posix_spawnattr_setpgroup(&attributes, 0); // a group of its own: terminate() reaches its children
 	const int error = posix_spawnp(&pid, c_args[0], &actions, &attributes, c_args.data(), c_env.data());
 	posix_spawnattr_destroy(&attributes);
 	posix_spawn_file_actions_destroy(&actions);
@@ -430,12 +457,13 @@ public:
 	}
 	bool launch(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
 		std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit,
-		std::function<void(std::string_view)> on_stderr) {
+		std::function<void(std::string_view)> on_stderr, bool tree = false) {
+		group_ = tree;
 		int in[2], out[2], err[2] = { -1, -1 };
 		const bool separate = static_cast<bool>(on_stderr);
 		if (make_pipe(in) || make_pipe(out) || (separate && make_pipe(err))) return false;
 		const int close_fds[] = { in[1], out[0], err[0] };
-		pid_ = spawn_child(argv, cwd, in[0], out[1], separate ? err[1] : out[1], env, close_fds, separate ? 3 : 2);
+		pid_ = spawn_child(argv, cwd, in[0], out[1], separate ? err[1] : out[1], env, close_fds, separate ? 3 : 2, tree);
 		close(in[0]);
 		close(out[1]);
 		if (separate) close(err[1]);
@@ -487,11 +515,12 @@ public:
 		return done == data.size();
 	}
 	void terminate() override {
-		if (running_ && pid_ > 0) kill(pid_, SIGTERM);
+		if (running_ && pid_ > 0) kill(group_ ? -pid_ : pid_, SIGTERM); // a tree: its whole process group
 	}
 	bool running() const override { return running_; }
 
 private:
+	bool group_ = false;
 	pid_t pid_ = -1;
 	int in_ = -1;
 	std::thread reader_, err_reader_;
@@ -506,6 +535,13 @@ std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, co
 	std::function<void(std::string_view)> on_stderr) {
 	auto process = std::make_unique<PosixProcess>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
+	return process;
+}
+
+std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
+	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env) {
+	auto process = std::make_unique<PosixProcess>();
+	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), {}, true)) return nullptr;
 	return process;
 }
 

@@ -4,6 +4,7 @@
 #include "app/editor_app.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
+#include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
 #include "workspace/workspace.hpp"
 
@@ -129,8 +130,26 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		ask(std::move(q));
 		return;
 	}
+	if (method == "run_logs") {
+		// a Compose service's logs come from docker: the answer comes later
+		std::string error;
+		const run::Target* t = app_.run_center().resolve(params["target"].as_string(), error);
+		if (!t) {
+			reply(Json::object({ { "result", text(error, true) } }));
+			return;
+		}
+		const std::string name = t->name;
+		app_.run_center().logs(*t, params["tail"].as_int(200), params["since_seconds"].as_int(0), params["grep"].as_string(),
+			[reply = std::move(reply), name](std::string log) {
+				if (log.empty()) log = "(no output yet)\n";
+				reply(Json::object({ { "result", text("Log of " + name + ":\n" + log) } }));
+			});
+		return;
+	}
 	Json result;
-	if (method == "editor_state") result = editor_state(params);
+	if (method == "run_targets") result = run_targets();
+	else if (method == "run_start" || method == "run_stop" || method == "run_restart") result = run_action(method, params);
+	else if (method == "editor_state") result = editor_state(params);
 	else if (method == "open_file") result = open_file(params);
 	else if (method == "show_diff") result = show_diff(params);
 	else if (method == "mark_for_review") result = mark_for_review(params);
@@ -234,6 +253,34 @@ Json EditorBridge::add_place(const Json& params) {
 	std::string message;
 	const bool ok = app_.claude().add_session_place(key, tool_path(params, "path"), message);
 	return text(message, !ok);
+}
+
+Json EditorBridge::run_targets() {
+	RunCenter& run = app_.run_center();
+	const Json list = run.targets_json();
+	if (list.size() == 0)
+		return text("Nothing to run in the user's places: no docker-compose.yml / compose.yaml, Go main package, Spring Boot "
+					"(Maven / Gradle) or [[run]] target in editor.toml.");
+	std::string out = "Run targets (id, name, kind, state, ports):\n";
+	for (const Json& t : list.items()) {
+		out += std::format("- {} | {} | {} | {}", t["id"].as_string(), t["name"].as_string(), t["kind"].as_string(), t["state"].as_string());
+		std::string ports;
+		for (const Json& p : t["ports"].items()) ports += (ports.empty() ? "" : ", ") + p.as_string();
+		if (!ports.empty()) out += " | ports " + ports;
+		if (t["exit_code"].is_number()) out += std::format(" | exit {}", t["exit_code"].as_int());
+		out += "\n";
+	}
+	return text(out);
+}
+
+Json EditorBridge::run_action(const std::string& method, const Json& params) {
+	RunCenter& run = app_.run_center();
+	std::string error;
+	const run::Target* t = run.resolve(params["target"].as_string(), error);
+	if (!t) return text(error, true);
+	if (method == "run_start") return text(run.start(*t, params["rebuild"].as_bool()));
+	if (method == "run_stop") return text(run.stop(*t));
+	return text(run.restart(*t, params["rebuild"].as_bool()));
 }
 
 Json EditorBridge::set_status(const Json& params) {

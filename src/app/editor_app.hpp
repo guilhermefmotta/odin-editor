@@ -34,6 +34,7 @@ class ClaudeSessions;
 class EditorBridge;
 class LspManager;
 class Debugger;
+class RunCenter;
 class Session;
 class ExternalPanels;
 class Toast;
@@ -71,6 +72,7 @@ public:
 	ClaudeSessions& claude() { return *claude_; }
 	LspManager& lsp() { return *lsp_; }
 	Debugger& debugger() { return *debugger_; }
+	RunCenter& run_center() { return *run_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
 	EditorBridge& bridge() { return *bridge_; }
@@ -127,6 +129,7 @@ private:
 	std::unique_ptr<ClaudeSessions> claude_;
 	std::unique_ptr<LspManager> lsp_;
 	std::unique_ptr<Debugger> debugger_;
+	std::unique_ptr<RunCenter> run_;
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;

@@ -17,12 +17,16 @@
 #include "claude/text_fit.hpp"
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
+#include "run/run_model.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -1741,6 +1745,200 @@ void test_ask_user_question() {
 	CHECK(!(*partial)["response"]["response"]["updatedInput"]["answers"].has("Which approach?"));
 }
 
+void test_run_targets() {
+	using namespace ed::run;
+	using ed::Json;
+	// YAML subset: maps, lists, "- key: value" items, flow lists, quotes, comments, anchors
+	const Json y = parse_yaml(R"(# compose
+services:
+  api:
+    build: ./backend   # the service
+    ports:
+      - "8080:80"
+      - 9090:9090
+    volumes:
+      - ./backend:/app
+      - data:/var/lib/data
+      - type: bind
+        source: ./config
+        target: /etc/api
+    depends_on: [db, cache]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost"]
+  db:
+    image: 'postgres:16'
+    environment:
+      POSTGRES_PASSWORD: "x # not a comment"
+volumes:
+  data: {}
+)");
+	CHECK(y["services"]["api"]["build"].as_string() == "./backend");
+	CHECK(y["services"]["api"]["ports"].size() == 2);
+	CHECK(y["services"]["api"]["ports"][0].as_string() == "8080:80");
+	CHECK(y["services"]["api"]["volumes"][2]["target"].as_string() == "/etc/api");
+	CHECK(y["services"]["api"]["depends_on"][1].as_string() == "cache");
+	CHECK(y["services"]["db"]["image"].as_string() == "postgres:16");
+	CHECK(y["services"]["db"]["environment"]["POSTGRES_PASSWORD"].as_string() == "x # not a comment");
+	CHECK(y["volumes"]["data"].is_object());
+
+	// services from the YAML, an override merged (ports added, image replaced)
+	const auto services = compose_services_from_yaml(
+		{ std::string(R"(services:
+  api:
+    build: ./backend
+    ports: ["8080:80"]
+    volumes:
+      - ./backend:/app
+      - data:/var/lib/data
+      - type: bind
+        source: ./config
+        target: /etc/api
+    healthcheck:
+      test: ["CMD", "true"]
+  db:
+    image: postgres:16
+)"),
+			std::string(R"(services:
+  api:
+    ports:
+      - "5005:5005"
+)") },
+		"/w/proj");
+	CHECK(services.size() == 2);
+	const ComposeService& api = services[0].name == "api" ? services[0] : services[1];
+	CHECK(api.ports.size() == 2 && api.ports[1] == "5005:5005");
+	CHECK(api.volumes.size() == 2); // the named volume has no host path
+	CHECK(api.volumes[0].host == "/w/proj/backend" && api.volumes[0].container == "/app");
+	CHECK(api.volumes[1].host == "/w/proj/config" && api.volumes[1].container == "/etc/api");
+	CHECK(api.healthcheck);
+
+	// `docker compose config --format json`: long syntax everywhere
+	const auto config = Json::parse(R"({"name":"proj","services":{"web":{"build":{"context":"/w/proj/web"},
+		"ports":[{"mode":"ingress","target":3000,"published":"3001","protocol":"tcp"}],
+		"volumes":[{"type":"bind","source":"/w/proj/web/src","target":"/usr/src/app/src"},{"type":"volume","source":"cache","target":"/cache"}],
+		"depends_on":{"api":{"condition":"service_healthy"}}}}})");
+	CHECK(config.has_value());
+	const auto web = compose_services(*config, "/w/proj");
+	CHECK(web.size() == 1 && web[0].build == "/w/proj/web" && web[0].ports[0] == "3001:3000");
+	CHECK(web[0].volumes.size() == 1 && web[0].depends_on.size() == 1 && web[0].depends_on[0] == "api");
+
+	// a container's path on the host: the longest volume wins
+	const std::vector<Volume> vols = { { "/w/proj/backend", "/app" }, { "/w/proj/shared", "/app/shared" } };
+	CHECK(host_path("/app/internal/x.go", vols) == "/w/proj/backend/internal/x.go");
+	CHECK(host_path("/app/shared/util.go", vols) == "/w/proj/shared/util.go");
+	CHECK(host_path("/application/x.go", vols).empty());
+	CHECK(host_path("/etc/x", vols).empty());
+
+	// docker compose ps: one object per line (and an array)
+	const auto ps = parse_compose_ps(
+		"{\"Service\":\"api\",\"State\":\"running\",\"Health\":\"healthy\",\"ExitCode\":0,\"Publishers\":[{\"URL\":\"0.0.0.0\",\"TargetPort\":80,\"PublishedPort\":8080},{\"URL\":\"::\",\"TargetPort\":80,\"PublishedPort\":8080}]}\n"
+		"{\"Service\":\"worker\",\"State\":\"exited\",\"ExitCode\":2,\"Publishers\":[]}\n");
+	CHECK(ps.size() == 2 && ps[0].health == "healthy" && ps[0].ports.size() == 1 && ps[0].ports[0] == "8080->80");
+	CHECK(ps[1].state == "exited" && ps[1].exit_code == 2);
+	CHECK(parse_compose_ps(R"([{"Service":"db","State":"running"}])").size() == 1);
+
+	// detection on a fake tree: compose (+ override), a Go module with two mains, Spring Boot
+	// with Maven (wrapper) and Gradle (application plugin)
+	std::map<std::string, std::string> tree = {
+		{ "/w/p/docker-compose.yml", "services:\n  api:\n    build: .\n    volumes:\n      - ./:/app\n  db:\n    image: postgres\n" },
+		{ "/w/p/docker-compose.override.yml", "services:\n  api:\n    ports: [\"8080:8080\"]\n" },
+		{ "/w/p/go.mod", "module example.com/p\n" },
+		{ "/w/p/main.go", "package main\n\nfunc main() {}\n" },
+		{ "/w/p/.env", "PORT=8080\n# c\nexport DB_URL='postgres://x'\n" },
+		{ "/w/p/cmd/worker/main.go", "// worker\npackage main\nfunc main() {}\n" },
+		{ "/w/p/internal/lib.go", "package internal\nfunc main() {}\n" },
+		{ "/w/p/svc/pom.xml", "<project><build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>" },
+		{ "/w/p/svc/mvnw", "#!/bin/sh" },
+		{ "/w/p/tool/build.gradle.kts", "plugins { application }\napplication { mainClass.set(\"x.Main\") }\n" },
+		{ "/w/p/tool/gradlew", "#!/bin/sh" },
+	};
+	auto list = [&](const ed::fs::path& dir) {
+		std::vector<std::pair<std::string, bool>> out;
+		const std::string prefix = dir.generic_string() + "/";
+		std::set<std::string> seen;
+		for (const auto& [path, text] : tree) {
+			if (!path.starts_with(prefix)) continue;
+			const std::string rest = path.substr(prefix.size());
+			const size_t slash = rest.find('/');
+			const std::string name = rest.substr(0, slash);
+			if (seen.insert(name).second) out.emplace_back(name, slash != std::string::npos);
+		}
+		return out;
+	};
+	auto read = [&](const ed::fs::path& file) -> std::optional<std::string> {
+		const auto it = tree.find(file.generic_string());
+		if (it == tree.end()) return std::nullopt;
+		return it->second;
+	};
+	const auto targets = detect("/w/p", list, read, {}, false);
+	auto by_name = [&](const std::string& name) -> const Target* {
+		for (const Target& t : targets) {
+			if (t.name == name) return &t;
+		}
+		return nullptr;
+	};
+	const Target* all = by_name("all services (compose)");
+	const Target* api_t = by_name("api");
+	CHECK(all && all->kind == Target::Kind::ComposeAll && all->compose_files.size() == 2);
+	CHECK(api_t && api_t->service == "api" && api_t->ports.size() == 1 && api_t->ports[0] == "8080:8080");
+	CHECK(api_t && api_t->volumes.size() == 1 && api_t->volumes[0].host == "/w/p" && api_t->volumes[0].container == "/app");
+	const Target* go_root = by_name("go run .");
+	const Target* go_worker = by_name("go run ./cmd/worker");
+	CHECK(go_root && go_root->argv == std::vector<std::string>({ "go", "run", "." }) && go_root->cwd == "/w/p");
+	CHECK(go_root && go_root->env.size() == 2 && go_root->env[1] == "DB_URL=postgres://x");
+	CHECK(go_worker != nullptr);
+	CHECK(!by_name("go run ./internal")); // package internal: no main
+	const Target* maven = by_name("mvnw spring-boot:run (svc)");
+	CHECK(maven && maven->argv.size() == 2 && maven->argv[0] == "/w/p/svc/mvnw" && maven->argv[1] == "spring-boot:run");
+	const Target* gradle = by_name("gradlew run (tool)");
+	CHECK(gradle && gradle->argv.back() == "run" && gradle->argv[0] == "/w/p/tool/gradlew");
+	// Windows: the .cmd / .bat wrappers
+	tree["/w/p/svc/mvnw.cmd"] = "@echo off";
+	const auto win = detect("/w/p", list, read, {}, true);
+	CHECK(std::any_of(win.begin(), win.end(), [](const Target& t) { return t.kind == Target::Kind::Maven && t.argv[0].ends_with("mvnw.cmd"); }));
+	// docker compose config, when docker answers, wins over the YAML
+	const auto with_docker = detect("/w/p", list, read, [&](const std::vector<ed::fs::path>& files) -> std::optional<Json> {
+		CHECK(files.size() == 2);
+		return config;
+	}, false);
+	CHECK(std::any_of(with_docker.begin(), with_docker.end(), [](const Target& t) { return t.service == "web"; }));
+
+	// [[run]] targets, .env, a command line
+	const auto user = user_targets(R"(
+[editor]
+tab_size = 4
+[[run]]
+name = "dev server"
+command = "npm run dev -- --port 3000"
+cwd = "web"
+env = ["NODE_ENV=development"]
+[[run]]
+command = ["make", "run"]
+)", "/w/p");
+	CHECK(user.size() == 2 && user[0].name == "dev server" && user[0].argv.size() == 6 && user[0].cwd == "/w/p/web");
+	CHECK(user[0].env.size() == 1 && user[1].name == "make" && user[1].argv[1] == "run");
+	CHECK(split_command(R"(sh -c "echo 'a b'" x)") == std::vector<std::string>({ "sh", "-c", "echo 'a b'", "x" }));
+	CHECK(parse_dotenv("A=1\nB=\"two words\"\nC=x # note\n  \n#x=1\n") == std::vector<std::string>({ "A=1", "B=two words", "C=x" }));
+
+	// log lines -> places
+	auto go_panic = log_locations("\t/app/internal/handler.go:42 +0x1d");
+	CHECK(go_panic.size() == 1 && go_panic[0].path == "/app/internal/handler.go" && go_panic[0].line == 42);
+	auto go_err = log_locations("main.go:10:5: undefined: foo");
+	CHECK(go_err.size() == 1 && go_err[0].column == 5);
+	auto frame = log_locations("\tat com.acme.api.PlanController.create(PlanController.java:87) ~[classes/:na]");
+	CHECK(frame.size() == 1 && frame[0].path == "PlanController.java" && frame[0].line == 87 && frame[0].java_class == "com.acme.api.PlanController");
+	CHECK(java_source_path(frame[0]) == "com/acme/api/PlanController.java");
+	auto inner = log_locations("at com.acme.Outer$Inner.run(Outer.java:5)");
+	CHECK(inner.size() == 1 && java_source_path(inner[0]) == "com/acme/Outer.java");
+	auto kotlin = log_locations("e: file:///C:/w/app/src/Main.kt:12:3 Unresolved reference");
+	CHECK(kotlin.size() == 1 && kotlin[0].path == "C:/w/app/src/Main.kt" && kotlin[0].line == 12 && kotlin[0].column == 3);
+	CHECK(log_locations("GET http://example.com:8080/x 200").empty());
+	CHECK(log_locations("Started Application in 2.1 seconds").empty());
+	CHECK(without_timestamp("api-1  | 2026-11-24T18:00:01.123456789Z listening on :8080") == "api-1  | listening on :8080");
+	CHECK(without_timestamp("2026-11-24T18:00:01Z hello") == "hello");
+	CHECK(without_timestamp("plain line") == "plain line");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -1774,6 +1972,7 @@ int main() {
 	test_plan();
 	test_builds();
 	test_ask_user_question();
+	test_run_targets();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

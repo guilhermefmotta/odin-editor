@@ -33,6 +33,12 @@ public:
 		std::function<void(std::string_view chunk)> on_output, std::function<void(int exit_code)> on_exit,
 		const std::vector<std::string>& extra_env = {}, std::function<void(std::string_view chunk)> on_stderr = {});
 
+	// spawn() for a program that starts programs of its own (go run, mvnw, gradlew, a dev
+	// server): terminate() stops the whole tree (POSIX: its process group; Windows: a job
+	// object, which also ends the tree when the editor exits). stderr merged into stdout.
+	static std::unique_ptr<Process> spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
+		std::function<void(std::string_view chunk)> on_output, std::function<void(int exit_code)> on_exit,
+		const std::vector<std::string>& extra_env = {});
 	// the full path of a program found in PATH (Windows: with PATHEXT), empty when it is not there
 	static std::string which(const std::string& program);
 #ifdef _WIN32

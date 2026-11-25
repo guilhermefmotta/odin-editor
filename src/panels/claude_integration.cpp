@@ -147,6 +147,8 @@ std::string session_context() {
 		   "- open_file: when you hand work back, open the most relevant place (path + line range).\n"
 		   "- ask_user: for a decision you need to go on (a dialog in the editor; it waits for the answer).\n"
 		   "- editor_state: what the user has open and selected; show_diff, add_place when useful.\n"
+		   "- run_targets / run_logs / run_start / run_stop / run_restart: the services and programs the user runs in the editor "
+		   "(Docker Compose, Go, Spring Boot): read a failing service's log yourself instead of asking for it; restart it after a fix.\n"
 		   "Keep calls cheap: one mark_for_review per step, not per file.";
 }
 
