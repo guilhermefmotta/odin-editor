@@ -2198,7 +2198,7 @@ void AgentView::update_ai() {
 			order.emplace_back(r, nullptr);
 	}
 	for (const auto& [r, note] : order) {
-		if (!matches_filter(r.path)) continue;
+		if (!matches_filter(r.shown.empty() ? r.path : r.shown)) continue; // the path as shown: not the folders above the project
 		if (r.state == 'R') ++back;
 		else if (r.state != ' ') ++changed;
 		if (r.state == '?') ++unknown;
@@ -2456,6 +2456,11 @@ namespace ed::claude {
 // the filter above AI CHANGES / GIT CHANGES: a part of the path, any case ("" every file)
 bool AgentView::matches_filter(std::string_view path) const {
 	if (filter_text_.empty()) return true;
+	// a name ("editor"): the file's name only; with a '/' ("src/claude"): the path
+	if (filter_text_.find('/') == std::string::npos) {
+		const size_t slash = path.find_last_of("/\\");
+		if (slash != std::string_view::npos) path.remove_prefix(slash + 1);
+	}
 	std::string lower(path);
 	std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 	return lower.find(filter_text_) != std::string::npos;
