@@ -273,28 +273,34 @@ void Team::refresh_strip() {
 		</HBox>)x",
 		enabled);
 	if (const Rid h = Rwidget_create_from_xml(head.c_str(), head.size()); h != R_INVALID_ID) Rwidget_add_child(strip_, h);
-	std::string row = R"(<HBox Name="team.avatars" Spacing="2" Slot.Padding="4,0,0,0">)";
+	// one row per teammate, in a list that scrolls: mascot, name and role, what it does now
+	const std::string list = R"(<ScrollBox MaxHeight="230"><VBox Name="team.rows" Spacing="0"/></ScrollBox>)";
+	const Rid scroll = Rwidget_create_from_xml(list.c_str(), list.size());
+	const Rid rows = scroll != R_INVALID_ID ? Rwidget_find(scroll, "team.rows") : R_INVALID_ID;
+	if (scroll != R_INVALID_ID) Rwidget_add_child(strip_, scroll);
+	strip_states_.clear();
 	for (const auto& t : members_) {
-		if (!t.enabled) continue;
-		row += std::format(R"(<Button Name="tm.{}" Style="Flat" Tooltip="{}{} · {}"><Image Name="tm.{}.img" Width="22" Height="22"/></Button>)", t.id,
-			"", esc(t.name), esc(t.role), t.id);
+		if (!t.enabled || rows == R_INVALID_ID) continue;
+		const std::string xml = std::format(
+			R"(<Button Name="tm.{0}" Style="Flat" Tooltip="{1} · {2}"><HBox Spacing="8" Slot.Padding="4,2,4,2">
+				<Image Name="img" Width="22" Height="22" Slot.VAlign="Center"/>
+				<VBox Spacing="0" Slot.Fill="1" Slot.VAlign="Center">
+					<Label FontSize="12" Wrap="false">{1}</Label>
+					<Label Name="state" Class="dim" FontSize="10" Wrap="false">{3}</Label>
+				</VBox>
+			</HBox></Button>)",
+			t.id, esc(t.name), esc(t.role), esc(t.role));
+		const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (r == R_INVALID_ID) continue;
+		Rwidget_add_child(rows, r);
+		const Rid img = Rwidget_find(r, "img");
+		if (img != R_INVALID_ID) Rimage_set_texture(img, texture(t.mascot, t.color));
+		strip_avatars_.emplace_back(t.id, img);
+		strip_ids_.push_back(t.id);
+		strip_states_.emplace_back(Rwidget_find(r, "state"), t.role);
+		Rbutton_set_clicked_callback(r, &Team::on_strip_click, this);
 	}
-	row += "</HBox>";
-	if (const Rid r = Rwidget_create_from_xml(row.c_str(), row.size()); r != R_INVALID_ID) {
-		Rwidget_add_child(strip_, r);
-		for (const auto& t : members_) {
-			if (!t.enabled) continue;
-			const Rid img = Rwidget_find(r, std::format("tm.{}.img", t.id).c_str());
-			const Rid button = Rwidget_find(r, std::format("tm.{}", t.id).c_str());
-			if (img != R_INVALID_ID) Rimage_set_texture(img, texture(t.mascot, t.color));
-			strip_avatars_.emplace_back(t.id, img);
-			strip_ids_.push_back(t.id);
-			if (button != R_INVALID_ID) Rbutton_set_clicked_callback(button, &Team::on_strip_click, this);
-		}
-	}
-	const std::string lines = R"(<VBox Name="team.lines" Spacing="1" Visibility="Collapsed" Slot.Padding="4,2,0,0"/>)";
-	strip_lines_ = Rwidget_create_from_xml(lines.c_str(), lines.size());
-	if (strip_lines_ != R_INVALID_ID) Rwidget_add_child(strip_, strip_lines_);
+	strip_lines_ = R_INVALID_ID; // what each one does shows in its own row
 }
 
 void Team::on_strip_click(Rid, void* user_data) {
@@ -304,30 +310,25 @@ void Team::on_strip_click(Rid, void* user_data) {
 
 void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 	refresh_strip();
-	if (strip_lines_ == R_INVALID_ID) return;
-	std::string signature;
-	for (const auto& l : lines) signature += l.id + "|" + std::to_string(l.state) + ";";
-	static thread_local std::string last;
-	if (signature != last || static_cast<size_t>(Rwidget_get_child_count(strip_lines_)) != lines.size()) {
-		last = signature;
-		Rwidget_clear_children(strip_lines_);
-		for (const auto& l : lines) {
-			const std::string xml = std::format(
-				R"(<HBox Spacing="6"><Image Name="i" Width="16" Height="16" Slot.VAlign="Center"/><Label Name="t" Class="{}" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">{}</Label></HBox>)",
-				l.state == 4 ? "t-amber" : "dim", esc(l.text));
-			const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
-			if (r == R_INVALID_ID) continue;
-			Rwidget_add_child(strip_lines_, r);
-			if (const Rid i = Rwidget_find(r, "i"); i != R_INVALID_ID) Rimage_set_texture(i, texture(l.mascot, l.color));
+	(void)spin;
+	// each teammate's row says what it does now (its role when it does nothing)
+	for (size_t i = 0; i < strip_ids_.size() && i < strip_states_.size(); ++i) {
+		const auto& [label, role] = strip_states_[i];
+		if (label == R_INVALID_ID) continue;
+		const auto it = std::find_if(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == strip_ids_[i]; });
+		// the name is on the row already: "Maestro is waiting..." -> "waiting..."
+		std::string text = it != lines.end() ? it->text : role;
+		if (it != lines.end()) {
+			const auto m = std::find_if(members_.begin(), members_.end(), [&](const team::Teammate& t) { return t.id == strip_ids_[i]; });
+			if (m != members_.end() && text.starts_with(m->name + " is ")) text = text.substr(m->name.size() + 4);
+			else if (m != members_.end() && text.starts_with(m->name + " ")) text = text.substr(m->name.size() + 1);
 		}
-	} else {
-		for (size_t i = 0; i < lines.size(); ++i) {
-			const Rid r = Rwidget_get_child(strip_lines_, static_cast<int>(i));
-			if (const Rid t = Rwidget_find(r, "t"); t != R_INVALID_ID) set_text(t, lines[i].text);
-		}
+		set_text(label, text);
+		set_class(label, "t-amber", it != lines.end() && it->state == 4);
+		set_class(label, "t-cyan", it != lines.end() && it->state != 4);
+		set_class(label, "dim", it == lines.end());
 	}
-	set_visible(strip_lines_, !lines.empty());
-	// the ones at work bob in the row of mascots
+	// the ones at work bob in their rows
 	for (const auto& [id, img] : strip_avatars_) {
 		if (img == R_INVALID_ID) continue;
 		const bool busy = std::any_of(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == id && l.state <= 2; });

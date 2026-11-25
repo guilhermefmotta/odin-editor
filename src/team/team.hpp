@@ -78,6 +78,7 @@ private:
 	std::string strip_signature_;
 	static void on_strip_click(Rid, void* user_data);
 	std::vector<std::string> strip_ids_;
+	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
 	std::string agents_path_;
 };
 
