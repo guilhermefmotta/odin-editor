@@ -1,4 +1,6 @@
 #include "claude/agent_view.hpp"
+#include "team/team.hpp"
+#include "team/presence.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/editor_bridge.hpp"
@@ -144,6 +146,8 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_->set_extra_env(app_.bridge().claude_env(key_));
 	if (!record.model.empty()) session_->set_model(record.model);
 	if (!record.mode.empty()) session_->set_permission_mode(record.mode);
+	// the team it can hand work to, and who it is (Maestro unless started as plain Claude)
+	session_->set_team(app_.team().agents_file(), record.agent);
 	build();
 
 	std::weak_ptr<bool> alive = alive_;
@@ -333,6 +337,7 @@ void AgentView::build() {
 	activity_spin_ = find_widget(root_, "agent.activity.spin");
 	activity_text_ = find_widget(root_, "agent.activity.text");
 	activity_meta_ = find_widget(root_, "agent.activity.meta");
+	presence_box_ = find_widget(root_, "agent.presence");
 	tasks_button_ = find_widget(root_, "agent.activity.tasks");
 	tasks_label_ = find_widget(root_, "agent.activity.tasks.label");
 	tasks_box_ = find_widget(root_, "agent.tasks.box");
@@ -1700,7 +1705,8 @@ void AgentView::update_activity() {
 	}
 	// while agents or commands run, they are listed by themselves (what each does, no click),
 	// until the list is opened or closed by hand
-	const bool auto_list = !tasks_toggled_ && a.running() > 0;
+	// the presence rows say who is working: the detailed list only on demand
+	const bool auto_list = false;
 	if (auto_list != tasks_auto_) {
 		tasks_auto_ = auto_list;
 		tasks_revision_ = UINT32_MAX;
@@ -1722,13 +1728,15 @@ void AgentView::update_activity() {
 	if (viewer_ && viewer_->visible()) {
 		for (const SideTask& t : a.tasks()) viewer_->update_state(t.tool_use_id, Activity::describe(t, now), t.state == SideTask::State::Running);
 	}
-	// animate only while something runs: no frame at all when idle
-	if (active && !activity_timer_.active()) {
+	update_presence(now);
+	// animate only while something runs (or a finished teammate hops): no frame at all when idle
+	const bool animating = active || presence_animating(now);
+	if (animating && !activity_timer_.active()) {
 		activity_timer_.start(0.25, true, [this] {
 			++spin_;
 			update_activity();
 		});
-	} else if (!active) {
+	} else if (!animating) {
 		activity_timer_.cancel();
 	}
 	// the tab and the sessions list follow (only when the words change)
@@ -1770,7 +1778,11 @@ void AgentView::rebuild_tasks() {
 				<Label Class="dim" FontSize="11" Wrap="false" Slot.VAlign="Center">{}</Label>
 				<Label Name="task.state" Class="{}" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">{}</Label>
 			</HBox></Button>)",
-			xml_escape(tip), task_class(*t), task_glyph(*t), xml_escape(shorten(task_title(*t), 48)), xml_escape(task_kind(*t)),
+			xml_escape(tip), task_class(*t), task_glyph(*t), xml_escape(shorten(task_title(*t), 48)),
+			xml_escape(t->kind == SideTask::Kind::Agent ? [&] {
+				const team::Teammate& who = app_.team().who(t->agent_type);
+				return std::format("{} {} \xC2\xB7 {}{}", who.emoji, who.name, who.role, t->background ? " \xC2\xB7 background" : "");
+			}() : task_kind(*t)),
 			t->state == SideTask::State::Failed ? "t-red" : "dim", xml_escape(shorten(Activity::describe(*t, now), 70)));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
@@ -2501,6 +2513,127 @@ bool AgentView::matches_filter(std::string_view path) const {
 	std::string lower(path);
 	std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 	return lower.find(filter_text_) != std::string::npos;
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+bool AgentView::presence_animating(double now) const {
+	return std::any_of(endings_.begin(), endings_.end(), [&](const Ending& e) { return e.until > now; });
+}
+
+// One row per active teammate, messenger style: its mascot (bobbing while it works),
+// "Fixo · Running go test · 40s", "Maestro is waiting for Revi and Fixo", "◆ Lancha needs you".
+// A teammate that just finished hops once (failed: shakes, red) and leaves.
+void AgentView::update_presence(double now) {
+	if (presence_box_ == R_INVALID_ID) return;
+	Team& team = app_.team();
+	const Activity& a = session_->conversation().activity();
+	const team::Teammate& main = team.who(session_->agent());
+	std::vector<team::Presence> rows = team::presence(a, team.members(), main, now);
+	// who just finished: a short hop
+	for (const team::Presence& p : team::ended(a, team.members(), main, running_before_)) {
+		Ending e;
+		e.mascot = p.who->mascot;
+		e.color = p.who->color;
+		e.name = p.who->name;
+		e.text = p.text;
+		e.failed = p.state == team::Presence::State::Failed;
+		e.until = now + 1.4;
+		endings_.push_back(std::move(e));
+	}
+	running_before_ = team::running_ids(a);
+	std::erase_if(endings_, [&](const Ending& e) { return e.until <= now; });
+	// the signature of the rows: rebuilt when it changes (not every tick)
+	std::string signature;
+	for (const auto& p : rows) signature += std::format("{}|{}|{};", p.who->id, static_cast<int>(p.state), p.task);
+	for (const auto& e : endings_) signature += std::format("end:{}|{};", e.name, e.failed);
+	const bool shown = !rows.empty() || !endings_.empty();
+	set_visible(presence_box_, shown);
+	// the old one-line step: the main row says it now
+	set_visible(activity_text_, !shown);
+	set_visible(activity_spin_, !shown && a.active());
+	if (!shown) {
+		if (!presence_rows_.empty()) {
+			Rwidget_clear_children(presence_box_);
+			presence_rows_.clear();
+		}
+		return;
+	}
+	std::string current;
+	for (const auto& r : presence_rows_) current += r.key;
+	if (current != signature) {
+		Rwidget_clear_children(presence_box_);
+		presence_rows_.clear();
+		auto add_row = [&](const std::string& mascot, const std::string& color, const std::string& text, int state, const std::string& key,
+						   const std::vector<const team::Teammate*>& waiting, double until) {
+			const char* text_class = state == static_cast<int>(team::Presence::State::WaitingYou) ? "t-amber"
+				: state == static_cast<int>(team::Presence::State::Failed)                       ? "t-red"
+				: state == static_cast<int>(team::Presence::State::Done)                         ? "t-emerald"
+																								 : "";
+			std::string minis;
+			for (size_t i = 0; i < waiting.size(); ++i) minis += std::format(R"(<Image Name="w{}" Width="16" Height="16" Slot.VAlign="Center"/>)", i);
+			const std::string xml = std::format(
+				R"(<HBox Spacing="8" Slot.Padding="2,1,2,1">
+					<Border Width="26" Height="26"><Image Name="p.avatar" Width="22" Height="22" Slot.HAlign="Center" Slot.VAlign="Bottom"/></Border>
+					<Label Name="p.text" Class="{}" FontSize="12" Wrap="false" Slot.VAlign="Center" Slot.Fill="1">{}</Label>
+					{}
+				</HBox>)",
+				text_class, xml_escape(shorten(text, 140)), minis);
+			const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+			if (row == R_INVALID_ID) return;
+			Rwidget_add_child(presence_box_, row);
+			PresenceRow pr;
+			pr.key = key;
+			pr.row = row;
+			pr.avatar = find_widget(row, "p.avatar");
+			pr.text = find_widget(row, "p.text");
+			pr.state = state;
+			pr.until = until;
+			if (pr.avatar != R_INVALID_ID) Rimage_set_texture(pr.avatar, team.texture(mascot, color));
+			for (size_t i = 0; i < waiting.size(); ++i) {
+				if (const Rid w = find_widget(row, std::format("w{}", i).c_str()); w != R_INVALID_ID) {
+					Rimage_set_texture(w, team.texture(waiting[i]->mascot, waiting[i]->color));
+					Rwidget_set_tooltip(w, waiting[i]->name.c_str());
+				}
+			}
+			presence_rows_.push_back(pr);
+		};
+		for (const auto& p : rows)
+			add_row(p.who->mascot, p.who->color, p.text, static_cast<int>(p.state), std::format("{}|{}|{};", p.who->id, static_cast<int>(p.state), p.task),
+				p.waiting_on, 0.0);
+		for (const auto& e : endings_)
+			add_row(e.mascot, e.color, (e.failed ? "\xE2\x9C\x95 " : "\xE2\x9C\x93 ") + e.text,
+				static_cast<int>(e.failed ? team::Presence::State::Failed : team::Presence::State::Done), std::format("end:{}|{};", e.name, e.failed), {},
+				e.until);
+	}
+	// the texts move (times, steps), the avatars animate: offsets only, no new texture
+	size_t i = 0;
+	for (auto& r : presence_rows_) {
+		if (i < rows.size()) {
+			std::string text = rows[i].text;
+			// thinking / writing: the three dots fill up
+			if (rows[i].state == team::Presence::State::Thinking || rows[i].state == team::Presence::State::Writing) {
+				const size_t dots = text.find("\xE2\x80\xA6");
+				if (dots != std::string::npos) text.replace(dots, 3, std::string(static_cast<size_t>(spin_ % 3 + 1), '.') + std::string(static_cast<size_t>(2 - spin_ % 3), ' '));
+			}
+			if (rows[i].state == team::Presence::State::WaitingYou) text = (spin_ % 2 ? "\xE2\x97\x86 " : "\xE2\x97\x87 ") + text;
+			set_text(r.text, shorten(text, 140));
+		}
+		if (r.avatar != R_INVALID_ID) {
+			float dy = 0.0f, dx = 0.0f;
+			const auto st = static_cast<team::Presence::State>(r.state);
+			if (st == team::Presence::State::Working || st == team::Presence::State::Thinking || st == team::Presence::State::Writing)
+				dy = (spin_ % 4 == 1 || spin_ % 4 == 2) ? 2.0f : 0.0f; // a gentle bob
+			else if (st == team::Presence::State::Done && r.until > now)
+				dy = (r.until - now) > 1.0 ? 4.0f : 0.0f; // a hop
+			else if (st == team::Presence::State::Failed && r.until > now)
+				dx = (spin_ % 2) ? 2.0f : -2.0f; // a shake
+			Rslot_set_padding(r.avatar, std::max(0.0f, dx), 0.0f, std::max(0.0f, -dx), dy);
+		}
+		++i;
+	}
 }
 
 } // namespace ed::claude

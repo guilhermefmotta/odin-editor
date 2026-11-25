@@ -52,7 +52,8 @@ public:
 	bool draft(const std::string& text);
 	bool can_draft() { return draft_target() != nullptr; }
 	// a new agent session running in a folder; it becomes the editor's context
-	void new_session(const fs::path& cwd);
+	// agent: the teammate it runs as ("maestro" by default; "" plain Claude, Maestro's face kept)
+	void new_session(const fs::path& cwd, const std::string& agent = "maestro");
 	// A session as the editor's context: its places (the repository / worktree it runs in and the
 	// ones it touched) become the workspace, saved per session (claude/session_workspace.hpp); its
 	// editor tabs come back and its agent tab is in front. Other sessions keep running.
@@ -175,6 +176,13 @@ private:
 	void scan_history();
 	claude::AgentView* view_of(const std::string& key);
 public:
+	// the session the editor shows (the context's, else the one selected): what the team does now
+	claude::AgentView* focus_view();
+	// told when a session's activity changed (its step, its agents)
+	void on_activity(std::function<void()> fn) { activity_listeners_.push_back(std::move(fn)); }
+	void activity_changed() {
+		for (const auto& fn : activity_listeners_) fn();
+	}
 	// tests (EDITOR_RUN drop:path): files dropped on the agent tab in front
 	void drop_files(const std::vector<fs::path>& paths);
 private:
@@ -192,6 +200,7 @@ private:
 	// the context's session: the places it touches join the workspace as it works
 	void auto_add_places();
 	std::string context_key_;
+	std::vector<std::function<void()>> activity_listeners_;
 	bool adding_places_ = false;
 	int switch_generation_ = 0;
 	void attention(const std::string& key);

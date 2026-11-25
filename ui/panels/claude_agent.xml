@@ -46,6 +46,8 @@
 							<VBox Name="agent.tasks" Spacing="1"/>
 						</ScrollBox>
 					</Border>
+					<!-- who of the team is active now, messenger style: one row per teammate (avatar, name, what it does) -->
+					<VBox Name="agent.presence" Spacing="2" Visibility="Collapsed"/>
 					<HBox Spacing="8" Slot.Padding="4,0,0,0">
 						<Label Name="agent.activity.spin" Class="t-violet" FontSize="13" Slot.VAlign="Center">◐</Label>
 						<Label Name="agent.activity.text" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>

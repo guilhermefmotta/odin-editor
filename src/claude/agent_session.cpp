@@ -63,7 +63,7 @@ bool AgentSession::start() {
 		});
 	};
 	process_ = Process::spawn(
-		agent_argv(session_id(), model_, mode_), cwd_,
+		agent_argv(session_id(), model_, mode_, agents_file_, agent_), cwd_,
 		[inbox, schedule](std::string_view chunk) {
 			{
 				std::lock_guard lock(inbox->mutex);

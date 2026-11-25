@@ -227,6 +227,8 @@ std::string describe_task(const TaskNote& note);
 
 // the argv that starts a headless session (through the login shell on Unix, so
 // `claude` is found on the PATH the user's profile sets); CUSTOM_EDITOR_CLAUDE_CMD overrides `claude`
-std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode);
+// agents_file: the team (claude --agents <file>); agent: the teammate the session runs as (--agent)
+std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode,
+	std::string_view agents_file = {}, std::string_view agent = {});
 
 } // namespace ed::claude

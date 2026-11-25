@@ -31,6 +31,7 @@ class Palette;
 class Git;
 class TerminalPanel;
 class ClaudeSessions;
+class Team;
 class EditorBridge;
 class LspManager;
 class Debugger;
@@ -70,6 +71,7 @@ public:
 	Git& git() { return *git_; }
 	TerminalPanel& terminal() { return *terminal_; }
 	ClaudeSessions& claude() { return *claude_; }
+	Team& team() { return *team_; }
 	LspManager& lsp() { return *lsp_; }
 	Debugger& debugger() { return *debugger_; }
 	RunCenter& run_center() { return *run_; }
@@ -127,6 +129,7 @@ private:
 	std::unique_ptr<Git> git_;
 	std::unique_ptr<TerminalPanel> terminal_;
 	std::unique_ptr<ClaudeSessions> claude_;
+	std::unique_ptr<Team> team_;
 	std::unique_ptr<LspManager> lsp_;
 	std::unique_ptr<Debugger> debugger_;
 	std::unique_ptr<RunCenter> run_;

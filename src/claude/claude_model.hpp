@@ -57,6 +57,7 @@ struct SessionRecord {
 	std::set<std::string> reviewed;
 	// the agent view: where Claude runs (a project of a monorepo), its model and permission mode
 	std::string cwd, model, mode;
+	std::string agent; // the teammate the session runs as ("maestro"); "" plain Claude
 };
 
 // sessions.tsv in the editor's claude folder (one record per line, reviewed files after it)

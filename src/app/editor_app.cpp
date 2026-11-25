@@ -1,4 +1,5 @@
 #include "app/editor_app.hpp"
+#include "team/team.hpp"
 #include "claude/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
 
@@ -396,6 +397,7 @@ int EditorApp::run(int argc, char** argv) {
 	keymap_ = std::make_unique<Keymap>(*this);
 	docs_ = std::make_unique<DocumentManager>(*this);
 	workspace_ = std::make_unique<Workspace>(*this);
+	team_ = std::make_unique<Team>(*this); // before the explorer: its TEAM section
 	explorer_ = std::make_unique<Explorer>(*this);
 	outline_ = std::make_unique<Outline>(*this);
 	find_ = std::make_unique<FindWidget>(*this);

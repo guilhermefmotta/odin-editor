@@ -121,6 +121,7 @@ void ClaudeSessions::init() {
 		builds_->open(front ? front->key() : std::string());
 	});
 	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
+	c.add("claude.new_plain", "Claude: New Session without the Team's Orchestrator (plain Claude)", "", [this] { new_session(app_.workspace().current_root(), ""); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
@@ -284,7 +285,7 @@ claude::AgentView* ClaudeSessions::view_of(const std::string& key) {
 	return nullptr;
 }
 
-void ClaudeSessions::new_session(const fs::path& cwd) {
+void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent) {
 	if (cwd.empty()) {
 		app_.status("Claude: open a folder first.");
 		return;
@@ -295,6 +296,7 @@ void ClaudeSessions::new_session(const fs::path& cwd) {
 	fresh.repo = files::generic(root);
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
+	fresh.agent = agent;
 	records_.insert(records_.begin(), std::move(fresh));
 	SessionRecord& r = records_.front();
 	const std::string key = r.key;
@@ -338,6 +340,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	host.record = [this](const std::string& key) { return record(key); };
 	host.changed = [this](const std::string& key) {
 		if (SessionRecord* rec = record(key)) rec->updated = now_seconds();
+		activity_changed();
 		// many changes per second while streaming: one save, one list
 		save_timer_.start(0.4, false, [this] {
 			save();
@@ -1217,6 +1220,12 @@ std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t
 		rows.push_back(std::move(row));
 	}
 	return rows;
+}
+
+claude::AgentView* ClaudeSessions::focus_view() {
+	if (!context_key_.empty())
+		if (claude::AgentView* v = view_of(context_key_)) return v;
+	return selected_key_.empty() ? nullptr : view_of(selected_key_);
 }
 
 void ClaudeSessions::open_session(const std::string& key) {

@@ -19,6 +19,7 @@
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
 #include "run/run_model.hpp"
+#include "team/teammate.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/file_look.hpp"
 #include "workspace/workspace_roots.hpp"
@@ -1485,6 +1486,52 @@ void test_file_look() {
 	CHECK(file_look("build.bat", false, false).tint != 0);
 }
 
+void test_teammates() {
+	using namespace ed::team;
+	const auto team = builtin_team();
+	CHECK(team.size() == 7 && team[0].id == "maestro" && team[0].orchestrator);
+	// Markdown round trip, with the editor's keys
+	Teammate t = team[1];
+	t.color = "#ff0000";
+	t.tone = Tone::Serious;
+	const auto back = parse_markdown(to_markdown(t));
+	CHECK(back && back->id == "revi" && back->name == "Revi" && back->color == "#ff0000" && back->tone == Tone::Serious);
+	CHECK(back && back->tools.size() == 4 && back->tools[0] == "Read" && back->description == t.description);
+	CHECK(back && back->instructions == t.instructions + "\n" && back->mascot == "revi" && back->emoji == t.emoji);
+	// a plain Claude Code agent file (CRLF, quoted description, no editor keys): a face is picked
+	const auto plain = parse_markdown("---\r\nname: api-checker\r\ndescription: \"Checks the API\"\r\ntools: [Read, Grep]\r\n---\r\nBody\r\n");
+	CHECK(plain && plain->id == "api-checker" && plain->description == "Checks the API" && plain->tools.size() == 2 && plain->instructions == "Body\n");
+	CHECK(plain && mascot(plain->mascot) != nullptr && parse_hex(plain->color).has_value());
+	CHECK(!parse_markdown("no frontmatter"));
+	// --agents JSON: project teammates left to Claude Code; the prompt carries tone, signature, notes
+	std::vector<Teammate> mixed = { team[0], team[1] };
+	mixed[1].scope = Scope::Project;
+	const auto json = ed::Json::parse(agents_json(mixed, { { "/n/maestro.md", "likes short answers" }, {} }));
+	CHECK(json && (*json)["maestro"].is_object() && !(*json)["revi"].is_object());
+	CHECK(json && (*json)["maestro"]["prompt"].as_string().find("likes short answers") != std::string::npos);
+	CHECK(json && (*json)["maestro"]["prompt"].as_string().find("remember") != std::string::npos);
+	CHECK(tone_instruction(Tone::Serious).find("No emoji") != std::string::npos);
+	// attribution
+	CHECK(match_agent(team, "custom-editor-events:revi") == &team[1] && match_agent(team, "fixo") == &team[2] && !match_agent(team, "general-purpose"));
+	const auto d = decisions_in("ok\n- Decision: keep develop's route because it covers both\nDecisão: usar o cache\n");
+	CHECK(d.size() == 2 && d[0].starts_with("keep develop") && d[1] == "usar o cache");
+	// lint: one responsibility, a vague description, every tool
+	Teammate wide;
+	wide.id = "x";
+	wide.name = "X";
+	wide.role = "reviews and fixes and deploys";
+	wide.description = "does stuff";
+	const auto issues = lint(wide);
+	CHECK(issues.size() >= 3);
+	CHECK(lint(team[1]).size() <= 1);
+	// colors
+	const auto red = parse_hex("#ff0000");
+	CHECK(red && to_hex(*red) == "#ff0000" && to_hex(shade(*red, 0.2f)) != "#ff0000");
+	const std::string svg = recolor_svg("<a fill=\"#F472B6\"/><b fill=\"#38bdf8\"/>", "no", "#2255ff");
+	CHECK(svg.find("#2255ff") != std::string::npos && svg.find("#38bdf8") != std::string::npos && svg.find("F472B6") == std::string::npos);
+	CHECK(make_id("Nó Conflitos") == "n-conflitos" && make_id("Revi") == "revi");
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2121,6 +2168,7 @@ int main() {
 	test_activity();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_teammates();
 	test_file_look();
 	test_place_scope();
 	test_tool_labels();

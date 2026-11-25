@@ -243,6 +243,24 @@ private:
 	uint32_t plan_revision_ = UINT32_MAX;
 	void open_task(const std::string& tool_use_id);
 	Rid activity_box_ = R_INVALID_ID, activity_spin_ = R_INVALID_ID, activity_text_ = R_INVALID_ID, activity_meta_ = R_INVALID_ID;
+	// the team's presence rows (team/presence): rebuilt when who / what state changes, animated by the activity timer
+	struct PresenceRow {
+		std::string key; // who|state|task
+		Rid row = R_INVALID_ID, avatar = R_INVALID_ID, text = R_INVALID_ID;
+		int state = 0;
+		double until = 0.0; // a finished / failed one: shown until then (its hop / shake)
+	};
+	Rid presence_box_ = R_INVALID_ID;
+	std::vector<PresenceRow> presence_rows_;
+	std::vector<std::string> running_before_;
+	struct Ending {
+		std::string mascot, color, name, text;
+		bool failed = false;
+		double until = 0.0;
+	};
+	std::vector<Ending> endings_;
+	void update_presence(double now);
+	bool presence_animating(double now) const;
 	Rid tasks_button_ = R_INVALID_ID, tasks_label_ = R_INVALID_ID, tasks_box_ = R_INVALID_ID, tasks_list_ = R_INVALID_ID;
 	Rid builds_button_ = R_INVALID_ID;
 	uint32_t builds_revision_ = UINT32_MAX;

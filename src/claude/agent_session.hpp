@@ -45,6 +45,12 @@ public:
 	const std::vector<ModelChoice>& models() const { return models_; }
 	void set_model(std::string model);
 	void set_permission_mode(std::string mode);
+	// the team it can delegate to (a --agents file) and the teammate it runs as ("": plain Claude)
+	void set_team(std::string agents_file, std::string agent) {
+		agents_file_ = std::move(agents_file);
+		agent_ = std::move(agent);
+	}
+	const std::string& agent() const { return agent_; }
 
 	// starts the process (resuming the session when it has an id); true when it runs
 	bool start();
@@ -81,7 +87,7 @@ private:
 	std::string key_;
 	std::vector<std::string> extra_env_;
 	fs::path cwd_;
-	std::string resume_id_, model_, mode_;
+	std::string resume_id_, model_, mode_, agents_file_, agent_;
 	std::vector<ModelChoice> models_;
 	std::unique_ptr<Process> process_;
 	std::shared_ptr<Inbox> inbox_;

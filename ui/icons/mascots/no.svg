@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><defs><radialGradient id="shade" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#ffffff" stop-opacity=".28"/><stop offset="1" stop-color="#000000" stop-opacity=".18"/></radialGradient></defs><ellipse cx="50" cy="94" rx="28" ry="4" fill="#000" opacity=".35"/>
+      <path d="M24 66 q-6 18 -16 20 M36 72 q-4 16 -10 22 M50 74 q0 16 0 22 M64 72 q4 16 10 22 M76 66 q6 18 16 20"
+            stroke="#f472b6" stroke-width="7" stroke-linecap="round" fill="none"/>
+      <ellipse cx="50" cy="48" rx="30" ry="30" fill="#f472b6"/>
+      <ellipse cx="50" cy="48" rx="30" ry="30" fill="url(#shade)"/>
+      <circle cx="39" cy="46" r="5.5" fill="#2b0f20"/><circle cx="61" cy="46" r="5.5" fill="#2b0f20"/>
+      <circle cx="40.5" cy="44.5" r="1.8" fill="#fff"/><circle cx="62.5" cy="44.5" r="1.8" fill="#fff"/>
+      <path d="M44 58 Q50 63 56 58" stroke="#2b0f20" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      <path d="M8 86 C20 70, 30 96, 44 84 S70 70, 92 86" stroke="#38bdf8" stroke-width="2.5" fill="none"/>
+      <path d="M10 92 C26 80, 40 100, 56 90 S80 82, 92 92" stroke="#4ade80" stroke-width="2.5" fill="none"/></svg>

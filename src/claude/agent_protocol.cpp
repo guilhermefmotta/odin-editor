@@ -951,7 +951,8 @@ std::string format_turn(const TurnStats& s) {
 	return out;
 }
 
-std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode) {
+std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode,
+	std::string_view agents_file, std::string_view agent) {
 	const char* override_cmd = std::getenv(kCommandEnv);
 	const std::string cmd = override_cmd && *override_cmd ? override_cmd : "claude";
 	std::vector<std::string> args = { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -967,6 +968,14 @@ std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view
 	if (!permission_mode.empty()) {
 		args.emplace_back("--permission-mode");
 		args.emplace_back(permission_mode);
+	}
+	if (!agents_file.empty()) {
+		args.emplace_back("--agents");
+		args.emplace_back(agents_file);
+	}
+	if (!agent.empty()) {
+		args.emplace_back("--agent");
+		args.emplace_back(agent);
 	}
 	// run directly: the PATH of the login shell is already ours (core/environment),
 	// and on Windows Process finds claude.exe / claude.cmd through PATHEXT
