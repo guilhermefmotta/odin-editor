@@ -61,6 +61,8 @@ public:
 		float r = -1.0f, g = 0.0f, b = 0.0f; // its color (r < 0: none, the accent)
 	};
 	std::function<Speaker()> speaker;
+	// a teammate's report: who wrote it (its subagent_type) and the task it was given
+	std::function<Speaker(const std::string& agent, const std::string& task)> agent_speaker;
 	// who works now, at the end of the conversation: one live bubble per teammate (the main one
 	// first), with what it does and, for the main one, the plan it follows
 	struct LiveRow {
@@ -134,6 +136,8 @@ private:
 		};
 		std::vector<Choice> choices;
 		bool avatar = false;              // the first answer of a turn: the speaker's mascot and name
+		bool own_who = false;             // a teammate's report: its own speaker below
+		Speaker who;
 		std::vector<Line> lines;
 		// file references found in the source (kept across re-layouts of the same revision)
 		struct Link {

@@ -272,6 +272,23 @@ void AgentView::build() {
 		}
 		return s;
 	};
+	// a teammate's report: that teammate's face and color, "via Maestro" and the task it was given;
+	// an agent outside the team speaks with the session's face, the agent's task as its note
+	chat_->agent_speaker = [this](const std::string& agent, const std::string& task) {
+		Team& team = app_.team();
+		const team::Teammate& main = team.who(session_->agent());
+		const team::Teammate* who = team.find(agent);
+		const team::Teammate& t = who ? *who : main;
+		ChatView::Speaker s{ team.texture(t.mascot, t.color), t.name, std::string() };
+		const std::string via = who && who != &main ? "via " + main.name : agent;
+		s.via = task.empty() ? via : via + " \xC2\xB7 " + task;
+		if (const auto c = team::parse_hex(t.color)) {
+			s.r = c->r;
+			s.g = c->g;
+			s.b = c->b;
+		}
+		return s;
+	};
 	chat_->on_open_location = [this](const fs::path& path, int line, int column, int end_line, bool other_pane) {
 		std::error_code missing;
 		if (!fs::exists(path, missing)) {

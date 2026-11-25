@@ -186,6 +186,8 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images)
 			b.result = describe_task(t) + (t.output_file.empty() ? std::string() : "\n" + t.output_file);
 			b.state = t.status == "completed" || t.status.empty() ? Block::State::Done : Block::State::Failed;
 			b.collapsed = true;
+			// what the agent reported: a bubble of its own in the conversation
+			if (!t.tool_use_id.empty()) add_report(t.tool_use_id, !t.result.empty() ? t.result : t.summary, b.state == Block::State::Failed);
 		}
 		return;
 	}
@@ -198,6 +200,37 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images)
 void Conversation::add_notice(std::string text, bool error) {
 	Block& b = push(error ? Block::Kind::Error : Block::Kind::Notice);
 	b.text = std::move(text);
+}
+
+// A teammate's report as a bubble of its own: the agent of the Agent call `tool_use_id`, its
+// text (a later, longer one replaces a summary given first), failed or not.
+void Conversation::add_report(const std::string& tool_use_id, std::string text, bool failed) {
+	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(0, 1);
+	if (tool_use_id.empty() || text.empty()) return;
+	const std::string id = "report-" + tool_use_id;
+	for (Block& b : blocks_) {
+		if (b.kind != Block::Kind::Text || b.tool_id != id) continue;
+		if (text.size() > b.text.size()) b.text = std::move(text);
+		if (failed) b.state = Block::State::Failed;
+		++b.revision;
+		return;
+	}
+	std::string agent, task;
+	if (const int at = find_tool(tool_use_id); at >= 0) {
+		const Block& call = blocks_[static_cast<size_t>(at)];
+		if (const auto input = Json::parse(call.input_json); input && input->is_object()) {
+			agent = (*input)["subagent_type"].as_string();
+			task = (*input)["description"].as_string();
+		}
+		if (task.empty()) task = call.tool_arg;
+	}
+	Block& b = push(Block::Kind::Text);
+	b.text = std::move(text);
+	b.tool_id = id;
+	b.agent = agent.empty() ? std::string("agent") : agent;
+	b.agent_task = std::move(task);
+	b.state = failed ? Block::State::Failed : Block::State::Done;
 }
 
 bool Conversation::take_turn_finished() { return std::exchange(turn_finished_, false); }
@@ -279,6 +312,15 @@ bool Conversation::apply(const Json& line) {
 			info_.model = line["model"].as_string();
 			info_.permission_mode = line["permissionMode"].as_string();
 			info_.cwd = line["cwd"].as_string();
+		}
+		// a background agent ended: what it reported (its summary is its final text) in the chat
+		if (line["subtype"].as_string() == "task_notification" && !line["tool_use_id"].as_string().empty()) {
+			const int at = find_tool(line["tool_use_id"].as_string());
+			if (at >= 0 && (blocks_[static_cast<size_t>(at)].tool_name == "Agent" || blocks_[static_cast<size_t>(at)].tool_name == "Task")) {
+				const std::string& status = line["status"].as_string();
+				add_report(line["tool_use_id"].as_string(), clean_agent_report(line["summary"].as_string()),
+					!(status.empty() || status == "completed"));
+			}
 		}
 		sync_side_cards();
 		return active; // hooks and the rest: not shown (task_* lines: the activity)
@@ -476,6 +518,11 @@ void Conversation::apply_user(const Json& line) {
 			b.result = preview(text_of(item["content"]));
 			if (failed) b.collapsed = false; // errors are worth seeing
 			++b.revision;
+			// a foreground agent's answer is its report (a background one only says it was launched)
+			if ((b.tool_name == "Agent" || b.tool_name == "Task")) {
+				const std::string full = text_of(item["content"]);
+				if (full.find("Async agent launched") == std::string::npos) add_report(b.tool_id, clean_agent_report(full), failed);
+			}
 			if (!failed && is_edit_tool(b.tool_name)) files_touched_ = true;
 			if (!failed && b.tool_name == "Bash") files_touched_ = true; // a command may write files too
 		}
@@ -1024,7 +1071,9 @@ std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
 			continue;
 		}
 		switch (b.kind) {
-		case Block::Kind::Text: t.answer = i; break;
+		case Block::Kind::Text:
+			if (b.agent.empty()) t.answer = i; // a teammate's report is not the turn's answer (its footer stays under the speaker's)
+			break;
 		case Block::Kind::Result:
 			// the end of a turn: what comes next (Claude answering on its own, a task that ended) is a new one
 			t.result = i;
@@ -1210,6 +1259,7 @@ std::vector<UserPiece> split_task_notifications(std::string_view text) {
 		t.status = trim_copy(between(body, "<status>", "</status>"));
 		t.summary = xml_unescape(trim_copy(between(body, "<summary>", "</summary>")));
 		t.output_file = trim_copy(between(body, "<output-file>", "</output-file>"));
+		t.result = clean_agent_report(xml_unescape(trim_copy(between(body, "<result>", "</result>"))));
 		const std::string_view usage = between(body, "<usage>", "</usage>");
 		t.tokens = number_in(usage.empty() ? body : usage, "subagent_tokens");
 		if (t.tokens < 0) t.tokens = number_in(usage.empty() ? body : usage, "total_tokens");
@@ -1219,6 +1269,16 @@ std::vector<UserPiece> split_task_notifications(std::string_view text) {
 		at = close == std::string_view::npos ? text.size() : close + kClose.size();
 	}
 	return pieces;
+}
+
+std::string clean_agent_report(std::string_view text) {
+	std::string out(text);
+	// "agentId: a1b2 (use SendMessage ...)" and "<usage>...</usage>": the harness's, not the agent's
+	for (const std::string_view mark : { std::string_view("\nagentId:"), std::string_view("\n<usage>"), std::string_view("agentId: ") }) {
+		const size_t at = out.find(mark);
+		if (at != std::string::npos && (mark.front() == '\n' || at == 0)) out.erase(at);
+	}
+	return trim_copy(out);
 }
 
 std::string describe_task(const TaskNote& t) {

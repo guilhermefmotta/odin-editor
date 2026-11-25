@@ -1671,6 +1671,57 @@ void test_turns() {
 	CHECK(bt.size() == 1 && bt[0].background == 2 && bt[0].failed == 1 && turn_footer(bt[0], bg).find("2 background tasks") != std::string::npos);
 }
 
+void test_teammate_reports() {
+	using namespace ed::claude;
+	auto reports = [](const Conversation& c) {
+		std::vector<const Block*> out;
+		for (const Block& b : c.blocks())
+			if (b.kind == Block::Kind::Text && !b.agent.empty()) out.push_back(&b);
+		return out;
+	};
+	// a foreground agent: its tool_result is its report, after the hand-off
+	{
+		Conversation c;
+		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"g1","name":"Agent","input":{"description":"Commit the README","subagent_type":"gito","prompt":"..."}}]},"parent_tool_use_id":null})");
+		c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"g1","content":[{"type":"text","text":"Committed abc123 and pushed to main.\nagentId: a9 (use SendMessage to continue)"}]}]},"parent_tool_use_id":null})j");
+		const auto r = reports(c);
+		CHECK(r.size() == 1 && r[0]->agent == "gito" && r[0]->agent_task == "Commit the README");
+		CHECK(r.size() == 1 && r[0]->text == "Committed abc123 and pushed to main.");
+		CHECK(r.size() == 1 && r[0]->state == Block::State::Done);
+	}
+	// a background agent: "launched" is no report; the notification's <result> is, where it arrived
+	{
+		Conversation c;
+		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"g2","name":"Agent","input":{"description":"Push it","subagent_type":"custom-editor-events:gito","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+		c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"g2","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: b1"}]}]},"parent_tool_use_id":null})j");
+		CHECK(reports(c).empty());
+		c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})");
+		c.apply_line(R"j({"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>g2</tool-use-id>\n<status>completed</status>\n<summary>Agent \"Push it\" finished</summary>\n<result>🐸 Gito: pushed 06352f8 to main.</result>\n</task-notification>"}})j");
+		c.apply_line(R"({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Gito pushed it."}]},"parent_tool_use_id":null})");
+		const auto r = reports(c);
+		CHECK(r.size() == 1 && r[0]->agent == "custom-editor-events:gito" && r[0]->text == "🐸 Gito: pushed 06352f8 to main.");
+		// order: the report before Maestro's answer to it; the turn's answer is Maestro's text
+		size_t report_at = 0, answer_at = 0;
+		for (size_t i = 0; i < c.blocks().size(); ++i) {
+			if (c.blocks()[i].kind != Block::Kind::Text) continue;
+			if (c.blocks()[i].agent.empty()) answer_at = i;
+			else report_at = i;
+		}
+		CHECK(report_at < answer_at);
+		const auto turns = turns_of(c.blocks());
+		CHECK(!turns.empty() && turns.back().answer == answer_at);
+	}
+	// the live stream's task_notification (its summary is the final text), failed in red
+	{
+		Conversation c;
+		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"g3","name":"Agent","input":{"description":"Push","subagent_type":"gito","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+		c.apply_line(R"({"type":"system","subtype":"task_notification","task_id":"b3","tool_use_id":"g3","status":"failed","summary":"Push rejected: fetch first."})");
+		const auto r = reports(c);
+		CHECK(r.size() == 1 && r[0]->state == Block::State::Failed && r[0]->text == "Push rejected: fetch first.");
+	}
+	CHECK(clean_agent_report("Done.\n<usage>tokens: 3</usage>") == "Done.");
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2326,6 +2377,7 @@ int main() {
 	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_teammate_reports();
 	test_turns();
 	test_teammates();
 	test_claude_config();

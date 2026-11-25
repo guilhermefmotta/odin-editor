@@ -72,6 +72,9 @@ struct Block {
 	bool streamed = false; // filled by deltas, waiting for its whole message
 	// when it was said (Unix seconds): the transcript line's timestamp, else its arrival; 0 unknown
 	int64_t when = 0;
+	// a teammate's report (Text): the subagent_type of the agent that wrote it ("" the session's
+	// own speaker) and the task it was given; tool_id "report-<tool_use_id>"; state Failed: it failed
+	std::string agent, agent_task;
 	// bumped on every change: the view re-lays the block out
 	uint32_t revision = 0;
 };
@@ -111,6 +114,7 @@ public:
 	const TurnStats& last_turn() const { return last_turn_; }
 	// a "result" arrived since the last call (the turn is over)
 	bool take_turn_finished();
+	void add_report(const std::string& tool_use_id, std::string text, bool failed);
 	// the approval block of a control request, -1 when none
 	int approval_index(std::string_view request_id) const;
 	// files the session wrote (Edit / Write / MultiEdit / NotebookEdit), in order, with counts
@@ -241,6 +245,7 @@ std::string format_turn(const TurnStats& stats);
 // A <task-notification> Claude Code puts in a user turn (a background task / subagent ended)
 struct TaskNote {
 	std::string task_id, tool_use_id, status, summary, output_file;
+	std::string result; // the agent's final report (<result>), when the note carries it
 	int64_t tokens = -1, duration_ms = -1, tool_uses = -1;
 };
 // the text of a user turn cut into plain text and task notifications, in order (tolerant:
@@ -251,6 +256,8 @@ struct UserPiece {
 	TaskNote task;
 };
 std::vector<UserPiece> split_task_notifications(std::string_view text);
+// an agent's final text without the harness's trailing metadata (agentId / usage lines)
+std::string clean_agent_report(std::string_view text);
 // "completed · 2m 05s · 21.4k tokens · 12 tools"
 std::string describe_task(const TaskNote& note);
 

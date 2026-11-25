@@ -549,22 +549,27 @@ void ChatView::layout_block(size_t index, float width) {
 	case Block::Kind::Text: {
 		// messenger style: the speaker's mascot, its name and the time over the turn's first answer;
 		// its further messages stack under it
+		// a teammate's report speaks as that teammate; the session's speaker otherwise
+		l.own_who = !b.agent.empty() && agent_speaker;
+		if (l.own_who) l.who = agent_speaker(b.agent, b.agent_task);
+		const Speaker& who = l.own_who ? l.who : who_;
+		const bool has_who = l.own_who || speaker;
 		bool first = true;
 		for (size_t k = index; k-- > 0;) {
-			const Block::Kind kind = conversation_->blocks()[k].kind;
-			if (kind == Block::Kind::User || kind == Block::Kind::Result) break; // a new turn: its own header
-			if (kind == Block::Kind::Text) {
-				first = false;
+			const Block& before = conversation_->blocks()[k];
+			if (before.kind == Block::Kind::User || before.kind == Block::Kind::Result) break; // a new turn: its own header
+			if (before.kind == Block::Kind::Text) {
+				first = before.agent != b.agent; // another speaker before it: a header of its own
 				break;
 			}
 		}
 		if (first) {
-			l.avatar = speaker && who_.texture != R_INVALID_ID;
-			header(speaker ? who_.name : std::string("Claude"), Style::Name, false);
-			if (speaker && !who_.via.empty() && !l.lines.empty()) {
+			l.avatar = has_who && who.texture != R_INVALID_ID;
+			header(has_who ? who.name : std::string("Claude"), Style::Name, false);
+			if (has_who && !who.via.empty() && !l.lines.empty()) {
 				Line& head = l.lines.back();
 				const Run& last = head.runs.back();
-				head.runs.push_back({ "  \xC2\xB7 " + who_.via, Style::Dim, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
+				head.runs.push_back({ "  \xC2\xB7 " + who.via, Style::Dim, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
 			}
 		}
 		const std::string_view text = b.text.empty() ? std::string_view("\xE2\x80\xA6") : std::string_view(b.text);
@@ -744,6 +749,7 @@ void ChatView::relayout(float width) {
 		}
 		// a further message of the same speaker sits close under the one before (its folded steps between)
 		const bool stacked = all[i].kind == Block::Kind::Text && prev_visible >= 0 && all[static_cast<size_t>(prev_visible)].kind == Block::Kind::Text &&
+			all[static_cast<size_t>(prev_visible)].agent == all[i].agent &&
 			turn_at_[static_cast<size_t>(prev_visible)] == turn_at_[i] && !hidden(i);
 		if (stacked) y -= kGap - 4.0f;
 		layouts_[i].stacked = stacked;
@@ -829,16 +835,16 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	Rwidget_get_color(widget_, R_COLOR_PANEL, &panel.r, &panel.g, &panel.b, &panel.a);
 	// the speaker's own color (its bubbles, its name); a very dark or very light one is moved
 	// toward the middle so the name stays readable on the dark conversation
-	Rgba tint = who_.r >= 0.0f ? Rgba{ who_.r, who_.g, who_.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f };
-	{
-		const float lum = 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b;
+	auto readable = [](Rgba c) {
+		const float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
 		if (lum < 0.30f) {
 			const float k = (0.30f - lum) / std::max(0.01f, 1.0f - lum);
-			tint = Rgba{ tint.r + (1.0f - tint.r) * k, tint.g + (1.0f - tint.g) * k, tint.b + (1.0f - tint.b) * k, 1.0f };
+			c = Rgba{ c.r + (1.0f - c.r) * k, c.g + (1.0f - c.g) * k, c.b + (1.0f - c.b) * k, 1.0f };
 		}
-	}
+		return c;
+	};
+	Rgba tint = readable(who_.r >= 0.0f ? Rgba{ who_.r, who_.g, who_.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f });
 	// a bubble of the speaker: its color faint behind the text (text contrast kept), a border of it
-	const Rgba bubble_fill = fade(tint, 0.12f), bubble_line = fade(tint, 0.40f);
 	auto rect = [&](float x, float y, float w, float h, float radius, Rgba c) {
 		if (c.a > 0.0f) Rdraw_rect(painter, x, y, w, h, radius, c.r, c.g, c.b, c.a);
 	};
@@ -1052,14 +1058,20 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Text: {
-			// the speaker's bubble, in its color; its mascot at the left of the first one
+			// the speaker's bubble, in its color; its mascot at the left of the first one (a teammate's
+			// report: that teammate's; a failed one in red)
 			const float bubble_top = top + l.bubble_y, bubble_h = l.height - l.bubble_y;
-			if (l.avatar && who_.texture != R_INVALID_ID) Rdraw_image(painter, who_.texture, kPadX, top, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
+			const Speaker& who = l.own_who ? l.who : who_;
+			const Rgba keep = tint;
+			if (b.state == Block::State::Failed && !b.agent.empty()) tint = kRed;
+			else if (l.own_who) tint = readable(who.r >= 0.0f ? Rgba{ who.r, who.g, who.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f });
+			if (l.avatar && who.texture != R_INVALID_ID) Rdraw_image(painter, who.texture, kPadX, top, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
 			if (l.box_w > 0.0f) {
-				rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, selected && !any_selection ? fade(tint, 0.18f) : bubble_fill);
-				outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, bubble_line);
+				rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, selected && !any_selection ? fade(tint, 0.18f) : fade(tint, 0.12f));
+				outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(tint, 0.40f));
 			}
 			draw_lines(l, top, i);
+			tint = keep;
 			hits_.push_back({ l.box_x, bubble_top, std::max(l.box_w, 40.0f), bubble_h, i, Action::Select });
 			break;
 		}
