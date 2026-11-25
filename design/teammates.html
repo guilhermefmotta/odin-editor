@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teammates Mascots</title>
+<style>
+:root{
+  --bg:#090b10; --panel:#0f131b; --glass:rgba(255,255,255,.04); --line:rgba(255,255,255,.08);
+  --text:#e6e9f0; --dim:#8b93a7; --muted:#5d6577;
+  --violet:#a78bfa; --amber:#f5b947; --orange:#fb923c; --pink:#f472b6; --red:#f87171; --green:#4ade80; --cyan:#38bdf8;
+}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#151a2b 0,transparent 60%),var(--bg);color:var(--text);
+  font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;padding:32px 16px 64px}
+main{max-width:1180px;margin:0 auto}
+h1{font-size:28px;margin:0 0 4px;letter-spacing:.2px}
+h2{font-size:13px;letter-spacing:1.6px;text-transform:uppercase;color:var(--dim);margin:40px 0 14px;font-weight:600}
+p.lead{color:var(--dim);margin:0 0 8px;max-width:760px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.05),rgba(255,255,255,.015));border:1px solid var(--line);
+  border-radius:16px;padding:18px;position:relative;overflow:hidden}
+.card::before{content:"";position:absolute;inset:-40% -40% auto auto;width:220px;height:220px;border-radius:50%;
+  background:var(--c);opacity:.10;filter:blur(30px)}
+.card .av{width:96px;height:96px;display:block;margin:4px 0 10px}
+.name{font-weight:700;font-size:18px;display:flex;align-items:center;gap:8px}
+.role{color:var(--dim);font-size:13px;margin-top:2px}
+.say{margin-top:12px;font-size:13px;background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:10px;padding:8px 10px;color:#cfd5e3}
+.chip{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--c) 50%,transparent);
+  color:var(--c);background:color-mix(in srgb,var(--c) 12%,transparent)}
+.mini{width:22px;height:22px;vertical-align:middle}
+.row{display:flex;align-items:center;gap:10px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.two{display:grid;grid-template-columns:1.2fr 1fr;gap:14px}
+@media (max-width:860px){.two{grid-template-columns:1fr}}
+.msg{display:flex;gap:10px;margin:10px 0}
+.msg .av{width:30px;height:30px;flex:none}
+.bubble{background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:14px}
+.who{font-weight:600;font-size:13px}
+.who small{color:var(--muted);font-weight:400;margin-left:6px}
+.files .f{display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid rgba(255,255,255,.04);font-size:14px}
+.files .f .p{flex:1;font-family:"Fira Code",ui-monospace,monospace;font-size:13px}
+.plus{color:var(--green);font-size:12px}.minus{color:var(--red);font-size:12px}
+.bar{display:flex;align-items:center;gap:10px;background:rgba(0,0,0,.3);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px}
+.spin{width:10px;height:10px;border-radius:50%;border:2px solid var(--violet);border-right-color:transparent;animation:s 1s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+.tree{font-size:14px}
+.node{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:10px}
+.node.on{background:rgba(167,139,250,.08);border:1px solid rgba(167,139,250,.25)}
+.kids{margin-left:22px;border-left:1px dashed var(--line);padding-left:12px}
+.state{margin-left:auto;font-size:12px;color:var(--dim)}
+.ok{color:var(--green)} .wait{color:var(--amber)}
+.note{color:var(--muted);font-size:12px;margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Teammates</h1>
+<p class="lead">Proposta de mascotes para os teammates do editor. Mesmo estilo para todos: bichinhos arredondados, contorno suave e as cores do Obsidian Glass. Nomes e papéis são sugestões; o usuário troca tudo.</p>
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <!-- shared: soft body shading -->
+    <radialGradient id="shade" cx="35%" cy="30%" r="80%"><stop offset="0" stop-color="#fff" stop-opacity=".28"/><stop offset="1" stop-color="#000" stop-opacity=".18"/></radialGradient>
+
+    <!-- Maestro: owl conductor (violet) -->
+    <symbol id="maestro" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="92" rx="26" ry="4" fill="#000" opacity=".35"/>
+      <path d="M22 40 L30 20 L40 32 Z M78 40 L70 20 L60 32 Z" fill="#7c5cd6"/>
+      <ellipse cx="50" cy="58" rx="32" ry="33" fill="#a78bfa"/>
+      <ellipse cx="50" cy="58" rx="32" ry="33" fill="url(#shade)"/>
+      <ellipse cx="50" cy="70" rx="18" ry="16" fill="#ddd2ff"/>
+      <circle cx="38" cy="48" r="11" fill="#fff"/><circle cx="62" cy="48" r="11" fill="#fff"/>
+      <circle cx="39" cy="49" r="5" fill="#1b1430"/><circle cx="61" cy="49" r="5" fill="#1b1430"/>
+      <circle cx="41" cy="47" r="1.6" fill="#fff"/><circle cx="63" cy="47" r="1.6" fill="#fff"/>
+      <path d="M46 58 L50 64 L54 58 Z" fill="#f5b947"/>
+      <path d="M44 84 L56 84 L50 90 Z" fill="#1b1430"/>
+      <line x1="78" y1="70" x2="96" y2="46" stroke="#e6e9f0" stroke-width="2.5" stroke-linecap="round"/>
+      <circle cx="96" cy="46" r="2.5" fill="#f5b947"/>
+    </symbol>
+
+    <!-- Revi: fox with magnifier (amber) -->
+    <symbol id="revi" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="92" rx="26" ry="4" fill="#000" opacity=".35"/>
+      <path d="M20 30 L30 8 L42 30 Z M80 30 L70 8 L58 30 Z" fill="#e8962e"/>
+      <path d="M26 26 L30 14 L36 26 Z M74 26 L70 14 L64 26 Z" fill="#3a2410"/>
+      <ellipse cx="50" cy="56" rx="32" ry="32" fill="#f5b947"/>
+      <ellipse cx="50" cy="56" rx="32" ry="32" fill="url(#shade)"/>
+      <path d="M22 60 Q50 98 78 60 Q64 74 50 74 Q36 74 22 60 Z" fill="#fff4e0"/>
+      <circle cx="39" cy="50" r="5" fill="#2a1a0a"/><circle cx="61" cy="50" r="5" fill="#2a1a0a"/>
+      <circle cx="40.5" cy="48.5" r="1.6" fill="#fff"/><circle cx="62.5" cy="48.5" r="1.6" fill="#fff"/>
+      <ellipse cx="50" cy="63" rx="4" ry="3" fill="#2a1a0a"/>
+      <circle cx="78" cy="72" r="11" fill="rgba(56,189,248,.25)" stroke="#e6e9f0" stroke-width="3"/>
+      <line x1="86" y1="80" x2="95" y2="90" stroke="#e6e9f0" stroke-width="4" stroke-linecap="round"/>
+    </symbol>
+
+    <!-- Fixo: beaver with wrench (orange) -->
+    <symbol id="fixo" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="92" rx="26" ry="4" fill="#000" opacity=".35"/>
+      <circle cx="26" cy="30" r="8" fill="#c76a22"/><circle cx="74" cy="30" r="8" fill="#c76a22"/>
+      <ellipse cx="50" cy="57" rx="32" ry="32" fill="#fb923c"/>
+      <ellipse cx="50" cy="57" rx="32" ry="32" fill="url(#shade)"/>
+      <path d="M30 26 Q50 12 70 26 L66 34 Q50 26 34 34 Z" fill="#facc15"/>
+      <rect x="44" y="20" width="12" height="6" rx="2" fill="#eab308"/>
+      <circle cx="39" cy="52" r="5" fill="#2a160a"/><circle cx="61" cy="52" r="5" fill="#2a160a"/>
+      <circle cx="40.5" cy="50.5" r="1.6" fill="#fff"/><circle cx="62.5" cy="50.5" r="1.6" fill="#fff"/>
+      <ellipse cx="50" cy="64" rx="7" ry="5" fill="#ffe3c7"/>
+      <rect x="45" y="68" width="4.5" height="7" rx="1" fill="#fff"/><rect x="50.5" y="68" width="4.5" height="7" rx="1" fill="#fff"/>
+      <path d="M80 60 l10 -10 a6 6 0 1 1 6 6 l-10 10 z" fill="#cbd2de"/>
+      <rect x="70" y="66" width="16" height="6" rx="3" transform="rotate(-45 78 69)" fill="#9aa3b5"/>
+    </symbol>
+
+    <!-- No: octopus untangling (pink) -->
+    <symbol id="no" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="94" rx="28" ry="4" fill="#000" opacity=".35"/>
+      <path d="M24 66 q-6 18 -16 20 M36 72 q-4 16 -10 22 M50 74 q0 16 0 22 M64 72 q4 16 10 22 M76 66 q6 18 16 20"
+            stroke="#f472b6" stroke-width="7" stroke-linecap="round" fill="none"/>
+      <ellipse cx="50" cy="48" rx="30" ry="30" fill="#f472b6"/>
+      <ellipse cx="50" cy="48" rx="30" ry="30" fill="url(#shade)"/>
+      <circle cx="39" cy="46" r="5.5" fill="#2b0f20"/><circle cx="61" cy="46" r="5.5" fill="#2b0f20"/>
+      <circle cx="40.5" cy="44.5" r="1.8" fill="#fff"/><circle cx="62.5" cy="44.5" r="1.8" fill="#fff"/>
+      <path d="M44 58 Q50 63 56 58" stroke="#2b0f20" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      <path d="M8 86 C20 70, 30 96, 44 84 S70 70, 92 86" stroke="#38bdf8" stroke-width="2.5" fill="none"/>
+      <path d="M10 92 C26 80, 40 100, 56 90 S80 82, 92 92" stroke="#4ade80" stroke-width="2.5" fill="none"/>
+    </symbol>
+
+    <!-- Bugsy: ladybug detective (red) -->
+    <symbol id="bugsy" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="92" rx="26" ry="4" fill="#000" opacity=".35"/>
+      <line x1="40" y1="24" x2="32" y2="10" stroke="#1b1b22" stroke-width="3" stroke-linecap="round"/>
+      <line x1="60" y1="24" x2="68" y2="10" stroke="#1b1b22" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="32" cy="10" r="3.5" fill="#1b1b22"/><circle cx="68" cy="10" r="3.5" fill="#1b1b22"/>
+      <ellipse cx="50" cy="60" rx="32" ry="30" fill="#f87171"/>
+      <ellipse cx="50" cy="60" rx="32" ry="30" fill="url(#shade)"/>
+      <line x1="50" y1="40" x2="50" y2="90" stroke="#3a0e0e" stroke-width="2"/>
+      <circle cx="30" cy="68" r="5" fill="#3a0e0e"/><circle cx="70" cy="68" r="5" fill="#3a0e0e"/><circle cx="38" cy="82" r="4" fill="#3a0e0e"/><circle cx="62" cy="82" r="4" fill="#3a0e0e"/>
+      <ellipse cx="50" cy="38" rx="20" ry="15" fill="#23232b"/>
+      <path d="M28 30 Q50 14 72 30 L76 32 L24 32 Z" fill="#7a5b3a"/>
+      <rect x="22" y="31" width="56" height="4" rx="2" fill="#5c4329"/>
+      <circle cx="43" cy="41" r="4" fill="#fff"/><circle cx="57" cy="41" r="4" fill="#fff"/>
+      <circle cx="44" cy="42" r="2" fill="#111"/><circle cx="58" cy="42" r="2" fill="#111"/>
+    </symbol>
+
+    <!-- Testa: axolotl chemist (green) -->
+    <symbol id="testa" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="92" rx="26" ry="4" fill="#000" opacity=".35"/>
+      <path d="M20 40 q-12 -6 -14 -16 M18 50 q-14 -2 -16 -10 M80 40 q12 -6 14 -16 M82 50 q14 -2 16 -10"
+            stroke="#f9a8d4" stroke-width="5" stroke-linecap="round" fill="none"/>
+      <ellipse cx="50" cy="56" rx="32" ry="30" fill="#4ade80"/>
+      <ellipse cx="50" cy="56" rx="32" ry="30" fill="url(#shade)"/>
+      <ellipse cx="50" cy="66" rx="20" ry="14" fill="#bbf7d0"/>
+      <circle cx="38" cy="50" r="5" fill="#0d2a18"/><circle cx="62" cy="50" r="5" fill="#0d2a18"/>
+      <circle cx="39.5" cy="48.5" r="1.6" fill="#fff"/><circle cx="63.5" cy="48.5" r="1.6" fill="#fff"/>
+      <path d="M44 60 Q50 65 56 60" stroke="#0d2a18" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+      <path d="M76 58 h10 v6 l6 18 a4 4 0 0 1 -4 5 h-14 a4 4 0 0 1 -4 -5 l6 -18 z" fill="rgba(255,255,255,.18)" stroke="#e6e9f0" stroke-width="2"/>
+      <path d="M74 76 h20 l2 6 a4 4 0 0 1 -4 5 h-16 a4 4 0 0 1 -4 -5 z" fill="#a78bfa"/>
+      <circle cx="82" cy="72" r="1.8" fill="#a78bfa"/><circle cx="87" cy="68" r="1.3" fill="#a78bfa"/>
+    </symbol>
+
+    <!-- Lancha: otter captain (cyan) -->
+    <symbol id="lancha" viewBox="0 0 100 100">
+      <ellipse cx="50" cy="92" rx="26" ry="4" fill="#000" opacity=".35"/>
+      <circle cx="24" cy="38" r="7" fill="#2b8fc4"/><circle cx="76" cy="38" r="7" fill="#2b8fc4"/>
+      <ellipse cx="50" cy="58" rx="32" ry="31" fill="#38bdf8"/>
+      <ellipse cx="50" cy="58" rx="32" ry="31" fill="url(#shade)"/>
+      <ellipse cx="50" cy="68" rx="17" ry="12" fill="#e0f2fe"/>
+      <path d="M26 34 Q50 18 74 34 L70 40 L30 40 Z" fill="#f1f5f9"/>
+      <rect x="24" y="38" width="52" height="6" rx="3" fill="#0f172a"/>
+      <circle cx="50" cy="31" r="3.5" fill="#f5b947"/>
+      <circle cx="39" cy="54" r="5" fill="#082032"/><circle cx="61" cy="54" r="5" fill="#082032"/>
+      <circle cx="40.5" cy="52.5" r="1.6" fill="#fff"/><circle cx="62.5" cy="52.5" r="1.6" fill="#fff"/>
+      <ellipse cx="50" cy="64" rx="4" ry="3" fill="#082032"/>
+      <path d="M45 70 Q50 74 55 70" stroke="#082032" stroke-width="2" fill="none" stroke-linecap="round"/>
+      <path d="M84 50 l8 -8 l4 4 l-8 8 z M86 52 l-4 14" stroke="#f5b947" stroke-width="2" fill="#f5b947"/>
+    </symbol>
+  </defs>
+</svg>
+
+<h2>O time que vem pronto</h2>
+<div class="grid">
+  <div class="card" style="--c:var(--violet)">
+    <svg class="av"><use href="#maestro"/></svg>
+    <div class="name">Maestro <span class="chip">orquestrador</span></div>
+    <div class="role">Coruja de batuta. Conversa com você, monta o plano e passa o trabalho para o time.</div>
+    <div class="say">🎼 Bora! Dividi em 3 partes: Revi olha o MR, Fixo cuida do build e Testa cobre o service. Te aviso a cada etapa ✨</div>
+  </div>
+  <div class="card" style="--c:var(--amber)">
+    <svg class="av"><use href="#revi"/></svg>
+    <div class="name">Revi <span class="chip">revisor</span></div>
+    <div class="role">Raposa com lupa. Revisa código e MR, aponta riscos e sugere melhorias.</div>
+    <div class="say">🦊 Achei 3 pontos no <code>PlanService.java</code>, um é sério 😬 — null no retorno do repositório.</div>
+  </div>
+  <div class="card" style="--c:var(--orange)">
+    <svg class="av"><use href="#fixo"/></svg>
+    <div class="name">Fixo <span class="chip">build fixer</span></div>
+    <div class="role">Castor com chave inglesa. Conserta build e teste quebrado.</div>
+    <div class="say">🦫 Build do billing voltou a passar 💪 era um import faltando em <code>handler.go</code>.</div>
+  </div>
+  <div class="card" style="--c:var(--pink)">
+    <svg class="av"><use href="#no"/></svg>
+    <div class="name">Nó <span class="chip">conflitos</span></div>
+    <div class="role">Polvo desembaraçando fios. Resolve conflito de merge e rebase.</div>
+    <div class="say">🐙 4 conflitos no rebase. Resolvi 3 sozinho, o do <code>Router.go</code> preciso que você escolha 👀</div>
+  </div>
+  <div class="card" style="--c:var(--red)">
+    <svg class="av"><use href="#bugsy"/></svg>
+    <div class="name">Bugsy <span class="chip">investigador</span></div>
+    <div class="role">Joaninha detetive. Reproduz bug usando o Run e os logs.</div>
+    <div class="say">🐞 Reproduzi! O <code>/plans</code> dá 500 quando o usuário não tem academia. Log no serviço <code>api</code> 🔎</div>
+  </div>
+  <div class="card" style="--c:var(--green)">
+    <svg class="av"><use href="#testa"/></svg>
+    <div class="name">Testa <span class="chip">testes</span></div>
+    <div class="role">Axolote com tubo de ensaio. Escreve e mantém testes.</div>
+    <div class="say">🧪 Escrevi 6 testes para o <code>DietSolver</code>, todos verdes ✅ cobertura subiu de 54% para 81%.</div>
+  </div>
+  <div class="card" style="--c:var(--cyan)">
+    <svg class="av"><use href="#lancha"/></svg>
+    <div class="name">Lancha <span class="chip">release</span></div>
+    <div class="role">Lontra capitã. Abre MR, escreve changelog e cuida do release.</div>
+    <div class="say">🦦 MR-13303 aberto com a descrição pronta 🚀 falta só sua aprovação para o merge.</div>
+  </div>
+</div>
+
+<h2>Como aparece no editor</h2>
+<div class="two">
+  <div class="panel">
+    <div class="row" style="color:var(--dim);font-size:12px;letter-spacing:1px">CHAT DA SESSÃO</div>
+    <div class="msg"><svg class="av"><use href="#maestro"/></svg><div><div class="who">Maestro <small>orquestrador</small></div>
+      <div class="bubble">🎼 Entendi: corrigir o 500 do <code>/plans</code> e abrir o MR. Chamei o Bugsy para reproduzir primeiro 🐞</div></div></div>
+    <div class="msg"><svg class="av"><use href="#bugsy"/></svg><div><div class="who">Bugsy <small>investigador · via Maestro</small></div>
+      <div class="bubble">🐞 Reproduzi com o Run. Stack em <code>plan_service.go:142</code> — falta checar academia nula.</div></div></div>
+    <div class="msg"><svg class="av"><use href="#fixo"/></svg><div><div class="who">Fixo <small>build fixer · via Maestro</small></div>
+      <div class="bubble">🦫 Corrigido e build verde 💪 Revi, dá uma olhada?</div></div></div>
+    <div class="msg"><svg class="av"><use href="#revi"/></svg><div><div class="who">Revi <small>revisor</small></div>
+      <div class="bubble">🦊 Aprovado com 1 sugestão ✨ — vale um teste para esse caso. Testa?</div></div></div>
+  </div>
+  <div class="panel">
+    <div class="row" style="color:var(--dim);font-size:12px;letter-spacing:1px">TEAM — QUEM ESTÁ FAZENDO O QUÊ</div>
+    <div class="tree" style="margin-top:8px">
+      <div class="node on"><svg class="mini"><use href="#maestro"/></svg> Maestro <span class="state">orquestrando · 4m</span></div>
+      <div class="kids">
+        <div class="node"><svg class="mini"><use href="#bugsy"/></svg> Bugsy <span class="state ok">✓ reproduziu</span></div>
+        <div class="node"><svg class="mini"><use href="#fixo"/></svg> Fixo <span class="state ok">✓ build verde</span></div>
+        <div class="node"><svg class="mini"><use href="#revi"/></svg> Revi <span class="state">revisando MR-13303 · 1m</span></div>
+        <div class="node"><svg class="mini"><use href="#testa"/></svg> Testa <span class="state">escrevendo 2 testes · 20s</span></div>
+        <div class="node"><svg class="mini"><use href="#lancha"/></svg> Lancha <span class="state wait">◆ esperando sua aprovação</span></div>
+      </div>
+    </div>
+    <div class="bar" style="margin-top:14px"><div class="spin"></div><svg class="mini"><use href="#revi"/></svg> Revi está trabalhando no MR-13303 · 1m 12s</div>
+  </div>
+</div>
+
+<h2>AI CHANGES com autoria</h2>
+<div class="panel files">
+  <div class="f"><svg class="mini"><use href="#fixo"/></svg><span class="p">internal/plans/plan_service.go</span><span class="plus">+12</span><span class="minus">−3</span></div>
+  <div class="f"><svg class="mini"><use href="#testa"/></svg><span class="p">internal/plans/plan_service_test.go</span><span class="plus">+48</span></div>
+  <div class="f"><svg class="mini"><use href="#no"/></svg><span class="p">internal/http/router.go</span><span class="plus">+3</span><span class="minus">−3</span></div>
+  <div class="f"><svg class="mini"><use href="#lancha"/></svg><span class="p">CHANGELOG.md</span><span class="plus">+6</span></div>
+  <div class="note">Decisões ficam registradas: 🐙 “Nó escolheu a versão do develop em router.go porque a rota nova já cobre o caso antigo.”</div>
+</div>
+
+<p class="note" style="margin-top:28px">Rascunho de estilo. Cada mascote é um SVG simples (fácil de recolorir e de usar em 16, 22, 32 e 96 px). O usuário pode trocar nome, mascote, cor e tom (sério · normal · animado) de cada teammate, e criar novos.</p>
+</main>
+</body>
+</html>
