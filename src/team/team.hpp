@@ -96,7 +96,7 @@ private:
 	std::vector<std::string> strip_ids_;
 	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
 	std::string agents_path_;
-	bool starter_pack_ = true;
+	bool starter_pack_ = false; // off until the user turns it on: the roster is their own agents and Maestro
 	std::vector<team::Skill> skills_;
 	std::vector<std::string> mcp_servers_;
 	std::string discovery_stamp_; // the agent folders' times when read: a session start reads them again when they moved

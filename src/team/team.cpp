@@ -106,7 +106,7 @@ void Team::reload() {
 	looks_.clear();
 	if (std::string text; files::read(personal_dir() / "looks.json", text)) {
 		if (const auto j = Json::parse(text)) {
-			starter_pack_ = !(*j)["starter_pack"].is_bool() || (*j)["starter_pack"].as_bool();
+			starter_pack_ = (*j)["starter_pack"].is_bool() && (*j)["starter_pack"].as_bool();
 			for (const auto& [id, v] : (*j)["agents"].members()) {
 				LookEntry e;
 				e.mascot = v["mascot"].as_string();
