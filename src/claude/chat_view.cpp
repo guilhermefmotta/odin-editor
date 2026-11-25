@@ -36,6 +36,8 @@ constexpr Rgba kViolet{ 0.741f, 0.761f, 1.0f, 1.0f };
 Rgba fade(Rgba c, float a) { return { c.r, c.g, c.b, a }; }
 
 constexpr float kPadX = 22.0f;      // left and right margin of the conversation
+constexpr float kAvatarSize = 28.0f; // a speaker's mascot
+constexpr float kAvatarGutter = 38.0f; // its answers start right of it
 constexpr float kGap = 12.0f;       // between blocks
 constexpr float kCardPad = 10.0f;   // inside cards and bubbles
 constexpr float kToolHeader = 28.0f;
@@ -502,16 +504,43 @@ void ChatView::layout_block(size_t index, float width) {
 		y = yy + kCardPad;
 		break;
 	}
-	case Block::Kind::Text:
+	case Block::Kind::Text: {
+		// messenger style: the speaker's mascot on the left, its name over the turn's first answer
+		l.avatar = false;
+		if (speaker) {
+			bool first = true;
+			for (size_t k = index; k-- > 0;) {
+				const Block::Kind kind = conversation_->blocks()[k].kind;
+				if (kind == Block::Kind::User) break;
+				if (kind == Block::Kind::Text) {
+					first = false;
+					break;
+				}
+			}
+			if (first) {
+				const Speaker who = speaker();
+				l.avatar = who.texture != R_INVALID_ID;
+				Line head;
+				head.y = y;
+				head.h = line_height(Style::Strong);
+				head.runs.push_back({ who.name, Style::Strong, kPadX + kAvatarGutter, kNoSource });
+				if (!who.via.empty()) head.runs.push_back({ "  " + who.via, Style::Dim, kPadX + kAvatarGutter + advance(font_of(Style::Strong), size_of(Style::Strong), who.name), kNoSource });
+				l.lines.push_back(std::move(head));
+				y += line_height(Style::Strong);
+			}
+		}
+		const float tx = speaker ? kPadX + kAvatarGutter : kPadX, tw = speaker ? inner - kAvatarGutter : inner;
 		if (b.text.empty()) {
-			wrap_markdown("…", kPadX, inner, Style::Normal, l.lines, y);
+			wrap_markdown("…", tx, tw, Style::Normal, l.lines, y);
 			for (Line& line : l.lines) {
 				for (Run& r : line.runs) r.src = kNoSource;
 			}
 		} else {
-			wrap_markdown(b.text, kPadX, inner, Style::Normal, l.lines, y);
+			wrap_markdown(b.text, tx, tw, Style::Normal, l.lines, y);
 		}
+		if (l.avatar) y = std::max(y, kAvatarSize + 4.0f);
 		break;
+	}
 	case Block::Kind::Thinking:
 		y = 22.0f;
 		if (!b.collapsed) wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), kPadX + 14.0f, inner - 14.0f, Style::Dim, l.lines, y);
@@ -541,7 +570,7 @@ void ChatView::layout_block(size_t index, float width) {
 			Line head;
 			head.y = y;
 			head.h = line_height(Style::Normal);
-			head.runs.push_back({ "Claude is asking you", Style::Strong, kPadX + kCardPad });
+			head.runs.push_back({ (speaker ? speaker().name : std::string("Claude")) + " is asking you", Style::Strong, kPadX + kCardPad });
 			l.lines.push_back(std::move(head));
 			y += line_height(Style::Normal) + 2.0f;
 			for (const AskQuestion& q : ask_questions(b.input_json)) {
@@ -558,9 +587,10 @@ void ChatView::layout_block(size_t index, float width) {
 		Line head;
 		head.y = y;
 		head.h = line_height(Style::Normal);
-		head.runs.push_back({ "Allow Claude to use ", Style::Normal, kPadX + kCardPad });
-		head.runs.push_back({ b.tool_name.empty() ? std::string("a tool") : b.tool_name, Style::Strong,
-			kPadX + kCardPad + advance(ui_font_, font_size_, "Allow Claude to use ") });
+		// the teammate who asks: "Maestro wants to use Bash"
+		const std::string asker = (speaker ? speaker().name : std::string("Claude")) + " wants to use ";
+		head.runs.push_back({ asker, Style::Normal, kPadX + kCardPad });
+		head.runs.push_back({ b.tool_name.empty() ? std::string("a tool") : b.tool_name, Style::Strong, kPadX + kCardPad + advance(ui_font_, font_size_, asker) });
 		l.lines.push_back(std::move(head));
 		y += line_height(Style::Normal);
 		if (!b.tool_arg.empty()) wrap_plain(b.tool_arg, 0, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
@@ -841,6 +871,10 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		}
 		case Block::Kind::Text:
 			if (selected && !any_selection) rect(kPadX - 8.0f, top - 4.0f, width - 2.0f * kPadX + 16.0f, l.height + 8.0f, 6.0f, Rgba{ 1, 1, 1, 0.03f });
+			if (l.avatar && speaker) {
+				const Speaker who = speaker();
+				if (who.texture != R_INVALID_ID) Rdraw_image(painter, who.texture, kPadX, top + 2.0f, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
+			}
 			draw_lines(l, top, i);
 			hits_.push_back({ 0, top, width, l.height, i, Action::Select });
 			break;

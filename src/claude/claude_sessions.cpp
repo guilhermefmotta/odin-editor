@@ -1,4 +1,6 @@
 #include "claude/claude_sessions.hpp"
+#include "team/team.hpp"
+#include "core/toast.hpp"
 
 #include "claude/session_workspace.hpp"
 
@@ -544,10 +546,17 @@ void ClaudeSessions::attention(const std::string& key) {
 	for (const claude::Block& b : v->session().conversation().blocks()) {
 		if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) question = b.tool_name == claude::kAskTool;
 	}
-	const std::string asks = question ? "Claude asks you a question" : "Claude asks for permission";
+	const std::string asks = std::format("{} {}", app_.team().who(v->session().agent()).name, question ? "asks you a question" : "asks for your permission");
 	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
 		waiting ? asks : r->title);
+	// in the editor: the teammate's mascot says it, unless that session is the one in front
+	if (focus_view() != v) {
+		const team::Teammate& who = app_.team().who(v->session().agent());
+		const std::string key_copy = key;
+		app_.toast().show_as(app_.team().texture(who.mascot, who.color), Toast::Kind::Info,
+			waiting ? std::format("{} ({})", asks, name) : std::format("{} finished in {}", who.name, name), "Open", [this, key_copy] { open_session(key_copy); }, 8.0);
+	}
 	if (waiting) app_.status("{} ({})", asks, name);
 	else app_.status("Claude ({}) finished", name);
 	// a desktop notification only when the editor is not in front; it says what Claude said last
@@ -565,7 +574,10 @@ void ClaudeSessions::attention(const std::string& key) {
 			if (c == '*' || c == '`') c = ' ';
 		}
 		if (said.size() > 160) said = claude::middle_ellipsis(said, 160);
-		notify("Claude \xC2\xB7 " + name, waiting ? asks : said.empty() ? std::string("Finished") : said);
+		// the teammate who speaks for the session: its emoji and name, its mascot where the system shows a picture
+		const team::Teammate& who = app_.team().who(v->session().agent());
+		notify(std::format("{} {} \xC2\xB7 {}", who.emoji, who.name, name), waiting ? asks : said.empty() ? std::string("Finished") : said,
+			app_.team().mascot_png(who));
 	}
 }
 
@@ -739,8 +751,8 @@ void ClaudeSessions::apply(SessionRecord& r, const claude::HookPayload& p) {
 	r.updated = now_seconds();
 }
 
-void ClaudeSessions::notify(const std::string& title, const std::string& body) {
-	const auto argv = claude::notify_argv(title, body);
+void ClaudeSessions::notify(const std::string& title, const std::string& body, const fs::path& image) {
+	const auto argv = claude::notify_argv(title, body, image);
 	run_async([argv] { Process::run(argv, {}); });
 }
 

@@ -1,6 +1,7 @@
 #include "team/team.hpp"
 
 #include "app/editor_app.hpp"
+#include "claude/agent_protocol.hpp"
 #include "core/assets.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
@@ -49,11 +50,19 @@ std::vector<fs::path> md_files(const fs::path& dir) {
 Team::Team(EditorApp& app) : app_(app) {
 	reload();
 	window_ = std::make_unique<TeamWindow>(app_, *this);
+	// the chat's agent cards name the teammate ("Revi · Review PlanService")
+	static Team* self = nullptr;
+	self = this;
+	claude::set_agent_namer([](std::string_view type) -> std::string {
+		const team::Teammate* t = self ? self->find(type) : nullptr;
+		return t ? t->name : std::string();
+	});
 	// another workspace: its projects' teammates
 	app_.workspace().on_changed([this](bool) { reload(); });
 }
 
 Team::~Team() {
+	claude::set_agent_namer(nullptr);
 	for (auto& [key, texture] : textures_) {
 		if (texture != R_INVALID_ID && Ris_initialized() && Rtexture_is_valid(texture)) Rtexture_destroy(texture);
 	}

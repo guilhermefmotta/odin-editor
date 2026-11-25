@@ -866,6 +866,8 @@ std::string tool_label(std::string_view name, const Json& input, std::string_vie
 	if (name == "Agent" || name == "Task") {
 		const std::string& d = input["description"].as_string();
 		const std::string& type = input["subagent_type"].as_string();
+		// a teammate: its name says who works ("Revi · Review PlanService")
+		if (const std::string who = agent_display_name(type); !who.empty() && !d.empty()) return who + " \xC2\xB7 " + one_line(d, 90);
 		if (!d.empty()) return "Agent: " + one_line(d, 90) + (type.empty() ? std::string() : " (" + type + ")");
 	}
 	const std::string arg = tool_argument(name, input);
@@ -950,6 +952,13 @@ std::string format_turn(const TurnStats& s) {
 	if (s.input_tokens || s.output_tokens) out += std::format(" · {} in / {} out", humanize_tokens(s.input_tokens), humanize_tokens(s.output_tokens));
 	return out;
 }
+
+namespace {
+std::string (*g_agent_namer)(std::string_view) = nullptr;
+}
+
+std::string agent_display_name(std::string_view subagent_type) { return g_agent_namer ? g_agent_namer(subagent_type) : std::string(); }
+void set_agent_namer(std::string (*namer)(std::string_view)) { g_agent_namer = namer; }
 
 std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode,
 	std::string_view agents_file, std::string_view agent) {

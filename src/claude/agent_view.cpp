@@ -252,6 +252,11 @@ void AgentView::build() {
 	};
 	// file names in Claude's text: clickable (claude/chat_view links)
 	update_link_roots();
+	// who answers: the session's teammate (Maestro also for plain Claude)
+	chat_->speaker = [this] {
+		const team::Teammate& who = app_.team().who(session_->agent());
+		return ChatView::Speaker{ app_.team().texture(who.mascot, who.color), who.name, who.role };
+	};
 	chat_->on_open_location = [this](const fs::path& path, int line, int column, int end_line, bool other_pane) {
 		std::error_code missing;
 		if (!fs::exists(path, missing)) {
@@ -2533,8 +2538,15 @@ void AgentView::update_presence(double now) {
 	const Activity& a = session_->conversation().activity();
 	const team::Teammate& main = team.who(session_->agent());
 	std::vector<team::Presence> rows = team::presence(a, team.members(), main, now);
-	// who just finished: a short hop
+	// who just finished: a short hop, and a word in a toast
 	for (const team::Presence& p : team::ended(a, team.members(), main, running_before_)) {
+		const bool failed_one = p.state == team::Presence::State::Failed;
+		std::string what;
+		for (const SideTask& t : a.tasks()) {
+			if ((t.tool_use_id.empty() ? t.task_id : t.tool_use_id) == p.task) what = t.summary.empty() ? t.description : t.summary;
+		}
+		app_.toast().show_as(team.texture(p.who->mascot, p.who->color), failed_one ? Toast::Kind::Error : Toast::Kind::Info,
+			shorten(std::format("{} {}{}", p.who->name, failed_one ? "failed" : "is done", what.empty() ? "" : ": " + what), 160));
 		Ending e;
 		e.mascot = p.who->mascot;
 		e.color = p.who->color;

@@ -130,12 +130,18 @@ Json Server::tools() {
 		schema({ { "target", prop("string", "Target id or name") }, { "rebuild", prop("boolean", "Compose: build the image again") } },
 			{ "target" }),
 		false));
+	list.push(tool("remember", "Remember",
+		"Keep a short note in a teammate's notes file (a fact, a preference, a command that works) so it knows it next time. "
+		"One line per call.",
+		schema({ { "teammate", prop("string", "The teammate's agent name (\"revi\", \"maestro\")") }, { "text", prop("string", "The note, one line") } },
+			{ "teammate", "text" }),
+		false));
 	return Json::object({ { "tools", std::move(list) } });
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 12> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
-		"ask_user", "run_targets", "run_logs", "run_start", "run_stop", "run_restart" };
+	static const std::array<const char*, 13> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+		"ask_user", "run_targets", "run_logs", "run_start", "run_stop", "run_restart", "remember" };
 	bool found = false;
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);

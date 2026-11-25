@@ -17,6 +17,7 @@ bool Toast::build() {
 			Slot.HAlign="Right" Slot.VAlign="Bottom" Slot.Padding="0,0,18,18">
 			<HBox Spacing="8">
 				<Label Name="toast.dot" Class="t-emerald" Slot.VAlign="Center">●</Label>
+				<Image Name="toast.avatar" Width="30" Height="30" Slot.VAlign="Center" Visibility="Collapsed"/>
 				<Label Name="toast.text" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
 				<Button Name="toast.button" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed"/>
 			</HBox>
@@ -27,8 +28,19 @@ bool Toast::build() {
 	label_ = Rwidget_find(box_, "toast.text");
 	button_ = Rwidget_find(box_, "toast.button");
 	dot_ = Rwidget_find(box_, "toast.dot");
+	avatar_ = Rwidget_find(box_, "toast.avatar");
 	Rbutton_set_clicked_callback(button_, &Toast::on_clicked, this);
 	return true;
+}
+
+void Toast::show_as(Rid avatar, Kind kind, const std::string& text, const std::string& button, std::function<void()> on_button, double seconds) {
+	show(kind, text, button, std::move(on_button), seconds);
+	// a teammate's message: its mascot instead of the dot
+	if (avatar != R_INVALID_ID && avatar_ != R_INVALID_ID) {
+		Rimage_set_texture(avatar_, avatar);
+		set_visible(avatar_, true);
+		set_visible(dot_, false);
+	}
 }
 
 void Toast::show(Kind kind, const std::string& text, const std::string& button, std::function<void()> on_button, double seconds) {
@@ -37,6 +49,8 @@ void Toast::show(Kind kind, const std::string& text, const std::string& button, 
 		return;
 	}
 	set_text(label_, text.size() > 400 ? text.substr(0, 397) + "..." : text);
+	set_visible(avatar_, false);
+	set_visible(dot_, true);
 	set_class(dot_, "t-emerald", kind == Kind::Info);
 	set_class(dot_, "t-red", kind == Kind::Error);
 	on_button_ = std::move(on_button);

@@ -83,10 +83,10 @@ void test_mcp_protocol() {
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"));
 	CHECK(r["result"].is_object());
 
-	// tools/list: the twelve tools, each with an object input schema
+	// tools/list: the thirteen tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json& tools = r["result"]["tools"];
-	CHECK(tools.size() == 12);
+	CHECK(tools.size() == 13);
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());

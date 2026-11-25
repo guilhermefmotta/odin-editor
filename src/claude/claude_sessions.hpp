@@ -224,7 +224,7 @@ private:
 	void open_in_terminal(const std::string& key);
 	void poll();
 	void apply(claude::SessionRecord& record, const claude::HookPayload& payload);
-	void notify(const std::string& title, const std::string& body);
+	void notify(const std::string& title, const std::string& body, const fs::path& image = {});
 
 	// panel
 	void build_panel();

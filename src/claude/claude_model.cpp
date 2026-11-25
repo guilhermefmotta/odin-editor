@@ -252,7 +252,7 @@ std::vector<std::string> launch_argv(const fs::path& settings, std::string_view 
 	return argv;
 }
 
-std::vector<std::string> notify_argv(std::string_view title, std::string_view body) {
+std::vector<std::string> notify_argv(std::string_view title, std::string_view body, const fs::path& image) {
 	auto clean = [](std::string_view s, char quote) {
 		std::string out;
 		for (char c : s) {
@@ -266,17 +266,23 @@ std::vector<std::string> notify_argv(std::string_view title, std::string_view bo
 		return out;
 	};
 #if defined(__APPLE__)
+	(void)image; // osascript shows no picture: the teammate's emoji is in the title
 	return { "osascript", "-e", std::format("display notification \"{}\" with title \"{}\"", clean(body, '"'), clean(title, '"')) };
 #elif defined(_WIN32)
+	// with a picture: the toast template that has one (the mascot), its src a file:/// URL
+	const bool pic = !image.empty();
+	const std::string src = pic ? "file:///" + clean(image.generic_string(), '\'') : std::string();
 	const std::string ps = std::format(
 		"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; "
-		"$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
+		"$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::{}); "
 		"$x = $t.GetElementsByTagName('text'); $x.Item(0).AppendChild($t.CreateTextNode('{}')) > $null; "
-		"$x.Item(1).AppendChild($t.CreateTextNode('{}')) > $null; "
+		"$x.Item(1).AppendChild($t.CreateTextNode('{}')) > $null; {}"
 		"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))",
-		clean(title, '\''), clean(body, '\''));
+		pic ? "ToastImageAndText02" : "ToastText02", clean(title, '\''), clean(body, '\''),
+		pic ? std::format("$t.GetElementsByTagName('image').Item(0).SetAttribute('src', '{}') > $null; ", src) : std::string());
 	return { "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps };
 #else
+	if (!image.empty()) return { "notify-send", "-a", "custom_editor", "-i", image.string(), std::string(title), std::string(body) };
 	return { "notify-send", "-a", "custom_editor", std::string(title), std::string(body) };
 #endif
 }

@@ -52,6 +52,12 @@ public:
 	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;
 	// end_line: the last line of a range ":32-36", 0 = none; other_pane: Mod+click)
 	std::function<void(const std::filesystem::path& path, int line, int column, int end_line, bool other_pane)> on_open_location;
+	// who answers (messenger style): its mascot texture and name; "via" under it
+	struct Speaker {
+		Rid texture = R_INVALID_ID;
+		std::string name, via;
+	};
+	std::function<Speaker()> speaker;
 	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
 	void set_link_roots(std::vector<std::filesystem::path> roots) {
 		if (roots == link_roots_) return;
@@ -87,6 +93,7 @@ private:
 		float height = 0.0f;
 		float box_x = 0.0f, box_w = 0.0f; // the card or bubble around the lines
 		float thumbs_h = 0.0f;            // a user message's pictures, above its bubble
+		bool avatar = false;              // the first answer of a turn: the speaker's mascot and name
 		std::vector<Line> lines;
 		// file references found in the source (kept across re-layouts of the same revision)
 		struct Link {

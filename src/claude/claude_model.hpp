@@ -72,7 +72,8 @@ fs::path settings_path(const fs::path& dir);
 // on Unix through the user's login shell, so `claude` is found on the PATH their profile sets
 std::vector<std::string> launch_argv(const fs::path& settings, std::string_view resume_id);
 // desktop notification command of the platform (osascript, notify-send, PowerShell toast)
-std::vector<std::string> notify_argv(std::string_view title, std::string_view body);
+// image: a PNG shown with it where the system takes one (Linux, Windows; macOS's osascript has none)
+std::vector<std::string> notify_argv(std::string_view title, std::string_view body, const fs::path& image = {});
 
 // ---- Claude Code's own files ----
 // Claude Code's folder: $CUSTOM_EDITOR_CLAUDE_HOME (tests) or ~/.claude (%USERPROFILE%\.claude)

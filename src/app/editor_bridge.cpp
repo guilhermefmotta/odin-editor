@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "team/team.hpp"
 #include "panels/claude_integration.hpp"
 
 #include "app/editor_app.hpp"
@@ -155,6 +156,11 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	else if (method == "mark_for_review") result = mark_for_review(params);
 	else if (method == "add_place") result = add_place(params);
 	else if (method == "set_status") result = set_status(params);
+	else if (method == "remember") {
+		const std::string id = params["teammate"].as_string();
+		const std::string note = params["text"].as_string();
+		result = app_.team().remember(id, note) ? text("Noted for " + id + ".") : text("No teammate named " + id + ", or an empty note.", true);
+	}
 	else {
 		reply(Json::object({ { "error", "unknown method: " + method } }));
 		return;

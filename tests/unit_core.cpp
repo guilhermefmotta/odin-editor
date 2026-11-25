@@ -1529,7 +1529,17 @@ void test_teammates() {
 	CHECK(red && to_hex(*red) == "#ff0000" && to_hex(shade(*red, 0.2f)) != "#ff0000");
 	const std::string svg = recolor_svg("<a fill=\"#F472B6\"/><b fill=\"#38bdf8\"/>", "no", "#2255ff");
 	CHECK(svg.find("#2255ff") != std::string::npos && svg.find("#38bdf8") != std::string::npos && svg.find("F472B6") == std::string::npos);
-	CHECK(make_id("Nó Conflitos") == "n-conflitos" && make_id("Revi") == "revi");
+	CHECK(make_id("N\xC3\xB3 Conflitos") == "n-conflitos" && make_id("Revi") == "revi");
+	// desktop notifications: the teammate in the title, its mascot where the system takes a picture
+	const auto argv = ed::claude::notify_argv("Revi \xC2\xB7 api", "done", "/c/revi-f5b947.png");
+	CHECK(!argv.empty());
+#if defined(_WIN32)
+	CHECK(argv.back().find("ToastImageAndText02") != std::string::npos && argv.back().find("file:///") != std::string::npos);
+#elif defined(__APPLE__)
+	CHECK(argv[0] == "osascript" && argv[2].find("Revi") != std::string::npos);
+#else
+	CHECK(std::find(argv.begin(), argv.end(), "-i") != argv.end());
+#endif
 }
 
 void test_activity_live_set() {

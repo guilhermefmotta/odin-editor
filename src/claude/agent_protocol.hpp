@@ -190,6 +190,9 @@ bool is_edit_tool(std::string_view name);
 // command's program and main argument; "Read main.cpp:10–40", "Edit main.cpp (+3 −1)",
 // "Search \"foo\" in src/". `cwd`: the session's folder (paths below it are shown relative).
 std::string tool_label(std::string_view name, const Json& input, std::string_view cwd = {});
+// a subagent type -> the name of the teammate it is ("revi" -> "Revi"; "" when none): set by the team
+std::string agent_display_name(std::string_view subagent_type);
+void set_agent_namer(std::string (*namer)(std::string_view subagent_type));
 // a shell command in a few words: a leading `cd dir;` / `cd /d C:\x &&` / Set-Location left out,
 // the first program and its main arguments ("git commit", "cmake --build build", "python3 script")
 std::string command_label(std::string_view command, std::string_view cwd = {});
