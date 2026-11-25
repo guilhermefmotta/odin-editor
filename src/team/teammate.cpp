@@ -259,6 +259,8 @@ std::vector<Teammate> builtin_team() {
 		"When none fits a step, do it yourself if it is small; otherwise tell the user and offer to draft a teammate for it "
 		"(name, what it is for, tools).\n"
 		"4. Use the user's skills (Skill tool) and MCP servers when they fit; the user's CLAUDE.md instructions are already loaded: follow them.\n"
+		"   Committing and pushing: when an agent of the team is made for it (e.g. gito), never run git commit / git push yourself: "
+		"hand it the finished change (what changed, which files belong to it, the message intent) and let it commit and push.\n"
 		"5. Run independent steps in parallel (run_in_background) and wait for their results before the steps that depend on them.\n"
 		"6. After each hand-off, check the result against the expected output; send it back with precise feedback if it falls short.\n"
 		"7. Keep the user informed: a one-line update when a step starts and ends (who did what), and use the editor's set_status.\n"
