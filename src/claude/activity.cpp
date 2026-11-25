@@ -349,6 +349,16 @@ bool Activity::apply(const Json& line) {
 		last_turn_ = std::format("last turn {}", elapsed(seconds));
 		if (tokens > 0) last_turn_ += std::format(" \xC2\xB7 {} tokens", humanize_tokens(tokens));
 		if (cost > 0.0) last_turn_ += std::format(" \xC2\xB7 ${:.2f}", cost);
+		// the turn is over: what ran in its foreground ended with it (background work goes on)
+		bool ended = false;
+		for (SideTask& t : tasks_) {
+			if (t.state != SideTask::State::Running || t.background) continue;
+			t.state = SideTask::State::Done;
+			t.ended = now();
+			t.doing.clear();
+			ended = true;
+		}
+		if (ended) changed_tasks();
 		set_phase(Phase::Idle);
 		return true;
 	}
@@ -356,7 +366,11 @@ bool Activity::apply(const Json& line) {
 }
 
 void Activity::apply_sub(const std::string& parent, const Json& line) {
-	SideTask& t = find_or_add(parent, {});
+	// only an agent this session started: a line whose parent is unknown (an agent of an agent, a
+	// late line) must not make a task of its own, which nothing would ever end
+	SideTask* found = find(parent, {});
+	if (!found) return;
+	SideTask& t = *found;
 	if (t.kind == SideTask::Kind::Other) t.kind = SideTask::Kind::Agent;
 	if (t.state != SideTask::State::Running) return; // a late line of a finished agent
 	std::string doing = t.doing;
@@ -422,9 +436,10 @@ bool Activity::apply_live_set(const Json& live) {
 		alive.push_back(t);
 	}
 	for (SideTask& t : tasks_) {
-		if (t.state != SideTask::State::Running || !t.background) continue;
+		// every running task but the main turn's current foreground call: the set is the truth
+		if (t.state != SideTask::State::Running || (!t.background && !t.tool_use_id.empty() && t.tool_use_id == tool_id_)) continue;
 		if (std::find(alive.begin(), alive.end(), &t) != alive.end()) continue;
-		if (t.task_id.empty() && t.agent_id.empty()) continue; // launched, not in the set yet
+		if (t.background && t.task_id.empty() && t.agent_id.empty()) continue; // launched, not in the set yet
 		t.state = SideTask::State::Done;
 		t.ended = now();
 		t.doing.clear();

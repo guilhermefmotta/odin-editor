@@ -1844,6 +1844,20 @@ void test_clips() {
 	CHECK(clips_file("h-1234").filename().string() == "h-1234.clips.json");
 }
 
+void test_activity_no_phantom() {
+	using namespace ed::claude;
+	// a line of an agent's own agent (parent unknown) makes no task; nothing stays running forever
+	Conversation c;
+	const Activity& a = c.activity();
+	c.apply_line(R"({"type":"assistant","message":{"id":"s9","content":[{"type":"tool_use","id":"x9","name":"Read","input":{"file_path":"/w/a.cpp"}}]},"parent_tool_use_id":"unknown-parent"})");
+	CHECK(a.tasks().empty() && a.running() == 0);
+	// a foreground agent still marked running when the turn ends: ended with the turn
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"fg1","name":"Agent","input":{"description":"Look","subagent_type":"revi","prompt":"..."}}]},"parent_tool_use_id":null})");
+	CHECK(a.running() == 1);
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"result":"ok"})");
+	CHECK(a.running() == 0);
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2499,6 +2513,7 @@ int main() {
 	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_activity_no_phantom();
 	test_clips();
 	test_teammate_reports();
 	test_turns();
