@@ -1025,7 +1025,13 @@ std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
 		}
 		switch (b.kind) {
 		case Block::Kind::Text: t.answer = i; break;
-		case Block::Kind::Result: t.result = i; break;
+		case Block::Kind::Result:
+			// the end of a turn: what comes next (Claude answering on its own, a task that ended) is a new one
+			t.result = i;
+			close(i + 1);
+			t = TurnInfo{};
+			t.first = i + 1;
+			continue;
 		case Block::Kind::Thinking: ++t.thoughts; break;
 		case Block::Kind::Tool:
 			if (!folded_step(b)) break;

@@ -552,7 +552,7 @@ void ChatView::layout_block(size_t index, float width) {
 		bool first = true;
 		for (size_t k = index; k-- > 0;) {
 			const Block::Kind kind = conversation_->blocks()[k].kind;
-			if (kind == Block::Kind::User) break;
+			if (kind == Block::Kind::User || kind == Block::Kind::Result) break; // a new turn: its own header
 			if (kind == Block::Kind::Text) {
 				first = false;
 				break;
@@ -726,7 +726,9 @@ void ChatView::relayout(float width) {
 	for (size_t t = 0; t < turns_.size(); ++t) {
 		const TurnInfo& turn = turns_[t];
 		for (size_t i = turn.first; i < turn.end && i < n; ++i) turn_at_[i] = static_cast<int>(t);
-		const bool folded = turn.steps || turn.thoughts || turn.handoffs || turn.background || turn.result != TurnInfo::kNone;
+		// a footer only when it has something to tell (steps, thoughts, hand-offs, a turn's time and cost)
+		const bool folded = turn.steps || turn.thoughts || turn.handoffs || turn.background ||
+			(turn.result != TurnInfo::kNone && !turn_footer(turn, all).empty());
 		const bool working = t + 1 == turns_.size() && !live_.empty() && !turn.finished();
 		if (!folded || working || turn.end == 0) continue;
 		footer_at_[turn.answer != TurnInfo::kNone ? turn.answer : turn.end - 1] = static_cast<int>(t);
