@@ -518,13 +518,15 @@ void Conversation::apply_user(const Json& line) {
 			b.result = preview(text_of(item["content"]));
 			if (failed) b.collapsed = false; // errors are worth seeing
 			++b.revision;
+			// (copies: add_report below grows blocks_, which moves `b`)
+			const std::string tool_name = b.tool_name, tool_id = b.tool_id;
+			if (!failed && is_edit_tool(tool_name)) files_touched_ = true;
+			if (!failed && tool_name == "Bash") files_touched_ = true; // a command may write files too
 			// a foreground agent's answer is its report (a background one only says it was launched)
-			if ((b.tool_name == "Agent" || b.tool_name == "Task")) {
+			if (tool_name == "Agent" || tool_name == "Task") {
 				const std::string full = text_of(item["content"]);
-				if (full.find("Async agent launched") == std::string::npos) add_report(b.tool_id, clean_agent_report(full), failed);
+				if (full.find("Async agent launched") == std::string::npos) add_report(tool_id, clean_agent_report(full), failed);
 			}
-			if (!failed && is_edit_tool(b.tool_name)) files_touched_ = true;
-			if (!failed && b.tool_name == "Bash") files_touched_ = true; // a command may write files too
 		}
 	}
 	// images without text: a message of their own

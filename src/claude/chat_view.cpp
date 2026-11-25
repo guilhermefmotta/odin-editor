@@ -1847,6 +1847,8 @@ fs::path find_by_name(const fs::path& root, const std::string& name, NameIndex& 
 		if (file == name && (best.empty() || p.string().size() < best.string().size())) best = p;
 	}
 	std::lock_guard lock(cache.mutex);
+	// bounded: names seen over a long session do not pile up (and old misses get looked at again)
+	if (cache.found.size() >= 4096) cache.found.clear();
 	cache.found[root.string() + "|" + name] = best;
 	return best;
 }
