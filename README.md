@@ -1,23 +1,168 @@
 # Custom Editor
 
-A keyboard-first code editor in C++20 on [Raven](https://github.com/oscar-soirey/Raven),
-a C GUI library that draws with Vulkan. It is a port of the Odin + raylib editor in
-`~/dev/custom_editor` (and the features of its `epic-1` branches), redrawn to the
-**Obsidian Glass** design in [`layout/`](layout/).
+A fast, keyboard-first code editor built around **Claude Code sessions and a team of
+agents**. You talk to **Maestro**, an orchestrator that knows every agent, skill and MCP
+server your Claude Code already has, and it hands each step to the agent made for it,
+while the editor shows who is doing what, what changed, what was built and what needs you.
 
-- Workspace with a permanent file tree, editor tabs in up to two panes, a file outline, a status bar
-- Quick open (`Mod+P`), command palette (`Mod+Shift+P`), find / replace (`Mod+F`), search in files (`Mod+Shift+F`)
-- Vim and Emacs keymaps, Git Studio, LSP, debugger, embedded terminal and Claude Code sessions
-- Event-driven: nothing is drawn while nothing changes; heavy work runs on worker threads
+It is written in C++20 on [Raven](https://github.com/oscar-soirey/Raven), a C GUI library
+that draws with Vulkan, in the **Obsidian Glass** design ([`layout/`](layout/)). It runs on
+macOS, Windows and Linux as a single executable.
+
+- **Event-driven:** nothing is drawn while nothing changes; idle CPU is zero. Heavy work
+  (indexing, git, language servers, Claude's streams) runs on worker threads.
+- **Fast on big repositories:** a 170k-file repository indexes progressively and opens from
+  a cached index; switching places filters the index instead of re-reading the disk.
 
 `Mod` is **Cmd** on macOS and **Ctrl** on Windows and Linux.
+
+## Contents
+
+- [What it does](#what-it-does)
+- [Teammates and Maestro](#teammates-and-maestro)
+- [Claude Code integration](#claude-code-integration)
+- [Build](#build) · [Run](#run) · [Keys](#keys) · [Configuration](#configuration)
+- [External panels](#external-panels) · [Architecture](#architecture) · [Tests](#tests) · [CI](#ci)
+- [Bundled fonts](#bundled-fonts)
+
+## What it does
+
+**Sessions first.** A workspace is a Claude Code session: "New Workspace" starts one (with
+Maestro) or resumes one from any project (`Mod+Shift+R`). The sidebar shows the session's
+TEAM, its PLACES (the repositories and worktrees it works in; picking one scopes the file
+tree, the changes and search to it), the AI SESSIONS and the file tree.
+
+**A chat that reads like a messenger.** Each teammate speaks with its mascot, name and its own
+color. While one works, its live bubble says what it is doing ("🛠 running go test · 12s",
+"📖 reading PlanService.java"), shows Maestro's plan as a checklist, and lists the
+background tasks it waits on. When the turn ends, the steps fold into a footer under the
+answer ("🛠 9 steps · 💭 thought 6s · 48 s · $0.41 ▸"). Questions and permission requests
+are answered with buttons inside the chat. Images can be dropped or pasted into the
+message box and are previewed.
+
+**What changed, two ways.**
+- **AI CHANGES:** everything Claude's tools edited in the session, from its transcript:
+  commits, pushes, branch switches and rebases do not hide it. Each file shows who changed
+  it; Claude's review requests are flagged on top with their notes.
+- **GIT CHANGES:** what git sees in the session's places against the base it started from
+  (or the branch's merge-base with `develop`, `main`, `release/*`…), with "Hide tests",
+  review checkboxes and diffs.
+
+**Builds, Run and logs.**
+- **Builds** (`Mod+Shift+B`): every build and test Claude runs (`go test`, `mvn`, `gradle`,
+  `javac`, `make`, `npm`, `cargo`…) with its state, output and clickable errors.
+- **Run** (`Mod+Alt+R`, `Mod+F5`): Docker Compose services, Go `main` packages and Spring Boot
+  apps found in the project, with live logs per service, stop / restart / rebuild, and stack
+  traces that open the file at the line (container paths mapped through the compose volumes).
+
+**Git.** Git Studio (`Mod+Shift+G`), and merge / rebase / cherry-pick conflicts resolved in
+an IntelliJ-style 3-way merge (yours · result · theirs, with per-change apply / ignore and
+"resolve simple conflicts"). A conflict in progress shows in the status bar, Git Studio and
+the session's changes. `scripts/make_conflict_demo.sh` (`.ps1` on Windows) builds a demo
+repository to try it.
+
+**A real editor underneath.** Tabs in up to two panes, quick open (`Mod+P`), command palette
+(`Mod+Shift+P`), find / replace, search in files, outline, LSP (`gopls`, `clangd`,
+`rust-analyzer`… found on PATH or configured), debugger (DAP), embedded terminal, Vim and Emacs
+keymaps, Fira Code with ligatures, color emoji, image files opened as pictures, and a Settings
+window (`Mod+,`).
+
+## Teammates and Maestro
+
+A **teammate** is a Claude Code agent with a face: the same Markdown file Claude Code uses
+(`name`, `description`, `tools`, `model`, instructions), plus a mascot, a color and a tone
+the editor keeps.
+
+**Your agents are the team.** The editor reads, without changing them:
+
+| Source | Where |
+|---|---|
+| Yours | `~/.claude/agents/*.md` (or `$CLAUDE_CONFIG_DIR/agents`) |
+| The project's | `<repository>/.claude/agents/*.md` |
+| Your plugins' | the enabled Claude Code plugins, as `plugin:agent` |
+| The editor's | personal teammates in `<config>/teammates/*.md` |
+
+When names collide, the project wins over yours, which wins over a plugin's (Claude Code's
+own order). Each one gets a mascot and a color you can change in the Team window
+(`Mod+Shift+T`); editing one of your own agents writes its `.md` back only after you confirm,
+and plugin agents are read-only (Duplicate makes an editable copy).
+
+**Maestro is generated, not hand-maintained.** At every session start the editor writes its
+instructions from what your Claude Code has right now: every enabled agent with its
+description, your skills and your MCP servers. Maestro plans, gives each step to the ONE agent
+whose description fits (yours first), runs independent steps in parallel, checks results,
+records decisions and asks you only what is yours to decide. Add an agent or a skill and the
+next session uses it, without touching Maestro. A good `description` is what makes an agent
+get picked: the New Teammate form lints it (one responsibility, a clear description, few tools).
+
+**A starter pack** (Revi reviews, Fixo fixes builds, Nó resolves conflicts, Bugsy reproduces
+bugs, Testa writes tests, Lancha prepares releases) can be turned on in the Team window; it is
+off by default. A personal teammate looks like this:
+
+```markdown
+---
+name: gito
+description: "Commits and pushes the work that is done: reads the git context, stages only
+  what belongs to the change, writes the commit message in the repository's style and pushes.
+  Use it whenever changes must be committed or pushed. It never edits code, never tags."
+tools: Bash, Read, Grep, Glob
+display-name: "Gito"
+emoji: "🐸"
+mascot: frog
+color: "#f05033"
+tone: animated
+---
+
+You are Gito. Your only job is to commit and push finished work...
+```
+
+Teammates remember: each has a notes file it updates with the `remember` tool, read back in
+its next session.
+
+## Claude Code integration
+
+**Sessions.** The editor runs `claude -p` in stream-json mode for each session tab (the
+`claude` on your PATH; `CUSTOM_EDITOR_CLAUDE_CMD` overrides it), with your own settings,
+`CLAUDE.md`, permissions and plugins. Sessions started elsewhere can be resumed in the editor
+and the other way round.
+
+**The editor's plugin.** "Claude: Install Integration" (offered once when `claude` is on
+PATH) writes a local marketplace in `<config>/claude-plugin/` and runs
+`claude plugin marketplace add` / `claude plugin install custom-editor-events@custom-editor`;
+"Uninstall Integration" removes both. **The editor never edits `~/.claude/settings.json`.**
+The plugin brings:
+
+- **An MCP server** (`custom_editor --mcp`, the same executable without a window) that gives
+  Claude the editor:
+
+  | Tool | What it does |
+  |---|---|
+  | `editor_state` | open files, the active one, cursor and selection, places |
+  | `open_file` | opens a file at a line range |
+  | `show_diff` | the diff of a file, a place or everything |
+  | `mark_for_review` | flags files on top of AI CHANGES with a note |
+  | `set_status` | a few words shown in the session header and AI SESSIONS |
+  | `ask_user` | a question in a dialog; waits for the answer |
+  | `add_place` | adds a repository / worktree to the session |
+  | `run_targets`, `run_logs`, `run_start`, `run_stop`, `run_restart` | the Run targets and their logs |
+  | `remember` | a line in the calling teammate's notes |
+
+- **Hooks** (Stop, SubagentStop, Notification, SessionStart) that feed the "Claude" panel
+  with sessions that ended or wait for you, and tell Claude at session start that the editor
+  is attached.
+- **Maestro and the editor's teammates as agents**, so they also exist in a terminal `claude`
+  (as `custom-editor-events:maestro`…).
+
+Desktop notifications say which teammate finished or needs you (with its mascot on Windows
+and Linux).
 
 ## Build
 
 Requirements: CMake 3.21+, a C++20 compiler with `<format>` (MSVC 2022, Clang 17+ / Apple
-Clang 15+, GCC 13+), Git. Raven is a submodule; it downloads the Vulkan headers when
-the Vulkan SDK is not installed. Nothing of Vulkan is linked: the driver's loader is
-opened at run time.
+Clang 15+, GCC 13+), Git. Raven is a submodule; the editor's patches to it
+(`patches/raven/`) are applied at configure time. Raven downloads the Vulkan headers when the
+Vulkan SDK is not installed; nothing of Vulkan is linked: the driver's loader is opened at run
+time.
 
 ```sh
 git clone --recursive <this repository>
@@ -36,8 +181,7 @@ cmake --build build --parallel
 
 Homebrew's MoltenVK is keg-only; when Raven does not find it, run with
 `DYLD_LIBRARY_PATH=/opt/homebrew/opt/molten-vk/lib`. `scripts/package_macos.sh build dist`
-makes `Custom Editor.app` with MoltenVK inside (`Contents/Frameworks`), so the app runs
-without Homebrew.
+makes `Custom Editor.app` with MoltenVK inside, so it runs without Homebrew.
 
 ### Linux
 
@@ -49,9 +193,9 @@ cmake --build build
 ./build/custom_editor
 ```
 
-At run time: the Vulkan loader (`libvulkan1` / `vulkan-loader`) and your GPU's Vulkan
-driver (`mesa-vulkan-drivers`, NVIDIA...). X11 and Wayland both work; Wayland is loaded
-at run time. `scripts/package_linux.sh build dist` makes a `.tar.gz` with a `.desktop` file.
+At run time: the Vulkan loader (`libvulkan1` / `vulkan-loader`) and your GPU's Vulkan driver.
+X11 and Wayland both work. `scripts/package_linux.sh build dist` makes a `.tar.gz` with a
+`.desktop` file.
 
 ### Windows
 
@@ -64,13 +208,14 @@ cmake --build build --config Release --parallel
 .\build\Release\custom_editor.exe
 ```
 
-The Vulkan loader ships with the GPU driver. `scripts\package_windows.ps1 -Build build`
-makes a zip.
+The result is one self-contained `custom_editor.exe` (static runtime, the interface and fonts
+compiled in); `scripts\package_windows.ps1 -Build build` copies it to `dist\`. The Vulkan
+loader ships with the GPU driver.
 
 ### Debug builds
 
-`-DCMAKE_BUILD_TYPE=Debug` reads `ui/` from the source tree: saving `ui/workspace.xml` or
-a theme while the editor runs reloads the window.
+`-DCMAKE_BUILD_TYPE=Debug` reads `ui/` from the source tree: saving `ui/workspace.xml` or a
+theme while the editor runs reloads the window.
 
 ## Run
 
@@ -78,53 +223,58 @@ a theme while the editor runs reloads the window.
 custom_editor [folder] [files...]
 ```
 
-A folder becomes the workspace; files open as tabs. Without arguments the last session
-comes back (workspace, open files, cursors, keymap). Folders and files can also be
-dropped on the window.
+Without arguments the editor starts on its session picker: start a new Claude session (pick a
+folder), resume one, or open a folder without Claude. A folder argument opens it as the
+workspace; files open as tabs. Folders and files can also be dropped on the window.
 
 ## Keys
 
-The command palette (`Mod+Shift+P`) lists every command with its keys. The defaults
-follow the Odin editor:
+The command palette (`Mod+Shift+P`) lists every command with its keys.
 
 | Keys | Command |
 |---|---|
-| `Mod+P` / `Mod+K` | Quick open / quick switcher (prefix `:` line, `@` symbol, `>` command) |
+| `Mod+P`, `Mod+K` | Find file, quick switcher (`:` line, `@` symbol, `>` command) |
 | `Mod+Shift+P` | Command palette |
+| `Mod+Shift+R` | Switch to a Claude session (any project) |
+| `Mod+Shift+T` | Team |
+| `Mod+Shift+C`, `Mod+Alt+J` | Claude sessions, show the agent tab |
+| `Mod+Shift+B` | Builds |
+| `Mod+Alt+R`, `Mod+F5` | Run…, run the last target |
+| `Mod+Shift+G`, `Mod+Enter`, `Mod+Alt+L` | Git Studio, commit, blame |
+| `Mod+Shift+A` | Open tabs |
+| `Mod+,` | Settings |
 | `Mod+N`, `Mod+S`, `Mod+Shift+S`, `Mod+Alt+S` | New, save, save as, save all |
-| `Mod+Alt+P`, `Mod+Shift+K` | Open file, open workspace folder |
+| `Mod+Alt+P`, `Mod+Shift+K` | Open file, open a folder without Claude |
 | `Mod+F4`, `Mod+Q` | Close tab, quit |
 | `Mod+F`, `Mod+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
 | `Mod+Shift+F` | Search in files |
 | `Mod+G` | Go to line |
-| `F12`, `Mod+[`, `Mod+]` | Go to definition, back, forward |
-| `Mod+Shift+O` | Symbols in file |
-| `Mod+D` | Delete line |
-| `Shift+Alt+Up` / `Down` | Move lines |
+| `F12`, `Shift+F12`, `Mod+[`, `Mod+]` | Definition, references, back, forward |
+| `Mod+Shift+O`, `Mod+T` | Symbols in file, workspace symbols |
+| `F2`, `Mod+.`, `Mod+Shift+I` | Rename, code actions, format |
+| `Mod+Shift+M` | Problems |
+| `Mod+D`, `Shift+Alt+Up` / `Down` | Delete line, move lines |
 | `Ctrl+Space` | Completion |
 | `Mod+W`, `Mod+Shift+W`, `Mod+O` | Split, close split, next pane |
-| `Mod+PgUp` / `PgDn`, `Ctrl+Tab` | Previous / next tab, recent file |
-| `Mod+;`, `Mod+Shift+G`, `Mod+Shift+D`, `Mod+Shift+C` | Explorer, Git Studio, debugger, Claude sessions |
-| `Mod+Alt+B`, `Mod+Alt+O`, `Mod+J` | Toggle sidebar, outline panel, bottom panel |
-| `Mod+Enter`, `Mod+Alt+L` | Git commit, blame |
+| `Mod+PgUp` / `PgDn`, `Ctrl+Tab` | Previous / next tab, recent tab |
+| `Mod+B`, `Mod+;`, `Mod+Alt+O`, `Mod+J` | Toggle sidebar, explorer, outline, bottom panel |
+| `` Ctrl+` ``, `` Ctrl+Shift+` `` | Toggle terminal, new terminal |
+| `F5`, `F9`, `F10`, `F11`, `Shift+F5` | Debug: start / continue, breakpoint, step over, step in, stop |
 | `Mod+=`, `Mod+-`, `Mod+0` | Zoom |
 | `Alt+Z`, `Mod+Shift+L`, `Mod+Shift+V` | Word wrap, line numbers, Markdown preview |
-| `Mod+,` | Settings (`editor.toml`) |
-| `F5` | Refresh the explorer |
 
-Vim (`NORMAL` / `INSERT` / `VISUAL` modes, motions, operators, text objects, registers,
-`:` commands) and Emacs (`C-x` prefixes, kill ring, marks) keymaps are chosen in the
-toolbar or with `keymap_mode` in `editor.toml`.
+Vim and Emacs keymaps are chosen in Settings or with `keymap_mode` in `editor.toml`.
 
 ## Configuration
 
-`editor.toml` uses the format of the Odin editor, so one file serves both. Layers:
-built-in defaults, then the user's file, then `<workspace>/editor.toml`.
+Everything is editable in the Settings window (`Mod+,`), which writes `editor.toml` keeping its
+comments and order. Layers: built-in defaults, then the user's file, then
+`<workspace>/editor.toml`.
 
 | Platform | User file |
 |---|---|
 | macOS, Linux | `~/.config/custom_editor/editor.toml` (`$XDG_CONFIG_HOME` when set) |
-| Windows | `%APPDATA%\custom_editor\editor.toml` |
+| Windows | `editor.toml` beside `custom_editor.exe` when it can be written there, else `%APPDATA%\custom_editor\editor.toml` |
 
 ```toml
 theme = "ObsidianGlass"
@@ -132,17 +282,24 @@ theme = "ObsidianGlass"
 [editor]
 tab_size = 4
 use_spaces = false
-line_numbers = true
-word_wrap = false
+format_on_save = false
 keymap_mode = "default"   # default, vim, emacs
 
 [font]
 size = 14
-ligatures = true   # -> != === as one sign (OpenType calt/liga, shaped in Raven: patch 0012)
-# path = "/path/to/font.ttf"   # default: the bundled Fira Code
+ligatures = true          # -> != === drawn as one sign (Fira Code)
+# path = "/path/to/font.ttf"
 
-[performance]
-max_file_size_kb = 16384
+[review]
+base_branches = ["origin/develop", "origin/main", "origin/release/*"]   # what a branch is compared with
+
+[builds]
+# patterns = ["go build|test|vet", "mvn", "gradle", "make"]   # commands Builds tracks
+
+[[run]]                   # a target of your own in Run…
+name = "api (dev)"
+command = ["make", "run"]
+cwd = "backend"
 
 [[lsp.servers]]
 id = "clangd"
@@ -151,14 +308,12 @@ args = ["--background-index"]
 languages = ["c", "cpp"]
 ```
 
-`Mod+,` opens the file (it is created with these defaults the first time). The session
-and recent files live in the same folder.
+The editor's own data (sessions, teammates, workspace state, logs) lives in the same folder.
 
 ## External panels
 
-A program writes a JSON file; the editor shows it as a collapsible section of the
-explorer sidebar and runs a command when you click one of its actions. The editor
-never interprets ids or labels.
+A program writes a JSON file; the editor shows it as a section of the sidebar and runs a
+command when you click one of its actions. The editor never interprets ids or labels.
 
 ```toml
 [[panels]]
@@ -169,7 +324,7 @@ action = ["node", "C:/Users/me/.claude/scripts/esteira-acao.js"]   # + <action.i
 shortcut = "Mod+Shift+E"   # optional: toggles the section
 ```
 
-The file (format version 1; only `version`, `items[].id`, `items[].label`, `items[].state`
+The file (format version 1; only `version`, `items[].id`, `items[].label` and `items[].state`
 are required, unknown fields are ignored):
 
 ```json
@@ -183,105 +338,68 @@ are required, unknown fields are ignored):
   "footer": { "label": "done today: 2", "entries": [ { "label": "13:40 ...", "path": "C:/abs/e.md" } ] } }
 ```
 
-- `state`: attention, error, running, idle, done (shown in that order). The section header
-  counts `attention`; the status bar sums them across panels (click: the next one).
-- The file is watched (kqueue / inotify / ReadDirectoryChangesW on its folder, so a writer's
-  temporary + rename is seen), read on a worker 200 ms after the last change, and the section
-  is redrawn only when the text changed. A missing file shows "No state".
-- An action runs `action` + `<action.id> <item.id>` as separate arguments (no shell), in
-  `scope_paths[0]`, off the UI thread, its button disabled meanwhile:
-  exit 0: a toast with the last line of stdout; exit 3: the Claude agent tab working in
-  `scope_paths[0]` (a live one, else a new session) gets stdout in its prompt, not sent;
-  any other exit: an error toast with stderr and "View output".
-- Selecting an item narrows the Changes of the agent tabs to the groups of its `scope_paths`.
+- `state`: attention, error, running, idle, done (shown in that order). The header counts
+  `attention`; the status bar sums them across panels.
+- The file is watched and read on a worker 200 ms after its last change; a missing file shows
+  "No state".
+- An action runs `action` + `<action.id> <item.id>` (no shell) in `scope_paths[0]`:
+  exit 0 shows a toast with the last line of stdout; exit 3 puts stdout in the prompt of the
+  Claude session working in `scope_paths[0]` (not sent); any other exit shows an error with
+  "View output".
 - Commands: `panels.toggle.<id>`, `panels.refresh`, `panels.next_attention`.
-
-### Claude Code integration
-
-The "Claude" panel shows Claude Code sessions that ended (done) or wait for you
-(attention), from a Claude Code plugin the editor ships. "Claude: Install Integration"
-(offered once at a first start when `claude` is on PATH) writes a local marketplace in
-`<config>/claude-plugin/` and runs `claude plugin marketplace add <that folder>` and
-`claude plugin install custom-editor-events@custom-editor`; "Claude: Uninstall Integration"
-runs `claude plugin uninstall` and `claude plugin marketplace remove` (when the editor added
-it). The editor never edits `~/.claude/settings.json` itself. The plugin's hooks (Stop,
-SubagentStop, Notification; a POSIX sh script, a PowerShell script on Windows, both exit 0)
-append one JSON line per call to `<config>/claude-events.jsonl`. `[claude] integration_panel =
-false` hides the panel.
 
 ## Architecture
 
 ```
 src/
-  main.cpp                 EditorApp().run()
-  app/                     EditorApp (owns Raven, the window, the modules), Layout (panels,
-                           responsive widths), StatusBar, Session, Module (base class)
-  core/                    Raven helpers (post_ui, run_async, RAII Timer), CommandRegistry,
-                           Config (editor.toml), Process (pipes; POSIX / Win32), files, ui_kit
-  editor/                  Document (wraps a Raven TextEditor), DocumentManager (tabs, panes),
-                           Keymap + KeymapLayer (Vim, Emacs), languages
-  workspace/               Workspace (folder, async file index, recents), Explorer (tree)
-  features/                Outline, FindWidget, GlobalSearch, Palette
-  git/ lsp/ debug/         Git Studio, language servers, debugger
-  terminal/ claude/        embedded terminal, Claude Code sessions
-ui/
-  workspace.xml            the window (Raven XML), regions named for the modules
-  themes/obsidian_glass.xml
-  icons/*.svg, fonts/
+  main.cpp       EditorApp().run(), or `--mcp`: the MCP server
+  app/           EditorApp (Raven, the window, the modules), Layout, Settings, StatusBar,
+                 Session, EditorBridge (the IPC server the MCP server talks to)
+  core/          Raven helpers (post_ui, run_async, Timer), CommandRegistry, Config, Process,
+                 files, IPC (Unix socket / named pipe), file watcher
+  editor/        Document (a Raven TextEditor), DocumentManager (tabs, panes), keymaps, languages
+  workspace/     Workspace (places, async index), Explorer, file looks
+  claude/        sessions, stream-json protocol, chat view, activity, AI CHANGES, Builds,
+                 attachments, image previews, question dialog
+  team/          teammates, Claude Code config discovery, Maestro's prompt, mascots, presence
+  run/           Run targets (Compose, Go, Spring Boot, [[run]]) and their logs
+  mcp/           the MCP server (JSON-RPC over stdio)
+  git/ lsp/ debug/ terminal/ panels/ features/
+ui/              workspace.xml, panels/*.xml, themes, icons (and mascots), fonts — compiled in
+patches/raven/   the editor's patches to Raven, applied at configure time
 ```
 
-- **Object-oriented modules.** Every feature is a `Module` subclass created and owned by
-  `EditorApp`; modules reach each other through it (`app_.docs()`, `app_.git()`...).
-  `init()` registers commands; `shutdown()` stops threads and child processes.
-- **One command path.** Every operation is a command: an id (also the name of a Raven
-  action, so XML buttons and menu items fire it), a title for the palette and default keys.
+- **Modules.** Every feature is a `Module` owned by `EditorApp`; modules reach each other
+  through it. `init()` registers commands; `shutdown()` stops threads and child processes.
+- **One command path.** Every operation is a command: an id (also a Raven action, so XML
+  buttons fire it), a title for the palette and default keys.
 - **Event-driven loop.** `Rwait_frame(-1)` sleeps until input, a timer or a posted task;
-  nothing polls per frame. The only per-frame work is reading the cursor position.
-- **Worker threads.** The file index, search in files, git, language servers and the
-  terminal run off the UI thread and hand results back with `post_ui` (Raven's
-  `Rtask_post`). Typing-driven work (outline, LSP sync) is debounced with `Timer`.
-- **Layout.** Every panel sits in a splitter and can be resized; on narrow windows the
-  outline folds first (below 1180 px), then the sidebar (below 760 px).
+  animations run on one timer and only while something is active.
+- **Worker threads.** Index, search, git, language servers, Claude's streams and the terminal
+  run off the UI thread and post results back with `post_ui`.
 
 ## Tests
 
 ```sh
 cmake -S . -B build -DEDITOR_BUILD_TESTS=ON && cmake --build build
-ctest --test-dir build -LE gpu     # unit tests (no window): keys, editor.toml, files, processes
+ctest --test-dir build -LE gpu     # unit tests and the MCP tests (no window)
 ctest --test-dir build -L gpu      # paste stress test (needs a Vulkan driver)
-scripts/stress_editor.sh build/custom_editor 10000 100000 1000000
 ```
 
-`perf_paste` pastes 10k, 100k and 1M characters of C (clipboard + `Mod+V`, and
-`Rtext_editor_insert_text`), then renders frames, scrolls to the end and types 200
-characters one by one, with vsync off. It fails when the paste or the CPU work of any
-frame takes more than 33 ms for 10k or 100k characters. Results on an Apple Silicon Mac
-(MoltenVK; the wall clock includes the wait for the display, which MoltenVK keeps):
-
-| Characters | Paste | Worst frame CPU after paste | Typing, median frame |
-|---|---|---|---|
-| 10k | 1.6 ms | 5.2 ms | 3.9 ms |
-| 100k | 17.5 ms (incl. first frame) | 1.3 ms | 2.8 ms |
-| 1M | 7.5 ms | 0.9 ms | 2.6 ms |
+The editor also runs headless for screenshots and UI tests: `EDITOR_FRAMES=N` renders N frames
+and exits, `EDITOR_CAPTURE=shot.ppm` saves the last one, and `EDITOR_RUN="cmd.id,wait,type:x,key:Enter"`
+drives it with commands, typing and keys. `EDITOR_PROFILE=1` prints timings.
 
 ## CI
 
-`.github/workflows/build.yml` builds Windows (MSVC x64), macOS (arm64 `.app` with
-MoltenVK) and Linux (GCC 13), runs the unit tests and uploads the packages; a `v*` tag
-publishes them as a release.
-
-## Layout reference
-
-`layout/` holds the screens the interface follows (HTML + screenshots) and the design
-system ([`layout/obsidian_glass/DESIGN.md`](layout/obsidian_glass/DESIGN.md)): the
-workspace with the file tree, quick open, find / replace, search in files, command
-palette, debugger, Git conflict resolver.
+`.github/workflows/build.yml` builds Windows (MSVC x64), macOS (arm64 `.app` with MoltenVK)
+and Linux (GCC 13) and runs the tests; `.github/workflows/windows.yml` builds the single
+`custom_editor.exe`. A `v*` tag publishes the packages as a release.
 
 ## Bundled fonts
 
 - Fira Code (`ui/fonts/FiraCode-Regular.ttf`), SIL Open Font License: the code font.
 - Twemoji Mozilla v0.7.0 (`ui/fonts/Twemoji.Mozilla.ttf`): color emoji (COLR) on every
-  platform, so emoji in Claude's answers and in code show in color (macOS's Apple Color
-  Emoji is made of bitmaps Raven does not draw). Emoji graphics by Twitter, Inc and other
-  contributors, [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/); font build by
-  Mozilla, Apache 2.0. See `ui/fonts/Twemoji-LICENSE.txt`.
+  platform. Emoji graphics by Twitter, Inc and other contributors,
+  [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/); font build by Mozilla, Apache 2.0.
+  See `ui/fonts/Twemoji-LICENSE.txt`.
