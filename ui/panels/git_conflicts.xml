@@ -1,49 +1,44 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Three-pane merge resolver (src/git/conflict_view.cpp), layout/git_diff_conflict_resolver:
-  ours | result | theirs, side by side in a splitter (each pane can be resized).
-  The side panes are painted by LinePanes put in "conflict.ours.host" / "conflict.theirs.host";
-  the result is an editable TextEditor.
-  Keys: F7 / Shift+F7 next / previous conflict, Alt+Left take ours, Alt+Right take theirs,
-  Alt+Down take both, Mod+S save and stage. In the side panes: » takes that side, × ignores it.
+  The 3-way merge window (src/git/conflict_view.cpp), IntelliJ's layout:
+  yours (read-only) | result (editable) | theirs (read-only), three panes side by side.
+  Between them, gutters painted by hand: line numbers, the actions of each change
+  (✕ » on the left, « ✕ on the right), the bands linking each change to its place in
+  the result, the magic wand of a conflict that merges by itself. At the edges, the
+  map of the changes. Keys: F7 / Shift+F7 next / previous change, Mod+S apply.
 -->
 <VBox Name="conflict.root" Spacing="0">
-	<HBox Spacing="6" Slot.Padding="10,6,10,6">
-		<Label Name="conflict.title" TextSize="14" Slot.VAlign="Center">Merge</Label>
-		<Border Class="chip" Padding="6,1" Slot.VAlign="Center">
-			<Label Name="conflict.progress" FontSize="10" Class="t-amber">0 / 0 resolved</Label>
-		</Border>
-		<Label Name="conflict.position" Class="muted" Slot.VAlign="Center"/>
+	<HBox Spacing="4" Slot.Padding="8,6,10,6">
+		<Button Style="Flat" OnClicked="merge.prev" Tooltip="Previous change (Shift+F7)">↑</Button>
+		<Button Style="Flat" OnClicked="merge.next" Tooltip="Next change (F7)">↓</Button>
+		<Button Name="conflict.words" Style="Flat" OnClicked="merge.highlight" Tooltip="What to emphasize inside changed lines: words, whole lines or nothing">Highlight words ▾</Button>
+		<Label Class="dim" Slot.VAlign="Center" Slot.Padding="10,0,2,0">Apply non-conflicting changes:</Label>
+		<Button Style="Flat" OnClicked="merge.apply_left" Tooltip="Every change of yours that conflicts with nothing">⇉ Left</Button>
+		<Button Style="Flat" OnClicked="merge.apply_all" Tooltip="Every change of both sides that conflicts with nothing">All</Button>
+		<Button Style="Flat" OnClicked="merge.apply_right" Tooltip="Every change of theirs that conflicts with nothing">Right ⇇</Button>
+		<Button Style="Flat" OnClicked="merge.resolve_simple" Tooltip="Merge the conflicts whose sides changed different parts of the lines (the magic wand)">✦ Resolve simple conflicts</Button>
 		<Spacer Slot.Fill="1"/>
-		<Button Style="Flat" OnClicked="merge.prev" Tooltip="Previous conflict (Shift+F7)">Prev</Button>
-		<Button Style="Flat" OnClicked="merge.next" Tooltip="Next conflict (F7)">Next</Button>
-		<Button Style="Flat" OnClicked="merge.use_ours_file" Tooltip="Take the whole file from our side (git checkout --ours) and stage it">Use Ours File</Button>
-		<Button Style="Flat" OnClicked="merge.use_theirs_file" Tooltip="Take the whole file from their side (git checkout --theirs) and stage it">Use Theirs File</Button>
-		<Button Style="Primary" OnClicked="merge.save" Tooltip="Write the result and stage it (Mod+S)">Save &amp; Stage</Button>
+		<Label Name="conflict.counter" Slot.VAlign="Center">0 changes</Label>
 	</HBox>
-	<Splitter Name="conflict.split" Slot.Fill="1" MinPaneSize="140">
-		<VBox Slot.Fill="1" Spacing="0">
-			<HBox Spacing="6" Slot.Padding="10,4,6,4">
-				<Label Name="conflict.ours.label" Class="t-cyan" Slot.VAlign="Center" Slot.Fill="1">Ours</Label>
-				<Button Style="Flat" OnClicked="merge.accept_all_ours" Tooltip="Take our side for every conflict left">Take All</Button>
-			</HBox>
-			<VBox Name="conflict.ours.host" Slot.Fill="1"/>
-		</VBox>
-		<VBox Slot.Fill="1.2" Spacing="0">
-			<HBox Spacing="4" Slot.Padding="10,4,6,4">
-				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">RESULT</Label>
-				<Button Style="Flat" OnClicked="merge.accept_ours" Tooltip="Take ours for this conflict (Alt+Left)">Ours</Button>
-				<Button Style="Flat" OnClicked="merge.accept_both" Tooltip="Take ours, then theirs below (Alt+Down)">Both</Button>
-				<Button Style="Flat" OnClicked="merge.accept_theirs" Tooltip="Take theirs for this conflict (Alt+Right)">Theirs</Button>
-			</HBox>
-			<TextEditor Name="conflict.result" LineNumbers="true" Slot.Fill="1"/>
-		</VBox>
-		<VBox Slot.Fill="1" Spacing="0">
-			<HBox Spacing="6" Slot.Padding="10,4,6,4">
-				<Label Name="conflict.theirs.label" Class="t-violet" Slot.VAlign="Center" Slot.Fill="1">Theirs</Label>
-				<Button Style="Flat" OnClicked="merge.accept_all_theirs" Tooltip="Take their side for every conflict left">Take All</Button>
-			</HBox>
-			<VBox Name="conflict.theirs.host" Slot.Fill="1"/>
-		</VBox>
-	</Splitter>
+	<HBox Spacing="0" Slot.Padding="0,0,0,4">
+		<Label Name="conflict.ours.label" Class="t-cyan" Wrap="false" Slot.Fill="1" Slot.Padding="16,0,0,0">Yours (read-only)</Label>
+		<Label Name="conflict.title" Wrap="false" Slot.Fill="1.2" Slot.Padding="110,0,0,0">Result</Label>
+		<Label Name="conflict.theirs.label" Class="t-violet" Wrap="false" Slot.Fill="1" Slot.Padding="0,0,16,0">Changes from theirs (read-only)</Label>
+	</HBox>
+	<HBox Name="conflict.body" Spacing="0" Slot.Fill="1">
+		<VBox Name="conflict.map.left" Width="10"/>
+		<VBox Name="conflict.ours.host" Slot.Fill="1"/>
+		<VBox Name="conflict.gutter.left" Width="132"/>
+		<TextEditor Name="conflict.result" LineNumbers="false" Slot.Fill="1.2"/>
+		<VBox Name="conflict.gutter.right" Width="132"/>
+		<VBox Name="conflict.theirs.host" Slot.Fill="1"/>
+		<VBox Name="conflict.map.right" Width="10"/>
+	</HBox>
+	<HBox Spacing="8" Slot.Padding="10,8,10,8">
+		<Button Style="Flat" OnClicked="merge.accept_left_file" Tooltip="The whole file as yours (every change of theirs left out)">Accept Left</Button>
+		<Button Style="Flat" OnClicked="merge.accept_right_file" Tooltip="The whole file as theirs">Accept Right</Button>
+		<Label Name="conflict.position" Class="dim" Slot.VAlign="Center" Slot.Fill="1" Slot.Padding="10,0"/>
+		<Button Style="Primary" OnClicked="merge.save" Tooltip="Write the result and mark the file resolved (git add) (Mod+S)">Apply</Button>
+		<Button Style="Flat" OnClicked="merge.cancel" Tooltip="Close without changing the file">Cancel</Button>
+	</HBox>
 </VBox>

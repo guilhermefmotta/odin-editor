@@ -26,6 +26,7 @@ namespace fs = std::filesystem;
 class GitStudio;
 class DiffView;
 class ConflictView;
+class ConflictList;
 class GitHistory;
 class GitBlame;
 class ChangeGutter;
@@ -82,6 +83,8 @@ public:
 
 	void open_diff(const std::string& path, bool staged, bool untracked);
 	void open_conflicts(const std::string& path);
+	// the list of conflicted files (Accept Yours / Theirs, Merge…)
+	void show_conflicts();
 	void blame_current_line();
 
 	fs::path absolute(const std::string& repo_path) const { return root_ / fs::path(repo_path); }
@@ -135,6 +138,7 @@ private:
 	std::unique_ptr<GitBlame> blame_;
 	std::unique_ptr<ChangeGutter> gutter_;
 	std::unique_ptr<ConflictView> conflicts_;
+	std::unique_ptr<ConflictList> conflict_list_;
 };
 
 } // namespace ed

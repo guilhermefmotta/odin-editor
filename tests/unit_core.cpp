@@ -8,6 +8,7 @@
 #include "core/toml_edit.hpp"
 #include "core/process.hpp"
 #include "git/git_model.hpp"
+#include "git/merge3.hpp"
 #include "claude/agent_protocol.hpp"
 #include "claude/attachments.hpp"
 #include "claude/ai_changes.hpp"
@@ -217,6 +218,75 @@ void test_json() {
 }
 
 // history graph lanes, stash / tag lists, whole-file blame
+void test_merge3() {
+	using namespace ed::merge3;
+	// diff: kept lines, then hunks
+	const auto h = diff_lines({ "a", "b", "c", "d" }, { "a", "x", "c", "d", "e" });
+	CHECK(h.size() == 2 && h[0].b.start == 1 && h[0].b.end == 2 && h[0].s.start == 1 && h[0].s.end == 2);
+	CHECK(h.size() == 2 && h[1].b.start == 4 && h[1].b.end == 4 && h[1].s.start == 4 && h[1].s.end == 5);
+	CHECK(diff_lines({ "a" }, { "a" }).empty());
+	// base: 1..9; ours changes 2 and deletes 9; theirs changes 2 differently, adds after 5, same change on 7
+	const std::string base = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
+	const std::string ours = "1\nOURS2\n3\n4\n5\n6\nSAME7\n8\n";
+	const std::string theirs = "1\nTHEIRS2\n3\n4\n5\nNEW\n6\nSAME7\n8\n9\n";
+	Merge m;
+	m.init(base, ours, theirs);
+	CHECK(m.result_text() == base); // the result starts as the base
+	const auto& c = m.chunks();
+	CHECK(m.count() == 4);
+	if (m.count() == 4) {
+		CHECK(c[0].kind == Kind::Conflict && c[0].base.start == 1 && c[0].base.end == 2);
+		CHECK(c[1].kind == Kind::Added && c[1].side(Side::Ours) == State::None && c[1].side(Side::Theirs) == State::Pending);
+		CHECK(c[2].kind == Kind::Modified && c[2].same);
+		CHECK(c[3].kind == Kind::Deleted && c[3].side(Side::Ours) == State::Pending);
+		CHECK(m.unresolved() == 4 && m.unresolved_conflicts() == 1);
+		// apply non-conflicting from both sides
+		CHECK(m.apply_non_conflicting(true, Side::Ours) == 3);
+		CHECK(m.result_text() == "1\n2\n3\n4\n5\nNEW\n6\nSAME7\n8\n");
+		CHECK(m.unresolved() == 1);
+		// conflict: theirs, then ours appended (both)
+		CHECK(m.apply(0, Side::Theirs) && m.apply(0, Side::Ours));
+		CHECK(m.result_text() == "1\nTHEIRS2\nOURS2\n3\n4\n5\nNEW\n6\nSAME7\n8\n");
+		CHECK(m.unresolved() == 0 && !m.apply(0, Side::Ours));
+		auto changes = m.take_changes();
+		CHECK(changes.size() == 5 && m.take_changes().empty());
+	}
+	// ignore both sides of a conflict: the base stays, resolved
+	Merge ig;
+	ig.init("a\nb\nc\n", "a\nB1\nc\n", "a\nB2\nc\n");
+	CHECK(ig.count() == 1 && ig.ignore(0, Side::Ours) && ig.unresolved() == 1 && ig.ignore(0, Side::Theirs) && ig.unresolved() == 0);
+	CHECK(ig.result_text() == "a\nb\nc\n");
+	// simple conflicts: different parts of the same line
+	Merge sm;
+	sm.init("x = f(a, b)\nend\n", "x = g(a, b)\nend\n", "x = f(a, c)\nend\n");
+	CHECK(sm.count() == 1 && sm.unresolved_conflicts() == 1 && sm.resolve_simple() == 1);
+	CHECK(sm.result_text() == "x = g(a, c)\nend\n" && sm.unresolved() == 0);
+	std::string out;
+	CHECK(!merge_words("abc", "aXc", "aYc", out));
+	CHECK(merge_words("return 10", "return 10", "return 50", out) && out == "return 50");
+	// a manual edit inside a chunk resolves it; edits elsewhere move the chunks after
+	Merge ed;
+	ed.init("1\n2\n3\n4\n5\n", "1\nA\n3\n4\n5\n", "1\nB\n3\n4\nE\n");
+	CHECK(ed.count() == 2);
+	ed.sync_to("0\n1\n2\n3\n4\n5\n"); // a line added on top
+	CHECK(ed.chunks()[0].result.start == 2 && ed.chunks()[1].result.start == 5 && ed.unresolved() == 2);
+	ed.sync_to("0\n1\nmine\n3\n4\n5\n"); // the conflict edited by hand
+	CHECK(ed.chunks()[0].edited && ed.unresolved() == 1 && ed.chunks()[1].result.start == 5);
+	// accept a whole side
+	Merge all;
+	all.init(base, ours, theirs);
+	all.accept_file(Side::Theirs);
+	CHECK(all.result_text() == theirs && all.unresolved() == 0);
+	// CRLF and no final newline are kept apart
+	Merge cr;
+	cr.init("a\r\nb", "a\r\nB", "a\r\nb");
+	CHECK(cr.crlf() && !cr.final_newline() && cr.count() == 1 && cr.chunks()[0].kind == Kind::Modified);
+	// add/add: an empty base
+	Merge aa;
+	aa.init("", "feature config\n", "develop config\n");
+	CHECK(aa.count() == 1 && aa.chunks()[0].conflict() && aa.result_text().empty());
+}
+
 void test_git_conflicts() {
 	using namespace ed::gitmodel;
 	// porcelain v2: unmerged entries ("u XY sub m1 m2 m3 mW h1 h2 h3 path") and their kinds
@@ -2017,6 +2087,7 @@ int main() {
 	test_json();
 	test_git_model();
 	test_git_conflicts();
+	test_merge3();
 	test_agent_protocol();
 	test_attachments(dir);
 	test_workspace(dir);

@@ -18,7 +18,8 @@ namespace ed {
 
 class LinePane final : public FindTarget {
 public:
-	enum class Tint : uint8_t { None, Added, Removed, Hunk, Header, Ours, Theirs, Resolved, Muted };
+	// Merge*: the change blocks of a 3-way merge (conflict, modified, added, deleted)
+	enum class Tint : uint8_t { None, Added, Removed, Hunk, Header, Ours, Theirs, Resolved, Muted, MergeConflict, MergeModified, MergeAdded, MergeDeleted };
 
 	struct Row {
 		std::string text;            // tabs already expanded
@@ -78,6 +79,7 @@ public:
 	// scrolls so the row is in view; `place` 0..1 puts it at that height of the view
 	void reveal(int row, float place = -1.0f);
 	float top() const { return scroll_y_ / line_h_; } // first visible row, fractional
+	float line_height() const { return line_h_; }
 	void set_top(float row);
 	std::string selected_text() const;
 

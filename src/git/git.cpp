@@ -377,6 +377,11 @@ std::string Git::next_conflict(const std::string& path) const {
 }
 
 void Git::resolve(const std::string& path) {
+	// no file named: the list of them (IntelliJ's Conflicts dialog)
+	if (path.empty() && !next_conflict({}).empty()) {
+		show_conflicts();
+		return;
+	}
 	const std::string target = !path.empty() ? path : next_conflict({});
 	if (target.empty()) {
 		if (op_.active()) app_.status("No conflict left: {} can continue (Git Studio › Continue).", gitmodel::operation_verb(op_.kind));
@@ -433,6 +438,7 @@ void Git::update_operation_ui() {
 		if (!line.empty()) Rbutton_set_text(item, ("\xE2\x9A\xA0 " + line).c_str());
 	}
 	if (studio_) studio_->set_operation(line, op_, conflicts);
+	if (conflict_list_ && conflict_list_->visible()) conflict_list_->refresh();
 	// once per operation with conflicts: a toast where the user is
 	const std::string key = files::generic(root_) + "|" + gitmodel::operation_verb(op_.kind) + "|" + op_.head_sha + "|" + std::to_string(op_.step);
 	if (conflicts > 0 && key != toasted_) {
@@ -469,6 +475,12 @@ void Git::open_diff(const std::string& path, bool staged, bool untracked) { diff
 
 void Git::open_conflicts(const std::string& path) { conflicts_->open(path); }
 
+void Git::show_conflicts() {
+	ModalPanel& studio = app_.layout().panel(ToolPanel::Git);
+	if (studio.visible() && !studio.pinned()) studio.close();
+	if (conflict_list_) conflict_list_->open();
+}
+
 std::string Git::repo_relative_of_current(int* line) const {
 	Document* doc = app_.docs().current();
 	if (!doc || doc->untitled() || root_.empty()) return {};
@@ -500,6 +512,7 @@ void Git::init() {
 	studio_ = std::make_unique<GitStudio>(app_, *this);
 	diffs_ = std::make_unique<DiffView>(app_, *this);
 	conflicts_ = std::make_unique<ConflictView>(app_, *this);
+	conflict_list_ = std::make_unique<ConflictList>(app_, *this, *conflicts_);
 	history_ = std::make_unique<GitHistory>(app_, *this);
 	blame_ = std::make_unique<GitBlame>(app_, *this);
 	gutter_ = std::make_unique<ChangeGutter>(app_, *this);
@@ -534,6 +547,11 @@ void Git::init() {
 	c.add("git.merge_continue", "Git: Continue Merge / Rebase / Cherry-pick", "", [this] { operation_continue(); }, repo);
 	c.add("git.merge_abort", "Git: Abort Merge / Rebase / Cherry-pick", "", [this] { operation_abort(); }, repo);
 	c.add("git.resolve", "Git: Resolve Conflicts...", "", [this] { resolve(); }, repo);
+	c.add("git.merge_next", "Git: Merge the Next Conflicted File...", "", [this] {
+		const std::string next = next_conflict({});
+		if (next.empty()) app_.status("No conflict to resolve.");
+		else open_conflicts(next);
+	}, repo);
 	c.add("git.ask_claude", "Git: Ask Claude to Resolve the Conflicts", "", [this] { ask_claude(); }, repo);
 	c.add("git.diff_file", "Git: Diff Current File", "", [this] {
 		const std::string path = repo_relative_of_current(nullptr);

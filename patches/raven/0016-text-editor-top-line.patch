@@ -1,0 +1,109 @@
+From: guilhermefmotta
+Subject: text editor: the scroll as lines, and a background color per line
+
+Rtext_editor_get_top_line / set_top_line: panes beside an editor line up with its lines;
+Rtext_editor_set_line_backgrounds: the change blocks of a 3-way merge in the result.
+---
+--- a/include/raven/raven_text_editor.h
++++ b/include/raven/raven_text_editor.h
+@@ -210,6 +210,21 @@
+ 
+ 	/** @brief Scrolls so that a line is visible. */
+ 	RAVEN_API void Rtext_editor_scroll_to_line(Rid editor, int line);
++	/**
++	 * @brief The vertical scroll as lines: the (fractional) line at the top of
++	 * the text area, the height of a line and the top of the text area in the
++	 * widget, so that panes beside the editor can line up with its lines
++	 * (without word wrap, line n is at text_top + (n - top_line) * line_height).
++	 */
++	RAVEN_API float Rtext_editor_get_top_line(Rid editor, float* line_height, float* text_top);
++	/** @brief Scrolls so that the (fractional) line `line` is at the top. */
++	RAVEN_API void Rtext_editor_set_top_line(Rid editor, float line);
++	/**
++	 * @brief A color per line painted behind it from edge to edge (the change
++	 * blocks of a merge), 0xRRGGBBAA, 0 none. They do not follow edits: set
++	 * them again when the text changes. NULL or a count of 0 removes them.
++	 */
++	RAVEN_API void Rtext_editor_set_line_backgrounds(Rid editor, const uint32_t* colors, int count);
+ 
+ 	/* ---- history ---- */
+ 
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -116,6 +116,10 @@
+ 	uint32_t sem_cap;
+ 	/** A range drawn as a link (Rtext_editor_set_link): Ctrl/Cmd + hover; line < 0 for none. */
+ 	int link_line, link_from, link_to;
++	/** A color per line painted behind it from edge to edge (Rtext_editor_set_line_backgrounds): 0xRRGGBBAA. */
++	uint32_t* line_bgs;
++	uint32_t line_bg_count;
++	uint32_t line_bg_cap;
+ 	/** Ranges painted behind the text (search results), sorted by line (Rtext_editor_set_highlights). */
+ 	struct { int line, from, to; } *highlights;
+ 	uint32_t highlight_count;
+@@ -1204,6 +1208,12 @@
+ 		l = &ed->lines[line];
+ 		y = m.area.y + (float)row * m.line_height - scroll_y;
+ 
++		/* a background of its own (a merge's change blocks) */
++		if ((uint32_t)line < ed->line_bg_count && (ed->line_bgs[line] & 0xFFu)) {
++			uint32_t c = ed->line_bgs[line];
++			rvn_paint_rect(painter, rvn_rect(m.gutter, y, rect.w - m.gutter, m.line_height),
++				rvn_rgba((float)((c >> 24) & 0xFF) / 255.0f, (float)((c >> 16) & 0xFF) / 255.0f, (float)((c >> 8) & 0xFF) / 255.0f, (float)(c & 0xFF) / 255.0f));
++		}
+ 		/* the line of the caret, lightly marked */
+ 		if (focused && !has_selection && line == ed->caret.line && !ed->read_only) {
+ 			rvn_paint_rect(painter, rvn_rect(m.gutter + 1.0f, y, rect.w - m.gutter - 2.0f, m.line_height),
+@@ -2629,6 +2639,7 @@
+ 	rvn_free(ed->line_marks);
+ 	rvn_free(ed->sem);
+ 	rvn_free(ed->highlights);
++	rvn_free(ed->line_bgs);
+ 	if (ed->complete) rvn_widget_destroy(ed->complete);
+ }
+ 
+@@ -2876,6 +2887,26 @@
+ 	point = rvn_ed_pos_point(ed, &m, rvn_ed_clamp(ed, rvn_ed_pos(line, 0)));
+ 	/* a third of the way down: the lines before it give some context */
+ 	rvn_scrollbar_set(&ed->vbar, point.y - ed->vbar.viewport * 0.33f);
++	rvn_widget_invalidate_paint(widget);
++}
++
++float Rtext_editor_get_top_line(Rid id, float* line_height, float* text_top) {
++	rvn_ed_metrics_t m;
++	RVN_EDITOR(ed, id, 0.0f);
++	rvn_ed_metrics(ed, &m);
++	if (line_height) *line_height = m.line_height;
++	if (text_top) *text_top = m.area.y;
++	return m.line_height > 0.0f ? ed->vbar.offset / m.line_height : 0.0f;
++}
++
++void Rtext_editor_set_top_line(Rid id, float line) {
++	rvn_ed_metrics_t m;
++	RVN_EDITOR_VOID(ed, id);
++	if (widget->window && widget->window->needs_layout) rvn_window_layout(widget->window);
++	rvn_ed_metrics(ed, &m);
++	rvn_ed_update_rows(ed, &m);
++	rvn_ed_update_bars(ed, &m);
++	rvn_scrollbar_set(&ed->vbar, line * m.line_height);
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 
+@@ -3104,6 +3135,17 @@
+ 		ed->highlight_count = (uint32_t)count;
+ 	}
+ 	ed->highlight_color = rvn_rgba(r, g, b, a);
++	rvn_widget_invalidate_paint(widget);
++}
++
++void Rtext_editor_set_line_backgrounds(Rid id, const uint32_t* colors, int count) {
++	RVN_EDITOR_VOID(ed, id);
++	ed->line_bg_count = 0;
++	if (colors && count > 0) {
++		RVN_ARRAY_RESERVE(ed->line_bgs, ed->line_bg_cap, (uint32_t)count);
++		memcpy(ed->line_bgs, colors, sizeof(uint32_t) * (size_t)count);
++		ed->line_bg_count = (uint32_t)count;
++	}
+ 	rvn_widget_invalidate_paint(widget);
+ }
+ 

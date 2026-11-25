@@ -40,6 +40,11 @@ TintLook look_of(LinePane::Tint tint) {
 	case T::Ours: return { fade(kCyan, 0.11f), fade(kCyan, 0.20f), fade(kCyan, 0.28f) };
 	case T::Theirs: return { fade(kViolet, 0.12f), fade(kViolet, 0.22f), fade(kViolet, 0.30f) };
 	case T::Resolved: return { fade(kGreen, 0.06f), fade(kGreen, 0.12f), {} };
+	// a 3-way merge's blocks (IntelliJ's colors, our palette): the row, its gutter, its changed words
+	case T::MergeConflict: return { Rgba{ 0.62f, 0.27f, 0.22f, 0.30f }, Rgba{ 0.62f, 0.27f, 0.22f, 0.40f }, Rgba{ 0.80f, 0.33f, 0.26f, 0.45f } };
+	case T::MergeModified: return { Rgba{ 0.30f, 0.48f, 0.82f, 0.24f }, Rgba{ 0.30f, 0.48f, 0.82f, 0.34f }, Rgba{ 0.36f, 0.56f, 0.95f, 0.42f } };
+	case T::MergeAdded: return { Rgba{ 0.30f, 0.60f, 0.35f, 0.24f }, Rgba{ 0.30f, 0.60f, 0.35f, 0.34f }, Rgba{ 0.36f, 0.72f, 0.42f, 0.42f } };
+	case T::MergeDeleted: return { Rgba{ 0.55f, 0.57f, 0.62f, 0.18f }, Rgba{ 0.55f, 0.57f, 0.62f, 0.26f }, {} };
 	case T::None:
 	case T::Muted: break;
 	}

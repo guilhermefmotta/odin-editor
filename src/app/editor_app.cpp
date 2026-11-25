@@ -229,6 +229,12 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
 			else if (command.starts_with("drop:")) claude_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
+			else if (command.starts_with("size:")) {
+				// size:w:h — the window's size (captures at other widths)
+				const std::string arg(command.substr(5));
+				const size_t c = arg.find(':');
+				if (c != std::string::npos) Rwindow_set_size(window_, std::stoi(arg.substr(0, c)), std::stoi(arg.substr(c + 1)));
+			}
 			else if (command.starts_with("osdrop:")) {
 				// osdrop:x:y:path — a drop from another application, through the window as the system sends it
 				const std::string arg(command.substr(7));
