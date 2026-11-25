@@ -177,6 +177,21 @@ bool integration_moved(const IntegrationState& state) {
 	return state.installed && state.version == kPluginVersion && state.exe != files::generic(files::executable_path());
 }
 
+namespace {
+std::function<std::vector<std::pair<std::string, std::string>>()> g_plugin_agents;
+} // namespace
+
+void set_plugin_agents(std::function<std::vector<std::pair<std::string, std::string>>()> provider) { g_plugin_agents = std::move(provider); }
+
+std::string plugin_agents_hash() {
+	if (!g_plugin_agents) return {};
+	uint64_t h = 1469598103934665603ull;
+	for (const auto& [name, text] : g_plugin_agents()) {
+		for (char c : name + "\n" + text) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+	}
+	return std::format("{:016x}", h).substr(0, 8);
+}
+
 bool write_plugin_files() {
 	const fs::path root = plugin_root();
 	const fs::path plugin = root / kPlugin;
@@ -190,7 +205,7 @@ bool write_plugin_files() {
 		kMarketplace, kPlugin, kPlugin);
 	const std::string manifest = std::format(
 		"{{\n  \"name\": \"{}\",\n  \"version\": \"{}\",\n  \"description\": \"Custom Editor: its MCP tools for Claude (review, status, questions) and the events of the Claude panel\"\n}}\n",
-		kPlugin, kPluginVersion);
+		kPlugin, plugin_agents_hash().empty() ? std::string(kPluginVersion) : std::string(kPluginVersion) + "+" + plugin_agents_hash());
 	auto entry = [](const char* event) {
 		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook_command(event)));
 	};
@@ -204,6 +219,13 @@ bool write_plugin_files() {
 	ok = files::write(plugin / "hooks" / "hooks.json", hooks) && ok;
 	ok = files::write(plugin / ".mcp.json", mcp_json(files::executable_path())) && ok;
 	ok = files::write(context_file(), context) && ok;
+	// the editor's teammates as the plugin's agents (the ones it no longer has go)
+	if (g_plugin_agents) {
+		const fs::path agents = plugin / "agents";
+		fs::remove_all(agents, error);
+		fs::create_directories(agents, error);
+		for (const auto& [name, text] : g_plugin_agents()) ok = files::write(agents / name, text) && ok;
+	}
 #ifdef _WIN32
 	ok = files::write(plugin / "hooks" / "event.ps1", hook_script()) && ok;
 	ok = files::write(plugin / "hooks" / "session-start.ps1", session_start_script()) && ok;
@@ -227,13 +249,14 @@ IntegrationState load_integration_state() {
 		state.version = (*v)["version"].as_string();
 		state.exe = (*v)["exe"].as_string();
 		state.attempted = (*v)["attempted"].as_string();
+		state.agents = (*v)["agents"].as_string();
 	}
 	return state;
 }
 
 void save_integration_state(const IntegrationState& state) {
 	files::write(state_file(), Json::object({ { "installed", state.installed }, { "offered", state.offered },
-								   { "marketplace_added", state.marketplace_added }, { "version", state.version }, { "exe", state.exe }, { "attempted", state.attempted } })
+								   { "marketplace_added", state.marketplace_added }, { "version", state.version }, { "exe", state.exe }, { "attempted", state.attempted }, { "agents", state.agents } })
 								   .dump() + "\n");
 }
 
@@ -264,6 +287,7 @@ bool install_integration(std::string& log) {
 	if (state.installed) {
 		state.version = kPluginVersion;
 		state.exe = files::generic(files::executable_path());
+		state.agents = plugin_agents_hash();
 	}
 	state.offered = true;
 	save_integration_state(state);

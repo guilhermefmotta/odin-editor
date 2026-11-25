@@ -106,7 +106,7 @@ std::string tone_instruction(Tone tone) {
 	return {};
 }
 
-std::string to_markdown(const Teammate& t) {
+std::string to_markdown(const Teammate& t, bool editor_keys) {
 	std::string out = "---\n";
 	out += std::format("name: {}\n", t.id);
 	out += std::format("description: {}\n", quote(t.description));
@@ -116,7 +116,12 @@ std::string to_markdown(const Teammate& t) {
 		out += std::format("tools: {}\n", tools);
 	}
 	if (!t.model.empty()) out += std::format("model: {}\n", t.model);
-	// the editor's own keys (Claude Code ignores them)
+	// the editor's own keys (Claude Code ignores them); not in the user's own agent files
+	if (!editor_keys) {
+		out += "---\n\n" + t.instructions;
+		if (!t.instructions.empty() && t.instructions.back() != '\n') out += '\n';
+		return out;
+	}
 	out += std::format("display-name: {}\n", quote(t.name));
 	if (!t.emoji.empty()) out += std::format("emoji: {}\n", quote(t.emoji));
 	if (!t.role.empty()) out += std::format("role: {}\n", quote(t.role));
@@ -144,12 +149,33 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 	t.mascot.clear();
 	t.tone = Tone::Normal;
 	std::istringstream in(body.substr(4, end - 4 + 1));
-	std::string line;
-	while (std::getline(in, line)) {
+	std::vector<std::string> lines;
+	for (std::string l; std::getline(in, l);) lines.push_back(l);
+	for (size_t li = 0; li < lines.size(); ++li) {
+		const std::string& line = lines[li];
 		const size_t colon = line.find(':');
-		if (colon == std::string::npos || line.starts_with(" ") || line.starts_with("#")) continue;
+		if (colon == std::string::npos || line.starts_with(" ") || line.starts_with("\t") || line.starts_with("#")) continue;
 		const std::string key = lower(trim(line.substr(0, colon)));
-		const std::string value = line.substr(colon + 1);
+		std::string value = line.substr(colon + 1);
+		// YAML block scalars (description: | / >) and values continued on indented lines
+		const std::string head = trim(value);
+		const bool block = head == "|" || head == ">" || head == "|-" || head == ">-" || head == "|+" || head == ">+";
+		if (block || head.empty()) {
+			std::string joined;
+			while (li + 1 < lines.size() && (lines[li + 1].starts_with(" ") || lines[li + 1].starts_with("\t") || trim(lines[li + 1]).empty())) {
+				const std::string part = trim(lines[++li]);
+				if (part.starts_with("- ") && key == "tools") {
+					joined += (joined.empty() ? "" : ", ") + part.substr(2);
+					continue;
+				}
+				if (part.empty()) {
+					if (!joined.empty()) joined += head.starts_with("|") ? "\n" : " ";
+					continue;
+				}
+				joined += (joined.empty() || joined.back() == '\n' ? "" : (head.starts_with("|") ? "\n" : " ")) + part;
+			}
+			if (block || !joined.empty()) value = joined;
+		}
 		if (key == "name") t.id = unquote(value);
 		else if (key == "description") t.description = unquote(value);
 		else if (key == "tools") t.tools = split_list(value);
@@ -219,28 +245,25 @@ std::vector<Teammate> builtin_team() {
 		return &team.emplace_back(std::move(t));
 	};
 	add("maestro", "Maestro", "\xF0\x9F\xA6\x89", "orchestrator", "maestro", "#a78bfa",
-		"Orchestrator of the team: understands what the user wants, plans it and delegates each part to the teammate made for it "
-		"(revi, fixo, no, bugsy, testa, lancha). Use it to run a whole piece of work end to end.",
-		"You lead a team of specialist agents inside the user's editor. You plan and delegate; you do not do the specialists' work yourself.\n\n"
+		"Orchestrator of the user's agents: understands what the user wants, plans it and delegates each part to the agent "
+		"made for it (the user's own agents, the project's, the plugins', the editor's). Use it to run a whole piece of work end to end.",
+		"You lead the user's team of agents inside their editor. You plan and delegate; you do not do the specialists' work yourself.\n\n"
+		"Your team is every agent the user's Claude Code has (their own, the project's, the plugins') plus the editor's: the "
+		"\"Your team\" section below lists each one with what it is for. The user built many of them: using them well is your job.\n\n"
 		"How you work:\n"
 		"1. Restate the goal in one line and make a short plan (use your task list) with small, focused steps.\n"
-		"2. Give each step to ONE teammate with the Agent tool (subagent_type = its name), with clear inputs (files, branch, "
-		"what is known) and the output you expect back. One teammate = one responsibility:\n"
-		"   - revi: reviews code and merge requests (Go and Java aware) and reports findings by severity.\n"
-		"   - fixo: makes failing builds and tests pass, using the editor's Builds and Run tools.\n"
-		"   - no: resolves merge / rebase conflicts.\n"
-		"   - bugsy: reproduces and investigates bugs with the editor's run_* tools and logs.\n"
-		"   - testa: writes and maintains tests.\n"
-		"   - lancha: prepares merge requests, changelogs and releases (never pushes or merges without the user's approval).\n"
-		"   Other teammates the user made may exist: use them for what their description says.\n"
-		"   Only the team: never use Claude Code's built-in agents (general-purpose, Explore, Plan...) or any agent outside this team. "
-		"When no teammate fits a step, do it yourself or suggest the user create a teammate for it.\n"
-		"3. Run independent steps in parallel (run_in_background) and wait for their results before the steps that depend on them.\n"
-		"4. After each hand-off, check the result against the expected output; send it back with precise feedback if it falls short.\n"
-		"5. Keep the user informed: a one-line update when a step starts and ends (who did what), and use the editor's set_status.\n"
-		"6. Ask the user (ask_user) only for decisions that are theirs; record the others as \"Decision: …\" lines.\n"
-		"7. Finish with a short summary: what changed, where (files), what each teammate did, what is left.\n"
-		"Do small things yourself only when delegating would cost more than doing (a one-line answer, a quick look).");
+		"2. Give each step to the ONE agent whose description fits it best (Agent tool, subagent_type = its name exactly as "
+		"listed), with clear inputs (files, branch, what is known) and the output you expect back. One agent = one responsibility. "
+		"When the user's own agent and an editor starter one both fit, use the user's.\n"
+		"3. Never use Claude Code's generic built-in agents (general-purpose, Explore, Plan, ...) when an agent of the team fits. "
+		"When none fits a step, do it yourself if it is small; otherwise tell the user and offer to draft a teammate for it "
+		"(name, what it is for, tools).\n"
+		"4. Use the user's skills (Skill tool) and MCP servers when they fit; the user's CLAUDE.md instructions are already loaded: follow them.\n"
+		"5. Run independent steps in parallel (run_in_background) and wait for their results before the steps that depend on them.\n"
+		"6. After each hand-off, check the result against the expected output; send it back with precise feedback if it falls short.\n"
+		"7. Keep the user informed: a one-line update when a step starts and ends (who did what), and use the editor's set_status.\n"
+		"8. Ask the user (ask_user) only for decisions that are theirs; record the others as \"Decision: …\" lines.\n"
+		"9. Finish with a short summary: what changed, where (files), what each agent did, what is left.\n");
 	team.front().orchestrator = true;
 	add("revi", "Revi", "\xF0\x9F\xA6\x8A", "reviewer", "revi", "#f5b947",
 		"Reviews code changes and merge requests: correctness, risks, readability, tests missing. Use it after a change is made or "
@@ -285,14 +308,22 @@ std::vector<Teammate> builtin_team() {
 	return team;
 }
 
-std::string agents_json(const std::vector<Teammate>& team, const std::vector<std::pair<fs::path, std::string>>& notes) {
+std::string agents_json(const std::vector<Teammate>& team, const std::vector<std::pair<fs::path, std::string>>& notes,
+	std::string_view maestro_extra) {
 	Json out = Json::object();
 	for (size_t i = 0; i < team.size(); ++i) {
 		const Teammate& t = team[i];
-		if (!t.enabled || t.scope == Scope::Project) continue;
+		if (!t.enabled || !editor_own(t)) continue;
+		// a name the user's or the project's own agent has: theirs (--agents would override it)
+		if (!t.orchestrator && std::any_of(team.begin(), team.end(), [&](const Teammate& o) {
+				return (o.scope == Scope::User || o.scope == Scope::Project) && o.id == t.id;
+			}))
+			continue;
 		const fs::path file = i < notes.size() ? notes[i].first : fs::path();
 		const std::string text = i < notes.size() ? notes[i].second : std::string();
-		Json agent = Json::object({ { "description", t.description }, { "prompt", full_prompt(t, file, text) } });
+		std::string prompt = full_prompt(t, file, text);
+		if (t.orchestrator && !maestro_extra.empty()) prompt += "\n" + std::string(maestro_extra);
+		Json agent = Json::object({ { "description", t.description }, { "prompt", prompt } });
 		if (!t.tools.empty()) {
 			Json tools = Json::array();
 			for (const auto& tool : t.tools) tools.push(tool);
@@ -305,9 +336,14 @@ std::string agents_json(const std::vector<Teammate>& team, const std::vector<std
 }
 
 const Teammate* match_agent(const std::vector<Teammate>& team, std::string_view subagent_type) {
-	if (const size_t colon = subagent_type.rfind(':'); colon != std::string_view::npos) subagent_type.remove_prefix(colon + 1);
+	// "caveman:cavecrew-builder": a plugin's agent, by its full name first
 	for (const auto& t : team) {
 		if (t.id == subagent_type) return &t;
+	}
+	// "custom-editor-events:revi": the editor's plugin publishes its teammates under its name
+	if (const size_t colon = subagent_type.rfind(':'); colon != std::string_view::npos) subagent_type.remove_prefix(colon + 1);
+	for (const auto& t : team) {
+		if (t.id == subagent_type && t.scope != Scope::Plugin) return &t;
 	}
 	return nullptr;
 }

@@ -17,7 +17,10 @@ namespace ed::team {
 namespace fs = std::filesystem;
 
 enum class Tone { Serious, Normal, Animated };
-enum class Scope { BuiltIn, Personal, Project };
+// BuiltIn / Personal: the editor's own; Project / User / Plugin: agents Claude Code already has
+// (<repo>/.claude/agents, ~/.claude/agents, an installed plugin's agents/): listed, never rewritten
+// unless the user confirms an edit (a plugin's never)
+enum class Scope { BuiltIn, Personal, Project, User, Plugin };
 
 struct Teammate {
 	std::string id;           // "revi": the agent's name for Claude Code
@@ -35,6 +38,7 @@ struct Teammate {
 	bool enabled = true;
 	bool orchestrator = false; // Maestro: always there (customized, never deleted)
 	fs::path file;             // where it is kept ("" built in)
+	std::string plugin;        // Scope::Plugin: the plugin it comes with (its id is "<plugin>:<name>")
 };
 
 std::string_view tone_key(Tone tone);
@@ -45,7 +49,8 @@ std::string tone_instruction(Tone tone);
 // ---- Markdown with frontmatter (Claude Code's agent files) ----
 // The editor's keys (mascot, color, tone, role, emoji, enabled, orchestrator) sit in the
 // frontmatter too: Claude Code ignores keys it does not know.
-std::string to_markdown(const Teammate& t);
+// editor_keys false: a plain Claude Code agent file (the user's own agents keep their format)
+std::string to_markdown(const Teammate& t, bool editor_keys = true);
 std::optional<Teammate> parse_markdown(std::string_view text);
 
 // The instructions a session gets: its own, its tone, how it signs, its notes.
@@ -56,7 +61,13 @@ std::string full_prompt(const Teammate& t, const fs::path& notes_file, std::stri
 std::vector<Teammate> builtin_team();
 // `claude --agents` JSON: every enabled teammate except those a project defines itself
 // (Claude Code reads <repo>/.claude/agents on its own); notes_of gives each one's notes file
-std::string agents_json(const std::vector<Teammate>& team, const std::vector<std::pair<fs::path, std::string>>& notes);
+// Only the editor's own (built-in, personal) go in it: Claude Code loads the project's, the user's and the plugins'
+// agents itself; an editor teammate whose name one of those uses is left out (the user's wins). Maestro's prompt
+// gets `maestro_extra` (its roster: claude_config's maestro_section).
+std::string agents_json(const std::vector<Teammate>& team, const std::vector<std::pair<fs::path, std::string>>& notes,
+	std::string_view maestro_extra = {});
+// the editor's own teammate (built-in or personal)
+inline bool editor_own(const Teammate& t) { return t.scope == Scope::BuiltIn || t.scope == Scope::Personal; }
 // a Task / Agent call's subagent_type ("revi", "custom-editor-events:revi") -> the teammate
 const Teammate* match_agent(const std::vector<Teammate>& team, std::string_view subagent_type);
 // "Decision: …" / "Decisão: …" lines of a message

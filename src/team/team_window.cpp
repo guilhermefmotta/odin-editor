@@ -33,6 +33,7 @@ enum Action {
 	kSave,
 	kCancel,
 	kDraft,
+	kStarter,
 };
 
 std::string esc(std::string_view text) {
@@ -65,6 +66,8 @@ const char* scope_name(team::Scope s) {
 	case team::Scope::BuiltIn: return "built-in";
 	case team::Scope::Personal: return "personal";
 	case team::Scope::Project: return "project";
+	case team::Scope::User: return "yours";
+	case team::Scope::Plugin: return "plugin";
 	}
 	return "";
 }
@@ -92,8 +95,11 @@ void TeamWindow::build_roster() {
 		<VBox Slot.Fill="3" Spacing="8">
 			<HBox Spacing="8">
 				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">YOUR TEAM</Label>
+				<Button Name="team.starter" Style="Flat" Tooltip="The editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha): on or off. Maestro always stays.">Starter pack</Button>
 				<Button Name="team.new" Style="Primary">New Teammate...</Button>
 			</HBox>
+			<TextInput Name="team.filter" Placeholder="Filter agents (name, what it does, where it comes from)..."/>
+			<Label Class="dim" Wrap="true">Every agent your Claude Code has (yours, the project's, your plugins') is on the team: Maestro orchestrates them all. Their files are never changed without asking.</Label>
 			<ScrollBox Slot.Fill="1"><VBox Name="team.cards" Spacing="6"/></ScrollBox>
 		</VBox>
 		<VBox Slot.Fill="2" Spacing="8">
@@ -120,6 +126,18 @@ void TeamWindow::build_roster() {
 	decisions_ = Rwidget_find(roster_, "team.decisions");
 	bindings_.push_back({ this, kNew, {} });
 	Rbutton_set_clicked_callback(Rwidget_find(roster_, "team.new"), &TeamWindow::on_click, &bindings_.back());
+	bindings_.push_back({ this, kStarter, {} });
+	starter_ = Rwidget_find(roster_, "team.starter");
+	Rbutton_set_clicked_callback(starter_, &TeamWindow::on_click, &bindings_.back());
+	filter_ = Rwidget_find(roster_, "team.filter");
+	if (filter_ != R_INVALID_ID)
+		Rtext_input_set_changed_callback(filter_, [](Rid, const char* text, void* user_data) {
+			auto* self = static_cast<TeamWindow*>(user_data);
+			self->filter_text_ = text ? text : "";
+			std::transform(self->filter_text_.begin(), self->filter_text_.end(), self->filter_text_.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			self->fill_roster();
+		}, this);
 }
 
 void TeamWindow::open() {
@@ -133,18 +151,41 @@ void TeamWindow::fill_roster() {
 	if (cards_ == R_INVALID_ID) return;
 	Team& team = team_;
 	Rwidget_clear_children(cards_);
-	// the bindings of the cards go with them (the New button's stays: the first)
-	while (bindings_.size() > 1) bindings_.pop_back();
+	// the bindings of the cards go with them (the New and Starter buttons' stay: the first two)
+	while (bindings_.size() > 2) bindings_.pop_back();
+	if (starter_ != R_INVALID_ID) Rbutton_set_text(starter_, team.starter_pack() ? "Starter pack: on" : "Starter pack: off");
+	// grouped by where they come from: Maestro and the editor's, then the user's, the project's, the plugins'
+	struct Group {
+		const char* title;
+		std::vector<const team::Teammate*> list;
+	};
+	Group groups[] = { { "MAESTRO AND THE EDITOR'S TEAMMATES", {} }, { "YOUR AGENTS \xC2\xB7 ~/.claude/agents", {} },
+		{ "THIS PROJECT'S AGENTS \xC2\xB7 .claude/agents", {} }, { "FROM YOUR PLUGINS", {} } };
 	for (const auto& t : team.members()) {
+		if (!filter_text_.empty()) {
+			std::string hay = t.id + " " + t.name + " " + t.role + " " + t.description + " " + scope_name(t.scope) + " " + t.plugin;
+			std::transform(hay.begin(), hay.end(), hay.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (hay.find(filter_text_) == std::string::npos) continue;
+		}
+		const size_t g = team::editor_own(t) ? 0 : t.scope == team::Scope::User ? 1 : t.scope == team::Scope::Project ? 2 : 3;
+		groups[g].list.push_back(&t);
+	}
+	for (const Group& group : groups) {
+		if (group.list.empty()) continue;
+		const std::string head = std::format(R"x(<Label Class="section" FontSize="11" Slot.Padding="2,8,0,2">{} ({})</Label>)x", esc(group.title), group.list.size());
+		if (const Rid h = Rwidget_create_from_xml(head.c_str(), head.size()); h != R_INVALID_ID) Rwidget_add_child(cards_, h);
+	for (const team::Teammate* tp : group.list) {
+		const team::Teammate& t = *tp;
 		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
 		const std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), t.model.empty() ? "default model" : t.model, tools,
 			scope_name(t.scope));
-		const bool removable = !t.file.empty() && !(t.orchestrator && t.scope == team::Scope::BuiltIn);
+		// only the editor's own go (or back to how they come); the user's, a project's or a plugin's agents are disabled instead
+		const bool removable = team::editor_own(t) && !t.file.empty() && !(t.orchestrator && t.scope == team::Scope::BuiltIn);
 		const std::string xml = std::format(
 			R"x(<Border Class="plate" Padding="8"><HBox Spacing="10" Opacity="{}">
 				<Image Name="c.img" Width="52" Height="52" Slot.VAlign="Top"/>
 				<VBox Spacing="2" Slot.Fill="1">
-					<HBox Spacing="6"><Label FontSize="14">{}{}</Label><Label Class="dim" Slot.VAlign="Center">{}</Label></HBox>
+					<HBox Spacing="6"><Label FontSize="14">{}{}</Label><Label Class="dim" Slot.VAlign="Center">{}</Label><Label Class="chip" FontSize="10" Slot.VAlign="Center">{}</Label></HBox>
 					<Label Class="dim" Wrap="true">{}</Label>
 					<Label Class="muted" FontSize="11">{}</Label>
 				</VBox>
@@ -155,7 +196,7 @@ void TeamWindow::fill_roster() {
 					<Button Name="c.remove" Style="Flat" Visibility="{}">{}</Button>
 				</VBox>
 			</HBox></Border>)x",
-			t.enabled ? "1" : "0.5", "", esc(t.name), esc(t.role), esc(cut(t.description, 180)), esc(meta),
+			t.enabled ? "1" : "0.5", "", esc(t.name), esc(t.role), esc(t.scope == team::Scope::Plugin ? std::string("plugin") : t.scope == team::Scope::User ? std::string("~/.claude") : std::string(scope_name(t.scope))), esc(cut(t.description, 180)), esc(meta),
 			t.orchestrator ? "Collapsed" : "Visible", t.enabled ? "Disable" : "Enable", removable ? "Visible" : "Collapsed",
 			t.scope == team::Scope::BuiltIn ? "Reset" : "Remove");
 		const Rid card = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -170,6 +211,7 @@ void TeamWindow::fill_roster() {
 		bind("c.dup", kDuplicate);
 		bind("c.toggle", kToggle);
 		bind("c.remove", kRemove);
+	}
 	}
 	// now: who works in the session in front, and the decisions its teammates wrote
 	Rwidget_clear_children(now_);
@@ -220,10 +262,11 @@ void TeamWindow::on_click(Rid, void* user_data) {
 			break;
 		case kToggle:
 			if (const team::Teammate* t = team.find(value)) {
-				team::Teammate copy = *t;
-				copy.enabled = !copy.enabled;
-				if (!team.save(copy, error)) self->app_.status("Team: {}", error);
+				if (!team.set_enabled(value, !t->enabled, error) && !error.empty()) self->app_.status("Team: {}", error);
 			}
+			break;
+		case kStarter:
+			team.set_starter_pack(!team.starter_pack());
 			break;
 		case kRemove:
 			if (const team::Teammate* t = team.find(value)) {
@@ -467,7 +510,24 @@ void TeamWindow::save_form() {
 	if (!editing_existing_ && team_.find(t.id)) t.id += "-2";
 	if (t.emoji.empty()) t.emoji = "\xE2\x9C\xA8";
 	std::string error;
-	if (!team_.save(t, error)) {
+	bool write_definition = true;
+	if (editing_existing_ && !team::editor_own(t)) {
+		const team::Teammate* before = team_.find(t.id);
+		const bool definition_changed = before && (before->description != t.description || before->instructions != t.instructions ||
+			before->tools != t.tools || before->model != t.model);
+		if (t.scope == team::Scope::Plugin) {
+			// a plugin's agent: its face and on/off only (Duplicate makes an editable copy)
+			if (definition_changed) app_.status("{} comes with the {} plugin: only its face was saved (Duplicate it to change what it does).", t.name, t.plugin);
+			write_definition = false;
+		} else if (definition_changed) {
+			write_definition = confirm(app_.window(), "Change the agent's file",
+				std::format("{} is your Claude Code agent ({}): Claude Code uses it everywhere, not only in the editor.\n\nChange that file too?", t.name,
+					files::generic(t.file)));
+		} else {
+			write_definition = false;
+		}
+	}
+	if (!team_.save(t, error, write_definition)) {
 		app_.status("Teammate: {}", error);
 		return;
 	}

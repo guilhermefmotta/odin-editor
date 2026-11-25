@@ -51,6 +51,8 @@ private:
 	Team& team_;
 	Rid overlay_ = R_INVALID_ID;
 	std::unique_ptr<ModalPanel> roster_modal_, form_modal_;
+	Rid starter_ = R_INVALID_ID, filter_ = R_INVALID_ID;
+	std::string filter_text_; // lower case
 	Rid roster_ = R_INVALID_ID, cards_ = R_INVALID_ID, now_ = R_INVALID_ID, decisions_ = R_INVALID_ID;
 	std::deque<Binding> bindings_, form_bindings_;
 

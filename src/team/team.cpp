@@ -4,7 +4,9 @@
 #include "claude/agent_protocol.hpp"
 #include "core/assets.hpp"
 #include "core/files.hpp"
+#include "core/json.hpp"
 #include "core/raven.hpp"
+#include "panels/claude_integration.hpp"
 #include "team/mascot_png.hpp"
 #include "team/team_window.hpp"
 #include "workspace/workspace.hpp"
@@ -57,11 +59,14 @@ Team::Team(EditorApp& app) : app_(app) {
 		const team::Teammate* t = self ? self->find(type) : nullptr;
 		return t ? t->name : std::string();
 	});
+	// the editor's plugin publishes the editor's own teammates (the terminal's claude has them too)
+	panels::set_plugin_agents([this] { return plugin_agents(); });
 	// another workspace: its projects' teammates
 	app_.workspace().on_changed([this](bool) { reload(); });
 }
 
 Team::~Team() {
+	panels::set_plugin_agents(nullptr);
 	claude::set_agent_namer(nullptr);
 	for (auto& [key, texture] : textures_) {
 		if (texture != R_INVALID_ID && Ris_initialized() && Rtexture_is_valid(texture)) Rtexture_destroy(texture);
@@ -88,18 +93,60 @@ void Team::reload() {
 			list.push_back(std::move(*t));
 		}
 	}
-	// the projects' (Claude Code reads them itself): listed, a face given
-	for (const WorkspaceRoot& root : app_.workspace().roots().list()) {
-		for (const fs::path& file : md_files(root.path / ".claude" / "agents")) {
-			std::string text;
-			if (!files::read(file, text)) continue;
-			auto t = team::parse_markdown(text);
-			if (!t) continue;
-			if (std::any_of(list.begin(), list.end(), [&](const team::Teammate& o) { return o.id == t->id; })) continue;
-			t->file = file;
-			t->scope = team::Scope::Project;
-			if (t->emoji.empty()) t->emoji = "\xE2\x9C\xA8";
-			list.push_back(std::move(*t));
+	// what the user's Claude Code has (their agents, the project's, the plugins'): listed with a face,
+	// their files untouched; Claude Code loads them itself
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
+	const fs::path home = files::home();
+	team::ClaudeSetup setup = team::discover(team::claude_dir(home), team::claude_json(home), roots);
+	skills_ = std::move(setup.skills);
+	mcp_servers_ = std::move(setup.mcp_servers);
+	discovery_stamp_ = discovery_stamp();
+	// the editor's sidecar: faces, tones and on/off of the agents it did not make, the starter pack
+	looks_.clear();
+	if (std::string text; files::read(personal_dir() / "looks.json", text)) {
+		if (const auto j = Json::parse(text)) {
+			starter_pack_ = !(*j)["starter_pack"].is_bool() || (*j)["starter_pack"].as_bool();
+			for (const auto& [id, v] : (*j)["agents"].members()) {
+				LookEntry e;
+				e.mascot = v["mascot"].as_string();
+				e.color = v["color"].as_string();
+				e.emoji = v["emoji"].as_string();
+				e.tone = v["tone"].as_string();
+				e.enabled = !v["enabled"].is_bool() || v["enabled"].as_bool();
+				looks_[id] = e;
+			}
+		}
+	}
+	std::vector<team::Look> taken;
+	for (const auto& t : list) taken.push_back({ t.mascot, t.color });
+	bool new_looks = false;
+	for (team::Teammate& t : setup.agents) {
+		// an agent the editor made in a project keeps the face in its file
+		const bool own_keys = t.scope == team::Scope::Project && !t.role.empty();
+		if (const auto it = looks_.find(t.id); it != looks_.end()) {
+			if (!it->second.mascot.empty() && team::mascot(it->second.mascot)) t.mascot = it->second.mascot;
+			if (team::parse_hex(it->second.color)) t.color = it->second.color;
+			if (!it->second.emoji.empty()) t.emoji = it->second.emoji;
+			if (!it->second.tone.empty()) t.tone = team::tone_from(it->second.tone);
+			t.enabled = it->second.enabled;
+		} else if (!own_keys) {
+			const team::Look look = team::assign_look(t.id, taken);
+			t.mascot = look.mascot;
+			t.color = look.color;
+			t.tone = team::Tone::Normal;
+			looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), true };
+			new_looks = true;
+		}
+		if (t.role.empty()) t.role = t.scope == team::Scope::User ? "your agent" : t.scope == team::Scope::Plugin ? "from " + t.plugin : "project agent";
+		taken.push_back({ t.mascot, t.color });
+		list.push_back(std::move(t));
+	}
+	if (new_looks) save_looks();
+	// the starter pack off: its specialists out of the roster (Maestro stays)
+	if (!starter_pack_) {
+		for (team::Teammate& t : list) {
+			if (t.scope == team::Scope::BuiltIn && !t.orchestrator) t.enabled = false;
 		}
 	}
 	members_ = std::move(list);
@@ -126,8 +173,21 @@ const team::Teammate& Team::who(std::string_view subagent_type) const {
 	return maestro();
 }
 
-bool Team::save(const team::Teammate& in, std::string& error) {
+bool Team::save(const team::Teammate& in, std::string& error, bool write_definition) {
 	team::Teammate t = in;
+	if (!team::editor_own(t) && !(t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end())) {
+		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a plugin's)
+		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled };
+		save_looks();
+		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
+			if (!files::write(t.file, team::to_markdown(t, false))) {
+				error = "cannot write " + files::generic(t.file);
+				return false;
+			}
+		}
+		reload();
+		return true;
+	}
 	if (t.id.empty()) t.id = team::make_id(t.name);
 	fs::path file;
 	if (t.scope == team::Scope::Project) {
@@ -206,16 +266,80 @@ bool Team::remember(const std::string& id, const std::string& text) {
 
 std::string Team::agents_file() {
 	const fs::path file = personal_dir() / "agents.json";
+	// an agent added or changed in ~/.claude/agents, a project or a plugin since: read again
+	if (discovery_stamp() != discovery_stamp_) reload();
 	if (agents_dirty_ || agents_path_.empty()) {
 		std::vector<std::pair<fs::path, std::string>> notes;
 		for (const auto& t : members_) notes.emplace_back(notes_file(t), this->notes(t));
 		std::error_code ec;
 		fs::create_directories(file.parent_path(), ec);
-		files::write(file, team::agents_json(members_, notes));
+		files::write(file, team::agents_json(members_, notes, maestro_roster()));
 		agents_dirty_ = false;
 		agents_path_ = files::generic(file);
 	}
 	return agents_path_;
+}
+
+bool Team::set_enabled(const std::string& id, bool enabled, std::string& error) {
+	const team::Teammate* t = find(id);
+	if (!t) return false;
+	if (t->orchestrator && !enabled) {
+		error = "Maestro is always on the team";
+		return false;
+	}
+	team::Teammate copy = *t;
+	copy.enabled = enabled;
+	return save(copy, error, false);
+}
+
+void Team::set_starter_pack(bool on) {
+	starter_pack_ = on;
+	save_looks();
+	reload();
+}
+
+void Team::save_looks() const {
+	Json agents = Json::object();
+	for (const auto& [id, e] : looks_) {
+		agents.set(id, Json::object({ { "mascot", e.mascot }, { "color", e.color }, { "emoji", e.emoji }, { "tone", e.tone }, { "enabled", e.enabled } }));
+	}
+	std::error_code ec;
+	fs::create_directories(personal_dir(), ec);
+	files::write(personal_dir() / "looks.json", Json::object({ { "starter_pack", starter_pack_ }, { "agents", std::move(agents) } }).dump());
+}
+
+// the times of the folders agents come from: cheap, read when a session starts
+std::string Team::discovery_stamp() const {
+	std::string stamp;
+	auto add = [&](const fs::path& dir) {
+		std::error_code ec;
+		const auto t = fs::last_write_time(dir, ec);
+		stamp += ec ? std::string("-;") : std::to_string(static_cast<long long>(t.time_since_epoch().count())) + ";";
+	};
+	const fs::path claude = team::claude_dir(files::home());
+	add(claude / "agents");
+	add(claude / "skills");
+	add(claude / "plugins" / "installed_plugins.json");
+	for (const WorkspaceRoot& root : app_.workspace().roots().list()) {
+		add(root.path / ".claude" / "agents");
+		add(root.path / ".claude" / "skills");
+	}
+	return stamp;
+}
+
+std::string Team::maestro_roster(std::string_view prefix) const { return team::maestro_section(members_, skills_, mcp_servers_, prefix); }
+
+std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
+	std::vector<std::pair<std::string, std::string>> out;
+	constexpr std::string_view kPrefix = "custom-editor-events:";
+	for (const auto& t : members_) {
+		if (!team::editor_own(t) || !t.enabled) continue;
+		team::Teammate copy = t;
+		copy.instructions = team::full_prompt(t, notes_file(t), notes(t));
+		if (t.orchestrator) copy.instructions += "\n" + maestro_roster(kPrefix);
+		out.emplace_back(t.id + ".md", team::to_markdown(copy, false));
+	}
+	return out;
 }
 
 Rid Team::texture(std::string_view mascot, std::string_view color) {

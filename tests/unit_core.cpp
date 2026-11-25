@@ -19,6 +19,7 @@
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
 #include "run/run_model.hpp"
+#include "team/claude_config.hpp"
 #include "team/teammate.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/file_look.hpp"
@@ -1486,6 +1487,95 @@ void test_file_look() {
 	CHECK(file_look("build.bat", false, false).tint != 0);
 }
 
+void test_claude_config() {
+	using namespace ed::team;
+	const ed::fs::path root = temp_dir() / "cc";
+	const ed::fs::path claude = root / "home" / ".claude", proj = root / "proj", plug = root / "plugins" / "kit";
+	std::error_code ec;
+	for (const auto& d : { claude / "agents", claude / "skills" / "deploy", claude / "plugins", proj / ".claude" / "agents", plug / "agents",
+			 plug / "skills" / "lint", root / "plugins" / "off" / "agents", root / "plugins" / "custom" / "agents" })
+		ed::fs::create_directories(d, ec);
+	auto put = [](const ed::fs::path& f, std::string_view text) { ed::files::write(f, std::string(text)); };
+	// the user's agents: a plain one, a YAML block description, a malformed one, one without a description
+	put(claude / "agents" / "sql-tuner.md", "---\nname: sql-tuner\ndescription: Tunes slow SQL queries\ntools: Read, Bash\n---\nBody\n");
+	put(claude / "agents" / "docs.md", "---\nname: docs-writer\ndescription: |\n  Writes docs.\n  Keeps them short.\nmodel: haiku\n---\nx\n");
+	put(claude / "agents" / "broken.md", "no frontmatter here");
+	put(claude / "agents" / "nodesc.md", "---\nname: nodesc\n---\n");
+	// the project overrides the user's agent of the same name
+	put(proj / ".claude" / "agents" / "sql.md", "---\nname: sql-tuner\ndescription: Project SQL tuner\n---\n");
+	// plugins: enabled, disabled, and the editor's own (left out)
+	put(plug / "agents" / "builder.md", "---\nname: builder\ndescription: Builds things\n---\n");
+	put(plug / "skills" / "lint" / "SKILL.md", "---\nname: lint\ndescription: Lints code\n---\n");
+	put(plug / ".mcp.json", R"({"mcpServers":{"kitsrv":{"command":"x"}}})");
+	put(root / "plugins" / "off" / "agents" / "a.md", "---\nname: hidden\ndescription: Off\n---\n");
+	put(root / "plugins" / "custom" / "agents" / "revi.md", "---\nname: revi\ndescription: Ours\n---\n");
+	put(claude / "plugins" / "installed_plugins.json",
+		std::format(R"({{"version":2,"plugins":{{"kit@m":[{{"installPath":"{}"}}],"off@m":[{{"installPath":"{}"}}],"custom-editor-events@c":[{{"installPath":"{}"}}]}}}})",
+			plug.generic_string(), (root / "plugins" / "off").generic_string(), (root / "plugins" / "custom").generic_string()));
+	put(claude / "settings.json", R"({"enabledPlugins":{"kit@m":true,"off@m":false}})");
+	put(claude / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Deploys to prod\n---\n");
+	put(root / "home" / ".claude.json", std::format(R"({{"mcpServers":{{"railway":{{}}}},"projects":{{"{}":{{"mcpServers":{{"db":{{}}}}}}}}}})", proj.generic_string()));
+	const ClaudeSetup setup = discover(claude, root / "home" / ".claude.json", { proj });
+	auto agent = [&](std::string_view id) -> const Teammate* {
+		for (const auto& t : setup.agents)
+			if (t.id == id) return &t;
+		return nullptr;
+	};
+	CHECK(setup.agents.size() == 3);
+	CHECK(agent("sql-tuner") && agent("sql-tuner")->scope == Scope::Project && agent("sql-tuner")->description == "Project SQL tuner");
+	CHECK(agent("docs-writer") && agent("docs-writer")->description == "Writes docs.\nKeeps them short." && agent("docs-writer")->model == "haiku");
+	CHECK(agent("kit:builder") && agent("kit:builder")->scope == Scope::Plugin && agent("kit:builder")->plugin == "kit");
+	CHECK(!agent("off:hidden") && !agent("custom-editor-events:revi") && !agent("nodesc"));
+	CHECK(setup.skills.size() == 2);
+	CHECK(std::find(setup.mcp_servers.begin(), setup.mcp_servers.end(), "railway") != setup.mcp_servers.end());
+	CHECK(std::find(setup.mcp_servers.begin(), setup.mcp_servers.end(), "db") != setup.mcp_servers.end());
+	CHECK(std::find(setup.mcp_servers.begin(), setup.mcp_servers.end(), "kitsrv (kit)") != setup.mcp_servers.end());
+	// faces: the same name, the same face; a taken one is not given again
+	const Look a = assign_look("sql-tuner", {}), b = assign_look("sql-tuner", {});
+	CHECK(a.mascot == b.mascot && a.color == b.color && mascot(a.mascot) != nullptr);
+	const Look c = assign_look("sql-tuner", { a });
+	CHECK(!(c.mascot == a.mascot && c.color == a.color));
+	// Maestro's roster: every enabled agent with what it is for, the skills, the MCP servers; bounded
+	std::vector<Teammate> roster = builtin_team();
+	for (const auto& t : setup.agents) roster.push_back(t);
+	roster[2].enabled = false; // fixo off
+	const std::string section = maestro_section(roster, setup.skills, setup.mcp_servers);
+	CHECK(section.find("`sql-tuner`") != std::string::npos && section.find("Project SQL tuner") != std::string::npos);
+	CHECK(section.find("`kit:builder`") != std::string::npos && section.find("`revi`") != std::string::npos);
+	CHECK(section.find("`fixo`") == std::string::npos && section.find("`maestro`") == std::string::npos);
+	CHECK(section.find("deploy: Deploys to prod") != std::string::npos && section.find("railway") != std::string::npos);
+	CHECK(section.find("CLAUDE.md") != std::string::npos);
+	CHECK(maestro_section(roster, {}, {}, "custom-editor-events:").find("`custom-editor-events:revi`") != std::string::npos);
+	std::vector<Teammate> many;
+	for (int i = 0; i < 200; ++i) {
+		Teammate t;
+		t.id = std::format("a{}", i);
+		t.name = t.id;
+		t.description = std::string(1000, 'x');
+		t.scope = Scope::User;
+		many.push_back(t);
+	}
+	const std::string big = maestro_section(many, {}, {});
+	CHECK(big.size() < 20000 && big.find("140 more") != std::string::npos);
+	// --agents: the editor's own only; one the user's agent shadows is left out; Maestro carries the roster
+	std::vector<Teammate> team = builtin_team();
+	Teammate users_revi;
+	users_revi.id = "revi";
+	users_revi.description = "user's own reviewer";
+	users_revi.scope = Scope::User;
+	team.push_back(users_revi);
+	team.push_back(*agent("kit:builder"));
+	const auto json = ed::Json::parse(agents_json(team, {}, "## Your team\n- `kit:builder`"));
+	CHECK(json && (*json)["maestro"]["prompt"].as_string().find("kit:builder") != std::string::npos);
+	CHECK(json && !(*json)["revi"].is_object() && (*json)["fixo"].is_object() && !(*json)["kit:builder"].is_object());
+	// plain Markdown for the user's own agent files (no editor keys)
+	const std::string plain = to_markdown(*agent("docs-writer"), false);
+	CHECK(plain.find("mascot:") == std::string::npos && plain.find("name: docs-writer") != std::string::npos);
+	// attribution: a plugin's agent by its full name; the editor's plugin prefix still finds the editor's
+	CHECK(match_agent(team, "kit:builder") && match_agent(team, "kit:builder")->scope == Scope::Plugin);
+	CHECK(match_agent(team, "custom-editor-events:fixo") && match_agent(team, "custom-editor-events:fixo")->id == "fixo");
+}
+
 void test_teammates() {
 	using namespace ed::team;
 	const auto team = builtin_team();
@@ -2238,6 +2328,7 @@ int main() {
 	test_activity_live_set();
 	test_turns();
 	test_teammates();
+	test_claude_config();
 	test_claude_config();
 	test_file_look();
 	test_place_scope();

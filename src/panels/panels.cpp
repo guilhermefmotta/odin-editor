@@ -558,6 +558,14 @@ void ExternalPanels::offer_integration() {
 		update_integration_quietly();
 		return;
 	}
+	// the teammates changed since the plugin was installed: published again (once per change)
+	if (state.installed && !panels::integration_outdated(state) && !panels::plugin_agents_hash().empty() &&
+		state.agents != panels::plugin_agents_hash() && state.attempted != "agents:" + panels::plugin_agents_hash()) {
+		state.attempted = "agents:" + panels::plugin_agents_hash();
+		panels::save_integration_state(state);
+		update_integration_quietly();
+		return;
+	}
 	// this copy of the program is not the one Claude's MCP server runs: ask, don't do it behind your back
 	if (panels::integration_moved(state)) {
 		app_.toast().show(Toast::Kind::Info, "The Claude integration runs another copy of the editor (moved or a new download).",

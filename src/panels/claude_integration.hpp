@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 inline constexpr const char* kMarketplace = "custom-editor";
 inline constexpr const char* kPlugin = "custom-editor-events";
 // raised whenever the plugin's files change: an installed older version is updated at startup
-inline constexpr const char* kPluginVersion = "1.3.0";
+inline constexpr const char* kPluginVersion = "1.5.0";
 
 fs::path events_log();   // <config>/claude-events.jsonl
 fs::path plugin_root();  // <config>/claude-plugin (the local marketplace)
@@ -44,7 +44,13 @@ struct IntegrationState {
 	std::string version;            // the plugin version installed
 	std::string exe;                // the program its MCP server runs
 	std::string attempted;          // a version the quiet update already tried (no retry every start)
+	std::string agents;             // the hash of the teammates the installed plugin publishes
 };
+// The editor's teammates its plugin publishes (agents/<id>.md), so the terminal's `claude` has them
+// too (named custom-editor-events:<id>). Given by the Team; empty: none.
+void set_plugin_agents(std::function<std::vector<std::pair<std::string, std::string>>()> provider);
+// their hash: the plugin is updated when it changes
+std::string plugin_agents_hash();
 IntegrationState load_integration_state();
 void save_integration_state(const IntegrationState& state);
 

@@ -4,6 +4,7 @@
 // to Claude (an --agents file), draws their mascots in any color, keeps their notes.
 #pragma once
 
+#include "team/claude_config.hpp"
 #include "team/teammate.hpp"
 
 #include <Raven.h>
@@ -41,8 +42,23 @@ public:
 	const team::Teammate& who(std::string_view subagent_type) const;
 	const team::Teammate& maestro() const;
 
-	// kept as a Markdown agent file (personal: <config>/teammates; project: <root>/.claude/agents)
-	bool save(const team::Teammate& t, std::string& error);
+	// kept as a Markdown agent file (personal: <config>/teammates; project: <root>/.claude/agents).
+	// An agent the editor did not make (user / project / plugin): its face, tone and on/off in the
+	// editor's looks.json; its own file rewritten only with `write_definition` (the user confirmed;
+	// never a plugin's)
+	bool save(const team::Teammate& t, std::string& error, bool write_definition = true);
+	// in Maestro's roster or not (an agent the editor did not make: its file untouched)
+	bool set_enabled(const std::string& id, bool enabled, std::string& error);
+	// the editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha) on or off
+	bool starter_pack() const { return starter_pack_; }
+	void set_starter_pack(bool on);
+	// what the user's Claude Code has besides the agents (for Maestro's roster)
+	const std::vector<team::Skill>& skills() const { return skills_; }
+	const std::vector<std::string>& mcp_servers() const { return mcp_servers_; }
+	// Maestro's roster (claude_config's maestro_section); prefix: how the editor's own are named
+	std::string maestro_roster(std::string_view prefix = {}) const;
+	// the editor's own teammates as agent files for its Claude Code plugin (<id>.md, prompt included)
+	std::vector<std::pair<std::string, std::string>> plugin_agents() const;
 	// a built-in one goes back to how it comes; Maestro is never removed
 	bool remove(const std::string& id, std::string& error);
 	// the --agents file of the sessions the editor starts (written when the team changed)
@@ -80,6 +96,17 @@ private:
 	std::vector<std::string> strip_ids_;
 	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
 	std::string agents_path_;
+	bool starter_pack_ = true;
+	std::vector<team::Skill> skills_;
+	std::vector<std::string> mcp_servers_;
+	std::string discovery_stamp_; // the agent folders' times when read: a session start reads them again when they moved
+	std::string discovery_stamp() const;
+	void save_looks() const;
+	struct LookEntry {
+		std::string mascot, color, emoji, tone;
+		bool enabled = true;
+	};
+	std::map<std::string, LookEntry> looks_;
 };
 
 } // namespace ed
