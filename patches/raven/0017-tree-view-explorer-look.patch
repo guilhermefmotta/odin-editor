@@ -1,0 +1,169 @@
+From: guilhermefmotta
+Subject: tree view: icon tint, badge pill, hint, indent guides, glowing selection
+
+Rtree_item_set_icon_tint / _set_badge / _set_hint and Rtree_view_set_style
+(R_TREE_STYLE_GUIDES, R_TREE_STYLE_GLOW) for an explorer like the Obsidian
+Glass design: tinted file-type icons, a status pill and a dim note at the
+right, a thin line per open level, the selection as a glowing card.
+---
+--- a/src/widgets/tree_view.c	2026-11-25 00:10:06
++++ b/src/widgets/tree_view.c	2026-11-25 00:11:33
+@@ -33,6 +33,13 @@
+ 	rvn_color_t color;
+ 	/** Part of the selection (several selected items). */
+ 	int selected;
++	/** Tint of the icon, 0 = white (the icon's own colors). */
++	rvn_color_t icon_tint;
++	/** A short pill at the right end of the row ("M", "v5.0"), or NULL; and its color. */
++	char* badge;
++	rvn_color_t badge_color;
++	/** A dim note at the right end of the row (before the badge), or NULL. */
++	char* hint;
+ } rvn_tree_item_t;
+ 
+ struct rvn_tree_view_t {
+@@ -69,6 +76,8 @@
+ 	/** Drop target highlighted by the application (Rtree_view_set_drop_highlight), or NULL. */
+ 	rvn_tree_item_t* drop_item;
+ 	int drop_root;
++	/** R_TREE_STYLE_* flags (Rtree_view_set_style). */
++	int style;
+ };
+ 
+ static void rvn_tree_clear_multi(rvn_tree_item_t* item) {
+@@ -145,6 +154,8 @@
+ 	if (item->id != 0) {
+ 		rvn_pool_remove(&g_rvn.tree_items, item->id);
+ 		rvn_free(item->text);
++		rvn_free(item->badge);
++		rvn_free(item->hint);
+ 		rvn_free(item);
+ 	}
+ }
+@@ -370,7 +381,14 @@
+ 	}
+ 	if (selected_row >= 0) {
+ 		float y = rvn_paint_spring(painter, &tree->select_y, row * (float)selected_row, R_MOTION_SNAPPY);
+-		if (fluent) {
++		if (tree->style & R_TREE_STYLE_GLOW) {
++			/* a soft rounded card with a glowing border, from the row's icon to the right */
++			rvn_color_t accent = rvn_widget_color(widget, R_COLOR_ACCENT);
++			float sx = 4.0f + indent * (float)(tree->selected->depth + 1) - 6.0f;
++			rvn_rect_t card = rvn_rect(sx, 1.0f + y - offset + 1.0f, rvn_maxf(8.0f, content_width - sx - 4.0f), row - 2.0f);
++			rvn_paint_shadow(painter, card, 6.0f, 8.0f, rvn_color_fade(accent, focused ? 0.30f : 0.16f));
++			rvn_paint_box(painter, card, 6.0f, rvn_color_fade(accent, 0.12f), 1.0f, rvn_color_fade(accent, focused ? 0.65f : 0.40f));
++		} else if (fluent) {
+ 			rvn_platform_paint_item(painter, widget, rvn_platform_row(widget, rvn_rect(1.0f, 1.0f + y - offset, content_width, row)),
+ 				rvn_widget_states(widget, painter, tree->hot == selected_row && (widget->flags & RVN_WF_HOVERED), R_FALSE) | RVN_STATE_SELECTED,
+ 				RVN_ITEM_LIST, 1.0f);
+@@ -387,6 +405,15 @@
+ 		/* (Windows: the rows are inset; the chevron and the text move in with them) */
+ 		float x = 4.0f + indent * (float)item->depth + (fluent ? 8.0f : 0.0f);
+ 		float text_x = x + indent + (fluent ? 6.0f : 0.0f);
++		float text_right = line.x + line.w - 4.0f;
++		if (tree->style & R_TREE_STYLE_GUIDES) {
++			/* a thin line under each open ancestor, through its children */
++			int d;
++			for (d = 0; d < item->depth; d++) {
++				float gx = floorf(4.0f + indent * (float)d + indent * 0.5f + (fluent ? 8.0f : 0.0f)) + 0.5f;
++				rvn_paint_box(painter, rvn_rect(gx, line.y, 1.0f, row), 0.0f, rvn_color_fade(text, 0.10f), 0.0f, 0);
++			}
++		}
+ 		if (item == tree->selected) {
+ 			/* (drawn above) */
+ 		} else if (fluent && ((tree->multi && item->selected) || (i == tree->hot && (widget->flags & RVN_WF_HOVERED) && painter->enabled))) {
+@@ -420,12 +447,32 @@
+ 		}
+ 		if (item->icon != R_INVALID_ID) {
+ 			float size = rvn_maxf(4.0f, row - 6.0f);
++			if (tree->style & R_TREE_STYLE_GLOW) size = rvn_minf(size, 15.0f);
+ 			rvn_paint_image(painter, rvn_rect(text_x, line.y + (row - size) * 0.5f, size, size), item->icon, item->icon_uv,
+-				rvn_rgba(1.0f, 1.0f, 1.0f, 1.0f), 0.0f);
+-			text_x += size + 5.0f;
++				rvn_color_a(item->icon_tint) ? item->icon_tint : rvn_rgba(1.0f, 1.0f, 1.0f, 1.0f), 0.0f);
++			text_x += size + 6.0f;
+ 		}
++		if (item->badge && item->badge[0]) {
++			/* a pill: tinted fill, a thin border of its color, its letters */
++			float fs = rvn_widget_font_size(widget, 0.0f) - 2.0f;
++			float w = rvn_widget_text_width(widget, R_INVALID_ID, fs, item->badge) + 10.0f;
++			float h = rvn_minf(row - 6.0f, fs + 8.0f);
++			rvn_rect_t pill = rvn_rect(text_right - w - 4.0f, line.y + (row - h) * 0.5f, w, h);
++			rvn_paint_box(painter, pill, 4.0f, rvn_color_fade(item->badge_color, 0.16f), 1.0f, rvn_color_fade(item->badge_color, 0.30f));
++			rvn_paint_text_in(painter, R_INVALID_ID, fs, pill, 0.5f, item->badge, -1, item->badge_color);
++			text_right = pill.x - 6.0f;
++		}
++		if (item->hint && item->hint[0]) {
++			float fs = rvn_widget_font_size(widget, 0.0f) - 1.5f;
++			float w = rvn_widget_text_width(widget, R_INVALID_ID, fs, item->hint);
++			if (text_right - w > text_x + 40.0f) {
++				rvn_paint_text_in(painter, R_INVALID_ID, fs, rvn_rect(text_right - w, line.y, w, row), 1.0f, item->hint, -1, rvn_color_fade(text, 0.45f));
++				text_right -= w + 8.0f;
++			}
++		}
+ 		rvn_paint_text_in(painter, R_INVALID_ID, rvn_widget_font_size(widget, 0.0f),
+-			rvn_rect(text_x, line.y, rvn_maxf(0.0f, line.w - text_x), row), 0.0f, item->text, -1,
++			rvn_rect(text_x, line.y, rvn_maxf(0.0f, text_right - text_x), row), 0.0f, item->text, -1,
++			(item == tree->selected && (tree->style & R_TREE_STYLE_GLOW)) ? rvn_widget_color(widget, R_COLOR_ACCENT) :
+ 			rvn_color_a(item->color) ? item->color : (fluent && (item == tree->selected || (tree->multi && item->selected))) ?
+ 			rvn_platform_item_foreground(widget, rvn_widget_states(widget, painter, R_FALSE, R_FALSE) | RVN_STATE_SELECTED, RVN_ITEM_LIST) : text);
+ 	}
+@@ -831,9 +878,39 @@
+ 	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
+ 	if (!item) return;
+ 	item->color = a > 0.0f ? rvn_rgba(r, g, b, a) : 0;
++	rvn_widget_invalidate_paint(&item->tree->base);
++}
++
++void Rtree_item_set_icon_tint(Rid id, float r, float g, float b, float a) {
++	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
++	if (!item) return;
++	item->icon_tint = a > 0.0f ? rvn_rgba(r, g, b, a) : 0;
++	rvn_widget_invalidate_paint(&item->tree->base);
++}
++
++void Rtree_item_set_badge(Rid id, const char* text, float r, float g, float b, float a) {
++	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
++	if (!item) return;
++	rvn_free(item->badge);
++	item->badge = text && text[0] ? rvn_strdup(text) : NULL;
++	item->badge_color = rvn_rgba(r, g, b, a);
+ 	rvn_widget_invalidate_paint(&item->tree->base);
+ }
+ 
++void Rtree_item_set_hint(Rid id, const char* text) {
++	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
++	if (!item) return;
++	rvn_free(item->hint);
++	item->hint = text && text[0] ? rvn_strdup(text) : NULL;
++	rvn_widget_invalidate_paint(&item->tree->base);
++}
++
++void Rtree_view_set_style(Rid id, int flags) {
++	RVN_WIDGET_VOID(widget, id, R_WIDGET_TREE_VIEW);
++	((rvn_tree_view_t*)widget)->style = flags;
++	rvn_widget_invalidate_paint(widget);
++}
++
+ void Rtree_view_set_multi_select(Rid id, int enabled) {
+ 	RVN_WIDGET_VOID(widget, id, R_WIDGET_TREE_VIEW);
+ 	rvn_tree_view_t* tree = (rvn_tree_view_t*)widget;
+--- a/include/raven/raven_controls.h	2026-11-25 00:10:06
++++ b/include/raven/raven_controls.h	2026-11-25 00:11:33
+@@ -407,6 +407,16 @@
+ 	RAVEN_API void Rtree_item_set_icon(Rid item, Rid texture, float u0, float v0, float u1, float v1);
+ 	/** @brief Color of the text of the item; alpha 0 goes back to the theme. */
+ 	RAVEN_API void Rtree_item_set_text_color(Rid item, float r, float g, float b, float a);
++	/** @brief Tint of the item's icon (a white icon takes the color); alpha 0: the icon's own colors. */
++	RAVEN_API void Rtree_item_set_icon_tint(Rid item, float r, float g, float b, float a);
++	/** @brief A short pill at the right end of the row ("M", "v5.0") in that color; NULL or "" removes it. */
++	RAVEN_API void Rtree_item_set_badge(Rid item, const char* text, float r, float g, float b, float a);
++	/** @brief A dim note at the right end of the row, before the badge ("11", "go, java"); NULL removes it. */
++	RAVEN_API void Rtree_item_set_hint(Rid item, const char* text);
++	/** Rtree_view_set_style flags. */
++	enum { R_TREE_STYLE_GUIDES = 1, R_TREE_STYLE_GLOW = 2 };
++	/** @brief Indent guides (a line under each open folder) and a glowing card as the selection. */
++	RAVEN_API void Rtree_view_set_style(Rid tree_view, int flags);
+ 
+ 	/**
+ 	 * @brief Several items can be selected: Ctrl + click adds or removes one,

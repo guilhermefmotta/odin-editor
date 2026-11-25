@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core/raven.hpp"
+#include "workspace/file_look.hpp"
 
 #include <Raven.h>
 
@@ -42,7 +43,10 @@ public:
 	virtual std::vector<TreeRow> children(const TreeRow& parent) = 0;
 	// a git letter for the row ('M', 'A', 'U', 'D', 'C'), 0 for none
 	virtual char badge(const TreeRow&) const { return 0; }
+	// a dim note at the right of the row ("11" files of a top folder), "" for none
+	virtual std::string hint(const TreeRow&) const { return {}; }
 };
+
 
 class FileTreeView {
 public:
@@ -60,6 +64,9 @@ public:
 	const TreeRow* selected() const;
 	// opens every folder of the chain of keys and selects the last one
 	void reveal(const std::vector<std::string>& keys);
+	// the open file's chain of keys (its folders, then itself): drawn in the accent, the file as
+	// the selection; empty: none
+	void set_active(std::vector<std::string> keys);
 	size_t top_level_count() const { return top_level_; }
 
 	std::function<void(const TreeRow&)> on_open;                       // a file activated
@@ -72,11 +79,14 @@ private:
 		Rid item = R_INVALID_ID;
 		Rid placeholder = R_INVALID_ID;
 		bool populated = false;
+		bool shown_open = false; // the folder icon drawn: open or closed
 	};
 	Node* add(Rid parent_item, TreeRow row);
 	void populate(Node* node);
 	void check_expanded();
 	void apply_look(Node& node);
+	void refresh_folder_icons();
+	std::vector<std::string> active_; // folders, then the file
 
 	static void on_activated(Rid tree, Rid item, void* user_data);
 	static void on_selected(Rid tree, Rid item, void* user_data);

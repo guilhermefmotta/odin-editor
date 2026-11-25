@@ -9,6 +9,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/file_look.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp

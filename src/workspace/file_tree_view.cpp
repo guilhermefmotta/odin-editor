@@ -9,16 +9,26 @@ namespace ed {
 
 namespace {
 
-// colors of the badges (DESIGN.md: amber modified, emerald added, cyan untracked)
-bool badge_color(char status, float& r, float& g, float& b) {
+// Obsidian Glass: amber modified, emerald added, sky untracked, red deleted / conflict, violet renamed
+constexpr uint32_t kAccent = 0x7AB8FF, kAmber = 0xFBBF24, kGreen = 0x34D399, kSky = 0x38BDF8, kRed = 0xF87171, kViolet = 0xA78BFA,
+				   kIcon = 0x8B93A7;
+
+uint32_t badge_rgb(char status) {
 	switch (status) {
-	case 'M': r = 0.98f; g = 0.75f; b = 0.14f; return true;
-	case 'A': r = 0.20f; g = 0.83f; b = 0.60f; return true;
-	case 'U': r = 0.22f; g = 0.74f; b = 0.97f; return true;
-	case 'D': r = 1.00f; g = 0.71f; b = 0.67f; return true;
-	case 'C': r = 0.97f; g = 0.44f; b = 0.44f; return true;
-	default: r = g = b = 0.0f; return false;
+	case 'M': return kAmber;
+	case 'A': return kGreen;
+	case 'U': return kSky;
+	case 'D': return kRed;
+	case 'R': return kViolet;
+	case 'C': return kRed;
+	default: return 0;
 	}
+}
+
+void rgb(uint32_t c, float& r, float& g, float& b) {
+	r = static_cast<float>((c >> 16) & 0xFF) / 255.0f;
+	g = static_cast<float>((c >> 8) & 0xFF) / 255.0f;
+	b = static_cast<float>(c & 0xFF) / 255.0f;
 }
 
 } // namespace
@@ -29,6 +39,7 @@ FileTreeView::FileTreeView(EditorApp& app, Rid tree, TreeSource& source) : app_(
 	Rtree_view_set_selection_changed_callback(tree_, &FileTreeView::on_selected, this);
 	Rtree_view_set_context_callback(tree_, &FileTreeView::on_context_cb, this);
 	Rwidget_set_event_callback(tree_, &FileTreeView::on_event, this);
+	Rtree_view_set_style(tree_, R_TREE_STYLE_GUIDES | R_TREE_STYLE_GLOW);
 }
 
 FileTreeView::Node* FileTreeView::add(Rid parent_item, TreeRow row) {
@@ -38,10 +49,6 @@ FileTreeView::Node* FileTreeView::add(Rid parent_item, TreeRow row) {
 	Node* node = &nodes_.back();
 	node->item = Rtree_view_add_item(tree_, parent_item, node->row.label.c_str());
 	Rtree_item_set_user_handle(node->item, node);
-	const std::string& name = node->row.icon;
-	const Rid icon = !name.empty() ? app_.icons().get(name)
-		: node->row.is_dir ? app_.icons().get("folder") : app_.icons().for_file(node->row.label);
-	if (icon != R_INVALID_ID) Rtree_item_set_icon(node->item, icon, 0, 0, 1, 1);
 	by_key_[node->row.key] = node;
 	if (!given.empty()) {
 		// filter results: shown at once, open
@@ -103,18 +110,71 @@ void FileTreeView::rebuild(const std::vector<std::string>& open_too) {
 			Rtree_item_set_expanded(it->second->item, R_TRUE);
 		}
 	}
+	refresh_folder_icons();
 }
 
 void FileTreeView::apply_look(Node& node) {
-	const char status = source_.badge(node.row);
+	const bool open = node.row.is_dir && Rtree_item_is_expanded(node.item);
+	const bool active_file = !active_.empty() && !node.row.is_dir && node.row.key == active_.back();
+	const bool on_path = node.row.is_dir && std::find(active_.begin(), active_.end(), node.row.key) != active_.end();
+	// the icon: the source's, else the file's kind; the open file shows braces in the accent
+	FileLook look = node.row.icon.empty() ? file_look(node.row.label, node.row.is_dir, open) : FileLook{ node.row.icon.c_str(), 0 };
+	if (active_file && std::string_view(look.icon) == "code") look.icon = "braces";
+	uint32_t tint = look.tint;
+	if (on_path || active_file) tint = kAccent;
+	if (const Rid icon = app_.icons().get(look.icon); icon != R_INVALID_ID) {
+		Rtree_item_set_icon(node.item, icon, 0, 0, 1, 1);
+		float r, g, b;
+		rgb(tint ? tint : kIcon, r, g, b);
+		Rtree_item_set_icon_tint(node.item, r, g, b, 1.0f);
+	}
+	// the text: the accent on the open file's folder, the source's color, else the theme's
 	float r, g, b;
-	if (badge_color(status, r, g, b)) Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
-	else if (node.row.color)
-		Rtree_item_set_text_color(node.item, static_cast<float>((node.row.color >> 16) & 0xFF) / 255.0f,
-			static_cast<float>((node.row.color >> 8) & 0xFF) / 255.0f, static_cast<float>(node.row.color & 0xFF) / 255.0f, 1.0f);
-	else Rtree_item_set_text_color(node.item, 0, 0, 0, 0.0f); // the theme's
-	const std::string text = status && !node.row.is_dir ? std::format("{}   {}", node.row.label, status) : node.row.label;
-	Rtree_item_set_text(node.item, text.c_str());
+	const bool parent_of_active = on_path && active_.size() >= 2 && node.row.key == active_[active_.size() - 2];
+	if (parent_of_active || active_file) {
+		rgb(kAccent, r, g, b);
+		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
+	} else if (node.row.color) {
+		rgb(node.row.color, r, g, b);
+		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
+	} else {
+		Rtree_item_set_text_color(node.item, 0, 0, 0, 0.0f); // the theme's
+	}
+	Rtree_item_set_text(node.item, node.row.label.c_str());
+	// git: a pill with the letter on files (folders: none)
+	const char status = node.row.is_dir ? 0 : source_.badge(node.row);
+	if (const uint32_t c = badge_rgb(status)) {
+		const char letter[2] = { status, 0 };
+		rgb(c, r, g, b);
+		Rtree_item_set_badge(node.item, letter, r, g, b, 1.0f);
+	} else {
+		Rtree_item_set_badge(node.item, nullptr, 0, 0, 0, 0);
+	}
+	const std::string hint = source_.hint(node.row);
+	Rtree_item_set_hint(node.item, hint.empty() ? nullptr : hint.c_str());
+}
+
+void FileTreeView::refresh_folder_icons() {
+	for (Node& node : nodes_) {
+		if (!node.row.is_dir || !node.row.icon.empty() || !Rtree_item_is_valid(node.item)) continue;
+		const bool open = Rtree_item_is_expanded(node.item) != 0;
+		if (open == node.shown_open) continue;
+		node.shown_open = open;
+		const FileLook look = file_look(node.row.label, true, open);
+		if (const Rid icon = app_.icons().get(look.icon); icon != R_INVALID_ID) Rtree_item_set_icon(node.item, icon, 0, 0, 1, 1);
+	}
+}
+
+void FileTreeView::set_active(std::vector<std::string> keys) {
+	if (keys == active_) return;
+	std::vector<std::string> before = std::move(active_);
+	active_ = std::move(keys);
+	// only the rows whose look changes
+	for (const std::vector<std::string>* list : { &before, &active_ }) {
+		for (const std::string& key : *list) {
+			if (const auto it = by_key_.find(key); it != by_key_.end() && Rtree_item_is_valid(it->second->item)) apply_look(*it->second);
+		}
+	}
 }
 
 void FileTreeView::refresh_badges() {
@@ -151,6 +211,7 @@ void FileTreeView::reveal(const std::vector<std::string>& keys) {
 		Rtree_view_set_selected_item(tree_, last->item);
 		Rtree_view_scroll_to_item(tree_, last->item);
 	}
+	refresh_folder_icons();
 }
 
 void FileTreeView::on_activated(Rid, Rid item, void* user_data) {
@@ -181,7 +242,10 @@ int FileTreeView::on_event(Rid, const REvent* event, void* user_data) {
 	auto* self = static_cast<FileTreeView*>(user_data);
 	if (event->type == R_EVENT_MOUSE_UP || event->type == R_EVENT_KEY_DOWN) {
 		// the tree handles the event first; look at what it expanded afterwards
-		post_ui([self] { self->check_expanded(); });
+		post_ui([self] {
+			self->check_expanded();
+			self->refresh_folder_icons();
+		});
 	}
 	return R_FALSE;
 }

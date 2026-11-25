@@ -11,6 +11,7 @@
 #include "git/change_gutter.hpp"
 #include "git/git.hpp"
 #include "lsp/lsp_manager.hpp"
+#include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -175,6 +176,7 @@ void DocumentManager::show(Document& doc) {
 	doc.focus();
 	app_.refresh_chrome();
 	app_.outline().refresh();
+	app_.explorer().mark_active();
 }
 
 Document* DocumentManager::create_untitled() {
@@ -429,6 +431,7 @@ void DocumentManager::on_tab_changed(Rid tab_view, int, void* user_data) {
 	if (content != R_INVALID_ID && !self->mru_walking_) self->touch_mru(content);
 	self->app_.refresh_chrome();
 	self->app_.outline().refresh();
+	self->app_.explorer().mark_active();
 }
 
 void DocumentManager::touch_mru(Rid content) {

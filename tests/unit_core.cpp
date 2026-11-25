@@ -20,6 +20,7 @@
 #include "panels/panel_model.hpp"
 #include "run/run_model.hpp"
 #include "workspace/file_index.hpp"
+#include "workspace/file_look.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <cstdio>
@@ -1470,6 +1471,20 @@ void test_place_scope() {
 	CHECK(!place_in_scope("C:/Users/g/worktrees/api-fix", "C:/Users/g/worktrees/api-fixes/src/A.java"));
 }
 
+void test_file_look() {
+	using ed::file_look;
+	auto icon = [](std::string_view name, bool dir = false, bool open = false) { return std::string(file_look(name, dir, open).icon); };
+	CHECK(icon("main.go") == "play_circle" && icon("Main.java") == "play_circle" && icon("main.odin") == "play_circle");
+	CHECK(icon("editor.toml") == "gear" && icon("application.yml") == "gear" && icon(".env.local") == "gear" && icon("pom.xml") == "gear");
+	CHECK(icon("build.bat") == "terminal" && icon("run.ps1") == "terminal" && icon("Makefile") == "terminal");
+	CHECK(icon("README.md") == "doc" && icon("notes.txt") == "doc");
+	CHECK(icon("forward_lit.frag") == "grid" && icon("sdf_text_frag.glsl") == "grid");
+	CHECK(icon("handler_test.go") == "flask" && icon("UserServiceTest.java") == "flask" && icon("a.spec.ts") == "flask");
+	CHECK(icon("shot.PNG") == "image" && icon("render.odin") == "code" && icon("Service.java") == "code" && icon("blob") == "file");
+	CHECK(icon("deps", true) == "package" && icon("vendor", true) == "package" && icon("src", true) == "folder" && icon("src", true, true) == "folder_open");
+	CHECK(file_look("build.bat", false, false).tint != 0);
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2106,6 +2121,7 @@ int main() {
 	test_activity();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_file_look();
 	test_place_scope();
 	test_tool_labels();
 	test_tool_groups();

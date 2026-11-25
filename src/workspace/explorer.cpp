@@ -81,6 +81,30 @@ public:
 	}
 	std::vector<TreeRow> children(const TreeRow& parent) override { return children_of(parent.key); }
 
+	// the top folders: how many files they hold (from the index, counted once per index revision)
+	std::string hint(const TreeRow& row) const override {
+		if (!row.is_dir || !explorer_.filter_text_.empty()) return {};
+		const std::string base = app_.workspace().place_scope_key();
+		const std::string prefix = base.empty() ? std::string() : base + "/";
+		if (row.key.size() <= prefix.size() || row.key.compare(0, prefix.size(), prefix) != 0) return {};
+		const std::string_view below = std::string_view(row.key).substr(prefix.size());
+		if (below.find('/') != std::string_view::npos) return {}; // not a top folder (a merged "a/b" row is not counted)
+		const uint64_t revision = app_.workspace().index_revision();
+		if (revision != counted_revision_ || base != counted_base_ || app_.workspace().entries().size() != counted_size_) {
+			counts_.clear();
+			for (const IndexEntry& e : app_.workspace().entries()) {
+				if (e.is_dir || e.root < 0 || e.path.size() <= prefix.size() || e.path.compare(0, prefix.size(), prefix) != 0) continue;
+				const size_t slash = e.path.find('/', prefix.size());
+				if (slash != std::string::npos) ++counts_[e.path.substr(0, slash)];
+			}
+			counted_revision_ = revision;
+			counted_base_ = base;
+			counted_size_ = app_.workspace().entries().size();
+		}
+		const auto it = counts_.find(row.key);
+		return it == counts_.end() ? std::string() : std::to_string(it->second);
+	}
+
 	char badge(const TreeRow& row) const override {
 		const auto& git = explorer_.git_;
 		if (const auto it = git.find(row.key); it != git.end()) return it->second;
@@ -94,6 +118,11 @@ public:
 	}
 
 private:
+	mutable std::unordered_map<std::string, size_t> counts_;
+	mutable uint64_t counted_revision_ = 0;
+	mutable std::string counted_base_;
+	mutable size_t counted_size_ = 0;
+
 	TreeRow row_for(const IndexEntry& e) const {
 		TreeRow row;
 		row.key = e.path;
@@ -592,6 +621,7 @@ void Explorer::rebuild() {
 	{
 		profile::Scope t("explorer.tree");
 		files_->rebuild(open);
+		mark_active(); // the open file's folders in the accent (its path is known once the workspace is)
 	}
 	profile::Scope t("explorer.refresh_claude");
 	refresh_claude();
@@ -859,6 +889,20 @@ void Explorer::reveal(std::string_view relative_path) {
 	for (size_t slash; (slash = path.find('/', start)) != std::string::npos; start = slash + 1) chain.push_back(path.substr(0, slash));
 	chain.push_back(path);
 	files_->reveal(chain);
+}
+
+void Explorer::mark_active() {
+	if (!files_) return;
+	std::vector<std::string> chain;
+	if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
+		const std::string path = app_.workspace().relative(doc->path());
+		if (!path.empty() && !path.starts_with("..") && !fs::path(path).is_absolute()) {
+			size_t start = 0;
+			for (size_t slash; (slash = path.find('/', start)) != std::string::npos; start = slash + 1) chain.push_back(path.substr(0, slash));
+			chain.push_back(path);
+		}
+	}
+	files_->set_active(std::move(chain));
 }
 
 void Explorer::set_git_statuses(std::unordered_map<std::string, char> statuses) {

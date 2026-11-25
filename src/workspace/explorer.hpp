@@ -35,6 +35,8 @@ public:
 
 	void rebuild(); // from the workspace index (it calls this when a scan ends)
 	void reveal(std::string_view relative_path);
+	// the open file and its folders drawn in the accent
+	void mark_active();
 	// git badge letters: 'M' modified, 'A' added, 'U' untracked, 'D' deleted, 0 none
 	void set_git_statuses(std::unordered_map<std::string, char> statuses);
 	// the badge of a file (workspace-relative path), 0 when clean
