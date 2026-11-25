@@ -1,0 +1,521 @@
+#include "team/team_window.hpp"
+
+#include "app/editor_app.hpp"
+#include "claude/agent_view.hpp"
+#include "claude/claude_sessions.hpp"
+#include "core/files.hpp"
+#include "core/json.hpp"
+#include "core/modal_panel.hpp"
+#include "core/process.hpp"
+#include "core/raven.hpp"
+#include "core/ui_kit.hpp"
+#include "team/presence.hpp"
+#include "team/team.hpp"
+
+#include <algorithm>
+#include <format>
+
+namespace ed {
+
+namespace {
+
+enum Action {
+	kNew,
+	kEdit,
+	kDuplicate,
+	kToggle,
+	kRemove,
+	kTone,
+	kModel,
+	kScope,
+	kMascot,
+	kSwatch,
+	kSave,
+	kCancel,
+	kDraft,
+};
+
+std::string esc(std::string_view text) {
+	std::string out;
+	for (char c : text) {
+		switch (c) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		default: out += c;
+		}
+	}
+	return out;
+}
+
+std::string cut(std::string s, size_t n) {
+	if (s.size() <= n) return s;
+	size_t at = n;
+	while (at > 0 && (static_cast<unsigned char>(s[at]) & 0xC0) == 0x80) --at;
+	return s.substr(0, at) + "\xE2\x80\xA6";
+}
+
+const char* const kTools[] = { "Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch", "WebSearch", "Agent" };
+const char* const kSwatches[] = { "#a78bfa", "#f5b947", "#fb923c", "#f472b6", "#f87171", "#4ade80", "#38bdf8", "#818cf8", "#a3e635",
+	"#2dd4bf", "#e879f9", "#94a3b8" };
+
+const char* scope_name(team::Scope s) {
+	switch (s) {
+	case team::Scope::BuiltIn: return "built-in";
+	case team::Scope::Personal: return "personal";
+	case team::Scope::Project: return "project";
+	}
+	return "";
+}
+
+} // namespace
+
+TeamWindow::TeamWindow(EditorApp& app, Team& team) : app_(app), team_(team) {
+	auto& c = app_.commands();
+	c.add("team.show", "Team...", "Mod+Shift+T", [this] { open(); });
+	c.add("team.new", "Team: New Teammate...", "", [this] { edit_new(); });
+	team_.listen([this] {
+		if (roster_modal_ && roster_modal_->visible()) fill_roster();
+	});
+}
+
+TeamWindow::~TeamWindow() { *alive_ = false; }
+
+void TeamWindow::build_roster() {
+	if (roster_ != R_INVALID_ID) return;
+	const Rid find = app_.widget("findwidget");
+	overlay_ = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+	if (overlay_ == R_INVALID_ID) return;
+	roster_modal_ = std::make_unique<ModalPanel>(overlay_, files::generic(app_.ui_dir()), "Team", "sparkle", "team.content");
+	const std::string xml = R"x(<HBox Spacing="14" Slot.Padding="14,10,14,12">
+		<VBox Slot.Fill="3" Spacing="8">
+			<HBox Spacing="8">
+				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">YOUR TEAM</Label>
+				<Button Name="team.new" Style="Primary">New Teammate...</Button>
+			</HBox>
+			<ScrollBox Slot.Fill="1"><VBox Name="team.cards" Spacing="6"/></ScrollBox>
+		</VBox>
+		<VBox Slot.Fill="2" Spacing="8">
+			<Label Class="section">NOW, IN THE SESSION IN FRONT</Label>
+			<Border Class="plate" Padding="8"><VBox Name="team.now" Spacing="4"/></Border>
+			<Label Class="section">DECISIONS</Label>
+			<Border Class="plate" Padding="8" Slot.Fill="1"><ScrollBox><VBox Name="team.decisions" Spacing="4"/></ScrollBox></Border>
+			<Label Class="section">GOOD PRACTICES</Label>
+			<Border Class="plate" Padding="8"><VBox Spacing="3">
+				<Label Class="dim" Wrap="true">• One teammate = one responsibility. Two jobs? Two teammates.</Label>
+				<Label Class="dim" Wrap="true">• Maestro plans and hands work out; the others do one thing well.</Label>
+				<Label Class="dim" Wrap="true">• A precise description: Claude reads it to choose who gets the work.</Label>
+				<Label Class="dim" Wrap="true">• Least privilege: only the tools the job needs (a reviewer reads).</Label>
+				<Label Class="dim" Wrap="true">• Small tasks with clear inputs and outputs; decisions written as "Decision: …".</Label>
+			</VBox></Border>
+		</VBox>
+	</HBox>)x";
+	roster_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (roster_ == R_INVALID_ID) return;
+	Rwidget_add_child(roster_modal_->content(), roster_);
+	Rslot_set_fill(roster_, 1.0f);
+	cards_ = Rwidget_find(roster_, "team.cards");
+	now_ = Rwidget_find(roster_, "team.now");
+	decisions_ = Rwidget_find(roster_, "team.decisions");
+	bindings_.push_back({ this, kNew, {} });
+	Rbutton_set_clicked_callback(Rwidget_find(roster_, "team.new"), &TeamWindow::on_click, &bindings_.back());
+}
+
+void TeamWindow::open() {
+	build_roster();
+	if (!roster_modal_) return;
+	fill_roster();
+	roster_modal_->open();
+}
+
+void TeamWindow::fill_roster() {
+	if (cards_ == R_INVALID_ID) return;
+	Team& team = team_;
+	Rwidget_clear_children(cards_);
+	// the bindings of the cards go with them (the New button's stays: the first)
+	while (bindings_.size() > 1) bindings_.pop_back();
+	for (const auto& t : team.members()) {
+		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
+		const std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), t.model.empty() ? "default model" : t.model, tools,
+			scope_name(t.scope));
+		const bool removable = !t.file.empty() && !(t.orchestrator && t.scope == team::Scope::BuiltIn);
+		const std::string xml = std::format(
+			R"x(<Border Class="plate" Padding="8"><HBox Spacing="10" Opacity="{}">
+				<Image Name="c.img" Width="52" Height="52" Slot.VAlign="Top"/>
+				<VBox Spacing="2" Slot.Fill="1">
+					<HBox Spacing="6"><Label FontSize="14">{}{}</Label><Label Class="dim" Slot.VAlign="Center">{}</Label></HBox>
+					<Label Class="dim" Wrap="true">{}</Label>
+					<Label Class="muted" FontSize="11">{}</Label>
+				</VBox>
+				<VBox Spacing="2">
+					<Button Name="c.edit" Style="Flat">Edit...</Button>
+					<Button Name="c.dup" Style="Flat">Duplicate</Button>
+					<Button Name="c.toggle" Style="Flat" Visibility="{}">{}</Button>
+					<Button Name="c.remove" Style="Flat" Visibility="{}">{}</Button>
+				</VBox>
+			</HBox></Border>)x",
+			t.enabled ? "1" : "0.5", "", esc(t.name), esc(t.role), esc(cut(t.description, 180)), esc(meta),
+			t.orchestrator ? "Collapsed" : "Visible", t.enabled ? "Disable" : "Enable", removable ? "Visible" : "Collapsed",
+			t.scope == team::Scope::BuiltIn ? "Reset" : "Remove");
+		const Rid card = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (card == R_INVALID_ID) continue;
+		Rwidget_add_child(cards_, card);
+		if (const Rid img = Rwidget_find(card, "c.img"); img != R_INVALID_ID) Rimage_set_texture(img, team.texture(t.mascot, t.color));
+		auto bind = [&](const char* name, int action) {
+			bindings_.push_back({ this, action, t.id });
+			if (const Rid b = Rwidget_find(card, name); b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &TeamWindow::on_click, &bindings_.back());
+		};
+		bind("c.edit", kEdit);
+		bind("c.dup", kDuplicate);
+		bind("c.toggle", kToggle);
+		bind("c.remove", kRemove);
+	}
+	// now: who works in the session in front, and the decisions its teammates wrote
+	Rwidget_clear_children(now_);
+	Rwidget_clear_children(decisions_);
+	claude::AgentView* view = app_.claude().focus_view();
+	std::vector<team::Presence> rows;
+	std::vector<std::pair<const team::Teammate*, std::string>> decisions;
+	if (view) {
+		const team::Teammate& main = team.who(view->session().agent());
+		rows = team::presence(view->session().conversation().activity(), team.members(), main, claude::Activity::now());
+		for (const auto& b : view->session().conversation().blocks()) {
+			if (b.kind != claude::Block::Kind::Text) continue;
+			for (auto& d : team::decisions_in(b.text)) decisions.emplace_back(&main, std::move(d));
+		}
+	}
+	auto line = [&](Rid parent, const team::Teammate* who, const std::string& text, int indent) {
+		const std::string xml = std::format(
+			R"x(<HBox Spacing="6" Slot.Padding="{},0,0,0"><Image Name="i" Width="18" Height="18" Slot.VAlign="Top"/><Label Wrap="true" Slot.Fill="1">{}</Label></HBox>)x",
+			indent, esc(text));
+		const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (r == R_INVALID_ID) return;
+		Rwidget_add_child(parent, r);
+		if (who)
+			if (const Rid i = Rwidget_find(r, "i"); i != R_INVALID_ID) Rimage_set_texture(i, team.texture(who->mascot, who->color));
+	};
+	if (rows.empty()) line(now_, nullptr, view ? "Nobody is working right now." : "No session in front.", 0);
+	for (size_t i = 0; i < rows.size(); ++i) line(now_, rows[i].who, rows[i].text, i == 0 ? 0 : 18); // the main one, then whom it handed work to
+	if (decisions.empty()) line(decisions_, nullptr, "No decision written yet (teammates write them as \"Decision: …\").", 0);
+	for (const auto& [who, d] : decisions) line(decisions_, who, d, 0);
+}
+
+void TeamWindow::on_click(Rid, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	TeamWindow* self = b->self;
+	const int action = b->action;
+	const std::string value = b->value;
+	std::weak_ptr<bool> alive = self->alive_;
+	post_ui([self, alive, action, value] {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		Team& team = self->team_;
+		std::string error;
+		switch (action) {
+		case kNew: self->edit_new(); break;
+		case kEdit: self->edit(value); break;
+		case kDuplicate:
+			if (const team::Teammate* t = team.find(value)) self->edit_new(t);
+			break;
+		case kToggle:
+			if (const team::Teammate* t = team.find(value)) {
+				team::Teammate copy = *t;
+				copy.enabled = !copy.enabled;
+				if (!team.save(copy, error)) self->app_.status("Team: {}", error);
+			}
+			break;
+		case kRemove:
+			if (const team::Teammate* t = team.find(value)) {
+				const std::string what = t->scope == team::Scope::BuiltIn ? std::format("Reset {} to how it comes?", t->name)
+																		  : std::format("Remove {} from the team?", t->name);
+				if (confirm(self->app_.window(), "Team", what) && !team.remove(value, error) && !error.empty()) self->app_.status("Team: {}", error);
+			}
+			break;
+		case kTone:
+			self->editing_.tone = team::tone_from(value);
+			self->update_preview();
+			break;
+		case kModel:
+			self->editing_.model = value;
+			self->update_preview();
+			break;
+		case kScope:
+			self->editing_.scope = value == "project" ? team::Scope::Project : team::Scope::Personal;
+			self->update_preview();
+			break;
+		case kMascot:
+			self->editing_.mascot = value;
+			self->update_preview();
+			break;
+		case kSwatch:
+			Rtext_input_set_text(self->f_color_, value.c_str());
+			self->update_preview();
+			break;
+		case kSave: self->save_form(); break;
+		case kCancel:
+			if (self->form_modal_) self->form_modal_->close();
+			break;
+		case kDraft: self->draft_with_claude(); break;
+		default: break;
+		}
+	});
+}
+
+void TeamWindow::on_text(Rid, const char*, void* user_data) { static_cast<TeamWindow*>(user_data)->update_preview(); }
+
+void TeamWindow::build_form() {
+	if (form_ != R_INVALID_ID) return;
+	build_roster();
+	if (overlay_ == R_INVALID_ID) return;
+	form_modal_ = std::make_unique<ModalPanel>(overlay_, files::generic(app_.ui_dir()), "Teammate", "sparkle", "teammate.content");
+	std::string mascots;
+	size_t n = 0;
+	for (const auto& m : team::mascots())
+		mascots += std::string(n++ == 6 ? R"(</HBox><HBox Spacing="2">)" : "") + std::format(R"x(<Button Name="m.{}" Style="Flat" Tooltip="{}"><Image Name="m.{}.img" Width="26" Height="26"/></Button>)x", m.id, m.animal, m.id);
+	std::string swatches;
+	for (size_t i = 0; i < std::size(kSwatches); ++i)
+		swatches += std::format(R"x(<Button Name="s.{}" Style="Flat" Tooltip="{}"><Label Name="s.{}.dot" FontSize="14">●</Label></Button>)x", i, kSwatches[i], i);
+	std::string tools, tools2;
+	for (size_t i = 0; i < std::size(kTools); ++i) (i < 5 ? tools : tools2) += std::format(R"x(<Checkbox Name="t.{}" Text="{}"/>)x", kTools[i], kTools[i]);
+	const std::string xml = std::format(
+		R"x(<HBox Spacing="14" Slot.Padding="14,10,14,12">
+			<VBox Spacing="8" Slot.Fill="3">
+				<Label Name="f.title" Class="section">NEW TEAMMATE</Label>
+				<HBox Spacing="8"><Label Slot.VAlign="Center" MinWidth="92">Name</Label><TextInput Name="f.name" Placeholder="Revi" Slot.Fill="1"/></HBox>
+				<HBox Spacing="8"><Label Slot.VAlign="Center" MinWidth="92">Role</Label><TextInput Name="f.role" Placeholder="one job: code reviewer" Slot.Fill="1"/></HBox>
+				<HBox Spacing="8"><Label Slot.VAlign="Center" MinWidth="92">What it is for</Label><TextInput Name="f.description" Placeholder="When Claude should give it work (Claude reads this to delegate)" Slot.Fill="1"/></HBox>
+				<Label Class="dim">Mascot</Label>
+				<VBox Spacing="2"><HBox Spacing="2">{}</HBox></VBox>
+				<HBox Spacing="0">{}</HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Color</Label><TextInput Name="f.color" Width="110" Placeholder="#a78bfa"/><Label Class="dim" Slot.VAlign="Center">any color: a swatch above or a #hex</Label></HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tone</Label>
+					<Button Name="tone.serious" Style="Flat">serious</Button><Button Name="tone.normal" Style="Flat">normal</Button><Button Name="tone.animated" Style="Flat">animated</Button></HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
+					<Button Name="model." Style="Flat">default</Button><Button Name="model.haiku" Style="Flat">haiku</Button><Button Name="model.sonnet" Style="Flat">sonnet</Button><Button Name="model.opus" Style="Flat">opus</Button></HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Kept</Label>
+					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in the editor's settings">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project (.claude/agents): the whole team shares it">project</Button></HBox>
+				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
+				<HBox Spacing="8" Slot.Padding="68,0,0,0">{}</HBox>
+				<Label Class="dim">Instructions (how it works, what it never does, what it reports back)</Label>
+				<Border Class="plate" Padding="2" Slot.Fill="1" MinHeight="160"><VBox Name="f.instructions" Slot.Fill="1"/></Border>
+			</VBox>
+			<VBox Spacing="8" Slot.Fill="2">
+				<Border Class="plate" Padding="12"><VBox Spacing="6">
+					<Image Name="f.preview" Width="96" Height="96" Slot.HAlign="Center"/>
+					<Label Name="f.status" Slot.HAlign="Center">Revi</Label>
+				</VBox></Border>
+				<Label Class="section">CHECKS</Label>
+				<Border Class="plate" Padding="8" Slot.Fill="1"><ScrollBox><VBox Name="f.lint" Spacing="4"/></ScrollBox></Border>
+				<Button Name="f.draft" Style="Flat" Tooltip="Write the definition from the name, role and what it is for (a quick Claude call)">Draft with Claude</Button>
+				<HBox Spacing="8"><Spacer Slot.Fill="1"/><Button Name="f.cancel" Style="Flat">Cancel</Button><Button Name="f.save" Style="Primary">Save</Button></HBox>
+			</VBox>
+		</HBox>)x",
+		mascots, swatches, tools, tools2);
+	form_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (form_ == R_INVALID_ID) return;
+	Rwidget_add_child(form_modal_->content(), form_);
+	Rslot_set_fill(form_, 1.0f);
+	f_title_ = Rwidget_find(form_, "f.title");
+	f_name_ = Rwidget_find(form_, "f.name");
+	f_role_ = Rwidget_find(form_, "f.role");
+	f_description_ = Rwidget_find(form_, "f.description");
+	f_color_ = Rwidget_find(form_, "f.color");
+	f_preview_ = Rwidget_find(form_, "f.preview");
+	f_status_ = Rwidget_find(form_, "f.status");
+	f_lint_ = Rwidget_find(form_, "f.lint");
+	f_all_tools_ = Rwidget_find(form_, "t.all");
+	for (Rid input : { f_name_, f_role_, f_description_, f_color_ }) Rtext_input_set_changed_callback(input, &TeamWindow::on_text, this);
+	f_instructions_ = Rtext_editor_create(nullptr);
+	Rtext_editor_set_line_numbers(f_instructions_, R_FALSE);
+	Rtext_editor_set_word_wrap(f_instructions_, R_TRUE);
+	Rwidget_add_child(Rwidget_find(form_, "f.instructions"), f_instructions_);
+	Rslot_set_fill(f_instructions_, 1.0f);
+	auto bind = [&](const std::string& name, int action, const std::string& value, std::vector<std::pair<std::string, Rid>>* group) {
+		const Rid b = Rwidget_find(form_, name.c_str());
+		if (b == R_INVALID_ID) return;
+		form_bindings_.push_back({ this, action, value });
+		Rbutton_set_clicked_callback(b, &TeamWindow::on_click, &form_bindings_.back());
+		if (group) group->emplace_back(value, b);
+	};
+	for (const auto& m : team::mascots()) {
+		bind(std::string("m.") + m.id, kMascot, m.id, &f_mascot_btns_);
+		if (const Rid img = Rwidget_find(form_, std::format("m.{}.img", m.id).c_str()); img != R_INVALID_ID)
+			Rimage_set_texture(img, team_.texture(m.id, m.body));
+	}
+	for (size_t i = 0; i < std::size(kSwatches); ++i) {
+		bind(std::format("s.{}", i), kSwatch, kSwatches[i], nullptr);
+		if (const Rid dot = Rwidget_find(form_, std::format("s.{}.dot", i).c_str()); dot != R_INVALID_ID)
+			if (const auto c = team::parse_hex(kSwatches[i])) Rlabel_set_color(dot, c->r, c->g, c->b, 1.0f);
+	}
+	for (const char* tone : { "serious", "normal", "animated" }) bind(std::string("tone.") + tone, kTone, tone, &f_tone_btns_);
+	for (const char* model : { "", "haiku", "sonnet", "opus" }) bind(std::string("model.") + model, kModel, model, &f_model_btns_);
+	for (const char* scope : { "personal", "project" }) bind(std::string("scope.") + scope, kScope, scope, &f_scope_btns_);
+	for (const char* t : kTools) f_tools_.emplace_back(t, Rwidget_find(form_, std::format("t.{}", t).c_str()));
+	auto refresh = [](Rid, int, void* user_data) { static_cast<TeamWindow*>(user_data)->update_preview(); };
+	Rcheckbox_set_changed_callback(f_all_tools_, refresh, this);
+	for (auto& [name, box] : f_tools_) Rcheckbox_set_changed_callback(box, refresh, this);
+	bind("f.save", kSave, {}, nullptr);
+	bind("f.cancel", kCancel, {}, nullptr);
+	bind("f.draft", kDraft, {}, nullptr);
+}
+
+void TeamWindow::edit_new(const team::Teammate* from) {
+	build_form();
+	if (!form_modal_) return;
+	team::Teammate t;
+	if (from) {
+		t = *from;
+		t.name = from->name + " 2";
+		t.id.clear();
+		t.file.clear();
+		t.orchestrator = false;
+		t.scope = team::Scope::Personal;
+	} else {
+		t.mascot = "cat";
+		t.color = "#818cf8";
+		t.emoji = "\xE2\x9C\xA8";
+		t.tools = { "Read", "Grep", "Glob" };
+		t.scope = team::Scope::Personal;
+	}
+	editing_existing_ = false;
+	fill_form(t);
+	set_text(f_title_, from ? "DUPLICATE TEAMMATE" : "NEW TEAMMATE");
+	form_modal_->open();
+	Rwidget_focus(f_name_);
+}
+
+void TeamWindow::edit(const std::string& id) {
+	const team::Teammate* t = team_.find(id);
+	if (!t) return;
+	build_form();
+	if (!form_modal_) return;
+	editing_existing_ = true;
+	fill_form(*t);
+	set_text(f_title_, std::format("EDIT {}", t->name));
+	form_modal_->open();
+}
+
+void TeamWindow::fill_form(const team::Teammate& t) {
+	editing_ = t;
+	Rtext_input_set_text(f_name_, t.name.c_str());
+	Rtext_input_set_text(f_role_, t.role.c_str());
+	Rtext_input_set_text(f_description_, t.description.c_str());
+	Rtext_input_set_text(f_color_, t.color.c_str());
+	Rtext_editor_set_text(f_instructions_, t.instructions.c_str());
+	Rcheckbox_set_checked(f_all_tools_, t.tools.empty() ? R_TRUE : R_FALSE);
+	for (auto& [name, box] : f_tools_)
+		Rcheckbox_set_checked(box, std::find(t.tools.begin(), t.tools.end(), name) != t.tools.end() ? R_TRUE : R_FALSE);
+	update_preview();
+}
+
+team::Teammate TeamWindow::read_form() const {
+	team::Teammate t = editing_;
+	auto text = [](Rid input) {
+		const char* s = Rtext_input_get_text(input);
+		return std::string(s ? s : "");
+	};
+	t.name = text(f_name_);
+	t.role = text(f_role_);
+	t.description = text(f_description_);
+	const std::string color = text(f_color_);
+	if (team::parse_hex(color)) t.color = color;
+	const char* body = Rtext_editor_get_text(f_instructions_);
+	t.instructions = body ? body : "";
+	t.tools.clear();
+	if (!Rcheckbox_is_checked(f_all_tools_))
+		for (const auto& [name, box] : f_tools_) {
+			if (Rcheckbox_is_checked(box)) t.tools.push_back(name);
+		}
+	if (!editing_existing_ || t.id.empty()) t.id = team::make_id(t.name);
+	return t;
+}
+
+void TeamWindow::update_preview() {
+	if (form_ == R_INVALID_ID) return;
+	const team::Teammate t = read_form();
+	Rimage_set_texture(f_preview_, team_.texture(t.mascot, t.color));
+	set_text(f_status_, std::format("{} \xC2\xB7 {}", t.name.empty() ? std::string("?") : t.name, t.role.empty() ? std::string("its job") : t.role));
+	auto mark = [](const std::vector<std::pair<std::string, Rid>>& group, const std::string& on) {
+		for (const auto& [value, button] : group) set_class(button, "active", value == on);
+	};
+	mark(f_tone_btns_, std::string(team::tone_key(t.tone)));
+	mark(f_model_btns_, t.model);
+	mark(f_scope_btns_, t.scope == team::Scope::Project ? "project" : "personal");
+	mark(f_mascot_btns_, t.mascot);
+	// the lint: good practices, as the definition is written
+	Rwidget_clear_children(f_lint_);
+	const auto issues = team::lint(t);
+	if (issues.empty()) {
+		const std::string ok = R"(<Label Class="t-emerald" Wrap="true">✓ Looks good: one job, a clear description, its own tools.</Label>)";
+		if (const Rid l = Rwidget_create_from_xml(ok.c_str(), ok.size()); l != R_INVALID_ID) Rwidget_add_child(f_lint_, l);
+	}
+	for (const auto& issue : issues) {
+		const std::string xml = std::format(R"x(<Label Class="{}" Wrap="true">{} {}</Label>)x", issue.serious ? "t-red" : "t-amber",
+			issue.serious ? "\xE2\x9C\x95" : "\xE2\x9A\xA0", esc(issue.message));
+		if (const Rid l = Rwidget_create_from_xml(xml.c_str(), xml.size()); l != R_INVALID_ID) Rwidget_add_child(f_lint_, l);
+	}
+}
+
+void TeamWindow::save_form() {
+	team::Teammate t = read_form();
+	const auto issues = team::lint(t);
+	if (std::any_of(issues.begin(), issues.end(), [](const team::Lint& l) { return l.serious; })) {
+		app_.status("Teammate: fix the checks in red first.");
+		return;
+	}
+	if (!editing_existing_ && team_.find(t.id)) t.id += "-2";
+	if (t.emoji.empty()) t.emoji = "\xE2\x9C\xA8";
+	std::string error;
+	if (!team_.save(t, error)) {
+		app_.status("Teammate: {}", error);
+		return;
+	}
+	app_.status("{} is on the team.", t.name);
+	if (form_modal_) form_modal_->close();
+}
+
+// a first definition from the name, role and purpose: a short call to the cheapest model
+void TeamWindow::draft_with_claude() {
+	const team::Teammate t = read_form();
+	if (t.name.empty() && t.role.empty() && t.description.empty()) {
+		app_.status("Teammate: write a name, a role or what it is for first.");
+		return;
+	}
+	const std::string prompt = std::format(
+		"Write a Claude Code subagent definition for a teammate named \"{}\" whose job is \"{}\" ({}). One responsibility only. "
+		"Reply with JSON only, no prose: {{\"role\": \"2-4 words\", \"description\": \"when to delegate to it, 1-2 sentences\", "
+		"\"tools\": [least-privilege subset of Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch], \"instructions\": \"its system "
+		"prompt: how it works step by step, what it must never do, what it reports back\"}}",
+		t.name, t.role, t.description);
+	app_.status("Teammate: drafting with Claude...");
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, prompt] {
+		const ProcessResult r = Process::run({ "claude", "-p", "--model", "haiku", prompt }, files::home());
+		post_ui([this, alive, r] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			const size_t open = r.out.find('{'), close = r.out.rfind('}');
+			const auto json = open != std::string::npos && close > open ? Json::parse(std::string_view(r.out).substr(open, close - open + 1)) : std::nullopt;
+			if (!json || !json->is_object()) {
+				app_.status("Teammate: Claude's draft could not be read{}.", r.started ? "" : " (is `claude` installed?)");
+				return;
+			}
+			if (!(*json)["role"].as_string().empty()) Rtext_input_set_text(f_role_, (*json)["role"].as_string().c_str());
+			if (!(*json)["description"].as_string().empty()) Rtext_input_set_text(f_description_, (*json)["description"].as_string().c_str());
+			if (!(*json)["instructions"].as_string().empty()) Rtext_editor_set_text(f_instructions_, (*json)["instructions"].as_string().c_str());
+			if ((*json)["tools"].is_array()) {
+				Rcheckbox_set_checked(f_all_tools_, R_FALSE);
+				for (auto& [name, box] : f_tools_) {
+					bool on = false;
+					for (const auto& item : (*json)["tools"].items()) on = on || item.as_string() == name;
+					Rcheckbox_set_checked(box, on ? R_TRUE : R_FALSE);
+				}
+			}
+			update_preview();
+			app_.status("Teammate: drafted. Check it and save.");
+		});
+	});
+}
+
+} // namespace ed

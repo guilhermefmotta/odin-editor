@@ -3,7 +3,9 @@
 #include "app/editor_app.hpp"
 #include "core/assets.hpp"
 #include "core/files.hpp"
+#include "core/raven.hpp"
 #include "team/mascot_png.hpp"
+#include "team/team_window.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -14,6 +16,20 @@
 namespace ed {
 
 namespace {
+
+std::string esc(std::string_view text) {
+	std::string out;
+	for (char c : text) {
+		switch (c) {
+		case '&': out += "&amp;"; break;
+		case '<': out += "&lt;"; break;
+		case '>': out += "&gt;"; break;
+		case '"': out += "&quot;"; break;
+		default: out += c;
+		}
+	}
+	return out;
+}
 
 fs::path personal_dir() { return files::config_dir() / "teammates"; }
 
@@ -32,6 +48,7 @@ std::vector<fs::path> md_files(const fs::path& dir) {
 
 Team::Team(EditorApp& app) : app_(app) {
 	reload();
+	window_ = std::make_unique<TeamWindow>(app_, *this);
 	// another workspace: its projects' teammates
 	app_.workspace().on_changed([this](bool) { reload(); });
 }
@@ -82,6 +99,7 @@ void Team::reload() {
 
 void Team::changed() {
 	agents_dirty_ = true;
+	refresh_strip();
 	for (const auto& fn : listeners_) fn();
 }
 
@@ -213,6 +231,101 @@ fs::path Team::mascot_png(const team::Teammate& t) {
 	if (png.empty()) return {};
 	fs::create_directories(file.parent_path(), ec);
 	return files::write(file, png) ? file : fs::path();
+}
+
+} // namespace ed
+
+namespace ed {
+
+// TEAM in the sidebar: a header, the mascots in a row (a click: the Team window), and while a
+// session works, one line per active teammate.
+void Team::refresh_strip() {
+	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) {
+		strip_ = app_.widget("team.strip");
+		if (strip_ == R_INVALID_ID) return;
+		strip_signature_.clear();
+	}
+	std::string signature;
+	for (const auto& t : members_) {
+		if (t.enabled) signature += t.id + t.mascot + t.color + t.name + ";";
+	}
+	if (signature == strip_signature_) return;
+	strip_signature_ = signature;
+	Rwidget_clear_children(strip_);
+	strip_avatars_.clear();
+	strip_ids_.clear();
+	size_t enabled = 0;
+	for (const auto& t : members_) enabled += t.enabled ? 1 : 0;
+	const std::string head = std::format(
+		R"x(<HBox Spacing="4">
+			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM</Label></Button>
+			<Label Class="dim" FontSize="11" Slot.VAlign="Center">{}</Label>
+			<Button Style="Flat" OnClicked="team.new" Tooltip="New Teammate...">+</Button>
+		</HBox>)x",
+		enabled);
+	if (const Rid h = Rwidget_create_from_xml(head.c_str(), head.size()); h != R_INVALID_ID) Rwidget_add_child(strip_, h);
+	std::string row = R"(<HBox Name="team.avatars" Spacing="2" Slot.Padding="4,0,0,0">)";
+	for (const auto& t : members_) {
+		if (!t.enabled) continue;
+		row += std::format(R"(<Button Name="tm.{}" Style="Flat" Tooltip="{}{} · {}"><Image Name="tm.{}.img" Width="22" Height="22"/></Button>)", t.id,
+			"", esc(t.name), esc(t.role), t.id);
+	}
+	row += "</HBox>";
+	if (const Rid r = Rwidget_create_from_xml(row.c_str(), row.size()); r != R_INVALID_ID) {
+		Rwidget_add_child(strip_, r);
+		for (const auto& t : members_) {
+			if (!t.enabled) continue;
+			const Rid img = Rwidget_find(r, std::format("tm.{}.img", t.id).c_str());
+			const Rid button = Rwidget_find(r, std::format("tm.{}", t.id).c_str());
+			if (img != R_INVALID_ID) Rimage_set_texture(img, texture(t.mascot, t.color));
+			strip_avatars_.emplace_back(t.id, img);
+			strip_ids_.push_back(t.id);
+			if (button != R_INVALID_ID) Rbutton_set_clicked_callback(button, &Team::on_strip_click, this);
+		}
+	}
+	const std::string lines = R"(<VBox Name="team.lines" Spacing="1" Visibility="Collapsed" Slot.Padding="4,2,0,0"/>)";
+	strip_lines_ = Rwidget_create_from_xml(lines.c_str(), lines.size());
+	if (strip_lines_ != R_INVALID_ID) Rwidget_add_child(strip_, strip_lines_);
+}
+
+void Team::on_strip_click(Rid, void* user_data) {
+	auto* self = static_cast<Team*>(user_data);
+	post_ui([self] { self->app_.commands().run("team.show"); });
+}
+
+void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
+	refresh_strip();
+	if (strip_lines_ == R_INVALID_ID) return;
+	std::string signature;
+	for (const auto& l : lines) signature += l.id + "|" + std::to_string(l.state) + ";";
+	static thread_local std::string last;
+	if (signature != last || static_cast<size_t>(Rwidget_get_child_count(strip_lines_)) != lines.size()) {
+		last = signature;
+		Rwidget_clear_children(strip_lines_);
+		for (const auto& l : lines) {
+			const std::string xml = std::format(
+				R"(<HBox Spacing="6"><Image Name="i" Width="16" Height="16" Slot.VAlign="Center"/><Label Name="t" Class="{}" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">{}</Label></HBox>)",
+				l.state == 4 ? "t-amber" : "dim", esc(l.text));
+			const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
+			if (r == R_INVALID_ID) continue;
+			Rwidget_add_child(strip_lines_, r);
+			if (const Rid i = Rwidget_find(r, "i"); i != R_INVALID_ID) Rimage_set_texture(i, texture(l.mascot, l.color));
+		}
+	} else {
+		for (size_t i = 0; i < lines.size(); ++i) {
+			const Rid r = Rwidget_get_child(strip_lines_, static_cast<int>(i));
+			if (const Rid t = Rwidget_find(r, "t"); t != R_INVALID_ID) set_text(t, lines[i].text);
+		}
+	}
+	set_visible(strip_lines_, !lines.empty());
+	// the ones at work bob in the row of mascots
+	for (const auto& [id, img] : strip_avatars_) {
+		if (img == R_INVALID_ID) continue;
+		const bool busy = std::any_of(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == id && l.state <= 2; });
+		const float dy = busy && (spin % 4 == 1 || spin % 4 == 2) ? 2.0f : 0.0f;
+		Rslot_set_padding(img, 0.0f, 0.0f, 0.0f, dy);
+		Rwidget_set_opacity(img, lines.empty() || busy || std::any_of(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == id; }) ? 1.0f : 0.55f);
+	}
 }
 
 } // namespace ed

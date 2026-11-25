@@ -1,5 +1,6 @@
 #include "claude/agent_view.hpp"
 #include "team/team.hpp"
+#include "claude/claude_sessions.hpp"
 #include "team/presence.hpp"
 
 #include "app/editor_app.hpp"
@@ -1781,7 +1782,7 @@ void AgentView::rebuild_tasks() {
 			xml_escape(tip), task_class(*t), task_glyph(*t), xml_escape(shorten(task_title(*t), 48)),
 			xml_escape(t->kind == SideTask::Kind::Agent ? [&] {
 				const team::Teammate& who = app_.team().who(t->agent_type);
-				return std::format("{} {} \xC2\xB7 {}{}", who.emoji, who.name, who.role, t->background ? " \xC2\xB7 background" : "");
+				return std::format("{} \xC2\xB7 {}{}", who.name, who.role, t->background ? " \xC2\xB7 background" : "");
 			}() : task_kind(*t)),
 			t->state == SideTask::State::Failed ? "t-red" : "dim", xml_escape(shorten(Activity::describe(*t, now), 70)));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -2555,6 +2556,7 @@ void AgentView::update_presence(double now) {
 	set_visible(activity_text_, !shown);
 	set_visible(activity_spin_, !shown && a.active());
 	if (!shown) {
+		if (app_.claude().focus_view() == this) team.show_presence({}, spin_);
 		if (!presence_rows_.empty()) {
 			Rwidget_clear_children(presence_box_);
 			presence_rows_.clear();
@@ -2607,6 +2609,12 @@ void AgentView::update_presence(double now) {
 			add_row(e.mascot, e.color, (e.failed ? "\xE2\x9C\x95 " : "\xE2\x9C\x93 ") + e.text,
 				static_cast<int>(e.failed ? team::Presence::State::Failed : team::Presence::State::Done), std::format("end:{}|{};", e.name, e.failed), {},
 				e.until);
+	}
+	// the sidebar's TEAM follows the session in front
+	if (app_.claude().focus_view() == this) {
+		std::vector<PresenceLine> lines;
+		for (const auto& p : rows) lines.push_back({ p.who->id, p.who->mascot, p.who->color, p.text, static_cast<int>(p.state) });
+		team.show_presence(lines, spin_);
 	}
 	// the texts move (times, steps), the avatars animate: offsets only, no new texture
 	size_t i = 0;

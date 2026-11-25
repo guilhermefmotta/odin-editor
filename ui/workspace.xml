@@ -70,6 +70,9 @@
 							</HBox>
 							<TextInput Name="explorer.filter" Placeholder="Filter files (name / ext)..." Slot.Padding="14,0,14,8"/>
 							<Separator/>
+							<!-- TEAM: the teammates (the center of the app): their mascots, who works now on what -->
+							<VBox Name="team.strip" Spacing="4" Slot.Padding="6,6,10,6"/>
+							<Separator/>
 							<!-- sections: each resizable, a click on its header collapses it to the strip below -->
 							<Splitter Name="explorer.sections" Orientation="Vertical" Slot.Fill="1" MinPaneSize="30">
 								<VBox Name="sec.places" Slot.Fill="3">

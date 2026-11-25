@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,14 @@ namespace ed {
 
 namespace fs = std::filesystem;
 
+// a presence row for the sidebar (team/presence, already worded)
+struct PresenceLine {
+	std::string id, mascot, color, text;
+	int state = 0; // team::Presence::State
+};
+
 class EditorApp;
+class TeamWindow;
 
 class Team {
 public:
@@ -49,16 +57,27 @@ public:
 	// a PNG of it for desktop notifications (<config>/cache/mascots/<mascot>-<color>.png)
 	fs::path mascot_png(const team::Teammate& t);
 
+	// the sidebar's TEAM: its mascots and, while a session works, who does what
+	// (rows of team/presence from the session in front; spin: the animation step)
+	void show_presence(const std::vector<struct PresenceLine>& lines, int spin);
+	void refresh_strip();
+
 	// told when the team changed (saved, removed, reloaded)
 	void listen(std::function<void()> fn) { listeners_.push_back(std::move(fn)); }
 
 private:
 	void changed();
 	EditorApp& app_;
+	std::unique_ptr<TeamWindow> window_;
 	std::vector<team::Teammate> members_;
 	std::map<std::string, Rid> textures_; // "mascot|#color"
 	std::vector<std::function<void()>> listeners_;
 	bool agents_dirty_ = true;
+	Rid strip_ = R_INVALID_ID, strip_lines_ = R_INVALID_ID;
+	std::vector<std::pair<std::string, Rid>> strip_avatars_; // id, image
+	std::string strip_signature_;
+	static void on_strip_click(Rid, void* user_data);
+	std::vector<std::string> strip_ids_;
 	std::string agents_path_;
 };
 
