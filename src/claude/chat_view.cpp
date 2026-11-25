@@ -1465,7 +1465,10 @@ void ChatView::find_links(size_t index) {
 			if (written.starts_with("~/") || written.starts_with("~\\")) p = home / fs::path(written.substr(2));
 			fs::path hit;
 			if (p.is_absolute()) {
-				if (is_file(p)) hit = p;
+				// a file under the home folder that does not exist yet (a log about to be written):
+				// a link too, opened once it exists
+				const std::string rel = files::relative_to(p, home);
+				if (is_file(p) || (!rel.empty() && !rel.starts_with("..") && p.has_extension())) hit = p;
 			} else {
 				for (const fs::path& root : roots) {
 					if (!root.empty() && is_file(root / p)) {

@@ -240,6 +240,11 @@ void AgentView::build() {
 	// file names in Claude's text: clickable (claude/chat_view links)
 	update_link_roots();
 	chat_->on_open_location = [this](const fs::path& path, int line, int column, int end_line, bool other_pane) {
+		std::error_code missing;
+		if (!fs::exists(path, missing)) {
+			app_.status("{} does not exist (yet).", files::generic(path));
+			return;
+		}
 		DocumentManager& docs = app_.docs();
 		if (other_pane) {
 			if (!docs.split_visible()) docs.toggle_split();

@@ -475,6 +475,10 @@ void test_claude_layout() {
 	CHECK(found.size() == 3 && text.substr(found[0].from, found[0].to - found[0].from) == "C:/Users/x/menu.ts:32-36");
 	CHECK(found.size() == 3 && text.substr(found[1].from, found[1].to - found[1].from) == "src/a.c");
 	CHECK(found.size() == 3 && text.substr(found[2].from, found[2].to - found[2].from) == "~/n/b.md");
+	// a folder starting with a dot under ~
+	const std::string dotted = "see `~/.config/custom_editor/logs/activity.log` now";
+	const auto in_dot = find_link_candidates(dotted);
+	CHECK(in_dot.size() == 1 && dotted.substr(in_dot[0].from, in_dot[0].to - in_dot[0].from) == "~/.config/custom_editor/logs/activity.log");
 }
 
 // semantic tokens: relative positions, the legend, UTF-16 columns, kinds left to the language
