@@ -276,3 +276,12 @@ publishes them as a release.
 system ([`layout/obsidian_glass/DESIGN.md`](layout/obsidian_glass/DESIGN.md)): the
 workspace with the file tree, quick open, find / replace, search in files, command
 palette, debugger, Git conflict resolver.
+
+## Bundled fonts
+
+- Fira Code (`ui/fonts/FiraCode-Regular.ttf`), SIL Open Font License: the code font.
+- Twemoji Mozilla v0.7.0 (`ui/fonts/Twemoji.Mozilla.ttf`): color emoji (COLR) on every
+  platform, so emoji in Claude's answers and in code show in color (macOS's Apple Color
+  Emoji is made of bitmaps Raven does not draw). Emoji graphics by Twitter, Inc and other
+  contributors, [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/); font build by
+  Mozilla, Apache 2.0. See `ui/fonts/Twemoji-LICENSE.txt`.

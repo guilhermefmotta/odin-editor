@@ -100,6 +100,15 @@ void EditorApp::load_theme_and_fonts() {
 	if (code_font_ == R_INVALID_ID) code_font_ = Rfont_get_monospace();
 	apply_ligatures(code_font_, config_.ligatures);
 
+	// color emoji (bundled Twemoji, COLR): first after the UI and code fonts, the symbols after it
+	Rid emoji = R_INVALID_ID;
+	if (const fs::path twemoji = ui_dir_ / "fonts" / "Twemoji.Mozilla.ttf"; assets::exists(twemoji))
+		emoji = Rfont_create_from_file(files::generic(twemoji).c_str());
+	if (emoji != R_INVALID_ID) {
+		Rfont_set_fallback(Rfont_get_default(), emoji);
+		if (code_font_ != Rfont_get_default()) Rfont_set_fallback(code_font_, emoji);
+	}
+
 	// symbols missing from the UI and code fonts (⌘ ⇧ ⌥ ↵ ↑↓ …)
 	const fs::path symbols[] = {
 #ifdef __APPLE__
@@ -115,8 +124,11 @@ void EditorApp::load_theme_and_fonts() {
 		if (!fs::exists(path, error)) continue;
 		const Rid fallback = Rfont_create_from_file(files::generic(path).c_str());
 		if (fallback == R_INVALID_ID) continue;
-		Rfont_set_fallback(Rfont_get_default(), fallback);
-		if (code_font_ != Rfont_get_default()) Rfont_set_fallback(code_font_, fallback);
+		if (emoji != R_INVALID_ID) Rfont_set_fallback(emoji, fallback); // after the emoji
+		else {
+			Rfont_set_fallback(Rfont_get_default(), fallback);
+			if (code_font_ != Rfont_get_default()) Rfont_set_fallback(code_font_, fallback);
+		}
 		break;
 	}
 
