@@ -218,6 +218,23 @@ struct ToolGroup {
 bool groupable_tool(const Block& block);
 // the groups of two steps or more, in order
 std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks);
+// A turn of the conversation: what Claude did after one message of the user. Its steps
+// (thinking, tools, hand-offs, the plan) fold under its last answer as one footer line;
+// background task cards, questions, errors and the answers stay in the flow.
+struct TurnInfo {
+	static constexpr size_t kNone = static_cast<size_t>(-1);
+	size_t first = 0, end = 0;  // blocks [first, end): after the user's message, up to the next one
+	size_t answer = kNone;      // its last answer (Text): the footer goes under it
+	size_t result = kNone;      // its "Done" line (Result), folded into the footer
+	size_t steps = 0, failed = 0, running = 0, thoughts = 0, handoffs = 0, background = 0, plans = 0; // background: tasks that ended; plans: plan updates
+	bool finished() const { return result != kNone; }
+};
+// a block folded into its turn's footer (shown only when the turn is opened)
+bool folded_step(const Block& block);
+std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks);
+// the footer: "🛠 9 steps · 💭 thought · 📣 2 hand-offs · 16.5 s · $0.41"
+std::string turn_footer(const TurnInfo& turn, const std::vector<Block>& blocks);
+
 // "✓ 3 turns · 12.4 s · $0.0123 · 12.3k in / 845 out"
 std::string format_turn(const TurnStats& stats);
 

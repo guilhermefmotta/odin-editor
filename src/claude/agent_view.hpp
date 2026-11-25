@@ -255,10 +255,12 @@ private:
 	std::vector<std::string> running_before_;
 	struct Ending {
 		std::string mascot, color, name, text;
+		std::string task, what; // the side task that ended, its description
 		bool failed = false;
 		double until = 0.0;
 	};
 	std::vector<Ending> endings_;
+	std::vector<ChatView::LiveRow> live_rows_; // the chat's live bubbles
 	void update_presence(double now);
 	bool presence_animating(double now) const;
 	Rid tasks_button_ = R_INVALID_ID, tasks_label_ = R_INVALID_ID, tasks_box_ = R_INVALID_ID, tasks_list_ = R_INVALID_ID;
@@ -267,8 +269,7 @@ private:
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	int spin_ = 0;
 	bool tasks_open_ = false;
-	Rid plan_chat_ = R_INVALID_ID, plan_chat_time_ = R_INVALID_ID;
-	uint32_t plan_chat_revision_ = UINT32_MAX;
+	Rid plan_chat_ = R_INVALID_ID;
 	void update_plan_bubble(double now);
 	Rid changes_filter_ = R_INVALID_ID;
 	Rid conflicts_banner_ = R_INVALID_ID;

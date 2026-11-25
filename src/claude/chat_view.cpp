@@ -45,6 +45,8 @@ constexpr float kCardPad = 10.0f;   // inside cards and bubbles
 constexpr float kToolHeader = 28.0f;
 constexpr float kButtonH = 26.0f;
 constexpr float kThumbH = 72.0f; // a user message's pictures
+constexpr float kFooterH = 20.0f; // a turn's footer: its steps, folded
+constexpr float kLivePad = 8.0f;  // inside a live bubble
 
 uint32_t decode(std::string_view s, size_t& i) {
 	const unsigned char c = static_cast<unsigned char>(s[i++]);
@@ -707,32 +709,83 @@ void ChatView::relayout(float width) {
 			layout_block(i, width);
 	}
 	// steps in a row: one line for the group, its steps only when it is open
-	groups_ = group_tools(conversation_->blocks());
+	const auto& all = conversation_->blocks();
+	groups_ = group_tools(all);
 	group_at_.assign(n, -1);
 	row_top_.assign(n, -1.0f);
 	for (size_t g = 0; g < groups_.size(); ++g) {
 		for (size_t i = groups_[g].first; i < groups_[g].end; ++i) group_at_[i] = static_cast<int>(g);
 	}
+	// the turns: their steps folded under one footer (none under the turn being worked on: its
+	// live bubble says what happens)
+	turns_ = turns_of(all);
+	turn_at_.assign(n, -1);
+	footer_at_.assign(n, -1);
+	footer_top_.assign(n, -1.0f);
+	live_ = live ? live() : std::vector<LiveRow>{};
+	for (size_t t = 0; t < turns_.size(); ++t) {
+		const TurnInfo& turn = turns_[t];
+		for (size_t i = turn.first; i < turn.end && i < n; ++i) turn_at_[i] = static_cast<int>(t);
+		const bool folded = turn.steps || turn.thoughts || turn.handoffs || turn.background || turn.result != TurnInfo::kNone;
+		const bool working = t + 1 == turns_.size() && !live_.empty() && !turn.finished();
+		if (!folded || working || turn.end == 0) continue;
+		footer_at_[turn.answer != TurnInfo::kNone ? turn.answer : turn.end - 1] = static_cast<int>(t);
+	}
 	offsets_.resize(n + 1);
 	float y = 16.0f;
+	int prev_visible = -1;
 	for (size_t i = 0; i < n; ++i) {
-		if (group_at_[i] >= 0 && groups_[static_cast<size_t>(group_at_[i])].first == i) {
+		const bool open_turn = turn_at_[i] < 0 || turn_open(turn_at_[i]);
+		if (open_turn && group_at_[i] >= 0 && groups_[static_cast<size_t>(group_at_[i])].first == i) {
 			row_top_[i] = y;
 			y += kToolHeader + kGap;
 		}
-		// a further message of the same speaker sits close under the one before
-		const bool stacked = i > 0 && conversation_->blocks()[i].kind == Block::Kind::Text && conversation_->blocks()[i - 1].kind == Block::Kind::Text &&
-			!hidden(i - 1);
+		// a further message of the same speaker sits close under the one before (its folded steps between)
+		const bool stacked = all[i].kind == Block::Kind::Text && prev_visible >= 0 && all[static_cast<size_t>(prev_visible)].kind == Block::Kind::Text &&
+			turn_at_[static_cast<size_t>(prev_visible)] == turn_at_[i] && !hidden(i);
 		if (stacked) y -= kGap - 4.0f;
 		layouts_[i].stacked = stacked;
 		offsets_[i] = y;
-		if (hidden(i)) continue;
-		y += layouts_[i].height + kGap;
+		if (!hidden(i)) {
+			y += layouts_[i].height + kGap;
+			prev_visible = static_cast<int>(i);
+		}
+		if (footer_at_[i] >= 0) {
+			// close under the answer, as a line of it
+			footer_top_[i] = hidden(i) ? y : y - kGap + 2.0f;
+			y = footer_top_[i] + kFooterH + kGap;
+			prev_visible = -1;
+		}
+	}
+	// the live bubbles, after everything
+	live_top_ = y;
+	live_heights_.clear();
+	const float plan_line = line_height(Style::Dim) + 2.0f;
+	for (const LiveRow& r : live_) {
+		// the answer being written shows itself: its bubble needs no second one
+		const bool writing_shown = r.main && r.state == LiveRow::State::Writing && prev_visible >= 0 &&
+			all[static_cast<size_t>(prev_visible)].kind == Block::Kind::Text && r.plan.empty();
+		float h = 0.0f;
+		if (!writing_shown) {
+			h = std::max(kAvatarSize, line_height(Style::Normal) + 2.0f * kLivePad);
+			if (!r.subs.empty()) h += plan_line * static_cast<float>(r.subs.size()) + 4.0f;
+			if (!r.plan.empty()) h += plan_line * static_cast<float>(r.plan.size() + (r.plan_title.empty() ? 0 : 1)) + 4.0f;
+		}
+		live_heights_.push_back(h);
+		if (h > 0.0f) y += h + 6.0f;
 	}
 	offsets_[n] = y + 8.0f;
 }
 
+bool ChatView::turn_open(int turn) const {
+	return turn >= 0 && static_cast<size_t>(turn) < turns_.size() && open_turns_.count(turns_[static_cast<size_t>(turn)].first) > 0;
+}
+
 bool ChatView::hidden(size_t block) const {
+	// a step of a turn: under its footer, shown when the turn is opened
+	if (block < turn_at_.size() && turn_at_[block] >= 0 && conversation_ && block < conversation_->size() &&
+		folded_step(conversation_->blocks()[block]) && !turn_open(turn_at_[block]))
+		return true;
 	if (block >= group_at_.size() || group_at_[block] < 0) return false;
 	const ToolGroup& g = groups_[static_cast<size_t>(group_at_[block])];
 	return !open_groups_.count(conversation_->blocks()[g.first].tool_id);
@@ -764,6 +817,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	if (was_bottom) scroll_ = max_scroll();
 	clamp_scroll();
 	hits_.clear();
+	live_keys_.clear();
 
 	Rgba text, dim, bg, accent, panel;
 	Rwidget_get_color(widget_, R_COLOR_TEXT, &text.r, &text.g, &text.b, &text.a);
@@ -920,6 +974,24 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		hits_.push_back({ x0, top, w, kToolHeader, g.first, Action::ToggleGroup });
 	};
 
+	// a turn's footer, under its answer: "🛠 9 steps · 💭 thought · 16.5 s ▸" (red when a step failed)
+	auto paint_footer = [&](size_t i) {
+		if (i >= footer_at_.size() || footer_at_[i] < 0) return;
+		const float ftop = footer_top_[i] - scroll_;
+		if (ftop > height || ftop + kFooterH < 0.0f) return;
+		const size_t t = static_cast<size_t>(footer_at_[i]);
+		const TurnInfo& turn = turns_[t];
+		const bool open = turn_open(static_cast<int>(t));
+		std::string label = turn_footer(turn, conversation_->blocks());
+		if (label.empty()) label = "details";
+		label += open ? "  \xE2\x96\xBE" : "  \xE2\x96\xB8";
+		const float fs = size_of(Style::Dim);
+		const float x = column_x() + 4.0f;
+		const float w = advance(ui_font_, fs, label);
+		draw(ui_font_, fs, x, ftop + 2.0f, label, turn.failed ? kRed : fade(dim, 0.9f));
+		hits_.push_back({ x - 4.0f, ftop, w + 8.0f, kFooterH, turn.first < conversation_->size() ? turn.first : i, Action::ToggleTurn, static_cast<int>(t) });
+	};
+
 	// the first block on screen (binary search over the tops)
 	const auto& blocks = conversation_->blocks();
 	size_t first = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, scroll_) - offsets_.begin());
@@ -928,7 +1000,10 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const float top = offsets_[i] - scroll_;
 		if (top > height) break;
 		if (row_top_[i] >= 0.0f) paint_group_row(static_cast<size_t>(group_at_[i]), row_top_[i] - scroll_);
-		if (hidden(i)) continue;
+		if (hidden(i)) {
+			paint_footer(i);
+			continue;
+		}
 		const Block& b = blocks[i];
 		if (!b.streamed && layouts_[i].links_revision != b.revision &&
 			(b.kind == Block::Kind::Text || b.kind == Block::Kind::User || b.kind == Block::Kind::Tool))
@@ -1142,6 +1217,78 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			draw_lines(l, top, i);
 			break;
 		}
+		paint_footer(i);
+	}
+
+	// the live bubbles: who thinks, works, writes or waits now (each in its own color)
+	{
+		float y = live_top_ - scroll_;
+		const float fs = size_of(Style::Dim);
+		const float plan_line = line_height(Style::Dim) + 2.0f;
+		for (size_t k = 0; k < live_.size() && k < live_heights_.size(); ++k) {
+			const LiveRow& r = live_[k];
+			const float h = live_heights_[k];
+			if (h <= 0.0f) continue;
+			if (y > height) break;
+			if (y + h >= 0.0f) {
+				Rgba c = r.r >= 0.0f ? Rgba{ r.r, r.g, r.b, 1.0f } : tint;
+				const float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+				if (lum < 0.30f) {
+					const float q = (0.30f - lum) / std::max(0.01f, 1.0f - lum);
+					c = Rgba{ c.r + (1.0f - c.r) * q, c.g + (1.0f - c.g) * q, c.b + (1.0f - c.b) * q, 1.0f };
+				}
+				if (r.texture != R_INVALID_ID) Rdraw_image(painter, r.texture, kPadX, y - r.bob + (r.plan.empty() ? 0.0f : 2.0f), kAvatarSize, kAvatarSize, 1, 1, 1, 1);
+				const Rgba line_color = r.state == LiveRow::State::WaitingYou ? kAmber : r.state == LiveRow::State::Failed ? kRed
+					: r.state == LiveRow::State::Done ? kGreen : fade(text, 0.92f);
+				const std::string head = r.name + "  ";
+				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
+				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
+				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
+				w = std::min(w, std::max(120.0f, width - kPadX - column_x()));
+				const float x = column_x();
+				const Rgba fill = r.state == LiveRow::State::WaitingYou ? fade(kAmber, 0.12f) : fade(c, 0.12f);
+				const Rgba border = r.state == LiveRow::State::WaitingYou ? fade(kAmber, 0.45f) : fade(c, 0.40f);
+				rect(x, y, w, h, 14.0f, fill);
+				outline(x, y, w, h, 14.0f, border);
+				const float ty = y + kLivePad + 1.0f;
+				draw(ui_font_, fs, x + kLivePad + 2.0f, ty + 1.0f, head, c);
+				draw(ui_font_, font_size_, x + kLivePad + 2.0f + advance(ui_font_, fs, head), ty - 1.0f, r.line, line_color);
+				// a click on the line of a one-task bubble opens that task
+				if (!r.line_key.empty() && !conversation_->blocks().empty()) {
+					live_keys_.push_back(r.line_key);
+					hits_.push_back({ x, y, w, line_height(Style::Normal) + 2.0f * kLivePad, conversation_->size() - 1, Action::OpenTask,
+						static_cast<int>(live_keys_.size() - 1) });
+				}
+				float sy = ty + line_height(Style::Normal) + 2.0f;
+				static const char* const kSpin[] = { "\xE2\x97\x90", "\xE2\x97\x93", "\xE2\x97\x91", "\xE2\x97\x92" }; // ◐◓◑◒
+				for (const LiveRow::Sub& sb : r.subs) {
+					const char* glyph = sb.status == 2 ? "\xE2\x9C\x93" : sb.status == 3 ? "\xE2\x9C\x95" : sb.status == 4 ? "\xE2\x97\x86" : kSpin[r.frame % 4];
+					const Rgba gc = sb.status == 2 ? kGreen : sb.status == 3 ? kRed : sb.status == 4 ? kAmber : c;
+					draw(ui_font_, fs, x + kLivePad + 10.0f, sy, glyph, gc);
+					const float maxw = w - 2.0f * kLivePad - 30.0f;
+					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
+					draw(ui_font_, fs, x + kLivePad + 28.0f, sy, ellipsize_end(sb.text, maxw, measure), sb.status == 2 ? dim : fade(text, 0.88f));
+					if (!sb.key.empty() && !conversation_->blocks().empty()) {
+						live_keys_.push_back(sb.key);
+						hits_.push_back({ x, sy, w, plan_line, conversation_->size() - 1, Action::OpenTask, static_cast<int>(live_keys_.size() - 1) });
+					}
+					sy += plan_line;
+				}
+				if (!r.plan.empty()) {
+					float py = sy + 2.0f;
+					if (!r.plan_title.empty()) draw(ui_font_, fs, x + kLivePad + 2.0f, py, r.plan_title, dim);
+					else py -= plan_line;
+					for (const LiveRow::Step& st : r.plan) {
+						py += plan_line;
+						const char* glyph = st.status == 2 ? "\xE2\x9C\x93" : st.status == 1 ? "\xE2\x97\x90" : "\xE2\x97\x8B";
+						const Rgba gc = st.status == 2 ? kGreen : st.status == 1 ? kCyan : dim;
+						draw(ui_font_, fs, x + kLivePad + 2.0f, py, glyph, gc);
+						draw(ui_font_, fs, x + kLivePad + 20.0f, py, st.text, st.status == 1 ? kCyan : st.status == 2 ? dim : fade(text, 0.85f));
+					}
+				}
+			}
+			y += h + 6.0f;
+		}
 	}
 
 	// scroll bar
@@ -1199,6 +1346,22 @@ bool ChatView::handle(const REvent& event) {
 			// buttons: act at once, no selection
 			Block& b = conversation_->block(h->block);
 			switch (h->action) {
+			case Action::OpenTask: {
+				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_open_task) {
+					const std::string key = live_keys_[static_cast<size_t>(h->index)];
+					on_open_task(key);
+				}
+				break;
+			}
+			case Action::ToggleTurn: {
+				// its steps and thoughts, opened under the answer (kept while the view lives)
+				if (h->index >= 0 && static_cast<size_t>(h->index) < turns_.size()) {
+					const size_t key = turns_[static_cast<size_t>(h->index)].first;
+					if (!open_turns_.erase(key)) open_turns_.insert(key);
+				}
+				stick_bottom_ = false;
+				break;
+			}
 			case Action::ToggleGroup: {
 				// open / closed, kept while the view lives (by the first step's id: it stays when steps are added)
 				const std::string& key = b.tool_id;

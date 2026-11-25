@@ -61,6 +61,35 @@ public:
 		float r = -1.0f, g = 0.0f, b = 0.0f; // its color (r < 0: none, the accent)
 	};
 	std::function<Speaker()> speaker;
+	// who works now, at the end of the conversation: one live bubble per teammate (the main one
+	// first), with what it does and, for the main one, the plan it follows
+	struct LiveRow {
+		enum class State : uint8_t { Thinking, Working, Writing, WaitingYou, Done, Failed };
+		Rid texture = R_INVALID_ID;
+		std::string name, line; // "Maestro", "running cmake --build · 12s"
+		float r = -1.0f, g = 0.0f, b = 0.0f;
+		State state = State::Working;
+		bool main = false;
+		float bob = 0.0f; // the avatar's offset (its animation)
+		int frame = 0;    // the spinner's frame of running lines
+		struct Step {
+			std::string text;
+			int status = 0; // 0 to do, 1 in progress, 2 done
+		};
+		// its background tasks: one line each (status 1 running, 2 done, 3 failed, 4 needs you);
+		// key: the task, opened on a click
+		struct Sub {
+			std::string text, key;
+			int status = 1;
+		};
+		std::vector<Sub> subs;
+		std::string line_key; // a bubble that is one task: that task
+		std::vector<Step> plan; // the main one: its checklist ("plan 2/4")
+		std::string plan_title;
+	};
+	std::function<std::vector<LiveRow>()> live;
+	// a background task's line clicked: its conversation
+	std::function<void(const std::string& key)> on_open_task;
 	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
 	void set_link_roots(std::vector<std::filesystem::path> roots) {
 		if (roots == link_roots_) return;
@@ -116,7 +145,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -173,6 +202,17 @@ private:
 	std::vector<int> group_at_;   // per block: the group it is in, -1 none
 	std::vector<float> row_top_;  // per block: the top of its group's row when it starts one, else -1
 	std::unordered_set<std::string> open_groups_; // groups expanded, by their first step's id
+	// turns: their steps folded under the last answer as one footer line, opened on a click
+	std::vector<TurnInfo> turns_;
+	std::vector<int> turn_at_;          // per block: its turn, -1 none (before the first message)
+	std::vector<int> footer_at_;        // per block: the turn whose footer follows it, -1 none
+	std::vector<float> footer_top_;     // per block: the footer's top
+	std::unordered_set<size_t> open_turns_; // by the turn's first block
+	bool turn_open(int turn) const;
+	std::vector<LiveRow> live_;          // asked at each layout
+	float live_top_ = 0.0f;
+	std::vector<float> live_heights_;
+	std::vector<std::string> live_keys_; // the tasks the live lines open (Hit::index)
 	// the options picked so far in a question bubble: by request id, per question
 	std::unordered_map<std::string, std::vector<std::vector<bool>>> picked_;
 	Speaker who_; // the speaker, asked once per relayout

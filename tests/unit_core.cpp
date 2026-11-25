@@ -1542,6 +1542,45 @@ void test_teammates() {
 #endif
 }
 
+void test_turns() {
+	using namespace ed::claude;
+	using S = Block::State;
+	auto make = [](Block::Kind kind, std::string name = {}, S st = S::Done, std::string id = {}) {
+		Block b;
+		b.kind = kind;
+		b.tool_name = std::move(name);
+		b.tool_id = std::move(id);
+		b.state = st;
+		return b;
+	};
+	using K = Block::Kind;
+	// user, thinking, 2 steps (one failed), a hand-off, text, a step, text, the result; then a second turn
+	Block result = make(K::Result);
+	result.text = "\xE2\x9C\x93 Done \xC2\xB7 2 turns \xC2\xB7 16.5 s \xC2\xB7 $0.41 \xC2\xB7 12.3k in / 845 out";
+	std::vector<Block> blocks = { make(K::User), make(K::Thinking), make(K::Tool, "Bash", S::Done, "t1"), make(K::Tool, "Read", S::Failed, "t2"),
+		make(K::Tool, "Agent", S::Done, "t3"), make(K::Text), make(K::Tool, "TodoWrite", S::Done, "t4"), make(K::Text), result, make(K::User),
+		make(K::Tool, "Bash", S::Running, "t5") };
+	const auto turns = turns_of(blocks);
+	CHECK(turns.size() == 2);
+	if (turns.size() == 2) {
+		const TurnInfo& t = turns[0];
+		CHECK(t.first == 1 && t.end == 9 && t.answer == 7 && t.result == 8);
+		CHECK(t.steps == 2 && t.failed == 1 && t.thoughts == 1 && t.handoffs == 1 && t.finished());
+		const std::string footer = turn_footer(t, blocks);
+		CHECK(footer.find("2 steps") != std::string::npos && footer.find("1 failed") != std::string::npos);
+		CHECK(footer.find("thought") != std::string::npos && footer.find("1 hand-off") != std::string::npos);
+		CHECK(footer.find("16.5 s") != std::string::npos && footer.find("$0.41") != std::string::npos && footer.find("turns") == std::string::npos);
+		CHECK(turns[1].first == 10 && turns[1].answer == TurnInfo::kNone && turns[1].running == 1 && !turns[1].finished());
+	}
+	// folded: thinking, tools, the result; a background task's card only once it ended
+	CHECK(folded_step(make(K::Thinking)) && folded_step(make(K::Tool, "Bash")) && folded_step(result));
+	CHECK(!folded_step(make(K::Text)) && !folded_step(make(K::Approval)) && !folded_step(make(K::Error)));
+	CHECK(!folded_step(make(K::Tool, "Agent", S::Running, "task-x")) && folded_step(make(K::Tool, "Agent", S::Done, "task-x")));
+	std::vector<Block> bg = { make(K::User), make(K::Tool, "Agent", S::Done, "task-a"), make(K::Tool, "Agent", S::Failed, "task-b"), make(K::Text) };
+	const auto bt = turns_of(bg);
+	CHECK(bt.size() == 1 && bt[0].background == 2 && bt[0].failed == 1 && turn_footer(bt[0], bg).find("2 background tasks") != std::string::npos);
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2197,7 +2236,9 @@ int main() {
 	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_turns();
 	test_teammates();
+	test_claude_config();
 	test_file_look();
 	test_place_scope();
 	test_tool_labels();

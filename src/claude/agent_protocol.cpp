@@ -998,6 +998,81 @@ std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks) {
 	return out;
 }
 
+bool folded_step(const Block& b) {
+	switch (b.kind) {
+	case Block::Kind::Thinking:
+	case Block::Kind::Result: return true;
+	// a background task's card: in the flow while it runs (its live line says so), in the footer once it ended
+	case Block::Kind::Tool: return !b.tool_id.starts_with("task-") || b.state != Block::State::Running;
+	default: return false;
+	}
+}
+
+std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
+	std::vector<TurnInfo> out;
+	TurnInfo t;
+	auto close = [&](size_t end) {
+		t.end = end;
+		if (t.end > t.first) out.push_back(t);
+	};
+	for (size_t i = 0; i < blocks.size(); ++i) {
+		const Block& b = blocks[i];
+		if (b.kind == Block::Kind::User) {
+			close(i);
+			t = TurnInfo{};
+			t.first = i + 1;
+			continue;
+		}
+		switch (b.kind) {
+		case Block::Kind::Text: t.answer = i; break;
+		case Block::Kind::Result: t.result = i; break;
+		case Block::Kind::Thinking: ++t.thoughts; break;
+		case Block::Kind::Tool:
+			if (!folded_step(b)) break;
+			if (b.tool_id.starts_with("task-")) {
+				++t.background;
+				if (b.state == Block::State::Failed) ++t.failed;
+				break;
+			}
+			if (b.tool_name == "Agent" || b.tool_name == "Task") ++t.handoffs;
+			else if (b.tool_name == "TodoWrite" || b.tool_name == "TaskCreate" || b.tool_name == "TaskUpdate" || b.tool_name == "TaskList") ++t.plans;
+			else ++t.steps;
+			if (b.state == Block::State::Failed) ++t.failed;
+			if (b.state == Block::State::Running) ++t.running;
+			break;
+		default: break;
+		}
+	}
+	close(blocks.size());
+	return out;
+}
+
+std::string turn_footer(const TurnInfo& t, const std::vector<Block>& blocks) {
+	std::vector<std::string> parts;
+	if (t.steps) parts.push_back(std::format("\xF0\x9F\x9B\xA0 {} step{}", t.steps, t.steps == 1 ? "" : "s")); // 🛠
+	if (t.failed) parts.push_back(std::format("{} failed", t.failed));
+	if (t.thoughts) parts.push_back("\xF0\x9F\x92\xAD thought"); // 💭
+	if (t.handoffs) parts.push_back(std::format("\xF0\x9F\x93\xA3 {} hand-off{}", t.handoffs, t.handoffs == 1 ? "" : "s")); // 📣
+	if (t.plans && !t.steps) parts.push_back("\xF0\x9F\x93\x8B plan updated"); // 📋
+	if (t.background) parts.push_back(std::format("{} background task{} \xE2\x9C\x93", t.background, t.background == 1 ? "" : "s"));
+	// the time and the cost of the turn, from its "Done" line
+	if (t.result != TurnInfo::kNone && t.result < blocks.size()) {
+		std::string_view line = blocks[t.result].text;
+		size_t at = 0;
+		while (at <= line.size()) {
+			const size_t next = line.find(" \xC2\xB7 ", at);
+			const std::string_view part = line.substr(at, next == std::string_view::npos ? std::string_view::npos : next - at);
+			if (part.ends_with(" s") || part.starts_with("$") || part.starts_with("<$") || (part.find("m ") != std::string_view::npos && part.ends_with("s")))
+				parts.emplace_back(part);
+			if (next == std::string_view::npos) break;
+			at = next + 4;
+		}
+	}
+	std::string out;
+	for (const std::string& p : parts) out += (out.empty() ? "" : " \xC2\xB7 ") + p;
+	return out;
+}
+
 std::string format_turn(const TurnStats& s) {
 	std::string out = s.error ? "✕ Turn failed" : "✓ Done";
 	if (s.turns > 0) out += std::format(" · {} turn{}", s.turns, s.turns == 1 ? "" : "s");

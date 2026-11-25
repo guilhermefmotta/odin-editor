@@ -260,6 +260,8 @@ void AgentView::build() {
 	// file names in Claude's text: clickable (claude/chat_view links)
 	update_link_roots();
 	// who answers: the session's teammate (Maestro also for plain Claude)
+	chat_->live = [this] { return live_rows_; };
+	chat_->on_open_task = [this](const std::string& key) { open_task(key); };
 	chat_->speaker = [this] {
 		const team::Teammate& who = app_.team().who(session_->agent());
 		ChatView::Speaker s{ app_.team().texture(who.mascot, who.color), who.name, who.role };
@@ -2568,116 +2570,180 @@ void AgentView::update_presence(double now) {
 		e.color = p.who->color;
 		e.name = p.who->name;
 		e.text = p.text;
+		e.task = p.task;
+		e.what = what;
 		e.failed = p.state == team::Presence::State::Failed;
 		e.until = now + 1.4;
 		endings_.push_back(std::move(e));
 	}
 	running_before_ = team::running_ids(a);
 	std::erase_if(endings_, [&](const Ending& e) { return e.until <= now; });
-	// the signature of the rows: rebuilt when it changes (not every tick)
-	std::string signature;
-	for (const auto& p : rows) signature += std::format("{}|{}|{};", p.who->id, static_cast<int>(p.state), p.task);
-	for (const auto& e : endings_) signature += std::format("end:{}|{};", e.name, e.failed);
+	// the live bubbles at the end of the conversation (no strip of their own any more)
+	set_visible(presence_box_, false);
 	const bool shown = !rows.empty() || !endings_.empty();
-	set_visible(presence_box_, shown);
-	// the old one-line step: the main row says it now
-	set_visible(activity_text_, !shown);
-	set_visible(activity_spin_, !shown && a.active());
-	if (!shown) {
-		if (app_.claude().focus_view() == this) team.show_presence({}, spin_);
-		if (!presence_rows_.empty()) {
-			Rwidget_clear_children(presence_box_);
-			presence_rows_.clear();
+	set_visible(activity_text_, false);
+	set_visible(activity_spin_, false);
+	live_rows_.clear();
+	auto color_of = [](const std::string& hex) {
+		const team::Rgb c = team::parse_hex(hex).value_or(team::Rgb{ 0.65f, 0.55f, 0.98f });
+		return c;
+	};
+	auto strip_name = [](const std::string& text, const std::string& name) {
+		if (text.starts_with(name + " is ")) return text.substr(name.size() + 4);
+		if (text.starts_with(name + " ")) return text.substr(name.size() + 1);
+		return text;
+	};
+	// ONE bubble per teammate: its own state, and under it the background tasks it runs (one line
+	// each: what, its step, its time; a click opens the task's conversation)
+	using S = team::Presence::State;
+	using L = ChatView::LiveRow::State;
+	auto bubble_of = [&](const team::Teammate& who) -> ChatView::LiveRow& {
+		for (auto& r : live_rows_) {
+			if (r.name == who.name && r.texture == team.texture(who.mascot, who.color)) return r;
 		}
-		return;
-	}
-	std::string current;
-	for (const auto& r : presence_rows_) current += r.key;
-	if (current != signature) {
-		Rwidget_clear_children(presence_box_);
-		presence_rows_.clear();
-		auto add_row = [&](const std::string& mascot, const std::string& color, const std::string& text, int state, const std::string& key,
-						   const std::vector<const team::Teammate*>& waiting, double until) {
-			const char* text_class = state == static_cast<int>(team::Presence::State::WaitingYou) ? "t-amber"
-				: state == static_cast<int>(team::Presence::State::Failed)                       ? "t-red"
-				: state == static_cast<int>(team::Presence::State::Done)                         ? "t-emerald"
-																								 : "";
-			std::string minis;
-			for (size_t i = 0; i < waiting.size(); ++i) minis += std::format(R"(<Image Name="w{}" Width="16" Height="16" Slot.VAlign="Center"/>)", i);
-			const std::string xml = std::format(
-				R"(<HBox Spacing="8" Slot.Padding="2,1,2,1">
-					<Border Width="30" Height="30"><Image Name="p.avatar" Width="26" Height="26" Slot.HAlign="Center" Slot.VAlign="Bottom"/></Border>
-					<Border Name="p.bubble" Padding="12,5,12,5" Slot.VAlign="Center"><HBox Spacing="8">
-						<Label Name="p.text" Class="{}" FontSize="12" Wrap="false" Slot.VAlign="Center">{}</Label>
-						{}
-					</HBox></Border>
-				</HBox>)",
-				text_class, xml_escape(shorten(text, 140)), minis);
-			const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
-			if (row == R_INVALID_ID) return;
-			Rwidget_add_child(presence_box_, row);
-			PresenceRow pr;
-			pr.key = key;
-			pr.row = row;
-			pr.avatar = find_widget(row, "p.avatar");
-			pr.text = find_widget(row, "p.text");
-			pr.state = state;
-			pr.until = until;
-			if (pr.avatar != R_INVALID_ID) Rimage_set_texture(pr.avatar, team.texture(mascot, color));
-			// a bubble in the teammate's own color, like its messages
-			if (const Rid bubble = find_widget(row, "p.bubble"); bubble != R_INVALID_ID) {
-				const team::Rgb c = team::parse_hex(color).value_or(team::Rgb{ 0.65f, 0.55f, 0.98f });
-				Rborder_set_background(bubble, c.r, c.g, c.b, 0.12f);
-				Rborder_set_outline(bubble, 1.0f, c.r, c.g, c.b, 0.40f);
-				Rborder_set_corner_radius(bubble, 12.0f, 12.0f, 12.0f, 12.0f);
-			}
-			for (size_t i = 0; i < waiting.size(); ++i) {
-				if (const Rid w = find_widget(row, std::format("w{}", i).c_str()); w != R_INVALID_ID) {
-					Rimage_set_texture(w, team.texture(waiting[i]->mascot, waiting[i]->color));
-					Rwidget_set_tooltip(w, waiting[i]->name.c_str());
+		ChatView::LiveRow r;
+		r.texture = team.texture(who.mascot, who.color);
+		r.name = who.name;
+		const team::Rgb c = color_of(who.color);
+		r.r = c.r;
+		r.g = c.g;
+		r.b = c.b;
+		r.state = L::Working;
+		live_rows_.push_back(std::move(r));
+		return live_rows_.back();
+	};
+	auto task_of = [&](const std::string& key) -> const SideTask* {
+		for (const SideTask& t : a.tasks()) {
+			if (!key.empty() && (t.tool_use_id == key || t.task_id == key)) return &t;
+		}
+		return nullptr;
+	};
+	// the main session first (its bubble leads), then the tasks
+	for (int pass = 0; pass < 2; ++pass) {
+		for (const auto& p : rows) {
+			if ((pass == 0) != p.task.empty()) continue;
+			ChatView::LiveRow& r = bubble_of(*p.who);
+			if (p.task.empty()) {
+				r.main = true;
+				r.state = p.state == S::Thinking ? L::Thinking : p.state == S::Writing ? L::Writing : p.state == S::WaitingYou ? L::WaitingYou
+					: p.state == S::Failed ? L::Failed : L::Working;
+				std::string text = strip_name(p.text, p.who->name);
+				if (p.state == S::Thinking || p.state == S::Writing) {
+					const size_t dots = text.find("\xE2\x80\xA6");
+					if (dots != std::string::npos) text.replace(dots, 3, std::string(static_cast<size_t>(spin_ % 3 + 1), '.'));
 				}
+				// "waiting for its background work": the lines under it say it better
+				if (p.state == S::WaitingOthers) text.clear();
+				// the step with its icon: "🛠 running cmake", "📖 reading x.cpp", "🔎 searching", "✏️ editing x.cpp"
+				static const std::pair<const char*, const char*> kSteps[] = { { "Running ", "\xF0\x9F\x9B\xA0 running " },
+					{ "Reading ", "\xF0\x9F\x93\x96 reading " }, { "Searching", "\xF0\x9F\x94\x8E searching" },
+					{ "Editing ", "\xE2\x9C\x8F\xEF\xB8\x8F editing " }, { "Writing ", "\xE2\x9C\x8F\xEF\xB8\x8F writing " },
+					{ "Fetching ", "\xF0\x9F\x8C\x90 fetching " }, { "Starting an agent", "\xF0\x9F\x93\xA3 handing off" } };
+				for (const auto& [from, to] : kSteps) {
+					if (text.starts_with(from)) {
+						text = to + text.substr(std::string_view(from).size());
+						break;
+					}
+				}
+				r.line = shorten(text, 120);
+				if (p.state != S::WaitingYou) r.bob = (spin_ % 4 == 1 || spin_ % 4 == 2) ? 2.0f : 0.0f;
+				continue;
 			}
-			presence_rows_.push_back(pr);
-		};
-		for (const auto& p : rows)
-			add_row(p.who->mascot, p.who->color, p.text, static_cast<int>(p.state), std::format("{}|{}|{};", p.who->id, static_cast<int>(p.state), p.task),
-				p.waiting_on, 0.0);
-		for (const auto& e : endings_)
-			add_row(e.mascot, e.color, (e.failed ? "\xE2\x9C\x95 " : "\xE2\x9C\x93 ") + e.text,
-				static_cast<int>(e.failed ? team::Presence::State::Failed : team::Presence::State::Done), std::format("end:{}|{};", e.name, e.failed), {},
-				e.until);
+			ChatView::LiveRow::Sub sub;
+			sub.key = p.task;
+			sub.status = p.state == S::WaitingYou ? 4 : 1;
+			const SideTask* t = task_of(p.task);
+			const std::string what = t ? (t->description.empty() ? t->command : t->description) : std::string();
+			const std::string step = t ? Activity::describe(*t, now) : strip_name(p.text, p.who->name);
+			sub.text = shorten(what.empty() ? step : what + " \xE2\x80\x94 " + step, 140);
+			r.subs.push_back(std::move(sub));
+			if (r.state != L::WaitingYou && p.state == S::WaitingYou) r.state = L::WaitingYou;
+			r.bob = (spin_ % 4 == 1 || spin_ % 4 == 2) ? 2.0f : 0.0f;
+		}
 	}
+	// tasks that just ended: their line ticks (or crosses) for a moment in their teammate's bubble
+	for (const auto& e : endings_) {
+		const team::Teammate* who = nullptr;
+		for (const auto& m : team.members()) {
+			if (m.name == e.name) who = &m;
+		}
+		ChatView::LiveRow::Sub sub;
+		sub.key = e.task;
+		sub.status = e.failed ? 3 : 2;
+		sub.text = shorten(e.what.empty() ? strip_name(e.text, e.name) : e.what, 140);
+		if (who) {
+			ChatView::LiveRow& r = bubble_of(*who);
+			r.subs.push_back(std::move(sub));
+			if (!e.failed && (e.until - now) > 1.0) r.bob = 4.0f; // a hop
+			continue;
+		}
+		ChatView::LiveRow r;
+		const team::Rgb c = color_of(e.color);
+		r.texture = team.texture(e.mascot, e.color);
+		r.name = e.name;
+		r.r = c.r;
+		r.g = c.g;
+		r.b = c.b;
+		r.state = e.failed ? L::Failed : L::Done;
+		r.subs.push_back(std::move(sub));
+		live_rows_.push_back(std::move(r));
+	}
+	// a bubble with only its tasks: "waiting for 2 tasks" (the main one) or "working on 2 tasks"
+	for (auto& r : live_rows_) {
+		if (!r.line.empty()) continue;
+		const size_t running = static_cast<size_t>(std::count_if(r.subs.begin(), r.subs.end(), [](const auto& x) { return x.status == 1 || x.status == 4; }));
+		if (running > 1 || r.main) r.line = std::format("{} {} task{}", r.main || running > 1 ? "waiting for" : "working on", running, running == 1 ? "" : "s");
+		else if (running == 1) {
+			// one task: its line is the bubble's line
+			for (auto it = r.subs.begin(); it != r.subs.end(); ++it) {
+				if (it->status != 1 && it->status != 4) continue;
+				r.line = it->text;
+				r.line_key = it->key;
+				r.subs.erase(it);
+				break;
+			}
+		} else if (!r.subs.empty()) r.line = r.state == L::Failed ? "failed" : "done";
+	}
+	// the plan: a checklist in the main bubble while it has steps to do
+	if (!a.plan().empty() && a.plan_done() < a.plan().size()) {
+		auto it = std::find_if(live_rows_.begin(), live_rows_.end(), [](const ChatView::LiveRow& r) { return r.main; });
+		if (it == live_rows_.end()) {
+			ChatView::LiveRow r;
+			const team::Rgb c = color_of(main.color);
+			r.texture = team.texture(main.mascot, main.color);
+			r.name = main.name;
+			r.r = c.r;
+			r.g = c.g;
+			r.b = c.b;
+			r.main = true;
+			r.line = "plan";
+			live_rows_.insert(live_rows_.begin(), std::move(r));
+			it = live_rows_.begin();
+		}
+		const PlanItem* current = a.plan_current();
+		it->plan_title = std::format("plan {}/{}", a.plan_done(), a.plan().size());
+		// a bubble that is only the plan: its title is its line
+		if (it->line.empty() || it->line == "plan") {
+			it->line = it->plan_title;
+			it->plan_title.clear();
+		}
+		for (const PlanItem& p : a.plan()) {
+			ChatView::LiveRow::Step st;
+			const bool doing = p.status == PlanItem::Status::InProgress;
+			st.status = p.status == PlanItem::Status::Completed ? 2 : doing ? 1 : 0;
+			st.text = shorten(doing && !p.active_form.empty() ? p.active_form : p.subject, 90);
+			if (doing && &p == current && p.since > 0.0) st.text += " \xC2\xB7 " + Activity::elapsed(now - p.since);
+			it->plan.push_back(std::move(st));
+		}
+	}
+	for (auto& r : live_rows_) r.frame = spin_;
+	if (chat_) chat_->refresh();
+	(void)shown;
 	// the sidebar's TEAM follows the session in front
 	if (app_.claude().focus_view() == this) {
 		std::vector<PresenceLine> lines;
 		for (const auto& p : rows) lines.push_back({ p.who->id, p.who->mascot, p.who->color, p.text, static_cast<int>(p.state) });
 		team.show_presence(lines, spin_);
-	}
-	// the texts move (times, steps), the avatars animate: offsets only, no new texture
-	size_t i = 0;
-	for (auto& r : presence_rows_) {
-		if (i < rows.size()) {
-			std::string text = rows[i].text;
-			// thinking / writing: the three dots fill up
-			if (rows[i].state == team::Presence::State::Thinking || rows[i].state == team::Presence::State::Writing) {
-				const size_t dots = text.find("\xE2\x80\xA6");
-				if (dots != std::string::npos) text.replace(dots, 3, std::string(static_cast<size_t>(spin_ % 3 + 1), '.') + std::string(static_cast<size_t>(2 - spin_ % 3), ' '));
-			}
-			if (rows[i].state == team::Presence::State::WaitingYou) text = (spin_ % 2 ? "\xE2\x97\x86 " : "\xE2\x97\x87 ") + text;
-			set_text(r.text, shorten(text, 140));
-		}
-		if (r.avatar != R_INVALID_ID) {
-			float dy = 0.0f, dx = 0.0f;
-			const auto st = static_cast<team::Presence::State>(r.state);
-			if (st == team::Presence::State::Working || st == team::Presence::State::Thinking || st == team::Presence::State::Writing)
-				dy = (spin_ % 4 == 1 || spin_ % 4 == 2) ? 2.0f : 0.0f; // a gentle bob
-			else if (st == team::Presence::State::Done && r.until > now)
-				dy = (r.until - now) > 1.0 ? 4.0f : 0.0f; // a hop
-			else if (st == team::Presence::State::Failed && r.until > now)
-				dx = (spin_ % 2) ? 2.0f : -2.0f; // a shake
-			Rslot_set_padding(r.avatar, std::max(0.0f, dx), 0.0f, std::max(0.0f, -dx), dy);
-		}
-		++i;
 	}
 }
 
@@ -2687,59 +2753,9 @@ namespace ed::claude {
 
 // Claude's plan (TodoWrite / TaskCreate) as a checklist in a bubble of the main teammate, under
 // the conversation while the plan has steps to do; gone once every step is done.
-void AgentView::update_plan_bubble(double now) {
-	if (plan_chat_ == R_INVALID_ID) return;
-	const Activity& a = session_->conversation().activity();
-	const bool open_steps = !a.plan().empty() && a.plan_done() < a.plan().size();
-	set_visible(plan_chat_, open_steps);
-	if (!open_steps) {
-		if (plan_chat_revision_ != UINT32_MAX) {
-			Rwidget_clear_children(plan_chat_);
-			plan_chat_revision_ = UINT32_MAX;
-			plan_chat_time_ = R_INVALID_ID;
-		}
-		return;
-	}
-	const PlanItem* current = a.plan_current();
-	if (a.plan_revision() != plan_chat_revision_) {
-		plan_chat_revision_ = a.plan_revision();
-		Rwidget_clear_children(plan_chat_);
-		plan_chat_time_ = R_INVALID_ID;
-		Team& team = app_.team();
-		const team::Teammate& main = team.who(session_->agent());
-		std::string items;
-		for (const PlanItem& p : a.plan()) {
-			const bool doing = p.status == PlanItem::Status::InProgress, done = p.status == PlanItem::Status::Completed;
-			const char* glyph = done ? "\xE2\x9C\x93" : doing ? "\xE2\x97\x90" : "\xE2\x97\x8B"; // ✓ ◐ ○
-			const char* cls = done ? "dim" : doing ? "t-cyan" : &p == current ? "" : "muted";
-			const std::string words = doing && !p.active_form.empty() ? p.active_form : p.subject;
-			items += std::format(R"(<HBox Spacing="8"><Label Class="{}" FontSize="12">{}</Label><Label Class="{}" FontSize="12" Wrap="false" Slot.Fill="1">{}</Label>{}</HBox>)",
-				done ? "t-emerald" : doing ? "t-cyan" : "dim", glyph, cls, xml_escape(shorten(words, 100)),
-				doing ? R"(<Label Name="plan.time" Class="dim" FontSize="11"></Label>)" : "");
-		}
-		const std::string xml = std::format(
-			R"(<HBox Spacing="8" Slot.Padding="2,1,2,1">
-				<Border Width="30" Height="30"><Image Name="avatar" Width="26" Height="26" Slot.HAlign="Center" Slot.VAlign="Bottom"/></Border>
-				<Border Name="bubble" Padding="12,8,12,8"><VBox Spacing="3">
-					<Label Class="dim" FontSize="11">{} {} plan {}/{}</Label>
-					{}
-				</VBox></Border>
-			</HBox>)",
-			xml_escape(main.name), "\xC2\xB7", a.plan_done(), a.plan().size(), items);
-		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
-		if (row == R_INVALID_ID) return;
-		Rwidget_add_child(plan_chat_, row);
-		if (const Rid av = find_widget(row, "avatar"); av != R_INVALID_ID) Rimage_set_texture(av, team.texture(main.mascot, main.color));
-		if (const Rid bubble = find_widget(row, "bubble"); bubble != R_INVALID_ID) {
-			const team::Rgb c = team::parse_hex(main.color).value_or(team::Rgb{ 0.65f, 0.55f, 0.98f });
-			Rborder_set_background(bubble, c.r, c.g, c.b, 0.12f);
-			Rborder_set_outline(bubble, 1.0f, c.r, c.g, c.b, 0.40f);
-			Rborder_set_corner_radius(bubble, 12.0f, 12.0f, 12.0f, 12.0f);
-		}
-		plan_chat_time_ = find_widget(row, "plan.time");
-	}
-	if (plan_chat_time_ != R_INVALID_ID && current && current->status == PlanItem::Status::InProgress && current->since > 0.0)
-		set_text(plan_chat_time_, Activity::elapsed(now - current->since));
+void AgentView::update_plan_bubble(double) {
+	// the plan lives in the main teammate's live bubble in the chat now: no box of its own
+	if (plan_chat_ != R_INVALID_ID) set_visible(plan_chat_, false);
 }
 
 } // namespace ed::claude
