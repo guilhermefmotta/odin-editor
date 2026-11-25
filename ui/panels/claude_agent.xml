@@ -35,6 +35,8 @@
 				<!-- what the session does now (claude/activity): its step, and the agents / commands it started.
 				     Hidden when nothing runs and nothing was started. -->
 				<!-- who works now: the teammates' presence bubbles, right under the conversation -->
+				<!-- the plan, as a checklist the main teammate holds up while it works -->
+				<VBox Name="agent.plan.chat" Visibility="Collapsed" Slot.Padding="14,4,14,0"/>
 				<VBox Name="agent.presence" Spacing="2" Visibility="Collapsed" Slot.Padding="14,4,14,0"/>
 				<VBox Name="agent.activity" Visibility="Collapsed" Spacing="4" Slot.Padding="14,4,14,0">
 					<!-- the plan Claude keeps (TodoWrite / TaskCreate / TaskUpdate): its steps and where it is -->

@@ -357,6 +357,7 @@ void AgentView::build() {
 	activity_text_ = find_widget(root_, "agent.activity.text");
 	activity_meta_ = find_widget(root_, "agent.activity.meta");
 	presence_box_ = find_widget(root_, "agent.presence");
+	plan_chat_ = find_widget(root_, "agent.plan.chat");
 	tasks_button_ = find_widget(root_, "agent.activity.tasks");
 	tasks_label_ = find_widget(root_, "agent.activity.tasks.label");
 	tasks_box_ = find_widget(root_, "agent.tasks.box");
@@ -1749,6 +1750,7 @@ void AgentView::update_activity() {
 		for (const SideTask& t : a.tasks()) viewer_->update_state(t.tool_use_id, Activity::describe(t, now), t.state == SideTask::State::Running);
 	}
 	update_presence(now);
+	update_plan_bubble(now);
 	// animate only while something runs (or a finished teammate hops): no frame at all when idle
 	const bool animating = active || presence_animating(now);
 	if (animating && !activity_timer_.active()) {
@@ -2677,6 +2679,67 @@ void AgentView::update_presence(double now) {
 		}
 		++i;
 	}
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+// Claude's plan (TodoWrite / TaskCreate) as a checklist in a bubble of the main teammate, under
+// the conversation while the plan has steps to do; gone once every step is done.
+void AgentView::update_plan_bubble(double now) {
+	if (plan_chat_ == R_INVALID_ID) return;
+	const Activity& a = session_->conversation().activity();
+	const bool open_steps = !a.plan().empty() && a.plan_done() < a.plan().size();
+	set_visible(plan_chat_, open_steps);
+	if (!open_steps) {
+		if (plan_chat_revision_ != UINT32_MAX) {
+			Rwidget_clear_children(plan_chat_);
+			plan_chat_revision_ = UINT32_MAX;
+			plan_chat_time_ = R_INVALID_ID;
+		}
+		return;
+	}
+	const PlanItem* current = a.plan_current();
+	if (a.plan_revision() != plan_chat_revision_) {
+		plan_chat_revision_ = a.plan_revision();
+		Rwidget_clear_children(plan_chat_);
+		plan_chat_time_ = R_INVALID_ID;
+		Team& team = app_.team();
+		const team::Teammate& main = team.who(session_->agent());
+		std::string items;
+		for (const PlanItem& p : a.plan()) {
+			const bool doing = p.status == PlanItem::Status::InProgress, done = p.status == PlanItem::Status::Completed;
+			const char* glyph = done ? "\xE2\x9C\x93" : doing ? "\xE2\x97\x90" : "\xE2\x97\x8B"; // ✓ ◐ ○
+			const char* cls = done ? "dim" : doing ? "t-cyan" : &p == current ? "" : "muted";
+			const std::string words = doing && !p.active_form.empty() ? p.active_form : p.subject;
+			items += std::format(R"(<HBox Spacing="8"><Label Class="{}" FontSize="12">{}</Label><Label Class="{}" FontSize="12" Wrap="false" Slot.Fill="1">{}</Label>{}</HBox>)",
+				done ? "t-emerald" : doing ? "t-cyan" : "dim", glyph, cls, xml_escape(shorten(words, 100)),
+				doing ? R"(<Label Name="plan.time" Class="dim" FontSize="11"></Label>)" : "");
+		}
+		const std::string xml = std::format(
+			R"(<HBox Spacing="8" Slot.Padding="2,1,2,1">
+				<Border Width="30" Height="30"><Image Name="avatar" Width="26" Height="26" Slot.HAlign="Center" Slot.VAlign="Bottom"/></Border>
+				<Border Name="bubble" Padding="12,8,12,8"><VBox Spacing="3">
+					<Label Class="dim" FontSize="11">{} {} plan {}/{}</Label>
+					{}
+				</VBox></Border>
+			</HBox>)",
+			xml_escape(main.name), "\xC2\xB7", a.plan_done(), a.plan().size(), items);
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) return;
+		Rwidget_add_child(plan_chat_, row);
+		if (const Rid av = find_widget(row, "avatar"); av != R_INVALID_ID) Rimage_set_texture(av, team.texture(main.mascot, main.color));
+		if (const Rid bubble = find_widget(row, "bubble"); bubble != R_INVALID_ID) {
+			const team::Rgb c = team::parse_hex(main.color).value_or(team::Rgb{ 0.65f, 0.55f, 0.98f });
+			Rborder_set_background(bubble, c.r, c.g, c.b, 0.12f);
+			Rborder_set_outline(bubble, 1.0f, c.r, c.g, c.b, 0.40f);
+			Rborder_set_corner_radius(bubble, 12.0f, 12.0f, 12.0f, 12.0f);
+		}
+		plan_chat_time_ = find_widget(row, "plan.time");
+	}
+	if (plan_chat_time_ != R_INVALID_ID && current && current->status == PlanItem::Status::InProgress && current->since > 0.0)
+		set_text(plan_chat_time_, Activity::elapsed(now - current->since));
 }
 
 } // namespace ed::claude

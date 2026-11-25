@@ -233,6 +233,8 @@ std::vector<Teammate> builtin_team() {
 		"   - testa: writes and maintains tests.\n"
 		"   - lancha: prepares merge requests, changelogs and releases (never pushes or merges without the user's approval).\n"
 		"   Other teammates the user made may exist: use them for what their description says.\n"
+		"   Only the team: never use Claude Code's built-in agents (general-purpose, Explore, Plan...) or any agent outside this team. "
+		"When no teammate fits a step, do it yourself or suggest the user create a teammate for it.\n"
 		"3. Run independent steps in parallel (run_in_background) and wait for their results before the steps that depend on them.\n"
 		"4. After each hand-off, check the result against the expected output; send it back with precise feedback if it falls short.\n"
 		"5. Keep the user informed: a one-line update when a step starts and ends (who did what), and use the editor's set_status.\n"

@@ -267,6 +267,9 @@ private:
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	int spin_ = 0;
 	bool tasks_open_ = false;
+	Rid plan_chat_ = R_INVALID_ID, plan_chat_time_ = R_INVALID_ID;
+	uint32_t plan_chat_revision_ = UINT32_MAX;
+	void update_plan_bubble(double now);
 	Rid changes_filter_ = R_INVALID_ID;
 	Rid conflicts_banner_ = R_INVALID_ID;
 	fs::path conflicts_root_;
