@@ -2329,7 +2329,6 @@ int main() {
 	test_turns();
 	test_teammates();
 	test_claude_config();
-	test_claude_config();
 	test_file_look();
 	test_place_scope();
 	test_tool_labels();
