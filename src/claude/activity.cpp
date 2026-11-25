@@ -76,7 +76,13 @@ std::string humanize_tokens(int64_t n) {
 // "Editing src/x.cpp", "Running npm test", "Searching TODO"
 std::string step_of(std::string_view tool, std::string_view arg) {
 	const std::string a = short_line(arg, 70);
-	auto with = [&](std::string_view verb) { return a.empty() ? std::string(verb) : std::format("{} {}", verb, a); };
+	// "Starting an agent: x"; without its argument (not streamed yet) no dangling colon
+	auto with = [&](std::string_view verb) {
+		if (!a.empty()) return std::format("{} {}", verb, a);
+		std::string v(verb);
+		if (!v.empty() && v.back() == ':') v.pop_back();
+		return v;
+	};
 	if (tool == "Edit" || tool == "MultiEdit" || tool == "NotebookEdit") return with("Editing");
 	if (tool == "Write") return with("Writing");
 	if (tool == "Read") return with("Reading");

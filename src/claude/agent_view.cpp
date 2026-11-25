@@ -1665,7 +1665,8 @@ void AgentView::update_activity() {
 	const double now = Activity::now();
 	const bool active = a.active();
 	const bool shown = active || !a.tasks().empty() || !a.plan().empty();
-	set_visible(activity_box_, shown);
+	// what happens now is told in the chat (the teammates' presence bubbles): no bar above the composer
+	set_visible(activity_box_, false);
 	if (shown) {
 		const bool asking = a.phase() == Activity::Phase::Permission;
 		const bool side_only = a.phase() == Activity::Phase::Idle && a.running() > 0;
