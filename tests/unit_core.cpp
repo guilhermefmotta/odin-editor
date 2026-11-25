@@ -1578,6 +1578,24 @@ void test_activity_no_duplicate() {
 	CHECK(d.activity().tasks()[0].description == "Review");
 }
 
+void test_chat_time() {
+	using namespace ed::claude;
+	CHECK(parse_iso_time("1970-01-01T00:00:00Z") == 0);
+	CHECK(parse_iso_time("2026-11-24T23:16:20.123Z") == 1795562180);
+	CHECK(parse_iso_time("2026-11-24T20:16:20-03:00") == 1795562180);
+	CHECK(parse_iso_time("2024-02-29T12:00:00Z") == 1709208000);
+	CHECK(parse_iso_time("not a time") == 0 && parse_iso_time("") == 0 && parse_iso_time("2026-13-01T00:00:00Z") == 0);
+	const int64_t t = parse_iso_time("2026-11-24T23:16:20Z");
+	const std::string today = chat_time(t, t + 60);
+	CHECK(today.size() == 5 && today[2] == ':');      // "HH:MM" the same day
+	CHECK(chat_time(t, t + 3 * 86400).find("Nov") != std::string::npos); // another day: its date too
+	CHECK(chat_time(0, t).empty());
+	// a transcript line's timestamp becomes its block's time
+	Conversation c;
+	c.apply_line(R"({"type":"assistant","timestamp":"2026-11-24T23:16:20.000Z","message":{"id":"m1","content":[{"type":"text","text":"hi"}]}})");
+	CHECK(c.size() == 1 && c.blocks()[0].when == t);
+}
+
 void test_activity() {
 	using ed::claude::Activity;
 	using ed::claude::Conversation;
@@ -2176,6 +2194,7 @@ int main() {
 	test_toml_edit();
 	test_ai_changes();
 	test_activity();
+	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
 	test_teammates();

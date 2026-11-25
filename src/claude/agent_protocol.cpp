@@ -1,5 +1,7 @@
 #include "claude/agent_protocol.hpp"
 
+#include <ctime>
+
 #include "claude/claude_model.hpp"
 #include "core/files.hpp"
 
@@ -76,9 +78,57 @@ std::string humanize_tokens(int64_t n) {
 //  Conversation
 // ---------------------------------------------------------------------------
 
+int64_t parse_iso_time(std::string_view t) {
+	// YYYY-MM-DDTHH:MM:SS[.fff][Z|+hh:mm]
+	if (t.size() < 19 || t[4] != '-' || t[7] != '-' || (t[10] != 'T' && t[10] != ' ') || t[13] != ':' || t[16] != ':') return 0;
+	auto num = [&](size_t at, size_t n) {
+		int v = 0;
+		for (size_t i = at; i < at + n; ++i) {
+			if (t[i] < '0' || t[i] > '9') return -1;
+			v = v * 10 + (t[i] - '0');
+		}
+		return v;
+	};
+	const int y = num(0, 4), mo = num(5, 2), d = num(8, 2), h = num(11, 2), mi = num(14, 2), se = num(17, 2);
+	if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 60) return 0;
+	// days since the epoch (civil from Howard Hinnant's algorithm)
+	const int yy = y - (mo <= 2 ? 1 : 0);
+	const int era = yy / 400;
+	const int yoe = yy - era * 400;
+	const int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	const int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	const int64_t days = static_cast<int64_t>(era) * 146097 + doe - 719468;
+	int64_t secs = days * 86400 + h * 3600 + mi * 60 + se;
+	// an offset after the seconds (and fraction): +hh:mm / -hh:mm
+	size_t i = 19;
+	while (i < t.size() && (t[i] == '.' || (t[i] >= '0' && t[i] <= '9'))) ++i;
+	if (i + 5 < t.size() + 0 && (t[i] == '+' || t[i] == '-') && t.size() >= i + 6) {
+		const int oh = num(i + 1, 2), om = num(i + 4, 2);
+		if (oh >= 0 && om >= 0) secs -= (t[i] == '+' ? 1 : -1) * (oh * 3600 + om * 60);
+	}
+	return secs;
+}
+
+std::string chat_time(int64_t when, int64_t now) {
+	if (when <= 0) return {};
+	const std::time_t a = static_cast<std::time_t>(when), b = static_cast<std::time_t>(now);
+	std::tm at{}, today{};
+#ifdef _WIN32
+	localtime_s(&at, &a);
+	localtime_s(&today, &b);
+#else
+	localtime_r(&a, &at);
+	localtime_r(&b, &today);
+#endif
+	static const char* const kMonths[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+	if (at.tm_year == today.tm_year && at.tm_yday == today.tm_yday) return std::format("{:02}:{:02}", at.tm_hour, at.tm_min);
+	return std::format("{} {} {:02}:{:02}", at.tm_mday, kMonths[at.tm_mon % 12], at.tm_hour, at.tm_min);
+}
+
 Block& Conversation::push(Block::Kind kind) {
 	Block& b = blocks_.emplace_back();
 	b.kind = kind;
+	b.when = line_time_ > 0 ? line_time_ : static_cast<int64_t>(std::time(nullptr));
 	b.collapsed = kind == Block::Kind::Tool || kind == Block::Kind::Thinking;
 	return b;
 }
@@ -205,6 +255,12 @@ bool Conversation::apply_line(std::string_view text) {
 }
 
 bool Conversation::apply(const Json& line) {
+	// the time of what this line adds (a transcript says it; a live line is now)
+	line_time_ = parse_iso_time(line["timestamp"].as_string());
+	struct Reset {
+		int64_t& t;
+		~Reset() { t = 0; }
+	} reset_time{ line_time_ };
 	const std::string& type = line["type"].as_string();
 	// builds: the main agent's and its subagents' commands (a transcript line names its folder)
 	{

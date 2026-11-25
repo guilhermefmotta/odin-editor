@@ -175,7 +175,8 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_->on_approval = [this] {
 		show();
 		if (host_.attention) host_.attention(key_);
-		ask(); // a question from Claude: its dialog at once
+		// a question from Claude is answered in the chat (its options are buttons there); the
+		// dialog opens from "Other answer..." for a typed one
 	};
 	update_header();
 	// a saved session loads its transcript next (load_transcript): one refresh after it, not two
@@ -244,6 +245,12 @@ void AgentView::build() {
 	chat_->set_placeholder(std::format("Ask Claude to change something in {}", session_->cwd().filename().string()));
 	chat_->on_answer = [this](size_t block, Block::Answer answer) { session_->answer(block, answer); };
 	chat_->on_ask = [this](size_t block) { ask(block); };
+	chat_->on_answer_questions = [this](size_t block, std::vector<std::pair<std::string, std::string>> answers) {
+		const Conversation& c = session_->conversation();
+		if (block >= c.size() || c.blocks()[block].answer != Block::Answer::Pending) return;
+		session_->answer_questions(block, answers);
+		chat_->refresh();
+	};
 	chat_->on_open_image = [this](const BlockImageRef& image) { open_image(image); };
 	chat_->on_open_path = [this](const std::string& path) {
 		fs::path p(path);
@@ -255,7 +262,13 @@ void AgentView::build() {
 	// who answers: the session's teammate (Maestro also for plain Claude)
 	chat_->speaker = [this] {
 		const team::Teammate& who = app_.team().who(session_->agent());
-		return ChatView::Speaker{ app_.team().texture(who.mascot, who.color), who.name, who.role };
+		ChatView::Speaker s{ app_.team().texture(who.mascot, who.color), who.name, who.role };
+		if (const auto c = team::parse_hex(who.color)) {
+			s.r = c->r;
+			s.g = c->g;
+			s.b = c->b;
+		}
+		return s;
 	};
 	chat_->on_open_location = [this](const fs::path& path, int line, int column, int end_line, bool other_pane) {
 		std::error_code missing;
@@ -2590,9 +2603,11 @@ void AgentView::update_presence(double now) {
 			for (size_t i = 0; i < waiting.size(); ++i) minis += std::format(R"(<Image Name="w{}" Width="16" Height="16" Slot.VAlign="Center"/>)", i);
 			const std::string xml = std::format(
 				R"(<HBox Spacing="8" Slot.Padding="2,1,2,1">
-					<Border Width="26" Height="26"><Image Name="p.avatar" Width="22" Height="22" Slot.HAlign="Center" Slot.VAlign="Bottom"/></Border>
-					<Label Name="p.text" Class="{}" FontSize="12" Wrap="false" Slot.VAlign="Center" Slot.Fill="1">{}</Label>
-					{}
+					<Border Width="30" Height="30"><Image Name="p.avatar" Width="26" Height="26" Slot.HAlign="Center" Slot.VAlign="Bottom"/></Border>
+					<Border Name="p.bubble" Padding="12,5,12,5" Slot.VAlign="Center"><HBox Spacing="8">
+						<Label Name="p.text" Class="{}" FontSize="12" Wrap="false" Slot.VAlign="Center">{}</Label>
+						{}
+					</HBox></Border>
 				</HBox>)",
 				text_class, xml_escape(shorten(text, 140)), minis);
 			const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -2606,6 +2621,13 @@ void AgentView::update_presence(double now) {
 			pr.state = state;
 			pr.until = until;
 			if (pr.avatar != R_INVALID_ID) Rimage_set_texture(pr.avatar, team.texture(mascot, color));
+			// a bubble in the teammate's own color, like its messages
+			if (const Rid bubble = find_widget(row, "p.bubble"); bubble != R_INVALID_ID) {
+				const team::Rgb c = team::parse_hex(color).value_or(team::Rgb{ 0.65f, 0.55f, 0.98f });
+				Rborder_set_background(bubble, c.r, c.g, c.b, 0.12f);
+				Rborder_set_outline(bubble, 1.0f, c.r, c.g, c.b, 0.40f);
+				Rborder_set_corner_radius(bubble, 12.0f, 12.0f, 12.0f, 12.0f);
+			}
 			for (size_t i = 0; i < waiting.size(); ++i) {
 				if (const Rid w = find_widget(row, std::format("w{}", i).c_str()); w != R_INVALID_ID) {
 					Rimage_set_texture(w, team.texture(waiting[i]->mascot, waiting[i]->color));

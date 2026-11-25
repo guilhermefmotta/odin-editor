@@ -70,9 +70,17 @@ struct Block {
 	// streaming bookkeeping
 	std::string message_id;
 	bool streamed = false; // filled by deltas, waiting for its whole message
+	// when it was said (Unix seconds): the transcript line's timestamp, else its arrival; 0 unknown
+	int64_t when = 0;
 	// bumped on every change: the view re-lays the block out
 	uint32_t revision = 0;
 };
+
+// "2026-11-24T23:16:20.123Z" -> Unix seconds (UTC); 0 when it is not such a time
+int64_t parse_iso_time(std::string_view text);
+// a message's time as a chat shows it, in local time: "15:27" today, "24 Nov 15:27" another day
+// (`now`: the current Unix time, for "today")
+std::string chat_time(int64_t when, int64_t now);
 
 struct SessionInfo {
 	std::string session_id, model, permission_mode, cwd;
@@ -124,6 +132,7 @@ public:
 
 private:
 	Block& push(Block::Kind kind);
+	int64_t line_time_ = 0; // the timestamp of the line being applied (0: none, now)
 	void apply_stream_event(const Json& event);
 	void apply_assistant(const Json& message);
 	void apply_user(const Json& line);

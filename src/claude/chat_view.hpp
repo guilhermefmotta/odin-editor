@@ -45,6 +45,8 @@ public:
 	std::function<void(size_t block, Block::Answer answer)> on_answer;
 	// an AskUserQuestion card's Answer… button: its dialog
 	std::function<void(size_t block)> on_ask;
+	// a question answered in the chat itself (its options as buttons): question -> answer
+	std::function<void(size_t block, std::vector<std::pair<std::string, std::string>> answers)> on_answer_questions;
 	// a file path in a tool card was clicked
 	std::function<void(const std::string& path)> on_open_path;
 	// a picture of a user message clicked: shown whole
@@ -56,6 +58,7 @@ public:
 	struct Speaker {
 		Rid texture = R_INVALID_ID;
 		std::string name, via;
+		float r = -1.0f, g = 0.0f, b = 0.0f; // its color (r < 0: none, the accent)
 	};
 	std::function<Speaker()> speaker;
 	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
@@ -72,7 +75,7 @@ public:
 
 private:
 	// Sign: an operator in prose (-> => != ...) drawn with the code font, so its ligature shows
-	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono, Sign };
+	enum class Style : uint8_t { Normal, Strong, Code, Dim, Heading, Accent, Error, Mono, Sign, Name };
 	static constexpr size_t kNoSource = static_cast<size_t>(-1);
 	struct Run {
 		std::string text;
@@ -93,6 +96,14 @@ private:
 		float height = 0.0f;
 		float box_x = 0.0f, box_w = 0.0f; // the card or bubble around the lines
 		float thumbs_h = 0.0f;            // a user message's pictures, above its bubble
+		float bubble_y = 0.0f;            // the top of the bubble (under the name and time)
+		bool stacked = false;             // a further message of the same speaker: close under the one before
+		// a question's options, drawn as buttons in its bubble
+		struct Choice {
+			float x = 0, y = 0, w = 0, h = 0;
+			int question = 0, option = -1; // option -1: Send; -2: Other... (the dialog)
+		};
+		std::vector<Choice> choices;
 		bool avatar = false;              // the first answer of a turn: the speaker's mascot and name
 		std::vector<Line> lines;
 		// file references found in the source (kept across re-layouts of the same revision)
@@ -105,7 +116,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -162,6 +173,10 @@ private:
 	std::vector<int> group_at_;   // per block: the group it is in, -1 none
 	std::vector<float> row_top_;  // per block: the top of its group's row when it starts one, else -1
 	std::unordered_set<std::string> open_groups_; // groups expanded, by their first step's id
+	// the options picked so far in a question bubble: by request id, per question
+	std::unordered_map<std::string, std::vector<std::vector<bool>>> picked_;
+	Speaker who_; // the speaker, asked once per relayout
+	float column_x() const; // where the speaker's messages and steps start
 	int hover_group_ = -1;
 	bool hidden(size_t block) const;
 	std::vector<Hit> hits_;

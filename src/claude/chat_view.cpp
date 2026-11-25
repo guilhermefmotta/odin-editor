@@ -1,5 +1,7 @@
 #include "claude/chat_view.hpp"
 
+#include <ctime>
+
 #include "claude/image_preview.hpp"
 
 #include "claude/link_parse.hpp"
@@ -36,8 +38,8 @@ constexpr Rgba kViolet{ 0.741f, 0.761f, 1.0f, 1.0f };
 Rgba fade(Rgba c, float a) { return { c.r, c.g, c.b, a }; }
 
 constexpr float kPadX = 22.0f;      // left and right margin of the conversation
-constexpr float kAvatarSize = 28.0f; // a speaker's mascot
-constexpr float kAvatarGutter = 38.0f; // its answers start right of it
+constexpr float kAvatarSize = 32.0f; // a speaker's mascot
+constexpr float kAvatarGutter = 44.0f; // its answers start right of it
 constexpr float kGap = 12.0f;       // between blocks
 constexpr float kCardPad = 10.0f;   // inside cards and bubbles
 constexpr float kToolHeader = 28.0f;
@@ -468,6 +470,8 @@ float ChatView::tool_arg_room(const Block& b, float inner) const {
 	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, size_of(Style::Dim), short_tool_name(name)) - 16.0f;
 }
 
+float ChatView::column_x() const { return speaker ? kPadX + kAvatarGutter : kPadX; }
+
 void ChatView::layout_block(size_t index, float width) {
 	const Block& b = conversation_->blocks()[index];
 	Layout& l = layouts_[index];
@@ -475,140 +479,207 @@ void ChatView::layout_block(size_t index, float width) {
 	l.width = width;
 	l.collapsed = b.collapsed;
 	l.lines.clear();
+	l.choices.clear();
+	l.avatar = false;
+	l.bubble_y = 0.0f;
+	l.box_x = l.box_w = 0.0f;
 	const float inner = std::max(80.0f, width - 2.0f * kPadX);
+	// the speaker's column: its messages, steps and questions start right of its mascot
+	const float col = column_x();
+	const float colw = std::max(80.0f, width - kPadX - col);
+	// a message bubble: at most three quarters of the pane (never narrower than a short paragraph)
+	const float bmax = std::min(colw, std::max(320.0f, inner * 0.75f));
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
 	float y = 0.0f;
+	// a header over a message: "Maestro  15:27" (left) or "You  15:27" (right)
+	auto header = [&](const std::string& name, Style name_style, bool right) {
+		Line head;
+		head.y = y;
+		head.h = line_height(Style::Dim) + 2.0f;
+		const std::string time = chat_time(b.when, now);
+		const float nw = advance(font_of(name_style), size_of(name_style), name);
+		const float tw = time.empty() ? 0.0f : advance(ui_font_, size_of(Style::Dim), "  " + time);
+		const float x0 = right ? width - kPadX - nw - tw : col;
+		head.runs.push_back({ name, name_style, x0, kNoSource });
+		if (!time.empty()) head.runs.push_back({ "  " + time, Style::Dim, x0 + nw, kNoSource });
+		l.lines.push_back(std::move(head));
+		y += line_height(Style::Dim) + 6.0f;
+	};
+	// lines wrapped inside a bubble that starts at x: the bubble as wide as its widest line
+	auto bubble = [&](float x, float max_w, auto&& wrap) {
+		l.bubble_y = y;
+		std::vector<Line> lines;
+		float yy = y + kCardPad;
+		wrap(x + kCardPad, max_w - 2.0f * kCardPad, lines, yy);
+		float widest = 0.0f;
+		bool code = false;
+		for (const Line& line : lines) {
+			code = code || line.code;
+			for (const Run& r : line.runs) widest = std::max(widest, r.x - x - kCardPad + advance(font_of(r.style), size_of(r.style), r.text));
+		}
+		l.box_x = x;
+		l.box_w = code ? max_w : std::min(max_w, widest + 2.0f * kCardPad + 2.0f);
+		for (Line& line : lines) l.lines.push_back(std::move(line));
+		y = yy + kCardPad;
+	};
 	switch (b.kind) {
 	case Block::Kind::User: {
-		const float max_w = std::min(inner * 0.82f, 720.0f);
-		std::vector<Line> lines;
-		// its pictures in a row above the bubble
+		const float max_w = std::min(inner * 0.75f, 720.0f);
+		header("You", Style::Strong, true);
 		l.thumbs_h = b.images.empty() ? 0.0f : kThumbH + 8.0f;
+		y += l.thumbs_h;
 		if (b.text.empty()) {
-			l.box_w = 0.0f;
+			l.bubble_y = y;
 			l.box_x = width - kPadX;
-			y = l.thumbs_h - 8.0f;
+			y -= l.thumbs_h > 0.0f ? 8.0f : 0.0f;
 			break;
 		}
-		float yy = l.thumbs_h + kCardPad;
-		wrap_markdown(b.text, 0.0f, max_w - 2.0f * kCardPad, Style::Normal, lines, yy);
-		float widest = 0.0f;
-		for (const Line& line : lines) {
-			for (const Run& r : line.runs) widest = std::max(widest, r.x + advance(font_of(r.style), size_of(r.style), r.text));
+		bubble(0.0f, max_w, [&](float x, float w, std::vector<Line>& out, float& yy) { wrap_markdown(b.text, x, w, Style::Normal, out, yy); });
+		// right aligned: moved to the right edge
+		const float shift = width - kPadX - l.box_w;
+		l.box_x += shift;
+		for (Line& line : l.lines) {
+			if (line.y < l.bubble_y) continue; // the header is placed already
+			for (Run& r : line.runs) r.x += shift;
 		}
-		l.box_w = std::min(max_w, widest + 2.0f * kCardPad + 2.0f);
-		l.box_x = width - kPadX - l.box_w;
-		for (Line& line : lines) {
-			for (Run& r : line.runs) r.x += l.box_x + kCardPad;
-		}
-		l.lines = std::move(lines);
-		y = yy + kCardPad;
 		break;
 	}
 	case Block::Kind::Text: {
-		// messenger style: the speaker's mascot on the left, its name over the turn's first answer
-		l.avatar = false;
-		if (speaker) {
-			bool first = true;
-			for (size_t k = index; k-- > 0;) {
-				const Block::Kind kind = conversation_->blocks()[k].kind;
-				if (kind == Block::Kind::User) break;
-				if (kind == Block::Kind::Text) {
-					first = false;
-					break;
-				}
-			}
-			if (first) {
-				const Speaker who = speaker();
-				l.avatar = who.texture != R_INVALID_ID;
-				Line head;
-				head.y = y;
-				head.h = line_height(Style::Strong);
-				head.runs.push_back({ who.name, Style::Strong, kPadX + kAvatarGutter, kNoSource });
-				if (!who.via.empty()) head.runs.push_back({ "  " + who.via, Style::Dim, kPadX + kAvatarGutter + advance(font_of(Style::Strong), size_of(Style::Strong), who.name), kNoSource });
-				l.lines.push_back(std::move(head));
-				y += line_height(Style::Strong);
+		// messenger style: the speaker's mascot, its name and the time over the turn's first answer;
+		// its further messages stack under it
+		bool first = true;
+		for (size_t k = index; k-- > 0;) {
+			const Block::Kind kind = conversation_->blocks()[k].kind;
+			if (kind == Block::Kind::User) break;
+			if (kind == Block::Kind::Text) {
+				first = false;
+				break;
 			}
 		}
-		const float tx = speaker ? kPadX + kAvatarGutter : kPadX, tw = speaker ? inner - kAvatarGutter : inner;
+		if (first) {
+			l.avatar = speaker && who_.texture != R_INVALID_ID;
+			header(speaker ? who_.name : std::string("Claude"), Style::Name, false);
+			if (speaker && !who_.via.empty() && !l.lines.empty()) {
+				Line& head = l.lines.back();
+				const Run& last = head.runs.back();
+				head.runs.push_back({ "  \xC2\xB7 " + who_.via, Style::Dim, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
+			}
+		}
+		const std::string_view text = b.text.empty() ? std::string_view("\xE2\x80\xA6") : std::string_view(b.text);
+		bubble(col, bmax, [&](float x, float w, std::vector<Line>& out, float& yy) { wrap_markdown(text, x, w, Style::Normal, out, yy); });
 		if (b.text.empty()) {
-			wrap_markdown("…", tx, tw, Style::Normal, l.lines, y);
 			for (Line& line : l.lines) {
 				for (Run& r : line.runs) r.src = kNoSource;
 			}
-		} else {
-			wrap_markdown(b.text, tx, tw, Style::Normal, l.lines, y);
 		}
-		if (l.avatar) y = std::max(y, kAvatarSize + 4.0f);
 		break;
 	}
 	case Block::Kind::Thinking:
 		y = 22.0f;
-		if (!b.collapsed) wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), kPadX + 14.0f, inner - 14.0f, Style::Dim, l.lines, y);
+		if (!b.collapsed) wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), col + 14.0f, colw - 14.0f, Style::Dim, l.lines, y);
 		break;
 	case Block::Kind::Tool:
-		l.box_x = kPadX;
-		l.box_w = inner;
+		l.box_x = col;
+		l.box_w = colw;
 		y = kToolHeader;
 		// expanded: the whole argument (a long command, a deep path), wrapped, above the result
-		if (!b.collapsed && !b.tool_arg.empty() && (raw_hidden(b) || advance(ui_font_, font_size_, header_of(b)) > tool_arg_room(b, inner))) {
+		if (!b.collapsed && !b.tool_arg.empty() && (raw_hidden(b) || advance(ui_font_, font_size_, header_of(b)) > tool_arg_room(b, colw))) {
 			y += 4.0f;
-			wrap_plain(b.tool_arg, kNoSource, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
+			wrap_plain(b.tool_arg, kNoSource, code_font_, size_of(Style::Mono), col + kCardPad, colw - 2.0f * kCardPad, Style::Mono, l.lines, y);
 			y += 2.0f;
 		}
 		if (!b.collapsed && !b.result.empty()) {
 			y += 4.0f;
-			wrap_plain(b.result, 0, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
+			wrap_plain(b.result, 0, code_font_, size_of(Style::Mono), col + kCardPad, colw - 2.0f * kCardPad, Style::Mono, l.lines, y);
 			y += 8.0f;
 		}
 		break;
 	case Block::Kind::Approval: {
-		l.box_x = kPadX;
-		l.box_w = inner;
+		// a bubble of the speaker: what it asks, the answers as buttons in it
+		const float w = std::min(colw, std::max(bmax, 440.0f));
+		l.box_x = col;
+		l.box_w = w;
+		l.bubble_y = 0.0f;
 		y = kCardPad;
-		if (b.tool_name == kAskTool) {
-			// Claude's questions: answered in a dialog (Answer…), what was answered shown here
+		const float x = col + kCardPad, tw = w - 2.0f * kCardPad;
+		const std::string name = speaker ? who_.name : std::string("Claude");
+		auto head_line = [&](const std::string& rest) {
 			Line head;
 			head.y = y;
 			head.h = line_height(Style::Normal);
-			head.runs.push_back({ (speaker ? speaker().name : std::string("Claude")) + " is asking you", Style::Strong, kPadX + kCardPad });
+			head.runs.push_back({ name, Style::Name, x });
+			head.runs.push_back({ rest, Style::Normal, x + advance(ui_font_, font_size_, name) });
 			l.lines.push_back(std::move(head));
-			y += line_height(Style::Normal) + 2.0f;
-			for (const AskQuestion& q : ask_questions(b.input_json)) {
+			y += line_height(Style::Normal) + 4.0f;
+		};
+		if (b.tool_name == kAskTool) {
+			head_line(" is asking you");
+			const std::vector<AskQuestion> questions = ask_questions(b.input_json);
+			const bool pending = b.answer == Block::Answer::Pending;
+			const auto picked_it = picked_.find(b.request_id);
+			for (size_t qi = 0; qi < questions.size(); ++qi) {
+				const AskQuestion& q = questions[qi];
 				const std::string line = q.header.empty() ? q.question : "[" + q.header + "]  " + q.question;
-				wrap_plain(line, kNoSource, ui_font_, font_size_, kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Normal, l.lines, y);
-			}
-			if (!b.result.empty()) {
+				wrap_plain(line, kNoSource, ui_font_, font_size_, x, tw, Style::Strong, l.lines, y);
 				y += 4.0f;
-				wrap_plain(b.result, kNoSource, ui_font_, size_of(Style::Dim), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Dim, l.lines, y);
+				if (!pending) continue;
+				// the options: one row each (its label, its description under it)
+				for (size_t oi = 0; oi < q.options.size(); ++oi) {
+					const float h = q.options[oi].description.empty() ? kButtonH + 2.0f : kButtonH + 16.0f;
+					l.choices.push_back({ x, y, tw, h, static_cast<int>(qi), static_cast<int>(oi) });
+					y += h + 4.0f;
+				}
+				// the preview of the option picked (a sketch, a code shape), when it has one
+				if (picked_it != picked_.end() && qi < picked_it->second.size()) {
+					for (size_t oi = 0; oi < q.options.size() && oi < picked_it->second[qi].size(); ++oi) {
+						if (!picked_it->second[qi][oi] || q.options[oi].preview.empty()) continue;
+						y += 2.0f;
+						wrap_plain(q.options[oi].preview, kNoSource, code_font_, size_of(Style::Mono), x + 8.0f, tw - 16.0f, Style::Mono, l.lines, y);
+						y += 6.0f;
+						break;
+					}
+				}
+				y += 4.0f;
 			}
-			y += 8.0f + kButtonH + kCardPad;
+			if (pending) {
+				// Send (when one click cannot answer: several questions or several choices), Other..., Skip
+				const bool needs_send = questions.size() > 1 || std::any_of(questions.begin(), questions.end(), [](const AskQuestion& q) { return q.multi; });
+				float bx = x;
+				if (needs_send) {
+					const float sw = advance(ui_font_, font_size_, "Send") + 24.0f;
+					l.choices.push_back({ bx, y, sw, kButtonH, 0, -1 });
+					bx += sw + 8.0f;
+				}
+				const float ow = advance(ui_font_, font_size_, "Other answer\xE2\x80\xA6") + 24.0f;
+				l.choices.push_back({ bx, y, ow, kButtonH, 0, -2 });
+				y += kButtonH + kCardPad;
+			} else {
+				if (!b.result.empty()) wrap_plain(b.result, kNoSource, ui_font_, size_of(Style::Dim), x, tw, Style::Dim, l.lines, y);
+				y += 8.0f + kButtonH + kCardPad;
+			}
 			break;
 		}
-		Line head;
-		head.y = y;
-		head.h = line_height(Style::Normal);
-		// the teammate who asks: "Maestro wants to use Bash"
-		const std::string asker = (speaker ? speaker().name : std::string("Claude")) + " wants to use ";
-		head.runs.push_back({ asker, Style::Normal, kPadX + kCardPad });
-		head.runs.push_back({ b.tool_name.empty() ? std::string("a tool") : b.tool_name, Style::Strong, kPadX + kCardPad + advance(ui_font_, font_size_, asker) });
-		l.lines.push_back(std::move(head));
-		y += line_height(Style::Normal);
-		if (!b.tool_arg.empty()) wrap_plain(b.tool_arg, 0, code_font_, size_of(Style::Mono), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Mono, l.lines, y);
-		if (!b.text.empty()) wrap_plain(b.text, b.tool_arg.size() + 1, ui_font_, size_of(Style::Dim), kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Dim, l.lines, y);
+		const bool run = b.tool_name == "Bash";
+		head_line(run ? " wants to run" : " wants to use ");
+		if (!run) l.lines.back().runs.push_back({ b.tool_name.empty() ? std::string("a tool") : b.tool_name, Style::Strong,
+			x + advance(ui_font_, font_size_, name) + advance(ui_font_, font_size_, " wants to use ") });
+		if (!b.tool_arg.empty()) wrap_plain(b.tool_arg, 0, code_font_, size_of(Style::Mono), x, tw, Style::Mono, l.lines, y);
+		if (!b.text.empty()) wrap_plain(b.text, b.tool_arg.size() + 1, ui_font_, size_of(Style::Dim), x, tw, Style::Dim, l.lines, y);
 		y += 8.0f + kButtonH + kCardPad;
 		break;
 	}
 	case Block::Kind::Result:
 	case Block::Kind::Notice:
-		wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), kPadX, inner, Style::Dim, l.lines, y);
+		wrap_plain(b.text, 0, ui_font_, size_of(Style::Dim), col, colw, Style::Dim, l.lines, y);
 		break;
 	case Block::Kind::Error:
-		wrap_plain(b.text, 0, ui_font_, font_size_, kPadX + kCardPad, inner - 2.0f * kCardPad, Style::Error, l.lines, y);
-		l.box_x = kPadX;
-		l.box_w = inner;
+		wrap_plain(b.text, 0, ui_font_, font_size_, col + kCardPad, colw - 2.0f * kCardPad, Style::Error, l.lines, y);
+		l.box_x = col;
+		l.box_w = colw;
 		y += 6.0f;
 		break;
 	}
+	if (l.avatar) y = std::max(y, kAvatarSize + 4.0f);
 	l.height = std::ceil(y);
 }
 
@@ -620,6 +691,14 @@ void ChatView::relayout(float width) {
 	}
 	const size_t n = conversation_->size();
 	if (layouts_.size() > n) layouts_.clear(); // the conversation was replaced
+	// who speaks (its name, color, mascot): a change lays every block out again
+	{
+		Speaker now = speaker ? speaker() : Speaker{};
+		if (now.texture != who_.texture || now.name != who_.name || now.via != who_.via || now.r != who_.r || now.g != who_.g || now.b != who_.b) {
+			who_ = std::move(now);
+			for (Layout& l : layouts_) l.revision = UINT32_MAX;
+		}
+	}
 	layouts_.resize(n);
 	for (size_t i = 0; i < n; ++i) {
 		const Block& b = conversation_->blocks()[i];
@@ -641,6 +720,11 @@ void ChatView::relayout(float width) {
 			row_top_[i] = y;
 			y += kToolHeader + kGap;
 		}
+		// a further message of the same speaker sits close under the one before
+		const bool stacked = i > 0 && conversation_->blocks()[i].kind == Block::Kind::Text && conversation_->blocks()[i - 1].kind == Block::Kind::Text &&
+			!hidden(i - 1);
+		if (stacked) y -= kGap - 4.0f;
+		layouts_[i].stacked = stacked;
 		offsets_[i] = y;
 		if (hidden(i)) continue;
 		y += layouts_[i].height + kGap;
@@ -687,6 +771,18 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	Rwidget_get_color(widget_, R_COLOR_INPUT, &bg.r, &bg.g, &bg.b, &bg.a);
 	Rwidget_get_color(widget_, R_COLOR_ACCENT, &accent.r, &accent.g, &accent.b, &accent.a);
 	Rwidget_get_color(widget_, R_COLOR_PANEL, &panel.r, &panel.g, &panel.b, &panel.a);
+	// the speaker's own color (its bubbles, its name); a very dark or very light one is moved
+	// toward the middle so the name stays readable on the dark conversation
+	Rgba tint = who_.r >= 0.0f ? Rgba{ who_.r, who_.g, who_.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f };
+	{
+		const float lum = 0.2126f * tint.r + 0.7152f * tint.g + 0.0722f * tint.b;
+		if (lum < 0.30f) {
+			const float k = (0.30f - lum) / std::max(0.01f, 1.0f - lum);
+			tint = Rgba{ tint.r + (1.0f - tint.r) * k, tint.g + (1.0f - tint.g) * k, tint.b + (1.0f - tint.b) * k, 1.0f };
+		}
+	}
+	// a bubble of the speaker: its color faint behind the text (text contrast kept), a border of it
+	const Rgba bubble_fill = fade(tint, 0.12f), bubble_line = fade(tint, 0.40f);
 	auto rect = [&](float x, float y, float w, float h, float radius, Rgba c) {
 		if (c.a > 0.0f) Rdraw_rect(painter, x, y, w, h, radius, c.r, c.g, c.b, c.a);
 	};
@@ -705,6 +801,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		case Style::Accent: return accent;
 		case Style::Error: return kRed;
 		case Style::Mono: return fade(text, 0.86f);
+		case Style::Name: return tint;
 		default: return text;
 		}
 	};
@@ -723,7 +820,11 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		for (const Line& line : l.lines) {
 			const float y = top + line.y;
 			if (y + line.h < 0.0f || y > height) continue;
-			if (line.code) rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, Rgba{ 1, 1, 1, 0.04f });
+			if (line.code) {
+				// inside a bubble: its width; else the pane's (neutral, whoever speaks)
+				if (l.box_w > 0.0f) rect(l.box_x + 6.0f, y, l.box_w - 12.0f, line.h, 0.0f, Rgba{ 0, 0, 0, 0.28f });
+				else rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, Rgba{ 1, 1, 1, 0.04f });
+			}
 			if (line.quote) rect(kPadX + 2.0f, y + 2.0f, 2.5f, line.h - 4.0f, 1.0f, fade(dim, 0.6f));
 			for (const Run& r : line.runs) {
 				if (r.src == kNoSource) continue;
@@ -783,7 +884,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const ToolGroup& g = groups_[index];
 		const auto& all = conversation_->blocks();
 		const bool open = open_groups_.count(all[g.first].tool_id) > 0;
-		const float x0 = kPadX, w = std::max(80.0f, width - 2.0f * kPadX);
+		const float x0 = column_x(), w = std::max(80.0f, width - kPadX - x0);
 		const bool hot = hover_group_ == static_cast<int>(g.first);
 		rect(x0, top, w, kToolHeader, 8.0f, Rgba{ 1, 1, 1, hot ? 0.055f : 0.03f });
 		outline(x0, top, w, kToolHeader, 8.0f, Rgba{ 1, 1, 1, 0.07f });
@@ -836,53 +937,61 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const bool selected = static_cast<int>(i) == selected_;
 		switch (b.kind) {
 		case Block::Kind::User: {
-			// the pictures, right aligned like the bubble; a click shows one whole
+			// the pictures, right aligned like the bubble (under "You  15:27"); a click shows one whole
 			float right = width - kPadX;
+			const float thumbs_top = top + l.bubble_y - l.thumbs_h;
 			for (size_t k = b.images.size(); k-- > 0;) {
 				int iw = 0, ih = 0;
 				bool failed = false;
 				const Rid texture = Thumbnails::get().texture(b.images[k], [this] { refresh(); }, &iw, &ih, &failed);
 				const float tw = thumbnail_width(iw, ih, kThumbH);
 				const float x = right - tw;
-				rect(x, top, tw, kThumbH, 8.0f, Rgba{ 1, 1, 1, 0.04f });
+				rect(x, thumbs_top, tw, kThumbH, 8.0f, Rgba{ 1, 1, 1, 0.04f });
 				if (texture != R_INVALID_ID) {
 					// cover: the middle of a picture longer or taller than the box
-					Rdraw_push_clip_rect(painter, x, top, tw, kThumbH);
+					Rdraw_push_clip_rect(painter, x, thumbs_top, tw, kThumbH);
 					const float scale = std::max(tw / static_cast<float>(std::max(1, iw)), kThumbH / static_cast<float>(std::max(1, ih)));
 					const float dw = static_cast<float>(iw) * scale, dh = static_cast<float>(ih) * scale;
-					Rdraw_image(painter, texture, x + (tw - dw) * 0.5f, top + (kThumbH - dh) * 0.5f, dw, dh, 1, 1, 1, 1);
+					Rdraw_image(painter, texture, x + (tw - dw) * 0.5f, thumbs_top + (kThumbH - dh) * 0.5f, dw, dh, 1, 1, 1, 1);
 					Rdraw_pop_clip_rect(painter);
 				} else {
 					const char* label = failed ? "IMG" : "\xE2\x80\xA6";
 					const float lw = advance(ui_font_, size_of(Style::Dim), label);
-					draw(ui_font_, size_of(Style::Dim), x + (tw - lw) * 0.5f, top + kThumbH * 0.5f - 8.0f, label, kViolet);
+					draw(ui_font_, size_of(Style::Dim), x + (tw - lw) * 0.5f, thumbs_top + kThumbH * 0.5f - 8.0f, label, kViolet);
 				}
-				outline(x, top, tw, kThumbH, 8.0f, fade(accent, 0.30f));
-				hits_.push_back({ x, top, tw, kThumbH, i, Action::OpenImage, static_cast<int>(k) });
+				outline(x, thumbs_top, tw, kThumbH, 8.0f, fade(accent, 0.30f));
+				hits_.push_back({ x, thumbs_top, tw, kThumbH, i, Action::OpenImage, static_cast<int>(k) });
 				right = x - 8.0f;
 			}
-			if (l.box_w <= 0.0f) break;
-			const float bubble_top = top + l.thumbs_h, bubble_h = l.height - l.thumbs_h;
-			rect(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(accent, selected && !any_selection ? 0.24f : 0.14f));
-			outline(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(accent, 0.30f));
+			if (l.box_w <= 0.0f) {
+				draw_lines(l, top, i); // "You  15:27" over the pictures
+				break;
+			}
+			const float bubble_top = top + l.bubble_y, bubble_h = l.height - l.bubble_y;
+			rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(accent, selected && !any_selection ? 0.26f : 0.18f));
+			outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(accent, 0.32f));
 			draw_lines(l, top, i);
 			hits_.push_back({ l.box_x, bubble_top, l.box_w, bubble_h, i, Action::Select });
 			break;
 		}
-		case Block::Kind::Text:
-			if (selected && !any_selection) rect(kPadX - 8.0f, top - 4.0f, width - 2.0f * kPadX + 16.0f, l.height + 8.0f, 6.0f, Rgba{ 1, 1, 1, 0.03f });
-			if (l.avatar && speaker) {
-				const Speaker who = speaker();
-				if (who.texture != R_INVALID_ID) Rdraw_image(painter, who.texture, kPadX, top + 2.0f, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
+		case Block::Kind::Text: {
+			// the speaker's bubble, in its color; its mascot at the left of the first one
+			const float bubble_top = top + l.bubble_y, bubble_h = l.height - l.bubble_y;
+			if (l.avatar && who_.texture != R_INVALID_ID) Rdraw_image(painter, who_.texture, kPadX, top, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
+			if (l.box_w > 0.0f) {
+				rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, selected && !any_selection ? fade(tint, 0.18f) : bubble_fill);
+				outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, bubble_line);
 			}
 			draw_lines(l, top, i);
-			hits_.push_back({ 0, top, width, l.height, i, Action::Select });
+			hits_.push_back({ l.box_x, bubble_top, std::max(l.box_w, 40.0f), bubble_h, i, Action::Select });
 			break;
+		}
 		case Block::Kind::Thinking: {
 			const std::string head = std::string(b.collapsed ? "▸ " : "▾ ") + (b.streamed ? "Thinking…" : "Thought");
-			draw(ui_font_, size_of(Style::Dim), kPadX, top + 3.0f, "✻", kViolet);
-			draw(ui_font_, size_of(Style::Dim), kPadX + 16.0f, top + 3.0f, head, dim);
-			hits_.push_back({ kPadX, top, 160.0f, 22.0f, i, Action::Toggle });
+			const float cx = column_x();
+			draw(ui_font_, size_of(Style::Dim), cx, top + 3.0f, "✻", fade(tint, 0.9f));
+			draw(ui_font_, size_of(Style::Dim), cx + 16.0f, top + 3.0f, head, dim);
+			hits_.push_back({ cx, top, 160.0f, 22.0f, i, Action::Toggle });
 			if (!b.collapsed) draw_lines(l, top, i);
 			break;
 		}
@@ -927,33 +1036,89 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Approval: {
+			// a bubble of the speaker who asks, in its color; the answers as buttons in it
 			const bool pending = b.answer == Block::Answer::Pending;
-			rect(l.box_x, top, l.box_w, l.height, 10.0f, fade(kAmber, pending ? 0.08f : 0.03f));
-			outline(l.box_x, top, l.box_w, l.height, 10.0f, fade(kAmber, pending ? 0.55f : 0.18f));
+			rect(l.box_x, top, l.box_w, l.height, 14.0f, pending ? fade(tint, 0.13f) : fade(tint, 0.05f));
+			outline(l.box_x, top, l.box_w, l.height, 14.0f, pending ? fade(tint, 0.50f) : fade(tint, 0.20f));
 			draw_lines(l, top, i);
+			const bool ask = b.tool_name == kAskTool;
+			auto button = [&](float bx, float by, float w, const char* label, bool primary) {
+				rect(bx, by, w, kButtonH, 7.0f, primary ? fade(tint, 0.85f) : Rgba{ 1, 1, 1, 0.07f });
+				if (!primary) outline(bx, by, w, kButtonH, 7.0f, Rgba{ 1, 1, 1, 0.14f });
+				draw(ui_font_, font_size_, bx + 12.0f, by + std::floor((kButtonH - font_size_ * 1.2f) * 0.5f), label,
+					primary ? Rgba{ 0.03f, 0.05f, 0.08f, 1.0f } : text);
+			};
+			if (ask && pending) {
+				// the options of each question (a click picks; one question with one choice: sent at once)
+				const std::vector<AskQuestion> questions = ask_questions(b.input_json);
+				const auto picked_it = picked_.find(b.request_id);
+				auto is_picked = [&](int q, int o) {
+					return picked_it != picked_.end() && static_cast<size_t>(q) < picked_it->second.size() &&
+						static_cast<size_t>(o) < picked_it->second[static_cast<size_t>(q)].size() && picked_it->second[static_cast<size_t>(q)][static_cast<size_t>(o)];
+				};
+				for (const Layout::Choice& c : l.choices) {
+					const float cy = top + c.y;
+					if (c.option == -1) {
+						button(c.x, cy, c.w, "Send", true);
+						hits_.push_back({ c.x, cy, c.w, c.h, i, Action::Send });
+						continue;
+					}
+					if (c.option == -2) {
+						button(c.x, cy, c.w, "Other answer\xE2\x80\xA6", false);
+						hits_.push_back({ c.x, cy, c.w, c.h, i, Action::Other });
+						// Skip, at the right of the row
+						const float sw = advance(ui_font_, font_size_, "Skip") + 24.0f;
+						button(l.box_x + l.box_w - kCardPad - sw, cy, sw, "Skip", false);
+						hits_.push_back({ l.box_x + l.box_w - kCardPad - sw, cy, sw, kButtonH, i, Action::Deny });
+						continue;
+					}
+					if (static_cast<size_t>(c.question) >= questions.size()) continue;
+					const AskQuestion& q = questions[static_cast<size_t>(c.question)];
+					if (static_cast<size_t>(c.option) >= q.options.size()) continue;
+					const AskOption& o = q.options[static_cast<size_t>(c.option)];
+					const bool on = is_picked(c.question, c.option);
+					const bool hot = hover_ == static_cast<int>(i);
+					rect(c.x, cy, c.w, c.h, 8.0f, on ? fade(tint, 0.32f) : Rgba{ 1, 1, 1, hot ? 0.06f : 0.04f });
+					outline(c.x, cy, c.w, c.h, 8.0f, on ? fade(tint, 0.85f) : o.recommended ? fade(tint, 0.55f) : Rgba{ 1, 1, 1, 0.10f });
+					// a box for several choices, a dot for one
+					const float mx = c.x + 10.0f, my = cy + 8.0f;
+					if (q.multi) {
+						outline(mx, my, 12.0f, 12.0f, 3.0f, on ? tint : fade(text, 0.5f));
+						if (on) rect(mx + 3.0f, my + 3.0f, 6.0f, 6.0f, 1.5f, tint);
+					} else {
+						outline(mx, my, 12.0f, 12.0f, 6.0f, on ? tint : fade(text, 0.5f));
+						if (on) rect(mx + 3.0f, my + 3.0f, 6.0f, 6.0f, 3.0f, tint);
+					}
+					const float lx = mx + 20.0f;
+					draw(ui_font_, font_size_, lx, cy + 4.0f, o.label, Rgba{ 1, 1, 1, 0.95f });
+					if (o.recommended) {
+						const float rx = lx + advance(ui_font_, font_size_, o.label) + 8.0f;
+						draw(ui_font_, size_of(Style::Dim), rx, cy + 5.0f, "recommended", tint);
+					}
+					if (!o.description.empty()) {
+						const Measure measure = [&](std::string_view piece) { return advance(ui_font_, size_of(Style::Dim), piece); };
+						draw(ui_font_, size_of(Style::Dim), lx, cy + kButtonH - 6.0f, ellipsize_end(o.description, c.w - (lx - c.x) - 8.0f, measure), dim);
+					}
+					hits_.push_back({ c.x, cy, c.w, c.h, i, Action::Pick, c.question * 256 + c.option });
+				}
+				break;
+			}
 			const float by = top + l.height - kCardPad - kButtonH;
 			float bx = l.box_x + kCardPad;
 			if (pending) {
-				struct Button {
+				struct Choice {
 					const char* label;
 					Action action;
 					bool primary;
 				};
-				const bool ask = b.tool_name == kAskTool;
-				const std::initializer_list<Button> approval = { Button{ "Allow once", Action::Allow, true }, Button{ "Always allow", Action::Always, false },
-					Button{ "Deny", Action::Deny, false } };
-				const std::initializer_list<Button> question = { Button{ "Answer\xE2\x80\xA6", Action::Allow, true }, Button{ "Skip", Action::Deny, false } };
-				for (const Button& button : ask ? question : approval) {
-					const float w = advance(ui_font_, font_size_, button.label) + 24.0f;
-					rect(bx, by, w, kButtonH, 6.0f, button.primary ? fade(accent, 0.85f) : Rgba{ 1, 1, 1, 0.07f });
-					if (!button.primary) outline(bx, by, w, kButtonH, 6.0f, Rgba{ 1, 1, 1, 0.14f });
-					draw(ui_font_, font_size_, bx + 12.0f, by + std::floor((kButtonH - font_size_ * 1.2f) * 0.5f), button.label,
-						button.primary ? Rgba{ 0.03f, 0.05f, 0.08f, 1.0f } : text);
-					hits_.push_back({ bx, by, w, kButtonH, i, button.action });
+				for (const Choice& c : { Choice{ "Allow once", Action::Allow, true }, Choice{ "Always allow", Action::Always, false },
+						 Choice{ "Deny", Action::Deny, false } }) {
+					const float w = advance(ui_font_, font_size_, c.label) + 24.0f;
+					button(bx, by, w, c.label, c.primary);
+					hits_.push_back({ bx, by, w, kButtonH, i, c.action });
 					bx += w + 8.0f;
 				}
 			} else {
-				const bool ask = b.tool_name == kAskTool;
 				const char* said = ask && b.answer == Block::Answer::Allowed ? "✓ Answered"
 					: ask && b.answer == Block::Answer::Denied ? "· Skipped"
 					: b.answer == Block::Answer::Allowed ? "✓ Allowed once"
@@ -965,7 +1130,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Result:
-			rect(kPadX, top - kGap * 0.5f, width - 2.0f * kPadX, 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
+			rect(column_x(), top - kGap * 0.5f, width - kPadX - column_x(), 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
 			draw_lines(l, top, i);
 			break;
 		case Block::Kind::Notice:
@@ -1057,6 +1222,45 @@ bool ChatView::handle(const REvent& event) {
 				break;
 			case Action::Always:
 				if (on_answer) on_answer(h->block, Block::Answer::AlwaysAllowed);
+				break;
+			case Action::Pick: {
+				// a question's option: picked (one choice: the others unpicked); one question with
+				// one choice is answered at once
+				const std::vector<AskQuestion> questions = ask_questions(b.input_json);
+				const int q = h->index / 256, o = h->index % 256;
+				if (static_cast<size_t>(q) >= questions.size() || static_cast<size_t>(o) >= questions[static_cast<size_t>(q)].options.size()) break;
+				auto& picks = picked_[b.request_id];
+				picks.resize(questions.size());
+				for (size_t k = 0; k < questions.size(); ++k) picks[k].resize(questions[k].options.size(), false);
+				auto& row = picks[static_cast<size_t>(q)];
+				if (questions[static_cast<size_t>(q)].multi) row[static_cast<size_t>(o)] = !row[static_cast<size_t>(o)];
+				else {
+					std::fill(row.begin(), row.end(), false);
+					row[static_cast<size_t>(o)] = true;
+				}
+				layouts_[h->block].revision = UINT32_MAX; // a preview may show
+				if (questions.size() == 1 && !questions[0].multi && on_answer_questions)
+					on_answer_questions(h->block, { { questions[0].question, ask_answer(questions[0], { static_cast<size_t>(o) }, "") } });
+				break;
+			}
+			case Action::Send: {
+				const std::vector<AskQuestion> questions = ask_questions(b.input_json);
+				const auto it = picked_.find(b.request_id);
+				std::vector<std::pair<std::string, std::string>> answers;
+				for (size_t k = 0; k < questions.size(); ++k) {
+					std::vector<size_t> chosen;
+					if (it != picked_.end() && k < it->second.size()) {
+						for (size_t o = 0; o < it->second[k].size(); ++o) {
+							if (it->second[k][o]) chosen.push_back(o);
+						}
+					}
+					if (!chosen.empty()) answers.emplace_back(questions[k].question, ask_answer(questions[k], chosen, ""));
+				}
+				if (!answers.empty() && on_answer_questions) on_answer_questions(h->block, std::move(answers));
+				break;
+			}
+			case Action::Other:
+				if (on_ask) on_ask(h->block); // a typed answer: the dialog
 				break;
 			case Action::Deny:
 				if (on_answer) on_answer(h->block, Block::Answer::Denied);
