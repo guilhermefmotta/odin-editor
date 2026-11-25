@@ -1310,6 +1310,9 @@ void ClaudeSessions::auto_add_places() {
 	claude::AgentView* v = view_of(context_key_);
 	if (!v) return;
 	const Workspace& ws = app_.workspace();
+	// only into that session's own workspace: while one session's workspace gives way to
+	// another's, the open one is still the previous session's (its places joined it before)
+	if (!files::same_path(ws.file(), claude::session_workspace_file(context_key_))) return;
 	const std::vector<fs::path> removed = claude::load_removed(context_key_);
 	std::vector<fs::path> join;
 	for (const auto& g : v->groups()) {
