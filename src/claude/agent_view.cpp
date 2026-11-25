@@ -2675,7 +2675,7 @@ void AgentView::update_presence(double now) {
 						break;
 					}
 				}
-				r.line = shorten(text, 120);
+				r.line = shorten(compact_step(text), 120);
 				if (p.state != S::WaitingYou) r.bob = (spin_ % 4 == 1 || spin_ % 4 == 2) ? 2.0f : 0.0f;
 				continue;
 			}
@@ -2685,7 +2685,7 @@ void AgentView::update_presence(double now) {
 			const SideTask* t = task_of(p.task);
 			const std::string what = t ? (t->description.empty() ? t->command : t->description) : std::string();
 			const std::string step = t ? Activity::describe(*t, now) : strip_name(p.text, p.who->name);
-			sub.text = shorten(what.empty() ? step : what + " \xE2\x80\x94 " + step, 140);
+			sub.text = shorten(compact_step(what.empty() ? step : what + " \xE2\x80\x94 " + step), 140);
 			r.subs.push_back(std::move(sub));
 			if (r.state != L::WaitingYou && p.state == S::WaitingYou) r.state = L::WaitingYou;
 			r.bob = (spin_ % 4 == 1 || spin_ % 4 == 2) ? 2.0f : 0.0f;

@@ -22,4 +22,11 @@ size_t fit_prefix(std::string_view text, float room, const Measure& measure, boo
 std::string ellipsize_middle(std::string_view text, float max_width, const Measure& measure);
 std::string ellipsize_end(std::string_view text, float max_width, const Measure& measure);
 
+// A path shortened to "…/parent/name" when longer than `max_chars` (C:\ and / both; backslashes
+// shown as '/'); a short one unchanged.
+std::string compact_path(std::string_view path, size_t max_chars = 32);
+// Every absolute path in a line of text ("Searching C:/Users/me/dev/repo/src/x.ts", "cd /home/me/a && ...")
+// shortened with compact_path; the rest of the text unchanged.
+std::string compact_paths(std::string_view text, size_t max_chars = 32);
+
 } // namespace ed::claude

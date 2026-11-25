@@ -121,6 +121,8 @@ private:
 	float places_width_ = 0.0f; // the width the PLACES labels were fitted to
 	// the sidebar's width at the last rebuild: refit() rebuilds only when the sidebar is resized
 	float places_outer_width_ = 0.0f;
+	float sessions_width_ = 0.0f;       // the AI SESSIONS list's width its lines were fitted to
+	float sessions_outer_width_ = 0.0f; // the sidebar's width then (what refit() follows)
 	std::array<SectionUi, kSections> sections_{ {
 		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
 		{ "places", "PLACES", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },

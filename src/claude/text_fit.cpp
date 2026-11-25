@@ -1,5 +1,8 @@
 #include "claude/text_fit.hpp"
 
+#include <algorithm>
+#include <cctype>
+
 namespace ed::claude {
 
 namespace {
@@ -78,6 +81,47 @@ std::string ellipsize_middle(std::string_view text, float max_width, const Measu
 	}
 	i = char_start(text, i);
 	return std::string(text.substr(0, i)) + "…" + std::string(tail);
+}
+
+std::string compact_path(std::string_view path, size_t max_chars) {
+	std::string p(path);
+	std::replace(p.begin(), p.end(), '\\', '/');
+	while (p.size() > 1 && p.back() == '/') p.pop_back();
+	size_t chars = 0;
+	for (unsigned char c : p) chars += (c & 0xC0) != 0x80 ? 1 : 0;
+	if (chars <= max_chars) return p;
+	// the last two components
+	const size_t last = p.rfind('/');
+	if (last == std::string::npos || last == 0) return p;
+	const size_t parent = p.rfind('/', last - 1);
+	if (parent == std::string::npos) return p;
+	return "\xE2\x80\xA6" + p.substr(parent); // "…/parent/name"
+}
+
+std::string compact_paths(std::string_view text, size_t max_chars) {
+	auto path_start = [&](size_t i) {
+		if (i + 2 < text.size() && std::isalpha(static_cast<unsigned char>(text[i])) && text[i + 1] == ':' && (text[i + 2] == '/' || text[i + 2] == '\\'))
+			return true; // C:/ or C:\.
+		if (text[i] == '~' && i + 1 < text.size() && text[i + 1] == '/') return true;
+		return text[i] == '/' && i + 1 < text.size() && std::isalpha(static_cast<unsigned char>(text[i + 1]));
+	};
+	std::string out;
+	out.reserve(text.size());
+	size_t i = 0;
+	while (i < text.size()) {
+		const bool boundary = i == 0 || text[i - 1] == ' ' || text[i - 1] == '"' || text[i - 1] == '\'' || text[i - 1] == '(' || text[i - 1] == '=';
+		if (boundary && path_start(i)) {
+			size_t j = i;
+			while (j < text.size() && text[j] != ' ' && text[j] != '"' && text[j] != '\'' && text[j] != ';' && text[j] != ')' && text[j] != ',' &&
+				!(text[j] == '&' && j + 1 < text.size() && text[j + 1] == '&') && text[j] != '|')
+				++j;
+			out += compact_path(text.substr(i, j - i), max_chars);
+			i = j;
+			continue;
+		}
+		out += text[i++];
+	}
+	return out;
 }
 
 } // namespace ed::claude

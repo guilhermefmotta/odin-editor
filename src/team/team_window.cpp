@@ -251,7 +251,7 @@ void TeamWindow::fill_roster() {
 			if (const Rid i = Rwidget_find(r, "i"); i != R_INVALID_ID) Rimage_set_texture(i, team.texture(who->mascot, who->color));
 	};
 	if (rows.empty()) line(now_, nullptr, view ? "Nobody is working right now." : "No session in front.", 0);
-	for (size_t i = 0; i < rows.size(); ++i) line(now_, rows[i].who, rows[i].text, i == 0 ? 0 : 18); // the main one, then whom it handed work to
+	for (size_t i = 0; i < rows.size(); ++i) line(now_, rows[i].who, claude::compact_step(rows[i].text), i == 0 ? 0 : 18); // the main one, then whom it handed work to
 	if (decisions.empty()) line(decisions_, nullptr, "No decision written yet (teammates write them as \"Decision: …\").", 0);
 	for (const auto& [who, d] : decisions) line(decisions_, who, d, 0);
 }
@@ -640,7 +640,7 @@ void TeamWindow::fill_workflow() {
 		return;
 	}
 	if (workflow_editing_) {
-		add(R"(<Label Class="dim" Wrap="true">The profile as JSON: fix what the review got wrong, then Save (it counts as approved).</Label>)");
+		add(R"(<Label Class="dim" Wrap="true">The profile as JSON: fix what the review got wrong, then Save.</Label>)");
 		workflow_text_ = Rtext_editor_create(nullptr);
 		if (workflow_text_ != R_INVALID_ID) {
 			Rtext_editor_set_line_numbers(workflow_text_, R_FALSE);
@@ -657,7 +657,8 @@ void TeamWindow::fill_workflow() {
 	const bool adaptive = team_.adaptive();
 	const std::string mode = adaptive ? "\xF0\x9F\xA6\x89 Maestro follows your CLAUDE.md (your orchestrator runs the show)"
 									  : "\xF0\x9F\xA6\x89 Maestro orchestrates your agents (the editor's rules)";
-	const std::string state = team_.reviewing() ? "reviewing\xE2\x80\xA6" : p->approved ? "approved" : p->source == "heuristic" ? "first guess" : "to approve";
+	// a profile is used as it is: "first guess" only while the model's review runs
+	const std::string state = team_.reviewing() ? "reviewing\xE2\x80\xA6" : p->source == "heuristic" ? "first guess" : "learned from your setup";
 	add(std::format(R"(<HBox Spacing="8"><Label FontSize="12" Class="t-violet" Slot.Fill="1" Wrap="true">{}</Label><Label Class="dim" FontSize="11">{}</Label></HBox>)",
 		esc(mode), esc(state)));
 	if (!p->summary.empty()) add(std::format(R"(<Label Wrap="true">{}</Label>)", esc(p->summary)));
@@ -665,34 +666,32 @@ void TeamWindow::fill_workflow() {
 		add(std::format(R"(<Label Class="dim" Wrap="true">git: {}{}</Label>)", esc(p->git.who_commits),
 			p->git.rules.empty() ? std::string() : esc(" \xC2\xB7 " + p->git.rules.front() + (p->git.rules.size() > 1 ? std::format(" (+{})", p->git.rules.size() - 1) : ""))));
 	if (!p->stages.empty()) {
-		std::string chips = R"(<HBox Spacing="4">)";
+		std::string chips = R"(<WrapBox Spacing="4">)";
 		for (size_t i = 0; i < p->stages.size() && i < 8; ++i) {
 			const auto& st = p->stages[i];
 			std::string label = st.name;
 			if (st.max_rounds > 0) label += std::format(" \xE2\x89\xA4{}", st.max_rounds);
 			chips += std::format(R"(<Border Class="plate" Padding="6,2,6,2"><Label FontSize="11">{}</Label></Border>)", esc(label));
 		}
-		add(chips + "</HBox>");
+		add(chips + "</WrapBox>");
 	}
 	const team::StatusVocab& v = p->vocab;
 	if (!v.ok.empty() || !v.warn.empty() || !v.error.empty()) {
-		std::string chips = R"(<HBox Spacing="4"><Label Class="dim" FontSize="11" Slot.VAlign="Center">status:</Label>)";
+		std::string chips = R"(<WrapBox Spacing="6"><Label Class="dim" FontSize="11" Slot.VAlign="Center">status:</Label>)";
 		auto put = [&](const std::vector<std::string>& list, const char* cls) {
 			for (const auto& w : list) chips += std::format(R"(<Label Class="{}" FontSize="11" Slot.VAlign="Center">{}</Label>)", cls, esc(w));
 		};
 		put(v.ok, "t-emerald");
 		put(v.warn, "t-amber");
 		put(v.error, "t-red");
-		add(chips + "</HBox>");
+		add(chips + "</WrapBox>");
 	}
 	const Rid row = add(std::format(R"(<HBox Spacing="6"><Spacer Slot.Fill="1"/>
 		<Button Name="wf.review" Style="Flat">Review again</Button>
 		<Button Name="wf.edit" Style="Flat">Edit...</Button>
-		<Button Name="wf.approve" Style="Primary" Visibility="{}">Approve</Button></HBox>)",
-		p->approved ? "Collapsed" : "Visible"));
+		</HBox>)"));
 	button(row, "wf.review", kWfReview);
 	button(row, "wf.edit", kWfEdit);
-	button(row, "wf.approve", kWfApprove);
 }
 
 } // namespace ed

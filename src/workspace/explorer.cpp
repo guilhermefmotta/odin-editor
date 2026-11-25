@@ -1,4 +1,6 @@
 #include "workspace/explorer.hpp"
+#include "claude/activity.hpp"
+#include "claude/text_fit.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
@@ -784,12 +786,17 @@ void Explorer::on_touched_file_clicked(Rid, void* user_data) {
 }
 
 void Explorer::refit() {
-	if (places_list_ == R_INVALID_ID || places_count_ == 0) return;
-	// the sidebar's width, not the list's: the list's changes with its scroll bar, which a
-	// rebuild shows or hides (a rebuild every frame, a busy CPU)
+	// the sidebar's width, not a list's: a list's changes with its scroll bar, which a rebuild
+	// shows or hides (a rebuild every frame, a busy CPU)
 	float x = 0, y = 0, w = 0, h = 0;
 	Rwidget_get_rect(splitter_, &x, &y, &w, &h);
-	if (w > 0 && std::fabs(w - places_outer_width_) > 4.0f) refresh_places();
+	if (w <= 0) return;
+	if (places_list_ != R_INVALID_ID && places_count_ > 0 && std::fabs(w - places_outer_width_) > 4.0f) refresh_places();
+	// AI SESSIONS: its lines fitted again when the sidebar's width changed
+	if (sessions_list_ != R_INVALID_ID && std::fabs(w - sessions_outer_width_) > 4.0f) {
+		sessions_outer_width_ = w;
+		refresh_sessions();
+	}
 }
 
 // AI SESSIONS: the sessions only (their places are under PLACES)
@@ -824,12 +831,31 @@ void Explorer::refresh_sessions() {
 				else if (st->state == "done") dot_class = "t-cyan";
 			}
 		}
+		// both lines fitted to the list's width with an ellipsis (a label alone just clips)
+		{
+			float lx = 0, ly = 0, lw = 0, lh = 0;
+			Rwidget_get_rect(sessions_list_, &lx, &ly, &lw, &lh);
+			sessions_width_ = lw;
+			if (lw > 0.0f) {
+				const float room = std::max(40.0f, lw - 12.0f - 6.0f - 4.0f - 16.0f);
+				auto fit = [&](const std::string& text, float size) {
+					const claude::Measure measure = [size](std::string_view piece) {
+						float pw = 0, ph = 0;
+						Rfont_measure_text(Rfont_get_default(), size, std::string(piece).c_str(), &pw, &ph);
+						return pw;
+					};
+					return claude::ellipsize_end(text, room, measure);
+				};
+				title = fit(r.title, 12.0f);
+				state = fit(claude::compact_step(r.folder + " \xC2\xB7 " + state), 10.0f);
+			}
+		}
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Name="session.dot" Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
 				<VBox Slot.Fill="1" Spacing="0"><Label FontSize="12">{}</Label><Label Class="dim" FontSize="10">{}</Label></VBox>
 			</HBox></Button>)",
-			dot_class, "\xE2\x97\x8F", escape_xml(title), escape_xml(r.folder + " \xC2\xB7 " + state));
+			dot_class, "\xE2\x97\x8F", escape_xml(title), escape_xml(state));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(sessions_list_, row);

@@ -1,6 +1,7 @@
 #include "claude/activity.hpp"
 
 #include "claude/agent_protocol.hpp"
+#include "claude/text_fit.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -73,9 +74,23 @@ std::string humanize_tokens(int64_t n) {
 	return std::to_string(n);
 }
 
+// a step as Claude Code tells it ("Running cd C:/Users/me/dev; grep -rl X ...", "Searching
+// C:/Users/me/dev/repo/src/...") made short: a shell line as its program and main argument,
+// absolute paths as their last two components
+bool looks_like_shell(std::string_view command) {
+	return command.starts_with("cd ") || command.find("&&") != std::string_view::npos || command.find(';') != std::string_view::npos ||
+		command.find(" | ") != std::string_view::npos;
+}
+
+std::string compact_step_line(std::string_view text) {
+	std::string out(text);
+	if (out.starts_with("Running ") && looks_like_shell(std::string_view(out).substr(8))) out = "Running " + command_label(std::string_view(out).substr(8));
+	return compact_paths(out);
+}
+
 // "Editing src/x.cpp", "Running npm test", "Searching TODO"
 std::string step_of(std::string_view tool, std::string_view arg) {
-	const std::string a = short_line(arg, 70);
+	const std::string a = short_line(tool == "Bash" && looks_like_shell(arg) ? command_label(arg) : compact_paths(arg), 70);
 	// "Starting an agent: x"; without its argument (not streamed yet) no dangling colon
 	auto with = [&](std::string_view verb) {
 		if (!a.empty()) return std::format("{} {}", verb, a);
@@ -125,6 +140,8 @@ std::string created_id(std::string_view text) {
 }
 
 } // namespace
+
+std::string compact_step(std::string_view text) { return compact_step_line(text); }
 
 void Activity::set_clock(Clock clock) { g_clock = clock ? clock : &steady_now; }
 double Activity::now() { return g_clock(); }
@@ -492,9 +509,11 @@ bool Activity::apply_system(const Json& line) {
 		if (usage["tool_uses"].is_number()) t.tool_uses = static_cast<int64_t>(usage["tool_uses"].as_number());
 		if (usage["duration_ms"].is_number()) t.duration_ms = static_cast<int64_t>(usage["duration_ms"].as_number());
 		std::string doing = line["summary"].as_string();
+		// Claude Code puts the current step in the progress line's description ("Running Sleep 25 seconds")
+		if (doing.empty() && line["description"].as_string() != t.description) doing = line["description"].as_string();
 		if (doing.empty() && !line["last_tool_name"].as_string().empty()) doing = step_of(line["last_tool_name"].as_string(), "");
 		if (!doing.empty() && doing != t.doing) {
-			t.doing = short_line(doing, 120);
+			t.doing = short_line(compact_step_line(doing), 120);
 			t.doing_since = now();
 		}
 		changed_tasks();

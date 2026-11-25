@@ -80,6 +80,8 @@ public:
 	// (rows of team/presence from the session in front; spin: the animation step)
 	void show_presence(const std::vector<struct PresenceLine>& lines, int spin);
 	void refresh_strip();
+	// the sidebar's TEAM rows fitted to its width again (called every frame; cheap when unchanged)
+	void refit_strip();
 
 	// ---- the user's own workflow (team/workflow) ----
 	// the profile of their setup: reviewed once per setup (a cheap model, in the background), a
@@ -111,6 +113,9 @@ private:
 	static void on_strip_click(Rid, void* user_data);
 	std::vector<std::string> strip_ids_;
 	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
+	std::vector<std::string> strip_texts_; // what each row's second line says, before fitting
+	float strip_width_ = 0.0f;
+	std::string fit_strip_text(const std::string& text);
 	std::string agents_path_;
 	bool starter_pack_ = false; // off until the user turns it on: the roster is their own agents and Maestro
 	std::vector<team::Skill> skills_;

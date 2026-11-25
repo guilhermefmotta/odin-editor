@@ -1,4 +1,7 @@
 #include "team/team.hpp"
+#include "claude/claude_model.hpp"
+#include "claude/text_fit.hpp"
+#include "claude/activity.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_protocol.hpp"
@@ -14,6 +17,7 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -437,6 +441,7 @@ void Team::refresh_strip() {
 	const Rid rows = scroll != R_INVALID_ID ? Rwidget_find(scroll, "team.rows") : R_INVALID_ID;
 	if (scroll != R_INVALID_ID) Rwidget_add_child(strip_, scroll);
 	strip_states_.clear();
+	strip_texts_.clear();
 	for (const auto& t : members_) {
 		if (!t.enabled || rows == R_INVALID_ID) continue;
 		const std::string xml = std::format(
@@ -466,6 +471,35 @@ void Team::on_strip_click(Rid, void* user_data) {
 	post_ui([self] { self->app_.commands().run("team.show"); });
 }
 
+// a row's second line fitted to the sidebar's width, with an ellipsis (Raven's labels just clip)
+std::string Team::fit_strip_text(const std::string& text) {
+	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) return text;
+	float x = 0, y = 0, w = 0, h = 0;
+	Rwidget_get_rect(strip_, &x, &y, &w, &h);
+	strip_width_ = w;
+	if (w <= 0.0f) return claude::middle_ellipsis(text, 48);
+	const float room = std::max(40.0f, w - 22.0f - 8.0f - 8.0f - 16.0f - 14.0f); // avatar, spacing, row padding, scroll bar
+	const claude::Measure measure = [](std::string_view piece) {
+		float pw = 0, ph = 0;
+		Rfont_measure_text(Rfont_get_default(), 10.0f, std::string(piece).c_str(), &pw, &ph);
+		return pw;
+	};
+	return claude::ellipsize_end(text, room, measure);
+}
+
+// the sidebar was resized: the rows' lines fitted again (cheap when the width did not change)
+void Team::refit_strip() {
+	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) return;
+	float x = 0, y = 0, w = 0, h = 0;
+	Rwidget_get_rect(strip_, &x, &y, &w, &h);
+	if (w <= 0.0f || std::fabs(w - strip_width_) < 4.0f) return;
+	for (size_t i = 0; i < strip_states_.size(); ++i) {
+		const auto& [label, role] = strip_states_[i];
+		if (label == R_INVALID_ID) continue;
+		set_text(label, fit_strip_text(i < strip_texts_.size() && !strip_texts_[i].empty() ? strip_texts_[i] : role));
+	}
+}
+
 void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 	refresh_strip();
 	(void)spin;
@@ -481,7 +515,9 @@ void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 			if (m != members_.end() && text.starts_with(m->name + " is ")) text = text.substr(m->name.size() + 4);
 			else if (m != members_.end() && text.starts_with(m->name + " ")) text = text.substr(m->name.size() + 1);
 		}
-		set_text(label, text);
+		if (i >= strip_texts_.size()) strip_texts_.resize(i + 1);
+		strip_texts_[i] = claude::compact_step(text);
+		set_text(label, fit_strip_text(strip_texts_[i]));
 		set_class(label, "t-amber", it != lines.end() && it->state == 4);
 		set_class(label, "t-cyan", it != lines.end() && it->state != 4);
 		set_class(label, "dim", it == lines.end());
@@ -607,7 +643,7 @@ void Team::review_workflow(bool force) {
 			team::WorkflowProfile p = *reviewed;
 			p.source = "review";
 			p.hash = setup.hash;
-			p.approved = false;
+			p.approved = true; // the review is trusted as is: "Edit..." corrects it, nobody has to approve it
 			profile_ = std::move(p);
 			save_profile();
 			agents_dirty_ = true;
@@ -616,8 +652,8 @@ void Team::review_workflow(bool force) {
 				std::string line = profile_->has_orchestrator ? "your CLAUDE.md runs its own orchestrator; Maestro follows it"
 															  : "no orchestrator of your own; Maestro orchestrates your agents";
 				const team::Teammate& m = maestro();
-				app_.toast().show_as(texture(m.mascot, m.color), Toast::Kind::Info, std::format("{} Maestro reviewed your setup: {}", m.emoji, line),
-					"Review", [this] { app_.commands().run("team.show"); }, 12.0);
+				// informative only (a later review after the setup changed updates the card silently)
+				app_.toast().show_as(texture(m.mascot, m.color), Toast::Kind::Info, std::format("{} Maestro learned your workflow: {}", m.emoji, line));
 			}
 		});
 	});

@@ -1277,7 +1277,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
 				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
 				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
-				w = std::min(w, std::max(120.0f, width - kPadX - column_x()));
+				w = std::min(w, std::max(120.0f, width - kPadX - column_x() - 8.0f));
 				const float x = column_x();
 				const Rgba fill = r.state == LiveRow::State::WaitingYou ? fade(kAmber, 0.12f) : fade(c, 0.12f);
 				const Rgba border = r.state == LiveRow::State::WaitingYou ? fade(kAmber, 0.45f) : fade(c, 0.40f);
@@ -1285,7 +1285,12 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				outline(x, y, w, h, 14.0f, border);
 				const float ty = y + kLivePad + 1.0f;
 				draw(ui_font_, fs, x + kLivePad + 2.0f, ty + 1.0f, head, c);
-				draw(ui_font_, font_size_, x + kLivePad + 2.0f + advance(ui_font_, fs, head), ty - 1.0f, r.line, line_color);
+				{
+					// the line fitted to the bubble: long paths and commands never run past it
+					const float room = w - 2.0f * kLivePad - 4.0f - advance(ui_font_, fs, head);
+					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, font_size_, piece); };
+					draw(ui_font_, font_size_, x + kLivePad + 2.0f + advance(ui_font_, fs, head), ty - 1.0f, ellipsize_end(r.line, room, measure), line_color);
+				}
 				// a click on the line of a one-task bubble opens that task
 				if (!r.line_key.empty() && !conversation_->blocks().empty()) {
 					live_keys_.push_back(r.line_key);
@@ -1316,7 +1321,9 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 						const char* glyph = st.status == 2 ? "\xE2\x9C\x93" : st.status == 1 ? "\xE2\x97\x90" : "\xE2\x97\x8B";
 						const Rgba gc = st.status == 2 ? kGreen : st.status == 1 ? kCyan : dim;
 						draw(ui_font_, fs, x + kLivePad + 2.0f, py, glyph, gc);
-						draw(ui_font_, fs, x + kLivePad + 20.0f, py, st.text, st.status == 1 ? kCyan : st.status == 2 ? dim : fade(text, 0.85f));
+						const Measure measure = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
+						draw(ui_font_, fs, x + kLivePad + 20.0f, py, ellipsize_end(st.text, w - 2.0f * kLivePad - 22.0f, measure),
+							st.status == 1 ? kCyan : st.status == 2 ? dim : fade(text, 0.85f));
 					}
 				}
 			}

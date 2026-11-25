@@ -556,6 +556,16 @@ void test_claude_layout() {
 	const std::string mid = ellipsize_middle("/home/me/worktrees/repo/src/menu.ts", 24, m);
 	CHECK(mid.ends_with("/menu.ts") && mid.find("…") != std::string::npos && m(mid) <= 24);
 	CHECK(ellipsize_middle("C:\\Users\\me\\dev\\docs\\plano.md", 20, m).ends_with("\\plano.md"));
+	// paths made short in a line of text, commands as their program and argument (the live lines)
+	CHECK(compact_path("C:\\Users\\guilherme.motta\\dev\\financeiro-gestaofinanceira-frontend\\src") == "\xE2\x80\xA6/financeiro-gestaofinanceira-frontend/src");
+	CHECK(compact_path("/short/path") == "/short/path");
+	CHECK(compact_paths("Searching C:/Users/guilherme.motta/dev/financeiro-gestaofinanceira-frontend/r for X") ==
+		"Searching \xE2\x80\xA6/financeiro-gestaofinanceira-frontend/r for X");
+	CHECK(compact_paths("cd \"/Users/me/dev/very/long/folder/name/here/repo\" && ls") == "cd \"\xE2\x80\xA6/here/repo\" && ls");
+	CHECK(compact_paths("no paths: a/b and 1/2") == "no paths: a/b and 1/2");
+	const std::string step = compact_step("Running cd C:/Users/guilherme.motta/dev; grep -rll \"X-Event-Token\\|EventToken\" financeiro");
+	CHECK(step.starts_with("Running ") && step.find("guilherme.motta") == std::string::npos && step.size() < 60);
+	CHECK(compact_step("Investigação p1: modal de autorização em loop") == "Investigação p1: modal de autorização em loop"); // UTF-8 untouched
 
 	const ed::fs::path home = "/home/me", cwd = "/home/me/repo";
 	CHECK(normalize_tool_path("~/worktrees/a/b.ts", cwd, home) == ed::fs::path("/home/me/worktrees/a/b.ts"));

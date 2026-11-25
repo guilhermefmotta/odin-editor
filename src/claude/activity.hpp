@@ -132,4 +132,7 @@ private:
 	uint32_t plan_revision_ = 0;
 };
 
+// a step line made short: a shell line as its program and main argument, absolute paths as …/parent/name
+std::string compact_step(std::string_view text);
+
 } // namespace ed::claude
