@@ -98,6 +98,12 @@ void StatusBar::refresh() {
 		set_text(pane.mode, app_.keymap().footer_label());
 		set_class(pane.box, "active", i == docs.active_pane());
 	}
+	// the toolbar says it for the pane in front
+	{
+		const int count = Rtab_view_get_tab_count(docs.pane(docs.active_pane()).tabs);
+		set_text(app_.widget("tb.info"), std::format("{} file{}", count, count == 1 ? "" : "s"));
+		set_text(app_.widget("tb.mode"), app_.keymap().footer_label());
+	}
 	last_editor_ = R_INVALID_ID;
 	refresh_position();
 	app_.lsp().refresh_status(); // the server of the document in front

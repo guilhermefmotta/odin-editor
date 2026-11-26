@@ -23,7 +23,8 @@
 	</HBox>
 	<Separator/>
 	<Splitter Name="agent.split" Slot.Fill="1" MinPaneSize="220">
-		<Splitter Orientation="Vertical" Slot.Fill="3" MinPaneSize="70">
+		<!-- the conversation fills; the composer below keeps a fixed height -->
+		<VBox Slot.Fill="3" Spacing="0">
 			<VBox Slot.Fill="6" Spacing="0">
 				<!-- the @file suggestions float over the bottom of the conversation, right above the composer -->
 				<Overlay Slot.Fill="1">
@@ -65,8 +66,8 @@
 					</HBox>
 				</VBox>
 			</VBox>
-			<VBox Slot.Fill="1" Spacing="6" Slot.Padding="14,8,14,10">
-				<Border Class="plate" Padding="2" Slot.Fill="1">
+			<VBox Spacing="6" Slot.Padding="14,8,14,10">
+				<Border Class="plate" Padding="2" Height="96">
 					<VBox Name="agent.composer" Slot.Fill="1"/>
 				</Border>
 				<HBox Spacing="6">
@@ -79,7 +80,7 @@
 					<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>
 				</HBox>
 			</VBox>
-		</Splitter>
+		</VBox>
 		<VBox Slot.Fill="1" Spacing="4">
 			<!-- one filter for both lists: a part of the file's name or path -->
 			<TextInput Name="agent.changes.filter" Placeholder="Filter changed files..." Slot.Padding="8,8,8,0"/>
