@@ -17,6 +17,7 @@
 #include "claude/clips.hpp"
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
+#include "claude/agent_summary.hpp"
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
 #include "run/run_model.hpp"
@@ -1868,6 +1869,33 @@ void test_activity_launch_order() {
 	CHECK(a.running_agents() == 1);
 }
 
+void test_agent_summary() {
+	using namespace ed::claude;
+	CHECK(prompt_of_line(R"({"type":"user","message":{"role":"user","content":"Execute a Milestone 1"}})") == "Execute a Milestone 1");
+	CHECK(prompt_of_line(R"({"type":"user","message":{"content":[{"type":"text","text":"Task two"}]}})") == "Task two");
+	CHECK(prompt_of_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x","content":"ok"}]}})").empty());
+	Conversation c;
+	c.apply_line(R"({"type":"assistant","message":{"id":"a1","content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/w/A.java"}}]}})");
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":"x"}]}})");
+	c.apply_line(R"({"type":"assistant","message":{"id":"a2","content":[{"type":"tool_use","id":"r2","name":"Read","input":{"file_path":"/w/A.java"}},{"type":"tool_use","id":"r3","name":"Read","input":{"file_path":"/w/B.java"}}]}})");
+	c.apply_line(R"({"type":"assistant","message":{"id":"a3","content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"/w/A.java","old_string":"a\nb","new_string":"a\nc\nd"}}]}})");
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"ok"}]}})");
+	c.apply_line(R"({"type":"assistant","message":{"id":"a4","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"mvn -pl app -am test","description":"Run the tests"}}]}})");
+	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"[INFO] BUILD SUCCESS"}]}})");
+	c.apply_line(R"({"type":"assistant","message":{"id":"a5","content":[{"type":"tool_use","id":"g1","name":"Grep","input":{"pattern":"EventToken","path":"/w"}}]}})");
+	const AgentSummary s = summarize_agent(c);
+	CHECK(s.reads == 2);
+	CHECK(s.files.size() == 1 && s.files[0].path == "/w/A.java" && s.files[0].edits == 1);
+	CHECK(s.added == 3 && s.removed == 2); // the step label counts the lines of old and new
+	CHECK(s.commands == 1);
+	CHECK(s.build.find("mvn") != std::string::npos && s.build_state == 2);
+	CHECK(!s.now.empty()); // the Grep has no result yet
+	c.apply_line(R"({"type":"assistant","message":{"id":"a6","content":[{"type":"text","text":"## Decisões\n- x\n## Surpresas\n- y\n## STATUS: READY"}]}})");
+	const AgentSummary done = summarize_agent(c);
+	const auto sections = report_sections(done.report);
+	CHECK(sections.size() == 3 && sections[0] == "Decisões" && sections[1] == "Surpresas" && sections[2] == "STATUS: READY");
+}
+
 void test_activity_no_phantom() {
 	using namespace ed::claude;
 	// a line of an agent's own agent (parent unknown) makes no task; nothing stays running forever
@@ -2538,6 +2566,7 @@ int main() {
 	test_activity_no_duplicate();
 	test_activity_live_set();
 	test_activity_no_phantom();
+	test_agent_summary();
 	test_activity_launch_order();
 	test_clips();
 	test_teammate_reports();

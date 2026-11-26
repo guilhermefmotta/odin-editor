@@ -256,6 +256,9 @@ int EditorApp::run_automated(int frames) {
 					std::fprintf(stderr, "osdrop %.0f,%.0f drag=%d drop=%d\n", x, y, over, taken);
 				}
 			}
+			else if (command == "subagent") { // the focused session's first agent, in its viewer (tests)
+				if (claude::AgentView* v = claude_->focus_view()) v->open_first_agent();
+			}
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
 			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);

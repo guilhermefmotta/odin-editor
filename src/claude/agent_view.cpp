@@ -1903,6 +1903,7 @@ void AgentView::open_task(const std::string& id) {
 	target.agent_id = task->agent_id;
 	target.tool_use_id = task->tool_use_id;
 	target.live = task->state == SideTask::State::Running;
+	target.agent_type = task->agent_type;
 	viewer_->open(std::move(target));
 }
 
@@ -2815,6 +2816,18 @@ void AgentView::set_clip_count(size_t n) {
 	if (clips_button_ == R_INVALID_ID || !Rwidget_is_valid(clips_button_)) return;
 	const std::string label = n == 0 ? std::string("\xF0\x9F\x93\x8C") : std::format("\xF0\x9F\x93\x8C {}", n);
 	Rbutton_set_text(clips_button_, label.c_str());
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+void AgentView::open_first_agent() {
+	for (const SideTask& t : session_->conversation().activity().tasks()) {
+		if (t.kind != SideTask::Kind::Agent) continue;
+		open_task(t.tool_use_id.empty() ? t.task_id : t.tool_use_id);
+		return;
+	}
 }
 
 } // namespace ed::claude

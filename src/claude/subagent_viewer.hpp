@@ -5,6 +5,7 @@
 #pragma once
 
 #include "claude/agent_protocol.hpp"
+#include "claude/agent_summary.hpp"
 #include "core/raven.hpp"
 
 #include <Raven.h>
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace ed {
 
@@ -40,6 +42,7 @@ public:
 		std::string agent_id; // agent-<id>.jsonl; empty: found by tool_use_id in the .meta.json files
 		std::string tool_use_id;
 		bool live = false;    // still running: read again as it grows
+		std::string agent_type; // its subagent_type: whose face it speaks with
 	};
 	void open(Target target);
 	// the state line of the agent shown, while it runs
@@ -49,6 +52,8 @@ public:
 private:
 	bool build();
 	void load();
+	void update_summary();
+	void set_task_open(bool open);
 
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> panel_;
@@ -56,6 +61,12 @@ private:
 	Conversation conversation_;
 	Target target_;
 	Rid title_ = R_INVALID_ID, state_ = R_INVALID_ID, chat_box_ = R_INVALID_ID;
+	Rid avatar_ = R_INVALID_ID, counts_ = R_INVALID_ID, build_ = R_INVALID_ID, now_ = R_INVALID_ID, status_ = R_INVALID_ID;
+	Rid task_box_ = R_INVALID_ID, task_head_ = R_INVALID_ID, task_text_ = R_INVALID_ID, files_box_ = R_INVALID_ID, files_ = R_INVALID_ID;
+	std::string task_;              // the prompt it was given
+	bool task_open_ = false;
+	std::string files_signature_;
+	std::vector<std::string> file_paths_; // the rows of files_ (their click)
 	Timer reload_;
 	uintmax_t loaded_size_ = 0;
 	int generation_ = 0;

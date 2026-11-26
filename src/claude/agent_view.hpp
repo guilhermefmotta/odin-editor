@@ -143,6 +143,8 @@ public:
 	std::string activity_summary() const { return session_->conversation().activity().summary(); }
 	// the main agent works or waits, or an agent / command it started runs
 	bool busy() const { return session_->conversation().activity().active(); }
+	// the first agent this session started, in its viewer (EDITOR_RUN subagent, tests)
+	void open_first_agent();
 	// AI CHANGES again (Claude asked for a review, one was reviewed)
 	void update_ai();
 

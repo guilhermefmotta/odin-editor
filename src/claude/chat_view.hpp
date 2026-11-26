@@ -61,6 +61,9 @@ public:
 		float r = -1.0f, g = 0.0f, b = 0.0f; // its color (r < 0: none, the accent)
 	};
 	std::function<Speaker()> speaker;
+	// a turn's steps fold under a footer (the session's chat); false: every step in the flow (an
+	// agent's own conversation, opened to see its work)
+	bool fold_steps = true;
 	// a teammate's report: who wrote it (its subagent_type) and the task it was given
 	std::function<Speaker(const std::string& agent, const std::string& task)> agent_speaker;
 	// the status a teammate's report ends with ("## STATUS: READY"...): 0 none, 1 ok, 2 warn, 3 error, and its word

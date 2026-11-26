@@ -725,7 +725,7 @@ void ChatView::relayout(float width) {
 	}
 	// steps in a row: one line for the group, its steps only when it is open
 	const auto& all = conversation_->blocks();
-	groups_ = group_tools(all);
+	groups_ = fold_steps ? group_tools(all) : std::vector<ToolGroup>{}; // unfolded: every step its own card
 	group_at_.assign(n, -1);
 	row_top_.assign(n, -1.0f);
 	for (size_t g = 0; g < groups_.size(); ++g) {
@@ -745,7 +745,7 @@ void ChatView::relayout(float width) {
 		const bool folded = turn.steps || turn.thoughts || turn.handoffs || turn.background ||
 			(turn.result != TurnInfo::kNone && !turn_footer(turn, all).empty());
 		const bool working = t + 1 == turns_.size() && !live_.empty() && !turn.finished();
-		if (!folded || working || turn.end == 0) continue;
+		if (!fold_steps || !folded || working || turn.end == 0) continue;
 		footer_at_[turn.answer != TurnInfo::kNone ? turn.answer : turn.end - 1] = static_cast<int>(t);
 	}
 	offsets_.resize(n + 1);
@@ -801,7 +801,7 @@ bool ChatView::turn_open(int turn) const {
 
 bool ChatView::hidden(size_t block) const {
 	// a step of a turn: under its footer, shown when the turn is opened
-	if (block < turn_at_.size() && turn_at_[block] >= 0 && conversation_ && block < conversation_->size() &&
+	if (fold_steps && block < turn_at_.size() && turn_at_[block] >= 0 && conversation_ && block < conversation_->size() &&
 		folded_step(conversation_->blocks()[block]) && !turn_open(turn_at_[block]))
 		return true;
 	if (block >= group_at_.size() || group_at_[block] < 0) return false;
