@@ -56,6 +56,15 @@ struct ContainerLaunch {
 	double started = 0.0;
 };
 
+// a Bash command that starts a CI pipeline (git push, glab ci run / retry, gh workflow run, gh run rerun)
+struct PipelineTrigger {
+	std::string tool_use_id;
+	std::string parent; // the subagent's Agent tool call ("" the main agent)
+	std::string command;
+	std::string cwd;
+	double started = 0.0;
+};
+
 // "go build|test" style patterns: words separated by spaces, alternatives by '|', "*" any word.
 // The first word is a program, matched by its name without folder and extension (./mvnw,
 // mvnw.cmd, gradlew.bat). The command's segments (&& || ; | newlines) are matched one by one,
@@ -97,6 +106,7 @@ public:
 
 	const std::vector<Build>& builds() const { return builds_; }
 	const std::vector<ContainerLaunch>& launches() const { return launches_; }
+	const std::vector<PipelineTrigger>& pipeline_triggers() const { return triggers_; }
 	uint32_t revision() const { return revision_; }
 	size_t running() const;
 	void clear() { builds_.clear(); ++revision_; }
@@ -109,6 +119,7 @@ private:
 	Build* find(std::string_view tool_use_id);
 	std::vector<Build> builds_;
 	std::vector<ContainerLaunch> launches_;
+	std::vector<PipelineTrigger> triggers_;
 	uint32_t revision_ = 0;
 };
 

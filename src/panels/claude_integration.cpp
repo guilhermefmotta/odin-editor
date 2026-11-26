@@ -153,6 +153,8 @@ std::string session_context() {
 		   "(Docker Compose, Go, Spring Boot): read a failing service's log yourself instead of asking for it; restart it after a fix.\n"
 		   "- docker_containers: every Docker container of the machine (state, health, ports, compose project); after docker compose "
 		   "up / docker run, check which one is unhealthy or exited, then run_logs with target \"container:<name>\" for its log.\n"
+		   "- pipeline_status / job_log / mr_list / mr_detail / mr_threads (read-only): a branch's CI pipeline (GitLab / GitHub, nested "
+		   "downstream pipelines), a job's log with its file:line errors, merge requests and their review threads: read them yourself after a push.\n"
 		   "- save_clip: when the user asks to keep something (test scenarios, a command, an id), save each piece as its own clip.\n"
 		   "Keep calls cheap: one mark_for_review per step, not per file.";
 }

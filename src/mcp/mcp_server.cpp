@@ -124,6 +124,41 @@ Json Server::tools() {
 		"compose up, which one is unhealthy or exited, then run_logs \"container:<name>\" for its log.",
 		schema({ { "all", prop("boolean", "Stopped ones too (default true)") }, { "project", prop("string", "Only this compose project") } }, {}),
 		true));
+	list.push(tool("pipeline_status", "Pipeline status",
+		"The CI pipeline of a repository's branch (GitLab through glab, GitHub through gh, as the user is logged in): its stages and "
+		"jobs with their state and length, downstream / child pipelines nested under their trigger jobs, the failed jobs with their "
+		"ids. Read-only: start pipelines with your own Bash as the user's workflow says.",
+		schema({ { "path", prop("string", "A folder of the repository / worktree (default: your working directory)") },
+			{ "ref", prop("string", "Branch or tag (default: the checked-out branch)") }, { "pipeline", prop("integer", "A pipeline / run id instead of the newest") } },
+			{}),
+		true));
+	list.push(tool("job_log", "Job log",
+		"The end of a CI job's log (ANSI and GitLab section markers stripped) and the file:line errors found in it. Job ids come from "
+		"pipeline_status (a downstream pipeline's job: pass its project).",
+		schema({ { "job", prop("integer", "The job id") }, { "path", prop("string", "A folder of the repository (default: your working directory)") },
+			{ "project", prop("integer", "GitLab: the job's project id when it is another project's (multi-project pipelines)") },
+			{ "tail", prop("integer", "How many lines from the end (default 200, at most 3000)") }, { "grep", prop("string", "Only lines holding this text (any case)") } },
+			{ "job" }),
+		true));
+	list.push(tool("mr_list", "Merge requests",
+		"Open merge requests (GitLab) / pull requests (GitHub) with their state: draft, approvals, unresolved threads, conflicts, pipeline, "
+		"how far behind the target.",
+		schema({ { "path", prop("string", "A folder of the repository (default: your working directory)") },
+			{ "scope", prop("string", "repo (default): this repository's; mine: the ones I opened; review: waiting for my review") } },
+			{}),
+		true));
+	list.push(tool("mr_detail", "Merge request detail",
+		"One merge / pull request: description, approvals, conflicts, pipeline, how far behind, and its review threads (file:line, author, "
+		"text, resolved or not). Without iid: the MR of the checked-out branch.",
+		schema({ { "path", prop("string", "A folder of the repository (default: your working directory)") }, { "iid", prop("integer", "The MR iid / PR number") } }, {}),
+		true));
+	list.push(tool("mr_threads", "Merge request threads",
+		"Only the unresolved review threads of a merge / pull request (file:line, who, what), to address them. Without iid: the MR of the "
+		"checked-out branch.",
+		schema({ { "path", prop("string", "A folder of the repository (default: your working directory)") }, { "iid", prop("integer", "The MR iid / PR number") },
+			{ "all", prop("boolean", "Resolved ones too") } },
+			{}),
+		true));
 	list.push(tool("run_start", "Run start",
 		"Start a target in the editor (docker compose up -d for a service; the program otherwise). Its log follows in the editor.",
 		schema({ { "target", prop("string", "Target id or name") }, { "rebuild", prop("boolean", "Compose: build the image again (up --build)") } },
@@ -154,8 +189,9 @@ Json Server::tools() {
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 15> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
-		"ask_user", "run_targets", "run_logs", "docker_containers", "run_start", "run_stop", "run_restart", "remember", "save_clip" };
+	static const std::array<const char*, 20> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
+		"run_stop", "run_restart", "remember", "save_clip" };
 	bool found = false;
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);

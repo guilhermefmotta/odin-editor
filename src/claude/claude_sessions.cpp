@@ -457,6 +457,15 @@ void ClaudeSessions::prompt_in(const fs::path& cwd, const std::string& text) {
 	}
 }
 
+void ClaudeSessions::draft_prompt(const std::string& text, const fs::path& cwd) {
+	if (claude::AgentView* v = focus_view(); v && v->valid()) {
+		v->show();
+		v->set_composer_text(text);
+		return;
+	}
+	prompt_in(cwd.empty() ? app_.workspace().current_root() : cwd, text);
+}
+
 void ClaudeSessions::set_changes_scope(const std::vector<fs::path>& scope) {
 	changes_scope_ = scope;
 	for (auto& v : views_) {

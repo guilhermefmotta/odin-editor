@@ -1,5 +1,7 @@
 #include "claude/build_center.hpp"
 
+#include "ci/ci_center.hpp"
+
 #include "app/editor_app.hpp"
 #include "claude/activity.hpp"
 #include "claude/agent_protocol.hpp"
@@ -239,6 +241,7 @@ void BuildCenter::update() {
 			}
 		}
 		surface_launches(s, now);
+		surface_triggers(s, now);
 		// background subagents: their commands are read from their transcripts
 		for (const SideTask& t : s.conversation->activity().tasks()) {
 			if (t.kind == SideTask::Kind::Agent && t.background && t.state == SideTask::State::Running) background = true;
@@ -266,6 +269,15 @@ void BuildCenter::surface_launches(Source& s, double now) {
 		if (l.started <= 0.0 || now - l.started > 60.0) continue;
 		const team::Teammate& who = app_.team().who(agent_type_of(l.parent, *s.conversation));
 		app_.containers().surface(l.command, l.cwd, who.name, who.emoji, app_.team().texture(who.mascot, who.color));
+	}
+}
+
+void BuildCenter::surface_triggers(Source& s, double now) {
+	for (const PipelineTrigger& t : s.conversation->builds().pipeline_triggers()) {
+		if (!triggered_.insert(t.tool_use_id).second) continue;
+		if (t.started <= 0.0 || now - t.started > 60.0) continue;
+		const team::Teammate& who = app_.team().who(agent_type_of(t.parent, *s.conversation));
+		app_.ci().watch_command(t.command, t.cwd, who.name, who.emoji, app_.team().texture(who.mascot, who.color), app_.team().mascot_png(who));
 	}
 }
 

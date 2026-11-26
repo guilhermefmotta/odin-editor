@@ -1,0 +1,2269 @@
+#include "ci/ci_center.hpp"
+
+#include "app/editor_app.hpp"
+#include "claude/builds.hpp"
+#include "claude/claude_model.hpp"
+#include "claude/claude_sessions.hpp"
+#include "core/config.hpp"
+#include "core/files.hpp"
+#include "core/modal_panel.hpp"
+#include "core/process.hpp"
+#include "core/toast.hpp"
+#include "core/ui_kit.hpp"
+#include "editor/document.hpp"
+#include "editor/document_manager.hpp"
+#include "git/git.hpp"
+#include "team/team.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+
+namespace ed {
+
+namespace {
+
+using ci::Forge;
+using ci::Node;
+using ci::Status;
+
+constexpr double kMinInterval = 5.0, kMaxInterval = 60.0;
+constexpr double kFindFor = 180.0; // a push without a pipeline after 3 minutes: none comes
+constexpr size_t kEnrich = 15;     // MRs whose approvals / threads / pipeline are read for the list
+
+double epoch() {
+	using namespace std::chrono;
+	return duration<double>(system_clock::now().time_since_epoch()).count();
+}
+
+std::string lower(std::string_view s) {
+	std::string out(s);
+	std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return out;
+}
+
+std::string trimmed(std::string s) {
+	while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+	while (!s.empty() && (s.front() == ' ' || s.front() == '\n')) s.erase(0, 1);
+	return s;
+}
+
+std::string first_line(const std::string& s, size_t max = 120) {
+	std::string line = trimmed(s.substr(0, s.find('\n')));
+	if (line.size() > max) line = line.substr(0, max - 1) + "\xE2\x80\xA6";
+	return line;
+}
+
+std::string generic(const fs::path& p) {
+	std::string s = files::generic(p);
+	while (s.size() > 1 && s.back() == '/') s.pop_back();
+	return s;
+}
+
+// ---- the CLIs (worker threads only) ----
+
+std::mutex g_hosts_mutex;
+bool g_hosts_read = false;
+std::vector<std::string> g_gitlab_hosts, g_github_hosts;
+
+std::string env(const char* name) {
+	const char* v = std::getenv(name);
+	return v ? std::string(v) : std::string();
+}
+
+std::string read_file(const fs::path& p) {
+	std::ifstream in(p, std::ios::binary);
+	if (!in) return {};
+	std::ostringstream s;
+	s << in.rdbuf();
+	return s.str();
+}
+
+void read_hosts() {
+	std::lock_guard lock(g_hosts_mutex);
+	if (g_hosts_read) return;
+	g_hosts_read = true;
+	const fs::path home = files::home();
+	std::vector<fs::path> glab, gh;
+	if (const std::string d = env("GLAB_CONFIG_DIR"); !d.empty()) glab.push_back(fs::path(d) / "config.yml");
+	if (const std::string d = env("GH_CONFIG_DIR"); !d.empty()) gh.push_back(fs::path(d) / "hosts.yml");
+	if (const std::string x = env("XDG_CONFIG_HOME"); !x.empty()) {
+		glab.push_back(fs::path(x) / "glab-cli" / "config.yml");
+		gh.push_back(fs::path(x) / "gh" / "hosts.yml");
+	}
+	glab.push_back(home / ".config" / "glab-cli" / "config.yml");
+	gh.push_back(home / ".config" / "gh" / "hosts.yml");
+#ifdef _WIN32
+	if (const std::string a = env("APPDATA"); !a.empty()) {
+		glab.push_back(fs::path(a) / "glab-cli" / "config.yml");
+		gh.push_back(fs::path(a) / "GitHub CLI" / "hosts.yml");
+	}
+	if (const std::string l = env("LOCALAPPDATA"); !l.empty()) glab.push_back(fs::path(l) / "glab-cli" / "config.yml");
+#elif defined(__APPLE__)
+	glab.push_back(home / "Library" / "Application Support" / "glab-cli" / "config.yml");
+#endif
+	for (const fs::path& p : glab) {
+		for (std::string& h : ci::config_hosts(read_file(p))) g_gitlab_hosts.push_back(std::move(h));
+	}
+	for (const fs::path& p : gh) {
+		for (std::string& h : ci::config_hosts(read_file(p))) g_github_hosts.push_back(std::move(h));
+	}
+	if (const std::string h = env("GITLAB_HOST"); !h.empty()) g_gitlab_hosts.push_back(lower(ci::parse_remote("https://" + h + "/x/y").host));
+}
+
+std::string git_line(const fs::path& dir, std::initializer_list<std::string> args) {
+	std::vector<std::string> argv{ "git", "-C", dir.string() };
+	argv.insert(argv.end(), args.begin(), args.end());
+	const ProcessResult r = Process::run(argv, dir);
+	if (!r.started || r.exit_code != 0) return {};
+	return trimmed(r.out);
+}
+
+std::optional<CiCenter::Repo> read_repo(const fs::path& dir) {
+	read_hosts();
+	std::error_code error;
+	if (dir.empty() || !fs::is_directory(dir, error)) return std::nullopt;
+	const std::string top = git_line(dir, { "rev-parse", "--show-toplevel" });
+	if (top.empty()) return std::nullopt;
+	CiCenter::Repo r;
+	r.dir = fs::path(top);
+	r.branch = git_line(r.dir, { "rev-parse", "--abbrev-ref", "HEAD" });
+	std::string url = git_line(r.dir, { "remote", "get-url", "origin" });
+	if (url.empty()) {
+		const std::string remotes = git_line(r.dir, { "remote" });
+		if (!remotes.empty()) url = git_line(r.dir, { "remote", "get-url", remotes.substr(0, remotes.find('\n')) });
+	}
+	{
+		std::lock_guard lock(g_hosts_mutex);
+		r.remote = ci::parse_remote(url, g_gitlab_hosts, g_github_hosts);
+	}
+	r.name = r.dir.filename().string();
+	return r;
+}
+
+std::vector<std::string> cli_argv(const CiCenter::Repo& repo, std::vector<std::string> args) {
+	std::vector<std::string> argv{ ci::forge_cli(repo.remote.forge) };
+	if (repo.remote.forge == Forge::GitLab && !args.empty() && args[0] == "api" && !repo.remote.host.empty()) {
+		args.insert(args.begin() + 1, { "--hostname", repo.remote.host });
+	}
+	argv.insert(argv.end(), args.begin(), args.end());
+	return argv;
+}
+
+ProcessResult cli(const CiCenter::Repo& repo, std::vector<std::string> args) { return Process::run(cli_argv(repo, std::move(args)), repo.dir); }
+
+// "-R host/owner/repo" for gh (github.com: owner/repo)
+std::vector<std::string> gh_repo(const CiCenter::Repo& repo, const std::string& path = {}) {
+	const std::string p = path.empty() ? repo.remote.path : path;
+	return { "-R", repo.remote.host == "github.com" || repo.remote.host.empty() ? p : repo.remote.host + "/" + p };
+}
+
+std::string cli_error(const ProcessResult& r, const CiCenter::Repo& repo) {
+	if (!r.started) {
+		return repo.remote.forge == Forge::GitLab ? "glab is not installed (https://gitlab.com/gitlab-org/cli), or not on the PATH."
+												  : "gh is not installed (https://cli.github.com), or not on the PATH.";
+	}
+	std::string e = trimmed(r.err.empty() ? r.out : r.err);
+	if (e.size() > 600) e = e.substr(0, 600) + "\xE2\x80\xA6";
+	if (lower(e).find("auth") != std::string::npos || lower(e).find("401") != std::string::npos || lower(e).find("not logged") != std::string::npos)
+		e += std::format("\n\nLog in once in a terminal: {} auth login{}", ci::forge_cli(repo.remote.forge),
+			repo.remote.host.empty() || repo.remote.host == "gitlab.com" || repo.remote.host == "github.com" ? std::string() : " --hostname " + repo.remote.host);
+	return e.empty() ? std::format("{} exited with code {}", ci::forge_cli(repo.remote.forge), r.exit_code) : e;
+}
+
+std::optional<Json> gl_get(const CiCenter::Repo& repo, const std::string& endpoint, std::string* error = nullptr) {
+	const ProcessResult r = cli(repo, { "api", endpoint });
+	if (!r.started || r.exit_code != 0) {
+		if (error) *error = cli_error(r, repo);
+		return std::nullopt;
+	}
+	auto j = Json::parse(r.out);
+	if (!j && error) *error = "glab api answered something that is not JSON.";
+	return j;
+}
+
+std::optional<Json> gh_json(const CiCenter::Repo& repo, std::vector<std::string> args, std::string* error = nullptr) {
+	const ProcessResult r = cli(repo, std::move(args));
+	if (!r.started || r.exit_code != 0) {
+		if (error) *error = cli_error(r, repo);
+		return std::nullopt;
+	}
+	auto j = Json::parse(r.out);
+	if (!j && error) *error = "gh answered something that is not JSON.";
+	return j;
+}
+
+std::string url_param(std::string_view s) {
+	std::string out;
+	for (char c : s) {
+		if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' || c == '~') out += c;
+		else out += std::format("%{:02X}", static_cast<unsigned char>(c));
+	}
+	return out;
+}
+
+constexpr const char* kGhRunFields = "databaseId,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,updatedAt,url";
+constexpr const char* kGhPrFields =
+	"number,title,url,author,headRefName,baseRefName,isDraft,mergeable,reviewDecision,latestReviews,statusCheckRollup,updatedAt,state";
+
+std::vector<Node> fetch_pipelines(const CiCenter::Repo& repo, const std::string& ref, const std::string& workflow, std::string& error) {
+	if (repo.remote.forge == Forge::GitLab) {
+		std::string endpoint = std::format("projects/{}/pipelines?per_page=12&order_by=id&sort=desc", repo.remote.encoded());
+		if (!ref.empty()) endpoint += "&ref=" + url_param(ref);
+		auto j = gl_get(repo, endpoint, &error);
+		return j ? ci::gl_pipelines(*j) : std::vector<Node>{};
+	}
+	std::vector<std::string> args{ "run", "list", "--limit", "12", "--json", kGhRunFields };
+	if (!ref.empty()) args.insert(args.end(), { "--branch", ref });
+	if (!workflow.empty()) args.insert(args.end(), { "--workflow", workflow });
+	for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
+	auto j = gh_json(repo, std::move(args), &error);
+	return j ? ci::gh_runs(*j) : std::vector<Node>{};
+}
+
+std::optional<Node> fetch_tree(const CiCenter::Repo& repo, long long id, long long project, std::string& error) {
+	if (repo.remote.forge == Forge::GitLab) {
+		ci::Api api = [&](const std::string& endpoint) { return gl_get(repo, endpoint, &error); };
+		auto tree = ci::gl_tree(api, project ? std::to_string(project) : repo.remote.encoded(), id);
+		if (tree) error.clear();
+		return tree;
+	}
+	std::vector<std::string> args{ "run", "view", std::to_string(id), "--json", std::string(kGhRunFields) + ",jobs" };
+	for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
+	auto j = gh_json(repo, std::move(args), &error);
+	if (!j) return std::nullopt;
+	return ci::gh_run(*j);
+}
+
+// a job's log, cleaned; `running`: GitHub has none until it ends
+std::string fetch_log(const CiCenter::Repo& repo, long long job, long long project, bool& ok) {
+	ok = false;
+	if (repo.remote.forge == Forge::GitLab) {
+		const ProcessResult r = cli(repo, { "api", std::format("projects/{}/jobs/{}/trace", project ? std::to_string(project) : repo.remote.encoded(), job) });
+		if (!r.started || r.exit_code != 0) return cli_error(r, repo);
+		ok = true;
+		return ci::clean_trace(r.out);
+	}
+	std::vector<std::string> args{ "run", "view", "--job", std::to_string(job), "--log" };
+	for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
+	const ProcessResult r = cli(repo, std::move(args));
+	if (!r.started || r.exit_code != 0) {
+		std::string e = cli_error(r, repo);
+		if (lower(e).find("in progress") != std::string::npos) e = "GitHub gives a job's log once it ends: it still runs.";
+		return e;
+	}
+	ok = true;
+	// "job\tstep\t2026-11-26T10:00:00.1234567Z text"
+	std::string out;
+	size_t start = 0;
+	const std::string& text = r.out;
+	while (start < text.size()) {
+		size_t end = text.find('\n', start);
+		if (end == std::string::npos) end = text.size();
+		std::string_view line(text.data() + start, end - start);
+		start = end + 1;
+		for (int i = 0; i < 2; ++i) {
+			const size_t tab = line.find('\t');
+			if (tab == std::string_view::npos) break;
+			line.remove_prefix(tab + 1);
+		}
+		if (line.size() > 28 && line[4] == '-' && line[10] == 'T') {
+			const size_t space = line.find(' ');
+			if (space != std::string_view::npos && space < 40) line.remove_prefix(space + 1);
+		}
+		out.append(line);
+		out += '\n';
+	}
+	return claude::strip_ansi(out);
+}
+
+std::vector<ci::MergeRequest> fetch_mrs(const CiCenter::Repo& repo, const std::string& scope, std::string& error) {
+	if (repo.remote.forge == Forge::GitLab) {
+		std::string endpoint;
+		if (scope == "mine") endpoint = "merge_requests?scope=created_by_me&state=opened&per_page=50&order_by=updated_at";
+		else if (scope == "review") {
+			auto me = gl_get(repo, "user", &error);
+			if (!me) return {};
+			endpoint = std::format("merge_requests?scope=all&reviewer_username={}&state=opened&per_page=50&order_by=updated_at", url_param((*me)["username"].as_string()));
+		} else endpoint = std::format("projects/{}/merge_requests?state=opened&per_page=50&order_by=updated_at", repo.remote.encoded());
+		auto j = gl_get(repo, endpoint, &error);
+		return j ? ci::gl_mrs(*j) : std::vector<ci::MergeRequest>{};
+	}
+	std::vector<std::string> args;
+	if (scope == "mine" || scope == "review") {
+		args = { "search", "prs", "--state", "open", "--limit", "50", "--json", "number,title,url,author,repository,isDraft,updatedAt,state",
+			scope == "mine" ? "--author=@me" : "--review-requested=@me" };
+	} else {
+		args = { "pr", "list", "--state", "open", "--limit", "50", "--json", kGhPrFields };
+		for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
+	}
+	auto j = gh_json(repo, std::move(args), &error);
+	return j ? ci::gh_prs(*j) : std::vector<ci::MergeRequest>{};
+}
+
+// approvals, threads, conflicts, pipeline, how far behind
+bool fetch_mr_detail(const CiCenter::Repo& repo, ci::MergeRequest& mr, std::string& error) {
+	if (mr.forge == Forge::GitLab) {
+		const std::string p = mr.project ? std::to_string(mr.project) : ci::Remote{ Forge::GitLab, "", mr.project_path, "" }.encoded();
+		const std::string base = std::format("projects/{}/merge_requests/{}", p, mr.iid);
+		auto d = gl_get(repo, base + "?include_diverged_commits_count=true", &error);
+		if (!d) return false;
+		ci::gl_mr_detail(mr, *d);
+		if (auto a = gl_get(repo, base + "/approvals")) ci::gl_approvals(mr, *a);
+		std::vector<Json> pages;
+		for (int page = 1; page <= 5; ++page) {
+			auto j = gl_get(repo, std::format("{}/discussions?per_page=100&page={}", base, page));
+			if (!j || !j->is_array()) break;
+			const size_t n = j->size();
+			pages.push_back(std::move(*j));
+			if (n < 100) break;
+		}
+		ci::gl_discussions(mr, pages);
+		return true;
+	}
+	const std::string path = mr.project_path.empty() ? repo.remote.path : mr.project_path;
+	std::vector<std::string> args{ "pr", "view", std::to_string(mr.iid), "--json", std::string(kGhPrFields) + ",body" };
+	for (std::string& a : gh_repo(repo, path)) args.push_back(std::move(a));
+	auto j = gh_json(repo, std::move(args), &error);
+	if (!j) return false;
+	auto list = ci::gh_prs(*j);
+	if (list.empty()) return false;
+	const std::string keep = mr.project_path;
+	mr = std::move(list.front());
+	if (mr.project_path.empty()) mr.project_path = keep.empty() ? path : keep;
+	mr.detailed = true;
+	const size_t slash = path.find('/');
+	if (slash != std::string::npos) {
+		std::vector<std::string> q{ "api", "graphql", "-f", "query=" + ci::gh_threads_query(path.substr(0, slash), path.substr(slash + 1), mr.iid) };
+		if (repo.remote.host != "github.com" && !repo.remote.host.empty()) q.insert(q.begin() + 2, { "--hostname", repo.remote.host });
+		if (auto g = gh_json(repo, q)) ci::gh_threads(mr, *g);
+	}
+	return true;
+}
+
+// the open MR of a branch (iid 0 when none)
+ci::MergeRequest fetch_branch_mr(const CiCenter::Repo& repo, std::string& error) {
+	ci::MergeRequest none;
+	if (repo.branch.empty() || repo.branch == "HEAD") return none;
+	if (repo.remote.forge == Forge::GitLab) {
+		auto j = gl_get(repo, std::format("projects/{}/merge_requests?state=opened&source_branch={}", repo.remote.encoded(), url_param(repo.branch)), &error);
+		if (!j) return none;
+		auto list = ci::gl_mrs(*j);
+		return list.empty() ? none : list.front();
+	}
+	std::vector<std::string> args{ "pr", "list", "--state", "open", "--head", repo.branch, "--json", kGhPrFields };
+	for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
+	auto j = gh_json(repo, std::move(args), &error);
+	if (!j) return none;
+	auto list = ci::gh_prs(*j);
+	return list.empty() ? none : list.front();
+}
+
+std::vector<std::string> fetch_workflows(const CiCenter::Repo& repo) {
+	std::vector<std::string> args{ "workflow", "list", "--json", "name,path,state" };
+	for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
+	std::vector<std::string> out;
+	if (auto j = gh_json(repo, std::move(args))) {
+		for (const Json& w : j->items()) {
+			if (w["state"].as_string() != "active") continue;
+			std::string path = w["path"].as_string();
+			if (const size_t slash = path.rfind('/'); slash != std::string::npos) path = path.substr(slash + 1);
+			out.push_back(path.empty() ? w["name"].as_string() : path);
+		}
+	}
+	return out;
+}
+
+// the branch the MR of `branch` likely targets: the remote's default, develop, main or master, the closest
+std::string guess_target(const fs::path& dir) {
+	std::vector<std::string> candidates;
+	if (std::string head = git_line(dir, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" }); head.starts_with("origin/")) candidates.push_back(head.substr(7));
+	for (const char* c : { "develop", "development", "main", "master" }) {
+		if (std::find(candidates.begin(), candidates.end(), c) == candidates.end()) candidates.push_back(c);
+	}
+	std::string best;
+	long best_count = -1;
+	for (const std::string& c : candidates) {
+		const std::string count = git_line(dir, { "rev-list", "--count", "origin/" + c + "..HEAD" });
+		if (count.empty()) continue;
+		const long n = std::atol(count.c_str());
+		if (best_count < 0 || n < best_count) {
+			best = c;
+			best_count = n;
+		}
+	}
+	return best.empty() ? std::string("main") : best;
+}
+
+std::string without_draft(std::string title) {
+	for (const char* p : { "Draft: ", "Draft:", "[Draft] ", "[Draft]", "(Draft) ", "(Draft)", "WIP: ", "WIP:" }) {
+		if (title.starts_with(p)) return trimmed(title.substr(std::string_view(p).size()));
+	}
+	return title;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+
+CiCenter::CiCenter(EditorApp& app) : Module(app) {}
+
+CiCenter::~CiCenter() {
+	*alive_ = false;
+	poll_timer_.cancel();
+	log_timer_.cancel();
+}
+
+void CiCenter::init() {
+	auto& c = app_.commands();
+	c.add("ci.show", "Pipelines & MRs... (GitLab / GitHub: pipelines, jobs, merge requests)", "Mod+Alt+I", [this] { open("pipelines"); });
+	c.add("ci.mrs", "Pipelines & MRs: Merge Requests of the Repository", "", [this] { open("mrs"); });
+	c.add("ci.mine", "Pipelines & MRs: My Merge Requests", "", [this] { open("mine"); });
+	c.add("ci.review", "Pipelines & MRs: Merge Requests to Review", "", [this] { open("review"); });
+	c.add("ci.run", "Pipelines & MRs: Run Pipeline...", "", [this] {
+		open("pipelines");
+		run_pipeline_form();
+	});
+	load_folds();
+}
+
+void CiCenter::shutdown() {
+	*alive_ = false;
+	poll_timer_.cancel();
+	log_timer_.cancel();
+}
+
+// ---------------------------------------------------------------------------
+//  Repositories
+// ---------------------------------------------------------------------------
+
+void CiCenter::discover(std::function<void()> then) {
+	if (then) after_discover_.push_back(std::move(then));
+	if (discovering_) return;
+	discovering_ = true;
+	std::vector<fs::path> dirs;
+	const Workspace& ws = app_.workspace();
+	for (const WorkspaceRoot& r : ws.roots().list()) dirs.push_back(r.path);
+	for (const fs::path& p : ws.claude_roots()) dirs.push_back(p);
+	for (const Watch& w : watches_) dirs.push_back(w.repo.dir);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, dirs] {
+		auto found = std::make_shared<std::vector<Repo>>();
+		std::set<std::string> seen;
+		auto add = [&](const fs::path& d) {
+			if (auto r = read_repo(d); r && seen.insert(generic(r->dir)).second) found->push_back(std::move(*r));
+		};
+		for (const fs::path& d : dirs) {
+			std::error_code error;
+			const size_t before = found->size();
+			add(d);
+			if (found->size() != before || !fs::is_directory(d, error)) continue;
+			// a folder above the repositories (~/dev with the microservices): its repositories
+			size_t n = 0;
+			for (const auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, error)) {
+				if (++n > 200) break;
+				std::error_code e2;
+				if (e.is_directory(e2) && fs::exists(e.path() / ".git", e2)) add(e.path());
+			}
+		}
+		post_ui([this, alive, found] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			discovering_ = false;
+			const std::string was = repo() ? generic(repo()->dir) : std::string();
+			repos_ = std::move(*found);
+			std::stable_sort(repos_.begin(), repos_.end(), [](const Repo& x, const Repo& y) { return (x.remote.forge == Forge::None) < (y.remote.forge == Forge::None); });
+			// the one asked for, else the one shown, else the current root's
+			std::string want = !preferred_repo_.empty() ? preferred_repo_ : was;
+			if (want.empty()) want = generic(app_.workspace().current_root());
+			repo_index_ = 0;
+			for (size_t i = 0; i < repos_.size(); ++i) {
+				const std::string d = generic(repos_[i].dir);
+				if (d == want || (want.size() > d.size() && want.starts_with(d + "/"))) repo_index_ = i;
+			}
+			preferred_repo_.clear();
+			if (repo_combo_ != R_INVALID_ID) {
+				Rcombo_box_clear_items(repo_combo_);
+				for (const Repo& r : repos_) {
+					std::string label = r.name;
+					if (r.remote.forge == Forge::GitLab) label += "  \xC2\xB7 GitLab";
+					else if (r.remote.forge == Forge::GitHub) label += "  \xC2\xB7 GitHub";
+					else label += "  \xC2\xB7 no GitLab / GitHub remote";
+					Rcombo_box_add_item(repo_combo_, label.c_str());
+				}
+				if (!repos_.empty()) Rcombo_box_set_selected(repo_combo_, static_cast<int>(repo_index_));
+			}
+			auto waiting = std::move(after_discover_);
+			after_discover_.clear();
+			for (auto& f : waiting) f();
+		});
+	});
+}
+
+const CiCenter::Repo* CiCenter::repo() const { return repo_index_ < repos_.size() ? &repos_[repo_index_] : nullptr; }
+
+const CiCenter::Repo* CiCenter::repo_of_mr(const ci::MergeRequest& mr) const {
+	for (const Repo& r : repos_) {
+		if (!mr.project_path.empty() && lower(r.remote.path) == lower(mr.project_path)) {
+			// a worktree on the MR's branch first
+			if (r.branch == mr.source) return &r;
+		}
+	}
+	for (const Repo& r : repos_) {
+		if (!mr.project_path.empty() && lower(r.remote.path) == lower(mr.project_path)) return &r;
+	}
+	const Repo* here = repo();
+	if (here && (mr.project_path.empty() || here->remote.forge == mr.forge)) return mr.project_path.empty() ? here : nullptr;
+	return nullptr;
+}
+
+void CiCenter::select_repo(size_t index) {
+	if (index >= repos_.size()) return;
+	repo_index_ = index;
+	pipelines_.clear();
+	has_tree_ = false;
+	shown_pipeline_ = 0;
+	has_current_mr_ = false;
+	workflows_.clear();
+	log_job_ = 0;
+	log_text_.clear();
+	const Repo& r = repos_[index];
+	set_text(branch_, r.branch.empty() ? std::string() : std::format("\xE2\x8E\x87 {}", r.branch));
+	if (view_ == View::Pipelines) load_pipelines();
+	else load_mrs();
+}
+
+// ---------------------------------------------------------------------------
+//  Pipelines
+// ---------------------------------------------------------------------------
+
+void CiCenter::busy(const std::string& text) {
+	set_visible(empty_, true);
+	set_visible(Rwidget_get_parent(log_), false);
+	set_visible(errors_list_, false);
+	set_text(empty_title_, text);
+	set_text(empty_text_, "");
+}
+
+void CiCenter::load_pipelines() {
+	const Repo* r = repo();
+	if (root_ == R_INVALID_ID) return;
+	if (!r) {
+		Rlist_view_clear_items(pipelines_list_);
+		rows_.clear();
+		Rlist_view_set_virtual_items(tree_list_, 0, &CiCenter::item_text, this);
+		set_text(title_, "Pipelines");
+		set_text(empty_title_, discovering_ ? "Reading the repositories\xE2\x80\xA6" : "No repository");
+		set_text(empty_text_, discovering_ ? "" : "Open a folder of a git repository (or a session working in one): its GitLab / GitHub pipelines show here.");
+		set_visible(empty_, true);
+		set_visible(Rwidget_get_parent(log_), false);
+		update_buttons();
+		return;
+	}
+	if (r->remote.forge == Forge::None) {
+		Rlist_view_clear_items(pipelines_list_);
+		rows_.clear();
+		Rlist_view_set_virtual_items(tree_list_, 0, &CiCenter::item_text, this);
+		set_text(title_, r->name);
+		set_text(empty_title_, "No GitLab / GitHub remote");
+		set_text(empty_text_, r->remote.url.empty() ? "This repository has no remote." :
+			std::format("Its remote ({}) is not a GitLab or GitHub host glab / gh knows. A self-hosted GitLab: log in once with glab auth login --hostname {}.", r->remote.url, r->remote.host));
+		set_visible(empty_, true);
+		set_visible(Rwidget_get_parent(log_), false);
+		update_buttons();
+		return;
+	}
+	busy("Reading the pipelines\xE2\x80\xA6");
+	const Repo copy = *r;
+	const uint64_t generation = ++tree_generation_;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, copy, generation] {
+		std::string error;
+		auto list = std::make_shared<std::vector<Node>>(fetch_pipelines(copy, copy.branch == "HEAD" ? std::string() : copy.branch, {}, error));
+		if (list->empty() && error.empty() && copy.branch != "HEAD") {
+			// nothing on the branch yet: the repository's latest
+			*list = fetch_pipelines(copy, {}, {}, error);
+		}
+		post_ui([this, alive, list, error, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != tree_generation_) return;
+			pipelines_ = std::move(*list);
+			Rlist_view_clear_items(pipelines_list_);
+			const double now = epoch();
+			for (const Node& p : pipelines_) {
+				std::string text = std::format("{} {}", ci::glyph(p.status), p.kind == Node::Kind::Pipeline && p.name.starts_with("#") ? p.name : "#" + std::to_string(p.id) + " " + p.name);
+				if (!p.ref.empty()) text += "  \xC2\xB7 " + p.ref;
+				if (!p.source.empty()) text += "  \xC2\xB7 " + p.source;
+				if (const std::string d = ci::duration_text(p.duration); !d.empty()) text += "  \xC2\xB7 " + d;
+				if (const std::string ag = ci::ago(p.created_at, now); !ag.empty()) text += "  \xC2\xB7 " + ag;
+				for (const Watch& w : watches_) {
+					if (w.pipeline == p.id && !w.done) text += "  \xC2\xB7 watched (" + w.who + ")";
+				}
+				Rlist_view_add_item(pipelines_list_, text.c_str());
+			}
+			if (!error.empty() && pipelines_.empty()) {
+				set_text(empty_title_, "The pipelines could not be read");
+				set_text(empty_text_, error);
+				set_visible(empty_, true);
+				update_buttons();
+				return;
+			}
+			if (pipelines_.empty()) {
+				set_text(empty_title_, "No pipeline yet");
+				set_text(empty_text_, "Run one with \xE2\x96\xB6 Run pipeline, or push the branch.");
+				set_visible(empty_, true);
+				has_tree_ = false;
+				rows_.clear();
+				Rlist_view_set_virtual_items(tree_list_, 0, &CiCenter::item_text, this);
+				update_buttons();
+				return;
+			}
+			int select = 0;
+			for (size_t i = 0; i < pipelines_.size(); ++i) {
+				if (pipelines_[i].id == shown_pipeline_) select = static_cast<int>(i);
+			}
+			Rlist_view_set_selected(pipelines_list_, select);
+			shown_pipeline_ = pipelines_[static_cast<size_t>(select)].id;
+			load_tree(false);
+		});
+	});
+}
+
+const Node* CiCenter::selected_pipeline_head() const {
+	for (const Node& p : pipelines_) {
+		if (p.id == shown_pipeline_) return &p;
+	}
+	return nullptr;
+}
+
+void CiCenter::load_tree(bool quiet) {
+	const Repo* r = repo();
+	if (!r || shown_pipeline_ == 0 || tree_loading_) return;
+	if (!quiet) busy("Reading the pipeline\xE2\x80\xA6");
+	tree_loading_ = true;
+	const Repo copy = *r;
+	const long long id = shown_pipeline_;
+	const uint64_t generation = tree_generation_;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, copy, id, generation] {
+		std::string error;
+		auto tree = std::make_shared<std::optional<Node>>(fetch_tree(copy, id, 0, error));
+		post_ui([this, alive, tree, error, id, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			tree_loading_ = false;
+			if (generation != tree_generation_ || id != shown_pipeline_) return;
+			if (!*tree) {
+				set_text(empty_title_, "The pipeline could not be read");
+				set_text(empty_text_, error);
+				set_visible(empty_, true);
+				return;
+			}
+			tree_ = std::move(**tree);
+			has_tree_ = true;
+			// the list's row follows
+			for (size_t i = 0; i < pipelines_.size(); ++i) {
+				if (pipelines_[i].id != id || pipelines_[i].status == tree_.status) continue;
+				pipelines_[i].status = tree_.status;
+				pipelines_[i].duration = tree_.duration;
+				std::string text = Rlist_view_get_item_text(pipelines_list_, static_cast<int>(i));
+				if (const size_t sp = text.find(' '); sp != std::string::npos) text = std::string(ci::glyph(tree_.status)) + text.substr(sp);
+				Rlist_view_set_item_text(pipelines_list_, static_cast<int>(i), text.c_str());
+			}
+			refresh_tree_rows();
+			show_selected_node(false);
+			schedule_poll();
+		});
+	});
+}
+
+bool CiCenter::is_open(const Node& n) const {
+	if (n.kind == Node::Kind::Pipeline) return true;
+	if (const auto it = folds_.find(n.path); it != folds_.end()) return it->second;
+	return ci::default_open(n);
+}
+
+void CiCenter::refresh_tree_rows() {
+	if (root_ == R_INVALID_ID) return;
+	std::vector<Row> rows;
+	if (has_tree_) {
+		std::function<void(const Node&, int)> add = [&](const Node& n, int depth) {
+			Row r;
+			r.node = &n;
+			r.depth = depth;
+			r.has_children = !n.children.empty();
+			r.open = r.has_children && is_open(n);
+			rows.push_back(r);
+			if (r.open) {
+				for (const Node& c : n.children) add(c, depth + 1);
+			}
+		};
+		add(tree_, 0);
+	}
+	rows_ = std::move(rows);
+	texts_.clear();
+	for (const Row& r : rows_) texts_.push_back(node_text(r));
+	int select = rows_.empty() ? -1 : 0;
+	for (size_t i = 0; i < rows_.size(); ++i) {
+		if (rows_[i].node->path == selected_path_ && !selected_path_.empty()) select = static_cast<int>(i);
+	}
+	if (selected_path_.empty()) {
+		// the first failed job, else the first running one
+		for (size_t i = 0; i < rows_.size() && select <= 0; ++i) {
+			const Node& n = *rows_[i].node;
+			if (n.kind == Node::Kind::Job && n.status == Status::Failed && !n.allow_failure) select = static_cast<int>(i);
+		}
+		for (size_t i = 0; i < rows_.size() && select <= 0; ++i) {
+			if (rows_[i].node->kind == Node::Kind::Job && rows_[i].node->status == Status::Running) select = static_cast<int>(i);
+		}
+	}
+	Rlist_view_set_virtual_items(tree_list_, static_cast<int>(rows_.size()), &CiCenter::item_text, this);
+	if (select >= 0) {
+		Rlist_view_set_selected(tree_list_, select);
+		Rlist_view_scroll_to_item(tree_list_, select);
+		selected_path_ = rows_[static_cast<size_t>(select)].node->path;
+	}
+	std::string count;
+	if (has_tree_) {
+		size_t jobs = 0, failed = 0, running = 0;
+		ci::walk(tree_, [&](const Node& n, int) {
+			if (n.kind != Node::Kind::Job) return;
+			++jobs;
+			failed += n.status == Status::Failed && !n.allow_failure;
+			running += ci::active(n.status);
+		});
+		count = std::format("{} jobs", jobs);
+		if (running) count += std::format(" \xC2\xB7 {} running", running);
+		if (failed) count += std::format(" \xC2\xB7 {} failed", failed);
+		if (!ci::terminal(tree_.status)) count += " \xC2\xB7 refreshed while it runs";
+	}
+	set_text(count_, count);
+}
+
+std::string CiCenter::node_text(const Row& r) const {
+	const Node& n = *r.node;
+	std::string text(static_cast<size_t>(r.depth) * 3, ' ');
+	text += r.has_children ? (r.open ? "\xE2\x96\xBE " : "\xE2\x96\xB8 ") : "  ";
+	text += ci::glyph(n.status);
+	text += ' ';
+	if (n.kind == Node::Kind::Pipeline) {
+		text += n.name.starts_with("#") ? std::format("Pipeline {}", n.name) : std::format("{} #{}", n.name, n.id);
+		if (!n.ref.empty()) text += "  \xC2\xB7 " + n.ref;
+	} else {
+		text += n.name;
+		if (n.kind == Node::Kind::Stage) text += std::format("  ({})", n.children.size());
+		if (n.kind == Node::Kind::Bridge) text += n.down_id ? std::format("  \xE2\x87\xA2 pipeline #{}", n.down_id) : std::string("  \xE2\x87\xA2");
+	}
+	text += std::format("  {}", ci::word(n.status));
+	if (n.allow_failure && n.status == Status::Failed) text += " (allowed)";
+	if (const std::string d = ci::duration_text(n.duration); !d.empty() && n.kind != Node::Kind::Step) text += "  \xC2\xB7 " + d;
+	if (!n.failure_reason.empty() && n.status == Status::Failed) text += "  \xC2\xB7 " + n.failure_reason;
+	return text;
+}
+
+const char* CiCenter::item_text(Rid list, int index, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	const std::vector<std::string>& texts = list == self->mr_list_ ? self->mr_texts_ : self->texts_;
+	if (index < 0 || static_cast<size_t>(index) >= texts.size()) return "";
+	return texts[static_cast<size_t>(index)].c_str();
+}
+
+const Node* CiCenter::selected_node() const {
+	if (tree_list_ == R_INVALID_ID) return nullptr;
+	const int i = Rlist_view_get_selected(tree_list_);
+	if (i < 0 || static_cast<size_t>(i) >= rows_.size()) return nullptr;
+	return rows_[static_cast<size_t>(i)].node;
+}
+
+void CiCenter::show_selected_node(bool force) {
+	update_buttons();
+	const Node* n = selected_node();
+	if (!n) return;
+	selected_path_ = n->path;
+	std::string title = n->kind == Node::Kind::Pipeline ? ci::verdict(*n) : std::format("{} {} \xC2\xB7 {}", ci::glyph(n->status), n->name, ci::word(n->status));
+	set_text(title_, title);
+	set_class(title_, "t-red", n->status == Status::Failed && !n->allow_failure);
+	set_class(title_, "t-emerald", n->status == Status::Success);
+	std::string hint;
+	if (n->kind == Node::Kind::Job) {
+		hint = n->stage.empty() ? std::string() : "stage " + n->stage;
+		if (const std::string d = ci::duration_text(n->duration); !d.empty()) hint += (hint.empty() ? "" : "  \xC2\xB7  ") + d;
+		if (!n->user.empty()) hint += "  \xC2\xB7  by " + n->user;
+		if (!n->failure_reason.empty()) hint += "  \xC2\xB7  " + n->failure_reason;
+	} else if (n->kind == Node::Kind::Pipeline) {
+		hint = std::format("{}  \xC2\xB7  {}", n->ref, n->source);
+		if (!n->sha.empty()) hint += "  \xC2\xB7  " + n->sha.substr(0, 8);
+		if (!n->user.empty()) hint += "  \xC2\xB7  by " + n->user;
+	} else if (n->kind == Node::Kind::Bridge) {
+		hint = n->down_id ? std::format("downstream pipeline #{} (project {})", n->down_id, n->down_project) : std::string("not started");
+	}
+	set_text(hint_, hint);
+	if (n->kind == Node::Kind::Job && n->id) {
+		set_visible(empty_, false);
+		set_visible(Rwidget_get_parent(log_), true);
+		set_visible(errors_list_, log_job_ == n->id && !errors_.empty());
+		if (force || log_job_ != n->id) load_log(*n, false);
+		return;
+	}
+	// a pipeline, stage or bridge: what is in it
+	log_job_ = 0;
+	log_timer_.cancel();
+	set_visible(Rwidget_get_parent(log_), false);
+	set_visible(errors_list_, false);
+	set_visible(empty_, true);
+	set_text(empty_title_, title);
+	std::string text;
+	const auto failed = ci::failed_jobs(*n);
+	if (!failed.empty()) {
+		text = "Failed: ";
+		for (size_t i = 0; i < failed.size() && i < 12; ++i) text += (i ? ", " : "") + failed[i]->name;
+		text += "\n\nSelect a job for its log; Send to agent drafts its errors for a teammate.";
+	} else {
+		size_t jobs = 0;
+		ci::walk(*n, [&](const Node& x, int) { jobs += x.kind == Node::Kind::Job; });
+		text = std::format("{} jobs. Select one for its log. Enter folds / opens a node.", jobs);
+	}
+	set_text(empty_text_, text);
+}
+
+void CiCenter::load_log(const Node& job, bool quiet) {
+	const Repo* r = repo();
+	if (!r) return;
+	if (log_loading_ && quiet) return;
+	const bool same = log_job_ == job.id;
+	log_job_ = job.id;
+	if (!quiet && !same) {
+		log_text_ = "Reading the log\xE2\x80\xA6\n";
+		show_log();
+	}
+	log_loading_ = true;
+	const Repo copy = *r;
+	const long long id = job.id, project = job.project;
+	const bool running = ci::active(job.status);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, copy, id, project] {
+		bool ok = false;
+		auto text = std::make_shared<std::string>(fetch_log(copy, id, project, ok));
+		post_ui([this, alive, text, id, ok] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			log_loading_ = false;
+			if (id != log_job_) return;
+			if (*text == log_text_) return;
+			log_text_ = ok && text->empty() ? std::string("(no log yet)\n") : std::move(*text);
+			show_log();
+		});
+	});
+	// a running job's log follows while it shows
+	if (running && modal_ && modal_->visible()) {
+		if (!log_timer_.active()) {
+			log_timer_.start(3.0, true, [this] {
+				const Node* n = selected_node();
+				if (!modal_ || !modal_->visible() || !n || n->id != log_job_ || !ci::active(n->status)) {
+					log_timer_.cancel();
+					return;
+				}
+				load_log(*n, true);
+			});
+		}
+	} else {
+		log_timer_.cancel();
+	}
+}
+
+void CiCenter::show_log() {
+	if (log_ == R_INVALID_ID) return;
+	const std::string shown = ci::tail_lines(log_text_, 5000, 2u << 20);
+	Rtext_editor_set_text(log_, shown.c_str());
+	const int last = std::max(0, Rtext_editor_get_line_count(log_) - 1);
+	Rtext_editor_set_cursor(log_, last, 0);
+	Rtext_editor_scroll_to_line(log_, last);
+	errors_.clear();
+	Rlist_view_clear_items(errors_list_);
+	for (const claude::BuildError& e : claude::parse_build_errors(shown, 80)) {
+		if (e.path.empty() || e.line <= 0) continue;
+		Shown s{ e.path, e.line, e.column, e.message };
+		std::string where = e.path;
+		if (const size_t slash = where.find_last_of("/\\"); slash != std::string::npos) where = where.substr(slash + 1);
+		Rlist_view_add_item(errors_list_, std::format("{} {}:{}   {}", e.warning ? "\xE2\x9A\xA0" : "\xE2\x86\xB3", where, e.line, first_line(e.message, 140)).c_str());
+		errors_.push_back(std::move(s));
+		if (errors_.size() >= 60) break;
+	}
+	set_visible(errors_list_, !errors_.empty());
+}
+
+void CiCenter::open_location(size_t index) {
+	if (index >= errors_.size()) return;
+	const Shown& e = errors_[index];
+	const Repo* r = repo();
+	std::string written = e.path;
+	std::replace(written.begin(), written.end(), '\\', '/');
+	std::error_code error;
+	fs::path path;
+	if (fs::path(written).is_absolute() && fs::exists(written, error)) path = written;
+	// a CI path (/builds/group/repo/svc/a.go): its tail under the worktree
+	if (path.empty() && r) {
+		std::string tail = written;
+		while (tail.starts_with("./")) tail.erase(0, 2);
+		while (!tail.empty()) {
+			while (tail.starts_with("/")) tail.erase(0, 1);
+			if (tail.empty()) break;
+			if (fs::exists(r->dir / tail, error) && fs::is_regular_file(r->dir / tail, error)) {
+				path = r->dir / tail;
+				break;
+			}
+			const size_t slash = tail.find('/');
+			if (slash == std::string::npos) break;
+			tail = tail.substr(slash + 1);
+		}
+	}
+	if (path.empty()) {
+		app_.status("Not found in {}: {}", r ? r->name : std::string("the repository"), e.path);
+		return;
+	}
+	TextPos pos;
+	pos.line = std::max(0, e.line - 1);
+	pos.column = std::max(0, e.column - 1);
+	app_.docs().open_at(path, pos);
+	if (modal_ && !modal_->pinned()) modal_->close();
+}
+
+// ---------------------------------------------------------------------------
+//  Watching
+// ---------------------------------------------------------------------------
+
+void CiCenter::watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png) {
+	const ci::Trigger t = ci::trigger_of(command, cwd);
+	if (t.kind == ci::Trigger::Kind::None) return;
+	const double since = epoch();
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, t, who, emoji, avatar, png, since] {
+		auto r = std::make_shared<std::optional<Repo>>(read_repo(t.cwd));
+		post_ui([this, alive, r, t, who, emoji, avatar, png, since] {
+			const auto a = alive.lock();
+			if (!a || !*a || !*r || (*r)->remote.forge == Forge::None) return;
+			if (t.forge != Forge::None && t.forge != (*r)->remote.forge) return;
+			Watch w;
+			w.repo = **r;
+			w.ref = t.ref.empty() ? w.repo.branch : t.ref;
+			w.workflow = t.workflow;
+			w.pipeline = t.id;
+			// a retry restarts a pipeline that exists: no need for a new one
+			w.since = t.kind == ci::Trigger::Kind::Retry ? 0.0 : since - 20.0;
+			w.found_by = since + kFindFor;
+			w.who = who;
+			w.emoji = emoji;
+			w.avatar = avatar;
+			w.png = png;
+			w.next = epoch() + (t.kind == ci::Trigger::Kind::Push ? 8.0 : 4.0);
+			add_watch(std::move(w));
+		});
+	});
+}
+
+void CiCenter::add_watch(Watch w) {
+	const std::string dir = generic(w.repo.dir);
+	for (Watch& x : watches_) {
+		if (x.done || generic(x.repo.dir) != dir) continue;
+		const bool same = (w.pipeline && x.pipeline == w.pipeline) || (!w.pipeline && x.ref == w.ref && x.workflow == w.workflow && !x.has_tree);
+		if (!same) continue;
+		// already watched: who started it again, sooner
+		x.who = w.who;
+		x.emoji = w.emoji;
+		x.avatar = w.avatar;
+		x.png = w.png;
+		x.since = std::min(x.since, w.since);
+		x.found_by = std::max(x.found_by, w.found_by);
+		x.next = std::min(x.next, w.next);
+		x.interval = kMinInterval;
+		schedule_poll();
+		return;
+	}
+	std::erase_if(watches_, [](const Watch& x) { return x.done; });
+	if (watches_.size() >= 20) watches_.erase(watches_.begin());
+	watches_.push_back(std::move(w));
+	update_status();
+	schedule_poll();
+}
+
+void CiCenter::schedule_poll() {
+	const double now = epoch();
+	double next = 1e18;
+	for (const Watch& w : watches_) {
+		if (!w.done && !w.fetching) next = std::min(next, w.next);
+	}
+	// the pipeline in view, while it runs
+	if (modal_ && modal_->visible() && has_tree_ && !ci::terminal(tree_.status)) next = std::min(next, now + 6.0);
+	if (next >= 1e17) {
+		poll_timer_.cancel();
+		return;
+	}
+	poll_timer_.start(std::max(0.5, next - now), false, [this] { poll(); });
+}
+
+void CiCenter::poll() {
+	const double now = epoch();
+	if (modal_ && modal_->visible() && has_tree_ && !ci::terminal(tree_.status) && view_ == View::Pipelines) load_tree(true);
+	for (size_t i = 0; i < watches_.size(); ++i) {
+		Watch& w = watches_[i];
+		if (w.done || w.fetching || w.next > now) continue;
+		w.fetching = true;
+		const Repo target = w.repo;
+		const std::string ref = w.ref, workflow = w.workflow;
+		const long long pipeline = w.pipeline;
+		const double since = w.since;
+		std::weak_ptr<bool> alive = alive_;
+		const std::string key = generic(target.dir) + "\x01" + ref + "\x01" + std::to_string(pipeline);
+		run_async([this, alive, target, ref, workflow, pipeline, since, key] {
+			std::string error;
+			long long id = pipeline;
+			if (id == 0) {
+				for (const Node& p : fetch_pipelines(target, ref, workflow, error)) {
+					const double created = ci::iso_seconds(p.created_at);
+					if (since <= 0.0 || created >= since) {
+						id = p.id;
+						break;
+					}
+				}
+			}
+			auto tree = std::make_shared<std::optional<Node>>();
+			if (id) *tree = fetch_tree(target, id, 0, error);
+			post_ui([this, alive, tree, id, key] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				const double now = epoch();
+				for (Watch& w : watches_) {
+					if (w.done || !w.fetching || generic(w.repo.dir) + "\x01" + w.ref + "\x01" + std::to_string(w.pipeline) != key) continue;
+					w.fetching = false;
+					if (!*tree) {
+						// no pipeline (yet): a push may take a few seconds to start one
+						if (now > w.found_by) w.done = true;
+						w.next = now + std::min(kMaxInterval, w.interval *= 1.5);
+						continue;
+					}
+					w.pipeline = id;
+					const std::string text = ci::tree_text(**tree);
+					w.interval = text == w.last ? std::min(kMaxInterval, w.interval * 1.6) : kMinInterval;
+					w.last = text;
+					w.tree = std::move(**tree);
+					w.has_tree = true;
+					w.next = now + w.interval;
+					if (ci::active(w.tree.status)) w.seen_active = true;
+					else if (ci::terminal(w.tree.status)) {
+						// told when it ran while watched, or when it is a new one (created after the command):
+						// a retried pipeline that has not restarted yet looks finished
+						if (w.seen_active || w.since > 0.0) finished(w);
+						else if (now > w.found_by) w.done = true;
+						else w.next = now + kMinInterval;
+					}
+					// the modal shows it: its tree follows
+					if (modal_ && modal_->visible() && view_ == View::Pipelines && repo() && generic(repo()->dir) == generic(w.repo.dir) && shown_pipeline_ == w.pipeline) {
+						if (!tree_loading_) {
+							tree_ = w.tree;
+							has_tree_ = true;
+							refresh_tree_rows();
+							show_selected_node(false);
+						}
+					}
+				}
+				update_status();
+				schedule_poll();
+			});
+		});
+	}
+	update_status();
+	schedule_poll();
+}
+
+void CiCenter::finished(Watch& w) {
+	if (w.done) return;
+	w.done = true;
+	const Node& p = w.tree;
+	const bool failed = p.status == Status::Failed;
+	std::string verdict = ci::verdict(p);
+	status_text_ = std::format("{} {}", w.repo.name, verdict);
+	status_failed_ = failed;
+	const std::string who = w.who.empty() ? std::string("You") : w.who;
+	const std::string text = std::format("{} {} \xC2\xB7 {} \xC2\xB7 {}", w.emoji, who, w.repo.name, verdict);
+	const std::string dir = generic(w.repo.dir);
+	const long long id = p.id;
+	auto go = [this, dir, id] {
+		preferred_repo_ = dir;
+		shown_pipeline_ = id;
+		selected_path_.clear();
+		open("pipelines");
+	};
+	const Toast::Kind kind = failed ? Toast::Kind::Error : Toast::Kind::Info;
+	if (w.avatar != R_INVALID_ID) app_.toast().show_as(w.avatar, kind, text, "Open", go, failed ? 12.0 : 7.0);
+	else app_.toast().show(kind, text, "Open", go, failed ? 12.0 : 7.0);
+	if (!Rwindow_is_active(app_.window())) {
+		const auto argv = claude::notify_argv(std::format("{} {} \xC2\xB7 {}", w.emoji, who, w.repo.name), verdict, w.png);
+		run_async([argv] { Process::run(argv, {}); });
+	}
+	update_status();
+}
+
+void CiCenter::update_status() {
+	if (status_ == R_INVALID_ID) status_ = app_.widget("status.ci");
+	if (status_ == R_INVALID_ID) return;
+	const Watch* running = nullptr;
+	size_t n = 0;
+	for (const Watch& w : watches_) {
+		if (w.done) continue;
+		++n;
+		if (!running || (w.has_tree && !running->has_tree)) running = &w;
+	}
+	std::string text;
+	if (running) {
+		if (n > 1) text = std::format("\xE2\x97\x90 {} pipelines", n);
+		else if (running->has_tree) {
+			text = std::format("\xE2\x97\x90 {} #{}", running->repo.name, running->tree.id);
+			if (const std::string d = ci::duration_text(running->tree.duration); !d.empty()) text += " \xC2\xB7 " + d;
+		} else text = std::format("\xE2\x97\x8B {}: waiting for its pipeline", running->repo.name);
+	} else text = status_text_;
+	Rbutton_set_text(status_, text.c_str());
+	set_class(status_, "t-red", !running && status_failed_);
+	set_class(status_, "t-emerald", !running && !status_failed_ && !text.empty());
+	set_visible(status_, !text.empty());
+}
+
+// ---------------------------------------------------------------------------
+//  Running, retrying, cancelling
+// ---------------------------------------------------------------------------
+
+void CiCenter::run_cli(const Repo& repo, std::vector<std::string> args, const std::string& what, std::function<void(bool ok, const std::string& out)> then) {
+	app_.status("{}\xE2\x80\xA6", what);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, repo, args = std::move(args), what, then = std::move(then)]() mutable {
+		const ProcessResult r = cli(repo, std::move(args));
+		const bool ok = r.started && r.exit_code == 0;
+		std::string out = ok ? r.out + r.err : cli_error(r, repo);
+		post_ui([this, alive, ok, out = std::move(out), what, then = std::move(then)] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (ok) app_.status("{}: done.", what);
+			else app_.toast().show(Toast::Kind::Error, std::format("{} failed: {}", what, first_line(out, 160)), {}, {}, 10.0);
+			if (then) then(ok, out);
+		});
+	});
+}
+
+void CiCenter::run_pipeline_form() {
+	const Repo* r = repo();
+	if (!r || r->remote.forge == Forge::None || form_ == R_INVALID_ID) return;
+	const bool gh = r->remote.forge == Forge::GitHub;
+	set_visible(form_, true);
+	Rtext_input_set_text(form_ref_, (r->branch == "HEAD" ? std::string() : r->branch).c_str());
+	set_visible(form_workflow_, gh);
+	set_visible(form_workflow_label_, gh);
+	set_text(form_vars_label_, gh ? "Inputs: key=value, one per line (-f)" : "Variables: KEY=value, one per line");
+	if (gh && workflows_.empty()) {
+		Rcombo_box_clear_items(form_workflow_);
+		Rcombo_box_add_item(form_workflow_, "Reading the workflows\xE2\x80\xA6");
+		Rcombo_box_set_selected(form_workflow_, 0);
+		const Repo copy = *r;
+		std::weak_ptr<bool> alive = alive_;
+		run_async([this, alive, copy] {
+			auto list = std::make_shared<std::vector<std::string>>(fetch_workflows(copy));
+			post_ui([this, alive, list] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				workflows_ = std::move(*list);
+				Rcombo_box_clear_items(form_workflow_);
+				for (const std::string& w : workflows_) Rcombo_box_add_item(form_workflow_, w.c_str());
+				if (workflows_.empty()) Rcombo_box_add_item(form_workflow_, "(no workflow with workflow_dispatch found)");
+				Rcombo_box_set_selected(form_workflow_, 0);
+			});
+		});
+	}
+	Rwidget_focus(form_ref_);
+}
+
+void CiCenter::run_pipeline() {
+	const Repo* r = repo();
+	if (!r) return;
+	const bool gh = r->remote.forge == Forge::GitHub;
+	std::string ref = trimmed(Rtext_input_get_text(form_ref_) ? Rtext_input_get_text(form_ref_) : "");
+	if (ref.empty()) ref = r->branch;
+	std::string workflow;
+	if (gh) {
+		const int i = Rcombo_box_get_selected(form_workflow_);
+		if (i < 0 || static_cast<size_t>(i) >= workflows_.size()) {
+			app_.status("Pick a workflow first.");
+			return;
+		}
+		workflow = workflows_[static_cast<size_t>(i)];
+	}
+	std::vector<std::pair<std::string, std::string>> vars;
+	{
+		const char* t = Rtext_editor_get_text(form_vars_);
+		std::istringstream in(t ? t : "");
+		std::string line;
+		while (std::getline(in, line)) {
+			line = trimmed(line);
+			if (line.empty() || line.starts_with("#")) continue;
+			const size_t eq = line.find('=');
+			if (eq == std::string::npos || eq == 0) {
+				app_.status("Not KEY=value: {}", line);
+				return;
+			}
+			vars.emplace_back(trimmed(line.substr(0, eq)), line.substr(eq + 1));
+		}
+	}
+	std::vector<std::string> args;
+	std::string shown;
+	if (gh) {
+		args = { "workflow", "run", workflow, "--ref", ref };
+		for (const auto& [k, v] : vars) args.insert(args.end(), { "-f", k + "=" + v });
+		for (std::string& a : gh_repo(*r)) args.push_back(std::move(a));
+	} else {
+		args = { "ci", "run", "-b", ref };
+		for (const auto& [k, v] : vars) args.insert(args.end(), { "--variables", k + ":" + v });
+	}
+	shown = std::string(ci::forge_cli(r->remote.forge));
+	for (const std::string& a : args) shown += " " + (a.find(' ') != std::string::npos ? "\"" + a + "\"" : a);
+	if (!confirm(app_.window(), "Run pipeline", std::format("{} on {}\n\n{}\n\nIt is watched here once it starts.", r->name, ref, shown))) return;
+	set_visible(form_, false);
+	const Repo copy = *r;
+	const double since = epoch() - 10.0;
+	run_cli(copy, std::move(args), std::format("Starting a pipeline on {}", ref), [this, copy, ref, workflow, since](bool ok, const std::string& out) {
+		if (!ok) return;
+		Watch w;
+		w.repo = copy;
+		w.ref = ref;
+		w.workflow = workflow;
+		w.since = since;
+		w.found_by = epoch() + kFindFor;
+		w.who = "You";
+		w.emoji = "\xF0\x9F\x9A\x80"; // 🚀
+		// "…/pipelines/1234" in glab's answer: that one
+		if (const size_t at = out.find("/pipelines/"); at != std::string::npos) w.pipeline = std::atoll(out.c_str() + at + 11);
+		w.next = epoch() + 3.0;
+		add_watch(std::move(w));
+		if (w.pipeline) shown_pipeline_ = w.pipeline;
+		load_pipelines();
+	});
+}
+
+void CiCenter::action(const std::string& what) {
+	const Repo* r = repo();
+	if (!r || r->remote.forge == Forge::None) return;
+	const bool gh = r->remote.forge == Forge::GitHub;
+	const Node* head = has_tree_ ? &tree_ : nullptr;
+	const Node* n = selected_node();
+	const Repo copy = *r;
+	auto watch_it = [this, copy](long long pipeline, const std::string& ref) {
+		Watch w;
+		w.repo = copy;
+		w.ref = ref;
+		w.pipeline = pipeline;
+		w.since = 0.0;
+		w.found_by = epoch() + kFindFor;
+		w.who = "You";
+		w.emoji = "\xF0\x9F\x9A\x80";
+		w.next = epoch() + 3.0;
+		add_watch(std::move(w));
+	};
+	if (what == "open" || what == "copy") {
+		const std::string url = head ? head->url : std::string();
+		if (url.empty()) return;
+		if (what == "open") Ropen_url(url.c_str());
+		else {
+			Rclipboard_set_text(url.c_str());
+			app_.status("Copied: {}", url);
+		}
+		return;
+	}
+	if (what == "job.open") {
+		if (n && !n->url.empty()) Ropen_url(n->url.c_str());
+		else if (n && n->kind == Node::Kind::Bridge && !n->title.empty()) Ropen_url(n->title.c_str());
+		return;
+	}
+	if (!head) return;
+	const std::string project = head->project && !gh ? std::to_string(head->project) : r->remote.encoded();
+	if (what == "cancel") {
+		if (!confirm(app_.window(), "Cancel pipeline", std::format("Cancel pipeline #{} of {} ({})? Its running jobs stop.", head->id, r->name, head->ref))) return;
+		std::vector<std::string> args = gh ? std::vector<std::string>{ "run", "cancel", std::to_string(head->id) } :
+											 std::vector<std::string>{ "api", "-X", "POST", std::format("projects/{}/pipelines/{}/cancel", project, head->id) };
+		if (gh)
+			for (std::string& a : gh_repo(*r)) args.push_back(std::move(a));
+		run_cli(copy, std::move(args), std::format("Cancelling pipeline #{}", head->id), [this](bool ok, const std::string&) {
+			if (ok) load_tree(true);
+		});
+	} else if (what == "retry_failed") {
+		if (!confirm(app_.window(), "Retry failed jobs", std::format("Retry the failed jobs of pipeline #{} ({})?", head->id, head->ref))) return;
+		std::vector<std::string> args = gh ? std::vector<std::string>{ "run", "rerun", std::to_string(head->id), "--failed" } :
+											 std::vector<std::string>{ "api", "-X", "POST", std::format("projects/{}/pipelines/{}/retry", project, head->id) };
+		if (gh)
+			for (std::string& a : gh_repo(*r)) args.push_back(std::move(a));
+		const long long id = head->id;
+		const std::string ref = head->ref;
+		run_cli(copy, std::move(args), std::format("Retrying pipeline #{}", id), [this, watch_it, id, ref](bool ok, const std::string&) {
+			if (!ok) return;
+			watch_it(id, ref);
+			load_tree(true);
+		});
+	} else if (what == "again") {
+		const std::string ref = head->ref.empty() ? r->branch : head->ref;
+		std::vector<std::string> args;
+		std::string shown;
+		if (gh) {
+			args = { "run", "rerun", std::to_string(head->id) };
+			for (std::string& a : gh_repo(*r)) args.push_back(std::move(a));
+			shown = std::format("gh run rerun {}", head->id);
+		} else {
+			args = { "ci", "run", "-b", ref };
+			shown = "glab ci run -b " + ref;
+		}
+		if (!confirm(app_.window(), "Run again", std::format("A new run of {} on {}:\n\n{}", r->name, ref, shown))) return;
+		const double since = epoch() - 10.0;
+		const long long id = head->id;
+		run_cli(copy, std::move(args), std::format("Running {} again", ref), [this, copy, ref, since, gh, id](bool ok, const std::string& out) {
+			if (!ok) return;
+			Watch w;
+			w.repo = copy;
+			w.ref = ref;
+			w.since = gh ? 0.0 : since;
+			w.pipeline = gh ? id : 0;
+			if (const size_t at = out.find("/pipelines/"); at != std::string::npos) w.pipeline = std::atoll(out.c_str() + at + 11);
+			w.found_by = epoch() + kFindFor;
+			w.who = "You";
+			w.emoji = "\xF0\x9F\x9A\x80";
+			w.next = epoch() + 3.0;
+			add_watch(std::move(w));
+			load_pipelines();
+		});
+	} else if ((what == "job.retry" || what == "job.play") && n && n->kind == Node::Kind::Job && n->id) {
+		const long long id = head->id;
+		const std::string ref = head->ref;
+		std::vector<std::string> args;
+		if (gh) {
+			args = { "run", "rerun", std::to_string(head->id), "--job", std::to_string(n->id) };
+			for (std::string& a : gh_repo(*r)) args.push_back(std::move(a));
+		} else {
+			args = { "api", "-X", "POST", std::format("projects/{}/jobs/{}/{}", n->project ? std::to_string(n->project) : project, n->id, what == "job.play" ? "play" : "retry") };
+		}
+		run_cli(copy, std::move(args), std::format("{} {}", what == "job.play" ? "Playing" : "Retrying", n->name), [this, watch_it, id, ref](bool ok, const std::string&) {
+			if (!ok) return;
+			watch_it(id, ref);
+			load_tree(true);
+		});
+	} else if (what == "job.send" && n && n->kind == Node::Kind::Job) {
+		std::vector<std::string> errors;
+		for (const Shown& e : errors_) errors.push_back(std::format("{}:{}: {}", e.path, e.line, first_line(e.text, 200)));
+		const std::string tail = log_job_ == n->id ? ci::tail_lines(log_text_, 80, 8000) : std::string();
+		std::string text = ci::context_job(*n, *head, generic(r->dir), tail, errors);
+		text += std::format("\nFind why this job fails and fix it in `{}`. Run the failing check locally before you say it is fixed.", generic(r->dir));
+		send_to_agent(text, r->dir);
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  Merge requests
+// ---------------------------------------------------------------------------
+
+void CiCenter::load_mrs() {
+	if (root_ == R_INVALID_ID) return;
+	const Repo* r = repo();
+	mrs_.clear();
+	mr_rows_.clear();
+	mr_error_.clear();
+	thread_rows_.clear();
+	show_mr_list();
+	if (!r || r->remote.forge == Forge::None) {
+		mr_error_ = !r ? "No repository." : "This repository has no GitLab / GitHub remote.";
+		show_mr_list();
+		return;
+	}
+	mrs_loading_ = true;
+	show_mr_list();
+	const Repo copy = *r;
+	const std::string scope = view_ == View::Mine ? "mine" : view_ == View::Review ? "review" : "repo";
+	const uint64_t generation = ++mr_generation_;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, copy, scope, generation] {
+		std::string error;
+		auto list = std::make_shared<std::vector<ci::MergeRequest>>(fetch_mrs(copy, scope, error));
+		auto branch_mr = std::make_shared<ci::MergeRequest>();
+		std::string ignored;
+		if (scope == "repo") {
+			for (const ci::MergeRequest& m : *list) {
+				if (m.source == copy.branch) *branch_mr = m;
+			}
+		} else {
+			*branch_mr = fetch_branch_mr(copy, ignored);
+		}
+		post_ui([this, alive, list, branch_mr, error, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != mr_generation_) return;
+			mrs_loading_ = false;
+			mrs_ = std::move(*list);
+			mr_error_ = error;
+			current_mr_ = *branch_mr;
+			has_current_mr_ = current_mr_.iid != 0;
+			// the branch's own first
+			std::stable_sort(mrs_.begin(), mrs_.end(), [this](const ci::MergeRequest& x, const ci::MergeRequest& y) {
+				const Repo* r = repo();
+				const bool xa = r && x.source == r->branch, ya = r && y.source == r->branch;
+				return xa > ya;
+			});
+			show_mr_list();
+			for (size_t i = 0; i < mrs_.size() && i < kEnrich; ++i) enrich(i, generation);
+		});
+	});
+}
+
+void CiCenter::enrich(size_t index, uint64_t generation) {
+	const Repo* r = repo();
+	if (!r || index >= mrs_.size()) return;
+	const Repo copy = *r;
+	auto mr = std::make_shared<ci::MergeRequest>(mrs_[index]);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, copy, mr, index, generation] {
+		std::string error;
+		const bool ok = fetch_mr_detail(copy, *mr, error);
+		post_ui([this, alive, mr, index, generation, ok] {
+			const auto a = alive.lock();
+			if (!a || !*a || !ok || generation != mr_generation_ || index >= mrs_.size()) return;
+			if (mrs_[index].iid != mr->iid || mrs_[index].project_path != mr->project_path) {
+				if (mrs_[index].iid != mr->iid) return;
+			}
+			const std::string keep = mrs_[index].project_path;
+			mrs_[index] = std::move(*mr);
+			if (mrs_[index].project_path.empty()) mrs_[index].project_path = keep;
+			show_mr_list();
+		});
+	});
+}
+
+std::string CiCenter::mr_row_text(const ci::MergeRequest& mr) const {
+	const bool gh = mr.forge == Forge::GitHub;
+	std::string text = std::format("{}{} {}", gh ? "#" : "!", mr.iid, mr.title);
+	if (text.size() > 90) text = text.substr(0, 89) + "\xE2\x80\xA6";
+	text += std::format("   {} \xE2\x86\x92 {}", mr.source, mr.target);
+	if (view_ != View::Mrs && !mr.project_path.empty()) text += "  \xC2\xB7 " + mr.project_path;
+	if (view_ != View::Mine && !mr.author.empty()) text += "  \xC2\xB7 @" + mr.author;
+	if (const std::string b = ci::badges(mr); !b.empty()) text += "  \xC2\xB7 " + b;
+	const Repo* r = repo();
+	if (r && view_ == View::Mrs && mr.source == r->branch) text = "\xE2\x97\x86 " + text; // the branch's own
+	return text;
+}
+
+void CiCenter::show_mr_list() {
+	if (mr_list_ == R_INVALID_ID) return;
+	const std::string needle = lower(mr_filter_);
+	std::vector<size_t> rows;
+	for (size_t i = 0; i < mrs_.size(); ++i) {
+		const ci::MergeRequest& m = mrs_[i];
+		if (!needle.empty()) {
+			const std::string hay = lower(std::format("!{} #{} {} {} {} {} {}", m.iid, m.iid, m.title, m.source, m.target, m.author, m.project_path));
+			if (hay.find(needle) == std::string::npos) continue;
+		}
+		rows.push_back(i);
+	}
+	std::string keep = selected_mr_key_;
+	mr_rows_ = std::move(rows);
+	mr_texts_.clear();
+	for (size_t i : mr_rows_) mr_texts_.push_back(mr_row_text(mrs_[i]));
+	Rlist_view_set_virtual_items(mr_list_, static_cast<int>(mr_rows_.size()), &CiCenter::item_text, this);
+	int select = mr_rows_.empty() ? -1 : 0;
+	for (size_t i = 0; i < mr_rows_.size(); ++i) {
+		const ci::MergeRequest& m = mrs_[mr_rows_[i]];
+		if (m.project_path + "!" + std::to_string(m.iid) == keep) select = static_cast<int>(i);
+	}
+	if (select >= 0) Rlist_view_set_selected(mr_list_, select);
+	std::string count;
+	if (mrs_loading_) count = "Reading the merge requests\xE2\x80\xA6";
+	else count = std::format("{} open merge request{}", mrs_.size(), mrs_.size() == 1 ? "" : "s");
+	set_text(count_, count);
+	show_mr(false);
+}
+
+ci::MergeRequest* CiCenter::selected_mr() {
+	if (mr_list_ == R_INVALID_ID) return nullptr;
+	const int i = Rlist_view_get_selected(mr_list_);
+	if (i < 0 || static_cast<size_t>(i) >= mr_rows_.size()) return nullptr;
+	return &mrs_[mr_rows_[static_cast<size_t>(i)]];
+}
+
+const ci::Thread* CiCenter::selected_thread() {
+	ci::MergeRequest* mr = selected_mr();
+	if (!mr || mr_threads_ == R_INVALID_ID) return nullptr;
+	const int i = Rlist_view_get_selected(mr_threads_);
+	if (i < 0 || static_cast<size_t>(i) >= thread_rows_.size()) return nullptr;
+	const size_t t = thread_rows_[static_cast<size_t>(i)];
+	return t < mr->threads.size() ? &mr->threads[t] : nullptr;
+}
+
+void CiCenter::show_mr(bool force) {
+	update_buttons();
+	ci::MergeRequest* mr = selected_mr();
+	if (!mr) {
+		const Repo* r = repo();
+		set_text(mr_title_, mrs_loading_ ? "Reading\xE2\x80\xA6" : !mr_error_.empty() ? "The merge requests could not be read" : "No open merge request");
+		std::string text = mr_error_;
+		if (text.empty() && !mrs_loading_ && r && view_ == View::Mrs && r->remote.forge != Forge::None)
+			text = "Create draft MR opens one for the current branch (" + r->branch + ").";
+		set_text(mr_hint_, "");
+		Rlist_view_clear_items(mr_threads_);
+		thread_rows_.clear();
+		Rtext_editor_set_text(mr_text_, text.c_str());
+		return;
+	}
+	const std::string key = mr->project_path + "!" + std::to_string(mr->iid);
+	const bool changed = key != selected_mr_key_;
+	selected_mr_key_ = key;
+	const bool gh = mr->forge == Forge::GitHub;
+	set_text(mr_title_, std::format("{}{} {}", gh ? "#" : "!", mr->iid, mr->title));
+	std::string hint = std::format("{} \xE2\x86\x92 {}", mr->source, mr->target);
+	if (!mr->author.empty()) hint += "  \xC2\xB7  @" + mr->author;
+	if (!mr->project_path.empty()) hint += "  \xC2\xB7  " + mr->project_path;
+	if (const std::string b = ci::badges(*mr); !b.empty()) hint += "  \xC2\xB7  " + b;
+	set_text(mr_hint_, hint);
+	if (!mr->detailed && changed) load_mr_detail(mr_rows_[static_cast<size_t>(Rlist_view_get_selected(mr_list_))]);
+	// the threads: unresolved first
+	if (changed || force || thread_rows_.size() != mr->threads.size()) {
+		thread_rows_.clear();
+		for (size_t i = 0; i < mr->threads.size(); ++i) {
+			if (mr->threads[i].resolvable && !mr->threads[i].resolved) thread_rows_.push_back(i);
+		}
+		for (size_t i = 0; i < mr->threads.size(); ++i) {
+			if (!(mr->threads[i].resolvable && !mr->threads[i].resolved)) thread_rows_.push_back(i);
+		}
+		Rlist_view_clear_items(mr_threads_);
+		const double now = epoch();
+		for (size_t i : thread_rows_) {
+			const ci::Thread& t = mr->threads[i];
+			const char* mark = t.resolvable ? (t.resolved ? "\xE2\x9C\x93" : "\xE2\x97\x8F") : "\xF0\x9F\x92\xAC";
+			std::string where = t.path.empty() ? std::string("general") : t.path;
+			if (t.line) where += std::format(":{}", t.line);
+			const ci::Note& first = t.notes.front();
+			std::string row = std::format("{} {}  \xC2\xB7 @{}", mark, where, first.author);
+			if (const std::string ag = ci::ago(first.time, now); !ag.empty()) row += "  \xC2\xB7 " + ag;
+			if (t.notes.size() > 1) row += std::format("  \xC2\xB7 {} replies", t.notes.size() - 1);
+			row += "  \xC2\xB7 " + first_line(first.body, 100);
+			Rlist_view_add_item(mr_threads_, row.c_str());
+		}
+		Rlist_view_set_selected(mr_threads_, -1);
+	}
+	show_thread();
+}
+
+void CiCenter::show_thread() {
+	update_buttons();
+	ci::MergeRequest* mr = selected_mr();
+	if (!mr) return;
+	const ci::Thread* t = selected_thread();
+	std::string text;
+	if (!t) {
+		text = mr->detailed ? (mr->description.empty() ? std::string("(no description)") : mr->description) : std::string("Reading\xE2\x80\xA6");
+		if (mr->detailed && mr->threads.empty()) text += "\n\n\xE2\x80\x94 No thread.";
+	} else {
+		text = std::format("{}{}{}\n\n", t->path.empty() ? std::string("General comment") : t->path, t->line ? std::format(":{}", t->line) : std::string(),
+			t->resolvable ? (t->resolved ? "  \xC2\xB7 resolved" : "  \xC2\xB7 unresolved") : "");
+		for (const ci::Note& n : t->notes) text += std::format("@{}  {}\n{}\n\n", n.author, n.time.substr(0, 16), trimmed(n.body));
+	}
+	Rtext_editor_set_text(mr_text_, text.c_str());
+}
+
+void CiCenter::load_mr_detail(size_t index) {
+	const Repo* r = repo();
+	if (!r || index >= mrs_.size()) return;
+	enrich(index, mr_generation_);
+}
+
+void CiCenter::open_thread_file() {
+	ci::MergeRequest* mr = selected_mr();
+	const ci::Thread* t = selected_thread();
+	if (!mr || !t || t->path.empty()) return;
+	const Repo* r = repo_of_mr(*mr);
+	if (!r) {
+		app_.status("No local clone / worktree of {} in the workspace.", mr->project_path);
+		return;
+	}
+	const fs::path path = r->dir / t->path;
+	std::error_code error;
+	if (!fs::exists(path, error)) {
+		app_.status("Not in {} ({}): {}", r->name, r->branch, t->path);
+		return;
+	}
+	if (r->branch != mr->source) app_.status("{} is on {}, not on the MR's branch {}: the line may differ.", r->name, r->branch, mr->source);
+	TextPos pos;
+	pos.line = std::max(0, t->line - 1);
+	app_.docs().open_at(path, pos);
+	if (modal_ && !modal_->pinned()) modal_->close();
+}
+
+// ---------------------------------------------------------------------------
+//  To an agent
+// ---------------------------------------------------------------------------
+
+void CiCenter::send_to_agent(const std::string& context, const fs::path& dir) {
+	std::string prefix;
+	const int i = agent_combo_ != R_INVALID_ID ? Rcombo_box_get_selected(agent_combo_) : 0;
+	if (i > 0 && static_cast<size_t>(i) < agent_ids_.size()) {
+		if (const team::Teammate* t = app_.team().find(agent_ids_[static_cast<size_t>(i)])) {
+			prefix = std::format("Delegate this to the {} agent (subagent_type \"{}\").\n\n", t->name, t->id);
+		}
+	}
+	const std::string text = prefix + context;
+	app_.claude().draft_prompt(text, dir);
+	if (modal_ && !modal_->pinned()) modal_->close();
+	app_.status("Drafted in the Claude composer: review it, then send.");
+}
+
+// ---------------------------------------------------------------------------
+//  The modal
+// ---------------------------------------------------------------------------
+
+bool CiCenter::build_modal() {
+	if (modal_) return root_ != R_INVALID_ID;
+	const Rid find_bar = app_.widget("findwidget");
+	const Rid overlay = find_bar != R_INVALID_ID ? Rwidget_get_parent(find_bar) : R_INVALID_ID;
+	if (overlay == R_INVALID_ID) return false;
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Pipelines & MRs", "git", "ci.content");
+	const std::string path = files::generic(app_.ui_dir() / "panels" / "pipelines.xml");
+	root_ = Rwidget_create_from_xml_file(path.c_str());
+	if (root_ == R_INVALID_ID) return false;
+	Rwidget_add_child(modal_->content(), root_);
+	Rslot_set_fill(root_, 1.0f);
+	auto w = [this](const char* name) { return find_widget(root_, name); };
+	repo_combo_ = w("ci.repo");
+	branch_ = w("ci.branch");
+	tab_pipes_ = w("ci.tab.pipes");
+	tab_mrs_ = w("ci.tab.mrs");
+	tab_mine_ = w("ci.tab.mine");
+	tab_review_ = w("ci.tab.review");
+	refresh_ = w("ci.refresh");
+	pipes_box_ = w("ci.pipes");
+	mrs_box_ = w("ci.mrs");
+	pipelines_list_ = w("ci.pipelines");
+	tree_list_ = w("ci.tree");
+	title_ = w("ci.title");
+	hint_ = w("ci.hint");
+	run_ = w("ci.run");
+	again_ = w("ci.again");
+	retry_failed_ = w("ci.retry_failed");
+	cancel_ = w("ci.cancel");
+	open_ = w("ci.open");
+	copy_ = w("ci.copy");
+	job_retry_ = w("ci.job.retry");
+	job_play_ = w("ci.job.play");
+	job_send_ = w("ci.job.send");
+	job_open_ = w("ci.job.open");
+	form_ = w("ci.form");
+	form_ref_ = w("ci.form.ref");
+	form_workflow_ = w("ci.form.workflow");
+	form_workflow_label_ = w("ci.form.workflow.label");
+	form_vars_label_ = w("ci.form.vars.label");
+	form_go_ = w("ci.form.go");
+	form_cancel_ = w("ci.form.cancel");
+	errors_list_ = w("ci.errors");
+	empty_ = w("ci.empty");
+	empty_title_ = w("ci.empty.title");
+	empty_text_ = w("ci.empty.text");
+	mr_list_ = w("ci.mr.list");
+	mr_filter_input_ = w("ci.mr.filter");
+	mr_title_ = w("ci.mr.title");
+	mr_hint_ = w("ci.mr.hint");
+	mr_threads_ = w("ci.mr.threads");
+	mr_open_ = w("ci.mr.open");
+	mr_copy_ = w("ci.mr.copy");
+	mr_ready_ = w("ci.mr.ready");
+	mr_create_ = w("ci.mr.create");
+	mr_resolve_ = w("ci.mr.resolve");
+	mr_send_ = w("ci.mr.send");
+	mr_pipeline_ = w("ci.mr.pipeline");
+	thread_open_ = w("ci.thread.open");
+	thread_reply_ = w("ci.thread.reply");
+	thread_send_ = w("ci.thread.send");
+	agent_combo_ = w("ci.agent");
+	count_ = w("ci.count");
+	const float font_size = std::max(10.0f, app_.config().font_size - 1.0f);
+	auto editor = [&](const char* box, bool read_only) {
+		const Rid e = Rtext_editor_create(nullptr);
+		Rtext_editor_set_read_only(e, read_only ? R_TRUE : R_FALSE);
+		Rtext_editor_set_line_numbers(e, R_FALSE);
+		Rtext_editor_set_completion(e, R_FALSE);
+		if (app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(e, app_.code_font(), font_size);
+		Rwidget_add_child(w(box), e);
+		Rslot_set_fill(e, 1.0f);
+		return e;
+	};
+	log_ = editor("ci.log.box", true);
+	mr_text_ = editor("ci.mr.text.box", true);
+	form_vars_ = editor("ci.form.vars.box", false);
+	Rlist_view_set_virtual_items(tree_list_, 0, &CiCenter::item_text, this);
+	Rlist_view_set_virtual_items(mr_list_, 0, &CiCenter::item_text, this);
+	Rlist_view_set_selection_changed_callback(pipelines_list_, &CiCenter::on_pipeline_selected, this);
+	Rlist_view_set_selection_changed_callback(tree_list_, &CiCenter::on_tree_selected, this);
+	Rlist_view_set_activated_callback(tree_list_, &CiCenter::on_tree_activated, this);
+	Rlist_view_set_activated_callback(errors_list_, &CiCenter::on_error_activated, this);
+	Rlist_view_set_selection_changed_callback(mr_list_, &CiCenter::on_mr_selected, this);
+	Rlist_view_set_selection_changed_callback(mr_threads_, &CiCenter::on_thread_selected, this);
+	Rlist_view_set_activated_callback(mr_threads_, &CiCenter::on_thread_activated, this);
+	Rcombo_box_set_changed_callback(repo_combo_, &CiCenter::on_repo_changed, this);
+	Rtext_input_set_changed_callback(mr_filter_input_, &CiCenter::on_filter, this);
+	for (const Rid b : { tab_pipes_, tab_mrs_, tab_mine_, tab_review_, refresh_, run_, again_, retry_failed_, cancel_, open_, copy_, job_retry_, job_play_, job_send_,
+			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_create_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_ }) {
+		Rbutton_set_clicked_callback(b, &CiCenter::on_button, this);
+	}
+	modal_->on_open = [this] {
+		// the teammates a draft can go to: Maestro (the session decides) first
+		Rcombo_box_clear_items(agent_combo_);
+		agent_ids_.clear();
+		const team::Teammate& maestro = app_.team().maestro();
+		agent_ids_.push_back(maestro.id);
+		Rcombo_box_add_item(agent_combo_, std::format("{} {}", maestro.emoji, maestro.name).c_str());
+		for (const team::Teammate& t : app_.team().members()) {
+			if (t.orchestrator || !t.enabled) continue;
+			agent_ids_.push_back(t.id);
+			Rcombo_box_add_item(agent_combo_, std::format("{} {}{}", t.emoji, t.name, t.role.empty() ? std::string() : " \xC2\xB7 " + t.role).c_str());
+		}
+		Rcombo_box_set_selected(agent_combo_, 0);
+		schedule_poll();
+	};
+	modal_->on_close = [this] {
+		log_timer_.cancel();
+		schedule_poll();
+	};
+	return true;
+}
+
+void CiCenter::open(const std::string& view) {
+	if (!build_modal()) return;
+	View v = View::Pipelines;
+	if (view == "mrs") v = View::Mrs;
+	else if (view == "mine") v = View::Mine;
+	else if (view == "review") v = View::Review;
+	modal_->open();
+	set_visible(form_, false);
+	view_ = v;
+	set_class(tab_pipes_, "active", v == View::Pipelines);
+	set_class(tab_mrs_, "active", v == View::Mrs);
+	set_class(tab_mine_, "active", v == View::Mine);
+	set_class(tab_review_, "active", v == View::Review);
+	set_visible(pipes_box_, v == View::Pipelines);
+	set_visible(mrs_box_, v != View::Pipelines);
+	if (v == View::Pipelines) load_pipelines();
+	else show_mr_list();
+	// the repositories read again each time (worktrees come and go); then what the view shows
+	discover([this] {
+		const Repo* r = repo();
+		set_text(branch_, r && !r->branch.empty() ? std::format("\xE2\x8E\x87 {}", r->branch) : std::string());
+		if (view_ == View::Pipelines) load_pipelines();
+		else load_mrs();
+	});
+}
+
+void CiCenter::set_view(View v) {
+	view_ = v;
+	set_class(tab_pipes_, "active", v == View::Pipelines);
+	set_class(tab_mrs_, "active", v == View::Mrs);
+	set_class(tab_mine_, "active", v == View::Mine);
+	set_class(tab_review_, "active", v == View::Review);
+	set_visible(pipes_box_, v == View::Pipelines);
+	set_visible(mrs_box_, v != View::Pipelines);
+	if (v == View::Pipelines) load_pipelines();
+	else load_mrs();
+}
+
+void CiCenter::update_buttons() {
+	if (root_ == R_INVALID_ID) return;
+	const Repo* r = repo();
+	const bool forge = r && r->remote.forge != Forge::None;
+	const bool gh = forge && r->remote.forge == Forge::GitHub;
+	const Node* n = selected_node();
+	const bool tree = has_tree_;
+	set_visible(run_, forge);
+	set_visible(again_, tree && ci::terminal(tree_.status));
+	set_visible(retry_failed_, tree && (tree_.status == Status::Failed || tree_.status == Status::Canceled));
+	set_visible(cancel_, tree && ci::active(tree_.status));
+	set_visible(open_, tree && !tree_.url.empty());
+	set_visible(copy_, tree && !tree_.url.empty());
+	const bool job = n && n->kind == Node::Kind::Job && n->id;
+	set_visible(job_retry_, job && ci::terminal(n->status) && n->status != Status::Manual);
+	set_visible(job_play_, job && !gh && n->status == Status::Manual);
+	set_visible(job_send_, job && n->status == Status::Failed);
+	set_visible(job_open_, n && (!n->url.empty() || (n->kind == Node::Kind::Bridge && !n->title.empty())) && n->kind != Node::Kind::Pipeline);
+	ci::MergeRequest* mr = view_ != View::Pipelines ? selected_mr() : nullptr;
+	const ci::Thread* t = mr ? selected_thread() : nullptr;
+	set_visible(mr_open_, mr != nullptr);
+	set_visible(mr_copy_, mr != nullptr);
+	set_visible(mr_ready_, mr && mr->draft);
+	set_visible(mr_resolve_, mr && mr->conflicts);
+	set_visible(mr_send_, mr != nullptr);
+	set_visible(mr_pipeline_, mr && (mr->pipeline_id || mr->forge == Forge::GitHub) && repo_of_mr(*mr));
+	set_visible(mr_create_, forge && view_ == View::Mrs && !has_current_mr_ && !mrs_loading_ && r->branch != "HEAD" && !r->branch.empty() && r->branch != "main" &&
+								r->branch != "master" && r->branch != "develop");
+	set_visible(thread_open_, t && !t->path.empty());
+	set_visible(thread_reply_, t != nullptr && !t->id.empty());
+	set_visible(thread_send_, t != nullptr);
+}
+
+// ---------------------------------------------------------------------------
+//  Callbacks
+// ---------------------------------------------------------------------------
+
+void CiCenter::on_button(Rid button, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self, button] {
+		auto& s = *self;
+		if (button == s.tab_pipes_) s.set_view(View::Pipelines);
+		else if (button == s.tab_mrs_) s.set_view(View::Mrs);
+		else if (button == s.tab_mine_) s.set_view(View::Mine);
+		else if (button == s.tab_review_) s.set_view(View::Review);
+		else if (button == s.refresh_) s.discover([self] { self->select_repo(self->repo_index_); });
+		else if (button == s.run_) s.run_pipeline_form();
+		else if (button == s.form_cancel_) set_visible(s.form_, false);
+		else if (button == s.form_go_) s.run_pipeline();
+		else if (button == s.again_) s.action("again");
+		else if (button == s.retry_failed_) s.action("retry_failed");
+		else if (button == s.cancel_) s.action("cancel");
+		else if (button == s.open_) s.action("open");
+		else if (button == s.copy_) s.action("copy");
+		else if (button == s.job_retry_) s.action("job.retry");
+		else if (button == s.job_play_) s.action("job.play");
+		else if (button == s.job_send_) s.action("job.send");
+		else if (button == s.job_open_) s.action("job.open");
+		else if (button == s.thread_open_) s.open_thread_file();
+		else {
+			ci::MergeRequest* mr = s.selected_mr();
+			if (!mr) {
+				if (button == s.mr_create_) s.test_action("mr.create");
+				return;
+			}
+			if (button == s.mr_open_) Ropen_url(mr->url.c_str());
+			else if (button == s.mr_copy_) {
+				Rclipboard_set_text(mr->url.c_str());
+				s.app_.status("Copied: {}", mr->url);
+			} else s.test_action(button == s.mr_ready_ ? "mr.ready" : button == s.mr_create_ ? "mr.create" : button == s.mr_resolve_ ? "mr.resolve" :
+								 button == s.mr_send_ ? "mr.send" : button == s.mr_pipeline_ ? "mr.pipeline" : button == s.thread_reply_ ? "thread.reply" :
+								 button == s.thread_send_ ? "thread.send" : "");
+		}
+	});
+}
+
+void CiCenter::test_select(int row) {
+	if (view_ == View::Pipelines) {
+		if (row >= 0 && static_cast<size_t>(row) < rows_.size()) {
+			Rlist_view_set_selected(tree_list_, row);
+			show_selected_node(true);
+		}
+	} else if (row >= 0 && static_cast<size_t>(row) < mr_rows_.size()) {
+		Rlist_view_set_selected(mr_list_, row);
+		show_mr(true);
+	}
+}
+
+void CiCenter::test_action(const std::string& what) {
+	const Repo* r = repo();
+	ci::MergeRequest* mr = selected_mr();
+	if (what.starts_with("job.") || what == "again" || what == "cancel" || what == "retry_failed" || what == "open" || what == "copy") {
+		action(what);
+		return;
+	}
+	if (what == "form") {
+		run_pipeline_form();
+		return;
+	}
+	if (what.starts_with("thread.sel:")) {
+		Rlist_view_set_selected(mr_threads_, std::atoi(what.c_str() + 11));
+		show_thread();
+		return;
+	}
+	if (what == "mr.create") {
+		if (!r || r->remote.forge == Forge::None) return;
+		const Repo copy = *r;
+		std::weak_ptr<bool> alive = alive_;
+		run_async([this, alive, copy] {
+			const std::string target = guess_target(copy.dir);
+			const std::string subject = git_line(copy.dir, { "log", "-1", "--format=%s" });
+			const bool pushed = !git_line(copy.dir, { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}" }).empty();
+			post_ui([this, alive, copy, target, subject, pushed] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				if (!pushed) {
+					app_.toast().show(Toast::Kind::Info, std::format("{} is not pushed yet: push it first (git push -u origin {}).", copy.branch, copy.branch), {}, {}, 8.0);
+					return;
+				}
+				const std::string title = subject.empty() ? copy.branch : subject;
+				const bool gh = copy.remote.forge == Forge::GitHub;
+				std::vector<std::string> args;
+				if (gh) {
+					args = { "pr", "create", "--draft", "--title", title, "--base", target, "--head", copy.branch, "--body", "" };
+					for (std::string& x : gh_repo(copy)) args.push_back(std::move(x));
+				} else {
+					args = { "api", "-X", "POST", std::format("projects/{}/merge_requests", copy.remote.encoded()), "-f", "source_branch=" + copy.branch, "-f",
+						"target_branch=" + target, "-f", "title=Draft: " + title, "-f", "remove_source_branch=true" };
+				}
+				if (!confirm(app_.window(), "Create draft MR", std::format("{} \xE2\x86\x92 {}\n\"{}\"\n\nA draft {} in {}. The title and target can be changed later.", copy.branch, target,
+															  title, gh ? "pull request" : "merge request", copy.remote.path)))
+					return;
+				run_cli(copy, std::move(args), "Creating the draft MR", [this](bool ok, const std::string&) {
+					if (ok) load_mrs();
+				});
+			});
+		});
+		return;
+	}
+	if (!mr) return;
+	const Repo* local = repo_of_mr(*mr);
+	const Repo* via = local ? local : r;
+	if (!via) return;
+	const Repo copy = *via;
+	const bool gh = mr->forge == Forge::GitHub;
+	const std::string project = mr->project ? std::to_string(mr->project) : ci::Remote{ Forge::GitLab, "", mr->project_path, "" }.encoded();
+	if (what == "mr.ready") {
+		std::vector<std::string> args;
+		if (gh) {
+			args = { "pr", "ready", std::to_string(mr->iid) };
+			for (std::string& x : gh_repo(copy, mr->project_path)) args.push_back(std::move(x));
+		} else {
+			args = { "api", "-X", "PUT", std::format("projects/{}/merge_requests/{}", project, mr->iid), "-f", "title=" + without_draft(mr->title) };
+		}
+		run_cli(copy, std::move(args), std::format("Marking !{} ready", mr->iid), [this](bool ok, const std::string&) {
+			if (ok) load_mrs();
+		});
+	} else if (what == "mr.pipeline") {
+		if (!local) return;
+		for (size_t i = 0; i < repos_.size(); ++i) {
+			if (&repos_[i] == local) repo_index_ = i;
+		}
+		shown_pipeline_ = mr->pipeline_id;
+		selected_path_.clear();
+		if (repo_combo_ != R_INVALID_ID) Rcombo_box_set_selected(repo_combo_, static_cast<int>(repo_index_));
+		view_ = View::Pipelines;
+		set_view(View::Pipelines);
+	} else if (what == "mr.resolve") {
+		if (!local) {
+			app_.status("No local clone / worktree of {} in the workspace.", mr->project_path);
+			return;
+		}
+		if (local->branch != mr->source) {
+			app_.toast().show(Toast::Kind::Info, std::format("{} is on {}: check out {} there first.", local->name, local->branch, mr->source), {}, {}, 8.0);
+			return;
+		}
+		const std::string target = mr->target;
+		if (!confirm(app_.window(), "Resolve conflicts locally",
+				std::format("In {} ({}):\n\n  git fetch origin {}\n  git merge origin/{}\n\nThen the conflicts open in the editor's resolver. Nothing is committed or pushed.", local->name, generic(local->dir), target, target)))
+			return;
+		const fs::path dir = local->dir;
+		std::weak_ptr<bool> alive = alive_;
+		app_.status("Merging origin/{} into {}\xE2\x80\xA6", target, mr->source);
+		run_async([this, alive, dir, target] {
+			const ProcessResult f = Process::run({ "git", "-C", dir.string(), "fetch", "origin", target }, dir);
+			ProcessResult m;
+			if (f.started && f.exit_code == 0) m = Process::run({ "git", "-C", dir.string(), "merge", "--no-edit", "origin/" + target }, dir);
+			post_ui([this, alive, dir, f, m, target] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				if (!f.started || f.exit_code != 0) {
+					app_.toast().show(Toast::Kind::Error, "git fetch failed: " + first_line(f.err, 160), {}, {}, 10.0);
+					return;
+				}
+				if (m.exit_code == 0) {
+					app_.toast().show(Toast::Kind::Info, std::format("Merged origin/{} without conflicts: commit / push when ready.", target), {}, {}, 8.0);
+					app_.git().refresh();
+					return;
+				}
+				if (modal_ && !modal_->pinned()) modal_->close();
+				app_.git().resolve_in(dir);
+			});
+		});
+	} else if (what == "mr.send" || what == "thread.send") {
+		const ci::Thread* t = what == "thread.send" ? selected_thread() : nullptr;
+		if (what == "thread.send" && !t) return;
+		const fs::path dir = local ? local->dir : fs::path();
+		std::string text;
+		const std::string where = local ? std::format(" in `{}`", generic(local->dir)) : std::string();
+		if (t) text = ci::context_mr(*mr, t) + std::format("\nAddress this review thread{}; say what you changed.", where);
+		else if (mr->unresolved <= 0 && mr->conflicts) text = ci::context_conflicts(*mr, local ? generic(local->dir) : std::string()) +
+			std::format("\nMerge `origin/{}` into `{}`{}, resolve the conflicts keeping both sides' intent, run the build. Do not push.", mr->target, mr->source, where);
+		else {
+			text = ci::context_mr(*mr) + std::format("\nAddress the unresolved review threads{}; for each one say what you changed.", where);
+			if (mr->conflicts) text += std::format(" The branch also conflicts with `{}`.", mr->target);
+			if (!mr->detailed) text += "\n(The threads were not read yet: mr_detail of the editor's MCP tools has them.)";
+		}
+		send_to_agent(text, dir.empty() ? (r ? r->dir : fs::path()) : dir);
+	} else if (what == "thread.reply") {
+		const ci::Thread* t = selected_thread();
+		if (!t || t->id.empty()) return;
+		const auto body = prompt_text(app_.window(), "Reply", std::format("Reply to @{} on {}", t->notes.front().author, t->path.empty() ? std::string("the MR") : t->path), "");
+		if (!body || trimmed(*body).empty()) return;
+		std::vector<std::string> args;
+		if (gh) {
+			const std::string q = std::format("mutation {{ addPullRequestReviewThreadReply(input: {{pullRequestReviewThreadId: {}, body: {}}}) {{ comment {{ id }} }} }}", Json::quote(t->id), Json::quote(*body));
+			args = { "api", "graphql", "-f", "query=" + q };
+		} else {
+			args = { "api", "-X", "POST", std::format("projects/{}/merge_requests/{}/discussions/{}/notes", project, mr->iid, t->id), "-f", "body=" + *body };
+		}
+		const size_t index = static_cast<size_t>(mr - mrs_.data());
+		run_cli(copy, std::move(args), "Replying", [this, index](bool ok, const std::string&) {
+			if (ok) load_mr_detail(index);
+		});
+	}
+}
+
+void CiCenter::on_pipeline_selected(Rid, int index, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self, index] {
+		if (index < 0 || static_cast<size_t>(index) >= self->pipelines_.size()) return;
+		const long long id = self->pipelines_[static_cast<size_t>(index)].id;
+		if (id == self->shown_pipeline_ && self->has_tree_) return;
+		self->shown_pipeline_ = id;
+		self->has_tree_ = false;
+		self->selected_path_.clear();
+		self->load_tree(false);
+	});
+}
+
+void CiCenter::on_tree_selected(Rid, int, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self] { self->show_selected_node(false); });
+}
+
+void CiCenter::on_tree_activated(Rid, int index, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self, index] {
+		if (index < 0 || static_cast<size_t>(index) >= self->rows_.size()) return;
+		const Row& row = self->rows_[static_cast<size_t>(index)];
+		if (!row.has_children || row.node->kind == Node::Kind::Pipeline) return;
+		self->folds_[row.node->path] = !row.open;
+		self->selected_path_ = row.node->path;
+		self->save_folds();
+		self->refresh_tree_rows();
+	});
+}
+
+void CiCenter::on_error_activated(Rid, int index, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	if (index < 0) return;
+	post_ui([self, index] { self->open_location(static_cast<size_t>(index)); });
+}
+
+void CiCenter::on_mr_selected(Rid, int, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self] { self->show_mr(false); });
+}
+
+void CiCenter::on_thread_selected(Rid, int, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self] { self->show_thread(); });
+}
+
+void CiCenter::on_thread_activated(Rid, int, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self] { self->open_thread_file(); });
+}
+
+void CiCenter::on_repo_changed(Rid, int index, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self, index] {
+		if (index >= 0 && static_cast<size_t>(index) != self->repo_index_) self->select_repo(static_cast<size_t>(index));
+	});
+}
+
+void CiCenter::on_filter(Rid, const char* text, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	self->mr_filter_ = text ? text : "";
+	self->show_mr_list();
+}
+
+// ---------------------------------------------------------------------------
+//  Folds kept
+// ---------------------------------------------------------------------------
+
+void CiCenter::load_folds() {
+	const std::string text = read_file(files::config_dir() / "ci-folds.json");
+	if (auto j = Json::parse(text); j && j->is_object()) {
+		for (const auto& [k, v] : j->members()) folds_[k] = v.as_bool();
+	}
+}
+
+void CiCenter::save_folds() const {
+	Json j = Json::object();
+	// the newest ones are enough (paths of jobs come and go)
+	size_t n = 0;
+	for (const auto& [k, v] : folds_) {
+		if (++n > 2000) break;
+		j.set(k, v);
+	}
+	std::error_code error;
+	fs::create_directories(files::config_dir(), error);
+	files::write(files::config_dir() / "ci-folds.json", j.dump());
+}
+
+// ---------------------------------------------------------------------------
+//  Claude's tools
+// ---------------------------------------------------------------------------
+
+namespace {
+
+template <class F>
+void off_ui(std::shared_ptr<bool> alive_owner, F work, std::function<void(std::string, bool)> done) {
+	std::weak_ptr<bool> alive = alive_owner;
+	run_async([alive, work = std::move(work), done = std::move(done)]() mutable {
+		bool error = false;
+		std::string text = work(error);
+		post_ui([alive, done = std::move(done), text = std::move(text), error] {
+			const auto a = alive.lock();
+			if (a && *a) done(text, error);
+		});
+	});
+}
+
+std::optional<CiCenter::Repo> tool_repo(const fs::path& dir, std::string& text) {
+	auto r = read_repo(dir);
+	if (!r) {
+		text = std::format("{} is not in a git repository: pass path, a folder of the repository.", generic(dir));
+		return std::nullopt;
+	}
+	if (r->remote.forge == Forge::None) {
+		text = std::format("{}: its remote ({}) is not a GitLab / GitHub host glab or gh knows.", r->name, r->remote.url.empty() ? std::string("none") : r->remote.url);
+		return std::nullopt;
+	}
+	return r;
+}
+
+} // namespace
+
+void CiCenter::pipeline_status(const fs::path& dir, const std::string& ref, long long pipeline, std::function<void(std::string, bool)> done) {
+	off_ui(alive_, [dir, ref, pipeline](bool& failed) -> std::string {
+		std::string text;
+		auto r = tool_repo(dir, text);
+		if (!r) {
+			failed = true;
+			return text;
+		}
+		std::string error;
+		long long id = pipeline;
+		std::string listing;
+		if (!id) {
+			const std::string branch = ref.empty() ? (r->branch == "HEAD" ? std::string() : r->branch) : ref;
+			const auto list = fetch_pipelines(*r, branch, {}, error);
+			if (list.empty()) {
+				failed = !error.empty();
+				return error.empty() ? std::format("No pipeline on {} of {}.", branch, r->remote.path) : error;
+			}
+			id = list.front().id;
+			listing = std::format("Recent pipelines of {} on {}:\n", r->remote.path, branch);
+			for (size_t i = 0; i < list.size() && i < 6; ++i) listing += "  " + ci::verdict(list[i]) + std::format(" (created {})\n", list[i].created_at);
+			listing += "\n";
+		}
+		const auto tree = fetch_tree(*r, id, 0, error);
+		if (!tree) {
+			failed = true;
+			return error;
+		}
+		text = listing + ci::tree_text(*tree, 500);
+		const auto failed_jobs = ci::failed_jobs(*tree);
+		if (!failed_jobs.empty()) {
+			text += "\nFailed jobs (job_log gives their log): ";
+			for (size_t i = 0; i < failed_jobs.size() && i < 20; ++i)
+				text += std::format("{}{} (job {}{})", i ? ", " : "", failed_jobs[i]->name, failed_jobs[i]->id,
+					failed_jobs[i]->project && failed_jobs[i]->project != tree->project ? std::format(", project {}", failed_jobs[i]->project) : std::string());
+			text += "\n";
+		}
+		return text;
+	}, std::move(done));
+}
+
+void CiCenter::job_log(const fs::path& dir, long long job, long long project, int tail, const std::string& grep, std::function<void(std::string, bool)> done) {
+	off_ui(alive_, [dir, job, project, tail, grep](bool& failed) -> std::string {
+		std::string text;
+		auto r = tool_repo(dir, text);
+		if (!r) {
+			failed = true;
+			return text;
+		}
+		if (!job) {
+			failed = true;
+			return "job_log needs a job id (pipeline_status lists them).";
+		}
+		bool ok = false;
+		std::string log = fetch_log(*r, job, project, ok);
+		if (!ok) {
+			failed = true;
+			return log;
+		}
+		if (!grep.empty()) {
+			const std::string needle = lower(grep);
+			std::string kept;
+			std::istringstream in(log);
+			std::string line;
+			while (std::getline(in, line)) {
+				if (lower(line).find(needle) != std::string::npos) kept += line + "\n";
+			}
+			log = std::move(kept);
+		}
+		const size_t lines = static_cast<size_t>(std::clamp(tail <= 0 ? 200 : tail, 1, 3000));
+		std::string out = ci::tail_lines(log, lines, 80000);
+		std::string errors;
+		size_t n = 0;
+		for (const claude::BuildError& e : claude::parse_build_errors(log, 40)) {
+			if (e.path.empty() || e.line <= 0) continue;
+			errors += std::format("  {}:{}: {}\n", e.path, e.line, first_line(e.message, 200));
+			if (++n >= 30) break;
+		}
+		if (!errors.empty()) out += "\nErrors found (file:line):\n" + errors;
+		return out.empty() ? std::string("(empty log)") : out;
+	}, std::move(done));
+}
+
+void CiCenter::mr_list(const fs::path& dir, const std::string& scope, std::function<void(std::string, bool)> done) {
+	off_ui(alive_, [dir, scope](bool& failed) -> std::string {
+		std::string text;
+		auto r = tool_repo(dir, text);
+		if (!r) {
+			failed = true;
+			return text;
+		}
+		std::string error;
+		auto list = fetch_mrs(*r, scope.empty() ? "repo" : scope, error);
+		if (!error.empty() && list.empty()) {
+			failed = true;
+			return error;
+		}
+		for (size_t i = 0; i < list.size() && i < 10; ++i) fetch_mr_detail(*r, list[i], error);
+		text = std::format("{} open merge request(s) ({}):\n", list.size(), scope.empty() ? std::string("this repository") : scope);
+		for (const ci::MergeRequest& m : list) text += "\n" + ci::mr_text(m, false, false);
+		return text;
+	}, std::move(done));
+}
+
+void CiCenter::mr_detail(const fs::path& dir, long long iid, bool threads, bool unresolved_only, std::function<void(std::string, bool)> done) {
+	off_ui(alive_, [dir, iid, threads, unresolved_only](bool& failed) -> std::string {
+		std::string text;
+		auto r = tool_repo(dir, text);
+		if (!r) {
+			failed = true;
+			return text;
+		}
+		std::string error;
+		ci::MergeRequest mr;
+		if (iid) {
+			mr.forge = r->remote.forge;
+			mr.iid = iid;
+			mr.project_path = r->remote.path;
+		} else {
+			mr = fetch_branch_mr(*r, error);
+			if (!mr.iid) {
+				failed = !error.empty();
+				return error.empty() ? std::format("No open merge request for the branch {} of {}.", r->branch, r->remote.path) : error;
+			}
+		}
+		if (mr.project_path.empty()) mr.project_path = r->remote.path;
+		if (!fetch_mr_detail(*r, mr, error)) {
+			failed = true;
+			return error;
+		}
+		return ci::mr_text(mr, threads, unresolved_only);
+	}, std::move(done));
+}
+
+} // namespace ed

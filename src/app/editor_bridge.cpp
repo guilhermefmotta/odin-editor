@@ -5,6 +5,7 @@
 #include "app/editor_app.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
+#include "ci/ci_center.hpp"
 #include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
@@ -137,6 +138,19 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		app_.containers().containers_json(all, params["project"].as_string(), [reply = std::move(reply)](Json list) {
 			reply(Json::object({ { "result", text(list.dump()) } }));
 		});
+		return;
+	}
+	if (method == "pipeline_status" || method == "job_log" || method == "mr_list" || method == "mr_detail" || method == "mr_threads") {
+		fs::path dir = params["path"].is_string() && !params["path"].as_string().empty() ? fs::path(params["path"].as_string()) : fs::path(params["cwd"].as_string());
+		if (dir.is_relative() && params["cwd"].is_string()) dir = fs::path(params["cwd"].as_string()) / dir;
+		if (dir.empty()) dir = app_.workspace().current_root();
+		auto answer = [reply = std::move(reply)](std::string out, bool error) { reply(Json::object({ { "result", text(out, error) } })); };
+		auto number = [&](const char* key) { return static_cast<long long>(params[key].as_number(0)); };
+		if (method == "pipeline_status") app_.ci().pipeline_status(dir, params["ref"].as_string(), number("pipeline"), std::move(answer));
+		else if (method == "job_log") app_.ci().job_log(dir, number("job"), number("project"), params["tail"].as_int(200), params["grep"].as_string(), std::move(answer));
+		else if (method == "mr_list") app_.ci().mr_list(dir, params["scope"].as_string(), std::move(answer));
+		else if (method == "mr_detail") app_.ci().mr_detail(dir, number("iid"), true, false, std::move(answer));
+		else app_.ci().mr_detail(dir, number("iid"), true, !params["all"].as_bool(), std::move(answer));
 		return;
 	}
 	if (method == "run_logs") {

@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 inline constexpr const char* kMarketplace = "custom-editor";
 inline constexpr const char* kPlugin = "custom-editor-events";
 // raised whenever the plugin's files change: an installed older version is updated at startup
-inline constexpr const char* kPluginVersion = "1.8.0";
+inline constexpr const char* kPluginVersion = "1.9.0";
 
 fs::path events_log();   // <config>/claude-events.jsonl
 fs::path plugin_root();  // <config>/claude-plugin (the local marketplace)

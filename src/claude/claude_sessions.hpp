@@ -75,6 +75,8 @@ public:
 	// the agent tab running in `cwd` (a live one is reused, else a new session there)
 	// with `text` in its prompt, not sent: an external panel's action asked for a conversation
 	void prompt_in(const fs::path& cwd, const std::string& text);
+	// `text` in the composer of the session in front (not sent), else of a session in `cwd`
+	void draft_prompt(const std::string& text, const fs::path& cwd);
 	// shows the tab of Claude Code session `claude_id` (resuming it when no tab has it)
 	void focus_session(const std::string& claude_id, const fs::path& cwd);
 	// the Changes of every agent tab show only the groups of these folders (empty: all)

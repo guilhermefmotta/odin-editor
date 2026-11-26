@@ -23,6 +23,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/markdown.cpp

@@ -1,0 +1,161 @@
+// Pipelines and merge requests of GitLab (glab) and GitHub (gh), the pure part (no widgets, no
+// processes): which forge a remote is on, the pipeline tree (parent-child and multi-project
+// downstream pipelines nested under their bridge jobs; GitHub's reusable-workflow jobs "a / b"
+// nested by name), statuses aggregated upward, job logs cleaned, the commands of a session's
+// Bash that start a pipeline, merge requests with their threads, and the Markdown handed to
+// an agent. ci/ci_center.hpp runs the CLIs and shows it.
+#pragma once
+
+#include "core/json.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace ed::ci {
+
+enum class Forge : uint8_t { None, GitLab, GitHub };
+const char* forge_cli(Forge forge); // "glab", "gh", ""
+
+struct Remote {
+	Forge forge = Forge::None;
+	std::string host; // "gitlab.acme.io"
+	std::string path; // "group/sub/repo" (GitHub: "owner/repo")
+	std::string url;  // as git has it
+	std::string web() const { return host.empty() ? std::string() : "https://" + host + "/" + path; }
+	// GitLab's project id in an endpoint: the path URL-encoded ("group%2Fsub%2Frepo")
+	std::string encoded() const;
+};
+// git@host:group/repo.git, ssh://git@host:2222/group/repo, https://user@host/group/repo.git.
+// The forge: a host of glab's / gh's configuration, else one with "gitlab" / "github" in its name.
+Remote parse_remote(std::string_view url, const std::vector<std::string>& gitlab_hosts = {}, const std::vector<std::string>& github_hosts = {});
+// the host names of glab's config.yml / gh's hosts.yml ("hosts:" then indented "name:" keys)
+std::vector<std::string> config_hosts(std::string_view yaml);
+
+enum class Status : uint8_t { Unknown, Created, Pending, Waiting, Running, Manual, Scheduled, Success, Failed, Canceled, Skipped };
+// GitLab's status, or GitHub's status + conclusion
+Status status_of(std::string_view status, std::string_view conclusion = {});
+// nothing more will happen on its own (a pipeline waiting on a manual job is done too)
+bool terminal(Status s);
+bool active(Status s); // created, pending, waiting, running
+const char* glyph(Status s); // ✓ ✕ ◐ ⏸ ○ ⊘ »
+const char* word(Status s);  // "passed", "failed", "running"...
+
+struct Node {
+	enum class Kind : uint8_t { Pipeline, Stage, Job, Bridge, Step };
+	Kind kind = Kind::Job;
+	std::string name;
+	Status status = Status::Unknown;
+	bool allow_failure = false;
+	long long id = 0, project = 0;          // pipeline / job / run id; GitLab's project id
+	long long down_id = 0, down_project = 0; // a bridge's downstream pipeline
+	std::string url, ref, sha, source, title, user, failure_reason, stage;
+	std::string created_at, started_at, finished_at;
+	double duration = 0.0; // seconds (0 unknown); a running one: since it started
+	std::string path;      // a name path kept across pipelines ("build/trigger-api/test"): what is folded
+	std::vector<Node> children;
+};
+Status aggregate(const std::vector<Node>& children);
+// the node and its own (depth first)
+void walk(const Node& node, const std::function<void(const Node&, int depth)>& visit, int depth = 0);
+const Node* find_job(const Node& root, long long id);
+// the jobs that failed (allow_failure ones left out), in order
+std::vector<const Node*> failed_jobs(const Node& root);
+// what is open unless the user folded it: what failed or still runs
+bool default_open(const Node& node);
+size_t count_jobs(const Node& root);
+
+// ---- GitLab (glab api) ----
+// projects/:id/pipelines (an array) or one pipeline (an object)
+Node gl_pipeline(const Json& pipeline, long long project = 0);
+std::vector<Node> gl_pipelines(const Json& list, long long project = 0);
+// its jobs (every page) and bridges into stages, in the order the stages run; a job retried
+// shows once (its newest run)
+void gl_fill(Node& pipeline, const std::vector<Json>& job_pages, const std::vector<Json>& bridge_pages);
+// GET an endpoint ("projects/12/pipelines/3/jobs?per_page=100&page=1"): the JSON, nullopt on failure
+using Api = std::function<std::optional<Json>(const std::string& endpoint)>;
+// a pipeline with its jobs, bridges and downstream pipelines, recursively (`project`: the
+// encoded path or the numeric id). Guarded: a pipeline seen twice is not followed again, at
+// most `max_depth` levels and `max_pipelines` pipelines.
+std::optional<Node> gl_tree(const Api& api, const std::string& project, long long pipeline, int max_depth = 6, size_t max_pipelines = 60);
+
+// ---- GitHub (gh) ----
+// gh run list --json databaseId,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,updatedAt,url
+std::vector<Node> gh_runs(const Json& list);
+// gh run view <id> --json ...,jobs: jobs "a / b" (reusable workflows) nested under "a", steps under each job
+Node gh_run(const Json& view);
+
+// ---- logs ----
+// a GitLab trace: section_start / section_end markers gone, "\r" progress kept at its last state, ANSI stripped
+std::string clean_trace(std::string_view trace);
+// the last `lines` lines (and at most `bytes`)
+std::string tail_lines(std::string_view text, size_t lines, size_t bytes = 60000);
+
+// ---- what a session's Bash does ----
+struct Trigger {
+	enum class Kind : uint8_t { None, Push, Run, Retry };
+	Kind kind = Kind::None;
+	Forge forge = Forge::None; // None: git push (the remote tells)
+	std::string cwd, ref, workflow;
+	long long id = 0; // gh run rerun <id>: the run
+};
+// git push / git -C dir push, glab ci run|retry|trigger, glab pipeline run, glab api -X POST ...pipeline,
+// gh workflow run, gh run rerun; "cd dir &&" before it followed
+Trigger trigger_of(std::string_view command, const std::string& cwd);
+
+// ---- merge requests ----
+struct Note {
+	std::string author, body, time;
+};
+struct Thread {
+	std::string id;
+	bool resolvable = false, resolved = false;
+	std::string path; // a diff note's file
+	int line = 0;
+	std::vector<Note> notes;
+};
+struct MergeRequest {
+	Forge forge = Forge::None;
+	long long project = 0, iid = 0;
+	std::string project_path; // "group/repo"
+	std::string title, url, author, source, target, state, description, updated_at, review;
+	bool draft = false, conflicts = false, detailed = false;
+	int approvals = -1, approvals_required = -1, unresolved = -1, behind = -1;
+	Status pipeline = Status::Unknown;
+	long long pipeline_id = 0;
+	std::vector<Thread> threads;
+};
+std::vector<MergeRequest> gl_mrs(const Json& list);
+// projects/:id/merge_requests/:iid?include_diverged_commits_count=true
+void gl_mr_detail(MergeRequest& mr, const Json& detail);
+// .../approvals
+void gl_approvals(MergeRequest& mr, const Json& approvals);
+// .../discussions (pages): human threads, system notes left out; `unresolved` counted
+void gl_discussions(MergeRequest& mr, const std::vector<Json>& pages);
+// gh pr list / gh pr view / gh search prs --json ... (an array or one object)
+std::vector<MergeRequest> gh_prs(const Json& list);
+// gh api graphql: repository.pullRequest.reviewThreads
+void gh_threads(MergeRequest& mr, const Json& graphql);
+std::string gh_threads_query(std::string_view owner, std::string_view repo, long long number);
+// "Draft · ✓ 1/2 · 💬 3 · ⚠ conflicts · ✕ pipeline · ↓ 4 behind"
+std::string badges(const MergeRequest& mr);
+
+// ---- words ----
+std::string duration_text(double seconds); // "12m 3s", "1h 2m", "45s"
+double iso_seconds(std::string_view iso);  // "2026-11-26T14:45:19.123Z" (or +hh:mm): seconds since the epoch, 0 when unreadable
+std::string ago(std::string_view iso, double now_epoch); // "3h ago"
+// "✕ pipeline #123 failed in test:unit · 12m 3s"
+std::string verdict(const Node& pipeline);
+// the tree as text (MCP pipeline_status): one line per node, indented
+std::string tree_text(const Node& root, size_t max_lines = 400);
+std::string mr_text(const MergeRequest& mr, bool threads, bool unresolved_only);
+
+// ---- for an agent (drafted into the composer) ----
+std::string context_mr(const MergeRequest& mr, const Thread* only = nullptr);
+std::string context_job(const Node& job, const Node& pipeline, std::string_view repo, std::string_view log_tail, const std::vector<std::string>& errors);
+std::string context_conflicts(const MergeRequest& mr, std::string_view repo_dir);
+
+} // namespace ed::ci

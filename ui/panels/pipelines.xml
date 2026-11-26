@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Pipelines & MRs (src/ci/ci_center.cpp), in a modal. The repository / worktree and its branch
+  on top, then Pipelines (the branch's pipelines, the selected one as a tree: Enter folds a
+  node; the selected job's log with its errors) or Merge requests (a list with badges; the
+  selected one's threads and text). "Send to" picks the teammate drafts go to.
+-->
+<VBox Spacing="6" Slot.Padding="12,6,12,10">
+	<HBox Spacing="8">
+		<ComboBox Name="ci.repo" Width="240" Tooltip="Repository / worktree (the workspace's places and the sessions')"/>
+		<Label Name="ci.branch" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+		<Button Name="ci.tab.pipes" Style="Flat" Class="active">Pipelines</Button>
+		<Button Name="ci.tab.mrs" Style="Flat" Tooltip="Open merge requests of the repository">MRs</Button>
+		<Button Name="ci.tab.mine" Style="Flat" Tooltip="Open merge requests you opened, every project">Mine</Button>
+		<Button Name="ci.tab.review" Style="Flat" Tooltip="Open merge requests waiting for your review, every project">To review</Button>
+		<Button Name="ci.refresh" Style="Flat" Tooltip="Read again">↻</Button>
+	</HBox>
+	<HBox Name="ci.pipes" Spacing="12" Slot.Fill="1">
+		<VBox Spacing="6" Width="430">
+			<HBox Spacing="6">
+				<Button Name="ci.run" Style="Flat" Class="active" Tooltip="Run a pipeline on a branch (asks first), then watch it">▶ Run pipeline</Button>
+				<Button Name="ci.again" Style="Flat" Tooltip="A new pipeline on the same ref (asks first)">Run again</Button>
+				<Button Name="ci.retry_failed" Style="Flat" Tooltip="Retry the failed jobs (asks first)">Retry failed</Button>
+				<Button Name="ci.cancel" Style="Flat" Tooltip="Cancel the pipeline (asks first)">Cancel</Button>
+				<Spacer Slot.Fill="1"/>
+				<Button Name="ci.open" Style="Flat" Tooltip="Open in the browser">Open</Button>
+				<Button Name="ci.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
+			</HBox>
+			<VBox Name="ci.form" Spacing="6" Visibility="Collapsed">
+				<HBox Spacing="6">
+					<Label Class="muted" FontSize="12" Slot.VAlign="Center" Width="70">Ref</Label>
+					<TextInput Name="ci.form.ref" Placeholder="branch or tag" Slot.Fill="1"/>
+				</HBox>
+				<HBox Spacing="6">
+					<Label Name="ci.form.workflow.label" Class="muted" FontSize="12" Slot.VAlign="Center" Width="70">Workflow</Label>
+					<ComboBox Name="ci.form.workflow" Slot.Fill="1"/>
+				</HBox>
+				<Label Name="ci.form.vars.label" Class="muted" FontSize="12">Variables: KEY=value, one per line</Label>
+				<VBox Name="ci.form.vars.box" Height="76"/>
+				<HBox Spacing="6">
+					<Spacer Slot.Fill="1"/>
+					<Button Name="ci.form.cancel" Style="Flat">Cancel</Button>
+					<Button Name="ci.form.go" Style="Flat" Class="active">Run</Button>
+				</HBox>
+			</VBox>
+			<ListView Name="ci.pipelines" MaxHeight="170"/>
+			<ListView Name="ci.tree" Slot.Fill="1"/>
+		</VBox>
+		<VBox Spacing="6" Slot.Fill="1">
+			<HBox Spacing="8">
+				<Label Name="ci.title" Class="section" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+				<Button Name="ci.job.retry" Style="Flat" Tooltip="Retry this job">Retry</Button>
+				<Button Name="ci.job.play" Style="Flat" Tooltip="Run this manual job">Play</Button>
+				<Button Name="ci.job.open" Style="Flat" Tooltip="Open the job in the browser">Open</Button>
+				<Button Name="ci.job.send" Style="Flat" Tooltip="Draft its errors and the end of its log to the teammate below (not sent)">To agent</Button>
+			</HBox>
+			<Label Name="ci.hint" Class="dim" FontSize="11" Wrap="false"/>
+			<ListView Name="ci.errors" MaxHeight="120" Visibility="Collapsed"/>
+			<VBox Name="ci.log.box" Slot.Fill="1" MinHeight="200"/>
+			<VBox Name="ci.empty" Spacing="8" Visibility="Collapsed" Slot.Fill="1">
+				<Label Name="ci.empty.title" Class="section"/>
+				<Label Name="ci.empty.text" Class="muted" Wrap="true"/>
+			</VBox>
+		</VBox>
+	</HBox>
+	<HBox Name="ci.mrs" Spacing="12" Slot.Fill="1" Visibility="Collapsed">
+		<VBox Spacing="6" Width="440">
+			<TextInput Name="ci.mr.filter" Placeholder="Filter: title, branch, author, !iid..."/>
+			<ListView Name="ci.mr.list" Slot.Fill="1"/>
+		</VBox>
+		<VBox Spacing="6" Slot.Fill="1">
+			<HBox Spacing="8">
+				<Label Name="ci.mr.title" Class="section" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+			</HBox>
+			<HBox Spacing="8">
+				<Button Name="ci.mr.open" Style="Flat" Tooltip="Open in the browser">Open</Button>
+				<Button Name="ci.mr.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
+				<Button Name="ci.mr.pipeline" Style="Flat" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
+				<Button Name="ci.mr.ready" Style="Flat" Tooltip="Mark as ready (no longer a draft)">Mark ready</Button>
+				<Button Name="ci.mr.create" Style="Flat" Tooltip="A draft merge request of the current branch (asks first)">Draft MR</Button>
+				<Button Name="ci.mr.resolve" Style="Flat" Class="t-amber" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve</Button>
+				<Button Name="ci.mr.send" Style="Flat" Tooltip="Draft its unresolved threads (or its conflicts) to the teammate below (not sent)">To agent</Button>
+			</HBox>
+			<Label Name="ci.mr.hint" Class="dim" FontSize="11" Wrap="false"/>
+			<ListView Name="ci.mr.threads" MaxHeight="220"/>
+			<HBox Spacing="8">
+				<Spacer Slot.Fill="1"/>
+				<Button Name="ci.thread.open" Style="Flat" Tooltip="Open the file at the line, in the worktree">Open file</Button>
+				<Button Name="ci.thread.reply" Style="Flat" Tooltip="Reply in the thread">Reply</Button>
+				<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the teammate below (not sent)">Thread to agent</Button>
+			</HBox>
+			<VBox Name="ci.mr.text.box" Slot.Fill="1" MinHeight="160"/>
+		</VBox>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Name="ci.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="muted" FontSize="12" Slot.VAlign="Center">Send to</Label>
+		<ComboBox Name="ci.agent" Width="200" Tooltip="The teammate a draft is for (Maestro: the session decides)"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Enter folds a node · Enter on an error opens the file · Esc</Label>
+	</HBox>
+</VBox>

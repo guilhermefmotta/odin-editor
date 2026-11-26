@@ -1,5 +1,7 @@
 #include "claude/builds.hpp"
 
+#include "ci/ci_model.hpp"
+
 #include "claude/activity.hpp"
 #include "run/docker_model.hpp"
 
@@ -503,6 +505,13 @@ bool BuildLog::apply_line(const Json& line, const std::string& parent, const std
 				std::none_of(launches_.begin(), launches_.end(), [&](const ContainerLaunch& x) { return x.tool_use_id == id; })) {
 				launches_.push_back({ id, parent, command, l.cwd, Activity::now() });
 				if (launches_.size() > 50) launches_.erase(launches_.begin());
+				changed = true;
+			}
+			// git push / glab ci run / gh workflow run: the pipeline it starts is watched
+			if (ci::trigger_of(command, session_cwd).kind != ci::Trigger::Kind::None &&
+				std::none_of(triggers_.begin(), triggers_.end(), [&](const PipelineTrigger& x) { return x.tool_use_id == id; })) {
+				triggers_.push_back({ id, parent, command, session_cwd, Activity::now() });
+				if (triggers_.size() > 50) triggers_.erase(triggers_.begin());
 				changed = true;
 			}
 			std::string cwd = session_cwd;

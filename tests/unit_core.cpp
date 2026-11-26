@@ -23,6 +23,7 @@
 #include "claude/agent_summary.hpp"
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
+#include "ci/ci_model.hpp"
 #include "run/docker_model.hpp"
 #include "run/run_model.hpp"
 #include "team/claude_config.hpp"
@@ -2886,6 +2887,136 @@ void test_changes_diagnosis() {
 	CHECK(diagnosis_report(empty).find("TOUCHED (0)") != std::string::npos);
 }
 
+void test_ci() {
+	using namespace ed::ci;
+	using ed::Json;
+	// remotes
+	Remote r = parse_remote("git@gitlab.acme.io:group/sub/repo.git", { "gitlab.acme.io" });
+	CHECK(r.forge == Forge::GitLab && r.host == "gitlab.acme.io" && r.path == "group/sub/repo" && r.encoded() == "group%2Fsub%2Frepo");
+	r = parse_remote("ssh://git@code.corp:2222/team/mono.git", { "code.corp" });
+	CHECK(r.forge == Forge::GitLab && r.host == "code.corp" && r.path == "team/mono");
+	r = parse_remote("https://user@github.com/owner/repo.git");
+	CHECK(r.forge == Forge::GitHub && r.path == "owner/repo" && r.web() == "https://github.com/owner/repo");
+	CHECK(parse_remote("https://code.corp/team/x").forge == Forge::None);
+	CHECK(parse_remote("/local/path").forge == Forge::None);
+	const auto hosts = config_hosts("git_protocol: ssh\nhosts:\n    gitlab.com:\n        token: x\n    code.corp:\n        api_host: code.corp\n        token: y\nother: 1\n");
+	CHECK(hosts.size() == 2 && hosts[0] == "gitlab.com" && hosts[1] == "code.corp");
+	const auto gh_hosts = config_hosts("github.com:\n    user: me\nghe.corp:\n    user: me\n");
+	CHECK(gh_hosts.size() == 2 && gh_hosts[1] == "ghe.corp");
+	// statuses
+	CHECK(status_of("completed", "failure") == Status::Failed && status_of("in_progress") == Status::Running && status_of("manual") == Status::Manual);
+	CHECK(status_of("waiting_for_resource") == Status::Pending && terminal(Status::Manual) && !terminal(Status::Running));
+	// the recursive tree: a parent pipeline, a bridge to a child pipeline (same project), a bridge to another project, a cycle
+	std::map<std::string, std::string> api_answers = {
+		{ "projects/g%2Fmono/pipelines/100", R"({"id":100,"project_id":7,"status":"failed","ref":"feat/x","web_url":"https://gl/g/mono/-/pipelines/100","duration":754,"source":"push"})" },
+		{ "projects/g%2Fmono/pipelines/100/jobs?per_page=100&page=1",
+			R"([{"id":3,"name":"unit","stage":"test","status":"failed","allow_failure":false,"duration":30,"failure_reason":"script_failure"},
+			    {"id":1,"name":"compile","stage":"build","status":"success","duration":60},
+			    {"id":2,"name":"lint","stage":"test","status":"failed","allow_failure":true},
+			    {"id":5,"name":"compile","stage":"build","status":"success","duration":61}])" },
+		{ "projects/g%2Fmono/pipelines/100/bridges?per_page=100&page=1",
+			R"([{"id":4,"name":"trigger-api","stage":"deploy","status":"running","downstream_pipeline":{"id":200,"project_id":7,"status":"running"}},
+			    {"id":6,"name":"trigger-web","stage":"deploy","status":"success","downstream_pipeline":{"id":300,"project_id":9,"status":"success"}}])" },
+		{ "projects/7/pipelines/200", R"({"id":200,"project_id":7,"status":"running","ref":"feat/x"})" },
+		{ "projects/7/pipelines/200/jobs?per_page=100&page=1", R"([{"id":20,"name":"api-test","stage":"test","status":"running"}])" },
+		{ "projects/7/pipelines/200/bridges?per_page=100&page=1", R"([{"id":21,"name":"loop","stage":"x","status":"success","downstream_pipeline":{"id":100,"project_id":7}}])" },
+		{ "projects/9/pipelines/300", R"({"id":300,"project_id":9,"status":"success"})" },
+		{ "projects/9/pipelines/300/jobs?per_page=100&page=1", R"([{"id":30,"name":"web-build","stage":"build","status":"success"}])" },
+	};
+	Api api = [&](const std::string& endpoint) -> std::optional<Json> {
+		const auto it = api_answers.find(endpoint);
+		if (it == api_answers.end()) return Json::array();
+		return Json::parse(it->second);
+	};
+	const auto tree = gl_tree(api, "g%2Fmono", 100);
+	CHECK(tree.has_value());
+	if (tree) {
+		CHECK(tree->children.size() == 3 && tree->children[0].name == "build" && tree->children[1].name == "test" && tree->children[2].name == "deploy");
+		CHECK(tree->children[0].children.size() == 1 && tree->children[0].children[0].id == 5); // the retried compile: its newest run
+		CHECK(tree->children[1].status == Status::Failed);                                    // unit failed (lint allowed to)
+		const Node& deploy = tree->children[2];
+		CHECK(deploy.status == Status::Running && deploy.children.size() == 2);
+		const Node& api_bridge = deploy.children[0];
+		CHECK(api_bridge.kind == Node::Kind::Bridge && api_bridge.down_id == 200 && api_bridge.children.size() == 2);
+		// the cycle back to 100 is not followed
+		bool cycle_stops = true;
+		for (const Node& s : api_bridge.children)
+			for (const Node& j : s.children)
+				if (j.kind == Node::Kind::Bridge && !j.children.empty()) cycle_stops = false;
+		CHECK(cycle_stops);
+		CHECK(deploy.children[1].down_project == 9 && deploy.children[1].children.size() == 1);
+		CHECK(find_job(*tree, 20) && find_job(*tree, 20)->path == "deploy/trigger-api/test/api-test");
+		const auto failed = failed_jobs(*tree);
+		CHECK(failed.size() == 1 && failed[0]->name == "unit");
+		CHECK(verdict(*tree) == "\xE2\x9C\x95 pipeline #100 failed in unit \xC2\xB7 12m 34s");
+		CHECK(default_open(tree->children[1]) && !default_open(tree->children[0]) && default_open(deploy));
+		CHECK(tree_text(*tree).find("downstream pipeline 200 of project 7") != std::string::npos);
+	}
+	// GitHub: reusable-workflow jobs nested by name
+	const auto view = Json::parse(R"({"databaseId":55,"status":"completed","conclusion":"failure","workflowName":"CI","headBranch":"main","url":"u",
+		"createdAt":"2026-11-26T10:00:00Z","updatedAt":"2026-11-26T10:05:00Z",
+		"jobs":[{"databaseId":1,"name":"build / compile","status":"completed","conclusion":"success","startedAt":"2026-11-26T10:00:00Z","completedAt":"2026-11-26T10:01:00Z","steps":[{"name":"checkout","number":1,"status":"completed","conclusion":"success"}]},
+		        {"databaseId":2,"name":"build / test / unit","status":"completed","conclusion":"failure","steps":[]},
+		        {"databaseId":3,"name":"lint","status":"completed","conclusion":"success","steps":[]}]})");
+	CHECK(view.has_value());
+	if (view) {
+		const Node run = gh_run(*view);
+		CHECK(run.status == Status::Failed && run.duration == 300 && run.children.size() == 2);
+		CHECK(run.children[0].name == "build" && run.children[0].status == Status::Failed && run.children[0].children.size() == 2);
+		CHECK(run.children[0].children[1].name == "test" && run.children[0].children[1].children[0].name == "unit");
+		CHECK(run.children[0].children[0].children.size() == 1 && run.children[0].children[0].duration == 60);
+	}
+	// logs
+	CHECK(clean_trace("section_start:1700:step_script\r\x1b[0K\x1b[32;1m$ go test\x1b[0;m\n10%\r50%\r100%\nsection_end:1700:step_script\r\x1b[0Kdone\n") == "$ go test\n100%\ndone\n");
+	CHECK(tail_lines("a\nb\nc\nd\n", 2) == "c\nd\n");
+	// triggers
+	Trigger t = trigger_of("cd ../api && git push -u origin feat/x", "/w/mono");
+	CHECK(t.kind == Trigger::Kind::Push && t.cwd == "/w/api" && t.ref == "feat/x");
+	t = trigger_of("git -C /w/x push origin HEAD:refs/heads/rc", "/w");
+	CHECK(t.kind == Trigger::Kind::Push && t.cwd == "/w/x" && t.ref == "rc");
+	CHECK(trigger_of("git push --tags", "/w").kind == Trigger::Kind::None);
+	CHECK(trigger_of("git status && git log", "/w").kind == Trigger::Kind::None);
+	t = trigger_of("glab ci run -b develop --variables DEPLOY:true", "/w");
+	CHECK(t.kind == Trigger::Kind::Run && t.forge == Forge::GitLab && t.ref == "develop");
+	CHECK(trigger_of("glab ci retry 1234", "/w").kind == Trigger::Kind::Retry);
+	CHECK(trigger_of("glab api -X POST projects/:id/pipeline -f ref=main", "/w").kind == Trigger::Kind::Run);
+	t = trigger_of("gh workflow run deploy.yml --ref main -f env=qa", "/w");
+	CHECK(t.kind == Trigger::Kind::Run && t.forge == Forge::GitHub && t.workflow == "deploy.yml" && t.ref == "main");
+	t = trigger_of("gh run rerun 999 --failed", "/w");
+	CHECK(t.kind == Trigger::Kind::Retry && t.id == 999);
+	// merge requests
+	auto mrs = gl_mrs(*Json::parse(R"([{"iid":12,"project_id":7,"title":"Feat","web_url":"https://gl/g/mono/-/merge_requests/12","author":{"username":"me"},
+		"source_branch":"feat/x","target_branch":"develop","state":"opened","draft":true,"has_conflicts":true,"references":{"full":"g/mono!12"},"blocking_discussions_resolved":false}])"));
+	CHECK(mrs.size() == 1 && mrs[0].iid == 12 && mrs[0].project_path == "g/mono" && mrs[0].draft && mrs[0].conflicts && mrs[0].unresolved == -1);
+	gl_mr_detail(mrs[0], *Json::parse(R"({"iid":12,"project_id":7,"title":"Feat","draft":true,"has_conflicts":true,"source_branch":"feat/x","target_branch":"develop","diverged_commits_count":4,"head_pipeline":{"id":100,"status":"failed"},"description":"Does X"})"));
+	gl_approvals(mrs[0], *Json::parse(R"({"approvals_required":2,"approved_by":[{"user":{"username":"a"}}]})"));
+	gl_discussions(mrs[0], { *Json::parse(R"([
+		{"id":"d1","notes":[{"system":false,"resolvable":true,"resolved":false,"author":{"username":"rev"},"body":"Rename this","created_at":"2026-11-26T10:00:00Z","position":{"new_path":"svc/a.go","new_line":42}},
+		                    {"system":false,"resolvable":true,"resolved":false,"author":{"username":"me"},"body":"ok"}]},
+		{"id":"d2","notes":[{"system":true,"body":"added 1 commit"}]},
+		{"id":"d3","notes":[{"system":false,"resolvable":true,"resolved":true,"author":{"username":"rev"},"body":"fine"}]}])") });
+	const MergeRequest& mr = mrs[0];
+	CHECK(mr.behind == 4 && mr.pipeline == Status::Failed && mr.approvals == 1 && mr.approvals_required == 2);
+	CHECK(mr.threads.size() == 2 && mr.unresolved == 1 && mr.threads[0].path == "svc/a.go" && mr.threads[0].line == 42 && mr.threads[0].notes.size() == 2);
+	CHECK(badges(mr) == "Draft \xC2\xB7 \xE2\x9C\x93 1/2 \xC2\xB7 \xF0\x9F\x92\xAC 1 \xC2\xB7 \xE2\x9A\xA0 conflicts \xC2\xB7 \xE2\x9C\x95 pipeline \xC2\xB7 \xE2\x86\x93 4 behind");
+	const std::string ctx = context_mr(mr);
+	CHECK(ctx.find("`svc/a.go:42`") != std::string::npos && ctx.find("Rename this") != std::string::npos && ctx.find("fine") == std::string::npos);
+	CHECK(mr_text(mr, true, true).find("[unresolved] svc/a.go:42") != std::string::npos);
+	auto prs = gh_prs(*Json::parse(R"([{"number":5,"title":"T","url":"https://github.com/o/r/pull/5","author":{"login":"me"},"headRefName":"f","baseRefName":"main","isDraft":false,
+		"mergeable":"CONFLICTING","reviewDecision":"CHANGES_REQUESTED","latestReviews":[{"author":{"login":"a"},"state":"APPROVED"}],"statusCheckRollup":[{"status":"COMPLETED","conclusion":"SUCCESS"},{"status":"IN_PROGRESS","conclusion":""}]}])"));
+	CHECK(prs.size() == 1 && prs[0].project_path == "o/r" && prs[0].conflicts && prs[0].approvals == 1 && prs[0].pipeline == Status::Running);
+	gh_threads(prs[0], *Json::parse(R"({"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T1","isResolved":false,"path":"a.go","line":3,"comments":{"nodes":[{"author":{"login":"r"},"body":"why?","createdAt":"x"}]}}]}}}}})"));
+	CHECK(prs[0].unresolved == 1 && prs[0].threads[0].id == "T1" && prs[0].threads[0].line == 3);
+	const Node job = [] { Node j; j.name = "unit"; j.stage = "test"; j.url = "https://gl/j/3"; return j; }();
+	Node pipe; pipe.id = 100; pipe.ref = "feat/x";
+	const std::string jc = context_job(job, pipe, "/w/mono", "FAIL x\n", { "svc/a.go:42: undefined: y" });
+	CHECK(jc.find("`unit`") != std::string::npos && jc.find("svc/a.go:42") != std::string::npos && jc.find("```\nFAIL x\n```") != std::string::npos);
+	// words
+	CHECK(duration_text(754) == "12m 34s" && duration_text(3720) == "1h 2m" && duration_text(45) == "45s");
+	CHECK(iso_seconds("1970-01-01T00:01:00Z") == 60 && iso_seconds("1970-01-01T01:00:00+01:00") == 0 && iso_seconds("2026-11-26T10:00:00.500Z") > 0);
+	CHECK(ago("1970-01-01T01:00:00Z", 10800) == "2h ago" && tail_lines("x", 3) == "x" && tail_lines("a\nb", 1) == "b");
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -2939,6 +3070,7 @@ int main() {
 	test_ask_user_question();
 	test_run_targets();
 	test_docker();
+	test_ci();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

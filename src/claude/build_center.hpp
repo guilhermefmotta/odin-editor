@@ -71,6 +71,8 @@ private:
 	const run::BuildProgress* docker_progress(const Build& b);
 	// what a session's Bash started in docker: the Containers view shows them as started by it
 	void surface_launches(Source& s, double now);
+	// what a session's Bash pushed / started on CI: the Pipelines view watches it
+	void surface_triggers(Source& s, double now);
 	void open_error(size_t index);
 	static void on_selected(Rid list, int index, void* user_data);
 	static void on_error_activated(Rid list, int index, void* user_data);
@@ -96,6 +98,7 @@ private:
 	std::map<std::string, uintmax_t> sub_offsets_; // subagent transcript -> bytes read
 	std::set<std::string> reading_;      // files being read
 	std::set<std::string> launched_;     // container launches handed to the Containers view
+	std::set<std::string> triggered_;    // pipeline triggers handed to the Pipelines view
 	struct Progress {
 		size_t size = 0;
 		run::BuildProgress progress;

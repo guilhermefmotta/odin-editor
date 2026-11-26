@@ -63,6 +63,20 @@ message box and are previewed.
   Docker builds show in Builds with their step ("step 7/15 · cached 4"), the failing step, its
   error and the Dockerfile line. Claude reads them with `docker_containers` and `run_logs
   "container:<name>"`.
+- **Pipelines & MRs** (`Mod+Alt+I`, the pipeline status item): GitLab (`glab`) and GitHub (`gh`)
+  through the CLIs you are already logged in with, self-hosted GitLab included. The branch's
+  pipelines, the selected one as a tree: stages, jobs, and the downstream / child pipelines of
+  a monorepo nested under their trigger jobs (what failed or runs open, your folds kept). A
+  job's log, live while it runs, with its `file:line` errors opened in the worktree. ▶ Run
+  pipeline (ref, variables; GitHub: workflow and inputs), run again, retry failed / a job, play a
+  manual job, cancel. What a session's agent starts (`git push`, `glab ci run`, `gh workflow run`)
+  and what you run is watched, then a toast and a desktop notification with the teammate's
+  face ("✕ pipeline #123 failed in unit · 12m"). Merge requests (the repository's, mine, to
+  review) with draft / approvals / unresolved threads / conflicts / pipeline / behind badges;
+  threads opened at the file:line, reply, mark ready, create a draft MR, resolve conflicts
+  locally in the 3-way resolver. "To agent" drafts an MR's threads, a thread, a failing job or
+  the conflicts into the Claude composer for the teammate you pick. Claude reads it with the
+  read-only `pipeline_status`, `job_log`, `mr_list`, `mr_detail` and `mr_threads`.
 
 **Git.** Git Studio (`Mod+Shift+G`), and merge / rebase / cherry-pick conflicts resolved in
 an IntelliJ-style 3-way merge (yours · result · theirs, with per-change apply / ignore and
@@ -250,6 +264,7 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 | `Mod+Shift+B` | Builds |
 | `Mod+Alt+R`, `Mod+F5` | Run…, run the last target |
 | `Mod+Alt+D` | Containers… (Docker) |
+| `Mod+Alt+I` | Pipelines & MRs… (GitLab / GitHub) |
 | `Mod+Shift+G`, `Mod+Enter`, `Mod+Alt+L` | Git Studio, commit, blame |
 | `Mod+Shift+A` | Open tabs |
 | `Mod+,` | Settings |

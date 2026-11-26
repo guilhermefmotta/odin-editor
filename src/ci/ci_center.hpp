@@ -1,0 +1,228 @@
+// "Pipelines & MRs…": GitLab (glab) and GitHub (gh) without leaving the editor, through the CLIs
+// the user already logged in with (no token kept here). ci/ci_model.hpp has the parsing.
+//
+// Pipelines: the repositories / worktrees of the workspace and its sessions, each on its
+// forge (from its remote; self-hosted GitLab through glab's configured hosts). The pipelines
+// of the branch; the selected one as a tree (stages, jobs, bridges with their downstream
+// pipelines nested, recursively), what failed or runs open, the rest folded (the user's folds
+// kept by name across pipelines, <config>/ci-folds.json). A job's log (live while it runs),
+// its errors file:line opened in the worktree. Run pipeline (ref, variables; GitHub: the
+// workflow and its inputs), run again, retry failed / a job, play a manual job, cancel.
+//
+// Watching: what a session's Bash starts (git push, glab ci run / retry, gh workflow run /
+// run rerun) and what is run from here: polled while it runs (5 s, slower while nothing
+// changes, up to 60 s), then a toast and a desktop notification with the face of who started
+// it ("✕ pipeline #123 failed in unit · 12m"), and the status bar item. Nothing polls when
+// nothing runs and the modal is closed.
+//
+// Merge requests: the repository's open ones, mine, the ones waiting for my review, with
+// badges (draft, approvals, unresolved threads, conflicts, pipeline, behind). One in detail:
+// description, threads (file:line opened in the worktree), reply, mark ready, create a draft
+// MR of the branch, resolve conflicts locally (asks, then git merge of the target and the
+// editor's resolver). "Send to agent": an MR's threads, a thread, a failing job or conflicts
+// drafted into the Claude composer for a teammate (not sent).
+//
+// Claude reads it through the read-only MCP tools pipeline_status, job_log, mr_list,
+// mr_detail and mr_threads (app/editor_bridge.cpp); agents start pipelines with their own Bash.
+#pragma once
+
+#include "app/module.hpp"
+#include "ci/ci_model.hpp"
+#include "core/raven.hpp"
+
+#include <Raven.h>
+
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace ed {
+
+namespace fs = std::filesystem;
+
+class ModalPanel;
+class Process;
+
+class CiCenter : public Module {
+public:
+	explicit CiCenter(EditorApp& app);
+	~CiCenter() override;
+	void init() override;
+	void shutdown() override;
+
+	// the modal: "pipelines" (default), "mrs", "mine", "review"
+	void open(const std::string& view = {});
+
+	// a session's Bash started a pipeline (ci::trigger_of): watched, told with its face
+	void watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png);
+
+	// --- what Claude's tools use (UI thread; `done` on the UI thread). `dir`: a folder of the repository ---
+	void pipeline_status(const fs::path& dir, const std::string& ref, long long pipeline, std::function<void(std::string text, bool error)> done);
+	void job_log(const fs::path& dir, long long job, long long project, int tail, const std::string& grep, std::function<void(std::string text, bool error)> done);
+	void mr_list(const fs::path& dir, const std::string& scope, std::function<void(std::string text, bool error)> done);
+	// iid 0: the MR of the current branch
+	void mr_detail(const fs::path& dir, long long iid, bool threads, bool unresolved_only, std::function<void(std::string text, bool error)> done);
+
+	// tests: select a row of the tree / of the MR list, run an action ("retry", "send"...)
+	void test_select(int row);
+	void test_action(const std::string& action);
+
+	struct Repo {
+		fs::path dir;
+		std::string branch, name;
+		ci::Remote remote;
+	};
+
+private:
+	struct Watch {
+		Repo repo;
+		std::string ref, workflow;
+		long long pipeline = 0;   // 0: the newest of the ref created since `since`
+		double since = 0.0;       // epoch seconds
+		std::string who, emoji;   // "Fixo", "🦊" (the user: "You")
+		Rid avatar = R_INVALID_ID;
+		fs::path png;
+		double interval = 5.0, next = 0.0, found_by = 0.0;
+		std::string last; // the tree's text last time (unchanged: slower)
+		ci::Node tree;
+		bool has_tree = false, fetching = false, done = false, seen_active = false;
+	};
+	struct Row {
+		const ci::Node* node = nullptr;
+		int depth = 0;
+		bool open = false, has_children = false;
+	};
+	enum class View { Pipelines, Mrs, Mine, Review };
+
+	bool build_modal();
+	void discover(std::function<void()> then = {});
+	void select_repo(size_t index);
+	const Repo* repo() const;
+	void load_pipelines();
+	void load_tree(bool quiet);
+	void refresh_tree_rows();
+	void show_selected_node(bool force);
+	void load_log(const ci::Node& job, bool quiet);
+	void show_log();
+	void load_mrs();
+	void enrich(size_t index, uint64_t generation);
+	void show_mr_list();
+	void show_mr(bool force);
+	void load_mr_detail(size_t index);
+	void show_thread();
+	void update_buttons();
+	void update_status();
+	void set_view(View v);
+	void schedule_poll();
+	void poll();
+	void finished(Watch& w);
+	void add_watch(Watch w);
+	void run_pipeline_form();
+	void run_pipeline();
+	void action(const std::string& what);
+	void send_to_agent(const std::string& text, const fs::path& dir);
+	void open_location(size_t index);
+	void open_thread_file();
+	void save_folds() const;
+	void load_folds();
+	bool is_open(const ci::Node& n) const;
+	std::string node_text(const Row& r) const;
+	std::string mr_row_text(const ci::MergeRequest& mr) const;
+	const ci::Node* selected_node() const;
+	const ci::Node* selected_pipeline_head() const;
+	ci::MergeRequest* selected_mr();
+	const ci::Thread* selected_thread();
+	const Repo* repo_of_mr(const ci::MergeRequest& mr) const;
+	void busy(const std::string& text);
+	void run_cli(const Repo& repo, std::vector<std::string> args, const std::string& what, std::function<void(bool ok, const std::string& out)> then = {});
+	static const char* item_text(Rid list, int index, void* user_data);
+	static void on_button(Rid button, void* user_data);
+	static void on_pipeline_selected(Rid list, int index, void* user_data);
+	static void on_tree_selected(Rid list, int index, void* user_data);
+	static void on_tree_activated(Rid list, int index, void* user_data);
+	static void on_error_activated(Rid list, int index, void* user_data);
+	static void on_mr_selected(Rid list, int index, void* user_data);
+	static void on_thread_selected(Rid list, int index, void* user_data);
+	static void on_thread_activated(Rid list, int index, void* user_data);
+	static void on_repo_changed(Rid combo, int index, void* user_data);
+	static void on_filter(Rid input, const char* text, void* user_data);
+
+	// repositories
+	std::vector<Repo> repos_;
+	size_t repo_index_ = 0;
+	bool discovering_ = false;
+	std::vector<std::function<void()>> after_discover_;
+	std::string preferred_repo_; // the one to select when the list comes
+
+	// pipelines of the selected repository's branch, the selected one as a tree
+	std::vector<ci::Node> pipelines_;
+	long long shown_pipeline_ = 0;
+	ci::Node tree_;
+	bool has_tree_ = false, tree_loading_ = false;
+	std::vector<Row> rows_;
+	std::vector<std::string> texts_;
+	std::map<std::string, bool> folds_; // node path -> open (what the user changed)
+	std::string selected_path_;
+	uint64_t tree_generation_ = 0;
+
+	// the selected job's log
+	long long log_job_ = 0;
+	std::string log_text_;
+	bool log_loading_ = false;
+	struct Shown {
+		std::string path;
+		int line = 0, column = 0;
+		std::string text;
+	};
+	std::vector<Shown> errors_;
+	Timer log_timer_;
+
+	// merge requests
+	View view_ = View::Pipelines;
+	std::vector<ci::MergeRequest> mrs_;
+	std::vector<size_t> mr_rows_; // indexes of mrs_ after the filter
+	std::vector<std::string> mr_texts_;
+	std::string mr_filter_;
+	uint64_t mr_generation_ = 0;
+	bool mrs_loading_ = false;
+	std::string mr_error_;
+	std::string selected_mr_key_;
+	std::vector<size_t> thread_rows_;
+	ci::MergeRequest current_mr_; // the MR of the selected repository's branch
+	bool has_current_mr_ = false;
+
+	// the run form (GitHub: its workflows)
+	std::vector<std::string> workflows_;
+
+	// watches
+	std::vector<Watch> watches_;
+	Timer poll_timer_;
+	std::set<std::string> told_; // tool_use ids handed over already
+
+	std::string status_text_;
+	bool status_failed_ = false;
+
+	// the modal
+	std::unique_ptr<ModalPanel> modal_;
+	Rid root_ = R_INVALID_ID, status_ = R_INVALID_ID;
+	Rid repo_combo_ = R_INVALID_ID, branch_ = R_INVALID_ID, tab_pipes_ = R_INVALID_ID, tab_mrs_ = R_INVALID_ID, tab_mine_ = R_INVALID_ID, tab_review_ = R_INVALID_ID;
+	Rid refresh_ = R_INVALID_ID, pipes_box_ = R_INVALID_ID, mrs_box_ = R_INVALID_ID;
+	Rid pipelines_list_ = R_INVALID_ID, tree_list_ = R_INVALID_ID, title_ = R_INVALID_ID, hint_ = R_INVALID_ID;
+	Rid run_ = R_INVALID_ID, again_ = R_INVALID_ID, retry_failed_ = R_INVALID_ID, cancel_ = R_INVALID_ID, open_ = R_INVALID_ID, copy_ = R_INVALID_ID;
+	Rid job_retry_ = R_INVALID_ID, job_play_ = R_INVALID_ID, job_send_ = R_INVALID_ID, job_open_ = R_INVALID_ID;
+	Rid form_ = R_INVALID_ID, form_ref_ = R_INVALID_ID, form_workflow_ = R_INVALID_ID, form_vars_ = R_INVALID_ID, form_go_ = R_INVALID_ID, form_cancel_ = R_INVALID_ID;
+	Rid form_workflow_label_ = R_INVALID_ID, form_vars_label_ = R_INVALID_ID;
+	Rid log_ = R_INVALID_ID, errors_list_ = R_INVALID_ID, empty_ = R_INVALID_ID, empty_title_ = R_INVALID_ID, empty_text_ = R_INVALID_ID;
+	Rid mr_list_ = R_INVALID_ID, mr_filter_input_ = R_INVALID_ID, mr_title_ = R_INVALID_ID, mr_hint_ = R_INVALID_ID, mr_threads_ = R_INVALID_ID, mr_text_ = R_INVALID_ID;
+	Rid mr_open_ = R_INVALID_ID, mr_copy_ = R_INVALID_ID, mr_ready_ = R_INVALID_ID, mr_create_ = R_INVALID_ID, mr_resolve_ = R_INVALID_ID, mr_send_ = R_INVALID_ID;
+	Rid mr_pipeline_ = R_INVALID_ID, thread_open_ = R_INVALID_ID, thread_reply_ = R_INVALID_ID, thread_send_ = R_INVALID_ID;
+	Rid agent_combo_ = R_INVALID_ID, count_ = R_INVALID_ID;
+	std::vector<std::string> agent_ids_;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+};
+
+} // namespace ed
