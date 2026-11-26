@@ -1,0 +1,165 @@
+// The AI engine behind a session, as interfaces: the editor's UI (the session tab, the chat,
+// AI CHANGES, Builds, the team, the explorer's places) talks to these, not to one CLI.
+//
+//   Engine           what can run sessions (Claude Code today): its name, if it is installed
+//   EngineSession    one live session: start / resume, send a turn, answer, interrupt; it hands
+//                    the UI neutral `Event`s (on the UI thread)
+//   HistoryProvider  the engine's past sessions: where their transcripts are
+//   ConfigProvider   what the user configured for it (agents, skills, MCP servers, instructions)
+//   Integration      what the editor installs into it (plugin, hooks, its MCP server)
+//
+// A second engine is these classes plus one registry line (see docs/engines.md).
+#pragma once
+
+#include "core/json.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace ed::claude {
+struct ImageAttachment;
+struct PastSession;
+} // namespace ed::claude
+
+namespace ed::team {
+struct ClaudeSetup;
+struct SetupText;
+} // namespace ed::team
+
+namespace ed::engine {
+
+namespace fs = std::filesystem;
+
+// What a session tells the UI, in neutral terms. An engine whose wire format is the one the
+// editor's conversation model reads (Claude Code's stream-json) passes its lines as `Line`;
+// any other engine sends the typed kinds, which the conversation maps onto the same model.
+struct Event {
+	enum class Kind {
+		Line,            // json: one line of the conversation format (stream-json) as is
+		Ready,           // the session answered the handshake: models, permission mode
+		ApprovalRequest, // json: a tool to allow / a question to answer (can_use_tool shape)
+		Init,            // session_id, model, cwd
+		Text,            // text: an answer (complete); delta = true: a piece of one being written
+		Thinking,        // text
+		ToolStarted,     // id, name, input (json), parent: the task it belongs to ("" the main one)
+		ToolFinished,    // id, text: its result, error
+		TaskStarted,     // id: the task, tool_id: the call that started it, name: its description, agent_type, background
+		TaskProgress,    // id, text: what it does now
+		TaskEnded,       // id, error, text: its report
+		TurnResult,      // cost_usd, duration_ms, tokens, error
+		Notice,          // text, error
+		Exited,          // code, text: the tail of its stderr
+	};
+	Kind kind = Kind::Notice;
+	Json json;
+	std::string id, tool_id, parent, name, text, agent_type, session_id, model, cwd;
+	bool delta = false, error = false, background = false;
+	double cost_usd = 0.0;
+	int64_t duration_ms = 0, tokens = 0;
+	int code = 0;
+	struct Model {
+		std::string value, label, resolved;
+	};
+	std::vector<Model> models;     // Ready
+	std::string permission_mode;   // Ready
+};
+
+// How a session starts: where, resuming what, as which agent of the team
+struct StartParams {
+	fs::path cwd;
+	std::string resume_id, model, permission_mode;
+	std::string agents_file, agent; // the team the session can delegate to, the agent it runs as
+	std::vector<std::string> extra_env; // NAME=value (the editor's MCP endpoint, the session key)
+};
+
+class EngineSession {
+public:
+	virtual ~EngineSession() = default;
+	// events arrive on the UI thread, in order, in batches
+	std::function<void(std::vector<Event>)> on_events;
+
+	virtual bool start(const StartParams& params) = 0;
+	virtual bool running() const = 0;
+	virtual void stop() = 0;
+	virtual void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) = 0;
+	virtual void interrupt() = 0;
+	virtual void set_model(const std::string& model) = 0;
+	virtual void set_permission_mode(const std::string& mode) = 0;
+	// the answer to an ApprovalRequest (its request id, the tool input it came with)
+	virtual void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
+		const std::string& suggestions_json, const std::string& deny_message) = 0;
+	// the answers to a question ({question, answer})
+	virtual void answer_questions(const std::string& request_id, const std::string& input_json,
+		const std::vector<std::pair<std::string, std::string>>& answers) = 0;
+};
+
+class HistoryProvider {
+public:
+	virtual ~HistoryProvider() = default;
+	// the folder of the transcripts of the sessions run in `cwd`
+	virtual fs::path sessions_dir(const fs::path& cwd) const = 0;
+	// the transcript of session `id` run in `cwd`
+	virtual fs::path transcript(const fs::path& cwd, const std::string& id) const = 0;
+	// the root holding every project's sessions (the "any project" picker scans it)
+	virtual fs::path root() const = 0;
+	// the folder of a session's subagents' own transcripts
+	virtual fs::path subagents_dir(const fs::path& session_transcript) const = 0;
+};
+
+class ConfigProvider {
+public:
+	virtual ~ConfigProvider() = default;
+	// where the engine keeps the user's configuration
+	virtual fs::path config_dir(const fs::path& home) const = 0;
+	// the user's agents, skills and MCP servers (the team Maestro orchestrates)
+	virtual team::ClaudeSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const = 0;
+	// the user's setup as text, for the workflow review (instructions, agents, hooks, scripts)
+	virtual team::SetupText setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const = 0;
+};
+
+class Integration {
+public:
+	virtual ~Integration() = default;
+	virtual bool install(std::string& log) = 0;
+	virtual bool uninstall(std::string& log) = 0;
+	virtual bool installed() const = 0;
+	virtual bool outdated() const = 0;
+	// the file the engine's hooks append events to (the "Claude" panel reads it)
+	virtual fs::path events_log() const = 0;
+};
+
+class Engine {
+public:
+	virtual ~Engine() = default;
+	virtual std::string id() const = 0;          // "claude"
+	virtual std::string name() const = 0;        // "Claude Code"
+	virtual bool available() const = 0;          // its CLI is installed
+	virtual std::unique_ptr<EngineSession> new_session() = 0;
+	virtual const HistoryProvider& history() const = 0;
+	virtual const ConfigProvider& config() const = 0;
+	virtual Integration& integration() = 0;
+};
+
+// The engines the editor knows; "claude" is registered at start. `engine(id)` falls back to
+// the default one for an unknown id (a session recorded by an engine no longer there).
+class Registry {
+public:
+	static Registry& get();
+	void add(std::unique_ptr<Engine> engine);
+	Engine& engine(const std::string& id = {});
+	const std::vector<std::unique_ptr<Engine>>& all() const { return engines_; }
+	void set_default(std::string id) { default_ = std::move(id); }
+	const std::string& default_id() const { return default_; }
+
+private:
+	std::vector<std::unique_ptr<Engine>> engines_;
+	std::string default_ = "claude";
+};
+
+// registers the built-in engines once (Claude Code)
+void register_builtin();
+
+} // namespace ed::engine

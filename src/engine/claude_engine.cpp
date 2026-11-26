@@ -1,0 +1,295 @@
+#include "engine/claude_engine.hpp"
+
+#include "claude/agent_protocol.hpp"
+#include "claude/attachments.hpp"
+#include "claude/claude_model.hpp"
+#include "core/process.hpp"
+#include "core/raven.hpp"
+#include "panels/claude_integration.hpp"
+#include "team/claude_config.hpp"
+#include "team/workflow.hpp"
+
+#include <format>
+#include <mutex>
+
+namespace ed::engine {
+
+// ---------------------------------------------------------------------------
+//  Session: one `claude -p` process
+// ---------------------------------------------------------------------------
+
+// shared with the reader threads, which outlive nothing they touch: the session is reached
+// only from the UI thread, after checking `alive`
+struct ClaudeEngineSession::Inbox {
+	std::mutex mutex;
+	std::string partial;            // reader thread only
+	std::vector<std::string> lines; // complete lines, for the UI thread
+	std::string errors;             // stderr tail
+	bool scheduled = false;
+	bool exited = false;
+	int exit_code = 0;
+};
+
+struct ClaudeEngineSession::Impl {
+	ClaudeEngineSession* self = nullptr;
+	std::unique_ptr<Process> process;
+	std::shared_ptr<Inbox> inbox;
+	std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+	std::string init_request;
+	int request_counter = 0;
+	bool exit_reported = false;
+
+	std::string next_request_id() { return std::format("ed_{}", ++request_counter); }
+	void write(const std::string& line) {
+		if (process) process->write(line);
+	}
+	void drain();
+	void handle(std::string_view text, std::vector<Event>& out);
+};
+
+ClaudeEngineSession::ClaudeEngineSession() : impl_(std::make_unique<Impl>()) { impl_->self = this; }
+
+ClaudeEngineSession::~ClaudeEngineSession() {
+	*impl_->alive = false;
+	impl_->process.reset(); // terminates and joins the readers
+}
+
+bool ClaudeEngineSession::running() const { return impl_->process && impl_->process->running(); }
+
+bool ClaudeEngineSession::start(const StartParams& params) {
+	if (running()) return true;
+	Impl& im = *impl_;
+	im.process.reset();
+	im.exit_reported = false;
+	auto inbox = std::make_shared<Inbox>();
+	im.inbox = inbox;
+	std::weak_ptr<bool> alive = im.alive;
+	Impl* impl = impl_.get();
+	auto schedule = [impl, inbox, alive] {
+		// once per frame however many chunks arrive
+		{
+			std::lock_guard lock(inbox->mutex);
+			if (inbox->scheduled) return;
+			inbox->scheduled = true;
+		}
+		post_ui([impl, alive] {
+			if (const auto a = alive.lock(); a && *a) impl->drain();
+		});
+	};
+	im.process = Process::spawn(
+		claude::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file, params.agent), params.cwd,
+		[inbox, schedule](std::string_view chunk) {
+			{
+				std::lock_guard lock(inbox->mutex);
+				size_t start = 0;
+				while (start < chunk.size()) {
+					const size_t nl = chunk.find('\n', start);
+					if (nl == std::string_view::npos) {
+						inbox->partial.append(chunk.substr(start));
+						break;
+					}
+					inbox->partial.append(chunk.substr(start, nl - start));
+					inbox->lines.push_back(std::move(inbox->partial));
+					inbox->partial.clear();
+					start = nl + 1;
+				}
+			}
+			schedule();
+		},
+		[inbox, schedule](int code) {
+			{
+				std::lock_guard lock(inbox->mutex);
+				if (!inbox->partial.empty()) inbox->lines.push_back(std::move(inbox->partial));
+				inbox->partial.clear();
+				inbox->exited = true;
+				inbox->exit_code = code;
+			}
+			schedule();
+		},
+		params.extra_env, [inbox](std::string_view chunk) {
+			std::lock_guard lock(inbox->mutex);
+			inbox->errors.append(chunk);
+			if (inbox->errors.size() > 8192) inbox->errors.erase(0, inbox->errors.size() - 8192);
+		});
+	if (!im.process) return false;
+	// the host's handshake: models, the permission mode in use, commands
+	im.init_request = im.next_request_id();
+	im.write(claude::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", Json() } })));
+	return true;
+}
+
+void ClaudeEngineSession::Impl::drain() {
+	std::vector<std::string> lines;
+	bool exited = false;
+	int code = 0;
+	std::string errors;
+	{
+		std::lock_guard lock(inbox->mutex);
+		lines.swap(inbox->lines);
+		inbox->scheduled = false;
+		exited = inbox->exited;
+		code = inbox->exit_code;
+		errors = inbox->errors;
+	}
+	std::vector<Event> out;
+	out.reserve(lines.size() + 1);
+	for (const std::string& line : lines) handle(line, out);
+	if (exited && !exit_reported) {
+		exit_reported = true;
+		process.reset();
+		Event e;
+		e.kind = Event::Kind::Exited;
+		e.code = code;
+		e.text = std::move(errors);
+		out.push_back(std::move(e));
+	}
+	if (!out.empty() && self->on_events) self->on_events(std::move(out));
+}
+
+void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>& out) {
+	while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
+	if (text.empty() || text.front() != '{') return;
+	auto value = Json::parse(text);
+	if (!value || !value->is_object()) return;
+	const Json& line = *value;
+	const std::string& type = line["type"].as_string();
+	if (type == "control_response") {
+		const Json& response = line["response"];
+		if (response["request_id"].as_string() != init_request) return;
+		const Json& init = response["response"];
+		Event e;
+		e.kind = Event::Kind::Ready;
+		for (const Json& m : init["models"].items()) {
+			std::string label = m["displayName"].as_string();
+			if (label.empty()) label = m["value"].as_string();
+			e.models.push_back({ m["value"].as_string(), std::move(label), m["resolvedModel"].as_string() });
+		}
+		e.permission_mode = init["current_permission_mode"].as_string();
+		out.push_back(std::move(e));
+		return;
+	}
+	if (type == "control_request") {
+		const std::string& subtype = line["request"]["subtype"].as_string();
+		if (subtype == "can_use_tool") {
+			Event e;
+			e.kind = Event::Kind::ApprovalRequest;
+			e.json = std::move(*value);
+			out.push_back(std::move(e));
+		} else {
+			// anything else the CLI asks the host (hook callbacks, MCP): not handled here
+			Json answer = Json::object({ { "type", "control_response" },
+				{ "response", Json::object({ { "subtype", "error" }, { "request_id", line["request_id"] },
+					{ "error", Json(std::format("unsupported request: {}", subtype)) } }) } });
+			write(answer.dump() + "\n");
+		}
+		return;
+	}
+	Event e;
+	e.kind = Event::Kind::Line;
+	e.text = std::string(text); // the raw line (the diagnostics log reads it)
+	e.json = std::move(*value);
+	out.push_back(std::move(e));
+}
+
+void ClaudeEngineSession::stop() {
+	if (impl_->process) impl_->process->terminate();
+}
+
+void ClaudeEngineSession::send(const std::string& text, const std::vector<claude::ImageAttachment>& images) {
+	impl_->write(claude::user_message_line(text, images));
+}
+
+void ClaudeEngineSession::interrupt() {
+	if (!running()) return;
+	impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "interrupt" } })));
+}
+
+void ClaudeEngineSession::set_model(const std::string& model) {
+	if (running())
+		impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_model" }, { "model", Json(model) } })));
+}
+
+void ClaudeEngineSession::set_permission_mode(const std::string& mode) {
+	if (running())
+		impl_->write(
+			claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_permission_mode" }, { "mode", Json(mode) } })));
+}
+
+void ClaudeEngineSession::answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
+	const std::string& suggestions_json, const std::string& deny_message) {
+	impl_->write(claude::permission_response_line(request_id, allow, input_json, suggestions_json, always, deny_message));
+}
+
+void ClaudeEngineSession::answer_questions(const std::string& request_id, const std::string& input_json,
+	const std::vector<std::pair<std::string, std::string>>& answers) {
+	impl_->write(claude::question_response_line(request_id, input_json, answers));
+}
+
+// ---------------------------------------------------------------------------
+//  History, configuration, integration
+// ---------------------------------------------------------------------------
+
+fs::path ClaudeHistory::sessions_dir(const fs::path& cwd) const { return claude::projects_dir(cwd); }
+fs::path ClaudeHistory::transcript(const fs::path& cwd, const std::string& id) const { return claude::projects_dir(cwd) / (id + ".jsonl"); }
+fs::path ClaudeHistory::root() const { return claude::claude_home() / "projects"; }
+fs::path ClaudeHistory::subagents_dir(const fs::path& session_transcript) const {
+	return session_transcript.parent_path() / session_transcript.stem() / "subagents";
+}
+
+fs::path ClaudeConfig::config_dir(const fs::path& home) const { return team::claude_dir(home); }
+team::ClaudeSetup ClaudeConfig::discover(const fs::path& home, const std::vector<fs::path>& project_roots) const {
+	return team::discover(team::claude_dir(home), team::claude_json(home), project_roots);
+}
+team::SetupText ClaudeConfig::setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const {
+	return team::collect_setup(team::claude_dir(home), project_roots, home);
+}
+
+bool ClaudeIntegration::install(std::string& log) { return panels::install_integration(log); }
+bool ClaudeIntegration::uninstall(std::string& log) { return panels::uninstall_integration(log); }
+bool ClaudeIntegration::installed() const { return panels::load_integration_state().installed; }
+bool ClaudeIntegration::outdated() const { return panels::integration_outdated(panels::load_integration_state()); }
+fs::path ClaudeIntegration::events_log() const { return panels::events_log(); }
+
+bool ClaudeEngine::available() const { return !Process::which("claude").empty(); }
+std::unique_ptr<EngineSession> ClaudeEngine::new_session() { return std::make_unique<ClaudeEngineSession>(); }
+
+// ---------------------------------------------------------------------------
+//  Registry
+// ---------------------------------------------------------------------------
+
+Registry& Registry::get() {
+	static Registry registry;
+	return registry;
+}
+
+void Registry::add(std::unique_ptr<Engine> engine) {
+	for (auto& e : engines_) {
+		if (e->id() == engine->id()) {
+			e = std::move(engine);
+			return;
+		}
+	}
+	engines_.push_back(std::move(engine));
+}
+
+Engine& Registry::engine(const std::string& id) {
+	if (engines_.empty()) register_builtin();
+	const std::string& want = id.empty() ? default_ : id;
+	for (auto& e : engines_) {
+		if (e->id() == want) return *e;
+	}
+	for (auto& e : engines_) {
+		if (e->id() == default_) return *e;
+	}
+	return *engines_.front();
+}
+
+void register_builtin() {
+	Registry& r = Registry::get();
+	for (const auto& e : r.all()) {
+		if (e->id() == "claude") return;
+	}
+	r.add(std::make_unique<ClaudeEngine>());
+}
+
+} // namespace ed::engine

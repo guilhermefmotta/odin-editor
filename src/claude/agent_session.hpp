@@ -1,12 +1,11 @@
-// One headless Claude Code process talking stream-json (see agent_protocol.hpp).
-//
-// The reader thread only splits stdout into lines and queues them; the UI
-// thread drains the queue once per frame (one post_ui for any number of
-// lines), so a fast stream of deltas costs one layout and one paint per frame.
+// One AI session as the UI sees it: its conversation, its state, its model and permission
+// mode. The engine behind it (engine::EngineSession: Claude Code today) runs the process and
+// hands it neutral events (engine/engine.hpp).
 #pragma once
 
 #include "claude/agent_protocol.hpp"
 #include "core/process.hpp"
+#include "engine/engine.hpp"
 
 #include <functional>
 #include <memory>
@@ -23,7 +22,8 @@ class AgentSession {
 public:
 	enum class State { Idle, Starting, Working, Waiting, Exited };
 
-	AgentSession(std::string key, fs::path cwd);
+	// `engine`: the engine id ("" the default one)
+	AgentSession(std::string key, fs::path cwd, std::string engine = {});
 	~AgentSession();
 	AgentSession(const AgentSession&) = delete;
 	AgentSession& operator=(const AgentSession&) = delete;
@@ -33,7 +33,8 @@ public:
 	Conversation& conversation() { return conversation_; }
 	const Conversation& conversation() const { return conversation_; }
 	State state() const { return state_; }
-	bool running() const { return process_ && process_->running(); }
+	bool running() const { return backend_ && backend_->running(); }
+	const std::string& engine_id() const { return engine_id_; }
 	// Claude Code's session id (from init), or the one given to resume
 	std::string session_id() const;
 	void set_resume_id(std::string id) { resume_id_ = std::move(id); }
@@ -77,26 +78,21 @@ public:
 	std::function<void()> on_approval;
 
 private:
-	struct Inbox;
-	void drain();
-	void handle(std::string_view line);
+	void on_events(std::vector<engine::Event> events);
+	void handle(const engine::Event& event);
 	void set_state(State state);
-	void write(const std::string& line);
-	std::string next_request_id();
+	engine::StartParams params() const;
 
-	std::string key_;
+	std::string key_, engine_id_;
 	std::vector<std::string> extra_env_;
 	fs::path cwd_;
 	std::string resume_id_, model_, mode_, agents_file_, agent_;
 	std::vector<ModelChoice> models_;
-	std::unique_ptr<Process> process_;
-	std::shared_ptr<Inbox> inbox_;
+	std::unique_ptr<engine::EngineSession> backend_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	Conversation conversation_;
 	State state_ = State::Idle;
 	std::string errors_;
-	std::string init_request_;
-	int request_counter_ = 0;
 };
 
 } // namespace ed::claude

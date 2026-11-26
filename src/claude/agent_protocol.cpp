@@ -1295,3 +1295,54 @@ std::string describe_task(const TaskNote& t) {
 }
 
 } // namespace ed::claude
+
+namespace ed::claude {
+
+// The neutral events of another engine, written as the stream-json lines the model reads: one
+// model of the conversation for every engine.
+bool Conversation::apply(const engine::Event& e) {
+	using Kind = engine::Event::Kind;
+	auto parent = [&] { return e.parent.empty() ? Json() : Json(e.parent); };
+	auto assistant = [&](Json block) {
+		Json content = Json::array();
+		content.push(std::move(block));
+		const std::string id = e.id.empty() ? std::format("ev_{}", size()) : e.id;
+		return apply(Json::object({ { "type", "assistant" }, { "message", Json::object({ { "id", id }, { "role", "assistant" }, { "content", std::move(content) } }) },
+			{ "parent_tool_use_id", parent() } }));
+	};
+	switch (e.kind) {
+	case Kind::Line:
+	case Kind::ApprovalRequest: return apply(e.json);
+	case Kind::Init:
+		return apply(Json::object({ { "type", "system" }, { "subtype", "init" }, { "session_id", e.session_id }, { "model", e.model }, { "cwd", e.cwd } }));
+	case Kind::Text: return assistant(Json::object({ { "type", "text" }, { "text", e.text } }));
+	case Kind::Thinking: return assistant(Json::object({ { "type", "thinking" }, { "thinking", e.text } }));
+	case Kind::ToolStarted: return assistant(Json::object({ { "type", "tool_use" }, { "id", e.id }, { "name", e.name }, { "input", e.json } }));
+	case Kind::ToolFinished: {
+		Json content = Json::array();
+		content.push(Json::object({ { "type", "tool_result" }, { "tool_use_id", e.id }, { "content", e.text }, { "is_error", e.error } }));
+		return apply(Json::object({ { "type", "user" }, { "message", Json::object({ { "role", "user" }, { "content", std::move(content) } }) },
+			{ "parent_tool_use_id", parent() } }));
+	}
+	case Kind::TaskStarted:
+		return apply(Json::object({ { "type", "system" }, { "subtype", "task_started" }, { "task_id", e.id }, { "tool_use_id", e.tool_id },
+			{ "description", e.name }, { "subagent_type", e.agent_type }, { "is_backgrounded", e.background },
+			{ "task_type", e.agent_type.empty() ? "local_bash" : "local_agent" } }));
+	case Kind::TaskProgress:
+		return apply(Json::object({ { "type", "system" }, { "subtype", "task_progress" }, { "task_id", e.id }, { "tool_use_id", e.tool_id },
+			{ "description", e.text } }));
+	case Kind::TaskEnded:
+		return apply(Json::object({ { "type", "system" }, { "subtype", "task_notification" }, { "task_id", e.id }, { "tool_use_id", e.tool_id },
+			{ "status", e.error ? "failed" : "completed" }, { "summary", e.text } }));
+	case Kind::TurnResult:
+		return apply(Json::object({ { "type", "result" }, { "subtype", e.error ? "error" : "success" }, { "is_error", e.error },
+			{ "total_cost_usd", e.cost_usd }, { "duration_ms", static_cast<double>(e.duration_ms) },
+			{ "usage", Json::object({ { "output_tokens", static_cast<double>(e.tokens) } }) } }));
+	case Kind::Notice: add_notice(e.text, e.error); return true;
+	case Kind::Ready:
+	case Kind::Exited: return false; // the session's business, not the conversation's
+	}
+	return false;
+}
+
+} // namespace ed::claude

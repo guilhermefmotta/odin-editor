@@ -16,6 +16,8 @@
 // the chat view paints.
 #pragma once
 
+#include "engine/engine.hpp"
+
 #include "claude/activity.hpp"
 #include "claude/builds.hpp"
 #include "claude/attachments.hpp"
@@ -100,6 +102,9 @@ class Conversation {
 public:
 	// one line of the stream or of a transcript; returns true when blocks changed
 	bool apply(const Json& line);
+	// a typed event of an engine whose wire format is not stream-json (engine/engine.hpp):
+	// mapped onto the same model
+	bool apply(const engine::Event& event);
 	bool apply_line(std::string_view text);
 
 	const std::vector<Block>& blocks() const { return blocks_; }

@@ -5,27 +5,15 @@
 
 #include <cstdio>
 #include <format>
-#include <mutex>
 
 namespace ed::claude {
 
-// shared with the reader threads, which outlive nothing they touch: the
-// session is reached only from the UI thread, after checking `alive`
-struct AgentSession::Inbox {
-	std::mutex mutex;
-	std::string partial;            // reader thread only
-	std::vector<std::string> lines; // complete lines, for the UI thread
-	std::string errors;             // stderr tail
-	bool scheduled = false;
-	bool exited = false;
-	int exit_code = 0;
-};
-
-AgentSession::AgentSession(std::string key, fs::path cwd) : key_(std::move(key)), cwd_(std::move(cwd)) {}
+AgentSession::AgentSession(std::string key, fs::path cwd, std::string engine)
+	: key_(std::move(key)), engine_id_(engine::Registry::get().engine(engine).id()), cwd_(std::move(cwd)) {}
 
 AgentSession::~AgentSession() {
 	*alive_ = false;
-	process_.reset(); // terminates and joins the readers
+	backend_.reset(); // terminates the process and joins its readers
 }
 
 std::string AgentSession::session_id() const {
@@ -33,98 +21,59 @@ std::string AgentSession::session_id() const {
 	return live.empty() ? resume_id_ : live;
 }
 
-std::string AgentSession::next_request_id() { return std::format("ed_{}", ++request_counter_); }
-
 void AgentSession::set_state(State state) {
 	if (state_ == state) return;
 	state_ = state;
 	if (on_state) on_state();
 }
 
-void AgentSession::write(const std::string& line) {
-	if (process_) process_->write(line);
+engine::StartParams AgentSession::params() const {
+	engine::StartParams p;
+	p.cwd = cwd_;
+	p.resume_id = session_id();
+	p.model = model_;
+	p.permission_mode = mode_;
+	p.agents_file = agents_file_;
+	p.agent = agent_;
+	p.extra_env = extra_env_;
+	return p;
 }
 
 bool AgentSession::start() {
 	if (running()) return true;
-	process_.reset();
-	auto inbox = std::make_shared<Inbox>();
-	inbox_ = inbox;
+	backend_ = engine::Registry::get().engine(engine_id_).new_session();
 	std::weak_ptr<bool> alive = alive_;
-	auto schedule = [this, inbox, alive] {
-		// once per frame however many chunks arrive
-		{
-			std::lock_guard lock(inbox->mutex);
-			if (inbox->scheduled) return;
-			inbox->scheduled = true;
-		}
-		post_ui([this, alive] {
-			if (const auto a = alive.lock(); a && *a) drain();
-		});
+	backend_->on_events = [this, alive](std::vector<engine::Event> events) {
+		if (const auto a = alive.lock(); a && *a) on_events(std::move(events));
 	};
-	process_ = Process::spawn(
-		agent_argv(session_id(), model_, mode_, agents_file_, agent_), cwd_,
-		[inbox, schedule](std::string_view chunk) {
-			{
-				std::lock_guard lock(inbox->mutex);
-				size_t start = 0;
-				while (start < chunk.size()) {
-					const size_t nl = chunk.find('\n', start);
-					if (nl == std::string_view::npos) {
-						inbox->partial.append(chunk.substr(start));
-						break;
-					}
-					inbox->partial.append(chunk.substr(start, nl - start));
-					inbox->lines.push_back(std::move(inbox->partial));
-					inbox->partial.clear();
-					start = nl + 1;
-				}
-			}
-			schedule();
-		},
-		[inbox, schedule](int code) {
-			{
-				std::lock_guard lock(inbox->mutex);
-				if (!inbox->partial.empty()) inbox->lines.push_back(std::move(inbox->partial));
-				inbox->partial.clear();
-				inbox->exited = true;
-				inbox->exit_code = code;
-			}
-			schedule();
-		},
-		extra_env_, [inbox](std::string_view chunk) {
-			std::lock_guard lock(inbox->mutex);
-			inbox->errors.append(chunk);
-			if (inbox->errors.size() > 8192) inbox->errors.erase(0, inbox->errors.size() - 8192);
-		});
-	if (!process_) {
-		conversation_.add_notice("Cannot start Claude Code (is `claude` on your PATH?)", true);
+	if (!backend_->start(params())) {
+		backend_.reset();
+		const engine::Engine& eng = engine::Registry::get().engine(engine_id_);
+		conversation_.add_notice(eng.id() == "claude" ? std::string("Cannot start Claude Code (is `claude` on your PATH?)")
+													 : std::format("Cannot start {} (is it installed?)", eng.name()),
+			true);
 		set_state(State::Exited);
 		if (on_changed) on_changed();
 		return false;
 	}
 	set_state(State::Starting);
-	// the host's handshake: models, the permission mode in use, commands
-	init_request_ = next_request_id();
-	write(control_request_line(init_request_, Json::object({ { "subtype", "initialize" }, { "hooks", Json() } })));
 	return true;
 }
 
-void AgentSession::drain() {
-	std::vector<std::string> lines;
+void AgentSession::on_events(std::vector<engine::Event> events) {
+	const size_t before = conversation_.size();
 	bool exited = false;
 	int code = 0;
-	{
-		std::lock_guard lock(inbox_->mutex);
-		lines.swap(inbox_->lines);
-		inbox_->scheduled = false;
-		exited = inbox_->exited;
-		code = inbox_->exit_code;
-		errors_ = inbox_->errors;
+	for (const engine::Event& e : events) {
+		if (e.kind == engine::Event::Kind::Exited) {
+			exited = true;
+			code = e.code;
+			errors_ = e.text;
+			continue;
+		}
+		handle(e);
 	}
-	const size_t before = conversation_.size();
-	for (const std::string& line : lines) handle(line);
-	const bool changed = !lines.empty() || conversation_.size() != before;
+	const bool changed = !events.empty() || conversation_.size() != before;
 	if (conversation_.take_files_touched() && on_files_touched) on_files_touched();
 	if (conversation_.take_turn_finished()) {
 		set_state(State::Idle);
@@ -133,9 +82,11 @@ void AgentSession::drain() {
 	if (exited && state_ != State::Exited) {
 		if (code != 0 && state_ != State::Idle) {
 			std::string tail = errors_.size() > 600 ? errors_.substr(errors_.size() - 600) : errors_;
-			conversation_.add_notice(std::format("Claude Code exited ({}){}{}", code, tail.empty() ? "" : "\n", tail), true);
+			conversation_.add_notice(std::format("{} exited ({}){}{}", engine::Registry::get().engine(engine_id_).name(), code,
+										 tail.empty() ? "" : "\n", tail),
+				true);
 		}
-		process_.reset();
+		backend_.reset();
 		conversation_.settle(); // nothing of it runs any more
 		set_state(State::Exited);
 	}
@@ -157,9 +108,30 @@ static void log_task_event(std::string_view line, const Activity& activity) {
 	}
 }
 
-void AgentSession::handle(std::string_view text) {
-	while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
-	if (text.empty() || text.front() != '{') return;
+void AgentSession::handle(const engine::Event& event) {
+	using Kind = engine::Event::Kind;
+	if (event.kind == Kind::Ready) {
+		models_.clear();
+		for (const auto& m : event.models) models_.push_back({ m.value, m.label, m.resolved });
+		if (mode_.empty()) mode_ = event.permission_mode;
+		if (state_ == State::Starting) set_state(State::Idle);
+		if (on_state) on_state();
+		return;
+	}
+	if (event.kind == Kind::ApprovalRequest) {
+		conversation_.apply(event.json);
+		set_state(State::Waiting);
+		if (on_approval) on_approval();
+		return;
+	}
+	if (event.kind != Kind::Line) {
+		conversation_.apply(event); // a typed event of an engine with its own wire format
+		if (event.kind == Kind::Text || event.kind == Kind::Thinking || event.kind == Kind::ToolStarted) {
+			if (state_ == State::Starting || state_ == State::Idle) set_state(State::Working);
+		}
+		return;
+	}
+	const std::string_view text = event.text;
 	struct Log {
 		std::string_view text;
 		const Activity& activity;
@@ -171,41 +143,8 @@ void AgentSession::handle(std::string_view text) {
 		text.find("\"subtype\":\"task_") != std::string_view::npos || text.find("background_tasks_changed") != std::string_view::npos ||
 			(text.find("\"tool_use\"") != std::string_view::npos && text.find("\"name\":\"Agent\"") != std::string_view::npos &&
 				text.find("\"type\":\"assistant\"") != std::string_view::npos) };
-	const auto value = Json::parse(text);
-	if (!value || !value->is_object()) return;
-	const Json& line = *value;
+	const Json& line = event.json;
 	const std::string& type = line["type"].as_string();
-	if (type == "control_response") {
-		const Json& response = line["response"];
-		if (response["request_id"].as_string() == init_request_) {
-			const Json& init = response["response"];
-			models_.clear();
-			for (const Json& m : init["models"].items()) {
-				std::string label = m["displayName"].as_string();
-				if (label.empty()) label = m["value"].as_string();
-				models_.push_back({ m["value"].as_string(), std::move(label), m["resolvedModel"].as_string() });
-			}
-			if (mode_.empty()) mode_ = init["current_permission_mode"].as_string();
-			if (state_ == State::Starting) set_state(State::Idle);
-			if (on_state) on_state();
-		}
-		return;
-	}
-	if (type == "control_request") {
-		const std::string& subtype = line["request"]["subtype"].as_string();
-		if (subtype == "can_use_tool") {
-			conversation_.apply(line);
-			set_state(State::Waiting);
-			if (on_approval) on_approval();
-		} else {
-			// anything else the CLI asks the host (hook callbacks, MCP): not handled here
-			Json answer = Json::object({ { "type", "control_response" },
-				{ "response", Json::object({ { "subtype", "error" }, { "request_id", line["request_id"] },
-					{ "error", Json(std::format("unsupported request: {}", subtype)) } }) } });
-			write(answer.dump() + "\n");
-		}
-		return;
-	}
 	if (type == "system" && line["subtype"].as_string() == "init") {
 		if (mode_.empty()) mode_ = line["permissionMode"].as_string();
 		if (model_.empty()) model_ = line["model"].as_string();
@@ -232,7 +171,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	}
 	conversation_.add_user(text, std::move(shown));
 	conversation_.activity().begin_turn();
-	write(user_message_line(text, images));
+	backend_->send(text, images);
 	set_state(State::Working);
 	if (on_changed) on_changed();
 	return true;
@@ -240,23 +179,23 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 
 void AgentSession::interrupt() {
 	if (!running()) return;
-	write(control_request_line(next_request_id(), Json::object({ { "subtype", "interrupt" } })));
+	backend_->interrupt();
 }
 
 void AgentSession::stop() {
-	if (!process_) return;
-	process_->terminate();
+	if (!backend_) return;
+	backend_->stop();
 }
 
 void AgentSession::set_model(std::string model) {
 	model_ = std::move(model);
-	if (running()) write(control_request_line(next_request_id(), Json::object({ { "subtype", "set_model" }, { "model", Json(model_) } })));
+	if (running()) backend_->set_model(model_);
 	if (on_state) on_state();
 }
 
 void AgentSession::set_permission_mode(std::string mode) {
 	mode_ = std::move(mode);
-	if (running()) write(control_request_line(next_request_id(), Json::object({ { "subtype", "set_permission_mode" }, { "mode", Json(mode_) } })));
+	if (running()) backend_->set_permission_mode(mode_);
 	if (on_state) on_state();
 }
 
@@ -268,10 +207,11 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 	++b.revision;
 	const bool allow = answer == Block::Answer::Allowed || answer == Block::Answer::AlwaysAllowed;
 	if (b.tool_name == kAskTool && !allow) {
-		write(permission_response_line(b.request_id, false, b.input_json, {}, false,
-			"The user skipped the question. Go on with your best judgement; you can ask again later if it still matters."));
+		if (backend_)
+			backend_->answer_permission(b.request_id, false, false, b.input_json, {},
+				"The user skipped the question. Go on with your best judgement; you can ask again later if it still matters.");
 	} else {
-		write(permission_response_line(b.request_id, allow, b.input_json, b.suggestions_json, answer == Block::Answer::AlwaysAllowed));
+		if (backend_) backend_->answer_permission(b.request_id, allow, answer == Block::Answer::AlwaysAllowed, b.input_json, b.suggestions_json, {});
 	}
 	conversation_.activity().permission_answered();
 	// still waiting on another one?
@@ -294,7 +234,7 @@ void AgentSession::answer_questions(size_t index, const std::vector<std::pair<st
 		b.result += question + " \xE2\x86\x92 " + answer;
 	}
 	++b.revision;
-	write(question_response_line(b.request_id, b.input_json, answers));
+	if (backend_) backend_->answer_questions(b.request_id, b.input_json, answers);
 	conversation_.activity().permission_answered();
 	bool waiting = false;
 	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);

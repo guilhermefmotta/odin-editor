@@ -1,0 +1,77 @@
+// Claude Code as the editor's engine: `claude -p` speaking stream-json (see
+// claude/agent_protocol.hpp), its transcripts in ~/.claude/projects, the user's agents /
+// skills / MCP servers, and the editor's plugin installed through `claude plugin`.
+#pragma once
+
+#include "engine/engine.hpp"
+
+namespace ed::engine {
+
+// One headless Claude Code process. The reader thread only splits stdout into lines; the
+// UI thread receives them in one batch per frame (a fast stream of deltas costs one layout).
+// Lines pass as Event::Line (the conversation model reads stream-json); the handshake's
+// answer becomes Event::Ready, a can_use_tool request Event::ApprovalRequest.
+class ClaudeEngineSession : public EngineSession {
+public:
+	ClaudeEngineSession();
+	~ClaudeEngineSession() override;
+
+	bool start(const StartParams& params) override;
+	bool running() const override;
+	void stop() override;
+	void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) override;
+	void interrupt() override;
+	void set_model(const std::string& model) override;
+	void set_permission_mode(const std::string& mode) override;
+	void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
+		const std::string& suggestions_json, const std::string& deny_message) override;
+	void answer_questions(const std::string& request_id, const std::string& input_json,
+		const std::vector<std::pair<std::string, std::string>>& answers) override;
+
+private:
+	struct Inbox;
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
+
+class ClaudeHistory : public HistoryProvider {
+public:
+	fs::path sessions_dir(const fs::path& cwd) const override;
+	fs::path transcript(const fs::path& cwd, const std::string& id) const override;
+	fs::path root() const override;
+	fs::path subagents_dir(const fs::path& session_transcript) const override;
+};
+
+class ClaudeConfig : public ConfigProvider {
+public:
+	fs::path config_dir(const fs::path& home) const override;
+	team::ClaudeSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
+	team::SetupText setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
+};
+
+class ClaudeIntegration : public Integration {
+public:
+	bool install(std::string& log) override;
+	bool uninstall(std::string& log) override;
+	bool installed() const override;
+	bool outdated() const override;
+	fs::path events_log() const override;
+};
+
+class ClaudeEngine : public Engine {
+public:
+	std::string id() const override { return "claude"; }
+	std::string name() const override { return "Claude Code"; }
+	bool available() const override;
+	std::unique_ptr<EngineSession> new_session() override;
+	const HistoryProvider& history() const override { return history_; }
+	const ConfigProvider& config() const override { return config_; }
+	Integration& integration() override { return integration_; }
+
+private:
+	ClaudeHistory history_;
+	ClaudeConfig config_;
+	ClaudeIntegration integration_;
+};
+
+} // namespace ed::engine
