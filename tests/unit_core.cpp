@@ -1,6 +1,7 @@
 // Unit tests of src/core: key parsing and display, editor.toml, files, child processes, JSON,
 // and the pure models (git, Claude's stream-json protocol).
 // No window and no GPU: runs in CI on Windows, macOS and Linux.
+#include "fake_engine.hpp"
 #include "core/command_registry.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
@@ -1931,6 +1932,72 @@ void test_clips() {
 	CHECK(clips_file("h-1234").filename().string() == "h-1234.clips.json");
 }
 
+void test_engine_events() {
+	using namespace ed::claude;
+	using ed::engine::Event;
+	// an engine with its own wire format: typed events, mapped onto the same model
+	ed::test::FakeEngineSession fake;
+	Conversation c;
+	fake.on_events = [&](std::vector<Event> events) {
+		for (const Event& e : events) c.apply(e);
+	};
+	auto ev = [](Event::Kind kind) {
+		Event e;
+		e.kind = kind;
+		return e;
+	};
+	Event init = ev(Event::Kind::Init);
+	init.session_id = "s-1";
+	init.model = "fake-1";
+	fake.on_start.push_back(init);
+	std::vector<Event> turn;
+	Event tool = ev(Event::Kind::ToolStarted);
+	tool.id = "t1";
+	tool.name = "Read";
+	tool.json = ed::Json::object({ { "file_path", "/w/a.go" } });
+	turn.push_back(tool);
+	Event done = ev(Event::Kind::ToolFinished);
+	done.id = "t1";
+	done.text = "package a";
+	turn.push_back(done);
+	Event bg = ev(Event::Kind::TaskStarted);
+	bg.id = "task-1";
+	bg.tool_id = "a1";
+	bg.name = "Review";
+	bg.agent_type = "revi";
+	bg.background = true;
+	turn.push_back(bg);
+	Event text = ev(Event::Kind::Text);
+	text.id = "m1";
+	text.text = "Read it; Revi reviews in the background.";
+	turn.push_back(text);
+	Event result = ev(Event::Kind::TurnResult);
+	result.cost_usd = 0.01;
+	result.duration_ms = 1200;
+	turn.push_back(result);
+	fake.turns.push_back(turn);
+	CHECK(fake.start({}));
+	CHECK(c.info().session_id == "s-1");
+	c.add_user("read a.go", {});
+	fake.send("read a.go", {});
+	CHECK(fake.sent.size() == 1);
+	size_t tools = 0, texts = 0;
+	for (const Block& b : c.blocks()) {
+		if (b.kind == Block::Kind::Tool && b.tool_name == "Read" && b.state == Block::State::Done) ++tools;
+		if (b.kind == Block::Kind::Text && b.text.find("Revi reviews") != std::string::npos) ++texts;
+	}
+	CHECK(tools == 1 && texts == 1);
+	CHECK(c.activity().running() == 1);
+	CHECK(c.take_turn_finished());
+	// the background task ends with a report
+	Event end = ev(Event::Kind::TaskEnded);
+	end.id = "task-1";
+	end.tool_id = "a1";
+	end.text = "Approved.";
+	c.apply(end);
+	CHECK(c.activity().running() == 0);
+}
+
 void test_activity_launch_order() {
 	using namespace ed::claude;
 	// the order Claude Code sends for a background agent: call, level set, task_started, result, progress
@@ -2645,6 +2712,7 @@ int main() {
 	test_activity_no_phantom();
 	test_agent_summary();
 	test_activity_launch_order();
+	test_engine_events();
 	test_clips();
 	test_teammate_reports();
 	test_turns();
