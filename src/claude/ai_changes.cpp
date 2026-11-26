@@ -1,5 +1,6 @@
 #include "claude/ai_changes.hpp"
 
+#include "claude/claude_model.hpp"
 #include "core/files.hpp"
 
 #include <algorithm>
@@ -98,10 +99,16 @@ void AiChangeLog::apply_line(std::string_view text) {
 		for (const Json& item : content.items()) {
 			if (item["type"].as_string() != "tool_use") continue;
 			const std::string& name = item["name"].as_string();
-			if (name == "Bash") ran_commands_ = true;
+			if (name == "Bash") {
+				ran_commands_ = true;
+				for (std::string& dir : bash_dirs(item["input"]["command"].as_string())) {
+					if (std::find(command_dirs_.begin(), command_dirs_.end(), dir) == command_dirs_.end()) command_dirs_.push_back(std::move(dir));
+				}
+			}
 			const Json& input = item["input"];
 			std::string path = input["file_path"].as_string();
 			if (path.empty()) path = input["notebook_path"].as_string();
+			if (name == "Bash") path = input["command"].as_string(); // a command: its text (for its output, below)
 			tools_[item["id"].as_string()] = Pending{ name, std::move(path) };
 		}
 	} else if (type == "user") {
@@ -109,6 +116,26 @@ void AiChangeLog::apply_line(std::string_view text) {
 		if (!result->is_object()) result = &line["tool_use_result"];
 		for (const Json& item : content.items()) {
 			if (item["type"].as_string() != "tool_result" || item["is_error"].as_bool()) continue;
+			// a command's output: the worktrees it made or went to (git-wt, git worktree add)
+			// only a command that makes a worktree: a listing (git worktree list) names worktrees it never worked in
+			if (const auto t = tools_.find(item["tool_use_id"].as_string()); t != tools_.end() && t->second.name == "Bash" &&
+				(t->second.path.find("worktree add") != std::string::npos ||
+					(t->second.path.find("git-wt") != std::string::npos &&
+						(t->second.path.find("--create") != std::string::npos || t->second.path.find(" -c ") != std::string::npos ||
+							t->second.path.find(" new") != std::string::npos || t->second.path.find(" add") != std::string::npos)))) {
+				std::string text = result->is_object() ? (*result)["stdout"].as_string() : std::string();
+				if (text.empty()) {
+					const Json& c = item["content"];
+					if (c.is_string()) text = c.as_string();
+					else for (const Json& part : c.items()) text += part["text"].as_string() + "\n";
+				}
+				if (text.size() < 64 * 1024 && (text.find("worktree") != std::string::npos || text.find("Worktree") != std::string::npos)) {
+					for (std::string& p : claude::printed_paths(text)) {
+						if (printed_paths_.size() < 200 && std::find(printed_paths_.begin(), printed_paths_.end(), p) == printed_paths_.end())
+							printed_paths_.push_back(std::move(p));
+					}
+				}
+			}
 			apply_result(line, *result, item["tool_use_id"].as_string());
 		}
 	}
@@ -124,6 +151,9 @@ void AiChangeLog::apply_result(const Json& line, const Json& result, const std::
 	if (path.empty()) path = result["notebook_path"].as_string();
 	if (path.empty()) path = tool.path;
 	if (path.empty()) return;
+#ifdef _WIN32
+	path = files::windows_path(path); // the same file however the tool wrote it
+#endif
 	path = files::generic(fs::path(path));
 
 	AiStep step;

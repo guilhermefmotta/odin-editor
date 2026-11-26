@@ -232,6 +232,8 @@ private:
 	std::shared_ptr<AiState> ai_; // the transcript's log, read on workers (one refresh at a time)
 	std::vector<AiRow> ai_rows_;
 	bool ai_commands_ = false, ai_refreshing_ = false, ai_again_ = false;
+	// what the session's agents touched (their edits, their commands' folders): the places GIT CHANGES looks at too
+	std::vector<std::string> ai_touched_files_, ai_touched_dirs_;
 	int ai_generation_ = 0;
 	Rid ai_files_ = R_INVALID_ID, ai_count_ = R_INVALID_ID, ai_stats_ = R_INVALID_ID, ai_note_ = R_INVALID_ID;
 	Rid ai_body_ = R_INVALID_ID, git_body_ = R_INVALID_ID, ai_toggle_label_ = R_INVALID_ID, git_toggle_label_ = R_INVALID_ID;

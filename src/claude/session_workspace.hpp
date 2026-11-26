@@ -12,6 +12,8 @@
 // "Back to Project" returns to the last one.
 #pragma once
 
+#include <optional>
+
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -47,6 +49,15 @@ bool save_removed(std::string_view session_key, const std::vector<fs::path>& rem
 // in a folder of the editor's choosing (tests)
 std::vector<fs::path> load_removed_from(const fs::path& file);
 bool save_removed_to(const fs::path& file, const std::vector<fs::path>& removed);
+
+// The places the editor added by itself (the session worked there), as opposed to the ones the
+// user added; nullopt when the session has no such list yet (written before it existed).
+std::optional<std::vector<fs::path>> load_auto(std::string_view session_key);
+bool save_auto(std::string_view session_key, const std::vector<fs::path>& added);
+// Of a session's saved places, the ones it starts with again: those the user added (not in
+// `auto_added`). Places added by the editor come back only when the session works there again;
+// with no list (an older session), none of the saved places is known to be the user's.
+std::vector<fs::path> kept_saved_places(const std::vector<fs::path>& saved, const std::optional<std::vector<fs::path>>& auto_added);
 
 // What the editor shows when it starts: arguments (a folder, files, a .ced-workspace)
 // open project mode at once; without any, the session picker (the start screen).

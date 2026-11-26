@@ -1124,6 +1124,12 @@ void AgentView::refresh_changes() {
 		touched.push_back({ p, false });
 	}
 	for (const std::string& dir : session_->conversation().touched_dirs()) touched.push_back({ normalize_tool_path(dir, cwd, home), true });
+	// what its agents (subagents, background ones) edited and where their commands ran
+	for (const std::string& path : ai_touched_files_) {
+		const fs::path p = normalize_tool_path(path, cwd, home);
+		if ((*edits).emplace(files::generic(p), 1).second) touched.push_back({ p, false });
+	}
+	for (const std::string& dir : ai_touched_dirs_) touched.push_back({ normalize_tool_path(dir, cwd, home), true });
 	std::weak_ptr<bool> alive = alive_;
 	auto cache = toplevels_;
 	const std::vector<std::string> candidates = app_.config().review_base_branches;
@@ -1304,6 +1310,9 @@ void AgentView::refresh_changes() {
 				groups_ = std::move(*groups);
 				update_link_roots();
 				update_files();
+				// AI CHANGES names its files by the places just found
+				for (AiRow& r : ai_rows_) r.shown = shown_path(fs::path(r.path));
+				update_ai();
 				update_tab_title();
 				if (host_.groups_changed) host_.groups_changed(key_); // the sidebar's WORKING ON tree
 			}
@@ -2106,7 +2115,7 @@ namespace {
 
 std::optional<std::string> read_disk(const fs::path& path) {
 	std::error_code error;
-	if (!fs::is_regular_file(path, error)) return std::nullopt;
+	if (!fs::is_regular_file(files::os_path(path), error)) return std::nullopt; // long Windows paths too
 	std::string text;
 	if (!files::read(path, text)) return std::nullopt;
 	return text;
@@ -2175,12 +2184,18 @@ fs::path AgentView::transcript_path() const {
 }
 
 std::string AgentView::shown_path(const fs::path& path) const {
+	// relative_to gives the path back whole when it is not below the root: not "inside" then
+	const std::string whole = files::generic(path);
 	auto inside = [&](const fs::path& root) -> std::string {
 		if (root.empty()) return {};
 		const std::string rel = files::relative_to(path, root);
-		return rel.empty() || rel.starts_with("..") ? std::string() : rel;
+		return rel.empty() || rel == whole || rel.starts_with("..") ? std::string() : rel;
 	};
 	if (std::string rel = inside(session_->cwd()); !rel.empty()) return rel;
+	// the places the session works in (a worktree out of its folder): "<place>/<path>"
+	for (const ChangeGroup& g : groups_) {
+		if (std::string rel = inside(g.root); !rel.empty()) return g.root.filename().string() + "/" + rel;
+	}
 	for (const fs::path& root : workspace_root_paths()) {
 		if (std::string rel = inside(root); !rel.empty()) return root.filename().string() + "/" + rel;
 	}
@@ -2207,6 +2222,7 @@ void AgentView::refresh_ai() {
 	run_async([this, alive, state, transcript, generation, key] {
 		profile::Scope time("changes.ai (worker)");
 		auto rows = std::make_shared<std::vector<AiRow>>();
+		auto dirs = std::make_shared<std::vector<std::string>>();
 		bool commands = false;
 		{
 			std::lock_guard lock(state->mutex);
@@ -2217,6 +2233,20 @@ void AgentView::refresh_ai() {
 			}
 			state->log.read_session(transcript);
 			commands = state->log.ran_commands();
+			*dirs = state->log.command_dirs();
+			// worktrees the commands printed (git-wt switch --create, git worktree add): only real
+			// linked worktrees (a .git file at their root), so a listing of paths adds nothing
+			for (const std::string& printed : state->log.printed_paths()) {
+#ifdef _WIN32
+				const fs::path p(files::windows_path(printed));
+#else
+				const fs::path p(printed.starts_with("~/") ? (files::home() / printed.substr(2)).string() : printed);
+#endif
+				std::error_code error;
+				if (fs::is_regular_file(files::os_path(p / ".git"), error) &&
+					std::find(dirs->begin(), dirs->end(), files::generic(p)) == dirs->end())
+					dirs->push_back(files::generic(p));
+			}
 			for (const AiFile& f : state->log.files()) {
 				AiRow row;
 				row.path = f.path;
@@ -2253,7 +2283,7 @@ void AgentView::refresh_ai() {
 				rows->push_back(std::move(row));
 			}
 		}
-		post_ui([this, alive, rows, commands, generation] {
+		post_ui([this, alive, rows, dirs, commands, generation] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			ai_refreshing_ = false;
@@ -2262,6 +2292,15 @@ void AgentView::refresh_ai() {
 				for (AiRow& r : ai_rows_) r.shown = shown_path(fs::path(r.path));
 				ai_commands_ = commands;
 				update_ai();
+				// the agents' edits and folders (a worktree a subagent worked in) are the session's
+				// places too: GIT CHANGES and PLACES follow when new ones appear
+				std::vector<std::string> files;
+				for (const AiRow& r : ai_rows_) files.push_back(r.path);
+				if (files != ai_touched_files_ || *dirs != ai_touched_dirs_) {
+					ai_touched_files_ = std::move(files);
+					ai_touched_dirs_ = std::move(*dirs);
+					refresh_changes();
+				}
 			}
 			if (std::exchange(ai_again_, false)) refresh_ai();
 		});
@@ -2378,10 +2417,20 @@ void AgentView::update_ai() {
 }
 
 int AgentView::on_ai_row_event(Rid, const REvent* event, void* user_data) {
-	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_RIGHT) return R_FALSE;
+	if (event->type != R_EVENT_MOUSE_DOWN) return R_FALSE;
 	auto* b = static_cast<Binding*>(user_data);
 	AgentView* self = b->self;
 	const std::string path = b->path;
+	// a double click opens the file itself (a single one shows its diff)
+	if (event->button == R_MOUSE_LEFT && event->clicks == 2) {
+		post_ui([self, path] {
+			std::error_code error;
+			if (fs::exists(files::os_path(fs::path(path)), error)) self->app_.docs().open(fs::path(path));
+			else self->app_.status("{} is not on disk.", path);
+		});
+		return R_TRUE;
+	}
+	if (event->button != R_MOUSE_RIGHT) return R_FALSE;
 	const float x = event->x, y = event->y;
 	post_ui([self, path, x, y] { self->open_ai_menu(path, x, y); });
 	return R_TRUE;

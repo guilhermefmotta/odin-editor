@@ -650,7 +650,8 @@ fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const f
 	while (!p.empty() && (p.back() == ' ' || p.back() == '\r' || p.back() == '\n')) p.pop_back();
 	if (p.empty()) return {};
 #ifdef _WIN32
-	std::replace(p.begin(), p.end(), '\\', '/');
+	// Git Bash's /c/..., WSL's /mnt/c/..., \\?\C:\..., backslashes: one form
+	p = files::windows_path(p);
 #else
 	// a Windows path written by a session on another machine keeps its letters; '\' is no separator here
 #endif
@@ -660,6 +661,29 @@ fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const f
 	else out = fs::path(p);
 	if (out.is_relative()) out = cwd / out;
 	return out.lexically_normal();
+}
+
+std::vector<std::string> printed_paths(std::string_view output) {
+	std::vector<std::string> out;
+	auto starts_path = [&](size_t i) {
+		const std::string_view r = output.substr(i);
+		if (r.size() >= 3 && std::isalpha(static_cast<unsigned char>(r[0])) && r[1] == ':' && (r[2] == '/' || r[2] == '\\')) return true;
+		if (r.size() >= 3 && r[0] == '/' && std::isalpha(static_cast<unsigned char>(r[1])) && r[2] == '/') return true; // /c/x
+		return r.starts_with("/Users/") || r.starts_with("/home/") || r.starts_with("/mnt/") || r.starts_with("~/");
+	};
+	auto stop = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\'' || c == '"' || c == '`' || c == ',' || c == ';' || c == '(' || c == ')'; };
+	for (size_t i = 0; i < output.size() && out.size() < 200; ++i) {
+		// a path starts at the beginning or after a separator
+		if (i > 0 && !stop(output[i - 1]) && output[i - 1] != '=' && output[i - 1] != ':') continue;
+		if (!starts_path(i)) continue;
+		size_t end = i;
+		while (end < output.size() && !stop(output[end])) ++end;
+		std::string p(output.substr(i, end - i));
+		while (!p.empty() && (p.back() == '.' || p.back() == ':' || p.back() == '/' || p.back() == '\\')) p.pop_back();
+		if (p.size() > 3 && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(std::move(p));
+		i = end;
+	}
+	return out;
 }
 
 std::vector<std::string> bash_dirs(std::string_view command) {
@@ -696,23 +720,56 @@ std::vector<std::string> bash_dirs(std::string_view command) {
 		if (d.empty() || d == "-" || d.starts_with("$")) return; // cd -, cd "$X": unknown
 		if (std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
 	};
+	auto separator = [](const std::string& w) { return w == ";" || w == "&" || w == "|" || w == "(" || w == ")"; };
+	// git commands that change a checkout: work there (a look — status, log, diff, grep… — is not)
+	static const char* const kChanges[] = { "commit", "add", "checkout", "switch", "merge", "rebase", "stash", "cherry-pick", "revert",
+		"reset", "restore", "rm", "mv", "pull", "push", "am", "apply", "tag" };
+	auto changes = [&](const std::string& w) { return std::any_of(std::begin(kChanges), std::end(kChanges), [&](const char* c) { return w == c; }); };
+	// the git subcommand at words[i] == "git": its index (after -C x / -c k=v / --flags), and whether it names a folder (-C)
+	auto subcommand = [&](size_t i, std::string* folder) {
+		size_t k = i + 1;
+		while (k < words.size() && words[k].starts_with("-")) {
+			if ((words[k] == "-C" || words[k] == "-c") && k + 1 < words.size()) {
+				if (words[k] == "-C" && folder) *folder = words[k + 1];
+				k += 2;
+			} else ++k;
+		}
+		return k;
+	};
 	for (size_t i = 0; i + 1 < words.size(); ++i) {
-		if (words[i] == "cd" || words[i] == "pushd") add(words[i + 1]);
-		else if (words[i] == "git") {
-			for (size_t j = i + 1; j + 1 < words.size() && words[j].starts_with("-"); ++j) {
-				if (words[j] == "-C") {
-					// a look (git -C x status / log / diff...) is no work there: only commands that change it
-					static const char* const kReads[] = { "status", "log", "diff", "show", "rev-parse", "ls-files", "branch", "remote",
-						"config", "describe", "blame", "grep", "shortlog", "reflog", "cat-file", "for-each-ref", "rev-list", "fetch",
-						"ls-remote", "merge-base", "name-rev", "show-ref", "symbolic-ref", "help", "version" };
-					size_t sub = j + 2;
-					while (sub < words.size() && words[sub].starts_with("-")) sub += (words[sub] == "-C" || words[sub] == "-c") ? 2 : 1;
-					const bool read = sub < words.size() &&
-						std::any_of(std::begin(kReads), std::end(kReads), [&](const char* r) { return words[sub] == r; });
-					if (!read) add(words[j + 1]);
+		if (words[i] == "cd" || words[i] == "pushd" || words[i] == "Set-Location" || words[i] == "Push-Location" || words[i] == "sl") {
+			size_t k = i + 1;
+			if (k + 1 < words.size() && (words[k] == "-Path" || words[k] == "-LiteralPath")) ++k; // PowerShell
+			// going somewhere counts only when a git command that changes it follows there (not cd + reads)
+			for (size_t j = k + 1; j < words.size(); ++j) {
+				if (words[j] == "cd" || words[j] == "pushd" || words[j] == "Set-Location" || words[j] == "sl") break; // went elsewhere
+				if (words[j] != "git") continue;
+				std::string folder;
+				const size_t sub = subcommand(j, &folder);
+				if (folder.empty() && sub < words.size() && (changes(words[sub]) || (words[sub] == "worktree" && sub + 1 < words.size() && words[sub + 1] == "add"))) {
+					add(words[k]);
 					break;
 				}
 			}
+		} else if (words[i] == "git") {
+			std::string folder;
+			const size_t k = subcommand(i, &folder);
+			if (k >= words.size()) continue;
+			// git [-C x] worktree add [options] <path>: a worktree the session makes
+			if (words[k] == "worktree" && k + 1 < words.size() && words[k + 1] == "add") {
+				for (size_t m = k + 2; m < words.size() && !separator(words[m]); ++m) {
+					if (words[m] == "-b" || words[m] == "-B" || words[m] == "--reason") {
+						++m;
+						continue;
+					}
+					if (words[m].starts_with("-")) continue;
+					add(words[m]);
+					break;
+				}
+				continue;
+			}
+			// git -C x <a command that changes it>
+			if (!folder.empty() && changes(words[k])) add(folder);
 		}
 	}
 	return dirs;

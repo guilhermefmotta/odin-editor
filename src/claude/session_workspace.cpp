@@ -98,6 +98,27 @@ std::vector<fs::path> load_removed(std::string_view session_key) {
 	return load_removed_from(session_workspaces_dir() / (safe_name(session_key) + ".removed"));
 }
 
+std::optional<std::vector<fs::path>> load_auto(std::string_view session_key) {
+	const fs::path file = session_workspaces_dir() / (safe_name(session_key) + ".auto");
+	std::error_code error;
+	if (!fs::exists(file, error)) return std::nullopt;
+	return load_removed_from(file); // the same format: one path a line
+}
+
+bool save_auto(std::string_view session_key, const std::vector<fs::path>& added) {
+	return save_removed_to(session_workspaces_dir() / (safe_name(session_key) + ".auto"), added);
+}
+
+std::vector<fs::path> kept_saved_places(const std::vector<fs::path>& saved, const std::optional<std::vector<fs::path>>& auto_added) {
+	std::vector<fs::path> out;
+	if (!auto_added) return out;
+	for (const fs::path& p : saved) {
+		const bool by_editor = std::any_of(auto_added->begin(), auto_added->end(), [&](const fs::path& a) { return files::same_path(a, p); });
+		if (!by_editor) out.push_back(p);
+	}
+	return out;
+}
+
 bool save_removed(std::string_view session_key, const std::vector<fs::path>& removed) {
 	return save_removed_to(session_workspaces_dir() / (safe_name(session_key) + ".removed"), removed);
 }

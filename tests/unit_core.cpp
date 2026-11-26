@@ -573,7 +573,11 @@ void test_claude_layout() {
 	CHECK(normalize_tool_path("src/x.c", cwd, home) == ed::fs::path("/home/me/repo/src/x.c"));
 	CHECK(normalize_tool_path("../other/y.c", cwd, home) == ed::fs::path("/home/me/other/y.c"));
 	const auto dirs = bash_dirs("W=~/worktrees/fin/CLOUD-1; cd \"$W\" && git -C ~/worktrees/fin/CLOUD-1 commit -m x; cd /tmp/x && pushd 'a b'");
-	CHECK(dirs.size() == 3 && dirs[0] == "~/worktrees/fin/CLOUD-1" && dirs[1] == "/tmp/x" && dirs[2] == "a b");
+	// only where it works: git -C x commit; a cd followed by nothing that changes it is no work there
+	CHECK(dirs.size() == 1 && dirs[0] == "~/worktrees/fin/CLOUD-1");
+	CHECK(bash_dirs("cd ~/dev/custom_editor && grep -rn foo src | head; ls ~/dev/other").empty());
+	CHECK(bash_dirs("cd ~/dev/api && git add -A && git commit -m x").size() == 1);
+	CHECK(bash_dirs("cd ~/dev/api && git -C ~/dev/web status").empty());
 	// a look in another repository is no work there
 	CHECK(bash_dirs("git -C ~/dev/other status --short | head -3; git -C ~/dev/other -c color.ui=never log -1").empty());
 
@@ -1293,6 +1297,78 @@ ed::Json ai_patch(int old_start, int old_lines, int new_start, int new_lines, st
 	ed::Json patch = ed::Json::array();
 	patch.push(std::move(hunk));
 	return patch;
+}
+
+// Windows sessions: paths written every way, CRLF files, worktrees made by the user's orchestrator
+void test_windows_worktrees(const ed::fs::path& dir) {
+	using namespace ed::claude;
+	using ed::files::windows_path;
+	CHECK(windows_path("/c/Users/g/worktrees/x") == "C:/Users/g/worktrees/x");
+	CHECK(windows_path("/mnt/d/src") == "D:/src");
+	CHECK(windows_path("/cygdrive/c/a") == "C:/a");
+	CHECK(windows_path("\\\\?\\C:\\Users\\g\\x.java") == "C:/Users/g/x.java");
+	CHECK(windows_path("c:\\Users\\g") == "C:/Users/g");
+	CHECK(windows_path("/c") == "C:/");
+	CHECK(windows_path("/usr/bin") == "/usr/bin");   // not a drive
+	CHECK(windows_path("/cache/x") == "/cache/x");   // a word, not a drive letter
+	// commands: worktrees made, folders gone to (Git Bash and PowerShell)
+	auto has = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+	const auto d1 = bash_dirs("git -C /c/Users/g/dev/api worktree add -b fix/CLOUD-1 /c/Users/g/worktrees/api/CLOUD-1-backend origin/develop");
+	CHECK(has(d1, "/c/Users/g/worktrees/api/CLOUD-1-backend"));
+	const auto d2 = bash_dirs("Set-Location -Path 'C:\\Users\\g\\worktrees\\api\\x'; git commit -am fix");
+	CHECK(has(d2, "C:\\Users\\g\\worktrees\\api\\x"));
+	CHECK(bash_dirs("Set-Location C:\\Users\\g\\dev\\other; mvn test").empty()); // a build is no git work there
+	const auto d3 = bash_dirs("git worktree add ../wt/y && cd ../wt/y");
+	CHECK(has(d3, "../wt/y"));
+	// what a command printed: git-wt's path, git worktree add's line
+	const auto p1 = printed_paths("Created worktree 'fix/CLOUD-1' at C:/Users/g/worktrees/api/CLOUD-1-backend.\nswitched");
+	CHECK(has(p1, "C:/Users/g/worktrees/api/CLOUD-1-backend"));
+	const auto p2 = printed_paths("Preparing worktree (new branch 'x') at '/c/Users/g/worktrees/api/x'");
+	CHECK(has(p2, "/c/Users/g/worktrees/api/x"));
+	// CRLF files, hunks without '\r', no originalFile: undone from the file on disk
+	AiChangeLog log;
+	log.apply_line(ai_use("w1", "Edit", "C:/w/A.java"));
+	log.apply_line(ai_result("w1", "2026-01-01T00:00:01Z", ed::Json::object({ { "filePath", "C:/w/A.java" }, { "originalFile", nullptr },
+		{ "structuredPatch", ai_patch(2, 1, 2, 2, { " class A {", "+  int x;", " }" }) } })));
+	const AiBaseline crlf = ai_baseline(log.files()[0], std::string("class A {\r\n  int x;\r\n}\r\n"));
+	CHECK(crlf.known);
+	CHECK(crlf.known && crlf.text.find("int x") == std::string::npos);
+	// a Bash result naming a worktree: kept as a candidate
+	{
+		// the command's text rides in the Bash call's input
+		ed::Json input = ed::Json::object({ { "command", "git-wt switch --create fix/z" } });
+		ed::Json item = ed::Json::object({ { "type", "tool_use" }, { "id", "w2" }, { "name", "Bash" }, { "input", std::move(input) } });
+		ed::Json content = ed::Json::array();
+		content.push(std::move(item));
+		log.apply_line(ed::Json::object({ { "type", "assistant" }, { "message", ed::Json::object({ { "content", std::move(content) } }) } }).dump());
+	}
+	log.apply_line(ai_result("w2", "2026-01-01T00:00:02Z", ed::Json::object({ { "stdout", "Created worktree at /c/Users/g/worktrees/api/z" } })));
+	CHECK(has(log.printed_paths(), "/c/Users/g/worktrees/api/z"));
+	// a listing names worktrees it never worked in: not kept
+	{
+		ed::Json input = ed::Json::object({ { "command", "git worktree list" } });
+		ed::Json item = ed::Json::object({ { "type", "tool_use" }, { "id", "w3" }, { "name", "Bash" }, { "input", std::move(input) } });
+		ed::Json content = ed::Json::array();
+		content.push(std::move(item));
+		log.apply_line(ed::Json::object({ { "type", "assistant" }, { "message", ed::Json::object({ { "content", std::move(content) } }) } }).dump());
+	}
+	log.apply_line(ai_result("w3", "2026-01-01T00:00:03Z", ed::Json::object({ { "stdout", "/c/Users/g/worktrees/api/other  abc [x] worktree" } })));
+	CHECK(!has(log.printed_paths(), "/c/Users/g/worktrees/api/other"));
+	// saved places: the user's stay; the editor's come back only by work; an older session keeps none
+	using ed::claude::kept_saved_places;
+	const std::vector<ed::fs::path> saved = { "/d/api", "/d/custom_editor", "/w/wt" };
+	const auto kept = kept_saved_places(saved, std::vector<ed::fs::path>{ "/d/custom_editor", "/w/wt" });
+	CHECK(kept.size() == 1 && kept[0] == ed::fs::path("/d/api"));
+	CHECK(kept_saved_places(saved, std::nullopt).empty());
+	// a linked worktree (its .git is a file) is a place of its own
+	const ed::fs::path repo = dir / "wt_repo", wt = dir / "wt_trees" / "CLOUD-2-backend";
+	ed::fs::create_directories(repo);
+	git_in(repo, { "init", "-q" });
+	commit_line(repo, "a.txt", "one");
+	git_in(repo, { "worktree", "add", "-q", "-b", "fix/CLOUD-2", wt.string() });
+	CHECK(ed::fs::is_regular_file(wt / ".git"));
+	const ed::fs::path placed = place_of_dir(wt, dir / "nohome");
+	CHECK(!placed.empty() && ed::fs::equivalent(placed, wt)); // (a temp folder may be a symlink: /var -> /private/var)
 }
 
 void test_ai_changes() {
@@ -2561,6 +2637,7 @@ int main() {
 	test_session_workspace(dir);
 	test_toml_edit();
 	test_ai_changes();
+	test_windows_worktrees(dir);
 	test_activity();
 	test_chat_time();
 	test_activity_no_duplicate();

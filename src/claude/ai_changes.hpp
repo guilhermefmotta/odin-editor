@@ -63,6 +63,10 @@ public:
 	const std::vector<AiFile>& files() const { return files_; }
 	// the session ran shell commands (they may have changed files no tool result names)
 	bool ran_commands() const { return ran_commands_; }
+	// the folders the session's and its agents' shell commands worked in (cd x, git -C x ...), as written
+	const std::vector<std::string>& command_dirs() const { return command_dirs_; }
+	// absolute paths the commands printed (worktree candidates: the caller keeps real worktrees)
+	const std::vector<std::string>& printed_paths() const { return printed_paths_; }
 
 private:
 	void apply_result(const Json& line, const Json& result, const std::string& tool_id);
@@ -77,6 +81,8 @@ private:
 	std::unordered_map<std::string, uintmax_t> offsets_; // transcript -> bytes read
 	std::unordered_map<std::string, std::string> partial_; // transcript -> an unfinished last line
 	bool ran_commands_ = false;
+	std::vector<std::string> command_dirs_;
+	std::vector<std::string> printed_paths_;
 	uint64_t sequence_ = 0; // lines without a timestamp (the live stream) keep their order
 };
 

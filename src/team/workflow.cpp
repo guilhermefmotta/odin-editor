@@ -368,7 +368,9 @@ std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view ro
 		"Where the CLAUDE.md is silent, act as the main Claude Code session normally would.\n\n"
 		"The editor shows the user what you and the agents do. Its MCP tools (server \"custom-editor\") are there when they "
 		"help and the CLAUDE.md does not say otherwise: editor_state, open_file, show_diff, mark_for_review, set_status, "
-		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, remember.\n",
+		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, remember.\n"
+		"When you create or start working in a git worktree or another repository outside the session folder, call the "
+		"editor's add_place with its path (the editor shows it to the user).\n",
 		maestro.emoji, maestro.name);
 	if (!roster.empty()) out += "\nFor reference, the agents and skills the user has (their CLAUDE.md says how to use them):\n" + std::string(roster);
 	return out;

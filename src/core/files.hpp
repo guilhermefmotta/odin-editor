@@ -24,6 +24,14 @@ fs::path executable_path();
 fs::path config_dir();
 // '/' separators on every platform
 std::string generic(const fs::path& path);
+// A Windows path written any way a tool may write it, as "C:/dir/file": Git Bash's "/c/dir",
+// WSL's "/mnt/c/dir", Cygwin's "/cygdrive/c/dir", "\\?\C:\dir", backslashes, a lower-case
+// drive letter. Other text comes back with only its backslashes turned to '/'. Pure text: the
+// callers apply it where paths are Windows paths (a Windows build).
+std::string windows_path(std::string_view path);
+// The path to give the OS on Windows: long absolute paths get the "\\?\" prefix that lifts the
+// 260-character limit (elsewhere: the path itself).
+fs::path os_path(const fs::path& path);
 // path relative to root ('/' separators), or the whole path when outside it
 std::string relative_to(const fs::path& path, const fs::path& root);
 std::string name_of(std::string_view path);

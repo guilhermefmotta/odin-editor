@@ -46,7 +46,7 @@ std::vector<fs::directory_entry> list(const fs::path& folder) {
 }
 
 bool read(const fs::path& path, std::string& out) {
-	std::ifstream file(path, std::ios::binary);
+	std::ifstream file(os_path(path), std::ios::binary);
 	if (!file) return false;
 	file.seekg(0, std::ios::end);
 	const auto size = file.tellg();
@@ -81,7 +81,12 @@ bool write(const fs::path& path, std::string_view data) {
 }
 
 fs::path home() {
+#ifdef _WIN32
+	// Git Bash sets HOME as "/c/Users/me"
+	if (const char* h = std::getenv("HOME"); h && *h) return fs::path(windows_path(h));
+#else
 	if (const char* h = std::getenv("HOME"); h && *h) return h;
+#endif
 #ifdef _WIN32
 	if (const char* h = std::getenv("USERPROFILE"); h && *h) return h;
 #endif
@@ -126,6 +131,39 @@ fs::path config_dir() {
 }
 
 std::string generic(const fs::path& path) { return path.generic_string(); }
+
+std::string windows_path(std::string_view path) {
+	std::string p(path);
+	std::replace(p.begin(), p.end(), '\\', '/');
+	// "\\?\C:\x" and "\\?\UNC\server\share" (now "//?/...")
+	if (p.starts_with("//?/UNC/")) p = "//" + p.substr(8);
+	else if (p.starts_with("//?/") || p.starts_with("//./")) p = p.substr(4);
+	auto drive = [](char c) { return std::isalpha(static_cast<unsigned char>(c)) != 0; };
+	// "/c/x" (Git Bash, MSYS), "/mnt/c/x" (WSL), "/cygdrive/c/x"
+	for (const std::string_view prefix : { std::string_view("/mnt/"), std::string_view("/cygdrive/"), std::string_view("/") }) {
+		if (!p.starts_with(prefix) || p.size() < prefix.size() + 1) continue;
+		const char letter = p[prefix.size()];
+		const bool ends = p.size() == prefix.size() + 1 || p[prefix.size() + 1] == '/';
+		if (!drive(letter) || !ends) continue;
+		p = std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(letter)))) + ":" +
+			(p.size() > prefix.size() + 1 ? p.substr(prefix.size() + 1) : std::string("/"));
+		return p;
+	}
+	if (p.size() >= 2 && drive(p[0]) && p[1] == ':') p[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(p[0])));
+	return p;
+}
+
+fs::path os_path(const fs::path& path) {
+#ifdef _WIN32
+	const std::wstring w = path.wstring();
+	if (w.size() < 240 || w.starts_with(L"\\\\?\\") || !path.is_absolute()) return path;
+	std::wstring out = path.lexically_normal().make_preferred().wstring();
+	if (out.starts_with(L"\\\\")) return fs::path(L"\\\\?\\UNC\\" + out.substr(2));
+	return fs::path(L"\\\\?\\" + out);
+#else
+	return path;
+#endif
+}
 
 std::string relative_to(const fs::path& path, const fs::path& root) {
 	if (root.empty()) return generic(path);

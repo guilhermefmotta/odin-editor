@@ -143,6 +143,10 @@ fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const f
 // the folders a shell command moves to or runs git in: `cd X`, `pushd X`, `git -C X`
 // (quotes removed, in order, duplicates kept out)
 std::vector<std::string> bash_dirs(std::string_view command);
+// Absolute paths a command printed (git-wt's "created worktree at <path>", git worktree add's
+// "Preparing worktree ... '<path>'", a listing): C:/x, C:\\x, /c/x, /home/x, /Users/x, ~/x, quotes
+// and trailing punctuation stripped. Candidates only: the caller keeps the ones that are worktrees.
+std::vector<std::string> printed_paths(std::string_view output);
 
 // Places a session touched, grouped by the repository they are in (a worktree
 // is a repository of its own here): root empty = outside any repository.

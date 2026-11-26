@@ -1315,7 +1315,14 @@ void ClaudeSessions::switch_to_session(const std::string& key, bool start) {
 		}
 	}
 	const fs::path file = claude::session_workspace_file(key);
-	if (const auto saved = WorkspaceFile::load(file)) touched.insert(touched.end(), saved->folders.begin(), saved->folders.end());
+	// the saved places the user added; those the editor added come back when the session works there
+	// (its changes, read again, add them); an older session's list is rebuilt that way once
+	const std::optional<std::vector<fs::path>> auto_added = claude::load_auto(key);
+	if (const auto saved = WorkspaceFile::load(file)) {
+		const std::vector<fs::path> kept = claude::kept_saved_places(saved->folders, auto_added);
+		touched.insert(touched.end(), kept.begin(), kept.end());
+	}
+	if (!auto_added) claude::save_auto(key, {});
 	const std::vector<fs::path> removed = claude::load_removed(key);
 	const int generation = ++switch_generation_;
 	const fs::path home = files::home();
@@ -1379,6 +1386,14 @@ void ClaudeSessions::auto_add_places() {
 	adding_places_ = true;
 	const size_t added = app_.workspace().add_folders(join);
 	adding_places_ = false;
+	// remembered as the editor's: they leave the session when it no longer works there
+	if (added) {
+		std::vector<fs::path> list = claude::load_auto(context_key_).value_or(std::vector<fs::path>{});
+		for (const fs::path& p : join) {
+			if (std::none_of(list.begin(), list.end(), [&](const fs::path& a) { return files::same_path(a, p); })) list.push_back(p);
+		}
+		claude::save_auto(context_key_, list);
+	}
 	if (added) app_.status("Session: {} new place{} joined the explorer ({}).", added, added == 1 ? "" : "s", join.front().filename().string());
 }
 
