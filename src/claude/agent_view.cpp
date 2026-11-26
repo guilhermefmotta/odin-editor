@@ -2478,7 +2478,7 @@ void AgentView::on_ai_menu_item(Rid item, void* user_data) {
 }
 
 void AgentView::show_ai_diff(const std::string& path) {
-	const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return r.path == path; });
+	const auto it = std::find_if(ai_rows_.begin(), ai_rows_.end(), [&](const AiRow& r) { return files::same_path(fs::path(r.path), fs::path(path)); });
 	// asked for a review without a change by Claude: the file itself
 	if (!ai_ || it == ai_rows_.end()) {
 		if (fs::exists(fs::path(path))) app_.docs().open(fs::path(path));
@@ -2496,7 +2496,8 @@ void AgentView::show_ai_diff(const std::string& path) {
 		{
 			std::lock_guard lock(state->mutex);
 			for (const AiFile& f : state->log.files()) {
-				if (f.path != path) continue;
+				// the same file however its path was written (C:/ c:\ /c/ on Windows)
+				if (f.path != path && !files::same_path(fs::path(f.path), fs::path(path))) continue;
 				const std::optional<std::string> disk = read_disk(fs::path(path));
 				const AiBaseline base = ai_baseline(f, disk);
 				*text = base.known ? baseline_diff(session, path, base, disk.has_value(), shown, false) : std::string();
@@ -2505,11 +2506,13 @@ void AgentView::show_ai_diff(const std::string& path) {
 			}
 		}
 		const fs::path dir = fs::path(path).parent_path();
-		post_ui([this, alive, text, key, title, dir] {
+		post_ui([this, alive, text, key, title, dir, path] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (text->empty()) {
-				app_.status("Back as it was when the session started.");
+				// never a click that does nothing: say why, and offer the file itself
+				app_.toast().show(Toast::Kind::Info, "No diff to show: the file is as it was when the session started, or its start is unknown.",
+					"Open file", [this, path] { app_.docs().open(fs::path(path)); });
 				return;
 			}
 			app_.git().diffs().show(key, title, *text, dir);
