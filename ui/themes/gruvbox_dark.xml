@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Gruvbox Dark (medium contrast, morhetz/gruvbox palette): warm retro tones, yellow accent.
+-->
+<Theme Name="GruvboxDark" Look="RavenDark" Dark="true" Accent="#FABD2F" Material="Solid"
+	Wallpaper="#1D2021,#282828,#32302F">
+	<Colors
+		Window="#282828" Panel="#32302F" Border="#FFFFFF14" Text="#EBDBB2"
+		TextDisabled="#7C6F64" TextPlaceholder="#928374"
+		Accent="#FABD2F" AccentHovered="#FCD575" AccentPressed="#D79921" AccentText="#282828"
+		Control="#FFFFFF08" ControlHovered="#FFFFFF12" ControlPressed="#FFFFFF1A" ControlBorder="#FFFFFF14"
+		Input="#282828C0" Focus="#FABD2F" Selection="#504945B3" RowHovered="#FFFFFF0A"
+		Track="#3C3836" Handle="#7C6F64" HandleHovered="#A89984" Separator="#FFFFFF14"
+		Header="#32302F" HeaderHovered="#3C3836" TabActive="#FFFFFF0D"
+		Popup="#32302FF0" PopupBorder="#FFFFFF24" Shadow="#00000099"
+		Tooltip="#3C3836" TooltipText="#EBDBB2" Switch="#FABD2F"
+		Success="#B8BB26" Warning="#FABD2F" Danger="#FB4934" Link="#83A598" Code="#EBDBB2"/>
+	<Metrics FontSize="13" CornerRadius="4" ControlHeight="28" PaddingX="10" PaddingY="5"
+		Spacing="6" RowHeight="26" Indent="16" SplitterSize="8" PopupRadius="8" ScrollbarSize="8"/>
+	<Syntax Keyword="#FB4934" Type="#FABD2F" Function="#B8BB26" Method="#B8BB26" Property="#83A598" Variable="#EBDBB2" Parameter="#83A598" Constant="#D3869B" Namespace="#8EC07C" Macro="#8EC07C" String="#B8BB26" Number="#D3869B" Comment="#928374" Punctuation="#A89984" Directive="#8EC07C" Tag="#FB4934" Attribute="#FABD2F" Heading="#FABD2F" Strong="#FE8019" Emphasis="#D3869B" Link="#83A598"/>
+
+	<Style Class="plate" Background="#32302FE6" Panel="#32302FE6" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="sidebar" Background="#32302F" Panel="#32302F" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Class="activitybar" Background="#282828" Panel="#282828"/>
+	<Style Class="statusbar" Background="#282828" Panel="#282828"/>
+	<Style Class="overlay" Background="#32302FF2" Panel="#32302FF2" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="8"
+		ShadowColor="#00000099" ShadowSize="32"/>
+
+	<Style Widget="Label" Class="section" Text="#D5C4A1" FontSize="12"/>
+	<Style Widget="Label" Class="muted" Text="#A89984" FontSize="12"/>
+	<Style Widget="Label" Class="dim" Text="#7C6F64" FontSize="11"/>
+
+	<Style Class="chip" Background="#FFFFFF08" Panel="#FFFFFF08" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-violet" Background="#D3869B1F" Panel="#D3869B1F" BorderColor="#D3869B40" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-emerald" Background="#B8BB2626" Panel="#B8BB2626" BorderColor="#B8BB264D" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-cyan" Background="#FABD2F26" Panel="#FABD2F26" BorderColor="#FABD2F66" BorderWidth="1" CornerRadius="4"/>
+	<Style Widget="Label" Class="t-cyan" Text="#FABD2F"/>
+	<Style Widget="Label" Class="t-violet" Text="#D3869B"/>
+	<Style Widget="Label" Class="t-emerald" Text="#B8BB26"/>
+	<Style Widget="Label" Class="t-amber" Text="#FABD2F"/>
+	<Style Widget="Label" Class="t-red" Text="#FB4934"/>
+
+	<Style Widget="Button" Background="#FFFFFF08" Foreground="#A89984" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Widget="Button" State="Hovered" Background="#FFFFFF12" Foreground="#EBDBB2"/>
+	<Style Widget="Button" State="Flat" Background="None" BorderColor="None" Foreground="#A89984"/>
+	<Style Widget="Button" State="Flat Hovered" Background="#FFFFFF0F" Foreground="#EBDBB2"/>
+	<Style Widget="Button" State="Primary" Background="#FABD2F26" BorderColor="#FABD2F66" Foreground="#FABD2F"/>
+	<Style Widget="Button" State="Primary Hovered" Background="#FABD2F40" Foreground="#FCD575"/>
+	<Style Widget="Button" Class="active" Background="#D3869B2E" BorderColor="#D3869B66" Foreground="#EBDBB2"/>
+	<Style Widget="Button" Class="activity" CornerRadius="8" Foreground="#A89984"/>
+	<Style Widget="Button" Class="activity active" Background="#FABD2F1F" BorderColor="#FABD2F59" Foreground="#FABD2F"/>
+	<Style Widget="Button" Class="quick" Background="#FFFFFF0A" BorderColor="#FFFFFF14" Foreground="#D5C4A1" CornerRadius="8"/>
+
+	<Style Widget="TextInput" Background="#282828C0" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Widget="TextInput" State="Focused" BorderColor="#FABD2F"/>
+
+	<Style Widget="TabView" Part="Header" Background="None"/>
+	<Style Widget="TabView" Part="Tab" State="Selected" Background="#FFFFFF0D" Foreground="#EBDBB2"/>
+	<Style Widget="TabView" Part="Tab" Foreground="#A89984"/>
+	<Style Widget="TabView" Part="Indicator" Background="#FE8019"/>
+
+	<Style Part="Indicator" Background="#FABD2F"/>
+	<Style Widget="TreeView" Part="Item" State="Selected" Background="#FABD2F1A" BorderColor="#FABD2F59"/>
+	<Style Widget="ListView" Part="Item" State="Selected" Background="#FABD2F1A" BorderColor="#FABD2F59"/>
+	<Style Part="ScrollThumb" Background="#FFFFFF1F"/>
+</Theme>

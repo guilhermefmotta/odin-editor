@@ -50,6 +50,9 @@ public:
 	static constexpr int kOutlineMinWidth = 1180;
 	static constexpr int kSidebarMinWidth = 760;
 	void apply_responsive();
+	// Zen mode: only the active editor (or session), centered at [zen] max_width columns
+	void toggle_zen();
+	bool zen() const { return zen_; }
 
 private:
 	static void on_resize(Rid window, int width, int height, void* user_data);
@@ -61,6 +64,12 @@ private:
 	std::unique_ptr<OpenTabs> open_tabs_;
 	bool explorer_wanted_ = true, outline_wanted_ = false; // the right outline: off (the explorer has one)
 	bool explorer_visible_ = true, outline_visible_ = true, bottom_visible_ = false;
+	// Zen mode and what it hid, to put back exactly
+	bool zen_ = false;
+	struct ZenSaved {
+		bool explorer = true, outline = false, bottom = false, pane1 = false;
+	} zen_saved_;
+	void fit_zen();
 };
 
 } // namespace ed

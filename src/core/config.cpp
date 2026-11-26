@@ -94,6 +94,8 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "trim_trailing_whitespace") trim_trailing_whitespace = as_bool(value);
 			else if (key == "insert_final_newline") insert_final_newline = as_bool(value);
 			else if (key == "keymap_mode") keymap = value == "vim" ? KeymapMode::Vim : value == "emacs" ? KeymapMode::Emacs : KeymapMode::Default;
+		} else if (section == "zen") {
+			if (key == "max_width") zen_max_width = std::clamp(std::atoi(value.c_str()), 40, 400);
 		} else if (section == "ui") {
 			if (key == "scale") ui_scale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.5f, 3.0f);
 		} else if (section == "font") {

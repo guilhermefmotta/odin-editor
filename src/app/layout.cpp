@@ -1,4 +1,5 @@
 #include "app/layout.hpp"
+#include "claude/claude_sessions.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/draggable.hpp"
@@ -49,6 +50,8 @@ void Layout::init() {
 	c.add("explorer.show", "Show Explorer", "Mod+;", [this] { show_explorer(true); });
 	c.add("view.outline", "Toggle Outline Panel", "Mod+Alt+O", [this] { show_outline(!outline_wanted_); });
 	c.add("view.bottom", "Toggle Bottom Panel", "Mod+J", [this] { show_bottom(!bottom_visible_); });
+	c.add("view.zen", "Toggle Zen Mode", "Mod+Alt+Z", [this] { toggle_zen(); });
+	c.add("view.theme", "Choose Theme...", "", [this] { open_settings(); });
 	// the old ids (keymaps, buttons, muscle memory): not listed in the palette (no title)
 	c.add("sidebar.explorer", "", "", [this] { show_explorer(true); });
 	c.add("sidebar.search", "", "", [this] { open_panel(ToolPanel::Search); });
@@ -105,8 +108,53 @@ void Layout::apply_responsive() {
 	set_class(app_.widget("header.explorer"), "active", explorer_wanted_);
 }
 
+void Layout::toggle_zen() {
+	zen_ = !zen_;
+	const Rid pane1 = app_.widget("pane1");
+	if (zen_) {
+		zen_saved_ = { explorer_wanted_, outline_wanted_, bottom_visible_, pane1 != R_INVALID_ID && Rwidget_get_visibility(pane1) == R_VISIBLE };
+		explorer_wanted_ = false;
+		outline_wanted_ = false;
+		apply_responsive();
+		show_bottom(false);
+	} else {
+		explorer_wanted_ = zen_saved_.explorer;
+		outline_wanted_ = zen_saved_.outline;
+		apply_responsive();
+		show_bottom(zen_saved_.bottom);
+	}
+	// the chrome around the text: hidden in Zen mode
+	for (const char* name : { "toolbar", "statusbar", "pane0.status", "pane1.status" }) {
+		if (const Rid w = app_.widget(name); w != R_INVALID_ID) set_visible(w, !zen_);
+	}
+	// one pane only: the other split pane comes back as it was
+	if (pane1 != R_INVALID_ID && zen_saved_.pane1) set_visible(pane1, !zen_);
+	app_.claude().set_zen(zen_);
+	fit_zen();
+	app_.status(zen_ ? "Zen mode (Mod+Alt+Z to leave)" : "");
+}
+
+// the text in the middle of the window at [zen] max_width columns of the code font
+void Layout::fit_zen() {
+	const Rid center = app_.widget("center");
+	if (center == R_INVALID_ID) return;
+	float side = 0.0f;
+	if (zen_) {
+		int width = 0, height = 0;
+		Rwindow_get_size(app_.window(), &width, &height);
+		float w = 0.0f, h = 0.0f;
+		Rfont_measure_text(app_.code_font(), app_.config().font_size, "MMMMMMMMMM", &w, &h);
+		const float text = w / 10.0f * static_cast<float>(app_.config().zen_max_width) + 80.0f; // + gutter, scrollbar
+		side = std::max(0.0f, (static_cast<float>(width) - text) * 0.5f);
+	}
+	// out of Zen: the padding the layout has (workspace.xml: 12,12,6,8)
+	if (zen_) Rslot_set_padding(center, side, 12.0f, side, 8.0f);
+	else Rslot_set_padding(center, 12.0f, 12.0f, 6.0f, 8.0f);
+}
+
 void Layout::on_resize(Rid, int, int, void* user_data) {
 	static_cast<Layout*>(user_data)->apply_responsive();
+	static_cast<Layout*>(user_data)->fit_zen();
 	// moved panels stay inside the window (after the layout of the new size)
 	post_ui([] { Draggable::clamp_all(); });
 }

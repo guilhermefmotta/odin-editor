@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Handmade Hero (Casey Muratori's 4coder theme, theme-handmade-hero.4coder): tan code on near-black, gold keywords, olive constants.
+-->
+<Theme Name="HandmadeHero" Look="RavenDark" Dark="true" Accent="#CDAA7D" Material="Solid"
+	Wallpaper="#161616,#161616,#121212">
+	<Colors
+		Window="#161616" Panel="#202020" Border="#FFFFFF14" Text="#CDAA7D"
+		TextDisabled="#5B4D3C" TextPlaceholder="#7D7D7D"
+		Accent="#CDAA7D" AccentHovered="#DAB98F" AccentPressed="#A08563" AccentText="#161616"
+		Control="#FFFFFF08" ControlHovered="#FFFFFF12" ControlPressed="#FFFFFF1A" ControlBorder="#FFFFFF14"
+		Input="#161616C0" Focus="#CDAA7D" Selection="#703419CC" RowHovered="#FFFFFF0A"
+		Track="#262626" Handle="#5B4D3C" HandleHovered="#A08563" Separator="#FFFFFF14"
+		Header="#202020" HeaderHovered="#262626" TabActive="#FFFFFF0D"
+		Popup="#202020F0" PopupBorder="#FFFFFF24" Shadow="#00000099"
+		Tooltip="#262626" TooltipText="#CDAA7D" Switch="#CDAA7D"
+		Success="#6B8E23" Warning="#CD950C" Danger="#FF4040" Link="#DAB98F" Code="#CDAA7D"/>
+	<Metrics FontSize="13" CornerRadius="4" ControlHeight="28" PaddingX="10" PaddingY="5"
+		Spacing="6" RowHeight="26" Indent="16" SplitterSize="8" PopupRadius="8" ScrollbarSize="8"/>
+	<Syntax Keyword="#CD950C" Type="#CD950C" Function="#A08563" Method="#A08563" Property="#A08563" Variable="#A08563" Parameter="#A08563" Constant="#6B8E23" Namespace="#A08563" Macro="#DAB98F" String="#6B8E23" Number="#6B8E23" Comment="#7D7D7D" Punctuation="#A08563" Directive="#DAB98F" Tag="#CD950C" Attribute="#DAB98F" Heading="#CD950C" Strong="#CDAA7D" Emphasis="#DAB98F" Link="#DAB98F"/>
+
+	<Style Class="plate" Background="#202020E6" Panel="#202020E6" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="sidebar" Background="#202020" Panel="#202020" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Class="activitybar" Background="#161616" Panel="#161616"/>
+	<Style Class="statusbar" Background="#161616" Panel="#161616"/>
+	<Style Class="overlay" Background="#202020F2" Panel="#202020F2" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="8"
+		ShadowColor="#00000099" ShadowSize="32"/>
+
+	<Style Widget="Label" Class="section" Text="#DAB98F" FontSize="12"/>
+	<Style Widget="Label" Class="muted" Text="#A08563" FontSize="12"/>
+	<Style Widget="Label" Class="dim" Text="#5B4D3C" FontSize="11"/>
+
+	<Style Class="chip" Background="#FFFFFF08" Panel="#FFFFFF08" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-violet" Background="#CD950C1F" Panel="#CD950C1F" BorderColor="#CD950C40" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-emerald" Background="#6B8E2326" Panel="#6B8E2326" BorderColor="#6B8E234D" BorderWidth="1" CornerRadius="4"/>
+	<Style Class="chip-cyan" Background="#CDAA7D26" Panel="#CDAA7D26" BorderColor="#CDAA7D66" BorderWidth="1" CornerRadius="4"/>
+	<Style Widget="Label" Class="t-cyan" Text="#CDAA7D"/>
+	<Style Widget="Label" Class="t-violet" Text="#CD950C"/>
+	<Style Widget="Label" Class="t-emerald" Text="#6B8E23"/>
+	<Style Widget="Label" Class="t-amber" Text="#CD950C"/>
+	<Style Widget="Label" Class="t-red" Text="#FF4040"/>
+
+	<Style Widget="Button" Background="#FFFFFF08" Foreground="#A08563" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Widget="Button" State="Hovered" Background="#FFFFFF12" Foreground="#CDAA7D"/>
+	<Style Widget="Button" State="Flat" Background="None" BorderColor="None" Foreground="#A08563"/>
+	<Style Widget="Button" State="Flat Hovered" Background="#FFFFFF0F" Foreground="#CDAA7D"/>
+	<Style Widget="Button" State="Primary" Background="#CDAA7D26" BorderColor="#CDAA7D66" Foreground="#CDAA7D"/>
+	<Style Widget="Button" State="Primary Hovered" Background="#CDAA7D40" Foreground="#DAB98F"/>
+	<Style Widget="Button" Class="active" Background="#CD950C2E" BorderColor="#CD950C66" Foreground="#CDAA7D"/>
+	<Style Widget="Button" Class="activity" CornerRadius="8" Foreground="#A08563"/>
+	<Style Widget="Button" Class="activity active" Background="#CDAA7D1F" BorderColor="#CDAA7D59" Foreground="#CDAA7D"/>
+	<Style Widget="Button" Class="quick" Background="#FFFFFF0A" BorderColor="#FFFFFF14" Foreground="#DAB98F" CornerRadius="8"/>
+
+	<Style Widget="TextInput" Background="#161616C0" BorderColor="#FFFFFF14" BorderWidth="1"/>
+	<Style Widget="TextInput" State="Focused" BorderColor="#CDAA7D"/>
+
+	<Style Widget="TabView" Part="Header" Background="None"/>
+	<Style Widget="TabView" Part="Tab" State="Selected" Background="#FFFFFF0D" Foreground="#CDAA7D"/>
+	<Style Widget="TabView" Part="Tab" Foreground="#A08563"/>
+	<Style Widget="TabView" Part="Indicator" Background="#40FF40"/>
+
+	<Style Part="Indicator" Background="#CDAA7D"/>
+	<Style Widget="TreeView" Part="Item" State="Selected" Background="#CDAA7D1A" BorderColor="#CDAA7D59"/>
+	<Style Widget="ListView" Part="Item" State="Selected" Background="#CDAA7D1A" BorderColor="#CDAA7D59"/>
+	<Style Part="ScrollThumb" Background="#FFFFFF1F"/>
+</Theme>

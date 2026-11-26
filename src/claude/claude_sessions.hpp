@@ -39,6 +39,8 @@ namespace fs = std::filesystem;
 
 class ClaudeSessions : public Module {
 public:
+	// Zen mode: the session tabs hide their changes pane
+	void set_zen(bool on);
 	// after a frame: the agent tabs' Changes headers fitted to their width
 	void refit();
 	explicit ClaudeSessions(EditorApp& app);
@@ -156,6 +158,7 @@ public:
 	void remove_worktree(const WorkingProject& project);
 
 private:
+	bool zen_ = false;
 	// a session continued in a terminal (the TUI)
 	struct Live {
 		std::string key;

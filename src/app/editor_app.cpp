@@ -84,8 +84,13 @@ void EditorApp::find_paths() {
 }
 
 void EditorApp::load_theme_and_fonts() {
-	const std::string theme_path = files::generic(ui_dir_ / "themes" / "obsidian_glass.xml");
-	if (Rtheme_load(theme_path.c_str())) Rtheme_use(config_.theme.c_str());
+	// the editor's themes (Settings › Appearance lists them with Raven's own looks); Obsidian Glass first
+	bool loaded = false;
+	for (const char* file : { "obsidian_glass.xml", "dracula.xml", "gruvbox_dark.xml", "handmade_hero.xml" }) {
+		const fs::path path = ui_dir_ / "themes" / file;
+		if (assets::exists(path) && Rtheme_load(files::generic(path).c_str())) loaded = true;
+	}
+	if (loaded) Rtheme_use(config_.theme.c_str());
 
 	// the code font: [font] path when set, else Fira Code (compiled into the executable)
 	std::vector<fs::path> candidates;

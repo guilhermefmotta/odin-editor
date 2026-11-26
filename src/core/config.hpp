@@ -37,6 +37,7 @@ struct Config {
 	bool trim_trailing_whitespace = false;
 	bool insert_final_newline = false;
 	float ui_scale = 1.0f; // [ui] scale: the whole interface (Rset_ui_scale)
+	int zen_max_width = 100; // [zen] max_width: the text's width in columns in Zen mode
 	float font_size = 14.0f;
 	// [font] contrast: small text on 1x screens darkened and placed by thirds of a pixel (0 off, 1, up to 2)
 	float text_contrast = 1.0f;

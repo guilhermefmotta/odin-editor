@@ -2880,3 +2880,14 @@ void AgentView::open_first_agent() {
 }
 
 } // namespace ed::claude
+
+namespace ed::claude {
+
+void AgentView::set_zen(bool on) {
+	if (!valid()) return;
+	const Rid split = find_widget(root_, "agent.split");
+	if (split == R_INVALID_ID || Rwidget_get_child_count(split) < 2) return;
+	set_visible(Rwidget_get_child(split, Rwidget_get_child_count(split) - 1), !on);
+}
+
+} // namespace ed::claude

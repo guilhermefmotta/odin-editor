@@ -379,6 +379,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	host.save_clip = [this](const std::string& key, int block, const std::string& text) { save_clip(key, block, text); };
 	host.show_clips = [this](const std::string& key) { show_clips(key); };
 	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
+	if (zen_) views_.back()->set_zen(true);
 	claude::AgentView* v = views_.back().get();
 	if (!v->valid()) {
 		views_.pop_back();
@@ -1737,6 +1738,17 @@ void ClaudeSessions::show_clips(const std::string& key) {
 		clips_modal_ = std::make_unique<claude::ClipsModal>(app_, std::move(host));
 	}
 	clips_modal_->open(key);
+}
+
+} // namespace ed
+
+namespace ed {
+
+void ClaudeSessions::set_zen(bool on) {
+	zen_ = on;
+	for (const auto& v : views_) {
+		if (v->valid()) v->set_zen(on);
+	}
 }
 
 } // namespace ed
