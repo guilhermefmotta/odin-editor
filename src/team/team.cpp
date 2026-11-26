@@ -1,4 +1,5 @@
 #include "team/team.hpp"
+#include "engine/engine.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/text_fit.hpp"
 #include "claude/activity.hpp"
@@ -106,7 +107,7 @@ void Team::reload() {
 	std::vector<fs::path> roots;
 	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
 	const fs::path home = files::home();
-	team::ClaudeSetup setup = team::discover(team::claude_dir(home), team::claude_json(home), roots);
+	team::ClaudeSetup setup = engine::Registry::get().engine().config().discover(home, roots);
 	skills_ = std::move(setup.skills);
 	mcp_servers_ = std::move(setup.mcp_servers);
 	discovery_stamp_ = discovery_stamp();
@@ -329,7 +330,7 @@ std::string Team::discovery_stamp() const {
 		const auto t = fs::last_write_time(dir, ec);
 		stamp += ec ? std::string("-;") : std::to_string(static_cast<long long>(t.time_since_epoch().count())) + ";";
 	};
-	const fs::path claude = team::claude_dir(files::home());
+	const fs::path claude = engine::Registry::get().engine().config().config_dir(files::home());
 	add(claude / "agents");
 	add(claude / "skills");
 	add(claude / "plugins" / "installed_plugins.json");
@@ -592,7 +593,7 @@ void Team::review_workflow(bool force) {
 	std::vector<fs::path> roots;
 	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
 	const fs::path home = files::home();
-	const team::SetupText setup = team::collect_setup(team::claude_dir(home), roots, home);
+	const team::SetupText setup = engine::Registry::get().engine().config().setup_text(home, roots);
 	if (!force && profile_ && profile_->hash == setup.hash && (reviewing_ || profile_->source != "heuristic")) return;
 	if (!force) {
 		std::string text;

@@ -114,6 +114,8 @@ void Config::load_file(const fs::path& path) {
 			}
 		} else if (section == "builds") {
 			if (key == "patterns") build_patterns = array(raw);
+		} else if (section == "ai") {
+			if (key == "engine") ai_engine = value;
 		} else if (section == "team") {
 			if (key == "orchestrator" && (value == "auto" || value == "claude-md" || value == "maestro")) team_orchestrator = value;
 			else if (key == "review_model" && !value.empty()) team_review_model = value;

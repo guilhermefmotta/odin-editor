@@ -1,4 +1,5 @@
 #include "app/editor_app.hpp"
+#include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
@@ -347,6 +348,9 @@ int EditorApp::run(int argc, char** argv) {
 	// the settings file exists from the first run (beside the .exe on Windows)
 	const bool first_run = Config::write_default(config_);
 	config_.load_file(Config::user_file());
+	// the AI engines (Claude Code) and the one new sessions run on ([ai] engine)
+	engine::register_builtin();
+	engine::Registry::get().set_default(config_.ai_engine);
 
 	profile::mark("config loaded");
 	environment::prepare(); // PATH of the login shell, the Vulkan library on macOS

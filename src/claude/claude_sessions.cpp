@@ -1,4 +1,5 @@
 #include "claude/claude_sessions.hpp"
+#include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "core/toast.hpp"
 
@@ -305,6 +306,8 @@ void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent) 
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
 	fresh.agent = agent;
+	// the engine it runs on ([ai] engine); "claude" is not written down
+	if (const std::string& id = engine::Registry::get().engine().id(); id != "claude") fresh.engine = id;
 	records_.insert(records_.begin(), std::move(fresh));
 	SessionRecord& r = records_.front();
 	const std::string key = r.key;
@@ -394,7 +397,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 		// a saved session: what was said, then the next message resumes it
 		fs::path transcript = r.transcript;
 		if (transcript.empty() && !r.claude_id.empty())
-			transcript = claude::projects_dir(r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd)) / (r.claude_id + ".jsonl");
+			transcript = engine::Registry::get().engine(r.engine).history().transcript(r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd), r.claude_id);
 		if (!transcript.empty()) v->load_transcript(transcript);
 	}
 	v->focus_composer();
@@ -470,7 +473,7 @@ void ClaudeSessions::focus_session(const std::string& claude_id, const fs::path&
 	claude::PastSession past;
 	past.id = claude_id;
 	past.cwd = files::generic(cwd);
-	const fs::path transcript = claude::projects_dir(cwd) / (claude_id + ".jsonl");
+	const fs::path transcript = engine::Registry::get().engine().history().transcript(cwd, claude_id);
 	std::error_code error;
 	if (fs::exists(transcript, error)) past.transcript = files::generic(transcript);
 	resume_past(past, false);
@@ -598,7 +601,7 @@ void ClaudeSessions::scan_history() {
 	std::vector<std::pair<fs::path, fs::path>> dirs; // projects dir, cwd
 	auto add = [&](const fs::path& cwd) {
 		if (std::none_of(dirs.begin(), dirs.end(), [&](const auto& d) { return files::same_path(d.second, cwd); }))
-			dirs.emplace_back(claude::projects_dir(cwd), cwd);
+			dirs.emplace_back(engine::Registry::get().engine().history().sessions_dir(cwd), cwd);
 	};
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) {
 		add(claude::find_repo_root(r.path));

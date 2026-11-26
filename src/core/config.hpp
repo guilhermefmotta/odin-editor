@@ -44,6 +44,7 @@ struct Config {
 	float zoom = 1.0f;
 	KeymapMode keymap = KeymapMode::Default;
 	std::string theme = "ObsidianGlass";
+	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
 	std::string font_path;
 	bool ligatures = true; // [font] ligatures: the OpenType contextual forms of the font (Fira Code -> != ===)
 	int max_file_size_kb = 16 * 1024;

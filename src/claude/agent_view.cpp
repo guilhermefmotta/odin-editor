@@ -1,4 +1,5 @@
 #include "claude/agent_view.hpp"
+#include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/claude_sessions.hpp"
 #include "team/presence.hpp"
@@ -142,7 +143,7 @@ std::string trim(std::string s) {
 AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	: app_(app), host_(std::move(host)), key_(record.key) {
 	const fs::path cwd = record.cwd.empty() ? fs::path(record.repo) : fs::path(record.cwd);
-	session_ = std::make_unique<AgentSession>(key_, cwd);
+	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine);
 	session_->set_resume_id(record.claude_id);
 	session_->set_extra_env(app_.bridge().claude_env(key_));
 	if (!record.model.empty()) session_->set_model(record.model);
@@ -817,7 +818,7 @@ void AgentView::sync_record() {
 	case AgentSession::State::Waiting: r->status = Status::Waiting; break;
 	default: r->status = Status::Stopped; break;
 	}
-	if (r->transcript.empty() && !id.empty()) r->transcript = files::generic(projects_dir(session_->cwd()) / (id + ".jsonl"));
+	if (r->transcript.empty() && !id.empty()) r->transcript = files::generic(history().transcript(session_->cwd(), id));
 	r->history = false;
 	if (host_.changed) host_.changed(key_);
 }
@@ -1908,7 +1909,7 @@ void AgentView::open_task(const std::string& id) {
 	SubagentViewer::Target target;
 	target.title = task_title(*task);
 	target.state = task_kind(*task) + " \xC2\xB7 " + Activity::describe(*task, Activity::now());
-	target.dir = transcript.parent_path() / transcript.stem() / "subagents";
+	target.dir = history().subagents_dir(transcript);
 	target.agent_id = task->agent_id;
 	target.tool_use_id = task->tool_use_id;
 	target.live = task->state == SideTask::State::Running;
@@ -2180,7 +2181,7 @@ fs::path AgentView::transcript_path() const {
 	std::string id = session_->session_id();
 	if (id.empty() && r) id = r->claude_id;
 	if (id.empty()) return {};
-	return projects_dir(session_->cwd()) / (id + ".jsonl");
+	return history().transcript(session_->cwd(), id);
 }
 
 std::string AgentView::shown_path(const fs::path& path) const {
@@ -2889,5 +2890,12 @@ void AgentView::set_zen(bool on) {
 	if (split == R_INVALID_ID || Rwidget_get_child_count(split) < 2) return;
 	set_visible(Rwidget_get_child(split, Rwidget_get_child_count(split) - 1), !on);
 }
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+// the past sessions of the engine this session runs on
+const engine::HistoryProvider& AgentView::history() const { return engine::Registry::get().engine(session_->engine_id()).history(); }
 
 } // namespace ed::claude

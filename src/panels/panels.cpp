@@ -1,4 +1,5 @@
 #include "panels/panels.hpp"
+#include "engine/engine.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/claude_sessions.hpp"
@@ -491,7 +492,7 @@ void ExternalPanels::install_integration() {
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive] {
 		std::string log;
-		const bool ok = panels::install_integration(log);
+		const bool ok = engine::Registry::get().engine().integration().install(log);
 		post_ui([this, alive, ok, log] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
@@ -512,7 +513,7 @@ void ExternalPanels::update_integration_quietly() {
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive] {
 		std::string log;
-		const bool ok = panels::install_integration(log);
+		const bool ok = engine::Registry::get().engine().integration().install(log);
 		post_ui([this, alive, ok, log] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
@@ -529,7 +530,7 @@ void ExternalPanels::uninstall_integration() {
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive] {
 		std::string log;
-		const bool ok = panels::uninstall_integration(log);
+		const bool ok = engine::Registry::get().engine().integration().uninstall(log);
 		post_ui([this, alive, ok, log] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;

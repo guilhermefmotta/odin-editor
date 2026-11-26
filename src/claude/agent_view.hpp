@@ -6,6 +6,7 @@
 #pragma once
 
 #include "claude/agent_session.hpp"
+#include "engine/engine.hpp"
 #include "claude/ai_changes.hpp"
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
@@ -76,6 +77,7 @@ public:
 	const std::string& key() const { return key_; }
 	// the session's transcript (~/.claude/projects/<folder>/<id>.jsonl), empty before it has an id
 	fs::path transcript_path() const;
+	const engine::HistoryProvider& history() const;
 	// Changes shows this place only (unless "all" is on): a repository / worktree root, or
 	// "Outside git" when `outside`; an empty root goes back to the session's own place
 	void select_place(const fs::path& root, bool outside = false);

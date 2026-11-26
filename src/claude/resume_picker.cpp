@@ -1,4 +1,5 @@
 #include "claude/resume_picker.hpp"
+#include "engine/engine.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
@@ -136,7 +137,7 @@ void ResumePicker::scan() {
 	if (scanning_) return;
 	scanning_ = true;
 	if (sessions_.empty()) set_text(count_, "Reading sessions...");
-	const fs::path projects = claude_home() / "projects";
+	const fs::path projects = engine::Registry::get().engine().history().root();
 	run_async([this, alive = alive_, projects, cache = cache_] {
 		auto found = std::make_shared<std::vector<PastSession>>();
 		std::map<std::string, PastSession> next;

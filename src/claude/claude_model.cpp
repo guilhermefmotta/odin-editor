@@ -129,6 +129,7 @@ std::vector<SessionRecord> load_records(const fs::path& file) {
 				r.mode = f[13];
 			}
 			if (f.size() >= 15) r.agent = f[14];
+			if (f.size() >= 16) r.engine = f[15];
 			// a session cannot still be working after the editor was closed
 			if (r.status != Status::Stopped) r.status = Status::Stopped;
 			records.push_back(std::move(r));
@@ -143,9 +144,12 @@ void save_records(const fs::path& file, const std::vector<SessionRecord>& record
 	std::string out = "# Custom Editor - Claude Code sessions (generated)\n";
 	for (const auto& r : records) {
 		if (r.history && r.reviewed.empty()) continue; // found on disk: nothing of ours to keep
-		out += std::format("session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", escape(r.key), escape(r.repo), escape(r.claude_id),
+		out += std::format("session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", escape(r.key), escape(r.repo), escape(r.claude_id),
 			escape(r.base_rev), status_key(r.status), r.started, r.updated, escape(r.title), escape(r.message), escape(r.transcript),
 			escape(r.cwd), escape(r.model), escape(r.mode), escape(r.agent));
+		// the engine column only when not the default one: files stay as they were
+		if (!r.engine.empty() && r.engine != "claude") out += "\t" + escape(r.engine);
+		out += "\n";
 		for (const auto& path : r.reviewed) out += "reviewed\t" + escape(path) + "\n";
 	}
 	// a first run: the folder does not exist yet
