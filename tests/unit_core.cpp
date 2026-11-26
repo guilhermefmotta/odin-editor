@@ -23,6 +23,7 @@
 #include "claude/agent_summary.hpp"
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
+#include "run/docker_model.hpp"
 #include "run/run_model.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
@@ -2744,6 +2745,113 @@ command = ["make", "run"]
 	CHECK(without_timestamp("plain line") == "plain line");
 }
 
+void test_docker() {
+	using namespace ed::run;
+	// docker ps -a --format '{{json .}}'
+	const std::string ps =
+		R"j({"Command":"\"/app\"","ID":"a1b2c3d4e5f6","Image":"shop-api","Labels":"com.docker.compose.project=shop,com.docker.compose.project.config_files=/w/shop/a.yml,/w/shop/b.yml,com.docker.compose.project.working_dir=/w/shop,com.docker.compose.service=api","Names":"shop-api-1","Ports":"0.0.0.0:8080->80/tcp, [::]:8080->80/tcp, 9090/tcp","RunningFor":"3 minutes ago","State":"running","Status":"Up 3 minutes (healthy)"})j" "\n"
+		R"j({"ID":"0f0f0f0f0f0f","Image":"postgres:16","Labels":"","Names":"pg","Ports":"","RunningFor":"2 hours ago","State":"exited","Status":"Exited (137) 2 hours ago"})j" "\r\n"
+		"not json\n"
+		R"j({"ID":"777777777777","Image":"ghcr.io/acme/worker:1","Labels":"com.docker.compose.project=shop","Names":"shop-worker-1","Ports":"0.0.0.0:7000-7001->7000-7001/tcp","State":"running","Status":"Up 5 seconds (health: starting)"})j" "\n";
+	const auto cs = parse_docker_ps(ps);
+	CHECK(cs.size() == 3);
+	CHECK(cs[0].name == "shop-api-1" && cs[0].project == "shop" && cs[0].service == "api" && cs[0].project_dir == "/w/shop");
+	CHECK(cs[0].labels.at("com.docker.compose.project.config_files") == "/w/shop/a.yml,/w/shop/b.yml");
+	CHECK(cs[0].health == "healthy" && cs[0].live() && !cs[0].problem());
+	CHECK(cs[0].ports.size() == 1 && cs[0].ports[0] == "8080->80/tcp" && cs[0].host_ports == std::vector<int>{ 8080 });
+	CHECK(cs[1].state == "exited" && cs[1].exit_code == 137 && cs[1].problem() && cs[1].project.empty());
+	CHECK(cs[2].health == "starting" && cs[2].host_ports == std::vector<int>{ 7000 });
+	CHECK(cs[1].rank() < cs[2].rank() && cs[2].rank() < cs[0].rank());
+	CHECK(health_of("Up 1 second (unhealthy)") == "unhealthy" && health_of("Up 2 minutes").empty());
+	CHECK(exit_code_of_status("Exited (0) 1 minute ago") == 0 && exit_code_of_status("Up 2 minutes") == -1);
+	std::vector<const Container*> group = { &cs[0], &cs[2] };
+	CHECK(group_summary("shop", group) == "shop (2) \xC2\xB7 1 healthy \xC2\xB7 1 starting");
+	// docker stats --no-stream --format '{{json .}}'
+	const auto st = parse_docker_stats(
+		R"j({"BlockIO":"0B / 0B","CPUPerc":"0.53%","Container":"a1b2c3d4e5f6","ID":"a1b2c3d4e5f6","MemPerc":"0.52%","MemUsage":"41.2MiB / 7.6GiB","Name":"shop-api-1","NetIO":"1kB / 0B","PIDs":"9"})j" "\n"
+		R"j({"CPUPerc":"--","ID":"x","MemUsage":"-- / --","Name":"--"})j" "\n");
+	CHECK(st.size() == 1 && st[0].cpu == "0.53%" && st[0].memory == "41.2MiB / 7.6GiB" && st[0].name == "shop-api-1");
+	// docker events --format '{{json .}}'
+	auto e = parse_docker_event(
+		R"j({"status":"die","id":"a1b2","from":"shop-api","Type":"container","Action":"die","Actor":{"ID":"a1b2","Attributes":{"exitCode":"1","name":"shop-api-1","com.docker.compose.project":"shop"}},"scope":"local","time":1})j");
+	CHECK(e && e->action == "die" && e->exit_code == 1 && e->name == "shop-api-1" && e->project == "shop" && changes_list(*e));
+	e = parse_docker_event(R"j({"Type":"container","Action":"health_status: unhealthy","Actor":{"ID":"a1b2","Attributes":{"name":"x"}}})j");
+	CHECK(e && e->action == "health_status" && e->health == "unhealthy" && changes_list(*e));
+	e = parse_docker_event(R"j({"Type":"container","Action":"exec_start: sh -c ls","Actor":{"ID":"a1b2","Attributes":{}}})j");
+	CHECK(e && !changes_list(*e));
+	CHECK(!parse_docker_event("garbage"));
+	// docker inspect: bind mounts (Docker Desktop's host paths mapped back), named volumes left out
+	const auto mounts = parse_inspect_mounts(
+		R"j([{"Id":"a1","Mounts":[{"Type":"bind","Source":"/run/desktop/mnt/host/c/work/shop/api","Destination":"/app"},)j"
+		R"j({"Type":"volume","Name":"pg","Source":"/var/lib/docker/volumes/pg/_data","Destination":"/var/lib/postgresql/data"},)j"
+		R"j({"Type":"bind","Source":"/host_mnt/Users/me/shop/conf","Destination":"/etc/shop"}]}])j");
+	CHECK(mounts.size() == 2 && mounts[0].host == "C:/work/shop/api" && mounts[0].container == "/app");
+	CHECK(mounts[1].host == "/Users/me/shop/conf");
+	CHECK(host_path("/app/src/main/java/com/acme/Api.java", mounts) == "C:/work/shop/api/src/main/java/com/acme/Api.java");
+	// commands
+	CHECK(docker_command_kind("docker build -t api .") == DockerCommand::Build);
+	CHECK(docker_command_kind("cd backend && docker buildx build --platform linux/amd64 -t x .") == DockerCommand::Build);
+	CHECK(docker_command_kind("docker compose build api") == DockerCommand::Build);
+	CHECK(docker_command_kind("docker-compose -f a.yml up -d --build") == DockerCommand::Build);
+	CHECK(docker_command_kind("docker compose up -d") == DockerCommand::Up);
+	CHECK(docker_command_kind("docker --context remote run --rm -p 8080:80 nginx") == DockerCommand::Run);
+	CHECK(docker_command_kind("docker start pg") == DockerCommand::Start);
+	CHECK(docker_command_kind("docker ps -a") == DockerCommand::None);
+	CHECK(docker_command_kind("echo 'docker build .'") == DockerCommand::None);
+	DockerLaunch l = docker_launch("cd /w/shop && docker compose -p shop up -d --build api worker", "/home/me");
+	CHECK(l.kind == DockerCommand::Up && l.compose && l.build && l.cwd == "/w/shop" && l.project == "shop");
+	CHECK(l.services == std::vector<std::string>({ "api", "worker" }));
+	l = docker_launch("docker build -t x . && docker run -d --name api -p 8080:80 x", "/w");
+	CHECK(l.kind == DockerCommand::Run && l.name == "api" && l.build);
+	l = docker_launch("sudo docker start pg redis", "/w");
+	CHECK(l.kind == DockerCommand::Start && l.services == std::vector<std::string>({ "pg", "redis" }));
+	l = docker_launch("cd infra; docker compose --project-directory ../stack up", "/w");
+	CHECK(l.kind == DockerCommand::Up && l.cwd == "/w/infra/../stack");
+	CHECK(compose_project_name("/home/me/My Shop.v2/") == "myshopv2");
+	std::string cwd = "/repo";
+	CHECK(ed::claude::match_build("cd api && docker compose up -d --build", ed::claude::BuildLog::patterns(), cwd) == "docker compose up -d --build" && cwd == "/repo/api");
+	cwd = "/repo";
+	CHECK(ed::claude::match_build("docker compose up -d", ed::claude::BuildLog::patterns(), cwd).empty());
+	// BuildKit, plain progress, running
+	const std::string running =
+		"#0 building with \"default\" instance using docker driver\n"
+		"#1 [internal] load build definition from Dockerfile\n#1 DONE 0.0s\n"
+		"#4 [build 1/4] FROM docker.io/library/golang:1.22@sha256:abc\n#4 DONE 0.1s\n"
+		"#5 [build 2/4] WORKDIR /app\n#5 CACHED\n"
+		"#6 [build 3/4] COPY . .\n#6 DONE 0.3s\n"
+		"#7 [build 4/4] RUN go build -o /out/api ./cmd/api\n#7 0.512 go: downloading x\n"
+		"#8 [stage-1 1/2] FROM gcr.io/distroless/base\n#8 CACHED\n";
+	BuildProgress p = parse_build_progress(running);
+	CHECK(p.docker && !p.failed && p.total == 6 && p.step == 4 && p.cached == 2);
+	CHECK(p.current == "[build 4/4] RUN go build -o /out/api ./cmd/api");
+	CHECK(p.summary() == "step 5/6 \xC2\xB7 cached 2");
+	// BuildKit, failed: the step, its own error, the Dockerfile's line
+	const std::string failed = running +
+		"#7 1.904 ./cmd/api/main.go:12:2: undefined: serve\n"
+		"#7 ERROR: process \"/bin/sh -c go build -o /out/api ./cmd/api\" did not complete successfully: exit code: 1\n"
+		"------\n > [build 4/4] RUN go build -o /out/api ./cmd/api:\n1.904 ./cmd/api/main.go:12:2: undefined: serve\n------\n"
+		"Dockerfile:9\n--------------------\n   8 |     COPY . .\n   9 | >>> RUN go build -o /out/api ./cmd/api\n--------------------\n"
+		"ERROR: failed to solve: process \"/bin/sh -c go build -o /out/api ./cmd/api\" did not complete successfully: exit code: 1\n";
+	p = parse_build_progress(failed);
+	CHECK(p.failed && p.failed_step == "[build 4/4] RUN go build -o /out/api ./cmd/api");
+	CHECK(p.dockerfile == "Dockerfile" && p.dockerfile_line == 9);
+	CHECK(p.error.starts_with("./cmd/api/main.go:12:2: undefined: serve\n") && p.error.find("did not complete successfully") != std::string::npos);
+	CHECK(ed::claude::judge(failed, false, 0) == ed::claude::Build::State::Failed);
+	// BuildKit, tty (compose): "=> CACHED [api build 2/3]", "=> ERROR [api build 3/3]"
+	p = parse_build_progress(" => [api build 1/3] FROM docker.io/library/node:20  0.1s\n => CACHED [api build 2/3] WORKDIR /app  0.0s\n"
+		" => ERROR [api build 3/3] RUN npm ci  2.3s\n------\n > [api build 3/3] RUN npm ci:\n2.101 npm ERR! missing package-lock.json\n------\n"
+		"failed to solve: process \"/bin/sh -c npm ci\" did not complete successfully: exit code: 1\n");
+	CHECK(p.docker && p.failed && p.total == 3 && p.cached == 1 && p.failed_step == "[api build 3/3] RUN npm ci");
+	CHECK(p.error.starts_with("npm ERR! missing package-lock.json"));
+	// the legacy builder
+	p = parse_build_progress("Step 1/3 : FROM alpine\n ---> abc\nStep 2/3 : RUN apk add x\n ---> Using cache\n ---> def\n"
+		"Step 3/3 : RUN make\n ---> Running in 123\nmake: *** No targets.  Stop.\n"
+		"The command '/bin/sh -c make' returned a non-zero code: 2\n");
+	CHECK(p.docker && p.failed && p.total == 3 && p.step == 2 && p.cached == 1 && p.failed_step == "Step 3/3 : RUN make");
+	CHECK(p.error.find("No targets") != std::string::npos);
+	CHECK(!parse_build_progress("go: downloading x\nok  example.com/api\n").docker);
+}
+
 void test_changes_diagnosis() {
 	using namespace ed::claude;
 	// a session above its repositories (~/dev): home's subfolders are places, home itself is not
@@ -2830,6 +2938,7 @@ int main() {
 	test_builds();
 	test_ask_user_question();
 	test_run_targets();
+	test_docker();
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

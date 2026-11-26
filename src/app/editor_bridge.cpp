@@ -5,6 +5,7 @@
 #include "app/editor_app.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
+#include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
 #include "workspace/workspace.hpp"
@@ -131,7 +132,25 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		ask(std::move(q));
 		return;
 	}
+	if (method == "docker_containers") {
+		const bool all = params["all"].as_bool(true);
+		app_.containers().containers_json(all, params["project"].as_string(), [reply = std::move(reply)](Json list) {
+			reply(Json::object({ { "result", text(list.dump()) } }));
+		});
+		return;
+	}
 	if (method == "run_logs") {
+		// container:<name>: any Docker container's log (docker logs)
+		if (const std::string& target = params["target"].as_string(); target.starts_with("container:")) {
+			const std::string name = target.substr(10);
+			if (name.empty()) {
+				reply(Json::object({ { "result", text("container: needs a container name (docker_containers lists them).", true) } }));
+				return;
+			}
+			app_.containers().logs(name, params["tail"].as_int(200), params["since_seconds"].as_int(0), params["grep"].as_string(),
+				[reply = std::move(reply), name](std::string log) { reply(Json::object({ { "result", text("Log of container " + name + ":\n" + log) } })); });
+			return;
+		}
 		// a Compose service's logs come from docker: the answer comes later
 		std::string error;
 		const run::Target* t = app_.run_center().resolve(params["target"].as_string(), error);

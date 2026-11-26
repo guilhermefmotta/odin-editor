@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Containers (src/run/containers_center.cpp), in a modal: every Docker container on the
+  left, grouped by compose project (Enter on a group folds it), problems first; the
+  selected one's state, ports and log on the right, with the stack frames found in the
+  log (Enter / double click opens the file at the line, the container's path mapped to
+  the host through its mounts).
+-->
+<VBox Spacing="6" Slot.Padding="12,6,12,10">
+	<HBox Spacing="12" Slot.Fill="1">
+		<VBox Spacing="6" Width="420">
+			<HBox Spacing="6">
+				<TextInput Name="containers.filter" Placeholder="Filter: name, image, project, port..." Slot.Fill="1"/>
+				<Button Name="containers.problems" Style="Flat" Tooltip="Only unhealthy, restarting and failed containers">Problems</Button>
+			</HBox>
+			<ListView Name="containers.list" Slot.Fill="1"/>
+		</VBox>
+		<VBox Spacing="6" Slot.Fill="1">
+			<HBox Spacing="8">
+				<Label Name="containers.title" Class="section" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+				<Button Name="containers.stop" Style="Flat" Tooltip="docker stop">Stop</Button>
+				<Button Name="containers.start" Style="Flat" Tooltip="docker start">Start</Button>
+				<Button Name="containers.restart" Style="Flat" Tooltip="docker restart">Restart</Button>
+				<Button Name="containers.remove" Style="Flat" Tooltip="docker rm -f (asks first)">Remove</Button>
+				<Button Name="containers.shell" Style="Flat" Tooltip="A terminal tab inside it (bash, else sh)">Shell</Button>
+				<Button Name="containers.inspect" Style="Flat" Tooltip="docker inspect, in a read-only tab">Inspect</Button>
+				<Button Name="containers.copy" Style="Flat" Tooltip="Copy its id">Copy ID</Button>
+			</HBox>
+			<HBox Spacing="6">
+				<Label Name="containers.hint" Class="dim" FontSize="11" Wrap="false" Slot.VAlign="Center" Slot.Fill="1"/>
+				<Button Name="containers.port0" Style="Flat" Visibility="Collapsed"/>
+				<Button Name="containers.port1" Style="Flat" Visibility="Collapsed"/>
+				<Button Name="containers.port2" Style="Flat" Visibility="Collapsed"/>
+				<Button Name="containers.port3" Style="Flat" Visibility="Collapsed"/>
+			</HBox>
+			<HBox Spacing="8">
+				<TextInput Name="containers.log_filter" Placeholder="Filter the log..." Slot.Fill="1"/>
+				<Button Name="containers.follow" Style="Flat" Class="active" Tooltip="Keep the end of the log in view">Following</Button>
+			</HBox>
+			<ListView Name="containers.errors" MaxHeight="120" Visibility="Collapsed"/>
+			<VBox Name="containers.log.box" Slot.Fill="1" MinHeight="200"/>
+			<VBox Name="containers.empty" Spacing="8" Visibility="Collapsed" Slot.Fill="1">
+				<Label Name="containers.empty.title" Class="section"/>
+				<Label Name="containers.empty.text" Class="muted" Wrap="true"/>
+				<HBox Spacing="8">
+					<Button Name="containers.retry" Style="Flat">Try again</Button>
+					<Button Name="containers.get" Style="Flat" Tooltip="https://docs.docker.com/get-docker/">Get Docker</Button>
+				</HBox>
+			</VBox>
+		</VBox>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Name="containers.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Enter on a group folds it · Enter on a frame opens the file · Esc</Label>
+	</HBox>
+</VBox>

@@ -1,6 +1,7 @@
 #include "claude/builds.hpp"
 
 #include "claude/activity.hpp"
+#include "run/docker_model.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -238,6 +239,8 @@ std::string match_build(std::string_view command, const std::vector<std::string>
 		for (const auto& p : parsed) {
 			if (matches(p, args)) return std::string(segment);
 		}
+		// docker build, docker buildx build, docker compose build, docker compose up --build
+		if (run::docker_command_kind(segment) == run::DockerCommand::Build) return std::string(segment);
 	}
 	return {};
 }
@@ -288,7 +291,7 @@ Build::State judge(std::string_view output, bool is_error, int exit_code) {
 	if (exit_code > 0 || is_error) return Build::State::Failed;
 	// the tools' own verdicts (a command that ended with "|| true" or "; echo done")
 	for (std::string_view failed : { "BUILD FAILURE", "BUILD FAILED", "\nFAIL\t", "\nFAIL ", "--- FAIL:", "[ERROR] Failed to execute goal",
-			 "FAILURE: Build failed", "compilation failed", "error: could not compile" }) {
+			 "FAILURE: Build failed", "compilation failed", "error: could not compile", "failed to solve:" }) {
 		if (output.find(failed) != std::string_view::npos) return Build::State::Failed;
 	}
 	if (output.starts_with("FAIL\t") || output.starts_with("FAIL ")) return Build::State::Failed;
@@ -495,6 +498,13 @@ bool BuildLog::apply_line(const Json& line, const std::string& parent, const std
 			if (id.empty() || find(id)) continue;
 			const Json& input = item["input"];
 			const std::string& command = input["command"].as_string();
+			// docker compose up / docker run / docker start: the containers it starts
+			if (const run::DockerLaunch l = run::docker_launch(command, session_cwd); l.kind != run::DockerCommand::None &&
+				std::none_of(launches_.begin(), launches_.end(), [&](const ContainerLaunch& x) { return x.tool_use_id == id; })) {
+				launches_.push_back({ id, parent, command, l.cwd, Activity::now() });
+				if (launches_.size() > 50) launches_.erase(launches_.begin());
+				changed = true;
+			}
 			std::string cwd = session_cwd;
 			std::string label = match_build(command, patterns(), cwd);
 			if (label.empty()) continue;

@@ -54,6 +54,15 @@ message box and are previewed.
 - **Run** (`Mod+Alt+R`, `Mod+F5`): Docker Compose services, Go `main` packages and Spring Boot
   apps found in the project, with live logs per service, stop / restart / rebuild, and stack
   traces that open the file at the line (container paths mapped through the compose volumes).
+- **Containers** (`Mod+Alt+D`, the 🐳 status item): every Docker container of the machine,
+  grouped by compose project with problems first (unhealthy, restarting, failed), a filter and
+  a "Problems" toggle; the selected one's log followed live with clickable stack frames (mapped
+  to the host through its mounts), CPU / memory while it shows, its ports as links, and stop /
+  start / restart / remove / a shell tab / inspect. What a session starts (`docker compose up`,
+  `docker run`, `docker start`) shows as started by its teammate, with one toast once it settles.
+  Docker builds show in Builds with their step ("step 7/15 · cached 4"), the failing step, its
+  error and the Dockerfile line. Claude reads them with `docker_containers` and `run_logs
+  "container:<name>"`.
 
 **Git.** Git Studio (`Mod+Shift+G`), and merge / rebase / cherry-pick conflicts resolved in
 an IntelliJ-style 3-way merge (yours · result · theirs, with per-change apply / ignore and
@@ -240,6 +249,7 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 | `Mod+Shift+C`, `Mod+Alt+J` | Claude sessions, show the agent tab |
 | `Mod+Shift+B` | Builds |
 | `Mod+Alt+R`, `Mod+F5` | Run…, run the last target |
+| `Mod+Alt+D` | Containers… (Docker) |
 | `Mod+Shift+G`, `Mod+Enter`, `Mod+Alt+L` | Git Studio, commit, blame |
 | `Mod+Shift+A` | Open tabs |
 | `Mod+,` | Settings |

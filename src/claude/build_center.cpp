@@ -10,6 +10,8 @@
 #include "core/toast.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
+#include "run/containers_center.hpp"
+#include "team/team.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -63,6 +65,17 @@ std::string agent_of(const Build& b, const Conversation& c) {
 	}
 	return "agent";
 }
+
+// the subagent type of the agent that ran it ("" the main agent: Maestro's face)
+std::string agent_type_of(const std::string& parent, const Conversation& c) {
+	if (parent.empty()) return {};
+	for (const SideTask& t : c.activity().tasks()) {
+		if (t.tool_use_id == parent) return t.agent_type;
+	}
+	return {};
+}
+
+bool is_docker_build(const Build& b) { return run::docker_command_kind(b.label) == run::DockerCommand::Build; }
 
 // the end of a file (a background command's output), at most `max` bytes
 bool read_tail(const fs::path& path, std::string& out, size_t max) {
@@ -178,7 +191,39 @@ void BuildCenter::update() {
 			}
 			// a background build that ended: its output, once more, for its verdict and errors
 			if (b.background && b.state != Build::State::Running && !b.output_file.empty() && !final_read_.count(b.tool_use_id)) background = true;
-			if (b.state == Build::State::Failed && !told_.count(b.tool_use_id)) {
+			// a docker build that ended while the editor watched: a toast with the face of who ran it
+			// (a background one once its output was read to the end: the failing step is in it)
+			if (b.state != Build::State::Running && b.state != Build::State::Stopped && is_docker_build(b) && !told_.count(b.tool_use_id) &&
+				(!b.background || b.output_file.empty() || final_read_.count(b.tool_use_id))) {
+				told_.insert(b.tool_use_id);
+				if (b.ended > 0.0 && now - b.ended < 30.0) {
+					const team::Teammate& who = app_.team().who(agent_type_of(b.parent, *s.conversation));
+					const run::BuildProgress* p = docker_progress(b);
+					std::string text;
+					if (b.state == Build::State::Passed) {
+						text = std::format("{} \xF0\x9F\x90\xB3 built: {}", who.emoji, short_command(b.label, 48));
+						if (p && p->total > 0) text += std::format(" \xC2\xB7 {} steps", p->total);
+						if (p && p->cached > 0) text += std::format(", {} cached", p->cached);
+						if (const std::string d = duration(b, now); !d.empty()) text += " \xC2\xB7 " + d;
+					} else {
+						text = std::format("{} \xF0\x9F\x90\xB3 docker build failed", who.emoji);
+						if (p && !p->failed_step.empty()) text += ": " + short_command(p->failed_step, 44);
+						if (p && !p->error.empty()) {
+							std::string first = p->error.substr(0, p->error.find('\n'));
+							text += " \xE2\x80\x94 " + short_command(first, 56);
+						}
+					}
+					const std::string key = s.key;
+					const std::string id = b.tool_use_id;
+					app_.toast().show_as(app_.team().texture(who.mascot, who.color), b.state == Build::State::Passed ? Toast::Kind::Info : Toast::Kind::Error, text,
+						"Open", [this, key, id] {
+							open(key);
+							selected_ = { key, id };
+							refresh_list();
+						}, b.state == Build::State::Passed ? 6.0 : 10.0);
+				}
+			}
+			if (b.state == Build::State::Failed && !is_docker_build(b) && !told_.count(b.tool_use_id)) {
 				told_.insert(b.tool_use_id);
 				// only what failed while the editor watched (not a resumed session's history)
 				if (b.ended > 0.0 && now - b.ended < 30.0) {
@@ -193,6 +238,7 @@ void BuildCenter::update() {
 				}
 			}
 		}
+		surface_launches(s, now);
 		// background subagents: their commands are read from their transcripts
 		for (const SideTask& t : s.conversation->activity().tasks()) {
 			if (t.kind == SideTask::Kind::Agent && t.background && t.state == SideTask::State::Running) background = true;
@@ -211,6 +257,27 @@ void BuildCenter::update() {
 	} else if (!want && tail_timer_.active()) {
 		tail_timer_.cancel();
 	}
+}
+
+void BuildCenter::surface_launches(Source& s, double now) {
+	for (const ContainerLaunch& l : s.conversation->builds().launches()) {
+		if (!launched_.insert(l.tool_use_id).second) continue;
+		// only what started while the editor watched (not a resumed session's history)
+		if (l.started <= 0.0 || now - l.started > 60.0) continue;
+		const team::Teammate& who = app_.team().who(agent_type_of(l.parent, *s.conversation));
+		app_.containers().surface(l.command, l.cwd, who.name, who.emoji, app_.team().texture(who.mascot, who.color));
+	}
+}
+
+const run::BuildProgress* BuildCenter::docker_progress(const Build& b) {
+	if (!is_docker_build(b)) return nullptr;
+	if (progress_.size() > 300 && !progress_.count(b.tool_use_id)) progress_.erase(progress_.begin());
+	Progress& p = progress_[b.tool_use_id];
+	if (p.size != b.output.size() || b.output.empty()) {
+		p.size = b.output.size();
+		p.progress = run::parse_build_progress(b.output);
+	}
+	return &p.progress;
 }
 
 void BuildCenter::update_status() {
@@ -272,6 +339,10 @@ void BuildCenter::refresh_list() {
 			if (b.state == Build::State::Running) ++running;
 			if (b.state == Build::State::Failed) ++failed;
 			std::string text = std::format("{}  {}   \xC2\xB7 {}", glyph(b.state), short_command(b.label, 64), agent_of(b, *s.conversation));
+			if (const run::BuildProgress* p = docker_progress(b); p && p->docker) {
+				if (b.state == Build::State::Running) text += " \xC2\xB7 " + p->summary();
+				else if (b.state == Build::State::Failed && !p->failed_step.empty()) text += " \xC2\xB7 at " + short_command(p->failed_step, 48);
+			}
 			if (show_all_) text += " \xC2\xB7 " + s.title;
 			if (const std::string f = folder_name(b.cwd); !f.empty()) text += " \xC2\xB7 " + f;
 			if (const std::string d = duration(b, now); !d.empty()) text += " \xC2\xB7 " + d;
@@ -334,6 +405,16 @@ void BuildCenter::show_selected() {
 	}
 	std::string title = std::format("{} \xC2\xB7 {}", state_word(b->state), short_command(b->command, 90));
 	if (b->exit_code > 0) title += std::format(" \xC2\xB7 exit {}", b->exit_code);
+	const run::BuildProgress* docker = docker_progress(*b);
+	if (docker && docker->docker) {
+		if (b->state == Build::State::Running) {
+			title += " \xC2\xB7 " + docker->summary();
+			if (const std::string d = duration(*b, Activity::now()); !d.empty()) title += " \xC2\xB7 " + d;
+			if (!docker->current.empty()) title += " \xC2\xB7 " + short_command(docker->current, 60);
+		} else if (docker->failed && !docker->failed_step.empty()) {
+			title += " \xC2\xB7 failed at " + short_command(docker->failed_step, 60);
+		}
+	}
 	set_text(title_, title);
 	set_class(title_, "t-red", b->state == Build::State::Failed);
 	selected_cwd_ = b->cwd;
@@ -348,6 +429,31 @@ void BuildCenter::show_selected() {
 	const bool first = shown_output_.empty() || errors_shown_.empty();
 	shown_output_ = output;
 	errors_shown_ = parse_build_errors(b->output);
+	// a docker build's failure first: the Dockerfile's line, the step's own error
+	if (docker && docker->failed) {
+		std::vector<BuildError> docker_errors;
+		std::string inner = docker->error;
+		std::string head = inner.substr(0, inner.find('\n'));
+		if (!docker->dockerfile.empty()) {
+			BuildError e;
+			e.path = docker->dockerfile;
+			e.line = docker->dockerfile_line;
+			e.message = docker->failed_step.empty() ? head : docker->failed_step;
+			docker_errors.push_back(std::move(e));
+		}
+		size_t start = 0;
+		while (start < inner.size() && docker_errors.size() < 8) {
+			size_t end = inner.find('\n', start);
+			if (end == std::string::npos) end = inner.size();
+			if (end > start) {
+				BuildError e;
+				e.message = inner.substr(start, end - start);
+				docker_errors.push_back(std::move(e));
+			}
+			start = end + 1;
+		}
+		errors_shown_.insert(errors_shown_.begin(), docker_errors.begin(), docker_errors.end());
+	}
 	Rlist_view_clear_items(errors_);
 	for (const BuildError& e : errors_shown_) {
 		std::string where = e.path.empty() ? std::string() : folder_name(e.path);
@@ -362,13 +468,18 @@ void BuildCenter::show_selected() {
 	int line = -1;
 	if (!errors_shown_.empty() && first) {
 		const BuildError& e = errors_shown_.front();
-		const std::string needle = e.path.empty() ? e.message : e.path;
+		// "Dockerfile:8" as written, else the path, else the message
+		const std::string exact = e.line > 0 ? std::format("{}:{}", e.path, e.line) : std::string();
+		const std::string needle = e.path.empty() ? e.message : (!exact.empty() && output.find(exact) != std::string::npos ? exact : e.path);
 		if (const size_t at = output.find(needle); at != std::string::npos) line = static_cast<int>(std::count(output.begin(), output.begin() + static_cast<std::ptrdiff_t>(at), '\n'));
 	}
 	if (line < 0) line = std::max(0, static_cast<int>(std::count(output.begin(), output.end(), '\n')) - 1);
 	Rtext_editor_set_cursor(output_, line, 0);
 	Rtext_editor_scroll_to_line(output_, line);
-	if (!errors_shown_.empty()) Rlist_view_set_selected(errors_, 0);
+	if (!errors_shown_.empty()) {
+		Rlist_view_set_selected(errors_, 0);
+		Rlist_view_scroll_to_item(errors_, 0);
+	}
 }
 
 void BuildCenter::open_error(size_t index) {

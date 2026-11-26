@@ -17,6 +17,7 @@
 				<Button Name="run.stop" Style="Flat" Tooltip="Stop it">Stop</Button>
 				<Button Name="run.restart" Style="Flat" Tooltip="Stop and start it again">Restart</Button>
 				<Button Name="run.rebuild" Style="Flat" Tooltip="docker compose up -d --build: the image built again from your code">Rebuild</Button>
+				<Button Name="run.containers" Style="Flat" OnClicked="containers.show" Tooltip="Every Docker container of the machine, its log, a shell (Mod+Alt+D)">&#x1F433; Containers</Button>
 			</HBox>
 			<Label Name="run.hint" Class="dim" FontSize="11" Wrap="true"/>
 			<HBox Spacing="8">

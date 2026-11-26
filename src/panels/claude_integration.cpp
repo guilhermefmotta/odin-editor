@@ -151,6 +151,8 @@ std::string session_context() {
 		   "call it with its path (the editor shows it to the user).\n"
 		   "- run_targets / run_logs / run_start / run_stop / run_restart: the services and programs the user runs in the editor "
 		   "(Docker Compose, Go, Spring Boot): read a failing service's log yourself instead of asking for it; restart it after a fix.\n"
+		   "- docker_containers: every Docker container of the machine (state, health, ports, compose project); after docker compose "
+		   "up / docker run, check which one is unhealthy or exited, then run_logs with target \"container:<name>\" for its log.\n"
 		   "- save_clip: when the user asks to keep something (test scenarios, a command, an id), save each piece as its own clip.\n"
 		   "Keep calls cheap: one mark_for_review per step, not per file.";
 }

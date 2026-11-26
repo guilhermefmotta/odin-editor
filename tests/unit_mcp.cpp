@@ -83,10 +83,10 @@ void test_mcp_protocol() {
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"));
 	CHECK(r["result"].is_object());
 
-	// tools/list: the fourteen tools, each with an object input schema
+	// tools/list: the fifteen tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 14);
+	CHECK(tools.size() == 15);
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
@@ -94,7 +94,7 @@ void test_mcp_protocol() {
 		CHECK(!t["description"].as_string().empty());
 	}
 	for (const char* n : { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user", "run_targets",
-			 "run_logs", "run_start", "run_stop", "run_restart", "remember", "save_clip" })
+			 "run_logs", "docker_containers", "run_start", "run_stop", "run_restart", "remember", "save_clip" })
 		CHECK(std::find(names.begin(), names.end(), n) != names.end());
 
 	// tools/call: forwarded with the session and the folder

@@ -18,6 +18,7 @@
 #include "core/profile.hpp"
 #include "core/toast.hpp"
 #include "debug/debugger.hpp"
+#include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -268,6 +269,9 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
 			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
+			else if (command.starts_with("containers:")) containers_->open(std::string(command.substr(11))); // the Containers modal at a container / project
+			else if (command.starts_with("conterr:")) containers_->open_error(static_cast<size_t>(std::atoi(std::string(command.substr(8)).c_str())));
+			else if (command.starts_with("surface:")) containers_->surface(std::string(command.substr(8)), fs::current_path().string(), "Fixo", "\xF0\x9F\xA6\x8A", R_INVALID_ID); // a session's docker command (tests)
 			else if (command.starts_with("runerr:")) run_->open_error(static_cast<size_t>(std::atoi(std::string(command.substr(7)).c_str())));
 			else if (command.starts_with("run:") || command.starts_with("runsel:")) {
 				// run:<target> starts a Run target and shows its log; runsel:<target> only shows it
@@ -428,6 +432,7 @@ int EditorApp::run(int argc, char** argv) {
 	lsp_ = std::make_unique<LspManager>(*this);
 	debugger_ = std::make_unique<Debugger>(*this);
 	run_ = std::make_unique<RunCenter>(*this);
+	containers_ = std::make_unique<ContainersCenter>(*this);
 	session_ = std::make_unique<Session>(*this);
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
@@ -435,7 +440,7 @@ int EditorApp::run(int argc, char** argv) {
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), run_.get(), session_.get(), panels_.get() };
+		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), session_.get(), panels_.get() };
 
 	register_commands();
 	for (Module* module : modules_) {

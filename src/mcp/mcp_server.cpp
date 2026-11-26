@@ -109,13 +109,20 @@ Json Server::tools() {
 		"packages, Spring Boot apps (Maven / Gradle), [[run]] targets of editor.toml. Read it before run_logs / run_start.",
 		schema({}, {}), true));
 	list.push(tool("run_logs", "Run logs",
-		"The last lines of a target's log (a Compose service's from docker compose logs, a program's as the editor ran it). Use it "
-		"to see why a service fails (a stack trace, a panic) instead of asking the user to copy it.",
-		schema({ { "target", prop("string", "Target id, name or Compose service name (run_targets lists them)") },
+		"The last lines of a target's log (a Compose service's from docker compose logs, a program's as the editor ran it), or of "
+		"any Docker container with target \"container:<name>\" (docker_containers lists them). Use it to see why a service fails "
+		"(a stack trace, a panic) instead of asking the user to copy it.",
+		schema({ { "target", prop("string", "Target id, name or Compose service name (run_targets lists them), or container:<name>") },
 			{ "tail", prop("integer", "How many lines, from the end (default 200, at most 2000)") },
 			{ "since_seconds", prop("integer", "Only the lines of the last N seconds") },
 			{ "grep", prop("string", "Only lines holding this text (any case)") } },
 			{ "target" }),
+		true));
+	list.push(tool("docker_containers", "Docker containers",
+		"Every Docker container of the user's machine (docker ps -a): name, image, state and health, ports (http://localhost URLs), "
+		"compose project and service, CPU / memory when known, which teammate started it. Use it to check what is up after docker "
+		"compose up, which one is unhealthy or exited, then run_logs \"container:<name>\" for its log.",
+		schema({ { "all", prop("boolean", "Stopped ones too (default true)") }, { "project", prop("string", "Only this compose project") } }, {}),
 		true));
 	list.push(tool("run_start", "Run start",
 		"Start a target in the editor (docker compose up -d for a service; the program otherwise). Its log follows in the editor.",
@@ -147,8 +154,8 @@ Json Server::tools() {
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 14> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
-		"ask_user", "run_targets", "run_logs", "run_start", "run_stop", "run_restart", "remember", "save_clip" };
+	static const std::array<const char*, 15> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+		"ask_user", "run_targets", "run_logs", "docker_containers", "run_start", "run_stop", "run_restart", "remember", "save_clip" };
 	bool found = false;
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);

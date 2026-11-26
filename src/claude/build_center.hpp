@@ -11,6 +11,7 @@
 #pragma once
 
 #include "core/raven.hpp"
+#include "run/docker_model.hpp"
 
 #include <Raven.h>
 
@@ -66,6 +67,10 @@ private:
 	void update_status();
 	void tail();
 	const Build* find(const Row& row, Source* source = nullptr);
+	// a docker build's progress, read again only when its output grew (nullptr: no docker build)
+	const run::BuildProgress* docker_progress(const Build& b);
+	// what a session's Bash started in docker: the Containers view shows them as started by it
+	void surface_launches(Source& s, double now);
 	void open_error(size_t index);
 	static void on_selected(Rid list, int index, void* user_data);
 	static void on_error_activated(Rid list, int index, void* user_data);
@@ -90,6 +95,12 @@ private:
 	std::set<std::string> final_read_;   // background outputs read after they ended
 	std::map<std::string, uintmax_t> sub_offsets_; // subagent transcript -> bytes read
 	std::set<std::string> reading_;      // files being read
+	std::set<std::string> launched_;     // container launches handed to the Containers view
+	struct Progress {
+		size_t size = 0;
+		run::BuildProgress progress;
+	};
+	std::map<std::string, Progress> progress_; // docker builds, by tool_use_id
 	Timer tail_timer_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

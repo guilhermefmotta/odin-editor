@@ -47,6 +47,15 @@ struct Build {
 	double started = 0.0, ended = 0.0; // clock seconds (Activity::now), 0 unknown
 };
 
+// a Bash command that starts containers (docker compose up, docker run, docker start)
+struct ContainerLaunch {
+	std::string tool_use_id;
+	std::string parent; // the subagent's Agent tool call ("" the main agent)
+	std::string command;
+	std::string cwd;
+	double started = 0.0;
+};
+
 // "go build|test" style patterns: words separated by spaces, alternatives by '|', "*" any word.
 // The first word is a program, matched by its name without folder and extension (./mvnw,
 // mvnw.cmd, gradlew.bat). The command's segments (&& || ; | newlines) are matched one by one,
@@ -87,6 +96,7 @@ public:
 	bool set_output(const std::string& tool_use_id, std::string output, bool final);
 
 	const std::vector<Build>& builds() const { return builds_; }
+	const std::vector<ContainerLaunch>& launches() const { return launches_; }
 	uint32_t revision() const { return revision_; }
 	size_t running() const;
 	void clear() { builds_.clear(); ++revision_; }
@@ -98,6 +108,7 @@ private:
 	bool apply_line(const Json& line, const std::string& parent, const std::string& session_cwd);
 	Build* find(std::string_view tool_use_id);
 	std::vector<Build> builds_;
+	std::vector<ContainerLaunch> launches_;
 	uint32_t revision_ = 0;
 };
 
