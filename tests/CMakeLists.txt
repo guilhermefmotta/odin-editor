@@ -16,6 +16,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/claude/session_workspace.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/clips.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/chat_search.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp

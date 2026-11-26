@@ -11,6 +11,7 @@
 #include "git/git_model.hpp"
 #include "git/merge3.hpp"
 #include "claude/agent_protocol.hpp"
+#include "claude/chat_search.hpp"
 #include "claude/attachments.hpp"
 #include "claude/ai_changes.hpp"
 #include "claude/claude_model.hpp"
@@ -1999,6 +2000,41 @@ void test_engine_events() {
 	CHECK(c.activity().running() == 0);
 }
 
+// Mod+F in the chat: the blocks' sources as lines, mapped back to (block, byte)
+void test_chat_search() {
+	using namespace ed::claude;
+	std::vector<Block> blocks(4);
+	blocks[0].kind = Block::Kind::User;
+	blocks[0].text = "quero ver a tabela";
+	blocks[1].kind = Block::Kind::Text;
+	blocks[1].text = "| Melhoria | Status |\n|---|---|\n| CLOUD-44311 | Conclu\xC3\xAD" "do |\n\nfeito";
+	blocks[2].kind = Block::Kind::Tool;
+	blocks[2].result = "BUILD SUCCESS\nTests run: 38";
+	blocks[3].kind = Block::Kind::Approval;
+	blocks[3].tool_arg = "go test ./...";
+	blocks[3].text = "Allow?";
+	const auto lines = search_lines(blocks);
+	CHECK(lines.size() == 9); // 1 + 4 (blank skipped) + 2 + 2
+	CHECK(lines[0].block == 0 && lines[0].text == "quero ver a tabela");
+	CHECK(lines[3].block == 1 && lines[3].text.find("CLOUD-44311") != std::string::npos);
+	// a match inside a table cell maps to its byte in the block's source
+	const std::string& row = lines[3].text;
+	const int col = static_cast<int>(row.find("CLOUD"));
+	size_t block = 99, offset = 99;
+	search_to_source(lines, 3, col, block, offset);
+	CHECK(block == 1 && blocks[1].text.substr(offset, 11) == "CLOUD-44311");
+	int line = -1, column = -1;
+	source_to_search(lines, block, offset, line, column);
+	CHECK(line == 3 && column == col);
+	// accents kept as bytes; the tool output and the approval are searchable
+	CHECK(lines[3].text.find("Conclu\xC3\xAD" "do") != std::string::npos);
+	CHECK(lines[5].block == 2 && lines[5].text == "BUILD SUCCESS");
+	CHECK(lines[7].block == 3 && lines[7].text == "go test ./...");
+	// out of range: safe
+	search_to_source(lines, 99, 0, block, offset);
+	CHECK(block == 0 && offset == 0);
+}
+
 void test_activity_launch_order() {
 	using namespace ed::claude;
 	// the order Claude Code sends for a background agent: call, level set, task_started, result, progress
@@ -2742,6 +2778,7 @@ int main() {
 	test_activity_no_phantom();
 	test_agent_summary();
 	test_activity_launch_order();
+	test_chat_search();
 	test_engine_events();
 	test_clips();
 	test_teammate_reports();

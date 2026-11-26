@@ -287,6 +287,7 @@ private:
 	Rid builds_button_ = R_INVALID_ID;
 	uint32_t builds_revision_ = UINT32_MAX;
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
+	Timer find_timer_;     // the find widget's matches follow new messages (once they settle)
 	int spin_ = 0;
 	bool tasks_open_ = false;
 	Rid clips_button_ = R_INVALID_ID;

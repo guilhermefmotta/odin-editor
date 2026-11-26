@@ -1,4 +1,5 @@
 #include "claude/agent_view.hpp"
+#include "features/find_widget.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/claude_sessions.hpp"
@@ -156,6 +157,9 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	session_->on_changed = [this] {
 		if (chat_) chat_->refresh();
 		update_activity();
+		// Mod+F open on this conversation: its matches again once the stream pauses
+		if (chat_ && chat_->has_find_marks() && !find_timer_.active())
+			find_timer_.start(0.4, false, [this] { app_.find().refresh_highlights(); });
 	};
 	session_->on_state = [this] {
 		update_header();

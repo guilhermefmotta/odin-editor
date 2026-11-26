@@ -1,4 +1,5 @@
 #include "claude/chat_view.hpp"
+#include "claude/chat_search.hpp"
 #include "claude/markdown.hpp"
 
 #include <ctime>
@@ -159,10 +160,18 @@ const char* tool_glyph(Block::State state) {
 
 } // namespace
 
+namespace {
+std::vector<ChatView*>& chat_registry() {
+	static std::vector<ChatView*> views;
+	return views;
+}
+} // namespace
+
 ChatView::ChatView(Rid ui_font, Rid code_font, float font_size)
 	: ui_font_(ui_font != R_INVALID_ID ? ui_font : Rfont_get_default()),
 	  code_font_(code_font != R_INVALID_ID ? code_font : Rfont_get_monospace()), font_size_(font_size) {
 	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
+	chat_registry().push_back(this);
 	Rwidget_set_focusable(widget_, R_TRUE);
 	Rcustom_set_paint_callback(widget_, &ChatView::on_paint, this);
 	Rwidget_set_event_callback(widget_, &ChatView::on_event, this);
@@ -170,6 +179,7 @@ ChatView::ChatView(Rid ui_font, Rid code_font, float font_size)
 }
 
 ChatView::~ChatView() {
+	std::erase(chat_registry(), this);
 	*alive_ = false; // link checks still running drop their result
 	if (widget_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(widget_)) {
 		Rcustom_set_paint_callback(widget_, nullptr, nullptr);
@@ -1169,6 +1179,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	auto draw_lines = [&](const Layout& l, float top, size_t index) {
 		size_t from = 0, to = 0;
 		const bool selected_here = any_selection && index >= sel_from.block && index <= sel_to.block;
+		const auto marks_it = marks_.find(index);
+		const std::vector<Mark>* marks_here = marks_it == marks_.end() ? nullptr : &marks_it->second;
 		if (selected_here) {
 			from = index == sel_from.block ? sel_from.offset : 0;
 			to = index == sel_to.block ? sel_to.offset : kNoSource;
@@ -1213,6 +1225,22 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				const float x0 = r.x + advance(font, size, std::string_view(r.text).substr(0, a));
 				const float x1 = x0 + advance(font, size, std::string_view(r.text).substr(a, b - a));
 				rect(x0, y, std::max(2.0f, x1 - x0), line.h, 2.0f, selection);
+			}
+			// the find widget's matches: all tinted, the current one stronger
+			if (marks_here) {
+				for (const Run& r : line.runs) {
+					if (r.src == kNoSource || r.text.empty()) continue;
+					const size_t end = r.src + r.text.size();
+					for (const Mark& m : *marks_here) {
+						if (m.to <= r.src || m.from >= end) continue;
+						const size_t a = std::max(m.from, r.src) - r.src, b = std::min(m.to, end) - r.src;
+						const Rid font = font_of(r.style);
+						const float size = size_of(r.style);
+						const float x0 = r.x + advance(font, size, std::string_view(r.text).substr(0, a));
+						const float x1 = x0 + advance(font, size, std::string_view(r.text).substr(a, b - a));
+						rect(x0, y, std::max(2.0f, x1 - x0), line.h, 2.0f, fade(kAmber, m.current ? 0.62f : 0.28f));
+					}
+				}
 			}
 			for (const Run& r : line.runs) {
 				const float size = size_of(r.style);
@@ -2276,6 +2304,142 @@ void ChatView::find_links(size_t index) {
 			refresh();
 		});
 	});
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+// ---------------------------------------------------------------------------
+//  Find (Mod+F): the conversation as lines of its blocks' sources
+// ---------------------------------------------------------------------------
+
+ChatView* ChatView::focused() {
+	for (ChatView* view : chat_registry()) {
+		if (view->widget_ != R_INVALID_ID && Rwidget_is_valid(view->widget_) && Rwidget_is_focused(view->widget_)) return view;
+	}
+	return nullptr;
+}
+
+ChatView* ChatView::inside(Rid ancestor) {
+	if (ancestor == R_INVALID_ID) return nullptr;
+	for (ChatView* view : chat_registry()) {
+		if (view->widget_ == R_INVALID_ID || !Rwidget_is_valid(view->widget_)) continue;
+		for (Rid w = view->widget_; w != R_INVALID_ID; w = Rwidget_get_parent(w)) {
+			if (w == ancestor) return view;
+		}
+	}
+	return nullptr;
+}
+
+bool ChatView::alive(const FindTarget* target) {
+	const auto& views = chat_registry();
+	return std::any_of(views.begin(), views.end(), [&](const ChatView* v) { return static_cast<const FindTarget*>(v) == target; });
+}
+
+uint64_t ChatView::find_version() const {
+	if (!conversation_) return 0;
+	uint64_t h = 1469598103934665603ull ^ conversation_->size();
+	for (const Block& b : conversation_->blocks()) h = (h ^ b.revision) * 1099511628211ull;
+	return h;
+}
+
+void ChatView::build_search_lines() const {
+	const uint64_t version = find_version();
+	if (version == search_version_) return;
+	search_version_ = version;
+	search_lines_ = conversation_ ? search_lines(conversation_->blocks()) : std::vector<SearchLine>{};
+}
+
+int ChatView::find_line_count() const {
+	build_search_lines();
+	return static_cast<int>(search_lines_.size());
+}
+
+std::string_view ChatView::find_line(int index) const {
+	build_search_lines();
+	if (index < 0 || static_cast<size_t>(index) >= search_lines_.size()) return {};
+	return search_lines_[static_cast<size_t>(index)].text;
+}
+
+ChatView::Pos ChatView::pos_of(TextPos at) const {
+	build_search_lines();
+	Pos pos;
+	search_to_source(search_lines_, at.line, at.column, pos.block, pos.offset);
+	return pos;
+}
+
+TextPos ChatView::text_pos_of(Pos at) const {
+	build_search_lines();
+	TextPos pos;
+	source_to_search(search_lines_, at.block, at.offset, pos.line, pos.column);
+	return pos;
+}
+
+bool ChatView::find_selection(TextRange& range) const {
+	if (!has_selection()) return false;
+	range.from = text_pos_of(std::min(anchor_, caret_));
+	range.to = text_pos_of(std::max(anchor_, caret_));
+	return true;
+}
+
+TextPos ChatView::find_cursor() const { return text_pos_of(caret_); }
+
+void ChatView::reveal(size_t block) {
+	if (!conversation_ || block >= conversation_->size()) return;
+	// a folded turn: open it; a group of steps: open it; a collapsed card: expand it
+	if (block < turn_at_.size() && turn_at_[block] >= 0 && static_cast<size_t>(turn_at_[block]) < turns_.size())
+		open_turns_.insert(turns_[static_cast<size_t>(turn_at_[block])].first);
+	if (block < group_at_.size() && group_at_[block] >= 0)
+		open_groups_.insert(conversation_->blocks()[groups_[static_cast<size_t>(group_at_[block])].first].tool_id);
+	Block& b = conversation_->block(block);
+	if (b.collapsed) b.collapsed = false;
+	if (block < layouts_.size()) layouts_[block].revision = UINT32_MAX; // laid out again, open
+}
+
+void ChatView::find_select(TextPos from, TextPos to) {
+	if (!conversation_) return;
+	const Pos a = pos_of(from), b = pos_of(to);
+	reveal(a.block);
+	anchor_ = a;
+	caret_ = b;
+	if (width_ > 0.0f) relayout(width_);
+	// the match in the middle of the view
+	float y = a.block < offsets_.size() ? offsets_[a.block] : 0.0f;
+	if (a.block < layouts_.size()) {
+		for (const Line& line : layouts_[a.block].lines) {
+			bool here = false;
+			for (const Run& r : line.runs) {
+				if (r.src != kNoSource && a.offset >= r.src && a.offset <= r.src + r.text.size()) here = true;
+			}
+			if (here) {
+				y += line.y;
+				break;
+			}
+		}
+	}
+	scroll_ = y - height_ * 0.5f;
+	clamp_scroll();
+	stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+	refresh();
+}
+
+void ChatView::set_find_highlights(const std::vector<FindMatch>& matches) {
+	marks_.clear();
+	const Pos sel_from = std::min(anchor_, caret_);
+	for (const FindMatch& m : matches) {
+		const Pos p = pos_of({ m.line, m.column });
+		Mark mark;
+		mark.from = p.offset;
+		mark.to = p.offset + static_cast<size_t>(m.length);
+		mark.current = has_selection() && p == sel_from;
+		marks_[p.block].push_back(mark);
+	}
+	refresh();
+}
+
+void ChatView::find_focus() {
+	if (widget_ != R_INVALID_ID) Rwidget_focus(widget_);
 }
 
 } // namespace ed::claude

@@ -10,6 +10,8 @@
 #pragma once
 
 #include "claude/agent_protocol.hpp"
+#include "claude/chat_search.hpp"
+#include "features/find_target.hpp"
 
 #include <Raven.h>
 
@@ -27,10 +29,30 @@
 
 namespace ed::claude {
 
-class ChatView {
+class ChatView : public FindTarget {
 public:
 	ChatView(Rid ui_font, Rid code_font, float font_size);
-	~ChatView();
+	~ChatView() override;
+
+	// Mod+F in the conversation: every block's source is searched line by line
+	Rid find_id() const override { return widget_; }
+	uint64_t find_version() const override;
+	int find_line_count() const override;
+	std::string_view find_line(int index) const override;
+	bool find_selection(TextRange& range) const override;
+	TextPos find_cursor() const override;
+	std::string find_selected_text() const override { return selected_text(); }
+	void find_select(TextPos from, TextPos to) override;
+	void set_find_highlights(const std::vector<FindMatch>& matches) override;
+	void find_focus() override;
+	bool find_read_only() const override { return true; }
+	// the chat with the keyboard, else nullptr
+	static ChatView* focused();
+	// the first chat inside a widget (a session tab), else nullptr
+	static ChatView* inside(Rid ancestor);
+	// still there (the find widget keeps a pointer to the last target it painted)
+	static bool alive(const FindTarget* target);
+	bool has_find_marks() const { return !marks_.empty(); }
 	ChatView(const ChatView&) = delete;
 	ChatView& operator=(const ChatView&) = delete;
 
@@ -261,6 +283,19 @@ private:
 	Rid menu_ = R_INVALID_ID;
 	std::vector<std::filesystem::path> link_roots_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	// find: the source of every block cut in lines (rebuilt when the conversation changes)
+	mutable std::vector<SearchLine> search_lines_;
+	mutable uint64_t search_version_ = UINT64_MAX;
+	void build_search_lines() const;
+	Pos pos_of(TextPos at) const;
+	TextPos text_pos_of(Pos at) const;
+	// opens what hides a block (a folded turn, a group of steps, a collapsed card)
+	void reveal(size_t block);
+	struct Mark {
+		size_t from = 0, to = 0;
+		bool current = false;
+	};
+	std::unordered_map<size_t, std::vector<Mark>> marks_; // by block
 	// glyph advances per (font, size): ASCII in an array, the rest in a map
 	struct Advances {
 		std::array<float, 128> ascii{};
