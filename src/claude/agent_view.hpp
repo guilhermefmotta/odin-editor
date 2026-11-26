@@ -21,6 +21,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace ed {
@@ -278,6 +279,7 @@ private:
 	Rid presence_box_ = R_INVALID_ID;
 	std::vector<PresenceRow> presence_rows_;
 	std::vector<std::string> running_before_;
+	std::unordered_set<std::string> link_asked_; // tasks whose pipeline was looked for (ci::link_of)
 	struct Ending {
 		std::string mascot, color, name, text;
 		std::string task, what; // the side task that ended, its description

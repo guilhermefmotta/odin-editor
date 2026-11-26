@@ -11,6 +11,7 @@
 
 #include "claude/agent_protocol.hpp"
 #include "claude/chat_search.hpp"
+#include "ci/ci_model.hpp"
 #include "features/find_target.hpp"
 
 #include <Raven.h>
@@ -21,6 +22,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -115,10 +117,17 @@ public:
 		std::string line_key; // a bubble that is one task: that task
 		std::vector<Step> plan; // the main one: its checklist ("plan 2/4")
 		std::string plan_title;
+		// the pipelines its tasks wait on (ci::Card): stages, what runs, the downstream pipelines
+		std::vector<ci::Card> cards;
 	};
 	std::function<std::vector<LiveRow>()> live;
 	// a background task's line clicked: its conversation
 	std::function<void(const std::string& key)> on_open_task;
+	// the pipeline a tool call (Bash, Agent, a task's card) waited on: its card under the turn
+	// it ended in (the ones still waited on are in the live bubbles)
+	std::function<std::optional<ci::Card>(const std::string& tool_id)> pipeline_card;
+	// a pipeline card's button: "open", "log", "send"
+	std::function<void(const std::string& key, const std::string& what)> on_pipeline;
 	// "Save to clips": the text, the block it came from (its pin button, the menu)
 	std::function<void(size_t block, const std::string& text)> on_save_clip;
 	// scrolls to a block (its top near the top of the view); false when it is not there
@@ -187,7 +196,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -257,6 +266,13 @@ private:
 	float live_top_ = 0.0f;
 	std::vector<float> live_heights_;
 	std::vector<std::string> live_keys_; // the tasks the live lines open (Hit::index)
+	// pipeline cards: the ones of the history after their block (by block), their tops this layout
+	std::unordered_map<size_t, std::vector<ci::Card>> cards_at_;
+	std::vector<std::pair<float, ci::Card>> card_tops_;
+	std::vector<std::pair<std::string, std::string>> card_actions_; // (card key, button) of Hit::index
+	struct CardPaint;
+	// a pipeline card at x, y of width w: its height (`p` null: measured only)
+	float paint_card(const ci::Card& card, float x, float y, float w, bool live, const CardPaint* p);
 	// the options picked so far in a question bubble: by request id, per question
 	std::unordered_map<std::string, std::vector<std::vector<bool>>> picked_;
 	Speaker who_; // the speaker, asked once per relayout

@@ -507,10 +507,12 @@ bool BuildLog::apply_line(const Json& line, const std::string& parent, const std
 				if (launches_.size() > 50) launches_.erase(launches_.begin());
 				changed = true;
 			}
-			// git push / glab ci run / gh workflow run: the pipeline it starts is watched
-			if (ci::trigger_of(command, session_cwd).kind != ci::Trigger::Kind::None &&
+			// git push / glab ci run / gh workflow run: the pipeline it starts is watched; glab ci status,
+			// gh run watch, a wait on "the pipeline": linked to it (its card in the chat)
+			const bool starts = ci::trigger_of(command, session_cwd).kind != ci::Trigger::Kind::None;
+			if ((starts || ci::link_of(command, input["description"].as_string(), session_cwd).found) &&
 				std::none_of(triggers_.begin(), triggers_.end(), [&](const PipelineTrigger& x) { return x.tool_use_id == id; })) {
-				triggers_.push_back({ id, parent, command, session_cwd, Activity::now() });
+				triggers_.push_back({ id, parent, command, session_cwd, Activity::now(), input["description"].as_string(), starts });
 				if (triggers_.size() > 50) triggers_.erase(triggers_.begin());
 				changed = true;
 			}

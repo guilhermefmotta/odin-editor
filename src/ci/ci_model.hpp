@@ -106,6 +106,58 @@ struct Trigger {
 // gh workflow run, gh run rerun; "cd dir &&" before it followed
 Trigger trigger_of(std::string_view command, const std::string& cwd);
 
+// a command that reads or waits on a pipeline (or starts one): glab ci status|view|get|trace|list|run|retry,
+// glab pipeline ..., glab api .../pipelines/<id>..., gh run watch|view|list|rerun, gh workflow run|view,
+// git push, a pipeline URL (/-/pipelines/<id>, /actions/runs/<id>); inside loops (while / until / watch)
+// and after "cd dir &&". Without any of it, a description that speaks of a pipeline ("Wait for the
+// pipeline") links loosely: the newest pipeline watched in that repository, else its branch's.
+struct Link {
+	bool found = false, loose = false;
+	Forge forge = Forge::None;
+	std::string cwd, ref;
+	long long id = 0; // the pipeline / run when the command names it
+};
+Link link_of(std::string_view command, std::string_view description, const std::string& cwd);
+
+// a pipeline at a glance, for a card in the chat
+struct Glance {
+	long long id = 0;
+	Status status = Status::Unknown;
+	std::string ref, url;
+	double duration = 0.0, started = 0.0;
+	struct Item {
+		std::string name, path;
+		Status status = Status::Unknown;
+		double duration = 0.0, started = 0.0; // started: epoch seconds of a running one (0 unknown)
+		size_t done = 0, total = 0; // a downstream pipeline: its jobs ended / all
+	};
+	std::vector<Item> stages;     // the top pipeline's stages, in order
+	std::vector<Item> running;    // jobs running now, at every level (at most `max_running`)
+	size_t more_running = 0;      // the ones left out
+	std::vector<Item> downstream; // the bridges of the top pipeline: their pipelines summed up
+	std::vector<Item> failed;     // jobs that failed (allow_failure left out), every level
+	std::string log_path;         // the job a "Log" opens: a failed one, else one that runs
+};
+Glance glance(const Node& pipeline, size_t max_running = 3, size_t max_downstream = 6);
+
+// a card of a pipeline linked to a tool call / task (ci/ci_center.hpp keeps them)
+struct Card {
+	std::string key;               // the tool call
+	std::string repo, host, branch; // "mono", "gitlab.acme.io"
+	std::string who, emoji;
+	bool waiting = false;          // no pipeline found yet
+	bool done = false;             // it ended: nothing more will change on its own
+	Glance g;
+	std::vector<std::string> errors; // the first errors of the failed job's log ("svc/a.go:12: undefined: x")
+	// "#123 · feat/x · gitlab.acme.io"
+	std::string title() const;
+	// "running · 12m 3s", "passed · 12m 3s", "failed in unit · 12m 3s", "waiting for its pipeline";
+	// `now_epoch`: a running one's time counted to now
+	std::string state(double now_epoch = 0.0) const;
+};
+Json card_json(const Card& card);
+std::optional<Card> card_from(const Json& json);
+
 // ---- merge requests ----
 struct Note {
 	std::string author, body, time;

@@ -6,6 +6,7 @@
 #include "team/presence.hpp"
 
 #include "app/editor_app.hpp"
+#include "ci/ci_center.hpp"
 #include "app/editor_bridge.hpp"
 #include "claude/attachments.hpp"
 #include "claude/image_preview.hpp"
@@ -267,6 +268,24 @@ void AgentView::build() {
 	// who answers: the session's teammate (Maestro also for plain Claude)
 	chat_->live = [this] { return live_rows_; };
 	chat_->on_open_task = [this](const std::string& key) { open_task(key); };
+	// the pipelines its tool calls wait on (ci/ci_center): cards in the chat, redrawn when a watch moves
+	chat_->pipeline_card = [this](const std::string& key) -> std::optional<ci::Card> {
+		// a task still running: its card is in its live bubble
+		for (const SideTask& t : session_->conversation().activity().tasks()) {
+			if (t.state == SideTask::State::Running && (t.tool_use_id == key || t.task_id == key)) return std::nullopt;
+		}
+		return app_.ci().card(key);
+	};
+	chat_->on_pipeline = [this](const std::string& key, const std::string& what) { app_.ci().card_action(key, what); };
+	{
+		std::weak_ptr<bool> alive = alive_;
+		app_.ci().on_cards([this, alive] {
+			const auto a = alive.lock();
+			if (!a || !*a) return false;
+			update_presence(Activity::now());
+			return true;
+		});
+	}
 	chat_->speaker = [this] {
 		const team::Teammate& who = app_.team().who(session_->agent());
 		ChatView::Speaker s{ app_.team().texture(who.mascot, who.color), who.name, who.role };
@@ -2870,6 +2889,17 @@ void AgentView::update_presence(double now) {
 			sub.key = p.task;
 			sub.status = p.state == S::WaitingYou ? 4 : 1;
 			const SideTask* t = task_of(p.task);
+			// the pipeline it waits on: its card in the bubble (a task that only says so, "Wait for the
+			// pipeline", is linked by its words: the newest pipeline watched in the session's repository)
+			if (t && !t->tool_use_id.empty() && !app_.ci().linked(t->tool_use_id) && link_asked_.insert(t->tool_use_id).second)
+				app_.ci().link(t->tool_use_id, "", t->command, t->description, session_->cwd().string(), p.who->name, p.who->emoji,
+					team.texture(p.who->mascot, p.who->color), team.mascot_png(*p.who));
+			if (auto card = app_.ci().card(p.task)) {
+				const bool seen = std::any_of(r.cards.begin(), r.cards.end(), [&](const ci::Card& x) {
+					return x.key == card->key || (card->g.id && x.g.id == card->g.id && x.repo == card->repo);
+				});
+				if (!seen) r.cards.push_back(std::move(*card));
+			}
 			const std::string what = t ? (t->description.empty() ? t->command : t->description) : std::string();
 			const std::string step = t ? Activity::describe(*t, now) : strip_name(p.text, p.who->name);
 			sub.text = shorten(compact_step(what.empty() ? step : what + " \xE2\x80\x94 " + step), 140);

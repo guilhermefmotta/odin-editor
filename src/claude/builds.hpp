@@ -56,13 +56,16 @@ struct ContainerLaunch {
 	double started = 0.0;
 };
 
-// a Bash command that starts a CI pipeline (git push, glab ci run / retry, gh workflow run, gh run rerun)
+// a Bash command that starts a CI pipeline (git push, glab ci run / retry, gh workflow run, gh run
+// rerun), or reads / waits on one (glab ci status, gh run watch: ci::link_of)
 struct PipelineTrigger {
 	std::string tool_use_id;
 	std::string parent; // the subagent's Agent tool call ("" the main agent)
 	std::string command;
 	std::string cwd;
 	double started = 0.0;
+	std::string description; // the Bash call's
+	bool starts = true;      // it starts one; else it reads or waits on one
 };
 
 // "go build|test" style patterns: words separated by spaces, alternatives by '|', "*" any word.

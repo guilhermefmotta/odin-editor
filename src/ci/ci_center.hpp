@@ -36,6 +36,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -59,6 +60,19 @@ public:
 
 	// a session's Bash started a pipeline (ci::trigger_of): watched, told with its face
 	void watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png);
+
+	// a session's Bash (or a background task) that reads or waits on a pipeline (ci::link_of):
+	// linked to that pipeline, which is watched (no polling of its own); its card in the chat.
+	// `key`: the tool call; `parent`: the subagent call it ran under ("" the main agent)
+	void link(const std::string& key, const std::string& parent, const std::string& command, const std::string& description, const std::string& cwd,
+		const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png);
+	bool linked(const std::string& key) const { return links_.count(key) > 0; }
+	// the card of a tool call / task: its own link, else the newest link of a step under it
+	std::optional<ci::Card> card(const std::string& key) const;
+	// a card's button: "open", "log", "send"
+	void card_action(const std::string& key, const std::string& what);
+	// told when a card changes (a watch's update); `changed` returns false to stop being told
+	void on_cards(std::function<bool()> changed);
 
 	// --- what Claude's tools use (UI thread; `done` on the UI thread). `dir`: a folder of the repository ---
 	void pipeline_status(const fs::path& dir, const std::string& ref, long long pipeline, std::function<void(std::string text, bool error)> done);
@@ -91,6 +105,18 @@ private:
 		ci::Node tree;
 		bool has_tree = false, fetching = false, done = false, seen_active = false;
 	};
+	struct LinkRec {
+		std::string key, parent, cwd, ref;
+		long long pipeline = 0;
+		bool loose = false, resolved = false, failed = false, errors_asked = false;
+		bool trigger = false; // it starts the pipeline (git push, glab ci run): the watch watch_command adds is its own
+		Repo repo; // once resolved
+		double at = 0.0;
+		ci::Card card;
+		bool has_card = false;
+		ci::Node tree; // the newest one seen (for "Send to agent")
+		bool has_tree = false;
+	};
 	struct Row {
 		const ci::Node* node = nullptr;
 		int depth = 0;
@@ -121,6 +147,12 @@ private:
 	void poll();
 	void finished(Watch& w);
 	void add_watch(Watch w);
+	const Watch* watch_of(const LinkRec& r) const;
+	void update_links(const Watch& w);
+	void fetch_errors(LinkRec& r);
+	void cards_changed();
+	void load_cards();
+	void save_cards() const;
 	void run_pipeline_form();
 	void run_pipeline();
 	void action(const std::string& what);
@@ -202,6 +234,11 @@ private:
 	std::vector<Watch> watches_;
 	Timer poll_timer_;
 	std::set<std::string> told_; // tool_use ids handed over already
+
+	// tool calls linked to a pipeline (their cards; the ended ones kept in <config>/ci-cards.json)
+	std::map<std::string, LinkRec> links_;
+	std::set<std::string> parents_; // the subagent calls some link ran under (card() looks under them)
+	std::vector<std::function<bool()>> card_listeners_;
 
 	std::string status_text_;
 	bool status_failed_ = false;

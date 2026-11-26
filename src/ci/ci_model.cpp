@@ -766,6 +766,269 @@ Trigger trigger_of(std::string_view command, const std::string& cwd) {
 	return found;
 }
 
+namespace {
+
+// "…/-/pipelines/123", "…/pipelines/123/jobs", "…/actions/runs/123": the id after the marker
+long long id_after(std::string_view text, std::string_view marker) {
+	for (size_t at = text.find(marker); at != std::string_view::npos; at = text.find(marker, at + 1)) {
+		size_t i = at + marker.size();
+		long long id = 0;
+		size_t digits = 0;
+		while (i < text.size() && text[i] >= '0' && text[i] <= '9' && digits < 18) {
+			id = id * 10 + (text[i] - '0');
+			++i;
+			++digits;
+		}
+		if (digits) return id;
+	}
+	return 0;
+}
+
+bool all_digits(std::string_view s) {
+	return !s.empty() && s.size() < 19 && std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+bool speaks_of_pipeline(std::string_view text) {
+	const std::string t = lower(std::string(text));
+	if (t.find("pipeline") != std::string::npos || t.find("pipe ") != std::string::npos || t.ends_with("pipe")) return true;
+	// "CI", "the ci", "ci green": as a word
+	for (size_t at = t.find("ci"); at != std::string::npos; at = t.find("ci", at + 1)) {
+		const bool before = at == 0 || !std::isalnum(static_cast<unsigned char>(t[at - 1]));
+		const bool after = at + 2 >= t.size() || !std::isalnum(static_cast<unsigned char>(t[at + 2]));
+		if (before && after) return true;
+	}
+	return false;
+}
+
+} // namespace
+
+Link link_of(std::string_view command, std::string_view description, const std::string& cwd) {
+	Link found;
+	auto take = [&](Link l) {
+		// a later command of the line says more (an id, a ref) than an earlier one
+		if (!found.found || l.id || (!found.id && !l.ref.empty())) found = std::move(l);
+	};
+	if (const Trigger t = trigger_of(command, cwd); t.kind != Trigger::Kind::None) {
+		Link l;
+		l.found = true;
+		l.forge = t.forge;
+		l.cwd = t.cwd;
+		l.ref = t.ref;
+		l.id = t.id;
+		take(std::move(l));
+	}
+	std::string dir = cwd;
+	for (std::vector<std::string> w : segments(command)) {
+		// leading VAR=value, env, time, sudo, shell keywords, watch [-n N]
+		for (bool stripped = true; stripped && !w.empty();) {
+			stripped = false;
+			const std::string& f = w.front();
+			if ((f.find('=') != std::string::npos && f.front() != '-') || f == "env" || f == "time" || f == "sudo" || f == "do" || f == "then" ||
+				f == "else" || f == "while" || f == "until" || f == "if" || f == "!" || f == "{" || f == "(" || f == "nohup" || f == "timeout") {
+				w.erase(w.begin());
+				// timeout 600 glab ...
+				if (f == "timeout" && !w.empty() && !w.front().empty() && std::isdigit(static_cast<unsigned char>(w.front().front()))) w.erase(w.begin());
+				stripped = true;
+			} else if (program_name(f) == "watch") {
+				w.erase(w.begin());
+				while (!w.empty() && w.front().starts_with("-")) {
+					const bool value = w.front() == "-n" || w.front() == "--interval";
+					w.erase(w.begin());
+					if (value && !w.empty()) w.erase(w.begin());
+				}
+				stripped = true;
+			}
+		}
+		if (w.empty()) continue;
+		// a pipeline's URL anywhere in the line (curl, open, echo)
+		for (const std::string& word : w) {
+			Link l;
+			if (const long long id = id_after(word, "/-/pipelines/")) {
+				l.forge = Forge::GitLab;
+				l.id = id;
+			} else if (const long long run = id_after(word, "/actions/runs/")) {
+				l.forge = Forge::GitHub;
+				l.id = run;
+			} else continue;
+			l.found = true;
+			l.cwd = dir;
+			take(std::move(l));
+		}
+		const std::string prog = program_name(w[0]);
+		if ((prog == "cd" || prog == "pushd") && w.size() >= 2) {
+			dir = joined(dir, w[1]);
+			continue;
+		}
+		if (prog == "glab" && w.size() >= 2) {
+			std::string here = dir;
+			// glab -R group/repo ...: the repository given (still the cwd's forge)
+			const std::string& group = w[1];
+			Link l;
+			l.forge = Forge::GitLab;
+			l.cwd = here;
+			if (group == "ci" || group == "pipeline" || group == "pipe") {
+				l.found = true;
+				l.ref = option(w, 2, { "-b", "--branch", "-r", "--ref" });
+				if (const std::string id = option(w, 2, { "-p", "--pipeline-id", "--pipeline" }); all_digits(id)) l.id = std::atoll(id.c_str());
+				// glab ci view|get|status <id>? (some versions take the pipeline id as an argument)
+				if (!l.id && w.size() >= 4 && (w[2] == "get" || w[2] == "view" || w[2] == "status" || w[2] == "cancel") && all_digits(w[3]))
+					l.id = std::atoll(w[3].c_str());
+				take(std::move(l));
+			} else if (group == "api") {
+				for (size_t j = 2; j < w.size(); ++j) {
+					if (w[j].find("/pipelines") == std::string::npos && w[j].find("/pipeline") == std::string::npos) continue;
+					l.found = true;
+					l.id = id_after(w[j], "/pipelines/");
+					if (const size_t ref = w[j].find("ref="); ref != std::string::npos) {
+						std::string r = w[j].substr(ref + 4);
+						if (const size_t amp = r.find('&'); amp != std::string::npos) r.resize(amp);
+						l.ref = r;
+					}
+					take(l);
+				}
+			}
+			continue;
+		}
+		if (prog == "gh" && w.size() >= 3 && (w[1] == "run" || w[1] == "workflow")) {
+			Link l;
+			l.found = true;
+			l.forge = Forge::GitHub;
+			l.cwd = dir;
+			l.ref = option(w, 3, { "-b", "--branch", "-r", "--ref" });
+			if (w[1] == "run" && w.size() >= 4 && all_digits(w[3])) l.id = std::atoll(w[3].c_str());
+			take(std::move(l));
+		}
+	}
+	if (!found.found && speaks_of_pipeline(description)) {
+		found.found = true;
+		found.loose = true;
+		found.cwd = dir;
+	}
+	return found;
+}
+
+Glance glance(const Node& p, size_t max_running, size_t max_downstream) {
+	Glance g;
+	g.id = p.id;
+	g.status = p.status;
+	g.ref = p.ref;
+	g.url = p.url;
+	g.duration = p.duration;
+	g.started = iso_seconds(p.started_at.empty() ? p.created_at : p.started_at);
+	auto item = [](const Node& n) {
+		Glance::Item it;
+		it.name = n.name;
+		it.path = n.path;
+		it.status = n.status;
+		it.duration = n.duration;
+		if (active(n.status)) it.started = iso_seconds(n.started_at);
+		return it;
+	};
+	for (const Node& stage : p.children) {
+		if (stage.kind == Node::Kind::Stage || stage.kind == Node::Kind::Job) g.stages.push_back(item(stage));
+		for (const Node& b : stage.children) {
+			if (b.kind != Node::Kind::Bridge || g.downstream.size() >= max_downstream) continue;
+			Glance::Item it = item(b);
+			walk(b, [&](const Node& n, int depth) {
+				if (depth == 0 || (n.kind != Node::Kind::Job && n.kind != Node::Kind::Bridge)) return;
+				if (n.kind == Node::Kind::Bridge && !n.children.empty()) return; // its jobs count
+				++it.total;
+				if (terminal(n.status)) ++it.done;
+			});
+			g.downstream.push_back(std::move(it));
+		}
+	}
+	walk(p, [&](const Node& n, int) {
+		if (n.kind != Node::Kind::Job) return;
+		if (n.status == Status::Running) {
+			if (g.running.size() < max_running) g.running.push_back(item(n));
+			else ++g.more_running;
+		}
+	});
+	for (const Node* f : failed_jobs(p)) g.failed.push_back(item(*f));
+	if (!g.failed.empty()) g.log_path = g.failed.front().path;
+	else if (!g.running.empty()) g.log_path = g.running.front().path;
+	return g;
+}
+
+std::string Card::title() const {
+	std::string t = g.id ? std::format("#{}", g.id) : std::string("pipeline");
+	const std::string& ref = g.ref.empty() ? branch : g.ref;
+	if (!ref.empty()) t += " \xC2\xB7 " + ref;
+	if (!repo.empty()) t += " \xC2\xB7 " + repo;
+	if (!host.empty()) t += " \xC2\xB7 " + host;
+	return t;
+}
+
+std::string Card::state(double now_epoch) const {
+	if (waiting || !g.id) return done ? "no pipeline found" : "waiting for its pipeline";
+	std::string s = word(g.status);
+	if (g.status == Status::Failed && !g.failed.empty()) {
+		s += " in " + g.failed.front().name;
+		if (g.failed.size() > 1) s += std::format(" (+{})", g.failed.size() - 1);
+	}
+	if (g.status == Status::Manual) s = "waiting for a manual job";
+	const double d = active(g.status) && g.started > 0.0 && now_epoch > g.started ? now_epoch - g.started : g.duration;
+	if (const std::string t = duration_text(d); !t.empty()) s += " \xC2\xB7 " + t;
+	return s;
+}
+
+Json card_json(const Card& c) {
+	auto items = [](const std::vector<Glance::Item>& list) {
+		Json a = Json::array();
+		for (const Glance::Item& it : list) {
+			a.push(Json::object({ { "name", it.name }, { "path", it.path }, { "status", static_cast<double>(static_cast<int>(it.status)) },
+				{ "duration", it.duration }, { "done", static_cast<double>(it.done) }, { "total", static_cast<double>(it.total) } }));
+		}
+		return a;
+	};
+	Json errors = Json::array();
+	for (const std::string& e : c.errors) errors.push(Json(e));
+	return Json::object({ { "key", c.key }, { "repo", c.repo }, { "host", c.host }, { "branch", c.branch }, { "who", c.who }, { "emoji", c.emoji },
+		{ "done", c.done }, { "id", static_cast<double>(c.g.id) }, { "status", static_cast<double>(static_cast<int>(c.g.status)) },
+		{ "ref", c.g.ref }, { "url", c.g.url }, { "duration", c.g.duration }, { "log", c.g.log_path },
+		{ "stages", items(c.g.stages) }, { "downstream", items(c.g.downstream) }, { "failed", items(c.g.failed) }, { "errors", std::move(errors) } });
+}
+
+std::optional<Card> card_from(const Json& j) {
+	if (!j.is_object() || j["key"].as_string().empty()) return std::nullopt;
+	auto items = [](const Json& list) {
+		std::vector<Glance::Item> out;
+		for (const Json& x : list.items()) {
+			Glance::Item it;
+			it.name = x["name"].as_string();
+			it.path = x["path"].as_string();
+			const int s = x["status"].as_int();
+			it.status = s >= 0 && s <= static_cast<int>(Status::Skipped) ? static_cast<Status>(s) : Status::Unknown;
+			it.duration = x["duration"].as_number();
+			it.done = static_cast<size_t>(std::max(0, x["done"].as_int()));
+			it.total = static_cast<size_t>(std::max(0, x["total"].as_int()));
+			out.push_back(std::move(it));
+		}
+		return out;
+	};
+	Card c;
+	c.key = j["key"].as_string();
+	c.repo = j["repo"].as_string();
+	c.host = j["host"].as_string();
+	c.branch = j["branch"].as_string();
+	c.who = j["who"].as_string();
+	c.emoji = j["emoji"].as_string();
+	c.done = j["done"].as_bool();
+	c.g.id = static_cast<long long>(j["id"].as_number());
+	const int s = j["status"].as_int();
+	c.g.status = s >= 0 && s <= static_cast<int>(Status::Skipped) ? static_cast<Status>(s) : Status::Unknown;
+	c.g.ref = j["ref"].as_string();
+	c.g.url = j["url"].as_string();
+	c.g.duration = j["duration"].as_number();
+	c.g.log_path = j["log"].as_string();
+	c.g.stages = items(j["stages"]);
+	c.g.downstream = items(j["downstream"]);
+	c.g.failed = items(j["failed"]);
+	for (const Json& e : j["errors"].items()) c.errors.push_back(e.as_string());
+	return c;
+}
+
 // ---------------------------------------------------------------------------
 //  Merge requests
 // ---------------------------------------------------------------------------

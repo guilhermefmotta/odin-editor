@@ -429,6 +429,7 @@ void CiCenter::init() {
 		run_pipeline_form();
 	});
 	load_folds();
+	load_cards();
 }
 
 void CiCenter::shutdown() {
@@ -1036,9 +1037,12 @@ void CiCenter::poll() {
 				const auto a = alive.lock();
 				if (!a || !*a) return;
 				const double now = epoch();
-				for (Watch& w : watches_) {
+				std::vector<size_t> touched;
+				for (size_t wi = 0; wi < watches_.size(); ++wi) {
+					Watch& w = watches_[wi];
 					if (w.done || !w.fetching || generic(w.repo.dir) + "\x01" + w.ref + "\x01" + std::to_string(w.pipeline) != key) continue;
 					w.fetching = false;
+					touched.push_back(wi);
 					if (!*tree) {
 						// no pipeline (yet): a push may take a few seconds to start one
 						if (now > w.found_by) w.done = true;
@@ -1070,6 +1074,11 @@ void CiCenter::poll() {
 						}
 					}
 				}
+				// the cards of the tool calls that wait on it
+				for (size_t wi : touched) {
+					if (wi < watches_.size()) update_links(watches_[wi]);
+				}
+				if (!touched.empty()) cards_changed();
 				update_status();
 				schedule_poll();
 			});
@@ -1105,6 +1114,315 @@ void CiCenter::finished(Watch& w) {
 		run_async([argv] { Process::run(argv, {}); });
 	}
 	update_status();
+}
+
+// ---------------------------------------------------------------------------
+//  Cards: the tool calls of a session that wait on a pipeline
+// ---------------------------------------------------------------------------
+
+void CiCenter::link(const std::string& key, const std::string& parent, const std::string& command, const std::string& description, const std::string& cwd,
+	const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png) {
+	if (key.empty() || links_.count(key)) return;
+	const ci::Link l = ci::link_of(command, description, cwd);
+	if (!l.found) return;
+	LinkRec& rec = links_[key];
+	rec.key = key;
+	rec.parent = parent;
+	if (!parent.empty()) parents_.insert(parent);
+	rec.cwd = l.cwd.empty() ? cwd : l.cwd;
+	rec.ref = l.ref;
+	rec.pipeline = l.id;
+	rec.loose = l.loose;
+	rec.trigger = ci::trigger_of(command, cwd).kind != ci::Trigger::Kind::None;
+	rec.at = epoch();
+	// the oldest ended ones go (a session can wait on many)
+	if (links_.size() > 300) {
+		auto oldest = links_.end();
+		for (auto it = links_.begin(); it != links_.end(); ++it) {
+			if (it->first != key && (oldest == links_.end() || it->second.at < oldest->second.at)) oldest = it;
+		}
+		if (oldest != links_.end()) links_.erase(oldest);
+	}
+	std::weak_ptr<bool> alive = alive_;
+	const std::string dir = rec.cwd;
+	const ci::Forge forge = l.forge;
+	run_async([this, alive, key, dir, forge, who, emoji, avatar, png] {
+		auto r = std::make_shared<std::optional<Repo>>(read_repo(dir));
+		post_ui([this, alive, key, r, forge, who, emoji, avatar, png] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			const auto it = links_.find(key);
+			if (it == links_.end()) return;
+			LinkRec& rec = it->second;
+			// not a repository on a forge: nothing to show (kept: not asked again)
+			if (!*r || (*r)->remote.forge == Forge::None || (forge != Forge::None && forge != (*r)->remote.forge)) {
+				rec.failed = true;
+				return;
+			}
+			rec.resolved = true;
+			rec.repo = **r;
+			const std::string dir = generic(rec.repo.dir);
+			// only "the pipeline": the newest one watched in that repository
+			if (rec.loose || (!rec.pipeline && rec.ref.empty())) {
+				for (auto w = watches_.rbegin(); w != watches_.rend(); ++w) {
+					if (generic(w->repo.dir) != dir) continue;
+					rec.pipeline = w->pipeline;
+					rec.ref = w->ref;
+					update_links(*w);
+					cards_changed();
+					return;
+				}
+			}
+			if (rec.ref.empty()) rec.ref = (*r)->branch;
+			auto waiting_card = [&] {
+				rec.card = {};
+				rec.card.key = rec.key;
+				rec.card.repo = (*r)->name;
+				rec.card.host = (*r)->remote.host;
+				rec.card.branch = rec.ref;
+				rec.card.who = who;
+				rec.card.emoji = emoji;
+				rec.card.waiting = true;
+				rec.has_card = true;
+			};
+			// a push / run: the pipeline it starts is found by the watch watch_command adds
+			if (rec.trigger) {
+				for (const Watch& w : watches_) {
+					if (!w.done && w.since > 0.0 && w.since >= rec.at - 60.0 && generic(w.repo.dir) == dir && w.ref == rec.ref) {
+						update_links(w);
+						cards_changed();
+						return;
+					}
+				}
+				waiting_card();
+				cards_changed();
+				return;
+			}
+			if (const Watch* w = watch_of(rec); w && (!w->done || rec.pipeline)) {
+				update_links(*w);
+				cards_changed();
+				return;
+			}
+			// watched from now on: its newest pipeline (or the one named)
+			Watch w;
+			w.repo = **r;
+			w.ref = rec.ref;
+			w.pipeline = rec.pipeline;
+			w.since = 0.0;
+			w.found_by = epoch() + kFindFor;
+			w.who = who;
+			w.emoji = emoji;
+			w.avatar = avatar;
+			w.png = png;
+			w.next = epoch() + 0.5;
+			waiting_card();
+			add_watch(std::move(w));
+			cards_changed();
+		});
+	});
+}
+
+const CiCenter::Watch* CiCenter::watch_of(const LinkRec& r) const {
+	if (!r.resolved) return nullptr;
+	const std::string dir = generic(r.repo.dir);
+	for (auto w = watches_.rbegin(); w != watches_.rend(); ++w) {
+		if (generic(w->repo.dir) != dir) continue;
+		if (r.pipeline ? w->pipeline == r.pipeline : w->ref == r.ref) return &*w;
+	}
+	return nullptr;
+}
+
+void CiCenter::update_links(const Watch& w) {
+	const std::string dir = generic(w.repo.dir);
+	for (auto& [key, r] : links_) {
+		if (!r.resolved || generic(r.repo.dir) != dir) continue;
+		if (r.pipeline ? r.pipeline != w.pipeline : r.ref != w.ref) continue;
+		// a push's card: the pipeline started after it, not an older one of the branch
+		if (r.trigger && !r.pipeline && !(w.since > 0.0 && w.since >= r.at - 60.0)) continue;
+		// pinned to the pipeline found: a newer one of the branch is another card
+		if (w.pipeline) r.pipeline = w.pipeline;
+		ci::Card c;
+		c.key = key;
+		c.repo = w.repo.name;
+		c.host = w.repo.remote.host;
+		c.branch = w.ref;
+		c.who = w.who;
+		c.emoji = w.emoji;
+		c.waiting = !w.has_tree;
+		if (w.has_tree) {
+			c.g = ci::glance(w.tree);
+			r.tree = w.tree;
+			r.has_tree = true;
+		}
+		c.done = w.done || (w.has_tree && ci::terminal(w.tree.status));
+		if (r.has_card && r.card.g.id == c.g.id) c.errors = r.card.errors;
+		const bool ended = c.done && !(r.has_card && r.card.done);
+		r.card = std::move(c);
+		r.has_card = true;
+		if (r.card.g.status == Status::Failed) fetch_errors(r);
+		if (ended) save_cards();
+	}
+}
+
+void CiCenter::fetch_errors(LinkRec& r) {
+	if (r.errors_asked || !r.has_tree) return;
+	const auto failed = ci::failed_jobs(r.tree);
+	if (failed.empty() || !failed.front()->id) return;
+	r.errors_asked = true;
+	const Repo repo = r.repo;
+	const long long job = failed.front()->id, project = failed.front()->project, pipeline = r.card.g.id;
+	const std::string key = r.key;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, repo, job, project, pipeline, key] {
+		bool ok = false;
+		const std::string log = fetch_log(repo, job, project, ok);
+		auto errors = std::make_shared<std::vector<std::string>>();
+		if (ok) {
+			const std::string tail = ci::tail_lines(log, 400, 200000);
+			for (const claude::BuildError& e : claude::parse_build_errors(tail, 40)) {
+				if (e.warning || e.path.empty() || e.line <= 0) continue;
+				std::string where = e.path;
+				std::replace(where.begin(), where.end(), '\\', '/');
+				// a CI path (/builds/group/repo/svc/a.go): from the repository on
+				if (const size_t at = where.find("/" + repo.name + "/"); at != std::string::npos) where = where.substr(at + repo.name.size() + 2);
+				errors->push_back(std::format("{}:{}: {}", where, e.line, first_line(e.message, 160)));
+				if (errors->size() >= 3) break;
+			}
+			// nothing a compiler said: the log's last words
+			if (errors->empty()) {
+				std::vector<std::string> lines;
+				std::istringstream in(ci::tail_lines(log, 12, 4000));
+				for (std::string line; std::getline(in, line);) {
+					if (!trimmed(line).empty()) lines.push_back(first_line(line, 160));
+				}
+				const size_t from = lines.size() > 3 ? lines.size() - 3 : 0;
+				for (size_t i = from; i < lines.size(); ++i) errors->push_back(lines[i]);
+			}
+		}
+		post_ui([this, alive, errors, pipeline, key] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			const auto it = links_.find(key);
+			if (it == links_.end() || it->second.card.g.id != pipeline || errors->empty()) return;
+			// the other cards of the same pipeline too
+			for (auto& [k, r] : links_) {
+				if (r.has_card && r.card.g.id == pipeline && generic(r.repo.dir) == generic(it->second.repo.dir)) {
+					r.card.errors = *errors;
+					r.errors_asked = true;
+				}
+			}
+			save_cards();
+			cards_changed();
+		});
+	});
+}
+
+std::optional<ci::Card> CiCenter::card(const std::string& key) const {
+	if (key.empty()) return std::nullopt;
+	const LinkRec* found = nullptr;
+	if (const auto it = links_.find(key); it != links_.end()) found = &it->second;
+	// a subagent's step that waits on it
+	if ((!found || !found->has_card) && parents_.count(key)) {
+		for (const auto& [k, r] : links_) {
+			if (r.parent == key && r.has_card && (!found || !found->has_card || r.at > found->at)) found = &r;
+		}
+	}
+	if (!found || !found->has_card) return std::nullopt;
+	return found->card;
+}
+
+void CiCenter::card_action(const std::string& key, const std::string& what) {
+	const auto c = card(key);
+	if (!c) return;
+	const LinkRec* rec = nullptr;
+	for (const auto& [k, r] : links_) {
+		if (r.has_card && r.card.key == c->key) rec = &r;
+	}
+	if (!rec) return;
+	if (what == "open" || what == "log") {
+		preferred_repo_ = generic(rec->repo.dir);
+		shown_pipeline_ = c->g.id;
+		selected_path_ = what == "log" ? c->g.log_path : std::string();
+		open("pipelines");
+		return;
+	}
+	if (what == "send" && rec->has_tree) {
+		const auto failed = ci::failed_jobs(rec->tree);
+		if (failed.empty()) return;
+		const Node job = *failed.front();
+		const Node head = rec->tree;
+		const Repo repo = rec->repo;
+		const std::vector<std::string> errors = c->errors;
+		std::weak_ptr<bool> alive = alive_;
+		app_.status("Reading the log of {}\xE2\x80\xA6", job.name);
+		run_async([this, alive, job, head, repo, errors] {
+			bool ok = false;
+			auto log = std::make_shared<std::string>(fetch_log(repo, job.id, job.project, ok));
+			post_ui([this, alive, job, head, repo, errors, log, ok] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				const std::string tail = ok ? ci::tail_lines(*log, 80, 8000) : std::string();
+				send_to_agent(ci::context_job(job, head, generic(repo.dir), tail, errors), repo.dir);
+			});
+		});
+	}
+}
+
+void CiCenter::on_cards(std::function<bool()> changed) { card_listeners_.push_back(std::move(changed)); }
+
+void CiCenter::cards_changed() {
+	// a copy: a listener may add one
+	std::vector<std::function<bool()>> listeners = card_listeners_;
+	std::vector<bool> keep;
+	for (const auto& f : listeners) keep.push_back(f());
+	// the ones that said they are gone (added meanwhile: kept)
+	std::vector<std::function<bool()>> next;
+	for (size_t i = 0; i < listeners.size(); ++i) {
+		if (keep[i]) next.push_back(listeners[i]);
+	}
+	for (size_t i = listeners.size(); i < card_listeners_.size(); ++i) next.push_back(card_listeners_[i]);
+	card_listeners_ = std::move(next);
+}
+
+void CiCenter::load_cards() {
+	const std::string text = read_file(files::config_dir() / "ci-cards.json");
+	const auto j = Json::parse(text);
+	if (!j || !j->is_array()) return;
+	for (const Json& x : j->items()) {
+		auto c = ci::card_from(x);
+		if (!c) continue;
+		LinkRec r;
+		r.key = c->key;
+		r.parent = x["parent"].as_string();
+		r.at = x["at"].as_number();
+		r.pipeline = c->g.id;
+		r.errors_asked = true;
+		r.card = std::move(*c);
+		r.has_card = true;
+		// not watched again: what it ended as
+		r.card.done = true;
+		if (!r.parent.empty()) parents_.insert(r.parent);
+		links_[r.key] = std::move(r);
+	}
+}
+
+void CiCenter::save_cards() const {
+	std::vector<const LinkRec*> ended;
+	for (const auto& [k, r] : links_) {
+		if (r.has_card && r.card.done) ended.push_back(&r);
+	}
+	std::sort(ended.begin(), ended.end(), [](const LinkRec* a, const LinkRec* b) { return a->at > b->at; });
+	if (ended.size() > 300) ended.resize(300);
+	Json out = Json::array();
+	for (const LinkRec* r : ended) {
+		Json j = ci::card_json(r->card);
+		j.set("parent", r->parent);
+		j.set("at", r->at);
+		out.push(std::move(j));
+	}
+	std::error_code error;
+	fs::create_directories(files::config_dir(), error);
+	files::write(files::config_dir() / "ci-cards.json", out.dump());
 }
 
 void CiCenter::update_status() {

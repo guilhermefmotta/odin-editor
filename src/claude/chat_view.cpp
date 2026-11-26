@@ -13,6 +13,7 @@
 #include "core/raven.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <format>
@@ -762,6 +763,145 @@ float ChatView::tool_arg_room(const Block& b, float inner) const {
 	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, size_of(Style::Dim), short_tool_name(name)) - 16.0f;
 }
 
+struct ChatView::CardPaint {
+	RPainter* painter;
+	Rgba text, dim, tint;
+};
+
+// A pipeline at a glance: its state and buttons, its stages as chips, what runs now and the
+// downstream pipelines (live), the failed job with its first errors.
+float ChatView::paint_card(const ci::Card& c, float x, float y, float w, bool live, const CardPaint* p) {
+	using ci::Status;
+	const float pad = 8.0f;
+	const float fs = size_of(Style::Dim);
+	const float lh = line_height(Style::Dim) + 3.0f;
+	const float head_h = line_height(Style::Normal) + 2.0f;
+	const float inner = std::max(40.0f, w - 2.0f * pad);
+	const bool failed = c.g.status == Status::Failed;
+	const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+	const Measure small = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
+	const Measure big = [&](std::string_view piece) { return advance(ui_font_, font_size_, piece); };
+	const Measure mono = [&](std::string_view piece) { return advance(code_font_, size_of(Style::Mono), piece); };
+	// the frame first (its height measured)
+	if (p) {
+		const float h = paint_card(c, 0.0f, 0.0f, w, live, nullptr);
+		const Rgba edge = failed ? kRed : c.g.status == Status::Success ? kGreen : p->tint;
+		Rdraw_rect(p->painter, x, y, w, h, 10.0f, 0.0f, 0.0f, 0.0f, 0.22f);
+		Rdraw_rect(p->painter, x, y, w, h, 10.0f, edge.r, edge.g, edge.b, failed ? 0.10f : 0.05f);
+		Rdraw_rect_outline(p->painter, x, y, w, h, 10.0f, 1.0f, edge.r, edge.g, edge.b, failed ? 0.55f : 0.30f);
+		Rdraw_rect(p->painter, x + 1.0f, y + 6.0f, 3.0f, h - 12.0f, 1.5f, edge.r, edge.g, edge.b, 0.85f);
+	}
+	auto color = [&](Status s) -> Rgba {
+		if (!p) return {};
+		switch (s) {
+		case Status::Success: return kGreen;
+		case Status::Failed: return kRed;
+		case Status::Running: return kCyan;
+		case Status::Manual:
+		case Status::Scheduled: return kAmber;
+		case Status::Canceled:
+		case Status::Skipped: return fade(p->dim, 0.55f);
+		default: return p->dim;
+		}
+	};
+	auto text_at = [&](Rid font, float size, float tx, float ty, const std::string& s, Rgba col) {
+		if (p && !s.empty()) Rdraw_text(p->painter, font, size, tx, ty, s.c_str(), col.r, col.g, col.b, col.a);
+	};
+	const float left = x + pad + 4.0f;
+	float cy = y + pad;
+	// the title: "◐ #123 · feat/x · mono · gitlab.acme.io"
+	const std::string glyph = c.waiting ? "\xE2\x97\x8B" : ci::glyph(c.g.status);
+	const float gw = advance(ui_font_, font_size_, glyph + " ");
+	text_at(ui_font_, font_size_, left, cy, glyph, c.waiting ? (p ? p->dim : Rgba{}) : color(c.g.status));
+	text_at(ui_font_, font_size_, left + gw, cy, ellipsize_end(c.title(), inner - gw - 4.0f, big), p ? fade(p->text, 0.95f) : Rgba{});
+	cy += head_h;
+	// its state, and the buttons on its right
+	{
+		std::vector<std::pair<std::string, std::string>> buttons;
+		if (c.g.id) buttons.push_back({ "Open", "open" });
+		if (c.g.id && !c.g.log_path.empty()) buttons.push_back({ "Log", "log" });
+		if (failed) buttons.push_back({ "To agent", "send" });
+		float bx = x + w - pad;
+		for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
+			const float bw = advance(ui_font_, fs, it->first) + 14.0f;
+			bx -= bw;
+			if (p) {
+				const Rgba bc = it->second == "send" ? kRed : p->tint;
+				Rdraw_rect(p->painter, bx, cy - 1.0f, bw, lh, 6.0f, bc.r, bc.g, bc.b, 0.16f);
+				Rdraw_rect_outline(p->painter, bx, cy - 1.0f, bw, lh, 6.0f, 1.0f, bc.r, bc.g, bc.b, 0.40f);
+				text_at(ui_font_, fs, bx + 7.0f, cy + 0.5f, it->first, bc);
+				if (conversation_ && !conversation_->blocks().empty()) {
+					card_actions_.push_back({ c.key, it->second });
+					hits_.push_back({ bx, cy - 1.0f, bw, lh, conversation_->size() - 1, Action::Pipeline, static_cast<int>(card_actions_.size() - 1) });
+				}
+			}
+			bx -= 6.0f;
+		}
+		std::string state = c.state(now);
+		text_at(ui_font_, fs, left, cy + 0.5f, ellipsize_end(state, std::max(20.0f, bx - left - 4.0f), small), c.waiting ? (p ? p->dim : Rgba{}) : color(c.g.status));
+		cy += lh + 3.0f;
+	}
+	// the stages: chips, wrapped
+	if (!c.g.stages.empty()) {
+		float cx = left;
+		const float chip_h = lh;
+		for (const ci::Glance::Item& st : c.g.stages) {
+			const std::string label = std::string(ci::glyph(st.status)) + " " + st.name;
+			const float cw = std::min(inner - 4.0f, advance(ui_font_, fs, label) + 12.0f);
+			if (cx > left && cx + cw > x + w - pad) {
+				cx = left;
+				cy += chip_h + 4.0f;
+			}
+			if (p) {
+				const Rgba sc = color(st.status);
+				Rdraw_rect(p->painter, cx, cy, cw, chip_h, 6.0f, sc.r, sc.g, sc.b, st.status == Status::Skipped || st.status == Status::Created ? 0.06f : 0.14f);
+				text_at(ui_font_, fs, cx + 6.0f, cy + 1.0f, ellipsize_end(label, cw - 10.0f, small), sc);
+			}
+			cx += cw + 4.0f;
+		}
+		cy += chip_h + 5.0f;
+	}
+	// what runs now (live only)
+	if (live && !c.g.running.empty()) {
+		std::string line;
+		for (const ci::Glance::Item& j : c.g.running) {
+			if (!line.empty()) line += "   ";
+			line += "\xE2\x97\x90 " + j.name;
+			const double d = j.started > 0.0 && now > j.started ? now - j.started : j.duration;
+			if (const std::string t = ci::duration_text(d); !t.empty()) line += " " + t;
+		}
+		if (c.g.more_running) line += std::format("   +{} more", c.g.more_running);
+		text_at(ui_font_, fs, left, cy, ellipsize_end(line, inner - 4.0f, small), kCyan);
+		cy += lh;
+	}
+	// the downstream pipelines: one line each (live; the history keeps the failed ones)
+	for (const ci::Glance::Item& d : c.g.downstream) {
+		if (!live && d.status != Status::Failed) continue;
+		const std::string count = d.total ? std::format("{}/{} jobs", d.done, d.total) : std::string();
+		const float count_w = count.empty() ? 0.0f : advance(ui_font_, fs, count) + 8.0f;
+		text_at(ui_font_, fs, left, cy, "\xE2\x86\xB3", p ? p->dim : Rgba{});
+		text_at(ui_font_, fs, left + 14.0f, cy, ci::glyph(d.status), color(d.status));
+		text_at(ui_font_, fs, left + 30.0f, cy, ellipsize_end(d.name, inner - 34.0f - count_w, small), p ? fade(p->text, 0.85f) : Rgba{});
+		text_at(ui_font_, fs, x + w - pad - count_w + 8.0f, cy, count, p ? p->dim : Rgba{});
+		cy += lh;
+	}
+	// what failed, and the first errors of its log
+	if (failed && !c.g.failed.empty()) {
+		std::string names;
+		for (const ci::Glance::Item& f : c.g.failed) {
+			if (names.size() > 200) break;
+			names += (names.empty() ? "" : ", ") + f.name;
+		}
+		text_at(ui_font_, fs, left, cy, ellipsize_end("\xE2\x9C\x95 " + names, inner - 4.0f, small), kRed);
+		cy += lh;
+		for (const std::string& e : c.errors) {
+			text_at(code_font_, size_of(Style::Mono), left + 12.0f, cy, ellipsize_end(e, inner - 16.0f, mono), p ? fade(p->text, 0.80f) : Rgba{});
+			cy += line_height(Style::Mono) + 2.0f;
+		}
+	}
+	return cy - y + pad - 2.0f;
+}
+
 float ChatView::column_x() const { return speaker ? kPadX + kAvatarGutter : kPadX; }
 
 void ChatView::layout_block(size_t index, float width) {
@@ -1040,6 +1180,32 @@ void ChatView::relayout(float width) {
 		if (!fold_steps || !folded || working || turn.end == 0) continue;
 		footer_at_[turn.answer != TurnInfo::kNone ? turn.answer : turn.end - 1] = static_cast<int>(t);
 	}
+	// the pipelines the turns' tool calls waited on: a card after the turn they ended in (the
+	// newest call of a pipeline only; one still waited on is in a live bubble)
+	cards_at_.clear();
+	card_tops_.clear();
+	if (pipeline_card) {
+		std::unordered_map<std::string, std::pair<size_t, ci::Card>> last;
+		std::vector<std::string> order;
+		for (size_t i = 0; i < n; ++i) {
+			const Block& b = all[i];
+			if (b.kind != Block::Kind::Tool || b.tool_id.empty()) continue;
+			if (b.tool_name != "Bash" && b.tool_name != "Task" && b.tool_name != "Agent") continue;
+			const std::string key = b.tool_id.starts_with("task-") ? b.tool_id.substr(5) : b.tool_id;
+			std::optional<ci::Card> c = pipeline_card(key);
+			if (!c || (b.state == Block::State::Running && !c->done)) continue;
+			const std::string id = c->g.id ? std::format("{}#{}", c->repo, c->g.id) : c->key;
+			if (!last.count(id)) order.push_back(id);
+			last[id] = { i, std::move(*c) };
+		}
+		for (const std::string& id : order) {
+			auto& [i, c] = last[id];
+			size_t anchor = i;
+			if (turn_at_[i] >= 0) anchor = std::min(n, turns_[static_cast<size_t>(turn_at_[i])].end) - 1;
+			cards_at_[anchor].push_back(std::move(c));
+		}
+	}
+	const float history_card_w = std::min(560.0f, std::max(160.0f, width - column_x() - kPadX));
 	offsets_.resize(n + 1);
 	float y = 16.0f;
 	int prev_visible = -1;
@@ -1066,6 +1232,13 @@ void ChatView::relayout(float width) {
 			y = footer_top_[i] + kFooterH + kGap;
 			prev_visible = -1;
 		}
+		if (const auto it = cards_at_.find(i); it != cards_at_.end()) {
+			for (const ci::Card& c : it->second) {
+				card_tops_.push_back({ y, c });
+				y += paint_card(c, 0.0f, 0.0f, history_card_w, false, nullptr) + kGap;
+			}
+			prev_visible = -1;
+		}
 	}
 	// the live bubbles, after everything
 	live_top_ = y;
@@ -1080,6 +1253,11 @@ void ChatView::relayout(float width) {
 			h = std::max(kAvatarSize, line_height(Style::Normal) + 2.0f * kLivePad);
 			if (!r.subs.empty()) h += plan_line * static_cast<float>(r.subs.size()) + 4.0f;
 			if (!r.plan.empty()) h += plan_line * static_cast<float>(r.plan.size() + (r.plan_title.empty() ? 0 : 1)) + 4.0f;
+			if (!r.cards.empty()) {
+				const float cw = std::min(560.0f, std::max(120.0f, width - kPadX - column_x() - 8.0f)) - 2.0f * kLivePad;
+				for (const ci::Card& c : r.cards) h += paint_card(c, 0.0f, 0.0f, cw, true, nullptr) + 6.0f;
+				h += 2.0f;
+			}
 		}
 		live_heights_.push_back(h);
 		if (h > 0.0f) y += h + 6.0f;
@@ -1579,6 +1757,18 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		paint_footer(i);
 	}
 
+	// the pipelines waited on, under their turns
+	card_actions_.clear();
+	const CardPaint card_paint{ painter, text, dim, tint };
+	{
+		const float cw = std::min(560.0f, std::max(160.0f, width - column_x() - kPadX));
+		for (const auto& [top, c] : card_tops_) {
+			const float cy = top - scroll_;
+			if (cy > height || cy + 400.0f < 0.0f) continue;
+			paint_card(c, column_x(), cy, cw, false, &card_paint);
+		}
+	}
+
 	// the live bubbles: who thinks, works, writes or waits now (each in its own color)
 	{
 		float y = live_top_ - scroll_;
@@ -1603,7 +1793,10 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
 				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
 				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
-				w = std::min(w, std::max(120.0f, width - kPadX - column_x() - 8.0f));
+				const float room_w = std::max(120.0f, width - kPadX - column_x() - 8.0f);
+				// a pipeline card inside: the width it was measured at
+				if (!r.cards.empty()) w = std::max(w, std::min(560.0f, room_w));
+				w = std::min(w, room_w);
 				const float x = column_x();
 				const Rgba fill = r.state == LiveRow::State::WaitingYou ? fade(kAmber, 0.12f) : fade(c, 0.12f);
 				const Rgba border = r.state == LiveRow::State::WaitingYou ? fade(kAmber, 0.45f) : fade(c, 0.40f);
@@ -1651,6 +1844,15 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 						draw(ui_font_, fs, x + kLivePad + 20.0f, py, ellipsize_end(st.text, w - 2.0f * kLivePad - 22.0f, measure),
 							st.status == 1 ? kCyan : st.status == 2 ? dim : fade(text, 0.85f));
 					}
+				}
+				if (!r.cards.empty()) {
+					// the cards at the bottom of the bubble (measured as in the layout)
+					const float cw = std::min(560.0f, room_w) - 2.0f * kLivePad;
+					float cards_h = 2.0f;
+					for (const ci::Card& cd : r.cards) cards_h += paint_card(cd, 0.0f, 0.0f, cw, true, nullptr) + 6.0f;
+					float cy = y + h - cards_h;
+					const CardPaint tinted{ painter, text, dim, c };
+					for (const ci::Card& cd : r.cards) cy += paint_card(cd, x + kLivePad, cy, cw, true, &tinted) + 6.0f;
 				}
 			}
 			y += h + 6.0f;
@@ -1715,6 +1917,13 @@ bool ChatView::handle(const REvent& event) {
 			case Action::SaveClip:
 				if (on_save_clip) on_save_clip(h->block, source_of(b));
 				break;
+			case Action::Pipeline: {
+				if (h->index >= 0 && static_cast<size_t>(h->index) < card_actions_.size() && on_pipeline) {
+					const auto [key, what] = card_actions_[static_cast<size_t>(h->index)];
+					on_pipeline(key, what);
+				}
+				break;
+			}
 			case Action::OpenTask: {
 				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_open_task) {
 					const std::string key = live_keys_[static_cast<size_t>(h->index)];

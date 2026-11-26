@@ -2984,6 +2984,47 @@ void test_ci() {
 	CHECK(t.kind == Trigger::Kind::Run && t.forge == Forge::GitHub && t.workflow == "deploy.yml" && t.ref == "main");
 	t = trigger_of("gh run rerun 999 --failed", "/w");
 	CHECK(t.kind == Trigger::Kind::Retry && t.id == 999);
+	// links: what reads or waits on a pipeline
+	Link l = link_of("cd ../mono && while ! glab ci status -b feat/x | grep -q success; do sleep 30; done", "", "/w/x");
+	CHECK(l.found && !l.loose && l.forge == Forge::GitLab && l.ref == "feat/x" && l.cwd == "/w/mono");
+	l = link_of("watch -n 20 glab ci get --pipeline-id 4321", "", "/w");
+	CHECK(l.found && l.id == 4321);
+	l = link_of("gh run watch 777 --exit-status", "", "/w");
+	CHECK(l.found && l.forge == Forge::GitHub && l.id == 777);
+	l = link_of("glab api projects/7/pipelines/555/jobs", "", "/w");
+	CHECK(l.found && l.id == 555);
+	l = link_of("curl -s https://gl.acme.io/g/mono/-/pipelines/888 > /dev/null", "", "/w");
+	CHECK(l.found && l.id == 888 && l.forge == Forge::GitLab);
+	l = link_of("git push -u origin feat/y", "", "/w");
+	CHECK(l.found && l.ref == "feat/y" && !l.loose);
+	l = link_of("sleep 600", "Wait for pipeline and run security snapshot", "/w");
+	CHECK(l.found && l.loose && l.cwd == "/w");
+	CHECK(link_of("sleep 600", "Wait for the CI", "/w").loose);
+	CHECK(!link_of("go test ./...", "Run the unit tests", "/w").found);
+	CHECK(!link_of("ls city", "Decide the ciphers", "/w").found);
+	// a glance and its card
+	if (tree) {
+		const Glance g = glance(*tree);
+		CHECK(g.id == 100 && g.status == Status::Failed && g.stages.size() == 3 && g.stages[1].status == Status::Failed);
+		CHECK(g.downstream.size() == 2 && g.downstream[0].name == "trigger-api" && g.downstream[0].total >= 1);
+		CHECK(g.running.size() == 1 && g.running[0].name == "api-test");
+		CHECK(g.failed.size() == 1 && g.failed[0].name == "unit" && g.log_path == g.failed[0].path);
+		Card c;
+		c.key = "toolu_1";
+		c.repo = "mono";
+		c.host = "gl";
+		c.g = g;
+		c.done = true;
+		c.errors = { "svc/a.go:12: undefined: x" };
+		CHECK(c.title() == "#100 \xC2\xB7 feat/x \xC2\xB7 mono \xC2\xB7 gl");
+		CHECK(c.state() == "failed in unit \xC2\xB7 12m 34s");
+		const auto back = card_from(card_json(c));
+		CHECK(back && back->key == "toolu_1" && back->g.id == 100 && back->g.status == Status::Failed && back->g.stages.size() == 3 &&
+			back->g.downstream.size() == 2 && back->errors.size() == 1 && back->done && back->g.log_path == g.log_path);
+		Card w;
+		w.waiting = true;
+		CHECK(w.state() == "waiting for its pipeline");
+	}
 	// merge requests
 	auto mrs = gl_mrs(*Json::parse(R"([{"iid":12,"project_id":7,"title":"Feat","web_url":"https://gl/g/mono/-/merge_requests/12","author":{"username":"me"},
 		"source_branch":"feat/x","target_branch":"develop","state":"opened","draft":true,"has_conflicts":true,"references":{"full":"g/mono!12"},"blocking_discussions_resolved":false}])"));
