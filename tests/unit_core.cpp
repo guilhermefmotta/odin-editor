@@ -18,6 +18,7 @@
 #include "claude/clips.hpp"
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
+#include "claude/markdown.hpp"
 #include "claude/agent_summary.hpp"
 #include "lsp/lsp_util.hpp"
 #include "panels/panel_model.hpp"
@@ -2053,6 +2054,34 @@ void test_activity_no_phantom() {
 	CHECK(a.running() == 0);
 }
 
+
+void test_markdown_tables() {
+	using namespace ed::claude::md;
+	auto row = table_row("| CLOUD-44311 | Admin: Cadastro | In Progress | 44312 ✅ Concluído |");
+	CHECK(row.size() == 4 && row[0].text == "CLOUD-44311" && row[3].text == "44312 ✅ Concluído");
+	CHECK(row[0].offset == 2);
+	// no outer pipes, escaped pipe, code span with a pipe
+	auto r2 = table_row("a \\| b | `x | y` | c");
+	CHECK(r2.size() == 3 && r2[0].text == "a | b" && r2[1].text == "`x | y`" && r2[2].text == "c");
+	// empty cells, missing trailing pipe
+	auto r3 = table_row("| a || c");
+	CHECK(r3.size() == 3 && r3[1].text.empty() && r3[2].text == "c");
+	CHECK(table_row("no pipes here").empty());
+	std::vector<Align> al;
+	CHECK(table_separator("|---|:---:|---:|:--|", al) && al.size() == 4 && al[0] == Align::Left && al[1] == Align::Center &&
+		al[2] == Align::Right && al[3] == Align::Left);
+	CHECK(!table_separator("| a | b |", al));
+	CHECK(!table_separator("|--x|", al));
+	CHECK(table_start("| Melhoria | Assunto | Status |", "|---|---|---|"));
+	CHECK(!table_start("| a | b |", "just text"));
+	CHECK(horizontal_rule("---") && horizontal_rule(" * * * ") && horizontal_rule("___"));
+	CHECK(!horizontal_rule("--") && !horizontal_rule("- a") && !horizontal_rule("-x-"));
+	std::string_view rest;
+	CHECK(task_item("[ ] write it", rest) == 1 && rest == "write it");
+	CHECK(task_item("[x] done", rest) == 2 && rest == "done");
+	CHECK(task_item("[y] no", rest) == 0 && task_item("plain", rest) == 0);
+}
+
 void test_activity_live_set() {
 	using namespace ed::claude;
 	// background_tasks_changed is the level: in it = running, missing = ended; "paused" is not an end
@@ -2709,6 +2738,7 @@ int main() {
 	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_markdown_tables();
 	test_activity_no_phantom();
 	test_agent_summary();
 	test_activity_launch_order();

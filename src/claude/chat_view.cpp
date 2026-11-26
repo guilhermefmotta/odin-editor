@@ -1,4 +1,5 @@
 #include "claude/chat_view.hpp"
+#include "claude/markdown.hpp"
 
 #include <ctime>
 
@@ -84,11 +85,45 @@ void inline_runs(std::string_view line, Fn&& emit) {
 				continue;
 			}
 		} else if (line[i] == '*' && i + 1 < line.size() && line[i + 1] == '*') {
-			const size_t close = line.find("**", i + 2);
+			// **strong**, ***strong italic*** (no italic face: strong)
+			const bool triple = i + 2 < line.size() && line[i + 2] == '*';
+			const std::string_view mark = triple ? "***" : "**";
+			const size_t close = line.find(mark, i + mark.size());
+			if (close != std::string_view::npos && close > i + mark.size()) {
+				flush(i);
+				emit(line.substr(i + mark.size(), close - i - mark.size()), 2);
+				i = start = close + mark.size();
+				continue;
+			}
+		} else if (line[i] == '~' && i + 1 < line.size() && line[i + 1] == '~') {
+			// ~~struck~~: dim
+			const size_t close = line.find("~~", i + 2);
 			if (close != std::string_view::npos && close > i + 2) {
 				flush(i);
-				emit(line.substr(i + 2, close - i - 2), 2);
+				emit(line.substr(i + 2, close - i - 2), 3);
 				i = start = close + 2;
+				continue;
+			}
+		} else if ((line[i] == '*' || line[i] == '_') && i + 1 < line.size() && line[i + 1] != ' ' && line[i + 1] != line[i] &&
+			(i == 0 || line[i - 1] == ' ' || line[i - 1] == '(')) {
+			// *italic* / _italic_: no italic face; the markers go
+			const size_t close = line.find(line[i], i + 1);
+			if (close != std::string_view::npos && close > i + 1 && line[close - 1] != ' ' &&
+				(close + 1 == line.size() || !std::isalnum(static_cast<unsigned char>(line[close + 1])))) {
+				flush(i);
+				emit(line.substr(i + 1, close - i - 1), 0);
+				i = start = close + 1;
+				continue;
+			}
+		} else if (line[i] == '[') {
+			// [text](url): the text, as a link
+			const size_t mid = line.find("](", i + 1);
+			const size_t close = mid == std::string_view::npos ? mid : line.find(')', mid + 2);
+			if (mid != std::string_view::npos && close != std::string_view::npos && mid > i + 1 &&
+				line.substr(i + 1, mid - i - 1).find('[') == std::string_view::npos) {
+				flush(i);
+				emit(line.substr(i + 1, mid - i - 1), 4);
+				i = start = close + 1;
 				continue;
 			}
 		}
@@ -316,6 +351,43 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 			if (last) break;
 			continue;
 		}
+		// a table: a row of cells and, under it, the separator
+		if (!in_code && raw.find('|') != std::string_view::npos && start <= text.size()) {
+			size_t next_end = text.find('\n', start);
+			if (next_end == std::string_view::npos) next_end = text.size();
+			const std::string_view next = start < text.size() ? text.substr(start, next_end - start) : std::string_view();
+			if (md::table_start(raw, next)) {
+				std::vector<std::string_view> rows = { raw, next };
+				size_t at = next_end + 1;
+				bool ended = next_end >= text.size();
+				while (!ended && at <= text.size()) {
+					size_t e = text.find('\n', at);
+					if (e == std::string_view::npos) e = text.size();
+					const std::string_view row = text.substr(at, e - at);
+					if (trim_left(row).empty() || row.find('|') == std::string_view::npos) break;
+					rows.push_back(row);
+					at = e + 1;
+					if (e >= text.size()) ended = true;
+				}
+				wrap_table(text, rows, x0, width, base, out, y);
+				previous_blank = false;
+				if (ended || at > text.size()) break;
+				start = at;
+				continue;
+			}
+		}
+		// --- a horizontal rule
+		if (!in_code && md::horizontal_rule(raw) && !trim_left(raw).starts_with("- ")) {
+			Line rule;
+			rule.y = y + 4.0f;
+			rule.h = 9.0f;
+			rule.rule = true;
+			out.push_back(std::move(rule));
+			y += 17.0f;
+			previous_blank = true;
+			if (last) break;
+			continue;
+		}
 		if (in_code || (trimmed.starts_with("|") && trimmed.size() > 1)) {
 			std::vector<Line> code;
 			wrap_plain(raw, static_cast<size_t>(raw.data() - text.data()), code_font_, size_of(Style::Code), x0 + 10.0f, width - 20.0f,
@@ -355,13 +427,20 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 			body.remove_prefix(2);
 			prefix = "•";
 			indent = 16.0f + static_cast<float>(raw.size() - trimmed.size()) * 4.0f;
+			// - [ ] / - [x]: a task
+			std::string_view rest;
+			if (const int task = md::task_item(body, rest); task != 0) {
+				body = rest;
+				prefix = task == 2 ? "\xE2\x9C\x93" : "\xE2\x97\x8B"; // ✓ ○
+				if (task == 2) style = Style::Dim;
+			}
 		} else if (body.size() > 2 && std::isdigit(static_cast<unsigned char>(body[0]))) {
 			size_t n = 0;
 			while (n < body.size() && std::isdigit(static_cast<unsigned char>(body[n]))) ++n;
 			if (n + 1 < body.size() && (body[n] == '.' || body[n] == ')') && body[n + 1] == ' ') {
 				prefix = std::string(body.substr(0, n + 1));
 				body.remove_prefix(n + 2);
-				indent = 22.0f;
+				indent = 22.0f + static_cast<float>(raw.size() - trimmed.size()) * 4.0f;
 			}
 		} else if (body.starts_with(">")) {
 			body.remove_prefix(1);
@@ -380,7 +459,7 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 		};
 		std::vector<Word> words;
 		inline_runs(body, [&](std::string_view part, int kind) {
-			const Style s = kind == 1 ? Style::Code : kind == 2 ? Style::Strong : style;
+			const Style s = kind == 1 ? Style::Code : kind == 2 ? Style::Strong : kind == 3 ? Style::Dim : kind == 4 ? Style::Accent : style;
 			// plain prose: operators are pieces of their own in the code font (its ligatures)
 			const bool signs = s == Style::Normal && code_font_ != ui_font_;
 			auto push = [&](size_t from, size_t to, Style piece_style) {
@@ -467,6 +546,168 @@ void ChatView::wrap_markdown(std::string_view text, float x0, float width, Style
 	}
 }
 
+// A GitHub-flavored table: the header in strong, the columns as wide as their content allows,
+// shrunk in proportion to the room, each cell wrapped inside its column and aligned as the
+// separator says. The painter draws the grid, the header band and the zebra rows.
+void ChatView::wrap_table(std::string_view text, const std::vector<std::string_view>& rows, float x0, float width, Style base,
+	std::vector<Line>& out, float& y) const {
+	std::vector<md::Align> aligns;
+	md::table_separator(rows[1], aligns);
+	struct CellLayout {
+		std::vector<std::vector<Run>> lines; // runs at x relative to the cell
+		std::vector<float> widths;           // each line's width (alignment)
+	};
+	struct Word {
+		std::string text;
+		Style style;
+		float w;
+		size_t src;
+	};
+	// every row's cells (the separator is not one)
+	std::vector<std::vector<md::Cell>> cells;
+	std::vector<size_t> row_src;
+	for (size_t r = 0; r < rows.size(); ++r) {
+		if (r == 1) continue;
+		cells.push_back(md::table_row(rows[r]));
+		row_src.push_back(static_cast<size_t>(rows[r].data() - text.data()));
+	}
+	size_t columns = aligns.size();
+	for (const auto& row : cells) columns = std::max(columns, row.size());
+	if (columns == 0) return;
+	aligns.resize(columns, md::Align::Left);
+	auto words_of = [&](const md::Cell& cell, size_t base_src, Style style) {
+		std::vector<Word> words;
+		const std::string& t = cell.text;
+		inline_runs(std::string_view(t), [&](std::string_view part, int kind) {
+			const Style st = kind == 1 ? Style::Code : kind == 2 ? Style::Strong : kind == 3 ? Style::Dim : kind == 4 ? Style::Accent : style;
+			size_t i = 0;
+			while (i < part.size()) {
+				size_t j = i;
+				while (j < part.size() && part[j] != ' ') ++j;
+				while (j < part.size() && part[j] == ' ') ++j;
+				std::string w(part.substr(i, j - i));
+				const float ww = advance(font_of(st), size_of(st), w);
+				words.push_back({ std::move(w), st, ww, base_src + cell.offset + static_cast<size_t>(part.data() + i - t.data()) });
+				i = j;
+			}
+		});
+		return words;
+	};
+	// the natural width (one line) and the narrowest (its longest word) of each column
+	constexpr float kPad = 8.0f, kMinCol = 36.0f, kMaxWord = 160.0f;
+	std::vector<float> natural(columns, kMinCol), narrow(columns, kMinCol);
+	for (size_t r = 0; r < cells.size(); ++r) {
+		for (size_t c = 0; c < cells[r].size(); ++c) {
+			float line = 0.0f, longest = 0.0f;
+			for (const Word& w : words_of(cells[r][c], row_src[r], r == 0 ? Style::Strong : base)) {
+				line += w.w;
+				longest = std::max(longest, std::min(w.w, kMaxWord));
+			}
+			natural[c] = std::max(natural[c], line + 2.0f * kPad);
+			narrow[c] = std::max(narrow[c], longest + 2.0f * kPad);
+		}
+	}
+	const float room = std::max(80.0f, width - 2.0f);
+	std::vector<float> col = natural;
+	float total = 0.0f, total_narrow = 0.0f;
+	for (size_t c = 0; c < columns; ++c) {
+		total += natural[c];
+		total_narrow += narrow[c];
+	}
+	if (total > room) {
+		if (total_narrow >= room) {
+			// not even the longest words fit: each column in proportion to them (words break)
+			for (size_t c = 0; c < columns; ++c) col[c] = std::max(kMinCol, narrow[c] * room / total_narrow);
+		} else {
+			// the room above the narrowest widths, shared in proportion to what each column wants more
+			const float extra = room - total_narrow, want = total - total_narrow;
+			for (size_t c = 0; c < columns; ++c) col[c] = narrow[c] + (natural[c] - narrow[c]) * extra / want;
+		}
+	}
+	auto edges = std::make_shared<std::vector<float>>();
+	float x = x0;
+	edges->push_back(x);
+	for (size_t c = 0; c < columns; ++c) {
+		x += col[c];
+		edges->push_back(x);
+	}
+	// a cell wrapped inside its column
+	auto wrap_cell = [&](const md::Cell& cell, size_t base_src, Style style, float avail) {
+		CellLayout cl;
+		cl.lines.emplace_back();
+		cl.widths.push_back(0.0f);
+		float cx = 0.0f;
+		auto put = [&](std::string piece, Style st, size_t src, float w) {
+			cl.lines.back().push_back({ std::move(piece), st, cx, src });
+			cx += w;
+			cl.widths.back() = cx;
+		};
+		auto next = [&] {
+			cl.lines.emplace_back();
+			cl.widths.push_back(0.0f);
+			cx = 0.0f;
+		};
+		for (Word& w : words_of(cell, base_src, style)) {
+			if (cx + w.w > avail && cx > 0.0f) next();
+			if (w.w <= avail) {
+				put(std::move(w.text), w.style, w.src, w.w);
+				continue;
+			}
+			const Rid f = font_of(w.style);
+			const float fs = size_of(w.style);
+			const Measure measure = [&](std::string_view piece) { return advance(f, fs, piece); };
+			std::string_view rest = w.text;
+			size_t offset = 0;
+			while (!rest.empty()) {
+				const size_t n = fit_prefix(rest, avail - cx, measure, cx <= 0.0f);
+				if (n == 0) {
+					next();
+					continue;
+				}
+				put(std::string(rest.substr(0, n)), w.style, w.src + offset, measure(rest.substr(0, n)));
+				rest.remove_prefix(n);
+				offset += n;
+				if (!rest.empty()) next();
+			}
+		}
+		return cl;
+	};
+	y += 4.0f;
+	for (size_t r = 0; r < cells.size(); ++r) {
+		const Style style = r == 0 ? Style::Strong : base;
+		const float lh = line_height(style);
+		std::vector<CellLayout> laid(columns);
+		size_t height = 1;
+		for (size_t c = 0; c < columns; ++c) {
+			if (c < cells[r].size()) laid[c] = wrap_cell(cells[r][c], row_src[r], style, col[c] - 2.0f * kPad);
+			else laid[c].lines.emplace_back(), laid[c].widths.push_back(0.0f);
+			height = std::max(height, laid[c].lines.size());
+		}
+		for (size_t li = 0; li < height; ++li) {
+			Line line;
+			line.y = y;
+			line.h = lh;
+			line.table_cols = edges;
+			line.table_row = static_cast<int>(r);
+			line.row_first = li == 0;
+			line.row_last = li + 1 == height;
+			for (size_t c = 0; c < columns; ++c) {
+				if (li >= laid[c].lines.size()) continue;
+				const float inner = col[c] - 2.0f * kPad;
+				const float used = laid[c].widths[li];
+				const float shift = aligns[c] == md::Align::Right ? inner - used : aligns[c] == md::Align::Center ? (inner - used) * 0.5f : 0.0f;
+				for (Run& run : laid[c].lines[li]) {
+					run.x += (*edges)[c] + kPad + std::max(0.0f, shift);
+					line.runs.push_back(std::move(run));
+				}
+			}
+			out.push_back(std::move(line));
+			y += out.back().h;
+		}
+	}
+	y += 6.0f;
+}
+
 float ChatView::tool_arg_room(const Block& b, float inner) const {
 	const std::string name = b.tool_name.empty() ? std::string("Tool") : b.tool_name;
 	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, size_of(Style::Dim), short_tool_name(name)) - 16.0f;
@@ -518,6 +759,8 @@ void ChatView::layout_block(size_t index, float width) {
 		for (const Line& line : lines) {
 			code = code || line.code;
 			for (const Run& r : line.runs) widest = std::max(widest, r.x - x - kCardPad + advance(font_of(r.style), size_of(r.style), r.text));
+			if (line.table_cols && !line.table_cols->empty()) widest = std::max(widest, line.table_cols->back() - x - kCardPad);
+			if (line.rule) widest = max_w; // a rule spans the bubble
 		}
 		l.box_x = x;
 		l.box_w = code ? max_w : std::min(max_w, widest + 2.0f * kCardPad + 2.0f);
@@ -900,6 +1143,22 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				else rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, Rgba{ 1, 1, 1, 0.04f });
 			}
 			if (line.quote) rect(kPadX + 2.0f, y + 2.0f, 2.5f, line.h - 4.0f, 1.0f, fade(dim, 0.6f));
+			if (line.rule) {
+				const float rx = l.box_w > 0.0f ? l.box_x + kCardPad : kPadX;
+				const float rw = l.box_w > 0.0f ? l.box_w - 2.0f * kCardPad : l.width - 2.0f * kPadX;
+				rect(rx, y + line.h * 0.5f, rw, 1.0f, 0.0f, fade(dim, 0.45f));
+			}
+			if (line.table_cols && line.table_cols->size() >= 2) {
+				// the table: the header band, zebra rows, the grid
+				const auto& cols = *line.table_cols;
+				const float tx = cols.front(), tw = cols.back() - cols.front();
+				if (line.table_row == 0) rect(tx, y, tw, line.h, 0.0f, fade(accent, 0.14f));
+				else if (line.table_row % 2 == 0) rect(tx, y, tw, line.h, 0.0f, Rgba{ 1, 1, 1, 0.035f });
+				const Rgba grid = fade(dim, 0.35f);
+				for (float cx : cols) rect(cx, y, 1.0f, line.h, 0.0f, grid);
+				if (line.row_first && line.table_row == 0) rect(tx, y, tw, 1.0f, 0.0f, grid);
+				if (line.row_last) rect(tx, y + line.h - 1.0f, tw + 1.0f, 1.0f, 0.0f, line.table_row == 0 ? fade(dim, 0.6f) : grid);
+			}
 			for (const Run& r : line.runs) {
 				if (r.src == kNoSource) continue;
 				const size_t end = r.src + r.text.size();

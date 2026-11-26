@@ -130,6 +130,11 @@ private:
 		float y = 0.0f, h = 0.0f;
 		bool code = false;  // a line of a fenced block: tinted background
 		bool quote = false; // a bar at the left
+		bool rule = false;  // a horizontal rule (---)
+		// a line of a table row: the column edges (absolute x, first and last are the table's sides)
+		std::shared_ptr<const std::vector<float>> table_cols;
+		int table_row = -1;    // 0 the header
+		bool row_first = false, row_last = false;
 	};
 	struct Layout {
 		uint32_t revision = UINT32_MAX;
@@ -182,6 +187,8 @@ private:
 	// layout
 	void relayout(float width);
 	void layout_block(size_t index, float width);
+	void wrap_table(std::string_view text, const std::vector<std::string_view>& rows, float x0, float width, Style base, std::vector<Line>& out,
+		float& y) const;
 	void wrap_markdown(std::string_view text, float x0, float width, Style base, std::vector<Line>& out, float& y) const;
 	// base: the source offset of text[0] (kNoSource: not selectable)
 	void wrap_plain(std::string_view text, size_t base, Rid font, float size, float x0, float width, Style style, std::vector<Line>& out, float& y) const;
