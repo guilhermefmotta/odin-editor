@@ -161,6 +161,10 @@ void ClaudeSessions::init() {
 		}
 		app_.status("Claude: nothing waits for an approval.");
 	};
+	c.add("claude.diagnose_changes", "Claude: Diagnose Changes (GIT CHANGES report)", "", [this] {
+		if (claude::AgentView* v = focus_view()) v->diagnose_changes();
+		else app_.status("Open a Claude session first.");
+	});
 	c.add("claude.diff_all", "Claude: Diff of the Session's Changes", "", [this] {
 		for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
 			if ((*it)->valid()) {

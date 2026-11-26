@@ -36,7 +36,7 @@ namespace {
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips };
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff };
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -362,6 +362,7 @@ void AgentView::build() {
 	bind("agent.files.tests", kHideTests);
 	tests_button_ = find_widget(root_, "agent.files.tests");
 	bind("agent.files.all", kAllPlaces);
+	bind("agent.files.diagnose", kDiagnose);
 	all_button_ = find_widget(root_, "agent.files.all");
 	bind("agent.ai.toggle", kAiToggle);
 	bind("agent.git.toggle", kGitToggle);
@@ -876,6 +877,18 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		}
 		break;
 	case kDiffAll: self->show_all_diffs(); break;
+	case kDiagnose: self->diagnose_changes(); break;
+	case kAiGroupToggle: {
+		const std::string root = b->path;
+		if (!self->ai_collapsed_.erase(root)) self->ai_collapsed_.insert(root);
+		post_ui([self] { self->update_ai(); });
+		break;
+	}
+	case kAiGroupDiff: {
+		const std::string root = b->path;
+		post_ui([self, root] { self->show_ai_all(root); });
+		break;
+	}
 	case kHideTests:
 		hide_tests() = !hide_tests();
 		save_review_settings();
@@ -1405,7 +1418,11 @@ void AgentView::update_files() {
 	};
 	size_t scoped_out = 0;
 	// one place at a time unless "all": the one picked in PLACES, else the session's own, else the first
-	const bool all = show_all_places() || places_all_ || !scope_filter_.empty();
+	// nothing picked and no own group (the session runs above its repositories, e.g. in ~/dev):
+	// every group, never just the first one found
+	const bool own_exists = std::any_of(groups_.begin(), groups_.end(), [](const ChangeGroup& g) { return g.own; });
+	const bool nothing_picked = selected_place_.empty() && !selected_outside_;
+	const bool all = show_all_places() || places_all_ || !scope_filter_.empty() || (nothing_picked && !own_exists);
 	set_class(all_button_, "active", show_all_places());
 	const size_t picked = all ? groups_.size() : picked_group();
 	size_t other_places = 0;
@@ -2320,6 +2337,25 @@ void AgentView::update_sections() {
 	set_text(git_toggle_label_, git_open() ? "▾ GIT CHANGES" : "▸ GIT CHANGES");
 }
 
+// The path inside root ("src/main.go"), or empty when path is not below root. Lexical first (with
+// the file system's case rules), then through the real paths: /tmp vs /private/tmp, a symlinked
+// checkout, C:/Users/GUILHE~1 vs C:/Users/guilherme.motta - the forms Claude and git each report.
+static std::string path_in(const fs::path& path, const fs::path& root) {
+	if (root.empty()) return {};
+	auto inside = [](const fs::path& p, const fs::path& r) -> std::string {
+		const std::string rel = files::relative_to(p, r);
+		if (rel.empty() || rel.starts_with("..") || fs::path(rel).is_absolute() || files::same_path(fs::path(rel), p)) return {};
+		return rel;
+	};
+	if (std::string rel = inside(path, root); !rel.empty()) return rel;
+	std::error_code error;
+	const fs::path real_path = fs::weakly_canonical(path, error);
+	if (error) return {};
+	const fs::path real_root = fs::weakly_canonical(root, error);
+	if (error) return {};
+	return inside(real_path, real_root);
+}
+
 void AgentView::update_ai() {
 	if (!valid() || ai_files_ == R_INVALID_ID) return;
 	Rwidget_clear_children(ai_files_);
@@ -2345,15 +2381,65 @@ void AgentView::update_ai() {
 		if (std::none_of(marks.begin(), marks.end(), [&](const auto& m) { return files::same_path(fs::path(m.first), fs::path(r.path)); }))
 			order.emplace_back(r, nullptr);
 	}
-	for (const auto& [r, note] : order) {
+	// grouped by the repository / worktree each file belongs to (the places of GIT CHANGES), the
+	// session's own first, then by first activity; files outside every place: "Outside git"
+	auto root_of = [&](const std::string& path) -> std::string {
+		std::string best;
+		for (const ChangeGroup& g : groups_) {
+			if (g.root.empty()) continue;
+			const std::string root = files::generic(g.root);
+			if (root.size() > best.size() && !path_in(fs::path(path), g.root).empty()) best = root;
+		}
+		return best;
+	};
+	std::vector<std::string> group_keys;
+	std::unordered_map<std::string, size_t> group_rank;
+	std::vector<std::string> row_key(order.size());
+	for (size_t i = 0; i < order.size(); ++i) {
+		row_key[i] = root_of(order[i].first.path);
+		if (group_rank.emplace(row_key[i], group_keys.size()).second) group_keys.push_back(row_key[i]);
+	}
+	for (const ChangeGroup& g : groups_) {
+		if (!g.own) continue;
+		const std::string own = files::generic(g.root);
+		if (const auto it = group_rank.find(own); it != group_rank.end()) {
+			for (auto& [k, rank] : group_rank) rank += rank < it->second ? 1 : 0;
+			it->second = 0;
+		}
+	}
+	std::vector<size_t> sorted(order.size());
+	for (size_t i = 0; i < sorted.size(); ++i) sorted[i] = i;
+	std::stable_sort(sorted.begin(), sorted.end(), [&](size_t a, size_t b) { return group_rank[row_key[a]] < group_rank[row_key[b]]; });
+	// each group's counts, over the files the filter keeps
+	struct GroupSum { int added = 0, removed = 0, files = 0; };
+	std::unordered_map<std::string, GroupSum> sums;
+	for (size_t i = 0; i < order.size(); ++i) {
+		const AiRow& r = order[i].first;
+		if (!matches_filter(r.shown.empty() ? r.path : r.shown)) continue;
+		GroupSum& gs = sums[row_key[i]];
+		gs.added += r.added;
+		gs.removed += r.removed;
+		if (r.state != 'R' && r.state != ' ') ++gs.files;
+	}
+	std::string current_group = "\x01";
+	for (const size_t oi : sorted) {
+		const auto& [r, note] = order[oi];
 		if (!matches_filter(r.shown.empty() ? r.path : r.shown)) continue; // the path as shown: not the folders above the project
+		const std::string& gkey = row_key[oi];
+		if (gkey != current_group) {
+			current_group = gkey;
+			add_ai_group_header(gkey, sums[gkey].added, sums[gkey].removed, sums[gkey].files);
+		}
+		const bool folded = ai_collapsed_.count(gkey) > 0;
 		if (r.state == 'R') ++back;
 		else if (r.state != ' ') ++changed;
 		if (r.state == '?') ++unknown;
 		added += r.added;
 		removed += r.removed;
-		if (++shown > kMaxRows) continue;
-		const fs::path p(r.shown);
+		if (folded || ++shown > kMaxRows) continue;
+		// the path inside its repository (the group's header names the repository)
+		const std::string in_repo = gkey.empty() ? std::string() : path_in(fs::path(r.path), fs::path(gkey));
+		const fs::path p(in_repo.empty() ? r.shown : in_repo);
 		const std::string name = p.filename().string();
 		const std::string dir = p.has_parent_path() ? p.parent_path().generic_string() : std::string();
 		const char* color = r.state == 'A' ? "t-emerald" : r.state == 'D' ? "t-red" : r.state == 'R' ? "dim" : r.state == '?' ? "t-violet" : "t-amber";
@@ -2524,21 +2610,64 @@ void AgentView::show_ai_diff(const std::string& path) {
 	});
 }
 
-void AgentView::show_ai_all() {
+void AgentView::add_ai_group_header(const std::string& root, int added, int removed, int files_count) {
+	const bool folded = ai_collapsed_.count(root) > 0;
+	std::string title = "Outside git", detail = "files outside any repository";
+	for (const ChangeGroup& g : groups_) {
+		if (g.root.empty() || !files::same_path(g.root, fs::path(root))) continue;
+		const PlaceLabel label = place_label(g.branch, g.head, g.repo.empty() ? g.name : g.repo, g.worktree, g.base_label, 30);
+		title = label.title;
+		detail = label.detail;
+	}
+	if (!root.empty() && title == "Outside git") {
+		title = fs::path(root).filename().string();
+		detail = root;
+	}
+	const std::string xml = std::format(
+		R"(<HBox Spacing="4" Slot.Padding="2,6,2,1">
+			<Button Name="toggle" Style="Flat" Slot.Fill="1" Tooltip="{}"><VBox Spacing="0">
+				<Label Class="section">{} {}</Label>
+				<Label Class="dim" FontSize="10" Slot.Padding="18,0,0,0">{}</Label>
+			</VBox></Button>
+			<Label Class="dim" FontSize="10" Slot.VAlign="Center">{} file{}</Label>
+			<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
+			<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
+			<Button Name="diff" Style="Flat" Tooltip="One diff of this repository's files">Diff</Button>
+		</HBox>)",
+		xml_escape(root.empty() ? std::string("Files outside any git repository") : root), folded ? "\xE2\x96\xB8" : "\xE2\x96\xBE",
+		xml_escape(shorten(title, 34)), xml_escape(shorten(detail, 48)), files_count, files_count == 1 ? "" : "s",
+		added > 0 ? std::format("+{}", added) : std::string(), removed > 0 ? std::format("\xE2\x88\x92{}", removed) : std::string());
+	const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+	if (row == R_INVALID_ID) return;
+	Rwidget_add_child(ai_files_, row);
+	if (const Rid toggle = Rwidget_find(row, "toggle"); toggle != R_INVALID_ID) {
+		ai_bindings_.push_back({ this, kAiGroupToggle, root, 0 });
+		Rbutton_set_clicked_callback(toggle, &AgentView::on_clicked, &ai_bindings_.back());
+	}
+	if (const Rid diff = Rwidget_find(row, "diff"); diff != R_INVALID_ID) {
+		ai_bindings_.push_back({ this, kAiGroupDiff, root, 0 });
+		Rbutton_set_clicked_callback(diff, &AgentView::on_clicked, &ai_bindings_.back());
+	}
+}
+
+void AgentView::show_ai_all(const std::string& only_root) {
 	if (!ai_ || ai_rows_.empty()) {
 		app_.status("Claude has not changed a file in this session.");
 		return;
 	}
-	const fs::path cwd = session_->cwd();
+	const fs::path cwd = only_root.empty() ? session_->cwd() : fs::path(only_root);
 	std::vector<std::pair<std::string, std::string>> files; // path, shown relative to cwd
 	for (const AiRow& r : ai_rows_) {
 		if (r.state == 'R') continue;
+		if (!only_root.empty()) {
+			if (path_in(fs::path(r.path), fs::path(only_root)).empty()) continue;
+		}
 		std::string rel = fs::path(r.path).lexically_relative(cwd).generic_string();
 		if (rel.empty()) rel = r.path;
 		files.emplace_back(r.path, rel);
 	}
-	const std::string key = "claude-ai:" + key_ + ":*";
-	const std::string title = "Δ Claude · this session";
+	const std::string key = "claude-ai:" + key_ + ":" + (only_root.empty() ? std::string("*") : only_root);
+	const std::string title = only_root.empty() ? std::string("Δ Claude · this session") : "Δ Claude · " + fs::path(only_root).filename().string();
 	std::weak_ptr<bool> alive = alive_;
 	auto state = ai_;
 	const std::string session = key_;
@@ -2548,7 +2677,7 @@ void AgentView::show_ai_all() {
 			std::lock_guard lock(state->mutex);
 			for (const auto& [path, shown] : files) {
 				for (const AiFile& f : state->log.files()) {
-					if (f.path != path) continue;
+					if (f.path != path && !files::same_path(fs::path(f.path), fs::path(path))) continue;
 					const std::optional<std::string> disk = read_disk(fs::path(path));
 					const AiBaseline base = ai_baseline(f, disk);
 					*text += base.known ? baseline_diff(session, path, base, disk.has_value(), shown, false) : ai_steps_diff(f, shown);
@@ -2904,5 +3033,92 @@ namespace ed::claude {
 
 // the past sessions of the engine this session runs on
 const engine::HistoryProvider& AgentView::history() const { return engine::Registry::get().engine(session_->engine_id()).history(); }
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+// "Claude: Diagnose Changes": what GIT CHANGES saw and decided, step by step, in a text file the
+// user can send (<config>/logs/changes-diagnose.txt). The same inputs as refresh_changes.
+void AgentView::diagnose_changes() {
+	ChangesDiagnosis d;
+	const SessionRecord* record = host_.record ? host_.record(key_) : nullptr;
+	d.session = key_;
+	d.cwd = files::generic(session_->cwd());
+	d.started = record ? record->started : 0;
+	d.base_rev = base();
+	d.home = files::generic(files::home());
+	d.transcript = files::generic(transcript_path());
+	if (!d.transcript.empty()) {
+		const fs::path dir = history().subagents_dir(fs::path(d.transcript));
+		std::error_code error;
+		for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) d.subagent_transcripts.push_back(files::generic(it->path()));
+	}
+	const fs::path cwd = session_->cwd(), home = files::home();
+	auto add = [&](const std::string& raw, bool is_dir, const char* why) {
+		ChangesDiagnosis::Touched t;
+		t.raw = raw;
+		t.normalized = files::generic(normalize_tool_path(raw, cwd, home));
+		t.is_dir = is_dir;
+		t.why = why;
+		d.touched.push_back(std::move(t));
+	};
+	for (const auto& [path, n] : session_->conversation().edited()) add(path, false, "edited by the session");
+	for (const std::string& dir : session_->conversation().touched_dirs()) add(dir, true, "commands of the session ran there");
+	for (const std::string& path : ai_touched_files_) add(path, false, "edited by an agent");
+	for (const std::string& dir : ai_touched_dirs_) add(dir, true, "an agent's commands ran there");
+	for (const ChangeGroup& g : groups_) {
+		ChangesDiagnosis::Group dg;
+		dg.root = files::generic(g.root);
+		dg.own = g.own;
+		dg.base = g.base;
+		dg.base_label = g.base_label;
+		dg.branch = g.branch;
+		dg.files = g.files.size();
+		dg.error = g.error;
+		d.groups.push_back(std::move(dg));
+	}
+	d.show_all = show_all_places();
+	d.places_all = places_all_;
+	d.selected_place = files::generic(selected_place_);
+	d.selected_outside = selected_outside_;
+	d.scope_filter = scope_filter_.size();
+	d.hide_tests = hide_tests();
+	d.filter_text = filter_text_;
+	app_.status("Diagnosing the changes...");
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, d]() mutable {
+		// each touched path: what git says its repository is, and the place decision
+		for (auto& t : d.touched) {
+			fs::path dir = fs::path(t.normalized);
+			std::error_code error;
+			if (!t.is_dir) dir = dir.parent_path();
+			while (!dir.empty() && !fs::is_directory(dir, error) && dir != dir.parent_path()) dir = dir.parent_path();
+			const ProcessResult top = Process::run({ "git", "rev-parse", "--show-toplevel" }, dir);
+			t.toplevel = trimmed(top.out);
+			t.toplevel_err = trimmed(top.err);
+			t.toplevel_exit = top.started ? top.exit_code : -1;
+			t.place = files::generic(place_of_dir(dir, fs::path(d.home)));
+		}
+		for (auto& g : d.groups) {
+			if (g.root.empty()) continue;
+			const ProcessResult st = Process::run({ "git", "status", "--porcelain=v1" }, fs::path(g.root));
+			g.status_lines = static_cast<int>(std::count(st.out.begin(), st.out.end(), '\n'));
+			g.status_err = trimmed(st.err);
+			g.status_exit = st.started ? st.exit_code : -1;
+		}
+		const std::string text = diagnosis_report(d);
+		const fs::path file = files::config_dir() / "logs" / "changes-diagnose.txt";
+		std::error_code error;
+		fs::create_directories(file.parent_path(), error);
+		files::write(file, text);
+		post_ui([this, alive, file] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			app_.docs().open(file);
+			app_.status("Changes diagnosis written to {}: send it along with the problem.", files::generic(file));
+		});
+	});
+}
 
 } // namespace ed::claude

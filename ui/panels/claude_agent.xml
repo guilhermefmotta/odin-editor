@@ -117,6 +117,7 @@
 					<Button Name="agent.files.diff_all" Style="Flat" Tooltip="One diff of every change">Diff all</Button>
 					<Button Name="agent.files.tests" Style="Flat" Class="active" Tooltip="Hide test files (test/, *Test.java, *.spec.ts, *_test.go...): review the implementation">Hide tests</Button>
 					<Button Name="agent.files.all" Style="Flat" Tooltip="Every place the session touched at once (off: only the place selected in PLACES, else the session's own)">All</Button>
+					<Button Name="agent.files.diagnose" Style="Flat" Tooltip="Diagnose: what GIT CHANGES saw and decided, in a text file to send along with a problem">?</Button>
 				</WrapBox>
 				<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,8">
 					<VBox Name="agent.files" Spacing="1"/>

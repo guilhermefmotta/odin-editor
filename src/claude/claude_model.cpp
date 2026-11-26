@@ -1123,4 +1123,41 @@ std::string fit_place_detail(const std::string& repo, bool worktree, const std::
 	return base.empty() ? kind_short : "vs " + base;
 }
 
+
+std::string diagnosis_report(const ChangesDiagnosis& d) {
+	std::string out = "Custom Editor - GIT CHANGES diagnosis\n\n";
+	out += std::format("session   {}\ncwd       {}\nhome      {}\nstarted   {}\nbase_rev  {}\n", d.session, d.cwd, d.home, d.started,
+		d.base_rev.empty() ? std::string("(none)") : d.base_rev);
+	out += std::format("transcript {}\n", d.transcript.empty() ? std::string("(not found)") : d.transcript);
+	out += std::format("subagent transcripts: {}\n", d.subagent_transcripts.size());
+	for (const auto& s : d.subagent_transcripts) out += "  " + s + "\n";
+	out += std::format("\nTOUCHED ({})\n", d.touched.size());
+	if (d.touched.empty()) out += "  nothing: no file edited and no command folder recorded (the session's changes come from these)\n";
+	for (const auto& t : d.touched) {
+		out += std::format("- {} [{}]\n    raw        {}\n    normalized {}\n", t.is_dir ? "dir " : "file", t.why, t.raw, t.normalized);
+		out += std::format("    git toplevel: exit {} {}{}\n", t.toplevel_exit, t.toplevel.empty() ? std::string("(none)") : t.toplevel,
+			t.toplevel_err.empty() ? std::string() : "  stderr: " + t.toplevel_err);
+		out += std::format("    place: {}\n",
+			t.place.empty() ? std::string("(none: not a repository top, or home / a drive root, or a folder of checkouts)") : t.place);
+	}
+	out += std::format("\nGROUPS ({})\n", d.groups.size());
+	if (d.groups.empty()) out += "  none: GIT CHANGES has nothing to show\n";
+	for (const auto& g : d.groups) {
+		out += std::format("- {}{}\n", g.root.empty() ? std::string("(outside git)") : g.root, g.own ? "  [the session's own]" : "");
+		out += std::format("    branch {}  base {}{}\n", g.branch.empty() ? std::string("?") : g.branch,
+			g.base.empty() ? std::string("(none)") : g.base.substr(0, 12), g.base_label.empty() ? std::string() : "  (" + g.base_label + ")");
+		out += std::format("    files in the list {}  git status lines {} (exit {}){}{}\n", g.files, g.status_lines, g.status_exit,
+			g.status_err.empty() ? std::string() : "  stderr: " + g.status_err, g.error.empty() ? std::string() : "\n    error: " + g.error);
+	}
+	const bool own = std::any_of(d.groups.begin(), d.groups.end(), [](const ChangesDiagnosis::Group& g) { return g.own; });
+	out += "\nVIEW\n";
+	out += std::format("  All toggle {}  PLACES 'all' {}  selected place {}{}  panel scope {}  hide tests {}  filter '{}'\n",
+		d.show_all ? "on" : "off", d.places_all ? "on" : "off", d.selected_place.empty() ? std::string("(none)") : d.selected_place,
+		d.selected_outside ? " (outside git)" : "", d.scope_filter, d.hide_tests ? "on" : "off", d.filter_text);
+	const bool all = d.show_all || d.places_all || d.scope_filter > 0 || (d.selected_place.empty() && !d.selected_outside && !own);
+	out += all ? "  every group is shown\n"
+			   : "  ONE group is shown (the selected place, else the session's own, else the first): turn All on to see the others\n";
+	return out;
+}
+
 } // namespace ed::claude

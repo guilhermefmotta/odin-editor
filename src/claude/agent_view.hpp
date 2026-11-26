@@ -126,7 +126,10 @@ public:
 	void refresh_ai();
 	const std::vector<AiRow>& ai_rows() const { return ai_rows_; }
 	void show_ai_diff(const std::string& path);
-	void show_ai_all();
+	void show_ai_all(const std::string& only_root = {});
+	// AI CHANGES: a repository's header (its files under it)
+	void add_ai_group_header(const std::string& root, int added, int removed, int files_count);
+	std::set<std::string> ai_collapsed_; // AI CHANGES groups folded (their root)
 	// after a frame: the Changes headers fitted again when the pane's width changed
 	void refit();
 	// one diff tab of everything the session changed
@@ -145,6 +148,8 @@ public:
 	std::string activity_summary() const { return session_->conversation().activity().summary(); }
 	// the main agent works or waits, or an agent / command it started runs
 	bool busy() const { return session_->conversation().activity().active(); }
+	// "Claude: Diagnose Changes": GIT CHANGES' inputs and decisions in <config>/logs/changes-diagnose.txt
+	void diagnose_changes();
 	// Zen mode: the conversation alone (the changes pane hidden)
 	void set_zen(bool on);
 	// the first agent this session started, in its viewer (EDITOR_RUN subagent, tests)

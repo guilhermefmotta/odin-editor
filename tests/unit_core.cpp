@@ -2744,6 +2744,40 @@ command = ["make", "run"]
 	CHECK(without_timestamp("plain line") == "plain line");
 }
 
+void test_changes_diagnosis() {
+	using namespace ed::claude;
+	// a session above its repositories (~/dev): home's subfolders are places, home itself is not
+	CHECK(!never_a_place("C:/Users/guilherme.motta/dev/financeiro-backend", "C:/Users/guilherme.motta"));
+	CHECK(!never_a_place("C:/Users/guilherme.motta/dev", "C:/Users/guilherme.motta"));
+	CHECK(never_a_place("C:/Users/guilherme.motta", "C:/Users/guilherme.motta"));
+	ChangesDiagnosis d;
+	d.session = "k1";
+	d.cwd = "C:/Users/g/dev";
+	d.home = "C:/Users/g";
+	ChangesDiagnosis::Touched t;
+	t.raw = "/c/Users/g/dev/api/src/A.java";
+	t.normalized = "C:/Users/g/dev/api/src/A.java";
+	t.why = "edited by an agent";
+	t.toplevel = "C:/Users/g/dev/api";
+	t.place = "C:/Users/g/dev/api";
+	d.touched.push_back(t);
+	ChangesDiagnosis::Group g;
+	g.root = "C:/Users/g/dev/api";
+	g.branch = "fix/CLOUD-1";
+	g.files = 3;
+	d.groups.push_back(g);
+	const std::string r = diagnosis_report(d);
+	CHECK(r.find("C:/Users/g/dev/api/src/A.java") != std::string::npos);
+	CHECK(r.find("place: C:/Users/g/dev/api") != std::string::npos);
+	CHECK(r.find("files in the list 3") != std::string::npos);
+	// no own group, nothing picked: every group is shown (not only the first)
+	CHECK(r.find("every group is shown") != std::string::npos);
+	d.groups[0].own = true;
+	CHECK(diagnosis_report(d).find("ONE group is shown") != std::string::npos);
+	ChangesDiagnosis empty;
+	CHECK(diagnosis_report(empty).find("TOUCHED (0)") != std::string::npos);
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -2785,6 +2819,7 @@ int main() {
 	test_turns();
 	test_teammates();
 	test_claude_config();
+	test_changes_diagnosis();
 	test_workflow();
 	test_file_look();
 	test_place_scope();

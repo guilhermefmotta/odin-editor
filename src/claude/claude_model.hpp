@@ -217,4 +217,30 @@ std::string fit_place_detail(const std::string& repo, bool worktree, const std::
 fs::path find_repo_root(const fs::path& dir);
 std::string sh_quote(std::string_view s);
 
+
+// What GIT CHANGES saw and decided, for "Claude: Diagnose Changes".
+struct ChangesDiagnosis {
+	struct Touched {
+		std::string raw, normalized;
+		bool is_dir = false;
+		std::string why;
+		std::string toplevel, toplevel_err, place;
+		int toplevel_exit = 0;
+	};
+	struct Group {
+		std::string root, base, base_label, branch, error, status_err;
+		bool own = false;
+		size_t files = 0;
+		int status_lines = 0, status_exit = 0;
+	};
+	std::string session, cwd, home, base_rev, transcript, selected_place, filter_text;
+	int64_t started = 0;
+	std::vector<std::string> subagent_transcripts;
+	std::vector<Touched> touched;
+	std::vector<Group> groups;
+	bool show_all = false, places_all = false, selected_outside = false, hide_tests = false;
+	size_t scope_filter = 0;
+};
+std::string diagnosis_report(const ChangesDiagnosis& d);
+
 } // namespace ed::claude
