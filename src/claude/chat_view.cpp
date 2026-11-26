@@ -624,6 +624,8 @@ void ChatView::wrap_table(std::string_view text, const std::vector<std::string_v
 			for (size_t c = 0; c < columns; ++c) col[c] = narrow[c] + (natural[c] - narrow[c]) * extra / want;
 		}
 	}
+	// too narrow for the columns' longest words: each row as a record ("Header: value" lines)
+	const bool records = total_narrow > room && columns > 2;
 	auto edges = std::make_shared<std::vector<float>>();
 	float x = x0;
 	edges->push_back(x);
@@ -673,6 +675,43 @@ void ChatView::wrap_table(std::string_view text, const std::vector<std::string_v
 		return cl;
 	};
 	y += 4.0f;
+	if (records) {
+		auto box = std::make_shared<std::vector<float>>(std::vector<float>{ x0, x0 + room });
+		const std::vector<md::Cell>& head = cells[0];
+		for (size_t r = 1; r < cells.size(); ++r) {
+			std::vector<Line> lines;
+			for (size_t c = 0; c < cells[r].size(); ++c) {
+				// the first cell names the record; the others under the header of their column
+				const bool title = c == 0;
+				const std::string label = title || c >= head.size() ? std::string() : head[c].text + ": ";
+				const float label_w = label.empty() ? 0.0f : advance(font_of(Style::Strong), size_of(Style::Strong), label);
+				const CellLayout cl = wrap_cell(cells[r][c], row_src[r], title ? Style::Strong : base, room - 2.0f * kPad - label_w);
+				for (size_t li = 0; li < cl.lines.size(); ++li) {
+					Line line;
+					line.h = line_height(base);
+					if (li == 0 && !label.empty()) line.runs.push_back({ label, Style::Dim, x0 + kPad, kNoSource });
+					for (const Run& run : cl.lines[li]) {
+						Run moved = run;
+						moved.x += x0 + kPad + label_w;
+						line.runs.push_back(std::move(moved));
+					}
+					lines.push_back(std::move(line));
+				}
+			}
+			for (size_t li = 0; li < lines.size(); ++li) {
+				Line& line = lines[li];
+				line.y = y;
+				line.table_cols = box;
+				line.table_row = static_cast<int>(r);
+				line.row_first = li == 0;
+				line.row_last = li + 1 == lines.size();
+				y += line.h;
+				out.push_back(std::move(line));
+			}
+		}
+		y += 6.0f;
+		return;
+	}
 	for (size_t r = 0; r < cells.size(); ++r) {
 		const Style style = r == 0 ? Style::Strong : base;
 		const float lh = line_height(style);
@@ -1142,7 +1181,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				if (l.box_w > 0.0f) rect(l.box_x + 6.0f, y, l.box_w - 12.0f, line.h, 0.0f, Rgba{ 0, 0, 0, 0.28f });
 				else rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, Rgba{ 1, 1, 1, 0.04f });
 			}
-			if (line.quote) rect(kPadX + 2.0f, y + 2.0f, 2.5f, line.h - 4.0f, 1.0f, fade(dim, 0.6f));
+			if (line.quote) rect((l.box_w > 0.0f ? l.box_x + kCardPad : kPadX) + 2.0f, y + 2.0f, 2.5f, line.h - 4.0f, 1.0f, fade(dim, 0.6f));
 			if (line.rule) {
 				const float rx = l.box_w > 0.0f ? l.box_x + kCardPad : kPadX;
 				const float rw = l.box_w > 0.0f ? l.box_w - 2.0f * kCardPad : l.width - 2.0f * kPadX;
@@ -1156,7 +1195,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				else if (line.table_row % 2 == 0) rect(tx, y, tw, line.h, 0.0f, Rgba{ 1, 1, 1, 0.035f });
 				const Rgba grid = fade(dim, 0.35f);
 				for (float cx : cols) rect(cx, y, 1.0f, line.h, 0.0f, grid);
-				if (line.row_first && line.table_row == 0) rect(tx, y, tw, 1.0f, 0.0f, grid);
+				if (line.row_first && (line.table_row == 0 || cols.size() == 2)) rect(tx, y, tw, 1.0f, 0.0f, grid);
 				if (line.row_last) rect(tx, y + line.h - 1.0f, tw + 1.0f, 1.0f, 0.0f, line.table_row == 0 ? fade(dim, 0.6f) : grid);
 			}
 			for (const Run& r : line.runs) {
