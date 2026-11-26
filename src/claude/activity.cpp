@@ -206,6 +206,9 @@ SideTask* Activity::merge_into(SideTask& keep, std::string_view id) {
 	const size_t keep_index = static_cast<size_t>(keep_ptr - tasks_.data());
 	for (auto it = tasks_.begin(); it != tasks_.end(); ++it) {
 		if (&*it == keep_ptr || (it->task_id != id && it->agent_id != id)) continue;
+		// only an orphan made from task events (no call of its own) is folded in: an entry of a real
+		// call is another task, never erased (the running agent vanished from the list otherwise)
+		if (!it->tool_use_id.empty()) continue;
 		if (keep.task_id.empty()) keep.task_id = it->task_id;
 		if (keep.doing.empty()) {
 			keep.doing = it->doing;

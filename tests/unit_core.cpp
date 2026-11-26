@@ -1854,6 +1854,20 @@ void test_clips() {
 	CHECK(clips_file("h-1234").filename().string() == "h-1234.clips.json");
 }
 
+void test_activity_launch_order() {
+	using namespace ed::claude;
+	// the order Claude Code sends for a background agent: call, level set, task_started, result, progress
+	Conversation c;
+	const Activity& a = c.activity();
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu1","name":"Agent","input":{"description":"Richer viewer","subagent_type":"fork","run_in_background":true,"prompt":"..."}}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a82","task_type":"local_agent","subagent_type":"fork","description":"Richer viewer"}]})");
+	c.apply_line(R"({"type":"system","subtype":"task_started","task_id":"a82","tool_use_id":"tu1","description":"Richer viewer","subagent_type":"fork","is_backgrounded":true,"task_type":"local_agent"})");
+	c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: a82 (internal ID)"}]}]},"parent_tool_use_id":null})j");
+	c.apply_line(R"({"type":"system","subtype":"task_progress","task_id":"a82","tool_use_id":"tu1","description":"Running Pull"})");
+	CHECK(a.tasks().size() == 1);
+	CHECK(a.running_agents() == 1);
+}
+
 void test_activity_no_phantom() {
 	using namespace ed::claude;
 	// a line of an agent's own agent (parent unknown) makes no task; nothing stays running forever
@@ -2524,6 +2538,7 @@ int main() {
 	test_activity_no_duplicate();
 	test_activity_live_set();
 	test_activity_no_phantom();
+	test_activity_launch_order();
 	test_clips();
 	test_teammate_reports();
 	test_turns();
