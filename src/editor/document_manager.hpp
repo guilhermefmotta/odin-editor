@@ -63,6 +63,8 @@ public:
 	void reload_changed();
 
 	void cycle_tabs(int step);
+	// a tab of the pane in front by its position (0-based; -1: the last one)
+	void go_to_tab(int index);
 	void focus_pane(int pane);
 	void toggle_split();
 	int active_pane() const { return active_pane_; }

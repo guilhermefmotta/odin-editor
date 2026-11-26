@@ -575,6 +575,16 @@ void DocumentManager::cycle_tabs(int step) {
 	if (Document* doc = current()) doc->focus();
 }
 
+void DocumentManager::go_to_tab(int index) {
+	const Pane& pane = panes_[static_cast<size_t>(active_pane_)];
+	const int count = Rtab_view_get_tab_count(pane.tabs);
+	if (count <= 0) return;
+	if (index < 0) index = count - 1; // the last one
+	if (index >= count) return;
+	Rtab_view_set_active(pane.tabs, index);
+	if (Document* doc = current()) doc->focus();
+}
+
 void DocumentManager::path_renamed(const fs::path& from, const fs::path* to) {
 	const std::string prefix = files::generic(from);
 	for (auto& doc : docs_) {
@@ -725,6 +735,11 @@ void DocumentManager::init() {
 	});
 	c.add("tab.next", "Next Tab", "Mod+PgDn", [this] { cycle_tabs(1); });
 	c.add("tab.prev", "Previous Tab", "Mod+PgUp", [this] { cycle_tabs(-1); });
+	// Mod+1..8: that tab of the pane in front; Mod+9: its last tab (as browsers do)
+	for (int n = 1; n <= 9; ++n) {
+		c.add(std::format("tab.go{}", n), n == 9 ? std::string("Go to Last Tab") : std::format("Go to Tab {}", n), std::format("Mod+{}", n),
+			[this, n] { go_to_tab(n == 9 ? -1 : n - 1); });
+	}
 	c.add("pane.split", "Split Vertical", "Mod+W", [this] { toggle_split(); });
 	c.add("pane.close", "Close Split", "Mod+Shift+W", [this] { if (split_visible_) toggle_split(); });
 	c.add("pane.next", "Next Pane", "Mod+O", [this] { if (split_visible_) focus_pane(1 - active_pane_); });
