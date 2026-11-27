@@ -40,6 +40,7 @@ class ContainersCenter;
 class CiCenter;
 class Hub;
 class Inbox;
+class RoutineCenter;
 class Session;
 class ExternalPanels;
 class Toast;
@@ -83,6 +84,7 @@ public:
 	CiCenter& ci() { return *ci_; }
 	Hub& hub() { return *hub_; }
 	Inbox& inbox() { return *inbox_; }
+	RoutineCenter& routines() { return *routines_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
 	EditorBridge& bridge() { return *bridge_; }
@@ -145,6 +147,7 @@ private:
 	std::unique_ptr<CiCenter> ci_;
 	std::unique_ptr<Hub> hub_;
 	std::unique_ptr<Inbox> inbox_;
+	std::unique_ptr<RoutineCenter> routines_;
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;

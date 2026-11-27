@@ -3,6 +3,9 @@
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "inbox/inbox_model.hpp"
+#include "routines/routine_model.hpp"
+
+#include <ctime>
 
 #include <cstdio>
 #include <filesystem>
@@ -32,6 +35,16 @@ fs::path temp_dir(const char* name) {
 	fs::remove_all(dir, ec);
 	fs::create_directories(dir, ec);
 	return dir;
+}
+
+std::tm local_tm(std::time_t t) {
+	std::tm out{};
+#ifdef _WIN32
+	localtime_s(&out, &t);
+#else
+	localtime_r(&t, &out);
+#endif
+	return out;
 }
 
 Json bash(const char* command) { return Json::object({ { "command", command } }); }
@@ -204,11 +217,109 @@ void test_inbox() {
 	CHECK(list[0].kind == "permission" && list[1].kind == "draft" && list[2].kind == "result");
 }
 
+void test_routines() {
+	using namespace ed::routines;
+	const char* toml = R"T(# mine
+[[routine]]
+name = "Pipeline doctor"
+teammate = "Fixo"
+trigger = "pipeline_failed"
+filter = "feature/*"
+prompt = "Pipeline {{pipeline.url}} failed in {{failed.job}} \"x\""  # a comment
+mode = "draft"
+max_per_hour = 2
+cooldown_min = 5
+dedupe = "{{pipeline.id}}"
+enabled = true
+
+[[routine]]
+name = "Weekly"
+trigger = "schedule"
+when = "mon 09:00"
+prompt = """
+Line one
+Line two"""
+mode = "run"
+
+[[routine]]
+name = "no prompt"
+trigger = "schedule"
+)T";
+	auto list = parse(toml, "/u/routines.toml", false);
+	CHECK(list.size() == 2);
+	if (list.size() == 2) {
+		CHECK(list[0].teammate == "fixo" && list[0].enabled && list[0].max_per_hour == 2 && list[0].cooldown_min == 5);
+		CHECK(list[0].prompt == "Pipeline {{pipeline.url}} failed in {{failed.job}} \"x\"");
+		CHECK(list[1].prompt == "Line one\nLine two");
+		CHECK(!list[1].enabled && list[1].mode == "run");
+		CHECK(list[1].key() == "/u/routines.toml#Weekly");
+		// written and read back the same
+		const auto again = parse(serialize(list), "/u/routines.toml", false);
+		CHECK(again.size() == 2 && again[0].prompt == list[0].prompt && again[1].prompt == list[1].prompt && again[0].filter == "feature/*");
+	}
+	CHECK(expand("a {{x}} b {{y|none}} {{z}}", { { "x", "1" } }) == "a 1 b none ");
+	CHECK(glob_match("feature/*", "feature/CLOUD-1"));
+	CHECK(!glob_match("feature/*", "main"));
+	CHECK(glob_match("", "anything"));
+
+	Routine r = list.empty() ? Routine{} : list[0];
+	CHECK(wants(r, "pipeline_failed", { { "pipeline.ref", "feature/x" } }));
+	CHECK(!wants(r, "pipeline_failed", { { "pipeline.ref", "main" } }));
+	CHECK(!wants(r, "pipeline_passed", { { "pipeline.ref", "feature/x" } }));
+	r.enabled = false;
+	CHECK(!wants(r, "pipeline_failed", { { "pipeline.ref", "feature/x" } }));
+
+	// schedules
+	auto s = parse_schedule("mon 09:00");
+	CHECK(s && s->days == 2 && s->hour == 9);
+	CHECK(parse_schedule("weekdays 18:30") && parse_schedule("weekdays 18:30")->days == 0x3e);
+	CHECK(parse_schedule("mon-wed 08:00") && parse_schedule("mon-wed 08:00")->days == 0x0e);
+	CHECK(parse_schedule("every 30m") && parse_schedule("every 30m")->every_minutes == 30);
+	CHECK(parse_schedule("every 2h") && parse_schedule("every 2h")->every_minutes == 120);
+	CHECK(!parse_schedule("every 1m")); // too often
+	CHECK(!parse_schedule("someday 25:00"));
+	CHECK(!parse_schedule(""));
+	if (s) {
+		std::tm base{};
+		base.tm_year = 2026 - 1900;
+		base.tm_mon = 10;
+		base.tm_mday = 25; // Wednesday 25 Nov 2026
+		base.tm_hour = 12;
+		base.tm_isdst = -1;
+		const int64_t wed = static_cast<int64_t>(std::mktime(&base));
+		const int64_t next = next_due(*s, wed);
+		const std::time_t nt = static_cast<std::time_t>(next);
+		const std::tm n = local_tm(nt);
+		CHECK(n.tm_wday == 1 && n.tm_hour == 9 && n.tm_min == 0 && n.tm_mday == 30);
+		const int64_t last = last_due(*s, wed);
+		const std::time_t lt = static_cast<std::time_t>(last);
+		const std::tm l = local_tm(lt);
+		CHECK(l.tm_wday == 1 && l.tm_mday == 23);
+		CHECK(next_due(*parse_schedule("every 30m"), 1000) == 1800);
+	}
+
+	// limits
+	RunLog log;
+	Routine lim = list.empty() ? Routine{} : list[0];
+	CHECK(log.check(lim, "42", 1000, false).empty());
+	log.started(lim, "42", 1000);
+	CHECK(log.check(lim, "42", 5000, false).starts_with("already ran"));
+	CHECK(log.check(lim, "43", 1100, false) == "cooldown");
+	CHECK(log.check(lim, "43", 1400, false).empty());
+	log.started(lim, "43", 1400);
+	CHECK(log.check(lim, "44", 1800, false) == "2 runs in the last hour");
+	CHECK(log.check(lim, "44", 5000, false).empty());
+	CHECK(log.check(lim, "45", 5000, true) == "running");
+	CHECK(templates().size() == 4);
+	for (const Routine& t : templates()) CHECK(!t.enabled && known_trigger(t.trigger));
+}
+
 } // namespace
 
 int main() {
 	test_rules();
 	test_inbox();
+	test_routines();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
 }

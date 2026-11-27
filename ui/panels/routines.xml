@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Routines (src/routines/routine_center.cpp), in a modal: the routines on the left (on / off,
+  what starts them, the last run and the next), the selected one's form on the right.
+-->
+<VBox Spacing="6" Slot.Padding="12,6,12,10">
+	<HBox Spacing="12" Slot.Fill="1">
+		<VBox Spacing="6" Width="500">
+			<HBox Spacing="6">
+				<Button Name="rt.new" Style="Flat">New routine</Button>
+				<ComboBox Name="rt.template" Slot.Fill="1"/>
+			</HBox>
+			<VBox Name="rt.list.box" Slot.Fill="1"/>
+		</VBox>
+		<ScrollBox Slot.Fill="1">
+			<VBox Spacing="8" Slot.Padding="0,0,8,0">
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Name</Label>
+					<TextInput Name="rt.name" Slot.Fill="1"/>
+					<Checkbox Name="rt.enabled">On</Checkbox>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">When</Label>
+					<ComboBox Name="rt.trigger" Slot.Fill="1"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Time</Label>
+					<TextInput Name="rt.when" Placeholder="mon 09:00 · weekdays 18:30 · daily 08:00 · every 30m" Slot.Fill="1"/>
+					<Checkbox Name="rt.catchup" Tooltip="Missed today (the editor was closed): runs once when it opens">Catch up</Checkbox>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Only for</Label>
+					<TextInput Name="rt.filter" Placeholder="a glob: feature/* (branch) · api-* (container) · src/**.go (file) · repository" Slot.Fill="1"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Teammate</Label>
+					<ComboBox Name="rt.teammate" Slot.Fill="1"/>
+					<ComboBox Name="rt.mode" Width="260"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Runs in</Label>
+					<TextInput Name="rt.scope" Placeholder="a repository / worktree (empty: the event's repository, else the workspace)" Slot.Fill="1"/>
+				</HBox>
+				<Label Class="muted" FontSize="12">Prompt ({{variable}} filled from the event)</Label>
+				<VBox Name="rt.prompt.box" Height="180"/>
+				<Label Name="rt.vars" Class="dim" FontSize="11" Wrap="true"/>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">At most</Label>
+					<SpinBox Name="rt.max" Width="90"/>
+					<Label Class="muted" Slot.VAlign="Center">runs an hour, then</Label>
+					<SpinBox Name="rt.cooldown" Width="90"/>
+					<Label Class="muted" Slot.VAlign="Center">min between runs</Label>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Once per</Label>
+					<TextInput Name="rt.dedupe" Placeholder="{{pipeline.id}}: the same value runs once" Slot.Fill="1"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Width="110" Slot.VAlign="Center">Kept in</Label>
+					<ComboBox Name="rt.where" Slot.Fill="1"/>
+				</HBox>
+				<Label Name="rt.problem" Class="t-amber" FontSize="12" Wrap="true"/>
+				<HBox Spacing="8">
+					<Button Name="rt.delete" Style="Flat">Delete</Button>
+					<Spacer Slot.Fill="1"/>
+					<Button Name="rt.run" Style="Flat">Run now</Button>
+					<Button Name="rt.save" Style="Primary">Save</Button>
+				</HBox>
+			</VBox>
+		</ScrollBox>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Name="rt.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Routines run teammates by themselves: draft mode proposes (the result waits in Waiting for you), run mode works · Esc</Label>
+	</HBox>
+</VBox>

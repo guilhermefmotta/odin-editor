@@ -1,4 +1,5 @@
 #include "run/containers_center.hpp"
+#include "core/signals.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/builds.hpp"
@@ -228,6 +229,22 @@ void ContainersCenter::applied(std::vector<run::Container> list, bool ok, const 
 		std::map<std::string, std::vector<const run::Container*>> crashed_by_project;
 		std::map<std::string, const run::Container*> before;
 		for (const run::Container& c : containers_) before[c.id] = &c;
+		// routines (container_unhealthy / container_exited): what changed since the last docker ps
+		if (signals::wanted() && loaded_) {
+			for (const run::Container& c : list) {
+				const auto old = before.find(c.id);
+				if (old == before.end()) continue;
+				const bool unhealthy = c.health == "unhealthy" && old->second->health != "unhealthy";
+				const bool exited = old->second->live() && !c.live() && c.exit_code > 0 && !user_stopped(c.id);
+				if (!unhealthy && !exited) continue;
+				signals::Signal sig;
+				sig.kind = unhealthy ? "container_unhealthy" : "container_exited";
+				sig.dir = c.project_dir;
+				sig.vars = { { "container.name", c.name }, { "container.image", c.image }, { "container.project", c.project },
+					{ "container.service", c.service }, { "container.status", c.status }, { "container.exit_code", std::to_string(c.exit_code) } };
+				signals::emit(sig);
+			}
+		}
 		for (const run::Container& c : list) {
 			if (c.live()) {
 				crashed_.erase(c.id);

@@ -78,7 +78,7 @@ void Inbox::init() {
 		inbox::Item it;
 		it.id = std::format("pipeline:{}:{}", s.dir, s.get("pipeline.id"));
 		it.kind = "pipeline";
-		it.title = std::format("{} \xC2\xB7 {}", s.get("repo.name"), s.get("pipeline.verdict"));
+		it.title = std::format("{} \xC2\xB7 {}", s.get("repo.name"), s.get("pipeline.verdict").empty() ? "pipeline #" + s.get("pipeline.id") + " failed" : s.get("pipeline.verdict"));
 		it.body = std::format("Pipeline [#{}]({}) of `{}` failed{}.", s.get("pipeline.id"), s.get("pipeline.url"), s.get("pipeline.ref"),
 			s.get("failed.jobs").empty() ? std::string() : " in **" + s.get("failed.jobs") + "**");
 		it.dir = s.dir;

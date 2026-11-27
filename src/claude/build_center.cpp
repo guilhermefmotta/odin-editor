@@ -9,6 +9,7 @@
 #include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
+#include "core/signals.hpp"
 #include "core/toast.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
@@ -231,6 +232,15 @@ void BuildCenter::update() {
 				if (b.ended > 0.0 && now - b.ended < 30.0) {
 					const std::string key = s.key;
 					const std::string id = b.tool_use_id;
+					if (signals::wanted()) {
+						signals::Signal sig;
+						sig.kind = "build_failed";
+						sig.dir = b.cwd.empty() ? s.cwd : b.cwd;
+						const std::string tail = b.output.size() > 3000 ? b.output.substr(b.output.size() - 3000) : b.output;
+						sig.vars = { { "build.command", b.command }, { "build.label", b.label }, { "build.exit_code", std::to_string(b.exit_code) },
+							{ "build.output", tail }, { "session.title", s.title }, { "session.key", s.key } };
+						signals::emit(sig);
+					}
 					app_.toast().show(Toast::Kind::Error, std::format("Build failed: {} ({})", short_command(b.label, 48), s.title), "Open",
 						[this, key, id] {
 							open(key);

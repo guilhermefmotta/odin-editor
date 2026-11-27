@@ -1,4 +1,5 @@
 #include "editor/document_manager.hpp"
+#include "core/signals.hpp"
 #include "claude/image_preview.hpp"
 
 #include "app/editor_app.hpp"
@@ -336,6 +337,14 @@ bool DocumentManager::save(Document* doc, bool ask) {
 	app_.git().refresh();
 	app_.refresh_chrome();
 	app_.status("Saved {}", app_.workspace().relative(target));
+	if (signals::wanted()) {
+		signals::Signal sig;
+		sig.kind = "file_saved";
+		sig.dir = files::generic(app_.workspace().current_root());
+		sig.vars = { { "file.path", files::generic(target) }, { "file.name", target.filename().string() },
+			{ "file.rel", app_.workspace().relative(target) } };
+		signals::emit(sig);
+	}
 	return true;
 }
 

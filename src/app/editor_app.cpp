@@ -1,6 +1,7 @@
 #include "app/editor_app.hpp"
 #include "claude/approvals.hpp"
 #include "inbox/inbox.hpp"
+#include "routines/routine_center.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/question_dialog.hpp"
@@ -277,6 +278,8 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
 			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
+			else if (command.starts_with("routine:")) routines_->run_now(std::string(command.substr(8))); // a routine run now (tests)
+			else if (command.starts_with("signal:")) RoutineCenter::test_signal(std::string(command.substr(7))); // an event, as a source emits it (tests)
 			else if (command.starts_with("inbox:")) inbox_->test_action({}, std::string(command.substr(6))); // the selected inbox item's action
 			else if (command == "rule:save" || command == "rule:cancel") claude::Approvals::test_close(command == "rule:save"); // the rule editor's buttons
 			else if (command.starts_with("ci:")) ci_->open(std::string(command.substr(3))); // Pipelines & MRs: pipelines, mrs, mine, review
@@ -477,6 +480,7 @@ int EditorApp::run(int argc, char** argv) {
 	ci_ = std::make_unique<CiCenter>(*this);
 	hub_ = std::make_unique<Hub>(*this);
 	inbox_ = std::make_unique<Inbox>(*this);
+	routines_ = std::make_unique<RoutineCenter>(*this);
 	session_ = std::make_unique<Session>(*this);
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
@@ -484,7 +488,7 @@ int EditorApp::run(int argc, char** argv) {
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), session_.get(), panels_.get() };
+		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), routines_.get(), session_.get(), panels_.get() };
 
 	register_commands();
 	for (Module* module : modules_) {
