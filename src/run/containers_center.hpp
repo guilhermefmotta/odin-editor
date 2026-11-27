@@ -20,6 +20,7 @@
 #include "app/module.hpp"
 #include "core/json.hpp"
 #include "core/raven.hpp"
+#include "core/rich_list.hpp"
 #include "run/docker_model.hpp"
 
 #include <Raven.h>
@@ -114,10 +115,9 @@ private:
 	const run::Container* container(const std::string& id) const;
 	const run::Container* selected() const;
 	const Row* selected_row() const;
-	std::string row_text(const Row& row) const;
-	static const char* item_text(Rid list, int index, void* user_data);
-	static void on_selected(Rid list, int index, void* user_data);
-	static void on_activated(Rid list, int index, void* user_data);
+	RichList::Row rich_row(const Row& row) const;
+	void on_selected();
+	void on_activated(int index);
 	static void on_error_activated(Rid list, int index, void* user_data);
 	static void on_button(Rid button, void* user_data);
 	static void on_filter(Rid input, const char* text, void* user_data);
@@ -158,7 +158,8 @@ private:
 	std::vector<int> port_numbers_;
 	std::vector<Group> groups_;
 	std::vector<Row> rows_;
-	std::vector<std::string> texts_; // the rows' texts (the virtual list asks for them)
+	std::vector<RichList::Row> shown_rows_; // what the list paints (set again only when it changed)
+	std::unique_ptr<RichList> list_view_;
 	std::set<std::string> folded_;   // group keys
 	std::string selected_key_;       // the selected row's key (kept across refreshes)
 	std::string shown_id_;

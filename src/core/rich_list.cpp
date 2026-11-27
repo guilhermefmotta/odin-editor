@@ -1,0 +1,429 @@
+#include "core/rich_list.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace ed {
+
+namespace {
+
+struct Rgba {
+	float r = 1, g = 1, b = 1, a = 1;
+};
+
+Rgba theme(RColorRole role) {
+	Rgba c;
+	Rtheme_get_color(role, &c.r, &c.g, &c.b, &c.a);
+	return c;
+}
+
+Rgba mix(Rgba a, Rgba b, float t) { return { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.0f }; }
+
+Rgba tone_color(RichList::Tone tone) {
+	using T = RichList::Tone;
+	const Rgba text = theme(R_COLOR_TEXT);
+	const Rgba window = theme(R_COLOR_WINDOW);
+	switch (tone) {
+	case T::Text: return text;
+	case T::Dim: return mix(text, window, 0.38f);
+	case T::Faint: return mix(text, window, 0.58f);
+	case T::Accent: return theme(R_COLOR_ACCENT);
+	case T::Success: return theme(R_COLOR_SUCCESS);
+	case T::SuccessDim: return mix(theme(R_COLOR_SUCCESS), window, 0.38f);
+	case T::Warning: return theme(R_COLOR_WARNING);
+	case T::Danger: return theme(R_COLOR_DANGER);
+	case T::DangerDim: return mix(theme(R_COLOR_DANGER), window, 0.38f);
+	case T::Info: return theme(R_COLOR_LINK);
+	case T::OnTone: return window;
+	}
+	return text;
+}
+
+float measure(Rid font, float size, const std::string& text) {
+	if (text.empty()) return 0.0f;
+	float w = 0.0f, h = 0.0f;
+	Rfont_measure_text(font, size, text.c_str(), &w, &h);
+	return w;
+}
+
+// the text cut (at a code point) with "…" to fit `width`
+std::string fit(Rid font, float size, const std::string& text, float width) {
+	if (width <= 0.0f) return {};
+	if (measure(font, size, text) <= width) return text;
+	// code point starts
+	std::vector<size_t> starts;
+	for (size_t i = 0; i < text.size(); ++i) {
+		if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) starts.push_back(i);
+	}
+	// the most code points kept (lo) whose text + "…" fits
+	size_t lo = 0, hi = starts.size();
+	while (lo < hi) {
+		const size_t mid = (lo + hi + 1) / 2;
+		const std::string candidate = text.substr(0, mid < starts.size() ? starts[mid] : text.size()) + "\xE2\x80\xA6";
+		if (measure(font, size, candidate) <= width) lo = mid;
+		else hi = mid - 1;
+	}
+	if (lo == 0) return "\xE2\x80\xA6";
+	return text.substr(0, lo < starts.size() ? starts[lo] : text.size()) + "\xE2\x80\xA6";
+}
+
+} // namespace
+
+RichList::RichList() {
+	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
+	font_ = Rfont_get_default();
+	Rwidget_set_focusable(widget_, R_TRUE);
+	Rcustom_set_paint_callback(widget_, &RichList::paint, this);
+	Rwidget_set_event_callback(widget_, &RichList::event, this);
+}
+
+// the widget belongs to the window, which outlives the list's use
+RichList::~RichList() = default;
+
+float RichList::font_size() const {
+	const float s = Rtheme_get_metric(R_METRIC_FONT_SIZE);
+	return s > 0.0f ? s : 13.0f;
+}
+
+void RichList::layout() {
+	const float fs = font_size();
+	laid_font_ = fs;
+	const float line = std::round(fs * 1.45f);
+	tops_.assign(rows_.size() + 1, 0.0f);
+	float y = 0.0f;
+	for (size_t i = 0; i < rows_.size(); ++i) {
+		tops_[i] = y;
+		y += rows_[i].line2.empty() ? line + 8.0f : line * 2.0f + 10.0f;
+	}
+	tops_[rows_.size()] = y;
+}
+
+void RichList::set_rows(std::vector<Row> rows) {
+	const std::string keep = selected_row() ? selected_row()->key : std::string();
+	const int old = selected_;
+	rows_ = std::move(rows);
+	layout();
+	asked_more_ = false;
+	selected_ = -1;
+	if (!keep.empty()) {
+		for (size_t i = 0; i < rows_.size(); ++i) {
+			if (rows_[i].key == keep) {
+				selected_ = static_cast<int>(i);
+				break;
+			}
+		}
+	}
+	if (selected_ < 0 && old >= 0 && !rows_.empty() && keep.empty()) selected_ = std::min(old, static_cast<int>(rows_.size()) - 1);
+	if (hovered_ >= static_cast<int>(rows_.size())) hovered_ = -1;
+	clamp_scroll();
+	Rwidget_invalidate(widget_);
+}
+
+const RichList::Row* RichList::selected_row() const {
+	return selected_ >= 0 && selected_ < static_cast<int>(rows_.size()) ? &rows_[static_cast<size_t>(selected_)] : nullptr;
+}
+
+void RichList::select(int index, bool notify) {
+	if (rows_.empty()) {
+		selected_ = -1;
+		return;
+	}
+	index = std::clamp(index, -1, static_cast<int>(rows_.size()) - 1);
+	selected_ = index;
+	if (index >= 0) ensure_visible(index);
+	Rwidget_invalidate(widget_);
+	if (notify && index >= 0 && on_select) on_select(index);
+}
+
+void RichList::select_key(const std::string& key, bool notify) {
+	for (size_t i = 0; i < rows_.size(); ++i) {
+		if (rows_[i].key == key) {
+			select(static_cast<int>(i), notify);
+			return;
+		}
+	}
+}
+
+void RichList::scroll_to(int index) {
+	if (index >= 0 && index < static_cast<int>(rows_.size())) {
+		ensure_visible(index);
+		Rwidget_invalidate(widget_);
+	}
+}
+
+int RichList::first_visible() const { return rows_.empty() ? -1 : std::max(0, row_at(0.0f)); }
+
+int RichList::last_visible() const {
+	if (rows_.empty()) return -1;
+	const int r = row_at(std::max(0.0f, view_height_ - 1.0f));
+	return r < 0 ? static_cast<int>(rows_.size()) - 1 : r;
+}
+
+void RichList::set_empty_text(std::string text) {
+	if (text == empty_text_) return;
+	empty_text_ = std::move(text);
+	Rwidget_invalidate(widget_);
+}
+
+void RichList::set_more(bool more) {
+	more_ = more;
+	asked_more_ = false;
+	Rwidget_invalidate(widget_);
+}
+
+void RichList::focus() { Rwidget_focus(widget_); }
+
+int RichList::row_at(float local_y) const {
+	if (rows_.empty() || tops_.size() != rows_.size() + 1) return -1;
+	const float y = local_y + scroll_;
+	if (y < 0.0f || y >= tops_.back()) return -1;
+	const auto it = std::upper_bound(tops_.begin(), tops_.end() - 1, y);
+	return static_cast<int>(it - tops_.begin()) - 1;
+}
+
+void RichList::clamp_scroll() {
+	const float total = tops_.empty() ? 0.0f : tops_.back();
+	scroll_ = std::clamp(scroll_, 0.0f, std::max(0.0f, total - view_height_));
+}
+
+void RichList::ensure_visible(int index) {
+	if (index < 0 || static_cast<size_t>(index) + 1 >= tops_.size()) return;
+	const float top = tops_[static_cast<size_t>(index)], bottom = tops_[static_cast<size_t>(index) + 1];
+	if (top < scroll_) scroll_ = top;
+	else if (view_height_ > 0.0f && bottom > scroll_ + view_height_) scroll_ = bottom - view_height_;
+	clamp_scroll();
+}
+
+// ---------------------------------------------------------------------------
+//  Painting
+// ---------------------------------------------------------------------------
+
+void RichList::paint(Rid, RPainter* painter, float width, float height, void* user_data) {
+	auto* self = static_cast<RichList*>(user_data);
+	if (self->laid_font_ != self->font_size()) self->layout();
+	if (height != self->view_height_) {
+		self->view_height_ = height;
+		self->clamp_scroll();
+	}
+	self->hits_.clear();
+	Rdraw_push_clip_rect(painter, 0.0f, 0.0f, width, height);
+	if (self->rows_.empty()) {
+		const Rgba dim = tone_color(Tone::Dim);
+		if (!self->empty_text_.empty()) Rdraw_text(painter, self->font_, self->font_size(), 12.0f, 10.0f, self->empty_text_.c_str(), dim.r, dim.g, dim.b, 1.0f);
+	} else {
+		const int first = std::max(0, self->row_at(0.0f));
+		for (size_t i = static_cast<size_t>(first); i < self->rows_.size(); ++i) {
+			const float y = self->tops_[i] - self->scroll_;
+			if (y > height) break;
+			self->paint_row(painter, i, y, width);
+		}
+		const float total = self->tops_.back();
+		if (total > height) {
+			const float bar = std::max(24.0f, height * height / total);
+			const float y = (height - bar) * (self->scroll_ / (total - height));
+			Rdraw_rect(painter, width - 4.0f, y, 3.0f, bar, 1.5f, 1.0f, 1.0f, 1.0f, 0.18f);
+		}
+		if (self->more_ && !self->asked_more_ && self->on_more && self->scroll_ + height * 1.5f >= total) {
+			self->asked_more_ = true;
+			auto more = self->on_more;
+			more();
+		}
+	}
+	Rdraw_pop_clip_rect(painter);
+}
+
+void RichList::paint_row(RPainter* painter, size_t index, float y, float width) {
+	const Row& row = rows_[index];
+	const float h = tops_[index + 1] - tops_[index];
+	const bool selected = static_cast<int>(index) == selected_;
+	if (row.header) {
+		const Rgba band = theme(R_COLOR_HEADER);
+		Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, h - 2.0f, 4.0f, band.r, band.g, band.b, 0.55f);
+	}
+	if (selected) {
+		const Rgba s = theme(R_COLOR_SELECTION);
+		Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, h - 2.0f, 5.0f, s.r, s.g, s.b, std::max(0.35f, s.a));
+	} else if (static_cast<int>(index) == hovered_) {
+		const Rgba s = theme(R_COLOR_ROW_HOVERED);
+		Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, h - 2.0f, 5.0f, s.r, s.g, s.b, std::max(0.25f, s.a));
+	}
+	const float fs = font_size();
+	const float line = std::round(fs * 1.45f);
+	const float x0 = 10.0f + row.indent, x1 = width - 12.0f;
+	if (row.line2.empty()) {
+		paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 4.0f, line);
+	} else {
+		paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 5.0f, line);
+		paint_line(painter, static_cast<int>(index), row.line2, x0, x1, y + 5.0f + line, line);
+	}
+	// a thin rule between two-line rows (a table)
+	if (!row.line2.empty() && !selected) {
+		const Rgba sep = theme(R_COLOR_SEPARATOR);
+		Rdraw_rect(painter, 6.0f, y + h - 1.0f, width - 16.0f, 1.0f, 0.0f, sep.r, sep.g, sep.b, 0.5f);
+	}
+}
+
+void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& segs, float x0, float x1, float y, float line_h) {
+	const float base = font_size();
+	struct Placed {
+		const Seg* seg;
+		float size, w;
+	};
+	// widths: fixed, else the text's; chips and dots get their padding
+	std::vector<Placed> placed;
+	placed.reserve(segs.size());
+	float fixed = 0.0f;
+	int fills = 0;
+	for (const Seg& s : segs) {
+		const float size = std::max(8.0f, base + s.size);
+		float w = s.width;
+		if (w <= 0.0f && !s.fill) {
+			w = s.dot ? size + 6.0f : measure(font_, size, s.text);
+			if (s.chip || !s.action.empty()) w += 14.0f;
+		}
+		if (s.fill) ++fills;
+		else fixed += w;
+		placed.push_back({ &s, size, w });
+	}
+	const float gap = 10.0f;
+	const float gaps = segs.empty() ? 0.0f : gap * static_cast<float>(segs.size() - 1);
+	const float fill_w = fills ? std::max(0.0f, (x1 - x0 - fixed - gaps) / static_cast<float>(fills)) : 0.0f;
+	// left ones from the left, right ones from the right
+	float lx = x0, rx = x1;
+	std::vector<float> xs(placed.size(), 0.0f);
+	for (size_t i = 0; i < placed.size(); ++i) {
+		if (placed[i].seg->right) continue;
+		if (placed[i].seg->fill) placed[i].w = fill_w;
+		xs[i] = lx;
+		lx += placed[i].w + gap;
+	}
+	for (size_t i = placed.size(); i-- > 0;) {
+		if (!placed[i].seg->right) continue;
+		if (placed[i].seg->fill) placed[i].w = fill_w;
+		xs[i] = rx - placed[i].w;
+		rx = xs[i] - gap;
+	}
+	const float left_end = lx - gap; // where the left ones end: a right one over them is left out
+	for (size_t i = 0; i < placed.size(); ++i) {
+		const Seg& s = *placed[i].seg;
+		const float size = placed[i].size;
+		float x = xs[i], w = placed[i].w;
+		if (!s.right && x >= x1) continue;
+		if (!s.right && x + w > x1) w = std::max(0.0f, x1 - x);
+		if (s.right && (x < x0 || x < left_end + 4.0f)) continue;
+		const Rgba c = tone_color(s.tone);
+		const float th = size * 1.25f;
+		const float ty = y + (line_h - th) * 0.5f;
+		if (s.dot) {
+			const float r = size * 0.5f + 1.5f;
+			const float cx = x + r, cy = y + line_h * 0.5f;
+			Rdraw_circle(painter, cx, cy, r, c.r, c.g, c.b, 1.0f);
+			const Rgba on = tone_color(Tone::OnTone);
+			const float gs = size - 2.0f;
+			const float gw = measure(font_, gs, s.text);
+			Rdraw_text(painter, font_, gs, cx - gw * 0.5f, cy - gs * 0.62f, s.text.c_str(), on.r, on.g, on.b, 1.0f);
+			continue;
+		}
+		const bool button = !s.action.empty();
+		if (s.chip || button) {
+			const float ch = std::min(line_h - 2.0f, th + 6.0f);
+			const float cy = y + (line_h - ch) * 0.5f;
+			const bool hot = button && hover_action_row_ == row && hover_action_ == s.action;
+			if (s.chip) Rdraw_rect(painter, x, cy, w, ch, ch * 0.5f, c.r, c.g, c.b, 0.16f);
+			if (button) {
+				if (hot) {
+					const Rgba ctl = theme(R_COLOR_CONTROL_HOVERED);
+					Rdraw_rect(painter, x, cy, w, ch, 5.0f, ctl.r, ctl.g, ctl.b, 0.95f);
+				} else {
+					const Rgba border = theme(R_COLOR_CONTROL_BORDER);
+					Rdraw_rect_outline(painter, x, cy, w, ch, 5.0f, 1.0f, border.r, border.g, border.b, 0.9f);
+				}
+				hits_.push_back({ row, x, cy, x + w, cy + ch, s.action });
+			}
+			const std::string t = fit(font_, size, s.text, w - 14.0f);
+			Rdraw_text(painter, font_, size, x + 7.0f, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
+			continue;
+		}
+		const std::string t = s.fill || s.width > 0.0f || s.right ? fit(font_, size, s.text, w) : s.text;
+		Rdraw_text(painter, font_, size, x, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
+		if (s.bold) Rdraw_text(painter, font_, size, x + 0.45f, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  Input
+// ---------------------------------------------------------------------------
+
+int RichList::event(Rid widget, const REvent* e, void* user_data) {
+	auto* self = static_cast<RichList*>(user_data);
+	const int count = static_cast<int>(self->rows_.size());
+	auto hit_at = [&](float x, float y) -> const Hit* {
+		for (const Hit& h : self->hits_) {
+			if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return &h;
+		}
+		return nullptr;
+	};
+	switch (e->type) {
+	case R_EVENT_MOUSE_WHEEL:
+		self->scroll_ += -e->wheel_y * (e->wheel_precise ? 48.0f : 3.0f * std::round(self->font_size() * 1.45f + 8.0f));
+		self->clamp_scroll();
+		Rwidget_invalidate(widget);
+		return R_TRUE;
+	case R_EVENT_MOUSE_MOVE: {
+		const int row = self->row_at(e->local_y);
+		const Hit* h = hit_at(e->local_x, e->local_y);
+		const std::string action = h ? h->action : std::string();
+		const int arow = h ? h->row : -1;
+		if (row != self->hovered_ || action != self->hover_action_ || arow != self->hover_action_row_) {
+			self->hovered_ = row;
+			self->hover_action_ = action;
+			self->hover_action_row_ = arow;
+			Rwidget_invalidate(widget);
+		}
+		return R_FALSE;
+	}
+	case R_EVENT_MOUSE_LEAVE:
+		if (self->hovered_ != -1 || self->hover_action_row_ != -1) {
+			self->hovered_ = -1;
+			self->hover_action_row_ = -1;
+			self->hover_action_.clear();
+			Rwidget_invalidate(widget);
+		}
+		return R_FALSE;
+	case R_EVENT_MOUSE_DOWN: {
+		Rwidget_focus(widget);
+		if (const Hit* h = hit_at(e->local_x, e->local_y); h && e->button != R_MOUSE_RIGHT) {
+			const int row = h->row;
+			const std::string action = h->action;
+			if (row != self->selected_) self->select(row, true);
+			if (self->on_action) self->on_action(row, action);
+			return R_TRUE;
+		}
+		const int row = self->row_at(e->local_y);
+		if (row < 0) return R_TRUE;
+		if (row != self->selected_) self->select(row, true);
+		if (e->clicks >= 2 && self->on_activate) self->on_activate(row);
+		return R_TRUE;
+	}
+	case R_EVENT_KEY_DOWN: {
+		if (self->on_key && self->on_key(*e)) return R_TRUE;
+		if (count == 0) return R_FALSE;
+		const int page = std::max(1, static_cast<int>(self->view_height_ / (self->font_size() * 1.45f + 8.0f)) - 1);
+		switch (e->key) {
+		case R_KEY_UP: self->select(self->selected_ < 0 ? 0 : std::max(0, self->selected_ - 1), true); return R_TRUE;
+		case R_KEY_DOWN: self->select(std::min(count - 1, self->selected_ + 1), true); return R_TRUE;
+		case R_KEY_PAGE_UP: self->select(std::max(0, self->selected_ - page), true); return R_TRUE;
+		case R_KEY_PAGE_DOWN: self->select(std::min(count - 1, self->selected_ + page), true); return R_TRUE;
+		case R_KEY_HOME: self->select(0, true); return R_TRUE;
+		case R_KEY_END: self->select(count - 1, true); return R_TRUE;
+		case R_KEY_ENTER:
+			if (self->selected_ >= 0 && self->on_activate) self->on_activate(self->selected_);
+			return R_TRUE;
+		default: return R_FALSE;
+		}
+	}
+	default: return R_FALSE;
+	}
+}
+
+} // namespace ed

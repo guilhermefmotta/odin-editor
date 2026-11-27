@@ -29,6 +29,7 @@
 #include "app/module.hpp"
 #include "ci/ci_model.hpp"
 #include "core/raven.hpp"
+#include "core/rich_list.hpp"
 
 #include <Raven.h>
 
@@ -44,6 +45,11 @@
 namespace ed {
 
 namespace fs = std::filesystem;
+
+namespace claude {
+class ChatView;
+class Conversation;
+} // namespace claude
 
 class ModalPanel;
 class Process;
@@ -130,7 +136,17 @@ private:
 	void discover(std::function<void()> then = {});
 	void select_repo(size_t index);
 	const Repo* repo() const;
-	void load_pipelines();
+	// the project's pipelines (GitLab's list): `more` the next page appended
+	void load_pipelines(bool more = false);
+	void show_pipeline_rows();
+	RichList::Row pipeline_row(const ci::Node& p, double now) const;
+	bool pipeline_matches(const ci::Node& p) const;
+	void pick_pipeline(long long id);
+	void pipeline_action(int row, const std::string& what);
+	void set_scope(const std::string& scope);
+	void toggle_mine();
+	static int on_pipe_filter_event(Rid input, const REvent* event, void* user_data);
+	static void on_pipe_filter_changed(Rid input, const char* text, void* user_data);
 	void load_tree(bool quiet);
 	void refresh_tree_rows();
 	void show_selected_node(bool force);
@@ -142,6 +158,9 @@ private:
 	void show_mr(bool force);
 	void load_mr_detail(size_t index);
 	void show_thread();
+	// the MR pane: blocks of Markdown, drawn as the chat draws it
+	void show_markdown(const std::vector<std::string>& blocks);
+	void fill_threads(const ci::MergeRequest& mr);
 	void update_buttons();
 	void update_status();
 	void set_view(View v);
@@ -175,7 +194,6 @@ private:
 	void run_cli(const Repo& repo, std::vector<std::string> args, const std::string& what, std::function<void(bool ok, const std::string& out)> then = {});
 	static const char* item_text(Rid list, int index, void* user_data);
 	static void on_button(Rid button, void* user_data);
-	static void on_pipeline_selected(Rid list, int index, void* user_data);
 	static void on_tree_selected(Rid list, int index, void* user_data);
 	static void on_tree_activated(Rid list, int index, void* user_data);
 	static void on_error_activated(Rid list, int index, void* user_data);
@@ -206,8 +224,17 @@ private:
 	std::vector<std::string> repo_texts_;
 	bool repo_picking_ = false, filling_repo_ = false;
 
-	// pipelines of the selected repository's branch, the selected one as a tree
+	// the pipelines of the selected repository (pages of 20), the selected one as a tree
 	std::vector<ci::Node> pipelines_;
+	std::vector<size_t> pipe_rows_; // indexes of pipelines_ the filter shows
+	std::unique_ptr<RichList> pipe_view_;
+	std::string pipe_scope_, pipe_filter_, pipe_ref_; // pipe_ref_: a branch asked of the server (Enter in the filter)
+	std::string pipe_cursor_;                          // GraphQL's next page
+	int pipe_page_ = 1;                                // REST / gh: the pages read
+	bool pipe_more_ = false, pipe_loading_ = false, pipe_mine_ = false;
+	std::string pipe_error_;
+	std::string me_;                                   // my login on the forge ("Mine")
+	std::set<std::string> no_graphql_;                 // hosts whose GraphQL failed: REST there
 	long long shown_pipeline_ = 0;
 	ci::Node tree_;
 	bool has_tree_ = false, tree_loading_ = false;
@@ -215,7 +242,7 @@ private:
 	std::vector<std::string> texts_;
 	std::map<std::string, bool> folds_; // node path -> open (what the user changed)
 	std::string selected_path_;
-	uint64_t tree_generation_ = 0;
+	uint64_t tree_generation_ = 0, tree_request_ = 0;
 
 	// the selected job's log
 	long long log_job_ = 0;
@@ -239,7 +266,13 @@ private:
 	bool mrs_loading_ = false;
 	std::string mr_error_;
 	std::string selected_mr_key_;
-	std::vector<size_t> thread_rows_;
+	std::vector<size_t> thread_rows_; // kBots: the row of the bots' threads (folded)
+	static constexpr size_t kBots = static_cast<size_t>(-1);
+	bool bots_open_ = false;
+	size_t shown_threads_ = 0;
+	uint32_t mr_revision_ = 0;
+	std::unique_ptr<claude::Conversation> mr_conv_;
+	std::unique_ptr<claude::ChatView> mr_view_;
 	ci::MergeRequest current_mr_; // the MR of the selected repository's branch
 	bool has_current_mr_ = false;
 
@@ -264,6 +297,7 @@ private:
 	Rid root_ = R_INVALID_ID, status_ = R_INVALID_ID;
 	Rid repo_filter_ = R_INVALID_ID, repo_pick_ = R_INVALID_ID, repo_list_ = R_INVALID_ID, branch_ = R_INVALID_ID, tab_pipes_ = R_INVALID_ID, tab_mrs_ = R_INVALID_ID, tab_mine_ = R_INVALID_ID, tab_review_ = R_INVALID_ID;
 	Rid refresh_ = R_INVALID_ID, pipes_box_ = R_INVALID_ID, mrs_box_ = R_INVALID_ID;
+	Rid pipe_title_ = R_INVALID_ID, scope_all_ = R_INVALID_ID, scope_finished_ = R_INVALID_ID, scope_branches_ = R_INVALID_ID, mine_toggle_ = R_INVALID_ID, pipe_filter_input_ = R_INVALID_ID;
 	Rid pipelines_list_ = R_INVALID_ID, tree_list_ = R_INVALID_ID, title_ = R_INVALID_ID, hint_ = R_INVALID_ID;
 	Rid run_ = R_INVALID_ID, again_ = R_INVALID_ID, retry_failed_ = R_INVALID_ID, cancel_ = R_INVALID_ID, open_ = R_INVALID_ID, copy_ = R_INVALID_ID;
 	Rid job_retry_ = R_INVALID_ID, job_play_ = R_INVALID_ID, job_send_ = R_INVALID_ID, job_open_ = R_INVALID_ID;

@@ -64,6 +64,7 @@ public:
 	void refresh();
 	void set_placeholder(std::string text);
 	void scroll_to_bottom();
+	void scroll_to_top();
 
 	// the user answered an approval card
 	std::function<void(size_t block, Block::Answer answer)> on_answer;
@@ -88,6 +89,9 @@ public:
 	// a turn's steps fold under a footer (the session's chat); false: every step in the flow (an
 	// agent's own conversation, opened to see its work)
 	bool fold_steps = true;
+	// a document, not a conversation (a merge request's text, its threads): text blocks as plain
+	// Markdown across the pane, no speaker, no bubble
+	bool document = false;
 	// a teammate's report: who wrote it (its subagent_type) and the task it was given
 	std::function<Speaker(const std::string& agent, const std::string& task)> agent_speaker;
 	// the status a teammate's report ends with ("## STATUS: READY"...): 0 none, 1 ok, 2 warn, 3 error, and its word
@@ -192,6 +196,7 @@ private:
 			std::filesystem::path path;
 			int line = 0, column = 0;
 			int end_line = 0;
+			std::string url; // a web link ([text](https://...), a bare URL): opened in the browser
 		};
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for

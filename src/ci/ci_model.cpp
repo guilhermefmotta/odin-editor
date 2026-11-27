@@ -274,9 +274,106 @@ Node gl_pipeline(const Json& p, long long project) {
 	n.started_at = p["started_at"].as_string();
 	n.finished_at = p["finished_at"].as_string();
 	n.user = p["user"]["username"].as_string();
+	n.user_name = p["user"]["name"].as_string();
 	n.name = std::format("#{}", n.id);
-	n.duration = p["duration"].is_number() ? p["duration"].as_number() : span(n.started_at.empty() ? n.created_at : n.started_at, n.finished_at);
+	// the list has no duration nor start: never "now - created" (a pipeline of last month is not 1049h long)
+	if (p["duration"].is_number()) n.duration = p["duration"].as_number();
+	else if (!n.finished_at.empty() && !n.started_at.empty()) n.duration = span(n.started_at, n.finished_at);
+	else if (active(n.status) && !n.started_at.empty()) n.duration = span(n.started_at, {});
 	return n;
+}
+
+namespace {
+
+// a GraphQL string literal
+std::string gql_string(std::string_view s) {
+	std::string out = "\"";
+	for (char c : s) {
+		if (c == '"' || c == '\\') out += '\\';
+		if (c == '\n') {
+			out += "\\n";
+			continue;
+		}
+		out += c;
+	}
+	return out + "\"";
+}
+
+// "gid://gitlab/Ci::Pipeline/459483" -> 459483
+long long gid_number(std::string_view gid) {
+	const size_t slash = gid.find_last_of('/');
+	return std::atoll(std::string(slash == std::string_view::npos ? gid : gid.substr(slash + 1)).c_str());
+}
+
+// detailedStatus.group: "success-with-warnings", "waiting-for-resource"...
+Status group_status(std::string_view group, bool* warnings) {
+	std::string g(group);
+	std::replace(g.begin(), g.end(), '-', '_');
+	if (g == "success_with_warnings") {
+		if (warnings) *warnings = true;
+		return Status::Success;
+	}
+	return status_of(g);
+}
+
+} // namespace
+
+std::string gl_pipelines_query(std::string_view project_path, int first, std::string_view after, std::string_view scope, std::string_view ref) {
+	std::string args = std::format("first: {}", first);
+	if (!after.empty()) args += ", after: " + gql_string(after);
+	if (scope == "finished") args += ", scope: FINISHED";
+	else if (scope == "branches") args += ", scope: BRANCHES";
+	if (!ref.empty()) args += ", ref: " + gql_string(ref);
+	return std::format("{{ project(fullPath: {}) {{ pipelines({}) {{ pageInfo {{ endCursor hasNextPage }} nodes {{ "
+		"id iid status ref sha source createdAt startedAt finishedAt duration path "
+		"detailedStatus {{ group }} user {{ username name }} commit {{ title }} "
+		"stages {{ nodes {{ name detailedStatus {{ group }} }} }} }} }} }} }}",
+		gql_string(project_path), args);
+}
+
+PipelinePage gl_pipelines_page(const Json& j, std::string_view web) {
+	PipelinePage page;
+	for (const Json& e : j["errors"].items()) {
+		if (!page.error.empty()) page.error += "\n";
+		page.error += e["message"].as_string();
+	}
+	const Json& pipes = j["data"]["project"]["pipelines"];
+	page.cursor = pipes["pageInfo"]["endCursor"].as_string();
+	page.more = pipes["pageInfo"]["hasNextPage"].as_bool();
+	for (const Json& p : pipes["nodes"].items()) {
+		Node n;
+		n.kind = Node::Kind::Pipeline;
+		n.id = gid_number(p["id"].as_string());
+		n.name = std::format("#{}", n.id);
+		n.status = group_status(p["detailedStatus"]["group"].as_string(), &n.warnings);
+		if (n.status == Status::Unknown) n.status = status_of(p["status"].as_string());
+		n.ref = p["ref"].as_string();
+		n.sha = p["sha"].as_string();
+		n.source = lower(p["source"].as_string());
+		n.created_at = p["createdAt"].as_string();
+		n.started_at = p["startedAt"].as_string();
+		n.finished_at = p["finishedAt"].as_string();
+		n.user = p["user"]["username"].as_string();
+		n.user_name = p["user"]["name"].as_string();
+		n.title = p["commit"]["title"].as_string();
+		if (const std::string& path = p["path"].as_string(); !path.empty()) n.url = std::string(web) + path;
+		if (p["duration"].is_number()) n.duration = p["duration"].as_number();
+		else if (active(n.status) && !n.started_at.empty()) n.duration = span(n.started_at, {});
+		for (const Json& st : p["stages"]["nodes"].items()) {
+			Node stage;
+			stage.kind = Node::Kind::Stage;
+			stage.name = st["name"].as_string();
+			stage.status = group_status(st["detailedStatus"]["group"].as_string(), &stage.warnings);
+			n.children.push_back(std::move(stage));
+		}
+		page.items.push_back(std::move(n));
+	}
+	return page;
+}
+
+void mark_latest(std::vector<Node>& pipelines) {
+	std::set<std::string> seen;
+	for (Node& p : pipelines) p.latest = !p.ref.empty() && seen.insert(p.ref).second;
 }
 
 std::vector<Node> gl_pipelines(const Json& list, long long project) {
@@ -1265,6 +1362,12 @@ double iso_seconds(std::string_view iso) {
 		if (oh >= 0 && om >= 0) t -= (iso[i] == '+' ? 1 : -1) * (oh * 3600 + om * 60);
 	}
 	return t;
+}
+
+std::string clock_text(double s) {
+	if (s <= 0) return {};
+	const long long t = static_cast<long long>(s + 0.5);
+	return std::format("{:02}:{:02}:{:02}", t / 3600, (t % 3600) / 60, t % 60);
 }
 
 std::string ago(std::string_view iso, double now) {

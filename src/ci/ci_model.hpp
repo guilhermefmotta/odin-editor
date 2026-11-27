@@ -56,6 +56,9 @@ struct Node {
 	std::string created_at, started_at, finished_at;
 	double duration = 0.0; // seconds (0 unknown); a running one: since it started
 	std::string path;      // a name path kept across pipelines ("build/trigger-api/test"): what is folded
+	std::string user_name; // the one who triggered it, as shown ("Guilherme Motta"); `user`: the login
+	bool warnings = false; // passed with allowed failures
+	bool latest = false;   // the newest pipeline of its ref (in the list)
 	std::vector<Node> children;
 };
 Status aggregate(const std::vector<Node>& children);
@@ -72,6 +75,20 @@ size_t count_jobs(const Node& root);
 // projects/:id/pipelines (an array) or one pipeline (an object)
 Node gl_pipeline(const Json& pipeline, long long project = 0);
 std::vector<Node> gl_pipelines(const Json& list, long long project = 0);
+// GitLab's pipelines list as GitLab shows it (one call, GraphQL): status, commit title, who
+// triggered it, its stages with their statuses, duration; `after`: the page's cursor ("" the
+// first); scope "" / "finished" / "branches"; `ref` "" every branch
+std::string gl_pipelines_query(std::string_view project_path, int first, std::string_view after, std::string_view scope, std::string_view ref);
+struct PipelinePage {
+	std::vector<Node> items; // Pipeline nodes, their stages as children (no jobs)
+	std::string cursor;      // the next page's
+	bool more = false;
+	std::string error;       // GraphQL's errors
+};
+// `web`: "https://host" (a pipeline's path made a link)
+PipelinePage gl_pipelines_page(const Json& graphql, std::string_view web);
+// the newest of each ref in a list (newest first) marked `latest`
+void mark_latest(std::vector<Node>& pipelines);
 // its jobs (every page) and bridges into stages, in the order the stages run; a job retried
 // shows once (its newest run)
 void gl_fill(Node& pipeline, const std::vector<Json>& job_pages, const std::vector<Json>& bridge_pages);
@@ -197,6 +214,7 @@ std::string badges(const MergeRequest& mr);
 
 // ---- words ----
 std::string duration_text(double seconds); // "12m 3s", "1h 2m", "45s"
+std::string clock_text(double seconds);    // "00:17:43" (GitLab's list), "" when 0
 double iso_seconds(std::string_view iso);  // "2026-11-26T14:45:19.123Z" (or +hh:mm): seconds since the epoch, 0 when unreadable
 std::string ago(std::string_view iso, double now_epoch); // "3h ago"
 // "✕ pipeline #123 failed in test:unit · 12m 3s"

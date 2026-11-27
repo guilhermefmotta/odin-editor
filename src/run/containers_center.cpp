@@ -73,13 +73,6 @@ std::string short_image(std::string image) {
 	return image;
 }
 
-std::string pad(std::string s, size_t width) {
-	// widths in code points (the list's font is proportional: only a rough alignment)
-	size_t n = 0;
-	for (unsigned char ch : s) n += (ch & 0xC0) != 0x80;
-	if (n < width) s.append(width - n, ' ');
-	return s;
-}
 
 std::string generic_dir(std::string dir) {
 	std::replace(dir.begin(), dir.end(), '\\', '/');
@@ -337,8 +330,8 @@ void ContainersCenter::refresh_stats() {
 	std::vector<std::string> argv = docker_argv({ "stats", "--no-stream", "--format", "{{json .}}" });
 	if (stats_slow_) {
 		// a slow docker (Windows, many containers): only the rows in view, around the selection
-		const int at = list_ != R_INVALID_ID ? std::max(0, Rlist_view_get_selected(list_)) : 0;
-		const int from = std::max(0, at - 15);
+		// the rows on screen (and a few around them)
+		const int from = list_view_ ? std::max(0, list_view_->first_visible() - 3) : 0;
 		size_t added = 0;
 		for (size_t i = static_cast<size_t>(from); i < rows_.size() && added < 30; ++i) {
 			if (rows_[i].kind != Row::Kind::Container) continue;
@@ -679,7 +672,13 @@ bool ContainersCenter::build_modal() {
 	if (root_ == R_INVALID_ID) return false;
 	Rwidget_add_child(modal_->content(), root_);
 	Rslot_set_fill(root_, 1.0f);
-	list_ = find_widget(root_, "containers.list");
+	list_view_ = std::make_unique<RichList>();
+	list_ = list_view_->widget();
+	Rwidget_add_child(find_widget(root_, "containers.list.box"), list_);
+	Rslot_set_fill(list_, 1.0f);
+	list_view_->set_empty_text("No container");
+	list_view_->on_select = [this](int) { post_ui([this] { on_selected(); }); };
+	list_view_->on_activate = [this](int index) { post_ui([this, index] { on_activated(index); }); };
 	errors_ = find_widget(root_, "containers.errors");
 	title_ = find_widget(root_, "containers.title");
 	stop_ = find_widget(root_, "containers.stop");
@@ -709,9 +708,6 @@ bool ContainersCenter::build_modal() {
 	const Rid box = find_widget(root_, "containers.log.box");
 	Rwidget_add_child(box, log_);
 	Rslot_set_fill(log_, 1.0f);
-	Rlist_view_set_virtual_items(list_, 0, &ContainersCenter::item_text, this);
-	Rlist_view_set_selection_changed_callback(list_, &ContainersCenter::on_selected, this);
-	Rlist_view_set_activated_callback(list_, &ContainersCenter::on_activated, this);
 	Rlist_view_set_activated_callback(errors_, &ContainersCenter::on_error_activated, this);
 	for (const Rid b : { stop_, start_, restart_, remove_, shell_, inspect_, copy_, follow_, problems_, retry_, get_, ports_[0], ports_[1], ports_[2], ports_[3] }) {
 		Rbutton_set_clicked_callback(b, &ContainersCenter::on_button, this);
@@ -773,8 +769,8 @@ const run::Container* ContainersCenter::container(const std::string& id) const {
 }
 
 const ContainersCenter::Row* ContainersCenter::selected_row() const {
-	if (list_ == R_INVALID_ID) return nullptr;
-	const int index = Rlist_view_get_selected(list_);
+	if (!list_view_) return nullptr;
+	const int index = list_view_->selected();
 	if (index < 0 || static_cast<size_t>(index) >= rows_.size()) return nullptr;
 	return &rows_[static_cast<size_t>(index)];
 }
@@ -797,45 +793,104 @@ bool ContainersCenter::ours(const std::string& dir) const {
 	return false;
 }
 
-const char* ContainersCenter::item_text(Rid, int index, void* user_data) {
-	auto* self = static_cast<ContainersCenter*>(user_data);
-	if (index < 0 || static_cast<size_t>(index) >= self->texts_.size()) return "";
-	return self->texts_[static_cast<size_t>(index)].c_str();
+
+namespace {
+
+// a container's state as a color: healthy green, up without a healthcheck a quieter green,
+// starting / restarting amber, unhealthy / failed red, stopped a quieter red
+RichList::Tone tone_of(const run::Container& c) {
+	using T = RichList::Tone;
+	if (c.state == "restarting" || c.health == "starting") return T::Warning;
+	if (c.health == "unhealthy" || c.state == "dead" || (c.state == "exited" && c.exit_code > 0)) return T::Danger;
+	if (c.state == "running") return c.health == "healthy" ? T::Success : T::SuccessDim;
+	if (c.state == "paused") return T::Dim;
+	if (c.state == "exited" || c.state == "created") return T::DangerDim;
+	return T::Dim;
 }
 
-std::string ContainersCenter::row_text(const Row& row) const {
-	if (row.kind == Row::Kind::Group) {
-		for (const Group& g : groups_) {
-			if (g.key != row.key) continue;
-			const bool folded = folded_.count(g.key) && filter_.empty() && !only_problems_;
-			std::string text = std::format("{} {}", folded ? "\xE2\x96\xB8" : "\xE2\x96\xBE", run::group_summary(g.title, g.containers));
-			if (g.ours) text += "   \xE2\x97\x86 this workspace";
-			else if (!g.dir.empty()) text += "   \xC2\xB7 " + shown_dir(g.dir);
-			return text;
+bool same_rows(const std::vector<RichList::Row>& a, const std::vector<RichList::Row>& b) {
+	if (a.size() != b.size()) return false;
+	auto same_line = [](const std::vector<RichList::Seg>& x, const std::vector<RichList::Seg>& y) {
+		if (x.size() != y.size()) return false;
+		for (size_t i = 0; i < x.size(); ++i) {
+			if (x[i].text != y[i].text || x[i].tone != y[i].tone) return false;
 		}
-		return {};
+		return true;
+	};
+	for (size_t i = 0; i < a.size(); ++i) {
+		if (a[i].key != b[i].key || !same_line(a[i].line1, b[i].line1) || !same_line(a[i].line2, b[i].line2)) return false;
+	}
+	return true;
+}
+
+} // namespace
+
+RichList::Row ContainersCenter::rich_row(const Row& row) const {
+	using T = RichList::Tone;
+	RichList::Row out;
+	out.key = row.key;
+	if (row.kind == Row::Kind::Group) {
+		const std::string key = row.key.substr(2);
+		out.header = true;
+		for (const Group& g : groups_) {
+			if (g.key != key) continue;
+			const bool folded = folded_.count(g.key) && filter_.empty() && !only_problems_;
+			out.line1.push_back({ .text = folded ? "\xE2\x96\xB8" : "\xE2\x96\xBE", .tone = T::Dim, .width = 12.0f });
+			out.line1.push_back({ .text = std::format("{} ({})", g.title, g.containers.size()), .tone = T::Text, .bold = true });
+			int healthy = 0, up = 0, starting = 0, unhealthy = 0, restarting = 0, failed = 0, stopped = 0;
+			for (const run::Container* c : g.containers) {
+				if (c->state == "restarting") ++restarting;
+				else if (c->state == "running" || c->state == "paused") {
+					if (c->health == "healthy") ++healthy;
+					else if (c->health == "unhealthy") ++unhealthy;
+					else if (c->health == "starting") ++starting;
+					else ++up;
+				} else if (c->state == "dead" || (c->state == "exited" && c->exit_code > 0)) ++failed;
+				else ++stopped;
+			}
+			auto add = [&](int n, const char* what, T tone) {
+				if (n > 0) out.line1.push_back({ .text = std::format("{} {}", n, what), .tone = tone });
+			};
+			add(healthy, "healthy", T::Success);
+			add(up, "up", T::SuccessDim);
+			add(starting, "starting", T::Warning);
+			add(unhealthy, "unhealthy", T::Danger);
+			add(restarting, "restarting", T::Warning);
+			add(failed, "failed", T::Danger);
+			add(stopped, "stopped", T::DangerDim);
+			if (g.ours) out.line1.push_back({ .text = "\xE2\x97\x86 this workspace", .tone = T::Accent, .right = true });
+			else if (!g.dir.empty()) out.line1.push_back({ .text = shown_dir(g.dir), .tone = T::Faint, .width = 160.0f, .right = true });
+			return out;
+		}
+		return out;
 	}
 	const run::Container* c = container(row.key);
-	if (!c) return {};
-	std::string text = std::format("      {} {}", glyph_of(*c), pad(c->name, 22));
-	text += "  " + pad(state_word(*c), 10);
+	if (!c) return out;
+	out.indent = 14.0f;
+	const T tone = tone_of(*c);
+	out.line1.push_back({ .text = glyph_of(*c), .tone = tone, .width = 14.0f });
+	// in its compose project's group the project's prefix says nothing ("shop-api-1": "api-1")
+	std::string name = c->name;
+	if (!c->project.empty() && c->live() && name.size() > c->project.size() + 1 && name.starts_with(c->project) &&
+		(name[c->project.size()] == '-' || name[c->project.size()] == '_'))
+		name = name.substr(c->project.size() + 1);
+	out.line1.push_back({ .text = name, .tone = c->live() ? T::Text : T::Dim, .fill = true });
+	if (const auto it = started_by_.find(c->id); it != started_by_.end()) out.line1.push_back({ .text = it->second, .tone = T::Faint, .right = true, .size = -1.0f });
+	out.line1.push_back({ .text = state_word(*c), .tone = tone, .width = 74.0f, .right = true });
+	std::string ports;
 	if (!c->host_ports.empty()) {
-		std::string ports;
-		for (size_t i = 0; i < c->host_ports.size() && i < 3; ++i) ports += std::format("{}:{}", i ? " " : "", c->host_ports[i]);
-		text += "  " + ports;
+		ports = std::format(":{}", c->host_ports[0]);
+		if (c->host_ports.size() > 1) ports += std::format(" +{}", c->host_ports.size() - 1);
 	}
+	out.line1.push_back({ .text = ports, .tone = T::Dim, .width = 56.0f, .right = true });
+	std::string cpu, memory;
 	if (const auto it = stats_.find(c->id); it != stats_.end() && c->state == "running") {
-		std::string memory = it->second.memory.substr(0, it->second.memory.find(" /"));
-		text += std::format("  {} {}", it->second.cpu, memory);
+		cpu = it->second.cpu;
+		memory = it->second.memory.substr(0, it->second.memory.find(" /"));
 	}
-	if (c->live() && !c->running_for.empty()) {
-		std::string up = c->running_for;
-		if (up.ends_with(" ago")) up.resize(up.size() - 4);
-		text += "  \xC2\xB7 " + up;
-	}
-	text += "  \xC2\xB7 " + short_image(c->image);
-	if (const auto it = started_by_.find(c->id); it != started_by_.end()) text += "  \xC2\xB7 by " + it->second;
-	return text;
+	out.line1.push_back({ .text = cpu, .tone = T::Faint, .width = 46.0f, .right = true, .size = -1.0f });
+	out.line1.push_back({ .text = memory, .tone = T::Dim, .width = 58.0f, .right = true, .size = -1.0f });
+	return out;
 }
 
 void ContainersCenter::refresh_list() {
@@ -894,17 +949,13 @@ void ContainersCenter::refresh_list() {
 		if (folded) continue;
 		for (const run::Container* c : g.containers) rows.push_back({ Row::Kind::Container, c->id });
 	}
-	// the texts; the list itself only when the rows changed (it keeps its selection and scroll)
-	std::vector<std::string> texts;
-	texts.reserve(rows.size());
-	for (const Row& r : rows) {
-		if (r.kind == Row::Kind::Group) texts.push_back(row_text({ Row::Kind::Group, r.key.substr(2) }));
-		else texts.push_back(row_text(r));
-	}
+	// the rows painted; the list itself only when they changed (it keeps its selection and scroll)
+	std::vector<RichList::Row> shown;
+	shown.reserve(rows.size());
+	for (const Row& r : rows) shown.push_back(rich_row(r));
 	bool same = rows.size() == rows_.size();
 	for (size_t i = 0; same && i < rows.size(); ++i) same = rows[i].key == rows_[i].key;
-	const bool texts_changed = texts != texts_;
-	texts_ = std::move(texts);
+	const bool changed = !same_rows(shown, shown_rows_);
 	if (!same) {
 		// the selection follows its row
 		const Row* was = selected_row();
@@ -921,14 +972,13 @@ void ContainersCenter::refresh_list() {
 			}
 		}
 		if (select < 0 && !rows_.empty()) select = 0;
-		Rlist_view_set_virtual_items(list_, static_cast<int>(rows_.size()), &ContainersCenter::item_text, this);
-		Rlist_view_set_selected(list_, select);
-		if (select >= 0) {
-			Rlist_view_scroll_to_item(list_, select);
-			selected_key_ = rows_[static_cast<size_t>(select)].key;
-		}
-	} else if (texts_changed) {
-		Rlist_view_set_virtual_items(list_, static_cast<int>(rows_.size()), &ContainersCenter::item_text, this);
+		shown_rows_ = shown;
+		list_view_->set_rows(std::move(shown));
+		list_view_->select(select, false);
+		if (select >= 0) selected_key_ = rows_[static_cast<size_t>(select)].key;
+	} else if (changed) {
+		shown_rows_ = shown;
+		list_view_->set_rows(std::move(shown));
 	}
 	Rbutton_set_text(problems_, only_problems_ ? "All" : "Problems");
 	set_class(problems_, "active", only_problems_);
@@ -1266,25 +1316,19 @@ void ContainersCenter::on_button(Rid button, void* user_data) {
 	});
 }
 
-void ContainersCenter::on_selected(Rid, int, void* user_data) {
-	auto* self = static_cast<ContainersCenter*>(user_data);
-	post_ui([self] {
-		if (const Row* row = self->selected_row()) self->selected_key_ = row->key;
-		self->show_selected(true);
-	});
+void ContainersCenter::on_selected() {
+	if (const Row* row = selected_row()) selected_key_ = row->key;
+	show_selected(true);
 }
 
-void ContainersCenter::on_activated(Rid, int index, void* user_data) {
-	auto* self = static_cast<ContainersCenter*>(user_data);
-	post_ui([self, index] {
-		if (index < 0 || static_cast<size_t>(index) >= self->rows_.size()) return;
-		const Row& row = self->rows_[static_cast<size_t>(index)];
-		if (row.kind != Row::Kind::Group) return;
-		const std::string key = row.key.substr(2);
-		self->selected_key_ = row.key;
-		if (!self->folded_.erase(key)) self->folded_.insert(key);
-		self->refresh_list();
-	});
+void ContainersCenter::on_activated(int index) {
+	if (index < 0 || static_cast<size_t>(index) >= rows_.size()) return;
+	const Row& row = rows_[static_cast<size_t>(index)];
+	if (row.kind != Row::Kind::Group) return;
+	const std::string key = row.key.substr(2);
+	selected_key_ = row.key;
+	if (!folded_.erase(key)) folded_.insert(key);
+	refresh_list();
 }
 
 void ContainersCenter::on_error_activated(Rid, int index, void* user_data) {

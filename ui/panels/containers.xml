@@ -8,12 +8,12 @@
 -->
 <VBox Spacing="6" Slot.Padding="12,6,12,10">
 	<HBox Spacing="12" Slot.Fill="1">
-		<VBox Spacing="6" Width="420">
+		<VBox Spacing="6" Width="440">
 			<HBox Spacing="6">
 				<TextInput Name="containers.filter" Placeholder="Filter: name, image, project, port..." Slot.Fill="1"/>
 				<Button Name="containers.problems" Style="Flat" Tooltip="Only unhealthy, restarting and failed containers">Problems</Button>
 			</HBox>
-			<ListView Name="containers.list" Slot.Fill="1"/>
+			<VBox Name="containers.list.box" Slot.Fill="1"/>
 		</VBox>
 		<VBox Spacing="6" Slot.Fill="1">
 			<HBox Spacing="8">

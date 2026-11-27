@@ -979,6 +979,13 @@ void ChatView::layout_block(size_t index, float width) {
 		break;
 	}
 	case Block::Kind::Text: {
+		if (document) {
+			// Markdown across the pane, a little space between the blocks
+			y = 4.0f;
+			wrap_markdown(b.text, kPadX, inner, Style::Normal, l.lines, y);
+			y += 10.0f;
+			break;
+		}
 		// messenger style: the speaker's mascot, its name and the time over the turn's first answer;
 		// its further messages stack under it
 		// a teammate's report speaks as that teammate; the session's speaker otherwise
@@ -2113,7 +2120,8 @@ bool ChatView::handle(const REvent& event) {
 						if (on_open_path) on_open_path(b.tool_arg);
 					} else if (h.block < layouts_.size() && h.index >= 0 && static_cast<size_t>(h.index) < layouts_[h.block].links.size()) {
 						const Layout::Link& link = layouts_[h.block].links[static_cast<size_t>(h.index)];
-						if (on_open_location) on_open_location(link.path, link.line, link.column, link.end_line, pending_other_pane_);
+						if (!link.url.empty()) Ropen_url(link.url.c_str());
+						else if (on_open_location) on_open_location(link.path, link.line, link.column, link.end_line, pending_other_pane_);
 					}
 				}
 				refresh();
@@ -2406,6 +2414,12 @@ std::string ChatView::block_text(size_t block) const {
 	return b.kind == Block::Kind::Tool ? b.tool_name + " " + b.tool_arg + "\n" + b.result : source_of(b);
 }
 
+void ChatView::scroll_to_top() {
+	scroll_ = 0.0f;
+	stick_bottom_ = false;
+	refresh();
+}
+
 bool ChatView::scroll_to_block(size_t block) {
 	if (!conversation_ || block >= conversation_->size() || block >= offsets_.size()) return false;
 	scroll_ = offsets_[block] - 16.0f;
@@ -2470,7 +2484,27 @@ void ChatView::find_links(size_t index) {
 	const Block& b = conversation_->blocks()[index];
 	l.links_revision = b.revision;
 	l.links.clear();
-	std::vector<LinkCandidate> found = find_link_candidates(source_of(b));
+	const std::string source = source_of(b);
+	// web links: [text](https://...) (its text is the link) and bare https:// URLs
+	for (size_t at = source.find("http"); at != std::string::npos; at = source.find("http", at + 1)) {
+		if (source.compare(at, 7, "http://") != 0 && source.compare(at, 8, "https://") != 0) continue;
+		size_t end = at;
+		while (end < source.size() && !std::isspace(static_cast<unsigned char>(source[end])) && source[end] != ')' && source[end] != '>' && source[end] != '`' &&
+			source[end] != '"' && source[end] != ']')
+			++end;
+		const std::string url = source.substr(at, end - at);
+		if (at >= 2 && source[at - 1] == '(' && source[at - 2] == ']') {
+			const size_t open = source.rfind('[', at - 2);
+			if (open != std::string::npos && source.find('\n', open) > at) {
+				l.links.push_back({ open + 1, at - 2, {}, 0, 0, 0, url });
+				at = end;
+				continue;
+			}
+		}
+		l.links.push_back({ at, end, {}, 0, 0, 0, url });
+		at = end;
+	}
+	std::vector<LinkCandidate> found = find_link_candidates(source);
 	if (found.empty() || link_roots_.empty()) return;
 	auto roots = link_roots_;
 	const uint32_t revision = b.revision;
@@ -2509,6 +2543,10 @@ void ChatView::find_links(size_t index) {
 		post_ui([this, alive, index, revision, conversation, links] {
 			if (!*alive || conversation != conversation_ || index >= layouts_.size() || index >= conversation_->size()) return;
 			if (conversation_->blocks()[index].revision != revision) return;
+			// the web links found at once stay
+			for (Layout::Link& k : layouts_[index].links) {
+				if (!k.url.empty()) links->push_back(std::move(k));
+			}
 			layouts_[index].links = std::move(*links);
 			refresh();
 		});

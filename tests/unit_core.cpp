@@ -2916,6 +2916,33 @@ void test_ci() {
 	// statuses
 	CHECK(status_of("completed", "failure") == Status::Failed && status_of("in_progress") == Status::Running && status_of("manual") == Status::Manual);
 	CHECK(status_of("waiting_for_resource") == Status::Pending && terminal(Status::Manual) && !terminal(Status::Running));
+	// GitLab's pipelines list: GraphQL (stages, title, who, warnings), the duration never "now - created"
+	{
+		const std::string q = gl_pipelines_query("g/mono", 20, "abc\"d", "finished", "feat/x");
+		CHECK(q.find("fullPath: \"g/mono\"") != std::string::npos && q.find("after: \"abc\\\"d\"") != std::string::npos);
+		CHECK(q.find("scope: FINISHED") != std::string::npos && q.find("ref: \"feat/x\"") != std::string::npos);
+		const auto j = Json::parse(R"({"data":{"project":{"pipelines":{"pageInfo":{"endCursor":"c2","hasNextPage":true},"nodes":[
+			{"id":"gid://gitlab/Ci::Pipeline/459483","status":"SUCCESS","ref":"feat/a","sha":"2c550d91aa","source":"PUSH","duration":1063,"path":"/g/mono/-/pipelines/459483",
+			 "detailedStatus":{"group":"success-with-warnings"},"user":{"username":"gm","name":"G M"},"commit":{"title":"guia rapido"},
+			 "stages":{"nodes":[{"name":"build","detailedStatus":{"group":"success"}},{"name":"test","detailedStatus":{"group":"failed"}},{"name":"deploy","detailedStatus":{"group":"skipped"}}]}},
+			{"id":"gid://gitlab/Ci::Pipeline/459480","status":"FAILED","ref":"feat/a","detailedStatus":{"group":"failed"},"stages":{"nodes":[]}}]}}}})");
+		CHECK(j.has_value());
+		PipelinePage page = gl_pipelines_page(*j, "https://gl");
+		mark_latest(page.items);
+		CHECK(page.more && page.cursor == "c2" && page.items.size() == 2);
+		const Node& p0 = page.items[0];
+		CHECK(p0.id == 459483 && p0.status == Status::Success && p0.warnings && p0.title == "guia rapido" && p0.user_name == "G M");
+		CHECK(p0.url == "https://gl/g/mono/-/pipelines/459483" && p0.duration == 1063 && p0.children.size() == 3);
+		CHECK(p0.children[1].status == Status::Failed && p0.children[2].status == Status::Skipped);
+		CHECK(p0.latest && !page.items[1].latest && page.items[1].status == Status::Failed);
+		CHECK(!gl_pipelines_page(*Json::parse(R"({"errors":[{"message":"bad field"}]})"), "").error.empty());
+		// REST's list: no duration, no start: no time at all (it was "1049h 40m")
+		const Node old = gl_pipeline(*Json::parse(R"({"id":1,"status":"success","created_at":"2026-10-01T10:00:00Z"})"));
+		CHECK(old.duration == 0.0);
+		const Node ended = gl_pipeline(*Json::parse(R"({"id":2,"status":"success","started_at":"2026-10-01T10:00:00Z","finished_at":"2026-10-01T10:17:43Z"})"));
+		CHECK(ended.duration == 1063.0);
+		CHECK(clock_text(1063) == "00:17:43" && clock_text(3 * 3600 + 5) == "03:00:05" && clock_text(0).empty());
+	}
 	// the recursive tree: a parent pipeline, a bridge to a child pipeline (same project), a bridge to another project, a cycle
 	std::map<std::string, std::string> api_answers = {
 		{ "projects/g%2Fmono/pipelines/100", R"({"id":100,"project_id":7,"status":"failed","ref":"feat/x","web_url":"https://gl/g/mono/-/pipelines/100","duration":754,"source":"push"})" },
