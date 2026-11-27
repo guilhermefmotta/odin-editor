@@ -33,7 +33,8 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/panels/panel_model.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
 	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
-	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp)
+	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
 target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(editor_unit_tests PRIVATE raven::raven)
 if(WIN32)
@@ -64,6 +65,20 @@ if(MSVC)
 endif()
 add_test(NAME unit_mcp COMMAND editor_mcp_tests)
 set_tests_properties(unit_mcp PROPERTIES TIMEOUT 60)
+# The Claude hub's pure side: MCP servers, skills, team packs, previews (src/hub/hub_model)
+add_executable(editor_hub_tests
+	unit_hub.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_hub_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_hub_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_hub_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_hub COMMAND editor_hub_tests)
 
 # Keeping the computer awake, the sleep and stall detection (core/power: the logic, no system call)
 add_executable(editor_power_tests unit_power.cpp)
