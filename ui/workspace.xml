@@ -20,6 +20,8 @@
 -->
 <Window Title="Custom Editor" Width="1440" Height="900" MinWidth="640" MinHeight="420"
 	CustomHeader="true">
+	<!-- the modals float over the whole window (a layer above the header, sidebar and panes) -->
+	<Overlay Name="window.overlay">
 	<VBox>
 		<!-- ================================================================ header -->
 		<HeaderBar Name="header" ButtonSide="Left" Buttons="All" Title=" ">
@@ -276,4 +278,5 @@
 			</HBox>
 		</Border>
 	</VBox>
+	</Overlay>
 </Window>

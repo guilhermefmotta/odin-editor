@@ -41,6 +41,12 @@ bool usable(Rid widget) { return widget != R_INVALID_ID && Ris_initialized() && 
 ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string& title, const std::string& icon,
 	const std::string& content_name)
 	: overlay_(overlay) {
+	// float over the whole window, not only the editor area: free to move over the sidebar
+	if (overlay_ != R_INVALID_ID) {
+		Rid top = overlay_;
+		for (Rid up = Rwidget_get_parent(top); up != R_INVALID_ID; up = Rwidget_get_parent(top)) top = up;
+		if (const Rid layer = Rwidget_find(top, "window.overlay"); layer != R_INVALID_ID) overlay_ = layer;
+	}
 	std::string upper = title;
 	std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
 	const std::string icons = xml_escape(ui_dir) + "/icons/";
