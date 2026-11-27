@@ -21,6 +21,7 @@
 #include "editor/document_manager.hpp"
 #include "git/diff_view.hpp"
 #include "git/git.hpp"
+#include "hub/hub.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -347,6 +348,8 @@ void AgentView::build() {
 			app_.status("{} does not exist (yet).", files::generic(path));
 			return;
 		}
+		// a deliverable Claude wrote (an HTML report, a CSV table): its preview (Mod+click: the source)
+		if (!other_pane && line <= 0 && app_.hub().preview(path)) return;
 		DocumentManager& docs = app_.docs();
 		if (other_pane) {
 			if (!docs.split_visible()) docs.toggle_split();

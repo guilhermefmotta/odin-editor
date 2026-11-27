@@ -4,6 +4,7 @@
 
 #include "claude/claude_model.hpp"
 #include "core/files.hpp"
+#include "hub/hub_model.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -312,6 +313,7 @@ bool Conversation::apply(const Json& line) {
 			info_.model = line["model"].as_string();
 			info_.permission_mode = line["permissionMode"].as_string();
 			info_.cwd = line["cwd"].as_string();
+			hub::note_mcp_init(line); // the MCP servers' status, for the Connectors view
 		}
 		// a background agent ended: what it reported (its summary is its final text) in the chat
 		if (line["subtype"].as_string() == "task_notification" && !line["tool_use_id"].as_string().empty()) {

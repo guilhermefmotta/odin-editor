@@ -21,6 +21,7 @@
 #include "debug/debugger.hpp"
 #include "ci/ci_center.hpp"
 #include "run/containers_center.hpp"
+#include "hub/hub.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -278,6 +279,32 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("cisel:")) ci_->test_select(std::atoi(std::string(command.substr(6)).c_str()));
 			else if (command.starts_with("ciact:")) ci_->test_action(std::string(command.substr(6)));
 			else if (command.starts_with("ciwatch:")) ci_->watch_command(std::string(command.substr(8)), fs::current_path().string(), "Fixo", "\xF0\x9F\xA6\x8A", R_INVALID_ID, {}); // a session's push (tests)
+			else if (command.starts_with("hub:")) { // the Claude hub at a tab: connectors, skills, memory, packs; hub:skill drafts from the last turn
+				const std::string t(command.substr(4));
+				if (t == "skill") hub_->save_turn_as_skill();
+				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : Hub::Tab::Connectors);
+			}
+			else if (command.starts_with("hubsel:")) hub_->test_select(std::atoi(std::string(command.substr(7)).c_str()));
+			else if (command.starts_with("hubact:")) hub_->test_action(std::string(command.substr(7)));
+			else if (command == "hubdump") std::fprintf(stderr, "%s", hub_->test_dump().c_str());
+			else if (command.starts_with("hubimport:")) hub_->test_import(std::string(command.substr(10)));
+			else if (command.starts_with("hubexport:")) hub_->test_export(std::string(command.substr(10)));
+			else if (command.starts_with("mcplive:")) { // mcplive:name=status=tools;… as a session's init line says it (tests)
+				Json servers = Json::array(), tools = Json::array();
+				std::string_view rest = command.substr(8);
+				while (!rest.empty()) {
+					const size_t semi = rest.find(';');
+					const std::string item(rest.substr(0, semi));
+					rest = semi == std::string_view::npos ? std::string_view() : rest.substr(semi + 1);
+					const size_t a = item.find('='), b = a == std::string::npos ? a : item.find('=', a + 1);
+					if (b == std::string::npos) continue;
+					const std::string name = item.substr(0, a);
+					servers.push(Json::object({ { "name", name }, { "status", item.substr(a + 1, b - a - 1) } }));
+					for (int i = std::atoi(item.c_str() + b + 1); i > 0; --i) tools.push(Json(std::format("mcp__{}__t{}", hub::mcp_tool_prefix(name), i)));
+				}
+				hub::note_mcp_init(Json::object({ { "type", "system" }, { "subtype", "init" }, { "mcp_servers", std::move(servers) }, { "tools", std::move(tools) } }));
+			}
+			else if (command.starts_with("preview:")) hub_->preview(std::string(command.substr(8)));
 			else if (command.starts_with("containers:")) containers_->open(std::string(command.substr(11))); // the Containers modal at a container / project
 			else if (command.starts_with("conterr:")) containers_->open_error(static_cast<size_t>(std::atoi(std::string(command.substr(8)).c_str())));
 			else if (command.starts_with("surface:")) containers_->surface(std::string(command.substr(8)), fs::current_path().string(), "Fixo", "\xF0\x9F\xA6\x8A", R_INVALID_ID); // a session's docker command (tests)
@@ -444,6 +471,7 @@ int EditorApp::run(int argc, char** argv) {
 	run_ = std::make_unique<RunCenter>(*this);
 	containers_ = std::make_unique<ContainersCenter>(*this);
 	ci_ = std::make_unique<CiCenter>(*this);
+	hub_ = std::make_unique<Hub>(*this);
 	session_ = std::make_unique<Session>(*this);
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
@@ -451,7 +479,7 @@ int EditorApp::run(int argc, char** argv) {
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), session_.get(), panels_.get() };
+		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), session_.get(), panels_.get() };
 
 	register_commands();
 	for (Module* module : modules_) {

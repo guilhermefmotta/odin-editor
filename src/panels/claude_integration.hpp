@@ -49,7 +49,10 @@ struct IntegrationState {
 // The editor's teammates its plugin publishes (agents/<id>.md), so the terminal's `claude` has them
 // too (named custom-editor-events:<id>). Given by the Team; empty: none.
 void set_plugin_agents(std::function<std::vector<std::pair<std::string, std::string>>()> provider);
-// their hash: the plugin is updated when it changes
+// The editor's own skills its plugin publishes (skills/<name>/<file>: path under skills/, text), so
+// Claude Code has them as custom-editor-events:<name>. Given by the hub; empty: none.
+void set_plugin_skills(std::function<std::vector<std::pair<std::string, std::string>>()> provider);
+// the hash of the teammates and skills: the plugin is updated when it changes
 std::string plugin_agents_hash();
 IntegrationState load_integration_state();
 void save_integration_state(const IntegrationState& state);

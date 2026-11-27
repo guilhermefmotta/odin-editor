@@ -38,6 +38,7 @@ class Debugger;
 class RunCenter;
 class ContainersCenter;
 class CiCenter;
+class Hub;
 class Session;
 class ExternalPanels;
 class Toast;
@@ -79,6 +80,7 @@ public:
 	RunCenter& run_center() { return *run_; }
 	ContainersCenter& containers() { return *containers_; }
 	CiCenter& ci() { return *ci_; }
+	Hub& hub() { return *hub_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
 	EditorBridge& bridge() { return *bridge_; }
@@ -139,6 +141,7 @@ private:
 	std::unique_ptr<RunCenter> run_;
 	std::unique_ptr<ContainersCenter> containers_;
 	std::unique_ptr<CiCenter> ci_;
+	std::unique_ptr<Hub> hub_;
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;

@@ -186,15 +186,24 @@ bool integration_moved(const IntegrationState& state) {
 
 namespace {
 std::function<std::vector<std::pair<std::string, std::string>>()> g_plugin_agents;
+std::function<std::vector<std::pair<std::string, std::string>>()> g_plugin_skills;
 } // namespace
 
 void set_plugin_agents(std::function<std::vector<std::pair<std::string, std::string>>()> provider) { g_plugin_agents = std::move(provider); }
+
+void set_plugin_skills(std::function<std::vector<std::pair<std::string, std::string>>()> provider) { g_plugin_skills = std::move(provider); }
 
 std::string plugin_agents_hash() {
 	if (!g_plugin_agents) return {};
 	uint64_t h = 1469598103934665603ull;
 	for (const auto& [name, text] : g_plugin_agents()) {
 		for (char c : name + "\n" + text) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+	}
+	// the skills count too (none: the hash is the agents' alone, as before)
+	if (g_plugin_skills) {
+		for (const auto& [name, text] : g_plugin_skills()) {
+			for (char c : "skills/" + name + "\n" + text) h = (h ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+		}
 	}
 	return std::format("{:016x}", h).substr(0, 8);
 }
@@ -232,6 +241,17 @@ bool write_plugin_files() {
 		fs::remove_all(agents, error);
 		fs::create_directories(agents, error);
 		for (const auto& [name, text] : g_plugin_agents()) ok = files::write(agents / name, text) && ok;
+	}
+	// the editor's own skills (the ones it no longer has go)
+	{
+		const fs::path skills = plugin / "skills";
+		fs::remove_all(skills, error);
+		if (g_plugin_skills) {
+			for (const auto& [name, text] : g_plugin_skills()) {
+				fs::create_directories((skills / name).parent_path(), error);
+				ok = files::write(skills / name, text) && ok;
+			}
+		}
 	}
 #ifdef _WIN32
 	ok = files::write(plugin / "hooks" / "event.ps1", hook_script()) && ok;

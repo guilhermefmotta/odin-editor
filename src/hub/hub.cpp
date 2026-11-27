@@ -1,0 +1,1269 @@
+#include "hub/hub.hpp"
+
+#include "app/editor_app.hpp"
+#include "claude/agent_protocol.hpp"
+#include "claude/agent_session.hpp"
+#include "claude/agent_view.hpp"
+#include "claude/chat_view.hpp"
+#include "claude/claude_sessions.hpp"
+#include "core/files.hpp"
+#include "core/modal_panel.hpp"
+#include "core/process.hpp"
+#include "core/raven.hpp"
+#include "core/rich_list.hpp"
+#include "core/toast.hpp"
+#include "core/ui_kit.hpp"
+#include "editor/document_manager.hpp"
+#include "hub/preview.hpp"
+#include "panels/claude_integration.hpp"
+#include "team/claude_config.hpp"
+#include "team/team.hpp"
+#include "terminal/terminal_panel.hpp"
+#include "workspace/workspace.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <format>
+#include <set>
+
+namespace ed {
+
+namespace {
+
+constexpr size_t kHeader = static_cast<size_t>(-1);
+
+std::string lower(std::string s) {
+	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	return s;
+}
+
+bool matches(const std::string& query, std::initializer_list<std::string_view> fields) {
+	if (query.empty()) return true;
+	for (std::string_view f : fields)
+		if (lower(std::string(f)).find(query) != std::string::npos) return true;
+	return false;
+}
+
+std::string md_escape(std::string_view s) {
+	std::string out;
+	for (char c : s) {
+		if (c == '|' || c == '*' || c == '_' || c == '`') out += '\\';
+		out += c;
+	}
+	return out;
+}
+
+std::string ago(int64_t when) {
+	const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	const int64_t d = now - when;
+	if (d < 60) return "just now";
+	if (d < 3600) return std::format("{} min ago", d / 60);
+	if (d < 86400) return std::format("{} h ago", d / 3600);
+	return std::format("{} d ago", d / 86400);
+}
+
+RichList::Seg seg(std::string text, RichList::Tone tone = RichList::Tone::Text) {
+	RichList::Seg s;
+	s.text = std::move(text);
+	s.tone = tone;
+	return s;
+}
+
+RichList::Seg chip(std::string text, RichList::Tone tone) {
+	RichList::Seg s = seg(std::move(text), tone);
+	s.chip = true;
+	s.right = true;
+	return s;
+}
+
+RichList::Row header_row(const std::string& key, const std::string& text) {
+	RichList::Row r;
+	r.key = key;
+	r.header = true;
+	RichList::Seg s = seg(text, RichList::Tone::Dim);
+	s.bold = true;
+	r.line1.push_back(std::move(s));
+	return r;
+}
+
+fs::path personal_agents_dir() { return files::config_dir() / "teammates"; }
+
+Rid g_window = R_INVALID_ID;
+
+// a confirmation (OK / Cancel); automated runs (EDITOR_FRAMES: tests, screenshots) answer OK
+bool ask(std::string_view title, std::string_view text) {
+	if (std::getenv("EDITOR_FRAMES")) return true;
+	return confirm(g_window, title, text);
+}
+
+// the editor's own skills as plugin files: skills/<name>/<file>
+std::vector<std::pair<std::string, std::string>> plugin_skill_files() {
+	std::vector<std::pair<std::string, std::string>> out;
+	std::error_code error;
+	const fs::path dir = Hub::editor_skills_dir();
+	if (!fs::is_directory(dir, error)) return out;
+	std::vector<fs::path> dirs;
+	for (const auto& e : fs::directory_iterator(dir, error)) {
+		std::error_code ec;
+		if (e.is_directory(ec)) dirs.push_back(e.path());
+	}
+	std::sort(dirs.begin(), dirs.end());
+	for (const fs::path& d : dirs) {
+		const hub::PackSkill s = hub::read_skill_folder(d, d.filename().string());
+		if (s.files.empty() || s.files.front().first != "SKILL.md") continue;
+		for (const auto& [path, text] : s.files) out.emplace_back(s.name + "/" + path, text);
+	}
+	return out;
+}
+
+} // namespace
+
+Hub::Hub(EditorApp& app) : Module(app) {}
+
+Hub::~Hub() { *alive_ = false; }
+
+fs::path Hub::editor_skills_dir() { return files::config_dir() / "skills"; }
+
+void Hub::init() {
+	g_window = app_.window();
+	CommandRegistry& c = app_.commands();
+	c.add("claude.connectors", "Claude: Connectors (MCP servers, their status)...", "", [this] { open(Tab::Connectors); });
+	c.add("claude.skills", "Claude: Skills...", "", [this] { open(Tab::Skills); });
+	c.add("claude.save_skill", "Claude: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
+	c.add("team.memory", "Team: Teammates' Memory (notes)...", "", [this] { open(Tab::Memory); });
+	c.add("team.packs", "Team: Packs & Templates (export, import, templates)...", "", [this] { open(Tab::Packs); });
+	c.add("file.preview", "File: Preview (HTML report, CSV table, PDF)", "", [this] {
+		Document* doc = app_.docs().current();
+		if (!doc || doc->path().empty() || (!preview(doc->path()) && !open_binary_deliverable(doc->path())))
+			app_.status("Preview: open an .html, .csv / .tsv or .pdf file first.");
+	});
+	// the editor's own skills go to Claude Code with its plugin
+	panels::set_plugin_skills([] { return plugin_skill_files(); });
+}
+
+bool Hub::build() {
+	if (root_ != R_INVALID_ID) return true;
+	const Rid find = app_.widget("findwidget");
+	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+	if (overlay == R_INVALID_ID) return false;
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Claude", "sparkle", "hub.content");
+	modal_->set_size_policy("hub", 0.82f, 0.82f);
+	root_ = Rwidget_create_from_xml_file(files::generic(app_.ui_dir() / "panels" / "hub.xml").c_str());
+	if (root_ == R_INVALID_ID) return false;
+	Rwidget_add_child(modal_->content(), root_);
+	Rslot_set_fill(root_, 1.0f);
+	filter_ = Rwidget_find(root_, "hub.filter");
+	title_ = Rwidget_find(root_, "hub.title");
+	status_ = Rwidget_find(root_, "hub.status");
+	detail_box_ = Rwidget_find(root_, "hub.detail.box");
+	editor_box_ = Rwidget_find(root_, "hub.editor.box");
+	const std::pair<const char*, Tab> tabs[] = { { "hub.tab.connectors", Tab::Connectors }, { "hub.tab.skills", Tab::Skills },
+		{ "hub.tab.memory", Tab::Memory }, { "hub.tab.packs", Tab::Packs } };
+	for (const auto& [name, tab] : tabs) {
+		const Rid b = Rwidget_find(root_, name);
+		tabs_.emplace_back(b, tab);
+		Rbutton_set_clicked_callback(b, &Hub::on_button, this);
+	}
+	for (int i = 1; i <= 5; ++i) {
+		item_buttons_.push_back(Rwidget_find(root_, std::format("hub.a{}", i).c_str()));
+		global_buttons_.push_back(Rwidget_find(root_, std::format("hub.g{}", i).c_str()));
+	}
+	for (Rid b : item_buttons_) Rbutton_set_clicked_callback(b, &Hub::on_button, this);
+	for (Rid b : global_buttons_) Rbutton_set_clicked_callback(b, &Hub::on_button, this);
+	Rbutton_set_clicked_callback(Rwidget_find(root_, "hub.refresh"), &Hub::on_button, this);
+	Rtext_input_set_changed_callback(filter_, &Hub::on_filter, this);
+
+	list_ = std::make_unique<RichList>();
+	Rwidget_add_child(Rwidget_find(root_, "hub.list.box"), list_->widget());
+	Rslot_set_fill(list_->widget(), 1.0f);
+	list_->on_select = [this](int) { select_changed(); };
+	list_->on_action = [this](int index, const std::string& action) {
+		if (index < 0 || static_cast<size_t>(index) >= shown_.size()) return;
+		const size_t at = shown_[static_cast<size_t>(index)];
+		if (action == "include" && importing_ && at < include_.size()) {
+			include_[at] = !include_[at];
+			fill();
+		} else if (action == "tick" && exporting_) {
+			if (at < export_agents_.size()) export_agents_[at].second = !export_agents_[at].second;
+			else if (at - export_agents_.size() < export_skills_.size()) export_skills_[at - export_agents_.size()].second = !export_skills_[at - export_agents_.size()].second;
+			fill();
+		}
+	};
+
+	doc_conv_ = std::make_unique<claude::Conversation>();
+	doc_view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
+	doc_view_->set_conversation(doc_conv_.get());
+	doc_view_->fold_steps = false;
+	doc_view_->document = true;
+	doc_view_->on_open_location = [this](const fs::path& path, int line, int column, int, bool) {
+		app_.docs().open_at(path, { std::max(0, line - 1), std::max(0, column - 1) });
+	};
+	Rwidget_add_child(detail_box_, doc_view_->widget());
+	Rslot_set_fill(doc_view_->widget(), 1.0f);
+
+	editor_ = Rtext_editor_create(nullptr);
+	Rtext_editor_set_line_numbers(editor_, R_FALSE);
+	Rtext_editor_set_word_wrap(editor_, R_TRUE);
+	Rtext_editor_set_completion(editor_, R_FALSE);
+	Rtext_editor_set_auto_pairs(editor_, R_FALSE);
+	if (app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(editor_, app_.code_font(), app_.config().font_size);
+	Rwidget_add_child(editor_box_, editor_);
+	Rslot_set_fill(editor_, 1.0f);
+	modal_->on_open = [this] { list_->focus(); };
+	return true;
+}
+
+void Hub::open(Tab tab) {
+	if (!build()) return;
+	drafting_ = importing_ = exporting_ = false;
+	show_tab(tab);
+	modal_->open();
+}
+
+void Hub::show_tab(Tab tab) {
+	tab_ = tab;
+	for (const auto& [b, t] : tabs_) set_class(b, "active", t == tab);
+	static const char* titles[] = { "Claude \xC2\xB7 Connectors", "Claude \xC2\xB7 Skills", "Team \xC2\xB7 Memory", "Team \xC2\xB7 Packs & templates" };
+	modal_->set_title(titles[static_cast<int>(tab)]);
+	Rtext_input_set_text(filter_, "");
+	fill();
+}
+
+std::string Hub::filter() const {
+	const char* raw = filter_ != R_INVALID_ID ? Rtext_input_get_text(filter_) : nullptr;
+	return lower(raw ? raw : "");
+}
+
+std::vector<fs::path> Hub::project_roots() const {
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
+	if (claude::AgentView* v = app_.claude().focus_view()) {
+		const fs::path& cwd = v->session().cwd();
+		if (!cwd.empty() && std::find(roots.begin(), roots.end(), cwd) == roots.end()) roots.push_back(cwd);
+	}
+	return roots;
+}
+
+fs::path Hub::project_root() const {
+	if (claude::AgentView* v = app_.claude().focus_view(); v && !v->session().cwd().empty()) return v->session().cwd();
+	return app_.workspace().current_root();
+}
+
+void Hub::set_status(const std::string& text) { set_text(status_, text); }
+
+void Hub::fill() {
+	if (!list_) return;
+	set_visible(editor_box_, false);
+	set_visible(detail_box_, true);
+	// a skill draft takes the whole width; the list is back otherwise
+	set_visible(Rwidget_find(root_, "hub.list.box"), !(tab_ == Tab::Skills && drafting_));
+	switch (tab_) {
+	case Tab::Connectors: fill_connectors(); break;
+	case Tab::Skills: fill_skills(); break;
+	case Tab::Memory: fill_memory(); break;
+	case Tab::Packs: importing_ ? fill_import() : fill_packs(); break;
+	}
+}
+
+void Hub::select_changed() {
+	const int index = list_ ? list_->selected() : -1;
+	if (index < 0 || static_cast<size_t>(index) >= shown_.size() || shown_[static_cast<size_t>(index)] == kHeader) {
+		if (!drafting_) set_actions({}, global_actions_);
+		return;
+	}
+	const size_t at = shown_[static_cast<size_t>(index)];
+	switch (tab_) {
+	case Tab::Connectors: mcp_detail(at); break;
+	case Tab::Skills:
+		if (!drafting_) skill_detail(at);
+		break;
+	case Tab::Memory: memory_detail(at); break;
+	case Tab::Packs:
+		if (importing_) {
+			if (at < plan_.size()) {
+				const hub::ImportItem& item = plan_[at];
+				std::string md;
+				if (item.kind == hub::ImportItem::Kind::Agent) md = "```markdown\n" + pack_.agents[item.index].text + "\n```\n";
+				else
+					for (const auto& [path, text] : pack_.skills[item.index].files)
+						md += "### " + path + "\n\n```" + (path.ends_with(".md") ? "markdown" : "") + "\n" + text + "\n```\n\n";
+				show_markdown(item.name + " \xC2\xB7 " + item.note, md);
+			}
+		} else if (!exporting_) {
+			template_detail(at);
+		}
+		break;
+	}
+}
+
+void Hub::set_actions(std::vector<Action> item, std::vector<Action> global) {
+	item_actions_ = std::move(item);
+	global_actions_ = std::move(global);
+	auto apply = [](const std::vector<Rid>& buttons, const std::vector<Action>& actions) {
+		for (size_t i = 0; i < buttons.size(); ++i) {
+			const bool on = i < actions.size();
+			set_visible(buttons[i], on);
+			if (!on) continue;
+			Rbutton_set_text(buttons[i], actions[i].label.c_str());
+			Rwidget_set_tooltip(buttons[i], actions[i].tip.c_str());
+			set_class(buttons[i], "active", actions[i].primary);
+		}
+	};
+	apply(item_buttons_, item_actions_);
+	apply(global_buttons_, global_actions_);
+}
+
+void Hub::show_markdown(const std::string& title, const std::string& markdown) {
+	set_text(title_, title);
+	set_visible(editor_box_, false);
+	set_visible(detail_box_, true);
+	doc_view_->set_link_roots(project_roots());
+	doc_conv_->clear();
+	Json content = Json::array();
+	content.push(Json::object({ { "type", "text" }, { "text", markdown } }));
+	doc_conv_->apply(Json::object({ { "type", "assistant" },
+		{ "message", Json::object({ { "id", "hub" }, { "role", "assistant" }, { "content", std::move(content) } }) } }));
+	doc_conv_->settle();
+	for (size_t i = 0; i < doc_conv_->size(); ++i) doc_conv_->block(i).revision = ++revision_;
+	doc_view_->refresh();
+	doc_view_->scroll_to_top();
+}
+
+void Hub::show_editor(const std::string& title, const std::string& text) {
+	set_text(title_, title);
+	set_visible(detail_box_, false);
+	set_visible(editor_box_, true);
+	Rtext_editor_set_text(editor_, text.c_str());
+}
+
+std::string Hub::editor_text() const {
+	const char* t = Rtext_editor_get_text(editor_);
+	return t ? t : "";
+}
+
+// ------------------------------------------------------------------ connectors
+
+void Hub::fill_connectors() {
+	const fs::path home = files::home();
+	servers_ = hub::mcp_servers(team::claude_dir(home), team::claude_json(home), project_roots());
+	const auto live = hub::mcp_live();
+	const std::string q = filter();
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	std::string scope;
+	size_t connected = 0, problems = 0;
+	static const std::map<std::string, std::string> scope_titles = { { "user", "YOUR SERVERS (~/.claude.json)" },
+		{ "local", "THIS PROJECT, ONLY YOU (~/.claude.json)" }, { "project", "THE PROJECT'S (.mcp.json, shared)" }, { "plugin", "FROM PLUGINS" } };
+	for (size_t i = 0; i < servers_.size(); ++i) {
+		const hub::McpServer& s = servers_[i];
+		const auto it = live.find(s.name);
+		const std::string status = it != live.end() ? it->second.status : std::string();
+		if (status == "connected") ++connected;
+		else if (status == "failed" || status == "needs-auth") ++problems;
+		if (!matches(q, { s.name, s.target, s.scope, status })) continue;
+		if (s.scope != scope) {
+			scope = s.scope;
+			rows.push_back(header_row("h-" + scope, scope_titles.count(scope) ? scope_titles.at(scope) : scope));
+			shown_.push_back(kHeader);
+		}
+		RichList::Row r;
+		r.key = s.scope + ":" + s.name + ":" + files::generic(s.project);
+		RichList::Seg dot = seg("", RichList::Tone::Faint);
+		dot.dot = true;
+		if (status == "connected") dot.tone = RichList::Tone::Success;
+		else if (status == "failed") dot.tone = RichList::Tone::Danger;
+		else if (status == "needs-auth" || status == "pending") dot.tone = RichList::Tone::Warning;
+		dot.tip = status.empty() ? "No running session reported it yet" : status;
+		r.line1.push_back(dot);
+		RichList::Seg name = seg(s.plugin.empty() ? s.name : s.name.substr(s.name.rfind(':') + 1));
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		if (s.disabled) r.line1.push_back(chip("off", RichList::Tone::Dim));
+		else if (s.needs_approval) r.line1.push_back(chip("needs approval", RichList::Tone::Warning));
+		else if (status == "needs-auth") r.line1.push_back(chip("needs login", RichList::Tone::Warning));
+		else if (status == "failed") r.line1.push_back(chip("failed", RichList::Tone::Danger));
+		else if (it != live.end() && it->second.tools > 0) r.line1.push_back(chip(std::format("{} tools", it->second.tools), RichList::Tone::SuccessDim));
+		r.line2.push_back(seg(s.transport, RichList::Tone::Accent));
+		RichList::Seg target = seg(s.plugin.empty() ? s.target : s.plugin + " \xC2\xB7 " + s.target, RichList::Tone::Dim);
+		target.fill = true;
+		r.line2.push_back(target);
+		if (s.scope == "local" || s.scope == "project") r.line2.push_back(chip(s.project.filename().string(), RichList::Tone::Faint));
+		rows.push_back(std::move(r));
+		shown_.push_back(i);
+	}
+	list_->set_empty_text(servers_.empty() ? "No MCP server in your Claude Code yet (claude mcp add …)." : "Nothing matches the filter.");
+	list_->set_rows(std::move(rows));
+	set_status(std::format("{} server{} \xC2\xB7 {} connected{} \xC2\xB7 status from the sessions the editor runs", servers_.size(),
+		servers_.size() == 1 ? "" : "s", connected, problems ? std::format(" \xC2\xB7 {} need you", problems) : std::string()));
+	global_actions_ = {
+		{ "Check all in a terminal", "claude mcp list: every server's health, as Claude Code sees it", [this] { open_terminal("MCP servers", "claude mcp list"); } },
+		{ "Add a server\xE2\x80\xA6", "A terminal with `claude mcp add` typed: finish the command", [this] {
+			 open_terminal("Add MCP server", "claude mcp add --scope user ");
+		 } },
+	};
+	if (list_->selected() < 0) {
+		for (size_t r = 0; r < shown_.size(); ++r)
+			if (shown_[r] != kHeader) {
+				list_->select(static_cast<int>(r));
+				break;
+			}
+	}
+	select_changed();
+	if (shown_.empty()) {
+		set_actions({}, global_actions_);
+		show_markdown("Connectors",
+			"The MCP servers of your Claude Code show here: the ones in `~/.claude.json`, the projects' `.mcp.json` and the plugins'. "
+			"The editor only reads them; add or remove one with `claude mcp`.");
+	}
+}
+
+void Hub::mcp_detail(size_t index) {
+	if (index >= servers_.size()) return;
+	const hub::McpServer s = servers_[index];
+	const auto live = hub::mcp_live();
+	const auto it = live.find(s.name);
+	std::string md = "| Server | " + md_escape(s.name) + " |\n| --- | --- |\n";
+	md += "| Scope | " + s.scope + (s.plugin.empty() ? "" : " (plugin " + s.plugin + ")") + " |\n";
+	md += "| Transport | " + s.transport + " |\n";
+	md += "| Runs | `" + md_escape(s.target) + "` |\n";
+	md += "| Declared in | `" + files::generic(s.source) + "` |\n";
+	if (!s.project.empty()) md += "| Project | `" + files::generic(s.project) + "` |\n";
+	if (!s.env_keys.empty()) {
+		std::string keys;
+		for (const auto& k : s.env_keys) keys += (keys.empty() ? "" : ", ") + ("`" + k + "`");
+		md += "| Environment | " + keys + " (values not shown) |\n";
+	}
+	if (it != live.end())
+		md += std::format("| Status | **{}** \xC2\xB7 {} tool{} \xC2\xB7 {} |\n", it->second.status, it->second.tools, it->second.tools == 1 ? "" : "s", ago(it->second.when));
+	else md += "| Status | no session the editor ran reported it yet |\n";
+	const auto users = hub::teammates_using(s, app_.team().members());
+	if (!users.empty()) {
+		std::string names;
+		for (const auto& n : users) names += (names.empty() ? "" : ", ") + n;
+		md += "| Teammates naming its tools | " + names + " |\n";
+	}
+	md += "\n";
+	if (s.disabled) md += "> Turned off for this project (disabledMcpjsonServers).\n\n";
+	if (s.needs_approval) md += "> Claude Code asks to approve the project's servers the first time it runs there (or `enableAllProjectMcpServers`).\n\n";
+	if (it != live.end() && it->second.status == "needs-auth")
+		md += "> **It needs you to log in.** \"Log in\" opens Claude Code in a terminal with `/mcp` typed: pick the server and authenticate.\n\n";
+	if (it != live.end() && it->second.status == "failed")
+		md += "> **It failed to start.** \"Check\" runs `claude mcp get` in a terminal: its command, and the error.\n\n";
+	md += "Commands (the editor does not change your setup; run them yourself):\n\n```sh\n" + hub::mcp_get_command(s) + "\n" + hub::mcp_remove_command(s) + "\n```\n";
+	show_markdown(s.name, md);
+	std::vector<Action> item;
+	if (s.transport != "stdio" || (it != live.end() && it->second.status == "needs-auth"))
+		item.push_back({ "Log in", "Claude Code with /mcp in a terminal: authenticate the server", [this] { open_terminal("Claude /mcp", "claude"); }, it != live.end() && it->second.status == "needs-auth" });
+	item.push_back({ "Check", "claude mcp get in a terminal", [this, s] { open_terminal("MCP " + s.name, hub::mcp_get_command(s)); } });
+	item.push_back({ "Open file", "The file it is declared in", [this, s] { app_.docs().open(s.source); modal_->close(); } });
+	item.push_back({ "Copy remove command", "Removing a server is yours to do: the command is copied", [this, s] {
+						Rclipboard_set_text(hub::mcp_remove_command(s).c_str());
+						app_.toast().show(Toast::Kind::Info, "Copied: " + hub::mcp_remove_command(s), {}, {}, 3.0);
+					} });
+	set_actions(std::move(item), global_actions_);
+}
+
+void Hub::open_terminal(const std::string& title, const std::string& typed) {
+	const Rid t = app_.terminal().open(title, {}, project_root());
+	if (t == R_INVALID_ID) {
+		app_.status("Cannot open a terminal.");
+		return;
+	}
+	modal_->close();
+	// typed, not run: Enter is the user's
+	app_.terminal().paste(t, typed);
+	if (typed == "claude") app_.toast().show(Toast::Kind::Info, "In Claude Code, type /mcp and pick the server to log in.", {}, {}, 8.0);
+}
+
+// ------------------------------------------------------------------ skills
+
+void Hub::fill_skills() {
+	if (drafting_) {
+		shown_.clear();
+		list_->set_rows({});
+		return;
+	}
+	skills_ = hub::all_skills(team::claude_dir(files::home()), project_roots(), editor_skills_dir());
+	const std::string q = filter();
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	std::string source;
+	auto group = [](const std::string& s) {
+		if (s == "user") return std::string("YOURS (~/.claude/skills)");
+		if (s == "project") return std::string("THE PROJECT'S (.claude/skills)");
+		if (s == "editor") return std::string("THE EDITOR'S (published with its plugin)");
+		return "PLUGIN " + s;
+	};
+	for (size_t i = 0; i < skills_.size(); ++i) {
+		const hub::SkillFile& s = skills_[i];
+		if (!matches(q, { s.name, s.description, s.source })) continue;
+		if (s.source != source) {
+			source = s.source;
+			rows.push_back(header_row("h-" + source, group(source)));
+			shown_.push_back(kHeader);
+		}
+		RichList::Row r;
+		r.key = files::generic(s.dir);
+		RichList::Seg name = seg(s.name);
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		RichList::Seg d = seg(s.description, RichList::Tone::Dim);
+		d.fill = true;
+		r.line2.push_back(d);
+		rows.push_back(std::move(r));
+		shown_.push_back(i);
+	}
+	list_->set_empty_text(skills_.empty() ? "No skill yet. Finish a piece of work with Claude, then \"Save last turn as skill\"." : "Nothing matches the filter.");
+	list_->set_rows(std::move(rows));
+	set_status(std::format("{} skill{}", skills_.size(), skills_.size() == 1 ? "" : "s"));
+	global_actions_ = { { "Save last turn as skill\xE2\x80\xA6", "A skill drafted from what Claude just did in the session in front", [this] { save_turn_as_skill(); }, true } };
+	if (list_->selected() < 0) {
+		for (size_t r = 0; r < shown_.size(); ++r)
+			if (shown_[r] != kHeader) {
+				list_->select(static_cast<int>(r));
+				break;
+			}
+	}
+	select_changed();
+	if (shown_.empty()) {
+		set_actions({}, global_actions_);
+		show_markdown("Skills", "A **skill** is a procedure Claude follows when it applies (a `SKILL.md`: its name, when to use it, the steps).\n\n"
+								"When a piece of work went well, **Save last turn as skill** drafts one from what Claude did; you review it and keep it "
+								"in the project (`.claude/skills`, shared through git) or as yours (published with the editor's plugin).");
+	}
+}
+
+void Hub::skill_detail(size_t index) {
+	if (index >= skills_.size()) return;
+	const hub::SkillFile s = skills_[index];
+	std::string text;
+	files::read(s.dir / "SKILL.md", text);
+	// the frontmatter as a table, the body as it is
+	std::string body = text;
+	if (body.starts_with("---")) {
+		const size_t end = body.find("\n---", 3);
+		if (end != std::string::npos) body = body.substr(body.find('\n', end + 1) == std::string::npos ? body.size() : body.find('\n', end + 1) + 1);
+	}
+	const std::string md = "*" + md_escape(s.description) + "*\n\n`" + files::generic(s.dir / "SKILL.md") + "`\n\n---\n\n" + body;
+	show_markdown(s.name + " \xC2\xB7 " + s.source, md);
+	std::vector<Action> item{ { "Open SKILL.md", "Edit it in a tab", [this, s] {
+								   app_.docs().open(s.dir / "SKILL.md");
+								   modal_->close();
+							   } } };
+	if (s.source == "editor" || s.source == "project")
+		item.push_back({ "Delete\xE2\x80\xA6", "Remove the skill's folder (asks first)", [this, s] {
+							if (!ask("Delete skill", "Delete the skill " + s.name + " (" + files::generic(s.dir) + ")?")) return;
+							std::error_code ec;
+							fs::remove_all(s.dir, ec);
+							fill();
+						} });
+	set_actions(std::move(item), global_actions_);
+}
+
+void Hub::save_turn_as_skill() {
+	claude::AgentView* v = app_.claude().focus_view();
+	if (!v) {
+		app_.status("Save as skill: open the Claude session whose work you want to keep.");
+		return;
+	}
+	const claude::Conversation& conv = v->session().conversation();
+	const auto& blocks = conv.blocks();
+	const auto turns = claude::turns_of(blocks);
+	const claude::TurnInfo* turn = nullptr;
+	for (auto it = turns.rbegin(); it != turns.rend(); ++it)
+		if (it->finished() && it->steps > 0) {
+			turn = &*it;
+			break;
+		}
+	if (!turn) {
+		app_.status("Save as skill: no finished turn with steps in this session yet.");
+		return;
+	}
+	hub::TurnDigest d;
+	for (size_t i = turn->first; i-- > 0;) {
+		if (blocks[i].kind == claude::Block::Kind::User) {
+			d.prompt = claude::without_image_lines(blocks[i].text);
+			break;
+		}
+	}
+	std::set<std::string> files_seen;
+	for (size_t i = turn->first; i < turn->end && i < blocks.size(); ++i) {
+		const claude::Block& b = blocks[i];
+		if (b.kind == claude::Block::Kind::Tool) {
+			if (b.tool_name == "TodoWrite" || b.tool_name == "TaskUpdate" || b.tool_name == "TaskCreate") continue;
+			d.steps.emplace_back(b.tool_name, b.tool_arg);
+			if (b.tool_name == "Bash" && !b.tool_arg.empty()) d.commands.push_back(b.tool_arg);
+			if ((b.tool_name == "Edit" || b.tool_name == "Write" || b.tool_name == "MultiEdit") && files_seen.insert(b.tool_arg).second) d.files.push_back(b.tool_arg);
+		}
+	}
+	if (turn->answer != claude::TurnInfo::kNone && turn->answer < blocks.size()) d.answer = blocks[turn->answer].text;
+	draft_turn_ = d;
+	if (!build()) return;
+	importing_ = exporting_ = false;
+	tab_ = Tab::Skills;
+	for (const auto& [b, t] : tabs_) set_class(b, "active", t == Tab::Skills);
+	modal_->set_title("Claude \xC2\xB7 New skill");
+	modal_->open();
+	start_draft(hub::skill_template(d), "from the last turn of " + v->session().cwd().filename().string());
+}
+
+void Hub::start_draft(std::string text, std::string origin) {
+	drafting_ = true;
+	draft_origin_ = std::move(origin);
+	set_visible(Rwidget_find(root_, "hub.list.box"), false);
+	shown_.clear();
+	list_->set_empty_text("Review the draft on the right: the name, when to use it, the steps. Then save it.");
+	list_->set_rows({});
+	show_editor("New skill \xC2\xB7 " + draft_origin_, text);
+	set_status("A template from the steps; \"Improve with Haiku\" asks a cheap model to generalize it (a few cents at most).");
+	set_actions({ { "Save to project", "Into <project>/.claude/skills: shared through git", [this] { save_draft(true); }, true },
+					{ "Save as mine", "Into the editor's skills: published to Claude Code with its plugin", [this] { save_draft(false); } },
+					{ improving_ ? "Improving\xE2\x80\xA6" : "Improve with Haiku", "Asks claude -p --model haiku to write it from the turn", [this] { improve_draft(); } },
+					{ "Cancel", "Drop the draft", [this] {
+						 drafting_ = false;
+						 fill();
+					 } } },
+		{});
+}
+
+void Hub::improve_draft() {
+	if (improving_) return;
+	const char* stand_in = std::getenv("CUSTOM_EDITOR_CLAUDE_CMD");
+	if ((stand_in && *stand_in) || Process::which("claude").empty()) {
+		set_status("Claude Code is not on the PATH: the template stays.");
+		return;
+	}
+	improving_ = true;
+	set_status("Haiku is writing the skill\xE2\x80\xA6");
+	const std::string prompt = hub::skill_prompt(draft_turn_);
+	const fs::path cwd = files::config_dir() / "cache" / "skill-draft";
+	std::weak_ptr<bool> alive = alive_;
+	run_async_slow([this, alive, prompt, cwd] {
+		std::error_code ec;
+		fs::create_directories(cwd, ec);
+		// no tools, no MCP, nothing kept: an answer only
+		const ProcessResult r = Process::run({ "claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence" }, cwd, prompt);
+		const std::string skill = r.started && r.exit_code == 0 ? hub::skill_from_reply(r.out) : std::string();
+		post_ui([this, alive, skill] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			improving_ = false;
+			if (!drafting_) return;
+			if (skill.empty()) {
+				set_status("Haiku did not answer with a skill: the template stays.");
+				return;
+			}
+			Rtext_editor_set_text(editor_, skill.c_str());
+			set_status("Haiku's draft: review it, then save.");
+		});
+	});
+}
+
+void Hub::save_draft(bool into_project) {
+	const std::string text = editor_text();
+	if (const std::string problem = hub::skill_problem(text); !problem.empty()) {
+		set_status(problem);
+		app_.toast().show(Toast::Kind::Error, problem, {}, {}, 6.0);
+		return;
+	}
+	const std::string name = hub::skill_header(text).first;
+	fs::path dir;
+	if (into_project) {
+		const fs::path root = project_root();
+		if (root.empty()) {
+			set_status("No project is open: save it as yours.");
+			return;
+		}
+		dir = root / ".claude" / "skills" / name;
+	} else {
+		dir = editor_skills_dir() / name;
+	}
+	std::error_code ec;
+	if (fs::exists(dir / "SKILL.md", ec) && !ask("Replace skill", "A skill named " + name + " exists in " + files::generic(dir) + ". Replace it?"))
+		return;
+	fs::create_directories(dir, ec);
+	if (!files::write(dir / "SKILL.md", text)) {
+		set_status("Cannot write " + files::generic(dir / "SKILL.md"));
+		return;
+	}
+	drafting_ = false;
+	fill();
+	if (into_project) {
+		app_.toast().show(Toast::Kind::Info, "Skill " + name + " saved in the project (.claude/skills): commit it to share it.", "Open",
+			[this, dir] { app_.docs().open(dir / "SKILL.md"); }, 8.0);
+	} else {
+		// Claude Code has it once the editor's plugin is published again
+		app_.toast().show(Toast::Kind::Info, "Skill " + name + " saved. Publish it to Claude Code now (the editor's plugin)?", "Publish",
+			[this] { app_.commands().run("claude.integration.install"); }, 12.0);
+	}
+}
+
+// ------------------------------------------------------------------ memory
+
+void Hub::fill_memory() {
+	const auto& team = app_.team().members();
+	const std::string q = filter();
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	for (size_t i = 0; i < team.size(); ++i) {
+		const team::Teammate& t = team[i];
+		if (t.scope == team::Scope::Plugin || !t.enabled) continue;
+		const std::string notes = app_.team().notes(t);
+		if (!matches(q, { t.name, t.id, t.role, notes })) continue;
+		size_t lines = 0;
+		for (char c : notes) lines += c == '\n';
+		RichList::Row r;
+		r.key = t.id;
+		RichList::Seg name = seg((t.emoji.empty() ? "" : t.emoji + " ") + (t.name.empty() ? t.id : t.name));
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		r.line1.push_back(chip(notes.empty() ? "no notes" : std::format("{} line{}", lines, lines == 1 ? "" : "s"), notes.empty() ? RichList::Tone::Faint : RichList::Tone::Accent));
+		RichList::Seg role = seg(t.role.empty() ? t.description.substr(0, 80) : t.role, RichList::Tone::Dim);
+		role.fill = true;
+		r.line2.push_back(role);
+		rows.push_back(std::move(r));
+		shown_.push_back(i);
+	}
+	list_->set_empty_text("No teammate matches.");
+	list_->set_rows(std::move(rows));
+	set_status("What each teammate keeps between sessions: lines it saved (the remember tool) and yours. It is added to its instructions.");
+	global_actions_ = {};
+	if (list_->selected() < 0 && !shown_.empty()) list_->select(0);
+	select_changed();
+}
+
+void Hub::memory_detail(size_t index) {
+	const auto& team = app_.team().members();
+	if (index >= team.size()) return;
+	const team::Teammate t = team[index];
+	const fs::path file = app_.team().notes_file(t);
+	show_editor((t.name.empty() ? t.id : t.name) + " \xC2\xB7 " + files::generic(file), app_.team().notes(t));
+	set_actions({ { "Save", "Keep these notes (its next session reads them)", [this, t, file] {
+					  std::error_code ec;
+					  fs::create_directories(file.parent_path(), ec);
+					  if (files::write(file, editor_text())) {
+						  set_status("Saved " + files::generic(file));
+						  fill();
+					  } else {
+						  set_status("Cannot write " + files::generic(file));
+					  }
+				  }, true },
+					{ "Revert", "Read the file again", [this, index] { memory_detail(index); } },
+					{ "Clear\xE2\x80\xA6", "Forget everything it learned (asks first)", [this, t, file] {
+						 if (!ask("Clear memory", "Forget every note of " + t.name + "?")) return;
+						 files::write(file, "");
+						 fill();
+					 } } },
+		{});
+}
+
+// ------------------------------------------------------------------ packs
+
+std::map<std::string, std::string> Hub::existing_agents() const {
+	std::map<std::string, std::string> out;
+	for (const team::Teammate& t : app_.team().members())
+		if (team::editor_own(t)) out[t.id] = team::to_markdown(t);
+	return out;
+}
+
+std::map<std::string, std::string> Hub::existing_skills() const {
+	std::map<std::string, std::string> out;
+	std::error_code error;
+	if (!fs::is_directory(editor_skills_dir(), error)) return out;
+	for (const auto& e : fs::directory_iterator(editor_skills_dir(), error)) {
+		std::string text;
+		if (files::read(e.path() / "SKILL.md", text)) out[e.path().filename().string()] = text;
+	}
+	return out;
+}
+
+void Hub::fill_packs() {
+	const std::string q = filter();
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	if (exporting_) {
+		rows.push_back(header_row("h-agents", "TEAMMATES TO EXPORT"));
+		shown_.push_back(kHeader);
+		for (size_t i = 0; i < export_agents_.size(); ++i) {
+			const team::Teammate* t = app_.team().find(export_agents_[i].first);
+			if (!t || !matches(q, { t->name, t->id })) continue;
+			RichList::Row r;
+			r.key = "a:" + t->id;
+			RichList::Seg tick = seg(export_agents_[i].second ? "\xE2\x98\x91" : "\xE2\x98\x90", export_agents_[i].second ? RichList::Tone::Accent : RichList::Tone::Dim);
+			tick.action = "tick";
+			r.line1.push_back(tick);
+			RichList::Seg name = seg((t->emoji.empty() ? "" : t->emoji + " ") + (t->name.empty() ? t->id : t->name));
+			name.fill = true;
+			r.line1.push_back(name);
+			r.line1.push_back(chip(t->scope == team::Scope::Project ? "project" : t->scope == team::Scope::User ? "~/.claude" : "editor", RichList::Tone::Faint));
+			rows.push_back(std::move(r));
+			shown_.push_back(i);
+		}
+		rows.push_back(header_row("h-skills", "SKILLS TO EXPORT"));
+		shown_.push_back(kHeader);
+		for (size_t i = 0; i < export_skills_.size(); ++i) {
+			if (!matches(q, { fs::path(export_skills_[i].first).filename().string() })) continue;
+			RichList::Row r;
+			r.key = "s:" + export_skills_[i].first;
+			RichList::Seg tick = seg(export_skills_[i].second ? "\xE2\x98\x91" : "\xE2\x98\x90", export_skills_[i].second ? RichList::Tone::Accent : RichList::Tone::Dim);
+			tick.action = "tick";
+			r.line1.push_back(tick);
+			RichList::Seg name = seg(fs::path(export_skills_[i].first).filename().string());
+			name.fill = true;
+			r.line1.push_back(name);
+			rows.push_back(std::move(r));
+			shown_.push_back(export_agents_.size() + i);
+		}
+		list_->set_rows(std::move(rows));
+		size_t n = 0;
+		for (const auto& a : export_agents_) n += a.second;
+		for (const auto& s : export_skills_) n += s.second;
+		set_status(std::format("{} ticked \xC2\xB7 a click on the box ticks it", n));
+		show_markdown("Export", "Tick the teammates (with their mascot, color and tone) and skills to put in the pack.\n\n"
+								"- **Save pack\xE2\x80\xA6**: one `.cedpack` file (JSON, text only) to send or keep.\n"
+								"- **Into the project**: the agents into `.claude/agents` and the skills into `.claude/skills` of the project, "
+								"so everyone who clones it has them (commit them).");
+		set_actions({ { "Save pack\xE2\x80\xA6", "Write a .cedpack file", [this] { export_pack(false); }, true },
+						{ "Into the project", "Write them into the project's .claude folder (asks first)", [this] { export_pack(true); } },
+						{ "Cancel", "", [this] {
+							 exporting_ = false;
+							 fill();
+						 } } },
+			{});
+		return;
+	}
+	// the starter pack, then the templates
+	rows.push_back(header_row("h-starter", "STARTER PACK"));
+	shown_.push_back(kHeader);
+	{
+		RichList::Row r;
+		r.key = "starter";
+		RichList::Seg name = seg("Revi, Fixo, N\xC3\xB3, Bugsy, Testa, Lancha");
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		r.line1.push_back(chip(app_.team().starter_pack() ? "on" : "off", app_.team().starter_pack() ? RichList::Tone::Success : RichList::Tone::Faint));
+		RichList::Seg d = seg("reviewer, build fixer, conflict resolver, investigator, test writer, release", RichList::Tone::Dim);
+		d.fill = true;
+		r.line2.push_back(d);
+		rows.push_back(std::move(r));
+		shown_.push_back(1000000);
+	}
+	rows.push_back(header_row("h-templates", "TEMPLATES"));
+	shown_.push_back(kHeader);
+	const auto& list = hub::templates();
+	for (size_t i = 0; i < list.size(); ++i) {
+		const team::Teammate& t = list[i].teammate;
+		if (!matches(q, { t.name, t.role, list[i].why })) continue;
+		RichList::Row r;
+		r.key = "t:" + t.id;
+		RichList::Seg name = seg(t.emoji + " " + t.name + " \xC2\xB7 " + t.role);
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		const bool added = app_.team().find(t.id) != nullptr;
+		r.line1.push_back(chip(added ? "added" : "off", added ? RichList::Tone::Success : RichList::Tone::Faint));
+		RichList::Seg d = seg(list[i].why, RichList::Tone::Dim);
+		d.fill = true;
+		r.line2.push_back(d);
+		rows.push_back(std::move(r));
+		shown_.push_back(i);
+	}
+	list_->set_empty_text("Nothing matches the filter.");
+	list_->set_rows(std::move(rows));
+	set_status("Templates are off until you add one. A pack is text only: importing never runs anything.");
+	global_actions_ = {
+		{ "Export\xE2\x80\xA6", "Teammates and skills to a .cedpack file or into the project", [this] {
+			 exporting_ = true;
+			 export_agents_.clear();
+			 export_skills_.clear();
+			 for (const team::Teammate& t : app_.team().members())
+				 if (t.scope != team::Scope::Plugin && !t.orchestrator && t.enabled) export_agents_.emplace_back(t.id, t.scope == team::Scope::Personal);
+			 for (const hub::SkillFile& s : hub::all_skills(team::claude_dir(files::home()), project_roots(), editor_skills_dir()))
+				 if (s.source == "user" || s.source == "project" || s.source == "editor") export_skills_.emplace_back(files::generic(s.dir), s.source == "editor");
+			 fill();
+		 } },
+		{ "Import file\xE2\x80\xA6", "A .cedpack file", [this] { import_from_file(); } },
+		{ "Import URL\xE2\x80\xA6", "A .cedpack at an https address", [this] { import_from_url(false); } },
+		{ "Import git\xE2\x80\xA6", "A git repository's .claude/agents and .claude/skills (cloned to a temporary folder)", [this] { import_from_url(true); } },
+	};
+	if (list_->selected() < 0 || list_->selected() >= static_cast<int>(shown_.size())) list_->select(1);
+	select_changed();
+}
+
+void Hub::template_detail(size_t index) {
+	if (index == 1000000) {
+		const bool on = app_.team().starter_pack();
+		show_markdown("Starter pack", "Six specialists that come with the editor, each doing one thing: **Revi** reviews, **Fixo** fixes builds, "
+									  "**N\xC3\xB3** resolves conflicts, **Bugsy** investigates, **Testa** writes tests, **Lancha** prepares releases.\n\n"
+									  "Off by default: your own agents and Maestro are the team until you turn it on.");
+		set_actions({ { on ? "Turn off" : "Turn on", "", [this, on] {
+						  app_.team().set_starter_pack(!on);
+						  fill();
+					  }, !on } },
+			global_actions_);
+		return;
+	}
+	const auto& list = hub::templates();
+	if (index >= list.size()) return;
+	const hub::Template tpl = list[index];
+	const bool added = app_.team().find(tpl.teammate.id) != nullptr;
+	show_markdown(tpl.teammate.name + " \xC2\xB7 " + tpl.teammate.role,
+		"*" + tpl.why + "*\n\n**When Claude delegates to it:** " + tpl.teammate.description + "\n\n**Tools:** " +
+			[&] {
+				std::string s;
+				for (const auto& t : tpl.teammate.tools) s += (s.empty() ? "" : ", ") + t;
+				return s;
+			}() + "\n\n---\n\n" +
+			tpl.teammate.instructions);
+	set_actions({ { added ? "Added" : "Add to my team", "A personal teammate (<config>/teammates): edit it in Team afterwards", [this, tpl, added] {
+					  if (added) return;
+					  std::string error;
+					  team::Teammate t = tpl.teammate;
+					  t.enabled = true;
+					  if (!app_.team().save(t, error)) {
+						  app_.toast().show(Toast::Kind::Error, "Cannot add " + t.name + ": " + error, {}, {}, 6.0);
+						  return;
+					  }
+					  app_.toast().show(Toast::Kind::Info, t.emoji + " " + t.name + " joined the team: Maestro can delegate to it from the next session.", {}, {}, 6.0);
+					  fill();
+				  }, !added } },
+		global_actions_);
+}
+
+void Hub::export_pack(bool into_project) {
+	hub::Pack pack;
+	pack.name = app_.workspace().current_root().filename().string() + " team";
+	for (const auto& [id, on] : export_agents_) {
+		if (!on) continue;
+		const team::Teammate* t = app_.team().find(id);
+		if (!t) continue;
+		std::string text;
+		// the user's / project's agent file as it is; the editor's with its look
+		if (!team::editor_own(*t) && !t->file.empty() && files::read(t->file, text)) {}
+		else text = team::to_markdown(*t);
+		pack.agents.push_back({ t->id, text });
+	}
+	for (const auto& [dir, on] : export_skills_) {
+		if (!on) continue;
+		hub::PackSkill s = hub::read_skill_folder(dir, fs::path(dir).filename().string());
+		if (!s.files.empty() && s.files.front().first == "SKILL.md") pack.skills.push_back(std::move(s));
+	}
+	if (pack.agents.empty() && pack.skills.empty()) {
+		set_status("Tick at least one teammate or skill.");
+		return;
+	}
+	if (into_project) {
+		const fs::path root = project_root();
+		if (root.empty()) {
+			set_status("No project is open.");
+			return;
+		}
+		if (!ask("Into the project",
+				std::format("Write {} agent file(s) into {}/.claude/agents and {} skill(s) into .claude/skills? Existing files of the same name are replaced.",
+					pack.agents.size(), files::generic(root), pack.skills.size())))
+			return;
+		std::error_code ec;
+		for (const hub::PackAgent& a : pack.agents) {
+			fs::create_directories(root / ".claude" / "agents", ec);
+			files::write(root / ".claude" / "agents" / (a.id + ".md"), a.text);
+		}
+		for (const hub::PackSkill& s : pack.skills)
+			for (const auto& [path, text] : s.files) {
+				const fs::path f = root / ".claude" / "skills" / s.name / path;
+				fs::create_directories(f.parent_path(), ec);
+				files::write(f, text);
+			}
+		exporting_ = false;
+		app_.team().reload();
+		fill();
+		app_.toast().show(Toast::Kind::Info, "Written into the project's .claude folder: commit it to share the team.", {}, {}, 8.0);
+		return;
+	}
+	RFileDialogDesc desc{};
+	const std::string name = hub::skill_slug(pack.name) + ".cedpack";
+	desc.parent = app_.window();
+	desc.title = "Save the pack";
+	desc.file_name = name.c_str();
+	static const RFileFilter filter{ "Custom Editor pack", "*.cedpack" };
+	desc.filters = &filter;
+	desc.filter_count = 1;
+	const char* chosen = test_export_path_.empty() ? Rfile_dialog_save(&desc) : test_export_path_.c_str();
+	if (!chosen) return;
+	if (!files::write(chosen, hub::pack_to_json(pack))) {
+		set_status(std::string("Cannot write ") + chosen);
+		return;
+	}
+	exporting_ = false;
+	fill();
+	app_.toast().show(Toast::Kind::Info, std::format("Pack saved: {} teammate(s), {} skill(s).", pack.agents.size(), pack.skills.size()), {}, {}, 6.0);
+}
+
+void Hub::import_from_file() {
+	RFileDialogDesc desc{};
+	desc.parent = app_.window();
+	desc.title = "Import a pack";
+	static const RFileFilter filter{ "Custom Editor pack", "*.cedpack;*.json" };
+	desc.filters = &filter;
+	desc.filter_count = 1;
+	const char* chosen = Rfile_dialog_open(&desc);
+	if (!chosen) return;
+	std::string text, error;
+	if (!files::read(chosen, text)) {
+		set_status(std::string("Cannot read ") + chosen);
+		return;
+	}
+	auto pack = hub::pack_from_json(text, error);
+	if (!pack) {
+		app_.toast().show(Toast::Kind::Error, error, {}, {}, 8.0);
+		return;
+	}
+	load_pack(std::move(*pack), fs::path(chosen).filename().string());
+}
+
+void Hub::import_from_url(bool git) {
+	const auto url = prompt_text(app_.window(), git ? "Import from git" : "Import from a URL",
+		git ? "Repository (https or ssh): its .claude/agents and .claude/skills are read" : "Address of a .cedpack file (https)", "");
+	if (!url || url->empty()) return;
+	const std::string address = *url;
+	if (!git && !address.starts_with("https://")) {
+		set_status("Only https addresses.");
+		return;
+	}
+	set_status((git ? "Cloning " : "Downloading ") + address + "\xE2\x80\xA6");
+	std::weak_ptr<bool> alive = alive_;
+	run_async_slow([this, alive, address, git] {
+		std::optional<hub::Pack> pack;
+		std::string error;
+		if (git) {
+			const fs::path tmp = fs::temp_directory_path() / std::format("ced-pack-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+			// a shallow clone: files only (a clone runs none of the repository's hooks)
+			const ProcessResult r = Process::run({ "git", "clone", "--depth", "1", "--quiet", "--no-tags", address, files::generic(tmp) }, fs::temp_directory_path());
+			if (!r.started) error = "git is not installed.";
+			else if (r.exit_code != 0) error = "git clone failed: " + r.err.substr(0, 300);
+			else {
+				hub::Pack p = hub::pack_from_folder(tmp / ".claude" / "agents", tmp / ".claude" / "skills", fs::path(address).stem().string());
+				if (p.agents.empty() && p.skills.empty()) p = hub::pack_from_folder(tmp / "agents", tmp / "skills", fs::path(address).stem().string());
+				if (p.agents.empty() && p.skills.empty()) error = "The repository has no .claude/agents or .claude/skills.";
+				else pack = std::move(p);
+			}
+			std::error_code ec;
+			fs::remove_all(tmp, ec);
+		} else {
+			const ProcessResult r = Process::run({ "curl", "-fsSL", "--max-time", "30", "--max-filesize", "8388608", "--proto", "=https", address }, fs::temp_directory_path());
+			if (!r.started) error = "curl is not installed.";
+			else if (r.exit_code != 0) error = "Download failed: " + r.err.substr(0, 300);
+			else pack = hub::pack_from_json(r.out, error);
+		}
+		post_ui([this, alive, pack = std::move(pack), error, address]() mutable {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (!pack) {
+				set_status(error);
+				app_.toast().show(Toast::Kind::Error, error, {}, {}, 8.0);
+				return;
+			}
+			load_pack(std::move(*pack), address);
+		});
+	});
+}
+
+void Hub::load_pack(hub::Pack pack, std::string origin) {
+	pack_ = std::move(pack);
+	pack_origin_ = std::move(origin);
+	plan_ = hub::plan_import(pack_, existing_agents(), existing_skills());
+	include_.assign(plan_.size(), true);
+	for (size_t i = 0; i < plan_.size(); ++i) include_[i] = plan_[i].action != hub::ImportItem::Action::Same;
+	importing_ = true;
+	exporting_ = false;
+	if (!build()) return;
+	tab_ = Tab::Packs;
+	for (const auto& [b, t] : tabs_) set_class(b, "active", t == Tab::Packs);
+	if (!modal_->visible()) modal_->open();
+	list_->select(-1);
+	fill();
+}
+
+void Hub::fill_import() {
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	rows.push_back(header_row("h-pack", (pack_.name.empty() ? std::string("PACK") : pack_.name) + " \xC2\xB7 " + pack_origin_));
+	shown_.push_back(kHeader);
+	size_t n = 0;
+	for (size_t i = 0; i < plan_.size(); ++i) {
+		const hub::ImportItem& item = plan_[i];
+		RichList::Row r;
+		r.key = std::format("{}:{}", static_cast<int>(item.kind), item.name);
+		RichList::Seg tick = seg(include_[i] ? "\xE2\x98\x91" : "\xE2\x98\x90", include_[i] ? RichList::Tone::Accent : RichList::Tone::Dim);
+		tick.action = "include";
+		tick.tip = "Import it or not";
+		r.line1.push_back(tick);
+		RichList::Seg name = seg((item.kind == hub::ImportItem::Kind::Agent ? "\xF0\x9F\xA4\x96 " : "\xF0\x9F\x93\x98 ") + item.name);
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		const bool replace = item.action == hub::ImportItem::Action::Replace;
+		r.line1.push_back(chip(item.action == hub::ImportItem::Action::New ? "new" : replace ? "replaces" : "same",
+			item.action == hub::ImportItem::Action::New ? RichList::Tone::Success : replace ? RichList::Tone::Warning : RichList::Tone::Faint));
+		RichList::Seg note = seg(item.note, item.note.find("scripts") != std::string::npos ? RichList::Tone::Warning : RichList::Tone::Dim);
+		note.fill = true;
+		r.line2.push_back(note);
+		rows.push_back(std::move(r));
+		shown_.push_back(i);
+		n += include_[i];
+	}
+	list_->set_rows(std::move(rows));
+	set_status(std::format("{} of {} ticked \xC2\xB7 teammates go to your personal ones, skills to the editor's (published with its plugin). Nothing is run.", n, plan_.size()));
+	if (list_->selected() < 1 && shown_.size() > 1) list_->select(1);
+	select_changed();
+	set_actions({ { "Import ticked", "Write them (asks first)", [this] { apply_import(); }, true },
+					{ "Cancel", "", [this] {
+						 importing_ = false;
+						 fill();
+					 } } },
+		{});
+}
+
+void Hub::apply_import() {
+	size_t agents = 0, skills = 0, replaced = 0;
+	for (size_t i = 0; i < plan_.size(); ++i) {
+		if (!include_[i]) continue;
+		(plan_[i].kind == hub::ImportItem::Kind::Agent ? agents : skills)++;
+		replaced += plan_[i].action == hub::ImportItem::Action::Replace;
+	}
+	if (agents + skills == 0) {
+		set_status("Nothing ticked.");
+		return;
+	}
+	if (!ask("Import",
+			std::format("Import {} teammate(s) and {} skill(s){}? Nothing of the pack is run.", agents, skills,
+				replaced ? std::format(" ({} replace yours)", replaced) : std::string())))
+		return;
+	std::error_code ec;
+	for (size_t i = 0; i < plan_.size(); ++i) {
+		if (!include_[i]) continue;
+		const hub::ImportItem& item = plan_[i];
+		if (item.kind == hub::ImportItem::Kind::Agent) {
+			fs::create_directories(personal_agents_dir(), ec);
+			files::write(personal_agents_dir() / (item.name + ".md"), pack_.agents[item.index].text);
+		} else {
+			const hub::PackSkill& s = pack_.skills[item.index];
+			for (const auto& [path, text] : s.files) {
+				const fs::path f = editor_skills_dir() / s.name / path;
+				fs::create_directories(f.parent_path(), ec);
+				files::write(f, text);
+			}
+		}
+	}
+	importing_ = false;
+	app_.team().reload();
+	fill();
+	app_.toast().show(Toast::Kind::Info, std::format("Imported {} teammate(s) and {} skill(s).", agents, skills), skills ? "Publish skills" : "",
+		skills ? std::function<void()>([this] { app_.commands().run("claude.integration.install"); }) : std::function<void()>(), 10.0);
+}
+
+// ------------------------------------------------------------------ previews
+
+bool Hub::preview(const fs::path& path) {
+	const hub::PreviewKind kind = hub::preview_kind(path);
+	if (kind == hub::PreviewKind::Pdf || kind == hub::PreviewKind::Office) return open_binary_deliverable(path);
+	if (kind == hub::PreviewKind::None) return false;
+	if (!preview_) preview_ = std::make_unique<hub::Preview>(app_);
+	return preview_->open(path);
+}
+
+bool Hub::open_binary_deliverable(const fs::path& path) {
+	const hub::PreviewKind kind = hub::preview_kind(path);
+	if (kind != hub::PreviewKind::Pdf && kind != hub::PreviewKind::Office) return false;
+	std::error_code ec;
+	if (!fs::exists(path, ec)) return false;
+	Ropen_url(files::generic(path).c_str());
+	app_.toast().show(Toast::Kind::Info, path.filename().string() + " opened with the system's program.", {}, {}, 4.0);
+	return true;
+}
+
+// ------------------------------------------------------------------ events, tests
+
+void Hub::on_filter(Rid, const char*, void* user_data) {
+	auto* self = static_cast<Hub*>(user_data);
+	if (!self->drafting_) self->fill();
+}
+
+void Hub::on_button(Rid button, void* user_data) {
+	auto* self = static_cast<Hub*>(user_data);
+	for (const auto& [b, tab] : self->tabs_) {
+		if (b != button) continue;
+		self->drafting_ = self->importing_ = self->exporting_ = false;
+		self->list_->select(-1);
+		self->show_tab(tab);
+		return;
+	}
+	if (button == Rwidget_find(self->root_, "hub.refresh")) {
+		self->app_.team().reload();
+		self->fill();
+		return;
+	}
+	for (size_t i = 0; i < self->item_buttons_.size(); ++i)
+		if (self->item_buttons_[i] == button && i < self->item_actions_.size()) {
+			const auto run = self->item_actions_[i].run;
+			if (run) run();
+			return;
+		}
+	for (size_t i = 0; i < self->global_buttons_.size(); ++i)
+		if (self->global_buttons_[i] == button && i < self->global_actions_.size()) {
+			const auto run = self->global_actions_[i].run;
+			if (run) run();
+			return;
+		}
+}
+
+std::string Hub::test_dump() const {
+	std::string out = std::format("hub tab={} rows={} drafting={} importing={} exporting={}\n", static_cast<int>(tab_), list_ ? list_->size() : 0,
+		drafting_, importing_, exporting_);
+	if (list_)
+		for (const auto& r : list_->rows()) {
+			std::string line;
+			for (const auto& s : r.line1) line += s.text + " ";
+			out += "  " + line + "\n";
+		}
+	out += "  actions:";
+	for (const auto& a : item_actions_) out += " [" + a.label + "]";
+	for (const auto& a : global_actions_) out += " {" + a.label + "}";
+	out += "\n";
+	if (drafting_) out += editor_text().substr(0, 300) + "\n";
+	return out;
+}
+
+void Hub::test_action(const std::string& label) {
+	for (const auto& list : { item_actions_, global_actions_ })
+		for (const auto& a : list)
+			if (a.label == label && a.run) {
+				a.run();
+				return;
+			}
+}
+
+void Hub::test_select(int index) {
+	if (list_) list_->select(index, true);
+}
+
+void Hub::test_import(const std::string& path) {
+	std::string text, error;
+	if (!files::read(path, text)) return;
+	if (auto pack = hub::pack_from_json(text, error)) load_pack(std::move(*pack), fs::path(path).filename().string());
+	else std::fprintf(stderr, "import: %s\n", error.c_str());
+}
+
+void Hub::test_export(const std::string& path) {
+	test_export_path_ = path;
+	export_pack(false);
+	test_export_path_.clear();
+}
+
+} // namespace ed

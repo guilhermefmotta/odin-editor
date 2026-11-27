@@ -10,6 +10,7 @@
 #include "features/outline.hpp"
 #include "git/change_gutter.hpp"
 #include "git/git.hpp"
+#include "hub/hub.hpp"
 #include "lsp/lsp_manager.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
@@ -199,6 +200,8 @@ Document* DocumentManager::open(const fs::path& requested) {
 	}
 	// a picture: shown in a modal, not opened as text
 	if (open_image(path)) return nullptr;
+	// a PDF / an Office document: not text, the system's program shows it
+	if (app_.hub().open_binary_deliverable(path)) return nullptr;
 	// a file with merge conflicts: the resolver (ours | result | theirs), not raw markers
 	if (app_.git().open_if_conflicted(path)) return nullptr;
 	const auto size = fs::file_size(path, error);

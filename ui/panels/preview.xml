@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A deliverable's preview (src/hub/preview.cpp): an HTML report as Markdown, or a CSV / TSV
+  table (a click on a column's header sorts by it; the field filters the rows).
+-->
+<VBox Spacing="8" Slot.Padding="12,6,12,10">
+	<HBox Spacing="8">
+		<TextInput Name="pv.filter" Placeholder="Filter rows…" Slot.Fill="1"/>
+		<Button Name="pv.browser" Style="Flat" Class="active" Tooltip="Open with the system's program (the browser for HTML)">Open in browser</Button>
+		<Button Name="pv.text" Style="Flat" Tooltip="Open the file itself in an editor tab">Open as text</Button>
+		<Button Name="pv.copy" Style="Flat" Tooltip="Copy what is shown (Markdown, or the rows as TSV)">Copy</Button>
+	</HBox>
+	<VBox Name="pv.html" Slot.Fill="1" Visibility="Collapsed"/>
+	<VBox Name="pv.table" Slot.Fill="1" Visibility="Collapsed"/>
+	<Label Name="pv.info" Class="muted" FontSize="12" Wrap="false"/>
+</VBox>
