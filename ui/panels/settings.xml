@@ -117,6 +117,13 @@
 					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
 					<SpinBox Name="set.claude.stall" Width="90"/>
 				</HBox>
+				<Label Class="section">APPROVAL RULES</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Prompts the editor answers by itself ("Always allow…" on a prompt adds a rule). git reset --hard, push --force and the like always ask.</Label>
+				<ListView Name="set.rules" Height="120"/>
+				<HBox Spacing="8">
+					<Label Name="set.rules.count" Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+					<Button Name="set.rules.remove" Style="Flat">Remove rule</Button>
+				</HBox>
 				<HBox Spacing="8">
 					<Label Name="set.claude.state" Slot.VAlign="Center" Slot.Fill="1">Integration: …</Label>
 					<Button Name="set.claude.install" Style="Flat">Install / Update</Button>

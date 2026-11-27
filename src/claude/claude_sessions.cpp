@@ -91,6 +91,7 @@ ClaudeSessions::~ClaudeSessions() = default;
 void ClaudeSessions::init() {
 	dir_ = files::config_dir() / "claude";
 	records_ = claude::load_records(dir_ / "sessions.tsv");
+	approvals_ = std::make_unique<claude::Approvals>(app_);
 	build_panel();
 
 	auto& c = app_.commands();
@@ -154,7 +155,8 @@ void ClaudeSessions::init() {
 			for (size_t i = 0; i < conv.size(); ++i) {
 				const claude::Block& b = conv.blocks()[i];
 				if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) {
-					(*it)->session().answer(i, a);
+					if (a == claude::Block::Answer::AlwaysAllowed) always_allow((*it)->key(), i);
+					else (*it)->session().answer(i, a);
 					return;
 				}
 			}
@@ -291,6 +293,17 @@ SessionRecord* ClaudeSessions::selected() {
 
 void ClaudeSessions::save() const { claude::save_records(dir_ / "sessions.tsv", records_); }
 
+void ClaudeSessions::always_allow(const std::string& key, size_t block) {
+	claude::AgentView* v = view_of(key);
+	if (!v || !approvals_) return;
+	std::weak_ptr<bool> alive = alive_;
+	approvals_->open_editor(v->session(), block, [this, alive, key, block](bool allowed) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		if (claude::AgentView* view = view_of(key)) view->session().answer(block, allowed ? claude::Block::Answer::Allowed : claude::Block::Answer::Denied);
+	});
+}
+
 claude::AgentView* ClaudeSessions::view_of(const std::string& key) {
 	for (auto& v : views_) {
 		if (v->key() == key) return v.get();
@@ -385,6 +398,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	};
 	host.save_clip = [this](const std::string& key, int block, const std::string& text) { save_clip(key, block, text); };
 	host.show_clips = [this](const std::string& key) { show_clips(key); };
+	host.always_allow = [this](const std::string& key, size_t block) { always_allow(key, block); };
 	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
 	if (zen_) views_.back()->set_zen(true);
 	claude::AgentView* v = views_.back().get();

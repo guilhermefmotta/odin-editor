@@ -1,0 +1,163 @@
+// Approval rules, the "Waiting for you" inbox and routines: the logic (no window, no process).
+#include "claude/approval_rules.hpp"
+#include "core/files.hpp"
+#include "core/json.hpp"
+
+#include <cstdio>
+#include <filesystem>
+#include <string>
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(condition)                                                    \
+	do {                                                                    \
+		++g_checks;                                                         \
+		if (!(condition)) {                                                 \
+			++g_failures;                                                   \
+			std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+		}                                                                   \
+	} while (0)
+
+namespace fs = std::filesystem;
+using namespace ed;
+using namespace ed::claude;
+
+fs::path temp_dir(const char* name) {
+	const fs::path dir = fs::temp_directory_path() / (std::string("ce-auto-") + name);
+	std::error_code ec;
+	fs::remove_all(dir, ec);
+	fs::create_directories(dir, ec);
+	return dir;
+}
+
+Json bash(const char* command) { return Json::object({ { "command", command } }); }
+
+void test_rules() {
+	std::string tool, spec;
+	CHECK(parse_rule("Bash(go test:*)", tool, spec) && tool == "Bash" && spec == "go test:*");
+	CHECK(parse_rule("Edit", tool, spec) && tool == "Edit" && spec.empty());
+	CHECK(!parse_rule("not a rule)", tool, spec));
+	CHECK(!parse_rule("", tool, spec));
+
+	CHECK(spec_matches("Bash", "go test:*", bash("go test ./..."), {}));
+	CHECK(spec_matches("Bash", "go test:*", bash("go test"), {}));
+	CHECK(!spec_matches("Bash", "go test:*", bash("go testx"), {}));
+	CHECK(spec_matches("Bash", "go test:*", bash("cd svc && go test ./... -run X"), {}));
+	CHECK(!spec_matches("Bash", "go test:*", bash("go test ./... && rm -rf build"), {}));
+	CHECK(spec_matches("Bash", "npm run build", bash("npm run build"), {}));
+	CHECK(!spec_matches("Bash", "npm run build", bash("npm run build -- --watch"), {}));
+	CHECK(spec_matches("Bash", "mvn * verify", bash("mvn -q verify"), {}));
+	CHECK(spec_matches("WebFetch", "domain:example.com", Json::object({ { "url", "https://docs.example.com/x" } }), {}));
+	CHECK(!spec_matches("WebFetch", "domain:example.com", Json::object({ { "url", "https://example.org/" } }), {}));
+	const fs::path root = "/w/proj";
+	CHECK(spec_matches("Edit", "src/**", Json::object({ { "file_path", "/w/proj/src/a/b.go" } }), root));
+	CHECK(!spec_matches("Edit", "src/**", Json::object({ { "file_path", "/w/proj/docs/a.md" } }), root));
+	CHECK(spec_matches("Edit", "src/*.go", Json::object({ { "file_path", "/w/proj/src/main.go" } }), root));
+	CHECK(!spec_matches("Edit", "src/*.go", Json::object({ { "file_path", "/w/proj/src/x/main.go" } }), root));
+
+	const auto parts = command_parts("cd a && go test './x;y' | tee out; echo \"a && b\"");
+	CHECK(parts.size() == 4);
+	CHECK(parts.size() > 1 && parts[1] == "go test './x;y'");
+
+	// the user's workflow: never allowed by a rule
+	CHECK(dangerous_command("git reset --hard HEAD~1"));
+	CHECK(dangerous_command("git push --force origin main"));
+	CHECK(dangerous_command("git push -f"));
+	CHECK(dangerous_command("git push --force-with-lease"));
+	CHECK(dangerous_command("git push origin --delete feature/x"));
+	CHECK(dangerous_command("git clean -fdx"));
+	CHECK(dangerous_command("git branch -D old"));
+	CHECK(dangerous_command("git checkout -- ."));
+	CHECK(dangerous_command("rm -rf /"));
+	CHECK(dangerous_command("sudo make install"));
+	CHECK(!dangerous_command("git push"));
+	CHECK(!dangerous_command("git push -u origin feature/x"));
+	CHECK(!dangerous_command("git status"));
+	CHECK(!dangerous_command("rm -rf build"));
+
+	std::vector<ApprovalRule> rules;
+	ApprovalRule allow_git;
+	allow_git.tool = "Bash";
+	allow_git.spec = "git:*";
+	rules.push_back(allow_git);
+	ApprovalAsk ask;
+	ask.tool = "Bash";
+	ask.cwd = "/w/proj";
+	ask.input = bash("git status");
+	CHECK(decide(rules, ask) == ApprovalRule::Decision::Allow);
+	ask.input = bash("git push --force");
+	CHECK(!decide(rules, ask).has_value()); // a rule never allows it: the user is asked
+	ApprovalRule deny;
+	deny.tool = "Bash";
+	deny.spec = "git commit:*";
+	deny.decision = ApprovalRule::Decision::Deny;
+	rules.push_back(deny);
+	ask.input = bash("git commit -m x");
+	CHECK(decide(rules, ask) == ApprovalRule::Decision::Deny); // a deny wins
+	// project and teammate conditions
+	ApprovalRule scoped;
+	scoped.tool = "Edit";
+	scoped.project = "/w/proj";
+	scoped.teammate = "fixo";
+	ApprovalAsk edit;
+	edit.tool = "Edit";
+	edit.cwd = "/w/proj/svc";
+	edit.teammate = "Fixo";
+	edit.input = Json::object({ { "file_path", "/w/proj/svc/a.go" } });
+	CHECK(rule_matches(scoped, edit));
+	edit.teammate = "revi";
+	CHECK(!rule_matches(scoped, edit));
+	edit.teammate = "fixo";
+	edit.cwd = "/w/other";
+	CHECK(!rule_matches(scoped, edit));
+	ApprovalAsk question;
+	question.tool = "AskUserQuestion";
+	ApprovalRule any;
+	any.tool = "AskUserQuestion";
+	CHECK(!decide({ any }, question).has_value());
+
+	CHECK(suggest_rule("Bash", bash("cd svc && go test ./... -run X"), {}) == "Bash(go test:*)");
+	CHECK(suggest_rule("Bash", bash("npm run build -- --prod"), {}) == "Bash(npm run build:*)");
+	CHECK(suggest_rule("Bash", bash("./mvnw -q verify"), {}) == "Bash(./mvnw:*)");
+	CHECK(suggest_rule("Edit", Json::object({ { "file_path", "/w/proj/src/app/main.go" } }), "/w/proj") == "Edit(src/app/**)");
+	CHECK(suggest_rule("WebFetch", Json::object({ { "url", "https://pkg.go.dev/fmt" } }), {}) == "WebFetch(domain:pkg.go.dev)");
+
+	// saved and read back
+	const fs::path dir = temp_dir("rules");
+	CHECK(save_rules(dir / "approval-rules.json", rules));
+	const auto back = load_rules(dir / "approval-rules.json");
+	CHECK(back.size() == 2);
+	CHECK(back.size() == 2 && back[1].decision == ApprovalRule::Decision::Deny && back[1].text() == "Bash(git commit:*)");
+
+	// Claude Code's project file: merged, other keys kept, a backup
+	const fs::path proj = dir / "proj";
+	fs::create_directories(proj / ".claude");
+	files::write(proj / ".claude" / "settings.local.json", R"J({"model":"opus","permissions":{"allow":["Bash(ls:*)"],"deny":["Read(.env)"]}})J");
+	std::string error;
+	CHECK(add_local_allow(proj, "Bash(go test:*)", error));
+	CHECK(add_local_allow(proj, "Bash(go test:*)", error)); // once
+	std::string text;
+	files::read(proj / ".claude" / "settings.local.json", text);
+	const auto json = Json::parse(text);
+	CHECK(json && (*json)["model"].as_string() == "opus");
+	CHECK(json && (*json)["permissions"]["allow"].size() == 2);
+	CHECK(json && (*json)["permissions"]["deny"].size() == 1);
+	CHECK(fs::exists(proj / ".claude" / "settings.local.json.bak"));
+	files::write(proj / ".claude" / "settings.local.json", "{ broken");
+	CHECK(!add_local_allow(proj, "Bash(x:*)", error));
+	files::read(proj / ".claude" / "settings.local.json", text);
+	CHECK(text == "{ broken"); // left alone
+	CHECK(add_local_allow(dir / "fresh", "Edit", error));
+	CHECK(fs::exists(dir / "fresh" / ".claude" / "settings.local.json"));
+}
+
+} // namespace
+
+int main() {
+	test_rules();
+	std::printf("%d checks, %d failures\n", g_checks, g_failures);
+	return g_failures == 0 ? 0 : 1;
+}

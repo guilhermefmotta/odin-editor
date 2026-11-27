@@ -55,6 +55,8 @@ public:
 		// files Claude asked to review (mark_for_review): absolute path, note; and one reviewed
 		std::function<std::vector<std::pair<std::string, std::string>>(const std::string& key)> review_marks;
 		std::function<void(const std::string& key, const std::string& path)> review_done;
+		// "Always allow…" on a prompt: the rule editor (claude/approvals); unset: Claude Code's "always"
+		std::function<void(const std::string& key, size_t block)> always_allow;
 	};
 
 	// one group per repository / worktree the session touched, and "Outside git"

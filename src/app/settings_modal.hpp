@@ -33,7 +33,7 @@ private:
 	enum Field {
 		kTab2, kTab4, kTab8, kTab, kIndent, kNumbers, kWrap, kFormat, kTrim, kNewline,
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
-		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes,
+		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
 	};
 	struct Binding {
@@ -44,6 +44,7 @@ private:
 	bool build();
 	void fill();             // widgets from the configuration
 	void fill_panels();
+	void fill_rules();
 	void show_panel(int index);
 	void preview_theme(int index);
 	void restore_theme();
@@ -73,7 +74,8 @@ private:
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> modal_;
 	Rid root_ = R_INVALID_ID, sections_ = R_INVALID_ID, pages_ = R_INVALID_ID, themes_ = R_INVALID_ID;
-	Rid preview_ = R_INVALID_ID, bases_ = R_INVALID_ID, panels_ = R_INVALID_ID;
+	Rid preview_ = R_INVALID_ID, bases_ = R_INVALID_ID, panels_ = R_INVALID_ID, rules_ = R_INVALID_ID;
+	std::vector<std::string> rule_ids_;
 	std::deque<Binding> bindings_;
 	bool filling_ = false;          // widgets being set from the configuration: no write back
 	std::vector<std::string> theme_names_;

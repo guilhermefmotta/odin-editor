@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,15 @@ public:
 	double last_event() const { return last_event_; }
 	// the stderr of the process (its last few KB), for errors
 	const std::string& errors() const { return errors_; }
+
+	// The editor's approval rules (claude/approvals): asked when a prompt arrives, before it is
+	// shown; an answer answers it at once (`why` written on its card). Set once by the app.
+	struct AutoAnswer {
+		Block::Answer answer = Block::Answer::Allowed;
+		std::string why; // "rule Bash(go test:*)"
+	};
+	using Approver = std::function<std::optional<AutoAnswer>(const AgentSession& session, const Block& block)>;
+	static void set_approver(Approver approver);
 
 	// UI thread: blocks changed (repaint), the state changed, a turn ended,
 	// a tool wrote files, an approval is waiting

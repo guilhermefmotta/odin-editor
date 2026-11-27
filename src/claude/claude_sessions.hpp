@@ -16,6 +16,7 @@
 
 #include "app/module.hpp"
 #include "claude/agent_view.hpp"
+#include "claude/approvals.hpp"
 #include "claude/build_center.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/clips.hpp"
@@ -193,6 +194,10 @@ public:
 
 private:
 public:
+	// the editor's approval rules (Settings lists them; "Always allow…" adds one)
+	claude::Approvals& approvals() { return *approvals_; }
+	// "Always allow…" on the prompt `block` of session `key`: the rule editor
+	void always_allow(const std::string& key, size_t block);
 	// the session the editor shows (the context's, else the one selected): what the team does now
 	claude::AgentView* focus_view();
 	// told when a session's activity changed (its step, its agents)
@@ -216,6 +221,7 @@ private:
 	std::unique_ptr<claude::BuildCenter> builds_;
 	std::map<std::string, std::unique_ptr<claude::ClipList>> clips_; // per session, loaded on first use
 	std::unique_ptr<claude::ClipsModal> clips_modal_;
+	std::unique_ptr<claude::Approvals> approvals_;
 	// the context's session: the places it touches join the workspace as it works
 	void auto_add_places();
 	std::string context_key_;

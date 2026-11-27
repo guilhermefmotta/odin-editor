@@ -263,7 +263,13 @@ void AgentView::build() {
 	Rslot_set_fill(chat_->widget(), 1.0f);
 	chat_->set_conversation(&session_->conversation());
 	chat_->set_placeholder(std::format("Ask Claude to change something in {}", session_->cwd().filename().string()));
-	chat_->on_answer = [this](size_t block, Block::Answer answer) { session_->answer(block, answer); };
+	chat_->on_answer = [this](size_t block, Block::Answer answer) {
+		if (answer == Block::Answer::AlwaysAllowed && host_.always_allow) {
+			host_.always_allow(key_, block);
+			return;
+		}
+		session_->answer(block, answer);
+	};
 	chat_->on_ask = [this](size_t block) { ask(block); };
 	chat_->on_answer_questions = [this](size_t block, std::vector<std::pair<std::string, std::string>> answers) {
 		const Conversation& c = session_->conversation();

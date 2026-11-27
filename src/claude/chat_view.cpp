@@ -1731,7 +1731,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					Action action;
 					bool primary;
 				};
-				for (const Choice& c : { Choice{ "Allow once", Action::Allow, true }, Choice{ "Always allow", Action::Always, false },
+				for (const Choice& c : { Choice{ "Allow once", Action::Allow, true }, Choice{ "Always allow...", Action::Always, false },
 						 Choice{ "Deny", Action::Deny, false } }) {
 					const float w = advance(ui_font_, font_size_, c.label) + 24.0f;
 					button(bx, by, w, c.label, c.primary);
@@ -1745,7 +1745,9 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					: b.answer == Block::Answer::AlwaysAllowed ? "✓ Always allowed"
 					: b.answer == Block::Answer::Denied ? "✕ Denied" : "· Expired";
 				const Rgba c = ask && b.answer == Block::Answer::Denied ? dim : b.answer == Block::Answer::Denied ? kRed : b.answer == Block::Answer::Expired ? dim : kGreen;
-				draw(ui_font_, font_size_, bx, by + 4.0f, said, c);
+				// answered by one of the editor's rules: which one
+				const std::string shown = !ask && !b.result.empty() ? std::string(b.answer == Block::Answer::Denied ? "✕ Denied" : "✓ Allowed") + " by " + b.result : std::string(said);
+				draw(ui_font_, font_size_, bx, by + 4.0f, shown.c_str(), c);
 			}
 			break;
 		}

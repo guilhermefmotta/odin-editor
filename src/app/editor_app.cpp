@@ -1,4 +1,5 @@
 #include "app/editor_app.hpp"
+#include "claude/approvals.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/question_dialog.hpp"
@@ -275,6 +276,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
 			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
+			else if (command == "rule:save" || command == "rule:cancel") claude::Approvals::test_close(command == "rule:save"); // the rule editor's buttons
 			else if (command.starts_with("ci:")) ci_->open(std::string(command.substr(3))); // Pipelines & MRs: pipelines, mrs, mine, review
 			else if (command.starts_with("cisel:")) ci_->test_select(std::atoi(std::string(command.substr(6)).c_str()));
 			else if (command.starts_with("ciact:")) ci_->test_action(std::string(command.substr(6)));

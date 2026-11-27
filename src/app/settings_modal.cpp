@@ -1,6 +1,7 @@
 #include "app/settings_modal.hpp"
 
 #include "app/editor_app.hpp"
+#include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/power.hpp"
@@ -125,6 +126,11 @@ bool SettingsModal::build() {
 	bind_button("set.claude.uninstall", kClaudeUninstall);
 	bind_button("set.panel.add", kPanelAdd);
 	bind_button("set.panel.remove", kPanelRemove);
+	bind_button("set.rules.remove", kRuleRemove);
+	rules_ = find("set.rules");
+	app_.claude().approvals().on_changed = [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) fill_rules();
+	};
 	bind_button("set.panel.save", kPanelSave);
 	bind_button("set.open.file", kOpenFile);
 
@@ -227,6 +233,7 @@ void SettingsModal::fill() {
 	if (selected >= 0) Rlist_view_set_selected(themes_, selected);
 	if (preview_ != R_INVALID_ID && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(preview_, app_.code_font(), c.font_size);
 	fill_panels();
+	fill_rules();
 	refresh_integration();
 	set_text(find("set.file"), "Saved to " + files::generic(Config::user_file()));
 	// what the workspace's own editor.toml sets wins over the user file
@@ -238,6 +245,21 @@ void SettingsModal::fill() {
 	set_visible(find("set.override"), !overridden.empty());
 	if (!overridden.empty()) set_text(find("set.override"), "This workspace's editor.toml sets " + overridden + ": it wins over the values here.");
 	filling_ = false;
+}
+
+void SettingsModal::fill_rules() {
+	if (rules_ == R_INVALID_ID) return;
+	Rlist_view_clear_items(rules_);
+	rule_ids_.clear();
+	for (const claude::ApprovalRule& r : app_.claude().approvals().rules()) {
+		std::string line = std::format("{}  {}", r.decision == claude::ApprovalRule::Decision::Deny ? "\xE2\x9C\x95 deny " : "\xE2\x9C\x93 allow", r.text());
+		if (!r.project.empty()) line += "  \xC2\xB7 in " + fs::path(r.project).filename().string();
+		else line += "  \xC2\xB7 every project";
+		if (!r.teammate.empty()) line += "  \xC2\xB7 only " + r.teammate;
+		Rlist_view_add_item(rules_, line.c_str());
+		rule_ids_.push_back(r.id);
+	}
+	set_text(find("set.rules.count"), rule_ids_.empty() ? std::string("No rule yet.") : std::format("{} rule{}", rule_ids_.size(), rule_ids_.size() == 1 ? "" : "s"));
 }
 
 void SettingsModal::fill_panels() {
@@ -485,6 +507,12 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		panel_index_ = static_cast<int>(c.panels.size()) - 1;
 		fill_panels();
 		break;
+	case kRuleRemove: {
+		const int at = rules_ != R_INVALID_ID ? Rlist_view_get_selected(rules_) : -1;
+		if (at >= 0 && static_cast<size_t>(at) < rule_ids_.size()) app_.claude().approvals().remove(rule_ids_[static_cast<size_t>(at)]);
+		else app_.status("Select a rule first.");
+		break;
+	}
 	case kPanelRemove:
 		if (panel_index_ >= 0 && panel_index_ < static_cast<int>(c.panels.size())) {
 			c.panels.erase(c.panels.begin() + panel_index_);

@@ -9,6 +9,15 @@
 
 namespace ed::claude {
 
+namespace {
+AgentSession::Approver& approver() {
+	static AgentSession::Approver a;
+	return a;
+}
+} // namespace
+
+void AgentSession::set_approver(Approver a) { approver() = std::move(a); }
+
 AgentSession::AgentSession(std::string key, fs::path cwd, std::string engine)
 	: key_(std::move(key)), engine_id_(engine::Registry::get().engine(engine).id()), cwd_(std::move(cwd)) {}
 
@@ -121,7 +130,20 @@ void AgentSession::handle(const engine::Event& event) {
 		return;
 	}
 	if (event.kind == Kind::ApprovalRequest) {
+		const size_t before = conversation_.size();
 		conversation_.apply(event.json);
+		// a rule of the editor answers it: no prompt
+		if (approver() && conversation_.size() > before) {
+			const size_t index = conversation_.size() - 1;
+			const Block& b = conversation_.blocks()[index];
+			if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending) {
+				if (const auto auto_answer = approver()(*this, b)) {
+					conversation_.block(index).result = auto_answer->why;
+					answer(index, auto_answer->answer);
+					return;
+				}
+			}
+		}
 		set_state(State::Waiting);
 		if (on_approval) on_approval();
 		return;

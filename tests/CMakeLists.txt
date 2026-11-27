@@ -88,6 +88,21 @@ if(MSVC)
 endif()
 add_test(NAME unit_power COMMAND editor_power_tests)
 
+# Approval rules, the inbox and routines (the logic: no window, no process)
+add_executable(editor_automation_tests
+	unit_automation.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_automation_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_automation_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_automation_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_automation COMMAND editor_automation_tests)
+
 # Paste stress test: needs a window and a Vulkan driver, so it is labelled "gpu"
 # (CI runs `ctest -LE gpu`). Locally: ctest -L gpu, or run perf_paste directly.
 add_executable(perf_paste perf_paste.cpp)
