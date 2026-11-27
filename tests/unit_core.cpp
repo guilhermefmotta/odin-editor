@@ -2514,6 +2514,16 @@ void test_builds() {
 	BuildLog copy = c.builds();
 	CHECK(copy.set_output("t2", "[ERROR] /repo/api/X.java:[3,1] boom\n[INFO] BUILD FAILURE\n", false));
 	CHECK(!copy.set_output("t2", "[ERROR] /repo/api/X.java:[3,1] boom\n[INFO] BUILD FAILURE\n", false));
+	// a saved transcript's push (an old timestamp) is history: nothing is watched or surfaced for it;
+	// a live one (no timestamp) is
+	{
+		Conversation h;
+		h.apply_line(R"({"type":"assistant","timestamp":"2026-01-02T10:00:00Z","cwd":"/repo","message":{"content":[{"type":"tool_use","id":"p1","name":"Bash","input":{"command":"git push origin main"}},{"type":"tool_use","id":"d1","name":"Bash","input":{"command":"docker compose up -d"}}]}})");
+		CHECK(h.builds().pipeline_triggers().size() == 1 && h.builds().pipeline_triggers()[0].started == 0.0);
+		CHECK(h.builds().launches().size() == 1 && h.builds().launches()[0].started == 0.0);
+		h.apply_line(R"({"type":"assistant","message":{"content":[{"type":"tool_use","id":"p2","name":"Bash","input":{"command":"git push origin main"}}]}})");
+		CHECK(h.builds().pipeline_triggers().size() == 2 && h.builds().pipeline_triggers()[1].started == g_fake_now);
+	}
 	// a transcript's own folder wins over the session's
 	Conversation t;
 	t.apply_line(R"({"type":"assistant","cwd":"/other","message":{"content":[{"type":"tool_use","id":"t9","name":"Bash","input":{"command":"gradle build"}}]}})");

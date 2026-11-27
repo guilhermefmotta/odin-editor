@@ -12,9 +12,11 @@
 #include "core/ui_kit.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
+#include "features/palette.hpp"
 #include "git/git.hpp"
 #include "team/team.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspace_roots.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -33,6 +35,7 @@ using ci::Status;
 
 constexpr double kMinInterval = 5.0, kMaxInterval = 60.0;
 constexpr double kFindFor = 180.0; // a push without a pipeline after 3 minutes: none comes
+constexpr size_t kLogKeep = 2u << 20; // a job's log kept: its last 2 MB
 constexpr size_t kEnrich = 15;     // MRs whose approvals / threads / pipeline are read for the list
 
 double epoch() {
@@ -123,20 +126,54 @@ std::string git_line(const fs::path& dir, std::initializer_list<std::string> arg
 	return trimmed(r.out);
 }
 
+// the remote's url from a repository's config file ("[remote \"origin\"]" first, else the first one)
+// git's config indents with tabs
+std::string blank_trimmed(std::string_view v) {
+	while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) v.remove_prefix(1);
+	while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.remove_suffix(1);
+	return std::string(v);
+}
+
+std::string remote_url(const fs::path& common_dir) {
+	std::istringstream in(read_file(common_dir / "config"));
+	std::string section, first, origin;
+	for (std::string line; std::getline(in, line);) {
+		const std::string t = blank_trimmed(line);
+		if (t.empty() || t[0] == '#' || t[0] == ';') continue;
+		if (t[0] == '[') {
+			section = t;
+			continue;
+		}
+		if (!section.starts_with("[remote \"")) continue;
+		const size_t eq = t.find('=');
+		if (eq == std::string::npos || blank_trimmed(t.substr(0, eq)) != "url") continue;
+		const std::string url = blank_trimmed(t.substr(eq + 1));
+		if (section == "[remote \"origin\"]" && origin.empty()) origin = url;
+		if (first.empty()) first = url;
+	}
+	return origin.empty() ? first : origin;
+}
+
+// a folder's repository, read from the files git keeps (no git process: ~/dev with 80
+// repositories is 80 reads, not 300 processes). The folder or the nearest one above with .git
 std::optional<CiCenter::Repo> read_repo(const fs::path& dir) {
 	read_hosts();
 	std::error_code error;
 	if (dir.empty() || !fs::is_directory(dir, error)) return std::nullopt;
-	const std::string top = git_line(dir, { "rev-parse", "--show-toplevel" });
-	if (top.empty()) return std::nullopt;
-	CiCenter::Repo r;
-	r.dir = fs::path(top);
-	r.branch = git_line(r.dir, { "rev-parse", "--abbrev-ref", "HEAD" });
-	std::string url = git_line(r.dir, { "remote", "get-url", "origin" });
-	if (url.empty()) {
-		const std::string remotes = git_line(r.dir, { "remote" });
-		if (!remotes.empty()) url = git_line(r.dir, { "remote", "get-url", remotes.substr(0, remotes.find('\n')) });
+	fs::path top = fs::absolute(dir, error);
+	std::optional<GitLocation> where;
+	for (int up = 0; up < 40 && !top.empty(); ++up) {
+		if (fs::exists(top / ".git", error) && (where = git_location(top))) break;
+		const fs::path parent = top.parent_path();
+		if (parent == top) break;
+		top = parent;
 	}
+	if (!where) return std::nullopt;
+	CiCenter::Repo r;
+	r.dir = top;
+	r.branch = where->branch.empty() ? std::string("HEAD") : where->branch;
+	r.worktree = where->worktree;
+	const std::string url = remote_url(where->common_dir);
 	{
 		std::lock_guard lock(g_hosts_mutex);
 		r.remote = ci::parse_remote(url, g_gitlab_hosts, g_github_hosts);
@@ -246,7 +283,8 @@ std::string fetch_log(const CiCenter::Repo& repo, long long job, long long proje
 		const ProcessResult r = cli(repo, { "api", std::format("projects/{}/jobs/{}/trace", project ? std::to_string(project) : repo.remote.encoded(), job) });
 		if (!r.started || r.exit_code != 0) return cli_error(r, repo);
 		ok = true;
-		return ci::clean_trace(r.out);
+		// a long job's trace is many megabytes: its last 2 MB are what is shown and parsed
+		return ci::clean_trace(r.out.size() > kLogKeep ? std::string_view(r.out).substr(r.out.size() - kLogKeep) : std::string_view(r.out));
 	}
 	std::vector<std::string> args{ "run", "view", "--job", std::to_string(job), "--log" };
 	for (std::string& a : gh_repo(repo)) args.push_back(std::move(a));
@@ -278,6 +316,7 @@ std::string fetch_log(const CiCenter::Repo& repo, long long job, long long proje
 		out.append(line);
 		out += '\n';
 	}
+	if (out.size() > kLogKeep) out.erase(0, out.size() - kLogKeep);
 	return claude::strip_ansi(out);
 }
 
@@ -477,26 +516,44 @@ void CiCenter::discover(std::function<void()> then) {
 			discovering_ = false;
 			const std::string was = repo() ? generic(repo()->dir) : std::string();
 			repos_ = std::move(*found);
-			std::stable_sort(repos_.begin(), repos_.end(), [](const Repo& x, const Repo& y) { return (x.remote.forge == Forge::None) < (y.remote.forge == Forge::None); });
-			// the one asked for, else the one shown, else the current root's
+			// the picker's order: the sessions' worktrees, their folders, the recent picks, the rest
+			const std::vector<std::string> recent = recent_repos();
+			for (Repo& r : repos_) {
+				const std::string d = generic(r.dir);
+				for (const fs::path& c : app_.workspace().claude_roots()) {
+					const std::string cd = generic(c);
+					if (cd == d || cd.starts_with(d + "/")) r.pin = std::min(r.pin, r.worktree ? 0 : 1);
+				}
+				for (const Watch& w : watches_) {
+					if (generic(w.repo.dir) == d) r.pin = std::min(r.pin, 1);
+				}
+				if (std::find(recent.begin(), recent.end(), d) != recent.end()) r.pin = std::min(r.pin, 2);
+			}
+			std::stable_sort(repos_.begin(), repos_.end(), [&](const Repo& x, const Repo& y) {
+				if (x.pin != y.pin) return x.pin < y.pin;
+				if (x.pin == 2) {
+					return std::find(recent.begin(), recent.end(), generic(x.dir)) < std::find(recent.begin(), recent.end(), generic(y.dir));
+				}
+				if ((x.remote.forge == Forge::None) != (y.remote.forge == Forge::None)) return y.remote.forge == Forge::None;
+				return lower(x.name) < lower(y.name);
+			});
+			// the one asked for, else the one shown, else the last one picked here, else the current root's
 			std::string want = !preferred_repo_.empty() ? preferred_repo_ : was;
+			if (want.empty() && !recent.empty()) want = recent.front();
 			if (want.empty()) want = generic(app_.workspace().current_root());
-			repo_index_ = 0;
+			repo_index_ = repos_.size();
 			for (size_t i = 0; i < repos_.size(); ++i) {
 				const std::string d = generic(repos_[i].dir);
 				if (d == want || (want.size() > d.size() && want.starts_with(d + "/"))) repo_index_ = i;
 			}
+			const bool chosen = repo_index_ < repos_.size();
+			if (!chosen) repo_index_ = 0;
 			preferred_repo_.clear();
-			if (repo_combo_ != R_INVALID_ID) {
-				Rcombo_box_clear_items(repo_combo_);
-				for (const Repo& r : repos_) {
-					std::string label = r.name;
-					if (r.remote.forge == Forge::GitLab) label += "  \xC2\xB7 GitLab";
-					else if (r.remote.forge == Forge::GitHub) label += "  \xC2\xB7 GitHub";
-					else label += "  \xC2\xB7 no GitLab / GitHub remote";
-					Rcombo_box_add_item(repo_combo_, label.c_str());
-				}
-				if (!repos_.empty()) Rcombo_box_set_selected(repo_combo_, static_cast<int>(repo_index_));
+			show_repo_name();
+			// a folder above the repositories (~/dev): nothing is "the" repository, the list says which
+			if (repo_picking_ || (!chosen && repos_.size() > 1 && modal_ && modal_->visible())) {
+				show_repo_pick(true);
+				fill_repo_list();
 			}
 			auto waiting = std::move(after_discover_);
 			after_discover_.clear();
@@ -532,8 +589,7 @@ void CiCenter::select_repo(size_t index) {
 	workflows_.clear();
 	log_job_ = 0;
 	log_text_.clear();
-	const Repo& r = repos_[index];
-	set_text(branch_, r.branch.empty() ? std::string() : std::format("\xE2\x8E\x87 {}", r.branch));
+	show_repo_name();
 	if (view_ == View::Pipelines) load_pipelines();
 	else load_mrs();
 }
@@ -582,7 +638,7 @@ void CiCenter::load_pipelines() {
 	const Repo copy = *r;
 	const uint64_t generation = ++tree_generation_;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, copy, generation] {
+	run_async_slow([this, alive, copy, generation] {
 		std::string error;
 		auto list = std::make_shared<std::vector<Node>>(fetch_pipelines(copy, copy.branch == "HEAD" ? std::string() : copy.branch, {}, error));
 		if (list->empty() && error.empty() && copy.branch != "HEAD") {
@@ -650,7 +706,7 @@ void CiCenter::load_tree(bool quiet) {
 	const long long id = shown_pipeline_;
 	const uint64_t generation = tree_generation_;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, copy, id, generation] {
+	run_async_slow([this, alive, copy, id, generation] {
 		std::string error;
 		auto tree = std::make_shared<std::optional<Node>>(fetch_tree(copy, id, 0, error));
 		post_ui([this, alive, tree, error, id, generation] {
@@ -768,7 +824,7 @@ std::string CiCenter::node_text(const Row& r) const {
 
 const char* CiCenter::item_text(Rid list, int index, void* user_data) {
 	auto* self = static_cast<CiCenter*>(user_data);
-	const std::vector<std::string>& texts = list == self->mr_list_ ? self->mr_texts_ : self->texts_;
+	const std::vector<std::string>& texts = list == self->mr_list_ ? self->mr_texts_ : list == self->repo_list_ ? self->repo_texts_ : self->texts_;
 	if (index < 0 || static_cast<size_t>(index) >= texts.size()) return "";
 	return texts[static_cast<size_t>(index)].c_str();
 }
@@ -846,7 +902,7 @@ void CiCenter::load_log(const Node& job, bool quiet) {
 	const long long id = job.id, project = job.project;
 	const bool running = ci::active(job.status);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, copy, id, project] {
+	run_async_slow([this, alive, copy, id, project] {
 		bool ok = false;
 		auto text = std::make_shared<std::string>(fetch_log(copy, id, project, ok));
 		post_ui([this, alive, text, id, ok] {
@@ -1019,7 +1075,7 @@ void CiCenter::poll() {
 		const double since = w.since;
 		std::weak_ptr<bool> alive = alive_;
 		const std::string key = generic(target.dir) + "\x01" + ref + "\x01" + std::to_string(pipeline);
-		run_async([this, alive, target, ref, workflow, pipeline, since, key] {
+		run_async_slow([this, alive, target, ref, workflow, pipeline, since, key] {
 			std::string error;
 			long long id = pipeline;
 			if (id == 0) {
@@ -1053,11 +1109,11 @@ void CiCenter::poll() {
 					const std::string text = ci::tree_text(**tree);
 					w.interval = text == w.last ? std::min(kMaxInterval, w.interval * 1.6) : kMinInterval;
 					w.last = text;
-					w.tree = std::move(**tree);
+					w.tree = std::make_shared<const Node>(std::move(**tree));
 					w.has_tree = true;
 					w.next = now + w.interval;
-					if (ci::active(w.tree.status)) w.seen_active = true;
-					else if (ci::terminal(w.tree.status)) {
+					if (ci::active(w.tree->status)) w.seen_active = true;
+					else if (ci::terminal(w.tree->status)) {
 						// told when it ran while watched, or when it is a new one (created after the command):
 						// a retried pipeline that has not restarted yet looks finished
 						if (w.seen_active || w.since > 0.0) finished(w);
@@ -1067,7 +1123,7 @@ void CiCenter::poll() {
 					// the modal shows it: its tree follows
 					if (modal_ && modal_->visible() && view_ == View::Pipelines && repo() && generic(repo()->dir) == generic(w.repo.dir) && shown_pipeline_ == w.pipeline) {
 						if (!tree_loading_) {
-							tree_ = w.tree;
+							tree_ = *w.tree;
 							has_tree_ = true;
 							refresh_tree_rows();
 							show_selected_node(false);
@@ -1091,7 +1147,7 @@ void CiCenter::poll() {
 void CiCenter::finished(Watch& w) {
 	if (w.done) return;
 	w.done = true;
-	const Node& p = w.tree;
+	const Node& p = *w.tree;
 	const bool failed = p.status == Status::Failed;
 	std::string verdict = ci::verdict(p);
 	status_text_ = std::format("{} {}", w.repo.name, verdict);
@@ -1111,7 +1167,7 @@ void CiCenter::finished(Watch& w) {
 	else app_.toast().show(kind, text, "Open", go, failed ? 12.0 : 7.0);
 	if (!Rwindow_is_active(app_.window())) {
 		const auto argv = claude::notify_argv(std::format("{} {} \xC2\xB7 {}", w.emoji, who, w.repo.name), verdict, w.png);
-		run_async([argv] { Process::run(argv, {}); });
+		run_async_slow([argv] { Process::run(argv, {}); });
 	}
 	update_status();
 }
@@ -1250,11 +1306,11 @@ void CiCenter::update_links(const Watch& w) {
 		c.emoji = w.emoji;
 		c.waiting = !w.has_tree;
 		if (w.has_tree) {
-			c.g = ci::glance(w.tree);
+			c.g = ci::glance(*w.tree);
 			r.tree = w.tree;
 			r.has_tree = true;
 		}
-		c.done = w.done || (w.has_tree && ci::terminal(w.tree.status));
+		c.done = w.done || (w.has_tree && ci::terminal(w.tree->status));
 		if (r.has_card && r.card.g.id == c.g.id) c.errors = r.card.errors;
 		const bool ended = c.done && !(r.has_card && r.card.done);
 		r.card = std::move(c);
@@ -1266,14 +1322,14 @@ void CiCenter::update_links(const Watch& w) {
 
 void CiCenter::fetch_errors(LinkRec& r) {
 	if (r.errors_asked || !r.has_tree) return;
-	const auto failed = ci::failed_jobs(r.tree);
+	const auto failed = ci::failed_jobs(*r.tree);
 	if (failed.empty() || !failed.front()->id) return;
 	r.errors_asked = true;
 	const Repo repo = r.repo;
 	const long long job = failed.front()->id, project = failed.front()->project, pipeline = r.card.g.id;
 	const std::string key = r.key;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, repo, job, project, pipeline, key] {
+	run_async_slow([this, alive, repo, job, project, pipeline, key] {
 		bool ok = false;
 		const std::string log = fetch_log(repo, job, project, ok);
 		auto errors = std::make_shared<std::vector<std::string>>();
@@ -1347,15 +1403,15 @@ void CiCenter::card_action(const std::string& key, const std::string& what) {
 		return;
 	}
 	if (what == "send" && rec->has_tree) {
-		const auto failed = ci::failed_jobs(rec->tree);
+		const auto failed = ci::failed_jobs(*rec->tree);
 		if (failed.empty()) return;
 		const Node job = *failed.front();
-		const Node head = rec->tree;
+		const Node head = *rec->tree;
 		const Repo repo = rec->repo;
 		const std::vector<std::string> errors = c->errors;
 		std::weak_ptr<bool> alive = alive_;
 		app_.status("Reading the log of {}\xE2\x80\xA6", job.name);
-		run_async([this, alive, job, head, repo, errors] {
+		run_async_slow([this, alive, job, head, repo, errors] {
 			bool ok = false;
 			auto log = std::make_shared<std::string>(fetch_log(repo, job.id, job.project, ok));
 			post_ui([this, alive, job, head, repo, errors, log, ok] {
@@ -1439,8 +1495,8 @@ void CiCenter::update_status() {
 	if (running) {
 		if (n > 1) text = std::format("\xE2\x97\x90 {} pipelines", n);
 		else if (running->has_tree) {
-			text = std::format("\xE2\x97\x90 {} #{}", running->repo.name, running->tree.id);
-			if (const std::string d = ci::duration_text(running->tree.duration); !d.empty()) text += " \xC2\xB7 " + d;
+			text = std::format("\xE2\x97\x90 {} #{}", running->repo.name, running->tree->id);
+			if (const std::string d = ci::duration_text(running->tree->duration); !d.empty()) text += " \xC2\xB7 " + d;
 		} else text = std::format("\xE2\x97\x8B {}: waiting for its pipeline", running->repo.name);
 	} else text = status_text_;
 	Rbutton_set_text(status_, text.c_str());
@@ -1456,7 +1512,7 @@ void CiCenter::update_status() {
 void CiCenter::run_cli(const Repo& repo, std::vector<std::string> args, const std::string& what, std::function<void(bool ok, const std::string& out)> then) {
 	app_.status("{}\xE2\x80\xA6", what);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, repo, args = std::move(args), what, then = std::move(then)]() mutable {
+	run_async_slow([this, alive, repo, args = std::move(args), what, then = std::move(then)]() mutable {
 		const ProcessResult r = cli(repo, std::move(args));
 		const bool ok = r.started && r.exit_code == 0;
 		std::string out = ok ? r.out + r.err : cli_error(r, repo);
@@ -1485,7 +1541,7 @@ void CiCenter::run_pipeline_form() {
 		Rcombo_box_set_selected(form_workflow_, 0);
 		const Repo copy = *r;
 		std::weak_ptr<bool> alive = alive_;
-		run_async([this, alive, copy] {
+		run_async_slow([this, alive, copy] {
 			auto list = std::make_shared<std::vector<std::string>>(fetch_workflows(copy));
 			post_ui([this, alive, list] {
 				const auto a = alive.lock();
@@ -1703,7 +1759,7 @@ void CiCenter::load_mrs() {
 	const std::string scope = view_ == View::Mine ? "mine" : view_ == View::Review ? "review" : "repo";
 	const uint64_t generation = ++mr_generation_;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, copy, scope, generation] {
+	run_async_slow([this, alive, copy, scope, generation] {
 		std::string error;
 		auto list = std::make_shared<std::vector<ci::MergeRequest>>(fetch_mrs(copy, scope, error));
 		auto branch_mr = std::make_shared<ci::MergeRequest>();
@@ -1741,7 +1797,7 @@ void CiCenter::enrich(size_t index, uint64_t generation) {
 	const Repo copy = *r;
 	auto mr = std::make_shared<ci::MergeRequest>(mrs_[index]);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, copy, mr, index, generation] {
+	run_async_slow([this, alive, copy, mr, index, generation] {
 		std::string error;
 		const bool ok = fetch_mr_detail(copy, *mr, error);
 		post_ui([this, alive, mr, index, generation, ok] {
@@ -1950,7 +2006,9 @@ bool CiCenter::build_modal() {
 	Rwidget_add_child(modal_->content(), root_);
 	Rslot_set_fill(root_, 1.0f);
 	auto w = [this](const char* name) { return find_widget(root_, name); };
-	repo_combo_ = w("ci.repo");
+	repo_filter_ = w("ci.repo.filter");
+	repo_pick_ = w("ci.repo.pick");
+	repo_list_ = w("ci.repo.list");
 	branch_ = w("ci.branch");
 	tab_pipes_ = w("ci.tab.pipes");
 	tab_mrs_ = w("ci.tab.mrs");
@@ -2024,7 +2082,10 @@ bool CiCenter::build_modal() {
 	Rlist_view_set_selection_changed_callback(mr_list_, &CiCenter::on_mr_selected, this);
 	Rlist_view_set_selection_changed_callback(mr_threads_, &CiCenter::on_thread_selected, this);
 	Rlist_view_set_activated_callback(mr_threads_, &CiCenter::on_thread_activated, this);
-	Rcombo_box_set_changed_callback(repo_combo_, &CiCenter::on_repo_changed, this);
+	Rlist_view_set_virtual_items(repo_list_, 0, &CiCenter::item_text, this);
+	Rlist_view_set_activated_callback(repo_list_, &CiCenter::on_repo_activated, this);
+	Rwidget_set_event_callback(repo_filter_, &CiCenter::on_repo_filter_event, this);
+	Rtext_input_set_changed_callback(repo_filter_, &CiCenter::on_repo_filter_changed, this);
 	Rtext_input_set_changed_callback(mr_filter_input_, &CiCenter::on_filter, this);
 	for (const Rid b : { tab_pipes_, tab_mrs_, tab_mine_, tab_review_, refresh_, run_, again_, retry_failed_, cancel_, open_, copy_, job_retry_, job_play_, job_send_,
 			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_create_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_ }) {
@@ -2043,10 +2104,13 @@ bool CiCenter::build_modal() {
 			Rcombo_box_add_item(agent_combo_, std::format("{} {}{}", t.emoji, t.name, t.role.empty() ? std::string() : " \xC2\xB7 " + t.role).c_str());
 		}
 		Rcombo_box_set_selected(agent_combo_, 0);
+		// Mod+Alt+I: straight into the repository filter (typing finds one)
+		Rwidget_focus(repo_filter_);
 		schedule_poll();
 	};
 	modal_->on_close = [this] {
 		log_timer_.cancel();
+		show_repo_pick(false);
 		schedule_poll();
 	};
 	return true;
@@ -2071,8 +2135,9 @@ void CiCenter::open(const std::string& view) {
 	else show_mr_list();
 	// the repositories read again each time (worktrees come and go); then what the view shows
 	discover([this] {
-		const Repo* r = repo();
-		set_text(branch_, r && !r->branch.empty() ? std::format("\xE2\x8E\x87 {}", r->branch) : std::string());
+		show_repo_name();
+		// none picked yet (a folder above the repositories): the list waits for a choice
+		if (repo_picking_) return;
 		if (view_ == View::Pipelines) load_pipelines();
 		else load_mrs();
 	});
@@ -2198,7 +2263,7 @@ void CiCenter::test_action(const std::string& what) {
 		if (!r || r->remote.forge == Forge::None) return;
 		const Repo copy = *r;
 		std::weak_ptr<bool> alive = alive_;
-		run_async([this, alive, copy] {
+		run_async_slow([this, alive, copy] {
 			const std::string target = guess_target(copy.dir);
 			const std::string subject = git_line(copy.dir, { "log", "-1", "--format=%s" });
 			const bool pushed = !git_line(copy.dir, { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}" }).empty();
@@ -2254,7 +2319,7 @@ void CiCenter::test_action(const std::string& what) {
 		}
 		shown_pipeline_ = mr->pipeline_id;
 		selected_path_.clear();
-		if (repo_combo_ != R_INVALID_ID) Rcombo_box_set_selected(repo_combo_, static_cast<int>(repo_index_));
+		show_repo_name();
 		view_ = View::Pipelines;
 		set_view(View::Pipelines);
 	} else if (what == "mr.resolve") {
@@ -2273,7 +2338,7 @@ void CiCenter::test_action(const std::string& what) {
 		const fs::path dir = local->dir;
 		std::weak_ptr<bool> alive = alive_;
 		app_.status("Merging origin/{} into {}\xE2\x80\xA6", target, mr->source);
-		run_async([this, alive, dir, target] {
+		run_async_slow([this, alive, dir, target] {
 			const ProcessResult f = Process::run({ "git", "-C", dir.string(), "fetch", "origin", target }, dir);
 			ProcessResult m;
 			if (f.started && f.exit_code == 0) m = Process::run({ "git", "-C", dir.string(), "merge", "--no-edit", "origin/" + target }, dir);
@@ -2379,13 +2444,6 @@ void CiCenter::on_thread_activated(Rid, int, void* user_data) {
 	post_ui([self] { self->open_thread_file(); });
 }
 
-void CiCenter::on_repo_changed(Rid, int index, void* user_data) {
-	auto* self = static_cast<CiCenter*>(user_data);
-	post_ui([self, index] {
-		if (index >= 0 && static_cast<size_t>(index) != self->repo_index_) self->select_repo(static_cast<size_t>(index));
-	});
-}
-
 void CiCenter::on_filter(Rid, const char* text, void* user_data) {
 	auto* self = static_cast<CiCenter*>(user_data);
 	self->mr_filter_ = text ? text : "";
@@ -2395,6 +2453,170 @@ void CiCenter::on_filter(Rid, const char* text, void* user_data) {
 // ---------------------------------------------------------------------------
 //  Folds kept
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+//  The repository picker
+// ---------------------------------------------------------------------------
+
+std::string CiCenter::workspace_key() const { return generic(app_.workspace().current_root()); }
+
+std::vector<std::string> CiCenter::recent_repos() const {
+	std::vector<std::string> out;
+	const auto j = Json::parse(read_file(files::config_dir() / "ci-repos.json"));
+	if (!j || !j->is_object()) return out;
+	for (const Json& d : (*j)[workspace_key()].items()) {
+		if (d.is_string()) out.push_back(d.as_string());
+	}
+	return out;
+}
+
+void CiCenter::remember_repo(const Repo& r) {
+	const fs::path file = files::config_dir() / "ci-repos.json";
+	auto j = Json::parse(read_file(file));
+	Json all = j && j->is_object() ? std::move(*j) : Json::object();
+	std::vector<std::string> list = recent_repos();
+	const std::string d = generic(r.dir);
+	std::erase(list, d);
+	list.insert(list.begin(), d);
+	if (list.size() > 12) list.resize(12);
+	Json arr = Json::array();
+	for (const std::string& x : list) arr.push(Json(x));
+	all.set(workspace_key(), std::move(arr));
+	std::error_code error;
+	fs::create_directories(files::config_dir(), error);
+	files::write(file, all.dump());
+}
+
+void CiCenter::show_repo_name() {
+	if (repo_filter_ == R_INVALID_ID) return;
+	const Repo* r = repo();
+	std::string label = r ? r->name : std::string("Repository\xE2\x80\xA6");
+	if (r && r->remote.forge == Forge::None) label += "  \xC2\xB7 no GitLab / GitHub remote";
+	Rtext_input_set_placeholder(repo_filter_, label.c_str());
+	// beside the field (empty while it has the focus): which one, on what branch
+	std::string beside;
+	if (r && !repo_picking_) beside = r->branch.empty() ? r->name : std::format("{}  \xE2\x8E\x87 {}", r->name, r->branch);
+	else if (!r && !repos_.empty()) beside = std::format("{} repositories: type to find one", repos_.size());
+	set_text(branch_, beside);
+}
+
+void CiCenter::show_repo_pick(bool show) {
+	repo_picking_ = show;
+	set_visible(repo_pick_, show);
+	if (!show) show_repo_name();
+	if (!show && repo_filter_ != R_INVALID_ID) {
+		filling_repo_ = true;
+		Rtext_input_set_text(repo_filter_, "");
+		filling_repo_ = false;
+	}
+}
+
+void CiCenter::fill_repo_list() {
+	if (repo_list_ == R_INVALID_ID) return;
+	const char* raw = Rtext_input_get_text(repo_filter_);
+	const std::string query = lower(trimmed(raw ? raw : ""));
+	// '/' in the query: the path counts too (a worktree under ~/worktrees/<project>/...)
+	const bool by_path = query.find('/') != std::string::npos;
+	struct Hit {
+		size_t index;
+		int score;
+	};
+	std::vector<Hit> hits;
+	for (size_t i = 0; i < repos_.size(); ++i) {
+		if (query.empty()) {
+			hits.push_back({ i, 0 });
+			continue;
+		}
+		const std::string name = lower(repos_[i].name);
+		int score = name.find(query) != std::string::npos ? 1000 - static_cast<int>(name.find(query)) : -1;
+		if (score < 0) score = Palette::fuzzy_score(query, name);
+		if (score < 0 && by_path) {
+			const std::string path = lower(generic(repos_[i].dir));
+			score = path.find(query) != std::string::npos ? 500 : Palette::fuzzy_score(query, path);
+		}
+		if (score >= 0) hits.push_back({ i, score - repos_[i].pin * 5 });
+	}
+	if (!query.empty()) std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
+	repo_rows_.clear();
+	repo_texts_.clear();
+	static const char* const kPins[] = { "\xE2\x97\x86 session worktree", "\xE2\x97\x86 session", "recent", "" };
+	for (const Hit& h : hits) {
+		const Repo& r = repos_[h.index];
+		std::string text = r.name;
+		if (!r.branch.empty()) text += "  \xE2\x8E\x87 " + r.branch;
+		if (r.remote.forge == Forge::GitLab) text += "  \xC2\xB7 GitLab";
+		else if (r.remote.forge == Forge::GitHub) text += "  \xC2\xB7 GitHub";
+		if (const char* pin = kPins[std::clamp(r.pin, 0, 3)]; *pin) text += std::string("  \xC2\xB7 ") + pin;
+		repo_rows_.push_back(h.index);
+		repo_texts_.push_back(std::move(text));
+	}
+	Rlist_view_set_virtual_items(repo_list_, static_cast<int>(repo_texts_.size()), &CiCenter::item_text, this);
+	if (!repo_texts_.empty()) {
+		int at = 0;
+		for (size_t i = 0; query.empty() && i < repo_rows_.size(); ++i) {
+			if (repo_rows_[i] == repo_index_) at = static_cast<int>(i);
+		}
+		Rlist_view_set_selected(repo_list_, at);
+		Rlist_view_scroll_to_item(repo_list_, at);
+	}
+}
+
+void CiCenter::move_repo(int delta) {
+	if (!repo_picking_) {
+		show_repo_pick(true);
+		fill_repo_list();
+		return;
+	}
+	const int count = static_cast<int>(repo_rows_.size());
+	if (count == 0) return;
+	const int index = std::clamp(Rlist_view_get_selected(repo_list_) + delta, 0, count - 1);
+	Rlist_view_set_selected(repo_list_, index);
+	Rlist_view_scroll_to_item(repo_list_, index);
+}
+
+void CiCenter::accept_repo() {
+	const int i = Rlist_view_get_selected(repo_list_);
+	if (!repo_picking_ || i < 0 || static_cast<size_t>(i) >= repo_rows_.size()) return;
+	const size_t index = repo_rows_[static_cast<size_t>(i)];
+	show_repo_pick(false);
+	if (index >= repos_.size()) return;
+	remember_repo(repos_[index]);
+	select_repo(index);
+}
+
+int CiCenter::on_repo_filter_event(Rid, const REvent* event, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	if (event->type != R_EVENT_KEY_DOWN) return R_FALSE;
+	switch (event->key) {
+	case R_KEY_UP: self->move_repo(-1); return R_TRUE;
+	case R_KEY_DOWN: self->move_repo(+1); return R_TRUE;
+	case R_KEY_PAGE_UP: self->move_repo(-10); return R_TRUE;
+	case R_KEY_PAGE_DOWN: self->move_repo(+10); return R_TRUE;
+	case R_KEY_ENTER:
+	case R_KEY_KP_ENTER:
+		if (!self->repo_picking_) return R_FALSE;
+		post_ui([self] { self->accept_repo(); });
+		return R_TRUE;
+	case R_KEY_ESCAPE:
+		// the list first; Esc again closes the modal
+		if (!self->repo_picking_) return R_FALSE;
+		self->show_repo_pick(false);
+		return R_TRUE;
+	default: return R_FALSE;
+	}
+}
+
+void CiCenter::on_repo_filter_changed(Rid, const char*, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	if (self->filling_repo_) return;
+	if (!self->repo_picking_) self->show_repo_pick(true);
+	self->fill_repo_list();
+}
+
+void CiCenter::on_repo_activated(Rid, int, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	post_ui([self] { self->accept_repo(); });
+}
 
 void CiCenter::load_folds() {
 	const std::string text = read_file(files::config_dir() / "ci-folds.json");
@@ -2425,7 +2647,7 @@ namespace {
 template <class F>
 void off_ui(std::shared_ptr<bool> alive_owner, F work, std::function<void(std::string, bool)> done) {
 	std::weak_ptr<bool> alive = alive_owner;
-	run_async([alive, work = std::move(work), done = std::move(done)]() mutable {
+	run_async_slow([alive, work = std::move(work), done = std::move(done)]() mutable {
 		bool error = false;
 		std::string text = work(error);
 		post_ui([alive, done = std::move(done), text = std::move(text), error] {

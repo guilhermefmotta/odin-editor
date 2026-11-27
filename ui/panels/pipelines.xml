@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Pipelines & MRs (src/ci/ci_center.cpp), in a modal. The repository / worktree and its branch
-  on top, then Pipelines (the branch's pipelines, the selected one as a tree: Enter folds a
+  Pipelines & MRs (src/ci/ci_center.cpp), in a modal. The repository / worktree (a filter field:
+  typing shows the matching ones below it) and its branch on top, then Pipelines (the branch's pipelines, the selected one as a tree: Enter folds a
   node; the selected job's log with its errors) or Merge requests (a list with badges; the
   selected one's threads and text). "Send to" picks the teammate drafts go to.
 -->
 <VBox Spacing="6" Slot.Padding="12,6,12,10">
 	<HBox Spacing="8">
-		<ComboBox Name="ci.repo" Width="240" Tooltip="Repository / worktree (the workspace's places and the sessions')"/>
+		<TextInput Name="ci.repo.filter" Width="280" Placeholder="Repository…" Tooltip="Type to find a repository / worktree (the session's first, then the recent ones); Up / Down, Enter picks, Esc closes the list"/>
 		<Label Name="ci.branch" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
 		<Button Name="ci.tab.pipes" Style="Flat" Class="active">Pipelines</Button>
 		<Button Name="ci.tab.mrs" Style="Flat" Tooltip="Open merge requests of the repository">MRs</Button>
@@ -15,6 +15,9 @@
 		<Button Name="ci.tab.review" Style="Flat" Tooltip="Open merge requests waiting for your review, every project">To review</Button>
 		<Button Name="ci.refresh" Style="Flat" Tooltip="Read again">↻</Button>
 	</HBox>
+	<VBox Name="ci.repo.pick" Visibility="Collapsed" Height="260">
+		<ListView Name="ci.repo.list" Slot.Fill="1"/>
+	</VBox>
 	<HBox Name="ci.pipes" Spacing="12" Slot.Fill="1">
 		<VBox Spacing="6" Width="430">
 			<HBox Spacing="6">

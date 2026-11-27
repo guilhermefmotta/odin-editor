@@ -2,6 +2,8 @@
 
 #include "ci/ci_model.hpp"
 
+#include <ctime>
+
 #include "claude/activity.hpp"
 #include "run/docker_model.hpp"
 
@@ -494,6 +496,11 @@ bool BuildLog::apply_line(const Json& line, const std::string& parent, const std
 	const std::string& type = line["type"].as_string();
 	if (type == "assistant") {
 		bool changed = false;
+		// a transcript's line from before now (a saved or resumed session's history): what it started
+		// is not started again (no watch, no surfaced containers); a live line has no timestamp
+		const double stamped = ci::iso_seconds(line["timestamp"].as_string());
+		const bool history = stamped > 0.0 && static_cast<double>(std::time(nullptr)) - stamped > 120.0;
+		const double started_at = history ? 0.0 : Activity::now();
 		for (const Json& item : line["message"]["content"].items()) {
 			if (item["type"].as_string() != "tool_use" || item["name"].as_string() != "Bash") continue;
 			const std::string& id = item["id"].as_string();
@@ -503,7 +510,7 @@ bool BuildLog::apply_line(const Json& line, const std::string& parent, const std
 			// docker compose up / docker run / docker start: the containers it starts
 			if (const run::DockerLaunch l = run::docker_launch(command, session_cwd); l.kind != run::DockerCommand::None &&
 				std::none_of(launches_.begin(), launches_.end(), [&](const ContainerLaunch& x) { return x.tool_use_id == id; })) {
-				launches_.push_back({ id, parent, command, l.cwd, Activity::now() });
+				launches_.push_back({ id, parent, command, l.cwd, started_at });
 				if (launches_.size() > 50) launches_.erase(launches_.begin());
 				changed = true;
 			}
@@ -512,7 +519,7 @@ bool BuildLog::apply_line(const Json& line, const std::string& parent, const std
 			const bool starts = ci::trigger_of(command, session_cwd).kind != ci::Trigger::Kind::None;
 			if ((starts || ci::link_of(command, input["description"].as_string(), session_cwd).found) &&
 				std::none_of(triggers_.begin(), triggers_.end(), [&](const PipelineTrigger& x) { return x.tool_use_id == id; })) {
-				triggers_.push_back({ id, parent, command, session_cwd, Activity::now(), input["description"].as_string(), starts });
+				triggers_.push_back({ id, parent, command, session_cwd, started_at, input["description"].as_string(), starts });
 				if (triggers_.size() > 50) triggers_.erase(triggers_.begin());
 				changed = true;
 			}

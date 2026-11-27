@@ -12,8 +12,14 @@ namespace ed {
 // Runs `task` on the UI thread during the next frame. Thread-safe; wakes the loop.
 void post_ui(std::function<void()> task);
 
-// Runs `task` on a worker thread of the Raven job system.
+// Runs `task` on a worker thread of the editor's own pool (not Raven's job system: a frame's
+// parallel paint waits on its jobs by running queued ones, so a blocking task there (git, a CLI,
+// a big read) would run on the UI thread and freeze it). At most a few at once; the rest queue.
 void run_async(std::function<void()> task);
+
+// The same for the slow network CLIs (glab / gh / docker): their own small lane, so a burst of
+// them never holds every worker the editor's file and git work needs.
+void run_async_slow(std::function<void()> task);
 
 // A Raven timer that owns its callback and is destroyed with the object.
 class Timer {

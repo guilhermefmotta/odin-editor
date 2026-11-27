@@ -89,6 +89,8 @@ public:
 		fs::path dir;
 		std::string branch, name;
 		ci::Remote remote;
+		bool worktree = false;
+		int pin = 3; // the picker's order: 0 a session's worktree, 1 a session's folder, 2 recent, 3 the rest
 	};
 
 private:
@@ -102,7 +104,7 @@ private:
 		fs::path png;
 		double interval = 5.0, next = 0.0, found_by = 0.0;
 		std::string last; // the tree's text last time (unchanged: slower)
-		ci::Node tree;
+		std::shared_ptr<const ci::Node> tree; // shared with the cards that wait on it (not copied per card)
 		bool has_tree = false, fetching = false, done = false, seen_active = false;
 	};
 	struct LinkRec {
@@ -114,7 +116,7 @@ private:
 		double at = 0.0;
 		ci::Card card;
 		bool has_card = false;
-		ci::Node tree; // the newest one seen (for "Send to agent")
+		std::shared_ptr<const ci::Node> tree; // the newest one seen (for "Send to agent"): the watch's, shared
 		bool has_tree = false;
 	};
 	struct Row {
@@ -180,7 +182,18 @@ private:
 	static void on_mr_selected(Rid list, int index, void* user_data);
 	static void on_thread_selected(Rid list, int index, void* user_data);
 	static void on_thread_activated(Rid list, int index, void* user_data);
-	static void on_repo_changed(Rid combo, int index, void* user_data);
+	// the repository picker: a filter field, the matching ones in a list under it
+	void fill_repo_list();
+	void show_repo_pick(bool show);
+	void move_repo(int delta);
+	void accept_repo();
+	void show_repo_name();
+	void remember_repo(const Repo& r);
+	std::string workspace_key() const;
+	std::vector<std::string> recent_repos() const; // the last ones picked in this workspace, newest first
+	static int on_repo_filter_event(Rid input, const REvent* event, void* user_data);
+	static void on_repo_filter_changed(Rid input, const char* text, void* user_data);
+	static void on_repo_activated(Rid list, int index, void* user_data);
 	static void on_filter(Rid input, const char* text, void* user_data);
 
 	// repositories
@@ -189,6 +202,9 @@ private:
 	bool discovering_ = false;
 	std::vector<std::function<void()>> after_discover_;
 	std::string preferred_repo_; // the one to select when the list comes
+	std::vector<size_t> repo_rows_; // indexes of repos_ the filter shows
+	std::vector<std::string> repo_texts_;
+	bool repo_picking_ = false, filling_repo_ = false;
 
 	// pipelines of the selected repository's branch, the selected one as a tree
 	std::vector<ci::Node> pipelines_;
@@ -246,7 +262,7 @@ private:
 	// the modal
 	std::unique_ptr<ModalPanel> modal_;
 	Rid root_ = R_INVALID_ID, status_ = R_INVALID_ID;
-	Rid repo_combo_ = R_INVALID_ID, branch_ = R_INVALID_ID, tab_pipes_ = R_INVALID_ID, tab_mrs_ = R_INVALID_ID, tab_mine_ = R_INVALID_ID, tab_review_ = R_INVALID_ID;
+	Rid repo_filter_ = R_INVALID_ID, repo_pick_ = R_INVALID_ID, repo_list_ = R_INVALID_ID, branch_ = R_INVALID_ID, tab_pipes_ = R_INVALID_ID, tab_mrs_ = R_INVALID_ID, tab_mine_ = R_INVALID_ID, tab_review_ = R_INVALID_ID;
 	Rid refresh_ = R_INVALID_ID, pipes_box_ = R_INVALID_ID, mrs_box_ = R_INVALID_ID;
 	Rid pipelines_list_ = R_INVALID_ID, tree_list_ = R_INVALID_ID, title_ = R_INVALID_ID, hint_ = R_INVALID_ID;
 	Rid run_ = R_INVALID_ID, again_ = R_INVALID_ID, retry_failed_ = R_INVALID_ID, cancel_ = R_INVALID_ID, open_ = R_INVALID_ID, copy_ = R_INVALID_ID;

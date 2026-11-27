@@ -1,7 +1,12 @@
 #include "core/raven.hpp"
 
+#include <algorithm>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 namespace ed {
 
@@ -12,6 +17,55 @@ void run_boxed(void* user_data) {
 	(*task)();
 }
 
+// A fixed set of detached threads over a queue. Never destroyed (a worker may still be in a
+// child process at exit; the process ends them).
+class Pool {
+public:
+	explicit Pool(unsigned threads) : threads_(threads) {}
+	void push(std::function<void()> task) {
+		{
+			std::lock_guard lock(mutex_);
+			queue_.push_back(std::move(task));
+			if (started_ < threads_ && idle_ == 0) {
+				++started_;
+				std::thread([this] { work(); }).detach();
+			}
+		}
+		cv_.notify_one();
+	}
+
+private:
+	void work() {
+		for (;;) {
+			std::function<void()> task;
+			{
+				std::unique_lock lock(mutex_);
+				++idle_;
+				cv_.wait(lock, [this] { return !queue_.empty(); });
+				--idle_;
+				task = std::move(queue_.front());
+				queue_.pop_front();
+			}
+			task();
+		}
+	}
+	const unsigned threads_;
+	unsigned started_ = 0, idle_ = 0;
+	std::mutex mutex_;
+	std::condition_variable cv_;
+	std::deque<std::function<void()>> queue_;
+};
+
+Pool& general_pool() {
+	static Pool* pool = new Pool(std::clamp(std::thread::hardware_concurrency(), 4u, 8u));
+	return *pool;
+}
+
+Pool& slow_pool() {
+	static Pool* pool = new Pool(3);
+	return *pool;
+}
+
 } // namespace
 
 void post_ui(std::function<void()> task) {
@@ -19,7 +73,11 @@ void post_ui(std::function<void()> task) {
 }
 
 void run_async(std::function<void()> task) {
-	Rtask_run_async(run_boxed, new std::function<void()>(std::move(task)));
+	if (task) general_pool().push(std::move(task));
+}
+
+void run_async_slow(std::function<void()> task) {
+	if (task) slow_pool().push(std::move(task));
 }
 
 void Timer::start(double seconds, bool repeat, std::function<void()> callback) {
