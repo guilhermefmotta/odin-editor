@@ -131,6 +131,21 @@ private:
 		bool open = false, has_children = false;
 	};
 	enum class View { Pipelines, Mrs, Mine, Review };
+	enum class MrTab { Overview, Threads, Pipelines, Changes };
+	// a pipeline of a list (the project's, an MR's): the repository the CLI runs in (a clone of
+	// that host), its project (0: that repository's), its id
+	struct PipeRef {
+		Repo via;
+		long long project = 0;
+		long long id = 0;
+	};
+	using TreeThen = std::function<void(std::shared_ptr<const ci::Node> tree, const std::string& error)>;
+	struct TreeEntry {
+		std::shared_ptr<const ci::Node> tree;
+		double at = 0.0;
+		bool loading = false;
+		std::vector<TreeThen> waiters;
+	};
 
 	bool build_modal();
 	void discover(std::function<void()> then = {});
@@ -143,6 +158,29 @@ private:
 	bool pipeline_matches(const ci::Node& p) const;
 	void pick_pipeline(long long id);
 	void pipeline_action(int row, const std::string& what);
+	// a click on a row's stage / downstream icon, ▶ or ⋮ (the project's list and an MR's): true when taken
+	bool row_action(RichList& list, const PipeRef& ref, const ci::Node& row, int index, const std::string& what, bool from_mr);
+	// a pipeline's own commands (retry failed, cancel, run again, open, copy), any project
+	void pipe_command(const PipeRef& ref, const ci::Node& head, const std::string& what);
+	// a job's: "play", "retry", "cancel" (asks first)
+	void job_command(const PipeRef& ref, const ci::Node& job, const std::string& ref_name, const std::string& what);
+	void watch_pipeline(const Repo& repo, long long id, const std::string& ref);
+	// the pipelines read in full (stages, jobs, downstream), kept a while: a popover, the tree, ▶
+	std::string tree_key(const PipeRef& ref) const;
+	void with_tree(const PipeRef& ref, bool fresh, TreeThen then);
+	void remember_tree(const PipeRef& ref, const ci::Node& tree);
+	void apply_tree(long long id, const ci::Node& tree);
+	// the popover of a stage (its jobs) / a downstream pipeline (its stages and jobs) under its icon
+	bool build_popover();
+	void open_popover(const PipeRef& ref, std::shared_ptr<const ci::Node> tree, const std::string& path, float x, float y, float h, bool from_mr);
+	void fill_popover();
+	void popover_action(int row, const std::string& what);
+	void close_popover();
+	static void on_popover_closed(Rid content, int result, void* user_data);
+	// a job of the shown pipeline selected in the tree, its log shown (its stage opened)
+	void reveal_job(const std::string& path);
+	void open_menu(std::vector<std::pair<std::string, std::function<void()>>> items, float x, float y);
+	static void on_menu_item(Rid item, void* user_data);
 	void set_scope(const std::string& scope);
 	void toggle_mine();
 	static int on_pipe_filter_event(Rid input, const REvent* event, void* user_data);
@@ -160,6 +198,16 @@ private:
 	void show_thread();
 	// the MR pane: blocks of Markdown, drawn as the chat draws it
 	void show_markdown(const std::vector<std::string>& blocks);
+	RichList::Row mr_row(const ci::MergeRequest& mr, double now) const;
+	void set_mr_tab(MrTab tab);
+	void show_mr_overview(const ci::MergeRequest& mr);
+	void load_mr_pipelines(size_t index);
+	void load_mr_changes(size_t index);
+	void show_mr_pipelines();
+	void show_mr_changes();
+	void open_change(int row);
+	PipeRef mr_ref(const ci::MergeRequest& mr, long long pipeline) const;
+	static void on_change_activated(Rid list, int index, void* user_data);
 	void fill_threads(const ci::MergeRequest& mr);
 	void update_buttons();
 	void update_status();
@@ -275,6 +323,26 @@ private:
 	std::unique_ptr<claude::ChatView> mr_view_;
 	ci::MergeRequest current_mr_; // the MR of the selected repository's branch
 	bool has_current_mr_ = false;
+
+	// pipelines read in full, by tree_key (a few dozen kept)
+	std::map<std::string, TreeEntry> trees_;
+	std::string pending_reveal_; // a job to show once its pipeline's tree comes
+	// the popover
+	Rid pop_root_ = R_INVALID_ID, pop_title_ = R_INVALID_ID, pop_box_ = R_INVALID_ID;
+	std::unique_ptr<RichList> pop_list_;
+	PipeRef pop_ref_;
+	std::shared_ptr<const ci::Node> pop_tree_;
+	std::vector<std::string> pop_stack_;   // the node paths opened (stage, downstream...), the last shown
+	std::vector<std::string> pop_default_; // each row's Enter
+	bool pop_open_ = false, pop_from_mr_ = false;
+	Rid menu_ = R_INVALID_ID;
+	std::vector<std::function<void()>> menu_actions_;
+	// the MR's tabs
+	MrTab mr_tab_ = MrTab::Overview;
+	std::unique_ptr<RichList> mr_rich_, mr_pipes_view_;
+	Rid mr_tab_overview_ = R_INVALID_ID, mr_tab_threads_ = R_INVALID_ID, mr_tab_pipes_ = R_INVALID_ID, mr_tab_changes_ = R_INVALID_ID;
+	Rid mr_threads_pane_ = R_INVALID_ID, mr_pipes_box_ = R_INVALID_ID, mr_changes_pane_ = R_INVALID_ID, mr_changes_ = R_INVALID_ID, mr_text_box_ = R_INVALID_ID;
+	std::vector<std::string> change_texts_;
 
 	// the run form (GitHub: its workflows)
 	std::vector<std::string> workflows_;

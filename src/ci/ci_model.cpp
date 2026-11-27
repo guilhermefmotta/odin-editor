@@ -228,6 +228,19 @@ void walk(const Node& node, const std::function<void(const Node&, int)>& visit, 
 	for (const Node& c : node.children) walk(c, visit, depth + 1);
 }
 
+const Node* walk_find(const Node& root, const std::string& path) {
+	if (path.empty()) return nullptr;
+	if (root.path == path) return &root;
+	for (const Node& c : root.children) {
+		// only down the branch whose path leads there
+		if (c.path == path) return &c;
+		if (!c.path.empty() && path.size() > c.path.size() && path.starts_with(c.path) && path[c.path.size()] == '/') {
+			if (const Node* n = walk_find(c, path)) return n;
+		}
+	}
+	return nullptr;
+}
+
 const Node* find_job(const Node& root, long long id) {
 	if ((root.kind == Node::Kind::Job || root.kind == Node::Kind::Bridge) && root.id == id) return &root;
 	for (const Node& c : root.children) {
@@ -318,57 +331,144 @@ Status group_status(std::string_view group, bool* warnings) {
 
 } // namespace
 
-std::string gl_pipelines_query(std::string_view project_path, int first, std::string_view after, std::string_view scope, std::string_view ref) {
+namespace {
+
+constexpr const char* kPipelineFields = "id iid status ref sha source createdAt startedAt finishedAt duration path "
+	"detailedStatus { group } user { username name } commit { title } "
+	"stages { nodes { name detailedStatus { group } } }";
+constexpr const char* kDownstreamFields = " downstream { nodes { id path detailedStatus { group } project { name fullPath } } }";
+
+std::string pipeline_fields(bool downstream) { return std::string(kPipelineFields) + (downstream ? kDownstreamFields : ""); }
+
+// one pipeline of GraphQL's list (its stages, its downstream pipelines as children of kind Pipeline)
+Node gl_graphql_pipeline(const Json& p, std::string_view web) {
+	Node n;
+	n.kind = Node::Kind::Pipeline;
+	n.id = gid_number(p["id"].as_string());
+	n.name = std::format("#{}", n.id);
+	n.status = group_status(p["detailedStatus"]["group"].as_string(), &n.warnings);
+	if (n.status == Status::Unknown) n.status = status_of(p["status"].as_string());
+	n.ref = p["ref"].as_string();
+	n.sha = p["sha"].as_string();
+	n.source = lower(p["source"].as_string());
+	n.created_at = p["createdAt"].as_string();
+	n.started_at = p["startedAt"].as_string();
+	n.finished_at = p["finishedAt"].as_string();
+	n.user = p["user"]["username"].as_string();
+	n.user_name = p["user"]["name"].as_string();
+	n.title = p["commit"]["title"].as_string();
+	if (const std::string& path = p["path"].as_string(); !path.empty()) n.url = std::string(web) + path;
+	if (p["duration"].is_number()) n.duration = p["duration"].as_number();
+	else if (active(n.status) && !n.started_at.empty()) n.duration = span(n.started_at, {});
+	for (const Json& st : p["stages"]["nodes"].items()) {
+		Node stage;
+		stage.kind = Node::Kind::Stage;
+		stage.name = st["name"].as_string();
+		stage.status = group_status(st["detailedStatus"]["group"].as_string(), &stage.warnings);
+		n.children.push_back(std::move(stage));
+	}
+	for (const Json& d : p["downstream"]["nodes"].items()) {
+		Node down;
+		down.kind = Node::Kind::Pipeline;
+		down.id = gid_number(d["id"].as_string());
+		down.status = group_status(d["detailedStatus"]["group"].as_string(), &down.warnings);
+		down.name = d["project"]["name"].as_string();
+		down.title = d["project"]["fullPath"].as_string();
+		if (down.name.empty()) down.name = std::format("#{}", down.id);
+		if (const std::string& path = d["path"].as_string(); !path.empty()) down.url = std::string(web) + path;
+		n.children.push_back(std::move(down));
+	}
+	return n;
+}
+
+std::string graphql_errors(const Json& j) {
+	std::string error;
+	for (const Json& e : j["errors"].items()) {
+		if (!error.empty()) error += "\n";
+		error += e["message"].as_string();
+	}
+	return error;
+}
+
+} // namespace
+
+std::string gl_pipelines_query(std::string_view project_path, int first, std::string_view after, std::string_view scope, std::string_view ref, bool downstream) {
 	std::string args = std::format("first: {}", first);
 	if (!after.empty()) args += ", after: " + gql_string(after);
 	if (scope == "finished") args += ", scope: FINISHED";
 	else if (scope == "branches") args += ", scope: BRANCHES";
 	if (!ref.empty()) args += ", ref: " + gql_string(ref);
-	return std::format("{{ project(fullPath: {}) {{ pipelines({}) {{ pageInfo {{ endCursor hasNextPage }} nodes {{ "
-		"id iid status ref sha source createdAt startedAt finishedAt duration path "
-		"detailedStatus {{ group }} user {{ username name }} commit {{ title }} "
-		"stages {{ nodes {{ name detailedStatus {{ group }} }} }} }} }} }} }}",
-		gql_string(project_path), args);
+	return std::format("{{ project(fullPath: {}) {{ pipelines({}) {{ pageInfo {{ endCursor hasNextPage }} nodes {{ {} }} }} }} }}",
+		gql_string(project_path), args, pipeline_fields(downstream));
 }
 
 PipelinePage gl_pipelines_page(const Json& j, std::string_view web) {
 	PipelinePage page;
-	for (const Json& e : j["errors"].items()) {
-		if (!page.error.empty()) page.error += "\n";
-		page.error += e["message"].as_string();
-	}
+	page.error = graphql_errors(j);
 	const Json& pipes = j["data"]["project"]["pipelines"];
 	page.cursor = pipes["pageInfo"]["endCursor"].as_string();
 	page.more = pipes["pageInfo"]["hasNextPage"].as_bool();
-	for (const Json& p : pipes["nodes"].items()) {
-		Node n;
-		n.kind = Node::Kind::Pipeline;
-		n.id = gid_number(p["id"].as_string());
-		n.name = std::format("#{}", n.id);
-		n.status = group_status(p["detailedStatus"]["group"].as_string(), &n.warnings);
-		if (n.status == Status::Unknown) n.status = status_of(p["status"].as_string());
-		n.ref = p["ref"].as_string();
-		n.sha = p["sha"].as_string();
-		n.source = lower(p["source"].as_string());
-		n.created_at = p["createdAt"].as_string();
-		n.started_at = p["startedAt"].as_string();
-		n.finished_at = p["finishedAt"].as_string();
-		n.user = p["user"]["username"].as_string();
-		n.user_name = p["user"]["name"].as_string();
-		n.title = p["commit"]["title"].as_string();
-		if (const std::string& path = p["path"].as_string(); !path.empty()) n.url = std::string(web) + path;
-		if (p["duration"].is_number()) n.duration = p["duration"].as_number();
-		else if (active(n.status) && !n.started_at.empty()) n.duration = span(n.started_at, {});
-		for (const Json& st : p["stages"]["nodes"].items()) {
-			Node stage;
-			stage.kind = Node::Kind::Stage;
-			stage.name = st["name"].as_string();
-			stage.status = group_status(st["detailedStatus"]["group"].as_string(), &stage.warnings);
-			n.children.push_back(std::move(stage));
-		}
-		page.items.push_back(std::move(n));
-	}
+	for (const Json& p : pipes["nodes"].items()) page.items.push_back(gl_graphql_pipeline(p, web));
 	return page;
+}
+
+std::string gl_mr_pipelines_query(std::string_view project_path, long long iid, int first, bool downstream) {
+	return std::format("{{ project(fullPath: {}) {{ mergeRequest(iid: \"{}\") {{ pipelines(first: {}) {{ nodes {{ {} }} }} }} }} }}", gql_string(project_path), iid, first,
+		pipeline_fields(downstream));
+}
+
+std::vector<Node> gl_mr_pipelines(const Json& j, std::string_view web, std::string* error) {
+	std::vector<Node> out;
+	if (error) *error = graphql_errors(j);
+	for (const Json& p : j["data"]["project"]["mergeRequest"]["pipelines"]["nodes"].items()) out.push_back(gl_graphql_pipeline(p, web));
+	mark_latest(out);
+	return out;
+}
+
+void sync_row(Node& row, const Node& tree) {
+	if (tree.id != row.id) return;
+	if (tree.status != Status::Unknown) row.status = tree.status;
+	if (tree.duration > 0) row.duration = tree.duration;
+	if (!tree.finished_at.empty()) row.finished_at = tree.finished_at;
+	if (row.user_name.empty()) row.user_name = tree.user_name;
+	if (row.user.empty()) row.user = tree.user;
+	if (row.url.empty()) row.url = tree.url;
+	std::vector<Node> children;
+	for (const Node& stage : tree.children) {
+		if (stage.kind != Node::Kind::Stage) continue;
+		Node s;
+		s.kind = Node::Kind::Stage;
+		s.name = stage.name;
+		s.status = stage.status;
+		// a stage that passed with an allowed failure: GitLab's "!" (warnings)
+		for (const Node& job : stage.children) s.warnings |= job.allow_failure && job.status == Status::Failed;
+		s.warnings &= s.status == Status::Success;
+		children.push_back(std::move(s));
+	}
+	for (const Node& stage : tree.children) {
+		for (const Node& b : stage.children) {
+			if (b.kind != Node::Kind::Bridge || b.down_id == 0) continue;
+			Node d;
+			d.kind = Node::Kind::Pipeline;
+			d.id = b.down_id;
+			d.project = b.down_project;
+			d.name = b.name;
+			d.status = b.status;
+			d.url = b.title; // the downstream pipeline's page (expand keeps it there)
+			children.push_back(std::move(d));
+		}
+	}
+	// GitHub: no stages, the run's jobs are what its row shows
+	if (children.empty()) {
+		for (const Node& c : tree.children) {
+			Node s;
+			s.kind = Node::Kind::Stage;
+			s.name = c.name;
+			s.status = c.status;
+			children.push_back(std::move(s));
+		}
+	}
+	if (!children.empty()) row.children = std::move(children);
 }
 
 void mark_latest(std::vector<Node>& pipelines) {
@@ -1145,6 +1245,10 @@ MergeRequest gl_mr(const Json& m) {
 	mr.state = m["state"].as_string();
 	mr.description = m["description"].as_string();
 	mr.updated_at = m["updated_at"].as_string();
+	mr.created_at = m["created_at"].as_string();
+	for (const Json& r : m["reviewers"].items()) {
+		if (const std::string& who = r["username"].as_string(); !who.empty()) mr.reviewers.push_back(who);
+	}
 	mr.draft = m["draft"].as_bool(m["work_in_progress"].as_bool());
 	mr.conflicts = m["has_conflicts"].as_bool();
 	// "group/repo!12"
@@ -1180,9 +1284,18 @@ std::vector<MergeRequest> gl_mrs(const Json& list) {
 void gl_mr_detail(MergeRequest& mr, const Json& d) {
 	if (!d.is_object()) return;
 	std::vector<Thread> threads = std::move(mr.threads);
+	std::vector<Change> changes = std::move(mr.changes);
+	std::vector<Node> pipelines = std::move(mr.pipelines);
+	std::vector<std::string> approved_by = std::move(mr.approved_by);
+	const bool changes_read = mr.changes_read, pipelines_read = mr.pipelines_read;
 	const int unresolved = mr.unresolved, approvals = mr.approvals, required = mr.approvals_required;
 	mr = gl_mr(d);
 	mr.threads = std::move(threads);
+	mr.changes = std::move(changes);
+	mr.pipelines = std::move(pipelines);
+	mr.approved_by = std::move(approved_by);
+	mr.changes_read = changes_read;
+	mr.pipelines_read = pipelines_read;
 	mr.unresolved = unresolved >= 0 ? unresolved : mr.unresolved;
 	mr.approvals = approvals;
 	mr.approvals_required = required;
@@ -1195,6 +1308,10 @@ void gl_mr_detail(MergeRequest& mr, const Json& d) {
 void gl_approvals(MergeRequest& mr, const Json& a) {
 	if (!a.is_object()) return;
 	mr.approvals = static_cast<int>(a["approved_by"].size());
+	mr.approved_by.clear();
+	for (const Json& b : a["approved_by"].items()) {
+		if (const std::string& who = b["user"]["username"].as_string(); !who.empty()) mr.approved_by.push_back(who);
+	}
 	if (a["approvals_required"].is_number()) mr.approvals_required = a["approvals_required"].as_int();
 	else if (a["approvals_left"].is_number()) mr.approvals_required = mr.approvals + a["approvals_left"].as_int();
 }
@@ -1227,6 +1344,98 @@ void gl_discussions(MergeRequest& mr, const std::vector<Json>& pages) {
 	mr.unresolved = unresolved;
 }
 
+namespace {
+
+void count_lines(Change& c) {
+	c.plus = c.minus = 0;
+	size_t at = 0;
+	while (at < c.diff.size()) {
+		size_t end = c.diff.find('\n', at);
+		if (end == std::string::npos) end = c.diff.size();
+		const std::string_view line(c.diff.data() + at, end - at);
+		if (line.starts_with("+") && !line.starts_with("+++")) ++c.plus;
+		else if (line.starts_with("-") && !line.starts_with("---")) ++c.minus;
+		at = end + 1;
+	}
+}
+
+} // namespace
+
+void gl_mr_changes(MergeRequest& mr, const std::vector<Json>& pages) {
+	mr.changes.clear();
+	constexpr size_t kKeep = 400000; // a file's diff kept (a generated file of megabytes: its start)
+	for (const Json& page : pages) {
+		const Json& list = page.is_object() ? page["changes"] : page;
+		for (const Json& f : list.items()) {
+			Change c;
+			c.old_path = f["old_path"].as_string();
+			c.new_path = f["new_path"].as_string();
+			c.added = f["new_file"].as_bool();
+			c.deleted = f["deleted_file"].as_bool();
+			c.renamed = f["renamed_file"].as_bool();
+			c.diff = f["diff"].as_string();
+			if (c.diff.size() > kKeep) c.diff.resize(kKeep);
+			count_lines(c);
+			mr.changes.push_back(std::move(c));
+		}
+	}
+	mr.changes_read = true;
+}
+
+std::vector<Change> split_diff(std::string_view text) {
+	std::vector<Change> out;
+	Change* cur = nullptr;
+	bool hunks = false;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find('\n', at);
+		if (end == std::string_view::npos) end = text.size();
+		const std::string_view line = text.substr(at, end - at);
+		at = end + 1;
+		if (line.starts_with("diff --git ")) {
+			out.emplace_back();
+			cur = &out.back();
+			hunks = false;
+			// "diff --git a/x b/y"
+			const std::string_view rest = line.substr(11);
+			const size_t b = rest.find(" b/");
+			if (rest.starts_with("a/") && b != std::string_view::npos) {
+				cur->old_path = std::string(rest.substr(2, b - 2));
+				cur->new_path = std::string(rest.substr(b + 3));
+			}
+			continue;
+		}
+		if (!cur) continue;
+		if (!hunks) {
+			if (line.starts_with("new file")) cur->added = true;
+			else if (line.starts_with("deleted file")) cur->deleted = true;
+			else if (line.starts_with("rename from ")) cur->renamed = true, cur->old_path = std::string(line.substr(12));
+			else if (line.starts_with("rename to ")) cur->new_path = std::string(line.substr(10));
+			else if (line.starts_with("--- a/")) cur->old_path = std::string(line.substr(6));
+			else if (line.starts_with("+++ b/")) cur->new_path = std::string(line.substr(6));
+			if (!line.starts_with("@@")) continue;
+			hunks = true;
+		}
+		cur->diff.append(line);
+		cur->diff += '\n';
+	}
+	for (Change& c : out) count_lines(c);
+	return out;
+}
+
+std::string change_diff(const Change& c) {
+	const std::string& o = c.old_path.empty() ? c.new_path : c.old_path;
+	const std::string& n = c.new_path.empty() ? c.old_path : c.new_path;
+	std::string out = std::format("diff --git a/{} b/{}\n", o, n);
+	if (c.added) out += "new file mode 100644\n";
+	if (c.deleted) out += "deleted file mode 100644\n";
+	out += c.added ? std::string("--- /dev/null\n") : std::format("--- a/{}\n", o);
+	out += c.deleted ? std::string("+++ /dev/null\n") : std::format("+++ b/{}\n", n);
+	out += c.diff;
+	if (!out.empty() && out.back() != '\n') out += '\n';
+	return out;
+}
+
 std::vector<MergeRequest> gh_prs(const Json& list) {
 	std::vector<MergeRequest> out;
 	auto one = [&](const Json& p) {
@@ -1257,7 +1466,11 @@ std::vector<MergeRequest> gh_prs(const Json& list) {
 			std::map<std::string, std::string> last;
 			for (const Json& r : (p["latestReviews"].is_array() ? p["latestReviews"] : p["reviews"]).items()) last[login_of(r["author"])] = r["state"].as_string();
 			int approved = 0;
-			for (const auto& [who, state] : last) approved += state == "APPROVED";
+			for (const auto& [who, state] : last) {
+				if (state != "APPROVED") continue;
+				++approved;
+				mr.approved_by.push_back(who);
+			}
 			mr.approvals = approved;
 		}
 		if (p["statusCheckRollup"].is_array()) {

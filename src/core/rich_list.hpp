@@ -18,6 +18,10 @@ class RichList {
 public:
 	// colors from the theme (success / warning / danger...), so every theme keeps them
 	enum class Tone : uint8_t { Text, Dim, Faint, Accent, Success, SuccessDim, Warning, Danger, DangerDim, Info, OnTone };
+	// a status icon as GitLab draws them: a ring of the status' color, its glyph inside
+	enum class Icon : uint8_t { None, Passed, Failed, Running, Pending, Created, Manual, Scheduled, Skipped, Canceled, Warning };
+	// paints one (the list's segments and anything else that wants the same look); `hot`: under the pointer
+	static void draw_icon(RPainter* painter, Icon icon, float cx, float cy, float radius, bool hot = false);
 	struct Seg {
 		std::string text;
 		Tone tone = Tone::Text;
@@ -29,6 +33,9 @@ public:
 		bool bold = false;   // drawn twice, a hair apart
 		float size = 0.0f;   // a font size relative to the list's (-1: one smaller)
 		std::string action;  // a click on it calls on_action (it looks like a button under the pointer)
+		Icon icon = Icon::None; // a status icon (`size`: its diameter added to the font's)
+		bool link = false;   // an icon joined to the icon before it by a thin line (GitLab's stages)
+		std::string tip;     // its tooltip
 	};
 	struct Row {
 		std::string key; // the selection follows it across set_rows
@@ -61,6 +68,11 @@ public:
 	// more rows can come: on_more when the end comes into view (once until set_rows)
 	void set_more(bool more);
 	void focus();
+	// a segment's action of the selected row drawn with a focus ring (the keyboard walks them); "" none
+	void set_focus_action(const std::string& action);
+	const std::string& focus_action() const { return focus_action_; }
+	// where a row's action was painted last, in window coordinates: false when it is not on screen
+	bool action_rect(int row, const std::string& action, float& x, float& y, float& w, float& h) const;
 
 	std::function<void(int index)> on_select;   // a click, the arrows
 	std::function<void(int index)> on_activate; // a double click, Enter
@@ -73,7 +85,7 @@ private:
 	struct Hit {
 		int row = -1;
 		float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-		std::string action;
+		std::string action, tip;
 	};
 	static void paint(Rid widget, RPainter* painter, float width, float height, void* user_data);
 	static int event(Rid widget, const REvent* event, void* user_data);
@@ -92,7 +104,7 @@ private:
 	float laid_font_ = 0.0f;
 	std::string empty_text_;
 	std::vector<Hit> hits_; // the buttons painted last frame
-	std::string hover_action_;
+	std::string hover_action_, focus_action_, tip_;
 	int hover_action_row_ = -1;
 	int selected_ = -1, hovered_ = -1;
 	float scroll_ = 0.0f, view_height_ = 0.0f;

@@ -1,10 +1,13 @@
 #include "core/modal_panel.hpp"
 
 #include "core/draggable.hpp"
+#include "core/files.hpp"
+#include "core/json.hpp"
 #include "core/raven.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <format>
 
 namespace ed {
@@ -85,6 +88,22 @@ ModalPanel::~ModalPanel() {
 void ModalPanel::apply_size() {
 	float ox = 0, oy = 0, ow = 0, oh = 0;
 	Rwidget_get_rect(overlay_, &ox, &oy, &ow, &oh);
+	if (!sized_ && ow > 0.0f && !size_key_.empty()) {
+		// a size of its own: the one the user gave it last time, else most of the window
+		int ww = 0, wh = 0;
+		Rwindow_get_size(Rwidget_get_window(box_), &ww, &wh);
+		const float base_w = ww > 0 ? static_cast<float>(ww) : ow, base_h = wh > 0 ? static_cast<float>(wh) : oh;
+		width_ = base_w * width_fraction_;
+		height_ = base_h * height_fraction_;
+		std::string text;
+		if (files::read(files::config_dir() / "modal-sizes.json", text)) {
+			if (auto j = Json::parse(text); j && j->is_object() && (*j)[size_key_].is_array() && (*j)[size_key_].size() == 2) {
+				width_ = static_cast<float>((*j)[size_key_][0].as_number());
+				height_ = static_cast<float>((*j)[size_key_][1].as_number());
+			}
+		}
+		sized_ = true;
+	}
 	if (!sized_ && ow > 0.0f) {
 		// first time: most of the editor area, never huge on a wide screen
 		int ww = 0, wh = 0;
@@ -197,6 +216,30 @@ void ModalPanel::on_button(Rid button, void* user_data) {
 	}
 }
 
+void ModalPanel::set_size_policy(const std::string& key, float width_fraction, float height_fraction) {
+	size_key_ = key;
+	width_fraction_ = std::clamp(width_fraction, 0.3f, 1.0f);
+	height_fraction_ = std::clamp(height_fraction, 0.3f, 1.0f);
+	sized_ = false;
+}
+
+void ModalPanel::save_size() const {
+	if (size_key_.empty() || width_ <= 0.0f || height_ <= 0.0f) return;
+	const fs::path path = files::config_dir() / "modal-sizes.json";
+	std::string text;
+	Json j = Json::object();
+	if (files::read(path, text)) {
+		if (auto old = Json::parse(text); old && old->is_object()) j = std::move(*old);
+	}
+	Json size = Json::array();
+	size.push(Json(static_cast<double>(std::round(width_))));
+	size.push(Json(static_cast<double>(std::round(height_))));
+	j.set(size_key_, std::move(size));
+	std::error_code error;
+	fs::create_directories(files::config_dir(), error);
+	files::write(path, j.dump());
+}
+
 int ModalPanel::on_grip_event(Rid, const REvent* event, void* user_data) {
 	auto* self = static_cast<ModalPanel*>(user_data);
 	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_LEFT) return R_FALSE;
@@ -227,6 +270,7 @@ bool ModalPanel::on_window_event(Rid window, const REvent& event) {
 		}
 		if (event.type == R_EVENT_MOUSE_UP && event.button == R_MOUSE_LEFT) {
 			resizing_ = nullptr;
+			self->save_size();
 			return true;
 		}
 	}

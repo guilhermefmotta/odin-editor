@@ -65,6 +65,8 @@ Status aggregate(const std::vector<Node>& children);
 // the node and its own (depth first)
 void walk(const Node& node, const std::function<void(const Node&, int depth)>& visit, int depth = 0);
 const Node* find_job(const Node& root, long long id);
+// the node of a path ("test/unit", "deploy/trigger-api/test/unit"); nullptr when none
+const Node* walk_find(const Node& root, const std::string& path);
 // the jobs that failed (allow_failure ones left out), in order
 std::vector<const Node*> failed_jobs(const Node& root);
 // what is open unless the user folded it: what failed or still runs
@@ -78,7 +80,9 @@ std::vector<Node> gl_pipelines(const Json& list, long long project = 0);
 // GitLab's pipelines list as GitLab shows it (one call, GraphQL): status, commit title, who
 // triggered it, its stages with their statuses, duration; `after`: the page's cursor ("" the
 // first); scope "" / "finished" / "branches"; `ref` "" every branch
-std::string gl_pipelines_query(std::string_view project_path, int first, std::string_view after, std::string_view scope, std::string_view ref);
+// `downstream`: each pipeline's downstream pipelines too (children of kind Pipeline after the
+// stages: GitLab's mini graph "→ ○ ○"); false for a GitLab that does not know the field
+std::string gl_pipelines_query(std::string_view project_path, int first, std::string_view after, std::string_view scope, std::string_view ref, bool downstream = true);
 struct PipelinePage {
 	std::vector<Node> items; // Pipeline nodes, their stages as children (no jobs)
 	std::string cursor;      // the next page's
@@ -87,6 +91,12 @@ struct PipelinePage {
 };
 // `web`: "https://host" (a pipeline's path made a link)
 PipelinePage gl_pipelines_page(const Json& graphql, std::string_view web);
+// a merge request's pipelines (newest first), the same fields as the list
+std::string gl_mr_pipelines_query(std::string_view project_path, long long iid, int first = 20, bool downstream = true);
+std::vector<Node> gl_mr_pipelines(const Json& graphql, std::string_view web, std::string* error = nullptr);
+// a row of the list made like the pipeline read in full: its stages' statuses, its
+// downstream pipelines (the tree's bridges), its status and time
+void sync_row(Node& row, const Node& tree);
 // the newest of each ref in a list (newest first) marked `latest`
 void mark_latest(std::vector<Node>& pipelines);
 // its jobs (every page) and bridges into stages, in the order the stages run; a job retried
@@ -186,6 +196,13 @@ struct Thread {
 	int line = 0;
 	std::vector<Note> notes;
 };
+// a file of a merge request's diff
+struct Change {
+	std::string old_path, new_path;
+	bool added = false, deleted = false, renamed = false;
+	int plus = 0, minus = 0;
+	std::string diff; // its hunks ("@@ ..."), as the forge gives them
+};
 struct MergeRequest {
 	Forge forge = Forge::None;
 	long long project = 0, iid = 0;
@@ -196,6 +213,12 @@ struct MergeRequest {
 	Status pipeline = Status::Unknown;
 	long long pipeline_id = 0;
 	std::vector<Thread> threads;
+	std::string created_at;
+	std::vector<std::string> reviewers, approved_by; // logins
+	std::vector<Change> changes;
+	bool changes_read = false;
+	std::vector<Node> pipelines; // its pipelines, as the list shows them
+	bool pipelines_read = false;
 };
 std::vector<MergeRequest> gl_mrs(const Json& list);
 // projects/:id/merge_requests/:iid?include_diverged_commits_count=true
@@ -204,6 +227,12 @@ void gl_mr_detail(MergeRequest& mr, const Json& detail);
 void gl_approvals(MergeRequest& mr, const Json& approvals);
 // .../discussions (pages): human threads, system notes left out; `unresolved` counted
 void gl_discussions(MergeRequest& mr, const std::vector<Json>& pages);
+// projects/:id/merge_requests/:iid/diffs pages (an array of files each) or /changes (an object with "changes")
+void gl_mr_changes(MergeRequest& mr, const std::vector<Json>& pages);
+// a unified diff of several files (gh pr diff) cut per file
+std::vector<Change> split_diff(std::string_view unified);
+// one file's diff with its headers, as a diff tab reads it
+std::string change_diff(const Change& change);
 // gh pr list / gh pr view / gh search prs --json ... (an array or one object)
 std::vector<MergeRequest> gh_prs(const Json& list);
 // gh api graphql: repository.pullRequest.reviewThreads

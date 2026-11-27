@@ -69,6 +69,74 @@ std::string fit(Rid font, float size, const std::string& text, float width) {
 
 } // namespace
 
+void RichList::draw_icon(RPainter* painter, Icon icon, float cx, float cy, float r, bool hot) {
+	if (icon == Icon::None) return;
+	Rgba c;
+	switch (icon) {
+	case Icon::Passed: c = theme(R_COLOR_SUCCESS); break;
+	case Icon::Failed: c = theme(R_COLOR_DANGER); break;
+	case Icon::Running: c = theme(R_COLOR_LINK); break;
+	case Icon::Pending: case Icon::Warning: c = theme(R_COLOR_WARNING); break;
+	case Icon::Manual: case Icon::Scheduled: c = tone_color(Tone::Dim); break;
+	default: c = tone_color(Tone::Faint); break;
+	}
+	const float t = std::max(1.4f, r * 0.17f); // the stroke
+	if (hot) Rdraw_circle(painter, cx, cy, r + 3.0f, c.r, c.g, c.b, 0.22f);
+	Rdraw_circle(painter, cx, cy, r, c.r, c.g, c.b, hot ? 0.26f : 0.13f);
+	Rdraw_rect_outline(painter, cx - r, cy - r, r * 2.0f, r * 2.0f, r, t, c.r, c.g, c.b, 1.0f);
+	auto line = [&](float x0, float y0, float x1, float y1) { Rdraw_line(painter, cx + x0 * r, cy + y0 * r, cx + x1 * r, cy + y1 * r, t, c.r, c.g, c.b, 1.0f); };
+	switch (icon) {
+	case Icon::Passed:
+		line(-0.40f, 0.02f, -0.12f, 0.30f);
+		line(-0.12f, 0.30f, 0.42f, -0.28f);
+		break;
+	case Icon::Failed:
+		line(-0.30f, -0.30f, 0.30f, 0.30f);
+		line(-0.30f, 0.30f, 0.30f, -0.30f);
+		break;
+	case Icon::Running: {
+		// the left half filled (GitLab's running): a fan of triangles
+		const float ri = r - t * 1.6f;
+		constexpr int kSteps = 10;
+		for (int i = 0; i < kSteps; ++i) {
+			const float a0 = 3.14159265f * (0.5f + static_cast<float>(i) / kSteps), a1 = 3.14159265f * (0.5f + static_cast<float>(i + 1) / kSteps);
+			Rdraw_triangle(painter, cx, cy, cx + std::cos(a0) * ri, cy - std::sin(a0) * ri, cx + std::cos(a1) * ri, cy - std::sin(a1) * ri, c.r, c.g, c.b, 1.0f);
+		}
+		break;
+	}
+	case Icon::Pending:
+		line(-0.17f, -0.28f, -0.17f, 0.28f);
+		line(0.17f, -0.28f, 0.17f, 0.28f);
+		break;
+	case Icon::Manual: {
+		// a gear: a ring and six teeth
+		const float ri = r * 0.30f;
+		Rdraw_rect_outline(painter, cx - ri, cy - ri, ri * 2.0f, ri * 2.0f, ri, t, c.r, c.g, c.b, 1.0f);
+		for (int i = 0; i < 6; ++i) {
+			const float a = 3.14159265f * static_cast<float>(i) / 3.0f;
+			line(std::cos(a) * 0.36f, std::sin(a) * 0.36f, std::cos(a) * 0.56f, std::sin(a) * 0.56f);
+		}
+		break;
+	}
+	case Icon::Scheduled:
+		line(0.0f, 0.0f, 0.0f, -0.36f);
+		line(0.0f, 0.0f, 0.26f, 0.14f);
+		break;
+	case Icon::Skipped:
+		line(-0.32f, -0.26f, -0.06f, 0.0f);
+		line(-0.06f, 0.0f, -0.32f, 0.26f);
+		line(0.04f, -0.26f, 0.30f, 0.0f);
+		line(0.30f, 0.0f, 0.04f, 0.26f);
+		break;
+	case Icon::Canceled: line(-0.30f, 0.30f, 0.30f, -0.30f); break;
+	case Icon::Warning:
+		line(0.0f, -0.34f, 0.0f, 0.08f);
+		Rdraw_circle(painter, cx, cy + 0.32f * r, t * 0.75f, c.r, c.g, c.b, 1.0f);
+		break;
+	case Icon::Created: default: break;
+	}
+}
+
 RichList::RichList() {
 	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
 	font_ = Rfont_get_default();
@@ -129,6 +197,7 @@ void RichList::select(int index, bool notify) {
 		return;
 	}
 	index = std::clamp(index, -1, static_cast<int>(rows_.size()) - 1);
+	if (index != selected_) focus_action_.clear();
 	selected_ = index;
 	if (index >= 0) ensure_visible(index);
 	Rwidget_invalidate(widget_);
@@ -172,6 +241,26 @@ void RichList::set_more(bool more) {
 }
 
 void RichList::focus() { Rwidget_focus(widget_); }
+
+void RichList::set_focus_action(const std::string& action) {
+	if (action == focus_action_) return;
+	focus_action_ = action;
+	Rwidget_invalidate(widget_);
+}
+
+bool RichList::action_rect(int row, const std::string& action, float& x, float& y, float& w, float& h) const {
+	for (const Hit& hit : hits_) {
+		if (hit.row != row || hit.action != action) continue;
+		float wx = 0, wy = 0, ww = 0, wh = 0;
+		Rwidget_get_rect(widget_, &wx, &wy, &ww, &wh);
+		x = wx + hit.x0;
+		y = wy + hit.y0;
+		w = hit.x1 - hit.x0;
+		h = hit.y1 - hit.y0;
+		return true;
+	}
+	return false;
+}
 
 int RichList::row_at(float local_y) const {
 	if (rows_.empty() || tops_.size() != rows_.size() + 1) return -1;
@@ -277,7 +366,8 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 	for (const Seg& s : segs) {
 		const float size = std::max(8.0f, base + s.size);
 		float w = s.width;
-		if (w <= 0.0f && !s.fill) {
+		if (s.icon != Icon::None && w <= 0.0f) w = size + 2.0f;
+		else if (w <= 0.0f && !s.fill) {
 			w = s.dot ? size + 6.0f : measure(font_, size, s.text);
 			if (s.chip || !s.action.empty()) w += 14.0f;
 		}
@@ -314,6 +404,23 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		const Rgba c = tone_color(s.tone);
 		const float th = size * 1.25f;
 		const float ty = y + (line_h - th) * 0.5f;
+		const bool focused = row == selected_ && !s.action.empty() && s.action == focus_action_;
+		if (s.icon != Icon::None) {
+			const float r = size * 0.5f, cx = x + w * 0.5f, cy = y + line_h * 0.5f;
+			if (s.link && i > 0 && placed[i - 1].seg->icon != Icon::None) {
+				const float pcx = xs[i - 1] + placed[i - 1].w * 0.5f, pr = placed[i - 1].size * 0.5f;
+				const Rgba sep = tone_color(Tone::Faint);
+				if (cx - r - 1.0f > pcx + pr + 1.0f) Rdraw_line(painter, pcx + pr + 1.0f, cy, cx - r - 1.0f, cy, 1.0f, sep.r, sep.g, sep.b, 0.7f);
+			}
+			const bool hot = !s.action.empty() && hover_action_row_ == row && hover_action_ == s.action;
+			if (focused) {
+				const Rgba a = theme(R_COLOR_ACCENT);
+				Rdraw_rect_outline(painter, cx - r - 3.0f, cy - r - 3.0f, (r + 3.0f) * 2.0f, (r + 3.0f) * 2.0f, r + 3.0f, 1.5f, a.r, a.g, a.b, 1.0f);
+			}
+			draw_icon(painter, s.icon, cx, cy, r, hot);
+			if (!s.action.empty() || !s.tip.empty()) hits_.push_back({ row, x - 2.0f, y, x + w + 2.0f, y + line_h, s.action, s.tip });
+			continue;
+		}
 		if (s.dot) {
 			const float r = size * 0.5f + 1.5f;
 			const float cx = x + r, cy = y + line_h * 0.5f;
@@ -338,7 +445,13 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 					const Rgba border = theme(R_COLOR_CONTROL_BORDER);
 					Rdraw_rect_outline(painter, x, cy, w, ch, 5.0f, 1.0f, border.r, border.g, border.b, 0.9f);
 				}
-				hits_.push_back({ row, x, cy, x + w, cy + ch, s.action });
+				if (focused) {
+					const Rgba a = theme(R_COLOR_ACCENT);
+					Rdraw_rect_outline(painter, x - 2.0f, cy - 2.0f, w + 4.0f, ch + 4.0f, 6.0f, 1.5f, a.r, a.g, a.b, 1.0f);
+				}
+				hits_.push_back({ row, x, cy, x + w, cy + ch, s.action, s.tip });
+			} else if (!s.tip.empty()) {
+				hits_.push_back({ row, x, cy, x + w, cy + ch, {}, s.tip });
 			}
 			const std::string t = fit(font_, size, s.text, w - 14.0f);
 			Rdraw_text(painter, font_, size, x + 7.0f, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
@@ -346,6 +459,7 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		}
 		const std::string t = s.fill || s.width > 0.0f || s.right ? fit(font_, size, s.text, w) : s.text;
 		Rdraw_text(painter, font_, size, x, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
+		if (!s.tip.empty()) hits_.push_back({ row, x, y, x + w, y + line_h, {}, s.tip });
 		if (s.bold) Rdraw_text(painter, font_, size, x + 0.45f, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
 	}
 }
@@ -357,9 +471,10 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 int RichList::event(Rid widget, const REvent* e, void* user_data) {
 	auto* self = static_cast<RichList*>(user_data);
 	const int count = static_cast<int>(self->rows_.size());
-	auto hit_at = [&](float x, float y) -> const Hit* {
+	// the button under the pointer (`any`: a segment with only a tooltip too)
+	auto hit_at = [&](float x, float y, bool any = false) -> const Hit* {
 		for (const Hit& h : self->hits_) {
-			if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return &h;
+			if ((any || !h.action.empty()) && x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return &h;
 		}
 		return nullptr;
 	};
@@ -374,6 +489,12 @@ int RichList::event(Rid widget, const REvent* e, void* user_data) {
 		const Hit* h = hit_at(e->local_x, e->local_y);
 		const std::string action = h ? h->action : std::string();
 		const int arow = h ? h->row : -1;
+		const Hit* tipped = hit_at(e->local_x, e->local_y, true);
+		const std::string tip = tipped ? tipped->tip : std::string();
+		if (tip != self->tip_) {
+			self->tip_ = tip;
+			Rwidget_set_tooltip(widget, tip.c_str());
+		}
 		if (row != self->hovered_ || action != self->hover_action_ || arow != self->hover_action_row_) {
 			self->hovered_ = row;
 			self->hover_action_ = action;

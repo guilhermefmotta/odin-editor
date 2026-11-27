@@ -3093,6 +3093,79 @@ void test_ci() {
 	CHECK(duration_text(754) == "12m 34s" && duration_text(3720) == "1h 2m" && duration_text(45) == "45s");
 	CHECK(iso_seconds("1970-01-01T00:01:00Z") == 60 && iso_seconds("1970-01-01T01:00:00+01:00") == 0 && iso_seconds("2026-11-26T10:00:00.500Z") > 0);
 	CHECK(ago("1970-01-01T01:00:00Z", 10800) == "2h ago" && tail_lines("x", 3) == "x" && tail_lines("a\nb", 1) == "b");
+	// GitLab's mini graph: the downstream pipelines after the stages; a GitLab without the field: asked without it
+	{
+		CHECK(gl_pipelines_query("g/m", 20, "", "", "").find("downstream { nodes") != std::string::npos);
+		CHECK(gl_pipelines_query("g/m", 20, "", "", "", false).find("downstream") == std::string::npos);
+		CHECK(gl_mr_pipelines_query("g/m", 3).find("mergeRequest(iid: \"3\")") != std::string::npos);
+		const auto j = Json::parse(R"({"data":{"project":{"pipelines":{"nodes":[{"id":"gid://gitlab/Ci::Pipeline/10","detailedStatus":{"group":"running"},
+			"stages":{"nodes":[{"name":"build","detailedStatus":{"group":"success"}}]},
+			"downstream":{"nodes":[{"id":"gid://gitlab/Ci::Pipeline/11","path":"/g/api/-/pipelines/11","detailedStatus":{"group":"failed"},"project":{"name":"api","fullPath":"g/api"}}]}}]}}}})");
+		const PipelinePage page = gl_pipelines_page(*j, "https://gl");
+		CHECK(page.items.size() == 1 && page.items[0].children.size() == 2);
+		const Node& d = page.items[0].children[1];
+		CHECK(d.kind == Node::Kind::Pipeline && d.id == 11 && d.name == "api" && d.status == Status::Failed && d.url == "https://gl/g/api/-/pipelines/11");
+		const auto mj = Json::parse(R"({"data":{"project":{"mergeRequest":{"pipelines":{"nodes":[{"id":"gid://gitlab/Ci::Pipeline/7","ref":"f","detailedStatus":{"group":"success"}},{"id":"gid://gitlab/Ci::Pipeline/6","ref":"f","detailedStatus":{"group":"failed"}}]}}}}})");
+		const auto mps = gl_mr_pipelines(*mj, "https://gl");
+		CHECK(mps.size() == 2 && mps[0].id == 7 && mps[0].latest && !mps[1].latest);
+		// a row made like its tree: the stages' statuses (warnings), the bridges as downstream pipelines
+		Node tree;
+		tree.id = 10;
+		tree.status = Status::Failed;
+		tree.duration = 99;
+		Node st;
+		st.kind = Node::Kind::Stage;
+		st.name = "test";
+		st.path = "test";
+		st.status = Status::Success;
+		Node lint;
+		lint.kind = Node::Kind::Job;
+		lint.name = "lint";
+		lint.path = "test/lint";
+		lint.status = Status::Failed;
+		lint.allow_failure = true;
+		st.children.push_back(lint);
+		Node br;
+		br.kind = Node::Kind::Bridge;
+		br.name = "trigger-api";
+		br.path = "test/trigger-api";
+		br.down_id = 11;
+		br.status = Status::Running;
+		Node inner;
+		inner.kind = Node::Kind::Stage;
+		inner.name = "unit";
+		inner.path = "test/trigger-api/unit";
+		br.children.push_back(inner);
+		st.children.push_back(br);
+		tree.children.push_back(st);
+		Node row = page.items[0];
+		sync_row(row, tree);
+		CHECK(row.status == Status::Failed && row.duration == 99 && row.children.size() == 2);
+		CHECK(row.children[0].warnings && row.children[1].kind == Node::Kind::Pipeline && row.children[1].id == 11 && row.children[1].status == Status::Running);
+		CHECK(walk_find(tree, "test/trigger-api/unit") && walk_find(tree, "test/trigger-api/unit")->name == "unit" && walk_find(tree, "test/lint")->name == "lint");
+		CHECK(!walk_find(tree, "test/nope") && !walk_find(tree, ""));
+	}
+	// an MR's files: GitLab's diffs (+/- counted), gh pr diff cut per file, a diff tab's text
+	{
+		MergeRequest mr;
+		std::vector<Json> pages{ *Json::parse(R"([{"old_path":"a.go","new_path":"a.go","diff":"@@ -1,2 +1,2 @@\n-x\n+y\n+z\n ctx\n"},{"old_path":"n.go","new_path":"n.go","new_file":true,"diff":"@@ -0,0 +1 @@\n+new\n"}])") };
+		gl_mr_changes(mr, pages);
+		CHECK(mr.changes_read && mr.changes.size() == 2 && mr.changes[0].plus == 2 && mr.changes[0].minus == 1 && mr.changes[1].added);
+		CHECK(change_diff(mr.changes[1]).starts_with("diff --git a/n.go b/n.go\nnew file mode 100644\n--- /dev/null\n+++ b/n.go\n@@"));
+		MergeRequest old;
+		gl_mr_changes(old, { *Json::parse(R"({"changes":[{"old_path":"x","new_path":"y","renamed_file":true,"diff":""}]})") });
+		CHECK(old.changes.size() == 1 && old.changes[0].renamed && old.changes[0].new_path == "y");
+		const auto split = split_diff("diff --git a/a.go b/a.go\nindex 1..2 100644\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\ndiff --git a/c.go b/c.go\ndeleted file mode 100644\n--- a/c.go\n+++ /dev/null\n@@ -1 +0,0 @@\n-c\n");
+		CHECK(split.size() == 2 && split[0].plus == 1 && split[0].minus == 1 && split[0].diff.starts_with("@@") && split[1].deleted && split[1].minus == 1);
+		// reviewers and who approved
+		MergeRequest g = gl_mrs(*Json::parse(R"([{"iid":3,"reviewers":[{"username":"ana"},{"username":"bo"}],"created_at":"2026-11-01T00:00:00Z"}])"))[0];
+		gl_approvals(g, *Json::parse(R"({"approvals_required":2,"approved_by":[{"user":{"username":"ana"}}]})"));
+		CHECK(g.reviewers.size() == 2 && g.approved_by.size() == 1 && g.approved_by[0] == "ana" && g.approvals == 1 && !g.created_at.empty());
+		g.changes = mr.changes;
+		g.changes_read = true;
+		gl_mr_detail(g, *Json::parse(R"({"iid":3,"title":"t","reviewers":[{"username":"ana"}]})"));
+		CHECK(g.changes.size() == 2 && g.changes_read && g.approved_by.size() == 1 && g.reviewers.size() == 1);
+	}
 }
 
 int main() {

@@ -76,31 +76,42 @@
 		</HBox>
 	</VBox>
 	<HBox Name="ci.mrs" Spacing="12" Slot.Fill="1" Visibility="Collapsed">
-		<VBox Spacing="6" Width="380">
+		<VBox Spacing="6" Width="480">
 			<TextInput Name="ci.mr.filter" Placeholder="Filter: title, branch, author, !iid..."/>
-			<ListView Name="ci.mr.list" Slot.Fill="1"/>
+			<VBox Name="ci.mr.list.box" Slot.Fill="1"/>
 		</VBox>
 		<VBox Spacing="6" Slot.Fill="1">
-			<HBox Spacing="8">
-				<Label Name="ci.mr.title" Class="section" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
-			</HBox>
-			<HBox Spacing="8">
-				<Button Name="ci.mr.open" Style="Flat" Tooltip="Open in the browser">Open</Button>
-				<Button Name="ci.mr.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
-				<Button Name="ci.mr.pipeline" Style="Flat" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
+			<HBox Spacing="6">
+				<Label Name="ci.mr.title" Class="section" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
+				<Button Name="ci.mr.resolve" Style="Flat" Class="t-amber" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve conflicts</Button>
 				<Button Name="ci.mr.ready" Style="Flat" Tooltip="Mark as ready (no longer a draft)">Mark ready</Button>
 				<Button Name="ci.mr.create" Style="Flat" Tooltip="A draft merge request of the current branch (asks first)">Draft MR</Button>
-				<Button Name="ci.mr.resolve" Style="Flat" Class="t-amber" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve</Button>
 				<Button Name="ci.mr.send" Style="Flat" Tooltip="Draft its unresolved threads (or its conflicts) to the teammate below (not sent)">To agent</Button>
+				<Button Name="ci.mr.pipeline" Style="Flat" Visibility="Collapsed" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
+				<Button Name="ci.mr.open" Style="Flat" Tooltip="Open in the browser">Open</Button>
+				<Button Name="ci.mr.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
 			</HBox>
 			<Label Name="ci.mr.hint" Class="dim" FontSize="11" Wrap="false"/>
-			<ListView Name="ci.mr.threads" MaxHeight="200"/>
-			<HBox Spacing="8">
-				<Spacer Slot.Fill="1"/>
-				<Button Name="ci.thread.open" Style="Flat" Tooltip="Open the file at the line, in the worktree">Open file</Button>
-				<Button Name="ci.thread.reply" Style="Flat" Tooltip="Reply in the thread">Reply</Button>
-				<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the teammate below (not sent)">Thread to agent</Button>
+			<HBox Spacing="6">
+				<Button Name="ci.mr.tab.overview" Style="Flat" Class="active">Overview</Button>
+				<Button Name="ci.mr.tab.threads" Style="Flat">Threads</Button>
+				<Button Name="ci.mr.tab.pipes" Style="Flat">Pipelines</Button>
+				<Button Name="ci.mr.tab.changes" Style="Flat">Changes</Button>
 			</HBox>
+			<Separator/>
+			<VBox Name="ci.mr.threads.pane" Spacing="6" Visibility="Collapsed">
+				<ListView Name="ci.mr.threads" Height="210"/>
+				<HBox Spacing="8">
+					<Spacer Slot.Fill="1"/>
+					<Button Name="ci.thread.open" Style="Flat" Tooltip="Open the file at the line, in the worktree">Open file</Button>
+					<Button Name="ci.thread.reply" Style="Flat" Tooltip="Reply in the thread">Reply</Button>
+					<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the teammate below (not sent)">Thread to agent</Button>
+				</HBox>
+			</VBox>
+			<VBox Name="ci.mr.pipes.box" Slot.Fill="1" Visibility="Collapsed"/>
+			<VBox Name="ci.mr.changes.pane" Slot.Fill="1" Visibility="Collapsed">
+				<ListView Name="ci.mr.changes" Slot.Fill="1" Tooltip="Double click / Enter: its diff"/>
+			</VBox>
 			<VBox Name="ci.mr.text.box" Slot.Fill="1" MinHeight="160"/>
 		</VBox>
 	</HBox>
@@ -109,6 +120,6 @@
 		<Spacer Slot.Fill="1"/>
 		<Label Class="muted" FontSize="12" Slot.VAlign="Center">Send to</Label>
 		<ComboBox Name="ci.agent" Width="200" Tooltip="The teammate a draft is for (Maestro: the session decides)"/>
-		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Enter folds a node · Enter on an error opens the file · Esc</Label>
+		<Label Name="ci.keys" Class="dim" FontSize="11" Slot.VAlign="Center">Click a stage for its jobs · ← → walk the stages, Enter opens one · Esc</Label>
 	</HBox>
 </VBox>

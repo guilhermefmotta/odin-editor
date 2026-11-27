@@ -40,6 +40,9 @@ public:
 	void close();
 	void toggle();
 	void set_pinned(bool pinned);
+	// its first size: these fractions of the window (most of it: a modal with a lot in it), and the
+	// size the user gives it by its corner kept under `key` in <config>/modal-sizes.json
+	void set_size_policy(const std::string& key, float width_fraction, float height_fraction);
 
 	// after it is shown (focus a field, refresh what it shows)
 	std::function<void()> on_open;
@@ -63,6 +66,9 @@ private:
 	std::unique_ptr<Draggable> drag_;
 	bool visible_ = false, pinned_ = false, sized_ = false;
 	float width_ = 0.0f, height_ = 0.0f;
+	std::string size_key_;
+	float width_fraction_ = 0.0f, height_fraction_ = 0.0f;
+	void save_size() const;
 	Rid focus_back_ = R_INVALID_ID;
 
 	// the resize in progress
