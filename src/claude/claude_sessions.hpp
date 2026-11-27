@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -194,6 +195,41 @@ public:
 
 private:
 public:
+	// ---- what waits for the user in the open sessions (inbox/: "Waiting for you") ----
+	struct Waiting {
+		std::string key, title, agent, folder; // the session, its title, the teammate it runs as
+		struct Prompt {
+			size_t block = 0;
+			std::string tool, arg, why;
+			bool question = false;
+			int64_t when = 0;
+		};
+		std::vector<Prompt> prompts;   // permissions / questions not answered yet
+		std::string stall;             // "no activity for 12m · may be stalled"
+		std::string status;            // its set_status(waiting) text
+		int64_t status_time = 0;
+		std::vector<ReviewMark> reviews;
+		std::vector<std::pair<std::string, int>> conflicts; // a place with merge conflicts, how many files
+	};
+	std::vector<Waiting> waiting_items();
+	// a prompt answered from the inbox; a stalled session resumed / stopped
+	void answer_prompt(const std::string& key, size_t block, bool allow);
+	void stalled_action(const std::string& key, bool stop);
+
+	// ---- routines (routines/): a session started in the background ----
+	struct Background {
+		std::string title;        // "⚙ Pipeline doctor · pipeline_failed"
+		std::string agent;        // the teammate ("maestro")
+		std::string mode = "default"; // its permission mode (never bypass)
+		bool draft = false;       // it proposes, never edits (claude/approvals)
+	};
+	// started in `cwd` with `prompt`, not in front (its tab opens from AI SESSIONS / the inbox);
+	// `done` when its turn ends: its last words and whether it failed. "" when it could not start.
+	std::string start_background(const fs::path& cwd, const std::string& prompt, const Background& how,
+		std::function<void(const std::string& key, const std::string& said, bool failed)> done);
+	bool session_busy(const std::string& key);
+	bool is_background(const std::string& key) const { return quiet_.count(key) > 0; }
+
 	// the editor's approval rules (Settings lists them; "Always allow…" adds one)
 	claude::Approvals& approvals() { return *approvals_; }
 	// "Always allow…" on the prompt `block` of session `key`: the rule editor
@@ -208,7 +244,7 @@ public:
 	// tests (EDITOR_RUN drop:path): files dropped on the agent tab in front
 	void drop_files(const std::vector<fs::path>& paths);
 private:
-	claude::AgentView* open_view(claude::SessionRecord& record, bool start);
+	claude::AgentView* open_view(claude::SessionRecord& record, bool start, bool shown = true);
 	void close_view(const std::string& key);
 	void toggle();
 	void stop_selected();
@@ -222,6 +258,7 @@ private:
 	std::map<std::string, std::unique_ptr<claude::ClipList>> clips_; // per session, loaded on first use
 	std::unique_ptr<claude::ClipsModal> clips_modal_;
 	std::unique_ptr<claude::Approvals> approvals_;
+	std::set<std::string> quiet_; // background sessions (routines): no toast of their own
 	// the context's session: the places it touches join the workspace as it works
 	void auto_add_places();
 	std::string context_key_;

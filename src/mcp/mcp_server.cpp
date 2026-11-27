@@ -178,6 +178,18 @@ Json Server::tools() {
 		schema({ { "teammate", prop("string", "The teammate's agent name (\"revi\", \"maestro\")") }, { "text", prop("string", "The note, one line") } },
 			{ "teammate", "text" }),
 		false));
+	{
+		Json actions = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
+			{ "description", "The buttons, e.g. [\"Approve\", \"Approve with changes\"] (default [\"Approve\"]); Decline is always there" } });
+		list.push(tool("request_approval", "Request approval",
+			"Put a card in the user's \"Waiting for you\" inbox in the editor and wait until they choose (a step of the workflow that "
+			"needs a human: approve a plan, a release, a reply to post). Returns the chosen button, that they declined, or that they "
+			"did not choose in time. Prefer it to stopping and asking in plain text when the user may be away.",
+			schema({ { "title", prop("string", "One line: what to approve") }, { "body", prop("string", "Markdown: the details (a plan, a diff summary, a draft)") },
+					   { "actions", std::move(actions) }, { "timeout_s", prop("integer", "Seconds to wait (default 3600)") } },
+				{ "title" }),
+			false));
+	}
 	list.push(tool("save_clip", "Save to the session's clips",
 		"Keep a piece of text in the session's clips in the editor (a test scenario, a command, an id, a query) so the user copies "
 		"it in one click instead of scrolling back. Use it when the user asks to save / keep something for later.",
@@ -189,7 +201,7 @@ Json Server::tools() {
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 20> known = { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+	static const std::array<const char*, 21> known = { "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
 		"run_stop", "run_restart", "remember", "save_clip" };
 	bool found = false;

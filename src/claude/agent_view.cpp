@@ -192,7 +192,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		refresh_changes();
 	};
 	session_->on_approval = [this] {
-		show();
+		if (!background_) show();
 		if (host_.attention) host_.attention(key_);
 		// a question from Claude is answered in the chat (its options are buttons there); the
 		// dialog opens from "Other answer..." for a typed one

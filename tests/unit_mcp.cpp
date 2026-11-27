@@ -86,7 +86,7 @@ void test_mcp_protocol() {
 	// tools/list: the twenty tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 20);
+	CHECK(tools.size() == 21);
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());

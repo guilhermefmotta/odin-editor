@@ -87,6 +87,13 @@ public:
 	// iid 0: the MR of the current branch
 	void mr_detail(const fs::path& dir, long long iid, bool threads, bool unresolved_only, std::function<void(std::string text, bool error)> done);
 
+	// --- routines and the inbox (`done` on the UI thread) ---
+	// the open merge requests of `scope` ("mine", "review", "repo") with their threads (the first `detail` ones)
+	void mr_snapshot(const fs::path& dir, const std::string& scope, size_t detail, std::function<void(std::vector<ci::MergeRequest> mrs, std::string error)> done);
+	// a reply posted on a thread of merge request `iid` (`project_path` "" the repository's)
+	void post_mr_reply(const fs::path& dir, const std::string& project_path, long long iid, const std::string& thread, const std::string& body,
+		std::function<void(bool ok, std::string error)> done);
+
 	// tests: select a row of the tree / of the MR list, run an action ("retry", "send"...)
 	void test_select(int row);
 	void test_action(const std::string& action);

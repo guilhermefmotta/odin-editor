@@ -349,9 +349,11 @@ void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent) 
 	switch_to_session(key);
 }
 
-claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
+claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start, bool shown) {
 	selected_key_ = r.key;
 	if (claude::AgentView* v = view_of(r.key); v && v->valid()) {
+		if (!shown) return v;
+		v->set_background(false);
 		v->show();
 		v->focus_composer();
 		refresh_list();
@@ -409,6 +411,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start) {
 	}
 	if (!changes_scope_.empty()) v->set_scope_filter(changes_scope_);
 	if (const claude::ClipList* clips = clips_of(r.key)) v->set_clip_count(clips->items().size());
+	if (!shown) return v; // a background session (a routine's): not in the panes
 	v->show();
 	if (start) v->start_now();
 	else {
@@ -576,6 +579,8 @@ void ClaudeSessions::refit() {
 }
 
 void ClaudeSessions::attention(const std::string& key) {
+	activity_changed(); // the inbox counts again
+	if (quiet_.count(key)) return; // a routine's session: its routine tells
 	const SessionRecord* r = record(key);
 	claude::AgentView* v = view_of(key);
 	if (!r || !v) return;
@@ -1549,8 +1554,10 @@ bool ClaudeSessions::add_session_place(const std::string& key, const fs::path& d
 void ClaudeSessions::set_session_status(const std::string& key, AgentStatus status) {
 	status.time = now_seconds();
 	if (claude::AgentView* v = view_of(key)) v->set_agent_status(status.text, status.state);
-	if (status.state == "waiting") attention(key);
+	const bool waiting = status.state == "waiting";
 	statuses_[key] = std::move(status);
+	if (waiting) attention(key);
+	else activity_changed();
 	app_.explorer().refresh_claude();
 }
 
@@ -1626,6 +1633,7 @@ void ClaudeSessions::review_done(const std::string& key, const std::string& path
 	for (const ReviewMark& m : list) files_json.push(Json::object({ { "path", m.path }, { "note", m.note }, { "time", static_cast<double>(m.time) } }));
 	files::write(review_file(key), Json::object({ { "summary", std::string() }, { "files", std::move(files_json) } }).dump());
 	if (claude::AgentView* v = view_of(key)) v->update_ai();
+	activity_changed();
 }
 
 bool ClaudeSessions::show_session_diff(const std::string& key, const fs::path& file, const fs::path& place, std::string& message) {
@@ -1779,6 +1787,126 @@ void ClaudeSessions::set_zen(bool on) {
 	for (const auto& v : views_) {
 		if (v->valid()) v->set_zen(on);
 	}
+}
+
+// ---------------------------------------------------------------------------
+//  What waits for the user (the inbox) and background sessions (routines)
+// ---------------------------------------------------------------------------
+
+std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
+	std::vector<Waiting> out;
+	for (auto& v : views_) {
+		if (!v->valid()) continue;
+		const SessionRecord* r = record(v->key());
+		Waiting w;
+		w.key = v->key();
+		w.title = r && !r->title.empty() ? r->title : v->session().conversation().title();
+		w.agent = v->session().agent();
+		w.folder = files::generic(v->session().cwd());
+		const auto& blocks = v->session().conversation().blocks();
+		for (size_t i = 0; i < blocks.size(); ++i) {
+			const claude::Block& b = blocks[i];
+			if (b.kind != claude::Block::Kind::Approval || b.answer != claude::Block::Answer::Pending) continue;
+			Waiting::Prompt p;
+			p.block = i;
+			p.tool = b.tool_name;
+			p.arg = b.tool_arg;
+			p.why = b.text;
+			p.question = b.tool_name == claude::kAskTool;
+			p.when = b.when;
+			w.prompts.push_back(std::move(p));
+		}
+		w.stall = v->stalled();
+		if (const AgentStatus* st = session_status(v->key()); st && st->state == "waiting") {
+			w.status = st->text;
+			w.status_time = st->time;
+		}
+		w.reviews = review_marks(v->key());
+		for (const auto& g : v->groups()) {
+			if (g.conflicts > 0) w.conflicts.emplace_back(files::generic(g.root), g.conflicts);
+		}
+		if (w.prompts.empty() && w.stall.empty() && w.status.empty() && w.reviews.empty() && w.conflicts.empty()) continue;
+		out.push_back(std::move(w));
+	}
+	return out;
+}
+
+void ClaudeSessions::answer_prompt(const std::string& key, size_t block, bool allow) {
+	claude::AgentView* v = view_of(key);
+	if (!v) return;
+	const auto& blocks = v->session().conversation().blocks();
+	if (block >= blocks.size() || blocks[block].kind != claude::Block::Kind::Approval) return;
+	if (blocks[block].tool_name == claude::kAskTool && allow) {
+		open_session(key); // a question: answered in its chat
+		return;
+	}
+	v->session().answer(block, allow ? claude::Block::Answer::Allowed : claude::Block::Answer::Denied);
+	activity_changed();
+}
+
+void ClaudeSessions::stalled_action(const std::string& key, bool stop) {
+	if (claude::AgentView* v = view_of(key)) stop ? v->stop_stalled() : v->resume_stalled();
+}
+
+bool ClaudeSessions::session_busy(const std::string& key) {
+	claude::AgentView* v = view_of(key);
+	if (!v) return false;
+	const auto st = v->session().state();
+	return st == claude::AgentSession::State::Working || st == claude::AgentSession::State::Waiting || st == claude::AgentSession::State::Starting;
+}
+
+std::string ClaudeSessions::start_background(const fs::path& cwd, const std::string& prompt, const Background& how,
+	std::function<void(const std::string&, const std::string&, bool)> done) {
+	if (cwd.empty() || prompt.empty()) return {};
+	const fs::path root = claude::find_repo_root(cwd);
+	SessionRecord fresh;
+	fresh.key = std::format("{}-{}", now_seconds(), ++counter_);
+	fresh.repo = files::generic(root.empty() ? cwd : root);
+	fresh.cwd = files::generic(cwd);
+	fresh.started = fresh.updated = now_seconds();
+	fresh.agent = how.agent;
+	fresh.title = how.title;
+	fresh.mode = how.mode.empty() || how.mode == "bypassPermissions" ? std::string("default") : how.mode;
+	if (const std::string& id = engine::Registry::get().engine().id(); id != "claude") fresh.engine = id;
+	records_.insert(records_.begin(), std::move(fresh));
+	const std::string key = records_.front().key;
+	quiet_.insert(key);
+	if (how.draft && approvals_) approvals_->set_draft(key, true);
+	// its view, not shown: its tab opens from AI SESSIONS or the inbox
+	{
+		const std::string keep_selected = selected_key_;
+		claude::AgentView* v = open_view(records_.front(), false, false);
+		selected_key_ = keep_selected;
+		if (!v) {
+			quiet_.erase(key);
+			return {};
+		}
+		v->set_background(true);
+		std::weak_ptr<bool> alive = alive_;
+		auto previous = v->session().on_turn_finished;
+		v->session().on_turn_finished = [this, alive, key, previous, done]() {
+			if (previous) previous();
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			claude::AgentView* view = view_of(key);
+			if (!view) return;
+			const claude::Conversation& conv = view->session().conversation();
+			std::string said;
+			bool failed = conv.last_turn().error;
+			for (size_t i = conv.size(); i-- > 0;) {
+				const claude::Block& b = conv.blocks()[i];
+				if (b.kind == claude::Block::Kind::User) break;
+				if (b.kind == claude::Block::Kind::Text && b.agent.empty()) said = said.empty() ? b.text : b.text + "\n\n" + said;
+				if (b.kind == claude::Block::Kind::Error) failed = true;
+			}
+			if (done) done(key, said, failed);
+		};
+		v->session().send(prompt);
+	}
+	save();
+	refresh_list();
+	app_.explorer().refresh_session_rows();
+	return key;
 }
 
 } // namespace ed

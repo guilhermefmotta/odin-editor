@@ -6,6 +6,7 @@
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
 #include "ci/ci_center.hpp"
+#include "inbox/inbox.hpp"
 #include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
@@ -131,6 +132,23 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 			return;
 		}
 		ask(std::move(q));
+		return;
+	}
+	if (method == "request_approval") {
+		Inbox::Approval a;
+		a.session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		a.title = params["title"].as_string();
+		a.body = params["body"].as_string();
+		for (const Json& o : params["actions"].items()) {
+			if (o.is_string() && !o.as_string().empty()) a.actions.push_back(o.as_string());
+		}
+		a.timeout_s = std::clamp(params["timeout_s"].as_int(3600), 10, 7 * 24 * 3600);
+		if (a.title.empty()) {
+			reply(Json::object({ { "result", text("request_approval needs a title.", true) } }));
+			return;
+		}
+		a.reply = std::move(reply);
+		app_.inbox().request_approval(std::move(a));
 		return;
 	}
 	if (method == "docker_containers") {

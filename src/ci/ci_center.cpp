@@ -1,4 +1,5 @@
 #include "ci/ci_center.hpp"
+#include "core/signals.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_protocol.hpp"
@@ -2010,6 +2011,25 @@ void CiCenter::finished(Watch& w) {
 		run_async_slow([argv] { Process::run(argv, {}); });
 	}
 	update_status();
+	// the inbox and routines (pipeline_failed / pipeline_passed)
+	if (signals::wanted() && (failed || p.status == Status::Success)) {
+		signals::Signal sig;
+		sig.kind = failed ? "pipeline_failed" : "pipeline_passed";
+		sig.dir = dir;
+		sig.vars = { { "pipeline.id", std::to_string(p.id) }, { "pipeline.url", p.url }, { "pipeline.ref", w.ref.empty() ? p.ref : w.ref },
+			{ "pipeline.status", failed ? "failed" : "passed" }, { "pipeline.verdict", verdict }, { "repo.name", w.repo.name }, { "repo.dir", dir },
+			{ "repo.branch", w.repo.branch }, { "who", who }, { "who.emoji", w.emoji }, { "pipeline.project", std::to_string(p.project) } };
+		if (const auto jobs = ci::failed_jobs(p); !jobs.empty()) {
+			sig.vars["failed.job"] = jobs.front()->name;
+			sig.vars["failed.stage"] = jobs.front()->stage;
+			sig.vars["failed.job_id"] = std::to_string(jobs.front()->id);
+			sig.vars["failed.project"] = std::to_string(jobs.front()->project);
+			std::string all;
+			for (const Node* j : jobs) all += (all.empty() ? "" : ", ") + j->name;
+			sig.vars["failed.jobs"] = all;
+		}
+		signals::emit(sig);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -4094,6 +4114,61 @@ void CiCenter::mr_detail(const fs::path& dir, long long iid, bool threads, bool 
 		}
 		return ci::mr_text(mr, threads, unresolved_only);
 	}, std::move(done));
+}
+
+void CiCenter::mr_snapshot(const fs::path& dir, const std::string& scope, size_t detail,
+	std::function<void(std::vector<ci::MergeRequest>, std::string)> done) {
+	std::weak_ptr<bool> alive = alive_;
+	run_async_slow([alive, dir, scope, detail, done = std::move(done)]() mutable {
+		std::string error;
+		auto r = tool_repo(dir, error);
+		auto list = std::make_shared<std::vector<ci::MergeRequest>>();
+		if (r) {
+			*list = fetch_mrs(*r, scope.empty() ? "repo" : scope, error);
+			for (size_t i = 0; i < list->size() && i < detail; ++i) {
+				std::string e;
+				ci::MergeRequest& mr = (*list)[i];
+				if (mr.project_path.empty()) mr.project_path = r->remote.path;
+				fetch_mr_detail(*r, mr, e);
+			}
+		}
+		post_ui([alive, list, error, done = std::move(done)] {
+			const auto a = alive.lock();
+			if (a && *a) done(std::move(*list), error);
+		});
+	});
+}
+
+void CiCenter::post_mr_reply(const fs::path& dir, const std::string& project_path, long long iid, const std::string& thread, const std::string& body,
+	std::function<void(bool, std::string)> done) {
+	std::weak_ptr<bool> alive = alive_;
+	run_async_slow([alive, dir, project_path, iid, thread, body, done = std::move(done)]() mutable {
+		std::string error;
+		bool ok = false;
+		if (auto r = tool_repo(dir, error)) {
+			std::vector<std::string> args;
+			if (r->remote.forge == Forge::GitHub) {
+				const std::string q = std::format("mutation {{ addPullRequestReviewThreadReply(input: {{pullRequestReviewThreadId: {}, body: {}}}) {{ comment {{ id }} }} }}",
+					Json::quote(thread), Json::quote(body));
+				args = { "api", "graphql", "-f", "query=" + q };
+			} else {
+				std::string project = project_path.empty() ? r->remote.encoded() : project_path;
+				if (!project_path.empty()) {
+					std::string enc;
+					for (const char c : project_path) enc += c == '/' ? std::string("%2F") : std::string(1, c);
+					project = enc;
+				}
+				args = { "api", "-X", "POST", std::format("projects/{}/merge_requests/{}/discussions/{}/notes", project, iid, thread), "-f", "body=" + body };
+			}
+			const ProcessResult pr = cli(*r, std::move(args));
+			ok = pr.started && pr.exit_code == 0;
+			if (!ok) error = pr.err.empty() ? pr.out : pr.err;
+		}
+		post_ui([alive, ok, error, done = std::move(done)] {
+			const auto a = alive.lock();
+			if (a && *a) done(ok, error);
+		});
+	});
 }
 
 } // namespace ed

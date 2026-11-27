@@ -302,12 +302,18 @@ private:
 	bool busy_reported_ = false;
 	power::SleepDetector sleep_;
 	double woke_at_ = 0.0;      // wall clock: when a sleep across its work ended
+	bool background_ = false;
 	bool nudge_pending_ = false; // Resume: "continue" sent once the stalled turn is stopped
 	Timer nudge_timer_;
 	std::string stall_notice() const;
 	void report_busy(bool busy);
 
 public:
+	// a routine's session: an approval it waits for does not bring its tab forward (the inbox has it)
+	void set_background(bool on) { background_ = on; }
+	bool background() const { return background_; }
+	// "" or "no activity for 12m · may be stalled" (the inbox)
+	std::string stalled() const { return stall_notice(); }
 	// the stall notice's buttons: interrupt and tell it to go on / stop it
 	void resume_stalled();
 	void stop_stalled();

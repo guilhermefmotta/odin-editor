@@ -2,6 +2,7 @@
 #include "claude/approval_rules.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "inbox/inbox_model.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -154,10 +155,60 @@ void test_rules() {
 	CHECK(fs::exists(dir / "fresh" / ".claude" / "settings.local.json"));
 }
 
+void test_inbox() {
+	using namespace ed::inbox;
+	const fs::path dir = temp_dir("inbox");
+	Store store;
+	Item a;
+	a.id = "draft:fixo:1";
+	a.kind = "draft";
+	a.title = "Reply to @ana";
+	a.body = "Done: `x` removed.";
+	a.time = 100;
+	a.data = Json::object({ { "type", "mr_reply" }, { "iid", 13 } });
+	CHECK(store.add(a));
+	a.title = "Reply to @ana (2)";
+	CHECK(store.add(a)); // the same id: replaced
+	CHECK(store.items().size() == 1 && store.items()[0].title == "Reply to @ana (2)");
+	Item b;
+	b.id = "pipeline:/w/p:7";
+	b.kind = "pipeline";
+	b.time = 200;
+	CHECK(store.add(b));
+	CHECK(store.save(dir / "inbox.json"));
+	Store back;
+	CHECK(back.load(dir / "inbox.json"));
+	CHECK(back.items().size() == 2);
+	CHECK(back.find("draft:fixo:1") && back.find("draft:fixo:1")->data["iid"].as_int() == 13);
+	back.dismiss("pipeline:/w/p:7", 300);
+	CHECK(!back.find("pipeline:/w/p:7"));
+	CHECK(!back.add(b)); // dismissed: not again
+	back.save(dir / "inbox.json");
+	Store again;
+	again.load(dir / "inbox.json");
+	CHECK(again.dismissed("pipeline:/w/p:7"));
+	again.prune(300 + 31 * 24 * 3600);
+	CHECK(!again.dismissed("pipeline:/w/p:7")); // forgotten after a month
+	std::vector<Item> list;
+	Item r;
+	r.kind = "result";
+	r.time = 500;
+	Item p;
+	p.kind = "permission";
+	p.time = 1;
+	Item d;
+	d.kind = "draft";
+	d.time = 50;
+	list = { r, d, p };
+	sort_items(list);
+	CHECK(list[0].kind == "permission" && list[1].kind == "draft" && list[2].kind == "result");
+}
+
 } // namespace
 
 int main() {
 	test_rules();
+	test_inbox();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
 }

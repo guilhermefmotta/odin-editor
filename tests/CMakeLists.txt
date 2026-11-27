@@ -92,6 +92,7 @@ add_test(NAME unit_power COMMAND editor_power_tests)
 add_executable(editor_automation_tests
 	unit_automation.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/inbox/inbox_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
 target_include_directories(editor_automation_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
