@@ -85,6 +85,9 @@ if(WIN32)
 	else()
 		target_sources(editor PRIVATE src/app/custom_editor.manifest src/app/custom_editor.rc)
 	endif()
+elseif(APPLE)
+	# core/power: the sleep assertion while a session works
+	target_link_libraries(editor PRIVATE "-framework IOKit" "-framework CoreFoundation")
 elseif(UNIX AND NOT APPLE)
 	# runs on other distributions than the one it was built on
 	target_link_options(editor PRIVATE -static-libstdc++ -static-libgcc)

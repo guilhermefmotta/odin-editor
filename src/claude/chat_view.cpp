@@ -1259,6 +1259,7 @@ void ChatView::relayout(float width) {
 		if (!writing_shown) {
 			h = std::max(kAvatarSize, line_height(Style::Normal) + 2.0f * kLivePad);
 			if (!r.subs.empty()) h += plan_line * static_cast<float>(r.subs.size()) + 4.0f;
+			if (!r.notice.empty()) h += plan_line + 6.0f;
 			if (!r.plan.empty()) h += plan_line * static_cast<float>(r.plan.size() + (r.plan_title.empty() ? 0 : 1)) + 4.0f;
 			if (!r.cards.empty()) {
 				const float cw = std::min(560.0f, std::max(120.0f, width - kPadX - column_x() - 8.0f)) - 2.0f * kLivePad;
@@ -1800,6 +1801,12 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
 				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
 				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
+				static const char* const kStallButtons[] = { "Resume", "Stop" };
+				if (!r.notice.empty()) {
+					float bw = 0.0f;
+					for (const char* b : kStallButtons) bw += advance(ui_font_, fs, b) + 14.0f + 6.0f;
+					w = std::max(w, advance(ui_font_, fs, "\xE2\x9A\xA0  " + r.notice) + bw + 2.0f * kLivePad + 16.0f);
+				}
 				const float room_w = std::max(120.0f, width - kPadX - column_x() - 8.0f);
 				// a pipeline card inside: the width it was measured at
 				if (!r.cards.empty()) w = std::max(w, std::min(560.0f, room_w));
@@ -1824,6 +1831,25 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 						static_cast<int>(live_keys_.size() - 1) });
 				}
 				float sy = ty + line_height(Style::Normal) + 2.0f;
+				if (!r.notice.empty()) {
+					// stalled (or asleep): what it seems, and what to do about it
+					const float ny = sy + 2.0f;
+					float bx = x + w - kLivePad;
+					for (int i = 1; i >= 0; --i) {
+						const float bw = advance(ui_font_, fs, kStallButtons[i]) + 14.0f;
+						bx -= bw;
+						const Rgba bc = i == 1 ? kRed : kAmber;
+						Rdraw_rect(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, bc.r, bc.g, bc.b, 0.16f);
+						Rdraw_rect_outline(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, 1.0f, bc.r, bc.g, bc.b, 0.45f);
+						draw(ui_font_, fs, bx + 7.0f, ny, kStallButtons[i], bc);
+						if (!conversation_->blocks().empty())
+							hits_.push_back({ bx, ny - 1.0f, bw, plan_line, conversation_->size() - 1, Action::Stall, i });
+						bx -= 6.0f;
+					}
+					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
+					draw(ui_font_, fs, x + kLivePad + 2.0f, ny, ellipsize_end("\xE2\x9A\xA0  " + r.notice, bx - x - kLivePad - 6.0f, measure), kAmber);
+					sy += plan_line + 6.0f;
+				}
 				static const char* const kSpin[] = { "\xE2\x97\x90", "\xE2\x97\x93", "\xE2\x97\x91", "\xE2\x97\x92" }; // ◐◓◑◒
 				for (const LiveRow::Sub& sb : r.subs) {
 					const char* glyph = sb.status == 2 ? "\xE2\x9C\x93" : sb.status == 3 ? "\xE2\x9C\x95" : sb.status == 4 ? "\xE2\x97\x86" : kSpin[r.frame % 4];
@@ -1931,6 +1957,9 @@ bool ChatView::handle(const REvent& event) {
 				}
 				break;
 			}
+			case Action::Stall:
+				if (on_stall) on_stall(h->index == 1 ? "stop" : "resume");
+				break;
 			case Action::OpenTask: {
 				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_open_task) {
 					const std::string key = live_keys_[static_cast<size_t>(h->index)];

@@ -66,6 +66,9 @@ public:
 	// the answers to Claude's AskUserQuestion block ({question, answer}); skipping it is
 	// answer(block, Denied), which tells Claude the user skipped the question
 	void answer_questions(size_t block, const std::vector<std::pair<std::string, std::string>>& answers);
+	// the wall-clock time (core/power::wall_now) of the last word from the process, or of the last
+	// message sent: how long a working session has been silent (stall detection)
+	double last_event() const { return last_event_; }
 	// the stderr of the process (its last few KB), for errors
 	const std::string& errors() const { return errors_; }
 
@@ -93,6 +96,7 @@ private:
 	Conversation conversation_;
 	State state_ = State::Idle;
 	std::string errors_;
+	double last_event_ = 0.0;
 };
 
 } // namespace ed::claude

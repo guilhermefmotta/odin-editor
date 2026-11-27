@@ -12,6 +12,7 @@
 #include "claude/claude_model.hpp"
 #include "claude/image_preview.hpp"
 #include "claude/question_dialog.hpp"
+#include "core/power.hpp"
 #include "core/raven.hpp"
 
 #include <Raven.h>
@@ -295,6 +296,21 @@ private:
 	uint32_t builds_revision_ = UINT32_MAX;
 	Timer activity_timer_; // only while something runs: the spinner and the elapsed times
 	Timer find_timer_;     // the find widget's matches follow new messages (once they settle)
+	// keeping the computer awake while it works, a sleep seen across its work, a stall (core/power)
+	bool busy_reported_ = false;
+	power::SleepDetector sleep_;
+	double woke_at_ = 0.0;      // wall clock: when a sleep across its work ended
+	bool nudge_pending_ = false; // Resume: "continue" sent once the stalled turn is stopped
+	Timer nudge_timer_;
+	std::string stall_notice() const;
+	void report_busy(bool busy);
+
+public:
+	// the stall notice's buttons: interrupt and tell it to go on / stop it
+	void resume_stalled();
+	void stop_stalled();
+
+private:
 	int spin_ = 0;
 	bool tasks_open_ = false;
 	Rid clips_button_ = R_INVALID_ID;

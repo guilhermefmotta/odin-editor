@@ -1,6 +1,7 @@
 #include "claude/agent_session.hpp"
 
 #include "core/files.hpp"
+#include "core/power.hpp"
 #include "core/raven.hpp"
 
 #include <cstdio>
@@ -62,6 +63,7 @@ bool AgentSession::start() {
 
 void AgentSession::on_events(std::vector<engine::Event> events) {
 	const size_t before = conversation_.size();
+	if (!events.empty()) last_event_ = power::wall_now();
 	bool exited = false;
 	int code = 0;
 	for (const engine::Event& e : events) {
@@ -171,6 +173,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	}
 	conversation_.add_user(text, std::move(shown));
 	conversation_.activity().begin_turn();
+	last_event_ = power::wall_now();
 	backend_->send(text, images);
 	set_state(State::Working);
 	if (on_changed) on_changed();

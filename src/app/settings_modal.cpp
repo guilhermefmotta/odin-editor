@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
+#include "core/power.hpp"
 #include "core/raven.hpp"
 #include "core/toml_edit.hpp"
 #include "editor/document_manager.hpp"
@@ -118,6 +119,8 @@ bool SettingsModal::build() {
 	bind_button("set.bases.save", kBasesSave);
 	bind_check("set.claude.explorer", kClaudeExplorer);
 	bind_check("set.claude.panel", kClaudePanel);
+	bind_check("set.claude.awake", kKeepAwake);
+	bind_spin("set.claude.stall", kStallMinutes, 0, 120, 1, 0);
 	bind_button("set.claude.install", kClaudeInstall);
 	bind_button("set.claude.uninstall", kClaudeUninstall);
 	bind_button("set.panel.add", kPanelAdd);
@@ -208,6 +211,8 @@ void SettingsModal::fill() {
 	Rtext_editor_set_text(bases_, bases.c_str());
 	Rcheckbox_set_checked(find("set.claude.explorer"), c.claude_show_in_explorer);
 	Rcheckbox_set_checked(find("set.claude.panel"), c.claude_integration_panel);
+	Rcheckbox_set_checked(find("set.claude.awake"), c.ai_keep_awake);
+	Rspin_box_set_value(find("set.claude.stall"), c.ai_stall_minutes);
 	// the themes: every named one (Obsidian Glass and Raven's looks)
 	Rlist_view_clear_items(themes_);
 	theme_names_.clear();
@@ -457,6 +462,15 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	case kClaudePanel:
 		c.claude_integration_panel = checked != 0;
 		write("claude", "integration_panel", toml_edit::boolean(c.claude_integration_panel));
+		break;
+	case kKeepAwake:
+		c.ai_keep_awake = checked != 0;
+		write("ai", "keep_awake", toml_edit::boolean(c.ai_keep_awake));
+		power::set_enabled(c.ai_keep_awake);
+		break;
+	case kStallMinutes:
+		c.ai_stall_minutes = static_cast<int>(std::lround(number));
+		write("ai", "stall_minutes", std::to_string(c.ai_stall_minutes));
 		break;
 	case kClaudeInstall:
 		app_.commands().run("claude.integration.install");

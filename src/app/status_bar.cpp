@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
+#include "core/power.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
@@ -31,6 +32,9 @@ void StatusBar::init() {
 	claude_ = app_.widget("status.claude");
 	language_ = app_.widget("status.language");
 	indent_ = app_.widget("status.indent");
+	// ☕ while the computer is kept awake for a working session (core/power)
+	const Rid awake = app_.widget("status.awake");
+	power::set_on_changed([awake] { set_visible(awake, power::holding()); });
 	// the keys shown on buttons follow the platform (⌘ on macOS)
 	set_text(app_.widget("header.quick.keys"), CommandRegistry::display("Mod+P"));
 	set_text(app_.widget("header.commands.keys"), CommandRegistry::display("Mod+Shift+P"));

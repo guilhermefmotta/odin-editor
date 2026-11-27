@@ -7,6 +7,7 @@
 #include "app/layout.hpp"
 #include "app/session.hpp"
 #include "app/status_bar.hpp"
+#include "core/power.hpp"
 #include "claude/claude_sessions.hpp"
 #include "claude/session_workspace.hpp"
 #include "core/draggable.hpp"
@@ -264,6 +265,9 @@ int EditorApp::run_automated(int frames) {
 					std::fprintf(stderr, "osdrop %.0f,%.0f drag=%d drop=%d\n", x, y, over, taken);
 				}
 			}
+			else if (command == "stall:resume" || command == "stall:stop") { // the stall notice's buttons (tests)
+				if (claude::AgentView* v = claude_->focus_view()) command == "stall:stop" ? v->stop_stalled() : v->resume_stalled();
+			}
 			else if (command == "subagent") { // the focused session's first agent, in its viewer (tests)
 				if (claude::AgentView* v = claude_->focus_view()) v->open_first_agent();
 			}
@@ -360,6 +364,7 @@ int EditorApp::run(int argc, char** argv) {
 	// the AI engines (Claude Code) and the one new sessions run on ([ai] engine)
 	engine::register_builtin();
 	engine::Registry::get().set_default(config_.ai_engine);
+	power::set_enabled(config_.ai_keep_awake); // [ai] keep_awake
 
 	profile::mark("config loaded");
 	environment::prepare(); // PATH of the login shell, the Vulkan library on macOS
@@ -490,6 +495,7 @@ int EditorApp::run(int argc, char** argv) {
 	}
 
 	for (auto it = modules_.rbegin(); it != modules_.rend(); ++it) (*it)->shutdown();
+	power::shutdown(); // the sleep assertion goes with the app
 	Rshutdown();
 	return code;
 }

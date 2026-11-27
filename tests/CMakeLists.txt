@@ -65,6 +65,13 @@ endif()
 add_test(NAME unit_mcp COMMAND editor_mcp_tests)
 set_tests_properties(unit_mcp PROPERTIES TIMEOUT 60)
 
+# Keeping the computer awake, the sleep and stall detection (core/power: the logic, no system call)
+add_executable(editor_power_tests unit_power.cpp)
+target_include_directories(editor_power_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(MSVC)
+	target_compile_options(editor_power_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_power COMMAND editor_power_tests)
 
 # Paste stress test: needs a window and a Vulkan driver, so it is labelled "gpu"
 # (CI runs `ctest -LE gpu`). Locally: ctest -L gpu, or run perf_paste directly.

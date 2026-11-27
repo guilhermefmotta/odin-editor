@@ -264,6 +264,7 @@
 				<Label Name="status.message" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center"/>
 				<Button Name="status.panels" Style="Flat" Class="t-amber" OnClicked="panels.next_attention" Visibility="Collapsed" Tooltip="Items waiting for you in the panels (next one)"/>
 				<Button Name="status.gitop" Style="Flat" Class="t-amber" OnClicked="git.resolve" Visibility="Collapsed" Tooltip="A merge / rebase / cherry-pick in progress: resolve its conflicts"/>
+				<Button Name="status.awake" Style="Flat" Class="t-amber" OnClicked="settings.open" Visibility="Collapsed" Tooltip="Keeping the computer awake while Claude works (the screen may still sleep) · Settings › Claude">☕</Button>
 				<Button Name="status.run" Style="Flat" OnClicked="run.show" Visibility="Collapsed" Tooltip="What runs (Mod+Alt+R)"/>
 				<Button Name="status.ci" Style="Flat" OnClicked="ci.show" Visibility="Collapsed" Tooltip="Pipelines watched · the last one's result (Mod+Alt+I)"/>
 				<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>

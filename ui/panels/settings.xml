@@ -112,6 +112,11 @@
 				<Label Class="section">CLAUDE</Label>
 				<Checkbox Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
 				<Checkbox Name="set.claude.panel">"Claude" panel fed by the Claude Code plugin</Checkbox>
+				<Checkbox Name="set.claude.awake">Keep the computer awake while a session works (the screen may still sleep)</Checkbox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
+					<SpinBox Name="set.claude.stall" Width="90"/>
+				</HBox>
 				<HBox Spacing="8">
 					<Label Name="set.claude.state" Slot.VAlign="Center" Slot.Fill="1">Integration: …</Label>
 					<Button Name="set.claude.install" Style="Flat">Install / Update</Button>

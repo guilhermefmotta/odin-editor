@@ -45,6 +45,10 @@ struct Config {
 	KeymapMode keymap = KeymapMode::Default;
 	std::string theme = "ObsidianGlass";
 	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
+	// [ai] keep_awake: the computer does not go to sleep on its own while a session works (core/power)
+	bool ai_keep_awake = true;
+	// [ai] stall_minutes: a session that works with no word from it for that long is said to be stalled (0: never)
+	int ai_stall_minutes = 10;
 	std::string font_path;
 	bool ligatures = true; // [font] ligatures: the OpenType contextual forms of the font (Fira Code -> != ===)
 	int max_file_size_kb = 16 * 1024;

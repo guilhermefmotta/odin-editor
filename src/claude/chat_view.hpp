@@ -123,8 +123,12 @@ public:
 		std::string plan_title;
 		// the pipelines its tasks wait on (ci::Card): stages, what runs, the downstream pipelines
 		std::vector<ci::Card> cards;
+		// an amber line under its words ("no activity for 12m · may be stalled") with Resume / Stop
+		std::string notice;
 	};
 	std::function<std::vector<LiveRow>()> live;
+	// a live bubble's notice button: "resume", "stop"
+	std::function<void(const std::string& what)> on_stall;
 	// a background task's line clicked: its conversation
 	std::function<void(const std::string& key)> on_open_task;
 	// the pipeline a tool call (Bash, Agent, a task's card) waited on: its card under the turn
@@ -201,7 +205,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;

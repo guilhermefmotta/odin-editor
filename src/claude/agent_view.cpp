@@ -35,6 +35,10 @@ namespace ed::claude {
 
 namespace {
 
+// what Resume says to a stalled session
+constexpr const char* kNudge = "The editor saw no activity from you for a while (the computer may have slept, or a request hung). "
+							   "Continue where you left off; check your background tasks and restart any that are stuck.";
+
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
 	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff };
@@ -168,6 +172,14 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		update_activity();
 	};
 	session_->on_turn_finished = [this] {
+		if (nudge_pending_) {
+			// the stalled turn stopped: the nudge goes now
+			nudge_pending_ = false;
+			nudge_timer_.cancel();
+			post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+				if (const auto a = alive.lock(); a && *a) session_->send(kNudge);
+			});
+		}
 		sync_record();
 		refresh_changes();
 		if (host_.attention) host_.attention(key_);
@@ -194,6 +206,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 
 AgentView::~AgentView() {
 	*alive_ = false;
+	if (busy_reported_) power::set_busy(key_, false);
 	if (root_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(root_)) {
 		// dropped while its tab is open (continued in a terminal): the tab goes too
 		Rwidget_set_destroy_callback(root_, nullptr, nullptr);
@@ -268,6 +281,13 @@ void AgentView::build() {
 	// who answers: the session's teammate (Maestro also for plain Claude)
 	chat_->live = [this] { return live_rows_; };
 	chat_->on_open_task = [this](const std::string& key) { open_task(key); };
+	chat_->on_stall = [this](const std::string& what) {
+		post_ui([this, alive = std::weak_ptr<bool>(alive_), what] {
+			if (const auto a = alive.lock(); !a || !*a) return;
+			if (what == "stop") stop_stalled();
+			else resume_stalled();
+		});
+	};
 	// the pipelines its tool calls wait on (ci/ci_center): cards in the chat, redrawn when a watch moves
 	chat_->pipeline_card = [this](const std::string& key) -> std::optional<ci::Card> {
 		// a task still running: its card is in its live bubble
@@ -1747,6 +1767,7 @@ void AgentView::update_activity() {
 	const Activity& a = session_->conversation().activity();
 	const double now = Activity::now();
 	const bool active = a.active();
+	report_busy(active);
 	const bool shown = active || !a.tasks().empty() || !a.plan().empty();
 	// what happens now is told in the chat (the teammates' presence bubbles): no bar above the composer
 	set_visible(activity_box_, false);
@@ -1838,6 +1859,18 @@ void AgentView::update_activity() {
 	if (animating && !activity_timer_.active()) {
 		activity_timer_.start(0.25, true, [this] {
 			++spin_;
+			// the wall clock jumped between two ticks: the computer slept while it worked
+			if (busy_reported_) {
+				if (const double slept = sleep_.tick(power::wall_now(), power::awake_now()); slept > 0.0) {
+					woke_at_ = power::wall_now();
+					app_.toast().show(Toast::Kind::Error,
+						std::format("The computer slept {} while Claude was working: check the task", Activity::elapsed(slept)), "Show",
+						[this, alive = std::weak_ptr<bool>(alive_)] {
+							if (const auto a = alive.lock(); a && *a) show();
+						},
+						12.0);
+				}
+			}
 			update_activity();
 		});
 	} else if (!animating) {
@@ -2983,6 +3016,11 @@ void AgentView::update_presence(double now) {
 			it->plan.push_back(std::move(st));
 		}
 	}
+	if (const std::string notice = stall_notice(); !notice.empty()) {
+		auto it = std::find_if(live_rows_.begin(), live_rows_.end(), [](const ChatView::LiveRow& r) { return r.main; });
+		if (it == live_rows_.end()) it = live_rows_.begin();
+		if (it != live_rows_.end()) it->notice = notice;
+	}
 	for (auto& r : live_rows_) r.frame = spin_;
 	if (chat_) chat_->refresh();
 	(void)shown;
@@ -3149,6 +3187,77 @@ void AgentView::diagnose_changes() {
 			app_.status("Changes diagnosis written to {}: send it along with the problem.", files::generic(file));
 		});
 	});
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+// The computer kept awake while this session works (any session busy holds it: core/power)
+void AgentView::report_busy(bool busy) {
+	if (busy == busy_reported_) return;
+	busy_reported_ = busy;
+	power::set_busy(key_, busy);
+	sleep_.reset();
+	if (!busy) woke_at_ = 0.0;
+}
+
+// "no activity for 12m · may be stalled": a turn (or an agent it waits on) that says nothing for
+// [ai] stall_minutes. A background command alone says nothing while it runs: not a stall. After a
+// sleep, a minute for the stream to come back before it is called stalled.
+std::string AgentView::stall_notice() const {
+	if (!busy_reported_ || nudge_pending_) return {};
+	const Activity& a = session_->conversation().activity();
+	if (a.phase() == Activity::Phase::Permission) return {}; // waiting for the user
+	bool talks = a.phase() != Activity::Phase::Idle;
+	for (const SideTask& t : a.tasks()) {
+		if (t.state == SideTask::State::Running && t.kind == SideTask::Kind::Agent) talks = true;
+	}
+	if (!talks) return {};
+	const int minutes = app_.config().ai_stall_minutes;
+	const double now = power::wall_now();
+	double since = session_->last_event();
+	if (since <= 0.0) return {};
+	if (woke_at_ > 0.0) {
+		if (now - woke_at_ < 60.0) return {};
+		// slept: stalled once it stays silent a minute after waking
+		if (since < woke_at_) return std::format("no activity since the computer woke up {} ago \xC2\xB7 may be stalled", Activity::elapsed(now - woke_at_));
+	}
+	if (!power::stalled(now - since, minutes)) return {};
+	return std::format("no activity for {} \xC2\xB7 may be stalled", Activity::elapsed(now - since));
+}
+
+// Resume: the stalled turn is interrupted, then told to go on (the process restarted, resuming
+// the session, when the interrupt is not answered)
+void AgentView::resume_stalled() {
+	const bool turn = session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting;
+	if (!turn) {
+		session_->send(kNudge);
+		app_.status("Asked Claude to go on");
+		return;
+	}
+	nudge_pending_ = true;
+	session_->interrupt();
+	app_.status("Interrupting the stalled turn, then asking Claude to go on...");
+	std::weak_ptr<bool> alive = alive_;
+	nudge_timer_.start(20.0, false, [this, alive] {
+		if (const auto a = alive.lock(); !a || !*a || !nudge_pending_) return;
+		// no answer to the interrupt: the process is stopped, the session resumed with the nudge
+		session_->stop();
+		nudge_timer_.start(3.0, false, [this, alive] {
+			if (const auto a = alive.lock(); !a || !*a || !nudge_pending_) return;
+			nudge_pending_ = false;
+			session_->conversation().add_notice("The stalled process was stopped; the session goes on from where it was");
+			session_->send(kNudge);
+		});
+	});
+}
+
+void AgentView::stop_stalled() {
+	nudge_pending_ = false;
+	nudge_timer_.cancel();
+	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) session_->interrupt();
+	else session_->stop(); // only its background work: the process (and what it runs) ends
 }
 
 } // namespace ed::claude
