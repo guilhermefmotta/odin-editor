@@ -1,0 +1,348 @@
+#include "engine/acp_engine.hpp"
+
+#include "claude/attachments.hpp"
+#include "core/files.hpp"
+#include "core/process.hpp"
+#include "core/raven.hpp"
+#include "engine/acp_protocol.hpp"
+#include "engine/kiro_model.hpp"
+#include "team/claude_config.hpp"
+#include "team/workflow.hpp"
+
+#include <cstdio>
+#include <format>
+
+namespace ed::engine {
+
+// ---------------------------------------------------------------------------
+//  Session: one agent process speaking ACP
+// ---------------------------------------------------------------------------
+
+struct AcpEngineSession::Inbox {
+	std::mutex mutex;
+	std::string partial;
+	std::vector<std::string> lines;
+	std::string errors;
+	bool scheduled = false, exited = false;
+	int exit_code = 0;
+};
+
+struct AcpEngineSession::Impl {
+	AcpEngineSession* self = nullptr;
+	AcpProfile profile;
+	std::unique_ptr<Process> process;
+	std::shared_ptr<Inbox> inbox;
+	std::shared_ptr<bool> alive = std::make_shared<bool>(true);
+	acp::Client client;
+	fs::path cwd;
+	std::vector<std::string> pending_transcript; // lines before the session has its id
+	bool exit_reported = false;
+
+	void drain();
+	void apply(acp::Out& out);
+	void append_transcript(std::vector<std::string>& lines);
+};
+
+AcpEngineSession::AcpEngineSession(AcpProfile profile) : impl_(std::make_unique<Impl>()) {
+	impl_->self = this;
+	impl_->profile = std::move(profile);
+}
+
+AcpEngineSession::~AcpEngineSession() {
+	*impl_->alive = false;
+	impl_->process.reset();
+}
+
+bool AcpEngineSession::running() const { return impl_->process && impl_->process->running(); }
+
+void AcpEngineSession::Impl::append_transcript(std::vector<std::string>& lines) {
+	if (lines.empty()) return;
+	const std::string& id = client.session_id();
+	if (id.empty()) {
+		for (std::string& l : lines) pending_transcript.push_back(std::move(l));
+		return;
+	}
+	const fs::path file = AcpHistory(profile.id).transcript(cwd, id);
+	std::error_code ec;
+	fs::create_directories(file.parent_path(), ec);
+	std::string text;
+	for (std::string& l : pending_transcript) text += l + "\n";
+	pending_transcript.clear();
+	for (const std::string& l : lines) text += l + "\n";
+	if (std::FILE* f = std::fopen(file.string().c_str(), "ab")) {
+		std::fwrite(text.data(), 1, text.size(), f);
+		std::fclose(f);
+	}
+}
+
+void AcpEngineSession::Impl::apply(acp::Out& out) {
+	for (const std::string& line : out.send) {
+		if (process) process->write(line);
+	}
+	append_transcript(out.transcript);
+	if (!out.events.empty() && self->on_events) self->on_events(std::move(out.events));
+}
+
+bool AcpEngineSession::start(const StartParams& params) {
+	if (running()) return true;
+	Impl& im = *impl_;
+	im.process.reset();
+	im.exit_reported = false;
+	im.cwd = params.cwd;
+	im.client = acp::Client{};
+	const fs::path root = params.cwd;
+	im.client.read_file = [](const std::string& path) -> std::optional<std::string> {
+		std::error_code ec;
+		const auto size = fs::file_size(fs::path(path), ec);
+		if (ec || size > 8u * 1024u * 1024u) return std::nullopt;
+		std::string text;
+		if (!files::read(fs::path(path), text)) return std::nullopt;
+		return text;
+	};
+	im.client.write_file = [root](const std::string& path, const std::string& text) {
+		// only inside the session's folder
+		std::error_code ec;
+		const std::string base = files::generic(fs::weakly_canonical(root, ec));
+		const std::string target = files::generic(fs::weakly_canonical(fs::path(path), ec));
+		if (base.empty() || !(target == base || target.starts_with(base + "/"))) return false;
+		fs::create_directories(fs::path(path).parent_path(), ec);
+		return files::write(fs::path(path), text);
+	};
+	auto inbox = std::make_shared<Inbox>();
+	im.inbox = inbox;
+	std::weak_ptr<bool> alive = im.alive;
+	Impl* impl = impl_.get();
+	auto schedule = [impl, inbox, alive] {
+		{
+			std::lock_guard lock(inbox->mutex);
+			if (inbox->scheduled) return;
+			inbox->scheduled = true;
+		}
+		post_ui([impl, alive] {
+			if (const auto a = alive.lock(); a && *a) impl->drain();
+		});
+	};
+	std::vector<std::string> argv = { im.profile.command };
+	argv.insert(argv.end(), im.profile.args.begin(), im.profile.args.end());
+	std::vector<std::string> env = params.extra_env;
+	env.insert(env.end(), im.profile.env.begin(), im.profile.env.end());
+	im.process = Process::spawn(
+		argv, params.cwd,
+		[inbox, schedule](std::string_view chunk) {
+			{
+				std::lock_guard lock(inbox->mutex);
+				size_t start = 0;
+				while (start < chunk.size()) {
+					const size_t nl = chunk.find('\n', start);
+					if (nl == std::string_view::npos) {
+						inbox->partial.append(chunk.substr(start));
+						break;
+					}
+					inbox->partial.append(chunk.substr(start, nl - start));
+					inbox->lines.push_back(std::move(inbox->partial));
+					inbox->partial.clear();
+					start = nl + 1;
+				}
+			}
+			schedule();
+		},
+		[inbox, schedule](int code) {
+			{
+				std::lock_guard lock(inbox->mutex);
+				if (!inbox->partial.empty()) inbox->lines.push_back(std::move(inbox->partial));
+				inbox->partial.clear();
+				inbox->exited = true;
+				inbox->exit_code = code;
+			}
+			schedule();
+		},
+		env, [inbox](std::string_view chunk) {
+			std::lock_guard lock(inbox->mutex);
+			inbox->errors.append(chunk);
+			if (inbox->errors.size() > 8192) inbox->errors.erase(0, inbox->errors.size() - 8192);
+		});
+	if (!im.process) return false;
+	// the editor's MCP server, for its tools (open_file, mark_for_review, pipelines...)
+	Json mcp_env = Json::array();
+	for (const std::string& kv : params.extra_env) {
+		const size_t eq = kv.find('=');
+		if (eq != std::string::npos) mcp_env.push(Json::object({ { "name", Json(kv.substr(0, eq)) }, { "value", Json(kv.substr(eq + 1)) } }));
+	}
+	acp::Options options;
+	options.cwd = files::generic(params.cwd);
+	options.resume_id = params.resume_id;
+	options.model = params.model;
+	// a session as one of the editor's teammates: Kiro's agent of that name (published by the editor)
+	if (im.profile.kiro && !params.agent.empty()) {
+		std::error_code ec;
+		if (fs::exists(kiro::kiro_dir(files::home()) / "agents" / kiro::agent_file_name(params.agent), ec))
+			options.mode = std::string(kiro::kAgentPrefix) + params.agent;
+	}
+	options.client_fs = im.profile.client_fs;
+	options.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", Json(files::generic(files::executable_path())) },
+		{ "args", Json::array({ "--mcp" }) }, { "env", std::move(mcp_env) } }) });
+	acp::Out out;
+	im.client.begin(options, out);
+	im.apply(out);
+	return true;
+}
+
+void AcpEngineSession::Impl::drain() {
+	std::vector<std::string> lines;
+	bool exited = false;
+	int code = 0;
+	std::string errors;
+	{
+		std::lock_guard lock(inbox->mutex);
+		lines.swap(inbox->lines);
+		inbox->scheduled = false;
+		exited = inbox->exited;
+		code = inbox->exit_code;
+		errors = inbox->errors;
+	}
+	acp::Out out;
+	for (const std::string& line : lines) client.receive(line, out);
+	if (exited && !exit_reported) {
+		exit_reported = true;
+		Event e;
+		e.kind = Event::Kind::Exited;
+		e.code = code;
+		e.text = std::move(errors);
+		out.events.push_back(std::move(e));
+	}
+	apply(out);
+	if (exit_reported) process.reset();
+}
+
+void AcpEngineSession::stop() {
+	if (impl_->process) impl_->process->terminate();
+}
+
+void AcpEngineSession::send(const std::string& text, const std::vector<claude::ImageAttachment>& images) {
+	std::vector<std::pair<std::string, std::string>> encoded;
+	for (const claude::ImageAttachment& image : images) encoded.emplace_back(image.media_type, claude::base64(image.data));
+	acp::Out out;
+	impl_->client.prompt(text, encoded, out);
+	impl_->apply(out);
+}
+
+void AcpEngineSession::interrupt() {
+	acp::Out out;
+	impl_->client.cancel(out);
+	impl_->apply(out);
+}
+
+void AcpEngineSession::set_model(const std::string& model) {
+	acp::Out out;
+	impl_->client.set_model(model, out);
+	impl_->apply(out);
+}
+
+void AcpEngineSession::set_permission_mode(const std::string& mode) {
+	acp::Out out;
+	impl_->client.set_mode(mode, out); // one of the agent's own modes only
+	impl_->apply(out);
+}
+
+void AcpEngineSession::answer_permission(const std::string& request_id, bool allow, bool always, const std::string&, const std::string&,
+	const std::string&) {
+	acp::Out out;
+	impl_->client.answer_permission(request_id, allow, always, out);
+	impl_->apply(out);
+}
+
+void AcpEngineSession::answer_questions(const std::string& request_id, const std::string&, const std::vector<std::pair<std::string, std::string>>&) {
+	// ACP has no questions of the AskUserQuestion kind: a question it asks is a permission
+	acp::Out out;
+	impl_->client.answer_permission(request_id, true, false, out);
+	impl_->apply(out);
+}
+
+// ---------------------------------------------------------------------------
+//  History, configuration
+// ---------------------------------------------------------------------------
+
+fs::path AcpHistory::root() const { return files::config_dir() / "acp-sessions" / id_; }
+fs::path AcpHistory::sessions_dir(const fs::path& cwd) const { return root() / acp::transcript_folder_name(files::generic(cwd)); }
+fs::path AcpHistory::transcript(const fs::path& cwd, const std::string& id) const {
+	std::string safe;
+	for (char c : id) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.') ? c : '_';
+	return sessions_dir(cwd) / (safe + ".jsonl");
+}
+fs::path AcpHistory::subagents_dir(const fs::path& session_transcript) const {
+	return session_transcript.parent_path() / session_transcript.stem() / "subagents";
+}
+
+fs::path AcpConfig::config_dir(const fs::path& home) const { return kiro_ ? kiro::kiro_dir(home) : fs::path(); }
+
+team::ClaudeSetup AcpConfig::discover(const fs::path& home, const std::vector<fs::path>& project_roots) const {
+	team::ClaudeSetup setup;
+	if (!kiro_) return setup;
+	const fs::path dir = kiro::kiro_dir(home);
+	setup.agents = kiro::agents(dir, project_roots);
+	for (const kiro::McpEntry& m : kiro::mcp_servers(dir, project_roots)) {
+		if (!m.disabled) setup.mcp_servers.push_back(m.scope == "kiro" ? m.name : m.name + " (project)");
+	}
+	return setup;
+}
+
+team::SetupText AcpConfig::setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const {
+	team::SetupText out;
+	if (!kiro_) return out;
+	const fs::path dir = kiro::kiro_dir(home);
+	for (const kiro::Steering& s : kiro::steering(dir, project_roots)) {
+		std::string text;
+		if (!files::read(s.file, text)) continue;
+		out.text += std::format("## Kiro steering ({}): {}\n\n{}\n\n", s.scope, s.name, text.substr(0, 8000));
+		if (out.text.size() > 60000) break;
+	}
+	for (const team::Teammate& a : kiro::agents(dir, project_roots)) out.text += std::format("- agent {}: {}\n", a.id, a.description);
+	out.hash = std::to_string(std::hash<std::string>{}(out.text));
+	return out;
+}
+
+// ---------------------------------------------------------------------------
+//  Engine, profiles
+// ---------------------------------------------------------------------------
+
+AcpEngine::AcpEngine(AcpProfile profile) : profile_(std::move(profile)), history_(profile_.id), config_(profile_.kiro) {}
+
+bool AcpEngine::available() const {
+	std::lock_guard lock(mutex_);
+	if (!available_) available_ = !profile_.command.empty() && !Process::which(profile_.command).empty();
+	return *available_;
+}
+
+std::unique_ptr<EngineSession> AcpEngine::new_session() { return std::make_unique<AcpEngineSession>(profile_); }
+
+AcpProfile kiro_profile() {
+	AcpProfile p;
+	p.id = "kiro";
+	p.name = "Kiro";
+	p.command = "kiro-cli";
+	p.args = { "acp" };
+	p.kiro = true;
+	return p;
+}
+
+void register_acp(const std::vector<AcpProfile>& configured) {
+	Registry& r = Registry::get();
+	register_builtin();
+	bool kiro_configured = false;
+	for (const AcpProfile& p : configured) kiro_configured = kiro_configured || p.id == "kiro";
+	if (!kiro_configured) r.add(std::make_unique<AcpEngine>(kiro_profile()));
+	for (AcpProfile p : configured) {
+		if (p.id.empty() || p.id == "claude") continue;
+		if (p.id == "kiro") {
+			// Kiro's own reading of its files stays, whatever the command
+			p.kiro = true;
+			if (p.name.empty()) p.name = "Kiro";
+			if (p.command.empty()) p.command = "kiro-cli";
+		}
+		if (p.name.empty()) p.name = p.id;
+		if (p.command.empty()) continue;
+		r.add(std::make_unique<AcpEngine>(std::move(p)));
+	}
+}
+
+} // namespace ed::engine

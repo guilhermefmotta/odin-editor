@@ -2,6 +2,7 @@
 #include "claude/approvals.hpp"
 #include "inbox/inbox.hpp"
 #include "routines/routine_center.hpp"
+#include "engine/acp_engine.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/question_dialog.hpp"
@@ -291,6 +292,7 @@ int EditorApp::run_automated(int frames) {
 				if (t == "skill") hub_->save_turn_as_skill();
 				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : Hub::Tab::Connectors);
 			}
+			else if (command.starts_with("engine:")) claude_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
 			else if (command.starts_with("hubsel:")) hub_->test_select(std::atoi(std::string(command.substr(7)).c_str()));
 			else if (command.starts_with("hubact:")) hub_->test_action(std::string(command.substr(7)));
 			else if (command == "hubdump") std::fprintf(stderr, "%s", hub_->test_dump().c_str());
@@ -397,6 +399,21 @@ int EditorApp::run(int argc, char** argv) {
 	config_.load_file(Config::user_file());
 	// the AI engines (Claude Code) and the one new sessions run on ([ai] engine)
 	engine::register_builtin();
+	{
+		// Kiro and the agents of [ai.engines.*] (the Agent Client Protocol)
+		std::vector<engine::AcpProfile> acp;
+		for (const Config::AiEngine& e : config_.ai_engines) {
+			engine::AcpProfile p = e.id == "kiro" ? engine::kiro_profile() : engine::AcpProfile{};
+			p.id = e.id;
+			if (!e.name.empty()) p.name = e.name;
+			if (!e.command.empty()) p.command = e.command;
+			if (e.has_args) p.args = e.args;
+			p.env = e.env;
+			p.client_fs = e.client_fs;
+			acp.push_back(std::move(p));
+		}
+		engine::register_acp(acp);
+	}
 	engine::Registry::get().set_default(config_.ai_engine);
 	power::set_enabled(config_.ai_keep_awake); // [ai] keep_awake
 

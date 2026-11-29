@@ -116,3 +116,38 @@ if(MSVC)
 endif()
 add_test(NAME perf_paste COMMAND perf_paste)
 set_tests_properties(perf_paste PROPERTIES LABELS gpu TIMEOUT 600)
+# The Agent Client Protocol client against a scripted agent, and Kiro's files (src/engine)
+add_executable(editor_acp_tests
+	unit_acp.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/kiro_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_acp_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_acp_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_acp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_acp_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+set_source_files_properties(${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
+add_test(NAME unit_acp COMMAND editor_acp_tests)

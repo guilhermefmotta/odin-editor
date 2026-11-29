@@ -374,7 +374,12 @@ void AgentView::build() {
 	// the code font when it draws ligatures: what you type shows -> => != as one sign
 	if (app_.config().ligatures && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(composer_, app_.code_font(), app_.config().font_size);
 	else Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size + 1.0f);
-	Rtext_editor_set_placeholder(composer_, "Ask Claude… (@path mentions a file; Explorer › Send to Claude adds one)");
+	{
+		// the engine the session runs on names it (Claude, Kiro, ...)
+		const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
+		const std::string who = eng.id() == "claude" ? std::string("Claude") : eng.name();
+		Rtext_editor_set_placeholder(composer_, std::format("Ask {}… (@path mentions a file; Explorer › Send to Claude adds one)", who).c_str());
+	}
 	Rwidget_set_event_callback(composer_, &AgentView::on_composer_event, this);
 	Rwidget_add_child(find_widget(root_, "agent.composer"), composer_);
 	Rslot_set_fill(composer_, 1.0f);

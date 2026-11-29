@@ -59,13 +59,16 @@ public:
 	bool can_draft() { return draft_target() != nullptr; }
 	// a new agent session running in a folder; it becomes the editor's context
 	// agent: the teammate it runs as ("maestro" by default; "" plain Claude, Maestro's face kept)
-	void new_session(const fs::path& cwd, const std::string& agent = "maestro");
+	// `engine`: the engine it runs on ("" the default one, [ai] engine)
+	void new_session(const fs::path& cwd, const std::string& agent = "maestro", const std::string& engine = {});
 	// A session as the editor's context: its places (the repository / worktree it runs in and the
 	// ones it touched) become the workspace, saved per session (claude/session_workspace.hpp); its
 	// editor tabs come back and its agent tab is in front. Other sessions keep running.
 	void switch_to_session(const std::string& key, bool start = false);
 	// "New Claude Session...": asks where (recent repositories / worktrees, Browse...), then starts there
-	void choose_new_session();
+	void choose_new_session(const std::string& engine = {});
+	// the engines a session can run on, as a menu (Claude Code, Kiro, the [ai.engines.*] ones)
+	void choose_engine();
 	// the start screen (the editor opened without arguments): the session picker
 	void show_start_screen();
 	// the session that is the context ("" in project mode)
@@ -309,6 +312,7 @@ private:
 	Timer save_timer_;
 
 	Rid send_menu_ = R_INVALID_ID;
+	Rid engine_menu_ = R_INVALID_ID;
 	std::vector<fs::path> send_pending_;
 	std::vector<std::string> send_keys_;
 

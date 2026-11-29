@@ -49,6 +49,13 @@ struct Config {
 	bool ai_keep_awake = true;
 	// [ai] stall_minutes: a session that works with no word from it for that long is said to be stalled (0: never)
 	int ai_stall_minutes = 10;
+	// [ai.engines.<id>]: an agent that speaks the Agent Client Protocol (engine/acp_engine.hpp)
+	struct AiEngine {
+		std::string id, name, command;
+		std::vector<std::string> args, env;
+		bool has_args = false, client_fs = false;
+	};
+	std::vector<AiEngine> ai_engines;
 	std::string font_path;
 	bool ligatures = true; // [font] ligatures: the OpenType contextual forms of the font (Fira Code -> != ===)
 	int max_file_size_kb = 16 * 1024;

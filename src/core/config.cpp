@@ -118,6 +118,21 @@ void Config::load_file(const fs::path& path) {
 			if (key == "engine") ai_engine = value;
 			else if (key == "keep_awake") ai_keep_awake = as_bool(value);
 			else if (key == "stall_minutes") ai_stall_minutes = std::clamp(std::atoi(value.c_str()), 0, 24 * 60);
+		} else if (section.starts_with("ai.engines.") && section.size() > 11) {
+			const std::string id = section.substr(11);
+			auto it = std::find_if(ai_engines.begin(), ai_engines.end(), [&](const AiEngine& e) { return e.id == id; });
+			if (it == ai_engines.end()) {
+				ai_engines.push_back(AiEngine{});
+				ai_engines.back().id = id;
+				it = ai_engines.end() - 1;
+			}
+			if (key == "name") it->name = value;
+			else if (key == "command") it->command = value;
+			else if (key == "args") {
+				it->args = array(raw);
+				it->has_args = true;
+			} else if (key == "env") it->env = array(raw);
+			else if (key == "client_fs") it->client_fs = as_bool(value);
 		} else if (section == "team") {
 			if (key == "orchestrator" && (value == "auto" || value == "claude-md" || value == "maestro")) team_orchestrator = value;
 			else if (key == "review_model" && !value.empty()) team_review_model = value;

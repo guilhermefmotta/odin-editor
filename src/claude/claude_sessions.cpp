@@ -131,6 +131,12 @@ void ClaudeSessions::init() {
 	});
 	c.add("claude.clip_selection", "Save Selection to Session Clips", "Mod+Alt+C", [this] { save_selection_clip(); });
 	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
+	// another engine than the default one: Kiro, an agent of [ai.engines.*] (the Agent Client Protocol)
+	c.add("ai.new_with", "AI: New Session with Another Engine...", "", [this] { choose_engine(); });
+	for (const auto& e : engine::Registry::get().all()) {
+		const std::string id = e->id(), name = e->name();
+		c.add("ai.new." + id, std::format("{}: New Session...", name), "", [this, id] { choose_new_session(id); });
+	}
 	c.add("claude.new_plain", "Claude: New Session without the Team's Orchestrator (plain Claude)", "", [this] { new_session(app_.workspace().current_root(), ""); });
 	c.add("claude.open", "Claude: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
@@ -311,7 +317,24 @@ claude::AgentView* ClaudeSessions::view_of(const std::string& key) {
 	return nullptr;
 }
 
-void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent) {
+void ClaudeSessions::choose_engine() {
+	if (engine_menu_ != R_INVALID_ID) Rwidget_destroy(engine_menu_);
+	engine_menu_ = Rwidget_create(R_WIDGET_MENU);
+	const std::string& current = engine::Registry::get().default_id();
+	for (const auto& e : engine::Registry::get().all()) {
+		const bool installed = e->available();
+		const std::string title = std::format("{}{}", e->name(), installed ? "" : "  (not installed)");
+		const Rid item = Rmenu_add_item(engine_menu_, title.c_str());
+		Rmenu_item_set_checkable(item, R_TRUE);
+		Rmenu_item_set_checked(item, e->id() == current);
+		Rwidget_set_action(item, ("ai.new." + e->id()).c_str());
+	}
+	float x = 0, y = 0;
+	Rwindow_get_mouse_position(app_.window(), &x, &y);
+	Rmenu_open(engine_menu_, app_.window(), x, y);
+}
+
+void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent, const std::string& engine_id) {
 	if (cwd.empty()) {
 		app_.status("Claude: open a folder first.");
 		return;
@@ -323,8 +346,12 @@ void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent) 
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
 	fresh.agent = agent;
-	// the engine it runs on ([ai] engine); "claude" is not written down
-	if (const std::string& id = engine::Registry::get().engine().id(); id != "claude") fresh.engine = id;
+	// the engine it runs on (the one chosen, else [ai] engine); "claude" is not written down
+	if (const std::string& id = engine::Registry::get().engine(engine_id).id(); id != "claude") fresh.engine = id;
+	{
+		const engine::Engine& eng = engine::Registry::get().engine(fresh.engine);
+		if (!eng.available()) app_.status("{}: its command is not on the PATH ({}).", eng.name(), eng.id());
+	}
 	records_.insert(records_.begin(), std::move(fresh));
 	SessionRecord& r = records_.front();
 	const std::string key = r.key;
@@ -1313,7 +1340,7 @@ void ClaudeSessions::show_start_screen() {
 	app_.status("Pick a Claude session, or start one · Esc: an empty editor (Mod+Shift+R sessions, Mod+Shift+K open folder)");
 }
 
-void ClaudeSessions::choose_new_session() {
+void ClaudeSessions::choose_new_session(const std::string& engine_id) {
 	// the current file's folder first, then where recent sessions ran, then the workspace's folders
 	std::vector<fs::path> candidates;
 	if (app_.workspace().has_folder()) candidates.push_back(app_.workspace().current_root());
@@ -1335,7 +1362,7 @@ void ClaudeSessions::choose_new_session() {
 		return claude::same_folder(g, home) || c == c.root_path() || (g.size() <= 3 && g.find(':') != std::string::npos);
 	});
 	if (!folder_picker_) folder_picker_ = std::make_unique<claude::FolderPicker>(app_);
-	folder_picker_->open(std::move(candidates), [this](fs::path folder) { new_session(folder); });
+	folder_picker_->open(std::move(candidates), [this, engine_id](fs::path folder) { new_session(folder, "maestro", engine_id); });
 }
 
 void ClaudeSessions::switch_to_session(const std::string& key, bool start) {

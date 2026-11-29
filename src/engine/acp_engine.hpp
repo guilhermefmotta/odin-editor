@@ -1,0 +1,120 @@
+// An engine for any agent that speaks the Agent Client Protocol (engine/acp_protocol.hpp):
+// Kiro (`kiro-cli acp`) built in, and the ones the user adds in editor.toml:
+//
+//   [ai.engines.gemini]
+//   name = "Gemini CLI"
+//   command = "gemini"
+//   args = ["--experimental-acp"]
+//   env = ["GEMINI_MODEL=..."]     # NAME=value
+//   client_fs = false              # offer the editor's file reads / writes to the agent
+//
+// A session runs the command, speaks ACP on its stdin / stdout, and hands the UI the same
+// stream-json lines a Claude session does (so the chat, AI CHANGES, the plan, permissions,
+// stalls and notifications work unchanged). The editor's MCP server goes into every session
+// (`custom_editor --mcp`, with the session's IPC endpoint). The transcript is the editor's own
+// (<config>/acp-sessions/<engine>/<folder>/<id>.jsonl, Claude's line shape): the history,
+// AI CHANGES and the chat when the session is opened again; resuming uses session/resume or
+// session/load when the agent offers them.
+#pragma once
+
+#include "engine/engine.hpp"
+
+#include <mutex>
+#include <optional>
+
+namespace ed::engine {
+
+struct AcpProfile {
+	std::string id;      // "kiro"
+	std::string name;    // "Kiro"
+	std::string command; // "kiro-cli"
+	std::vector<std::string> args = { "acp" };
+	std::vector<std::string> env; // NAME=value
+	bool client_fs = false;
+	bool kiro = false;   // Kiro's agents, MCP servers, steering and specs are read for it
+};
+
+class AcpEngineSession : public EngineSession {
+public:
+	explicit AcpEngineSession(AcpProfile profile);
+	~AcpEngineSession() override;
+
+	bool start(const StartParams& params) override;
+	bool running() const override;
+	void stop() override;
+	void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) override;
+	void interrupt() override;
+	void set_model(const std::string& model) override;
+	void set_permission_mode(const std::string& mode) override;
+	void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
+		const std::string& suggestions_json, const std::string& deny_message) override;
+	void answer_questions(const std::string& request_id, const std::string& input_json,
+		const std::vector<std::pair<std::string, std::string>>& answers) override;
+
+private:
+	struct Inbox;
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
+
+class AcpHistory : public HistoryProvider {
+public:
+	explicit AcpHistory(std::string engine_id) : id_(std::move(engine_id)) {}
+	fs::path sessions_dir(const fs::path& cwd) const override;
+	fs::path transcript(const fs::path& cwd, const std::string& id) const override;
+	fs::path root() const override;
+	fs::path subagents_dir(const fs::path& session_transcript) const override;
+
+private:
+	std::string id_;
+};
+
+class AcpConfig : public ConfigProvider {
+public:
+	explicit AcpConfig(bool kiro) : kiro_(kiro) {}
+	fs::path config_dir(const fs::path& home) const override;
+	team::ClaudeSetup discover(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
+	team::SetupText setup_text(const fs::path& home, const std::vector<fs::path>& project_roots) const override;
+
+private:
+	bool kiro_ = false;
+};
+
+// Nothing is installed into an ACP agent: the editor's MCP server goes with every session.
+class AcpIntegration : public Integration {
+public:
+	bool install(std::string&) override { return true; }
+	bool uninstall(std::string&) override { return true; }
+	bool installed() const override { return true; }
+	bool outdated() const override { return false; }
+	fs::path events_log() const override { return {}; }
+};
+
+class AcpEngine : public Engine {
+public:
+	explicit AcpEngine(AcpProfile profile);
+	std::string id() const override { return profile_.id; }
+	std::string name() const override { return profile_.name; }
+	bool available() const override; // its command is on the PATH (looked up once)
+	std::unique_ptr<EngineSession> new_session() override;
+	const HistoryProvider& history() const override { return history_; }
+	const ConfigProvider& config() const override { return config_; }
+	Integration& integration() override { return integration_; }
+	const AcpProfile& profile() const { return profile_; }
+
+private:
+	AcpProfile profile_;
+	AcpHistory history_;
+	AcpConfig config_;
+	AcpIntegration integration_;
+	mutable std::mutex mutex_;
+	mutable std::optional<bool> available_;
+};
+
+// Kiro's profile: `kiro-cli acp` (the command and its arguments can be changed in
+// [ai.engines.kiro]); the others come from editor.toml
+AcpProfile kiro_profile();
+// registers the ACP engines: Kiro, then each configured one (a configured "kiro" replaces it)
+void register_acp(const std::vector<AcpProfile>& configured);
+
+} // namespace ed::engine

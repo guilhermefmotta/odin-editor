@@ -1,7 +1,8 @@
 # AI engines
 
-The editor runs its AI sessions through an **engine**. Claude Code is the only one today
-(`src/engine/claude_engine.*`); the UI (session tab, chat, AI CHANGES, Builds, the team,
+The editor runs its AI sessions through an **engine**: Claude Code (`src/engine/claude_engine.*`),
+and any agent that speaks the Agent Client Protocol (`src/engine/acp_engine.*`): Kiro built in,
+others from `[ai.engines.<id>]` in `editor.toml`. The UI (session tab, chat, AI CHANGES, Builds, the team,
 the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not to a CLI.
 
 ## The interfaces
@@ -52,3 +53,34 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
 - The workflow review prompt and Maestro's instructions talk about Claude Code features
   (agents, `CLAUDE.md`, the Agent tool).
 - The editor's plugin, its hooks and the "Claude" panel.
+
+## ACP engines (Kiro, Gemini CLI, OpenCode...)
+
+`AcpEngine` runs an agent's command and speaks [ACP](https://agentclientprotocol.com) (JSON-RPC
+2.0, one message per line on stdin / stdout). `engine/acp_protocol.*` is the pure client
+(unit tested in `tests/unit_acp.cpp`, end to end with `tests/fakes/fake_acp_agent.py`):
+
+| ACP | What the editor makes of it |
+|---|---|
+| `initialize` | protocol 1; `clientCapabilities.fs` only with `client_fs = true` (writes refused outside the session's folder); no terminals |
+| `session/new` | `cwd`, `mcpServers` = the editor's own (`custom_editor --mcp` with the session's IPC env); Kiro: `_meta.kiro.modeId` (the published teammate) |
+| `session/resume`, `session/load` | reopening a session (load's replay is not shown again: the transcript has it); neither: a new agent session, the editor keeps its id |
+| `session/prompt` | a turn (text, images when `promptCapabilities.image`); its response ends the turn (a `result` line) |
+| `agent_message_chunk`, `agent_thought_chunk` | stream-json deltas, then one `assistant` message |
+| `tool_call`, `tool_call_update` | an `assistant` `tool_use` named Edit / Write / Read / Bash / Grep / WebFetch (else the call's name), its end a `user` `tool_result`; a diff becomes Claude's `toolUseResult` (`structuredPatch`, `originalFile` when it is the whole file) for AI CHANGES |
+| `plan` | a `TodoWrite` call (the plan checklist) |
+| `session/request_permission` | a `can_use_tool` request (the approval card, the inbox, the approval rules); the answer picks the agent's `allow_once` / `allow_always` / `reject_once` option |
+| `session/cancel` | Stop / Esc; pending permissions answered `cancelled` |
+| models, modes | the `model` config option (`session/set_config_option`) or `models` (`session/set_model`); `session/set_mode` only for the agent's own modes |
+
+The session's lines (without the deltas) are its transcript, in Claude's `.jsonl` shape, at
+`<config>/acp-sessions/<engine>/<cwd as a folder name>/<id>.jsonl` (`AcpHistory`): the history,
+AI CHANGES and the chat when it is opened again read it like a Claude transcript. Tool call ids
+are made unique per run (an agent numbers them again after a resume).
+
+Not mapped (yet): ACP subagent sessions and terminals; the cost of a turn (ACP has none).
+
+Kiro's own files (`engine/kiro_model.*`, read only): agents (`~/.kiro/agents`, `.kiro/agents`, as
+the team's roster when Kiro is the default engine), MCP servers (`settings/mcp.json`, in
+Connectors), steering, specs (the hub's Kiro tab). "Kiro: Publish the Team as Kiro Agents" writes
+`~/.kiro/agents/custom-editor-<id>.json` (only those).
