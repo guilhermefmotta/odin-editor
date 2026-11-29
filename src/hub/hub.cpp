@@ -14,6 +14,8 @@
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
+#include "claude/approval_rules.hpp"
+#include "engine/engine.hpp"
 #include "hub/preview.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/claude_config.hpp"
@@ -135,6 +137,9 @@ void Hub::init() {
 	c.add("claude.save_skill", "Claude: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
 	c.add("team.memory", "Team: Teammates' Memory (notes)...", "", [this] { open(Tab::Memory); });
 	c.add("team.packs", "Team: Packs & Templates (export, import, templates)...", "", [this] { open(Tab::Packs); });
+	c.add("kiro.specs", "Kiro: Specs, Steering & Agents...", "", [this] { open(Tab::Kiro); });
+	c.add("kiro.publish", "Kiro: Publish the Team as Kiro Agents", "", [this] { publish_kiro_team(true); });
+	c.add("kiro.unpublish", "Kiro: Remove the Team's Kiro Agents", "", [this] { publish_kiro_team(false); });
 	c.add("file.preview", "File: Preview (HTML report, CSV table, PDF)", "", [this] {
 		Document* doc = app_.docs().current();
 		if (!doc || doc->path().empty() || (!preview(doc->path()) && !open_binary_deliverable(doc->path())))
@@ -161,7 +166,7 @@ bool Hub::build() {
 	detail_box_ = Rwidget_find(root_, "hub.detail.box");
 	editor_box_ = Rwidget_find(root_, "hub.editor.box");
 	const std::pair<const char*, Tab> tabs[] = { { "hub.tab.connectors", Tab::Connectors }, { "hub.tab.skills", Tab::Skills },
-		{ "hub.tab.memory", Tab::Memory }, { "hub.tab.packs", Tab::Packs } };
+		{ "hub.tab.memory", Tab::Memory }, { "hub.tab.packs", Tab::Packs }, { "hub.tab.kiro", Tab::Kiro } };
 	for (const auto& [name, tab] : tabs) {
 		const Rid b = Rwidget_find(root_, name);
 		tabs_.emplace_back(b, tab);
@@ -226,7 +231,8 @@ void Hub::open(Tab tab) {
 void Hub::show_tab(Tab tab) {
 	tab_ = tab;
 	for (const auto& [b, t] : tabs_) set_class(b, "active", t == tab);
-	static const char* titles[] = { "Claude \xC2\xB7 Connectors", "Claude \xC2\xB7 Skills", "Team \xC2\xB7 Memory", "Team \xC2\xB7 Packs & templates" };
+	static const char* titles[] = { "Claude \xC2\xB7 Connectors", "Claude \xC2\xB7 Skills", "Team \xC2\xB7 Memory", "Team \xC2\xB7 Packs & templates",
+		"Kiro \xC2\xB7 Specs, steering & agents" };
 	modal_->set_title(titles[static_cast<int>(tab)]);
 	Rtext_input_set_text(filter_, "");
 	fill();
@@ -265,6 +271,7 @@ void Hub::fill() {
 	case Tab::Skills: fill_skills(); break;
 	case Tab::Memory: fill_memory(); break;
 	case Tab::Packs: importing_ ? fill_import() : fill_packs(); break;
+	case Tab::Kiro: fill_kiro(); break;
 	}
 }
 
@@ -281,6 +288,7 @@ void Hub::select_changed() {
 		if (!drafting_) skill_detail(at);
 		break;
 	case Tab::Memory: memory_detail(at); break;
+	case Tab::Kiro: kiro_detail(at); break;
 	case Tab::Packs:
 		if (importing_) {
 			if (at < plan_.size()) {
@@ -349,6 +357,19 @@ std::string Hub::editor_text() const {
 void Hub::fill_connectors() {
 	const fs::path home = files::home();
 	servers_ = hub::mcp_servers(team::claude_dir(home), team::claude_json(home), project_roots());
+	// Kiro's servers too (read only, like the rest)
+	for (const engine::kiro::McpEntry& k : engine::kiro::mcp_servers(engine::kiro::kiro_dir(home), project_roots())) {
+		hub::McpServer m;
+		m.name = k.name;
+		m.scope = k.scope;
+		m.transport = k.transport;
+		m.target = k.target;
+		m.source = k.source;
+		m.project = k.project;
+		m.disabled = k.disabled;
+		m.env_keys = k.env_keys;
+		servers_.push_back(std::move(m));
+	}
 	const auto live = hub::mcp_live();
 	const std::string q = filter();
 	std::vector<RichList::Row> rows;
@@ -356,7 +377,8 @@ void Hub::fill_connectors() {
 	std::string scope;
 	size_t connected = 0, problems = 0;
 	static const std::map<std::string, std::string> scope_titles = { { "user", "YOUR SERVERS (~/.claude.json)" },
-		{ "local", "THIS PROJECT, ONLY YOU (~/.claude.json)" }, { "project", "THE PROJECT'S (.mcp.json, shared)" }, { "plugin", "FROM PLUGINS" } };
+		{ "local", "THIS PROJECT, ONLY YOU (~/.claude.json)" }, { "project", "THE PROJECT'S (.mcp.json, shared)" }, { "plugin", "FROM PLUGINS" },
+		{ "kiro", "KIRO (~/.kiro/settings/mcp.json)" }, { "kiro project", "KIRO, THE PROJECT'S (.kiro/settings/mcp.json)" } };
 	for (size_t i = 0; i < servers_.size(); ++i) {
 		const hub::McpServer& s = servers_[i];
 		const auto it = live.find(s.name);
@@ -391,7 +413,7 @@ void Hub::fill_connectors() {
 		RichList::Seg target = seg(s.plugin.empty() ? s.target : s.plugin + " \xC2\xB7 " + s.target, RichList::Tone::Dim);
 		target.fill = true;
 		r.line2.push_back(target);
-		if (s.scope == "local" || s.scope == "project") r.line2.push_back(chip(s.project.filename().string(), RichList::Tone::Faint));
+		if (s.scope == "local" || s.scope == "project" || s.scope == "kiro project") r.line2.push_back(chip(s.project.filename().string(), RichList::Tone::Faint));
 		rows.push_back(std::move(r));
 		shown_.push_back(i);
 	}
@@ -447,6 +469,14 @@ void Hub::mcp_detail(size_t index) {
 		md += "| Teammates naming its tools | " + names + " |\n";
 	}
 	md += "\n";
+	if (s.scope.starts_with("kiro")) {
+		md += "Kiro's server: Kiro reads `" + files::generic(s.source) + "` itself. Change it there (or with `kiro-cli mcp`); the editor only reads it.\n";
+		show_markdown(s.name, md);
+		std::vector<Action> item;
+		item.push_back({ "Open file", "The file it is declared in", [this, s] { app_.docs().open(s.source); modal_->close(); } });
+		set_actions(std::move(item), global_actions_);
+		return;
+	}
 	if (s.disabled) md += "> Turned off for this project (disabledMcpjsonServers).\n\n";
 	if (s.needs_approval) md += "> Claude Code asks to approve the project's servers the first time it runs there (or `enableAllProjectMcpServers`).\n\n";
 	if (it != live.end() && it->second.status == "needs-auth")
@@ -1169,6 +1199,247 @@ void Hub::apply_import() {
 }
 
 // ------------------------------------------------------------------ previews
+
+// ------------------------------------------------------------------ Kiro
+
+void Hub::fill_kiro() {
+	const fs::path home = files::home(), kdir = engine::kiro::kiro_dir(home);
+	const std::vector<fs::path> roots = project_roots();
+	kiro_specs_ = engine::kiro::specs(roots);
+	kiro_steering_ = engine::kiro::steering(kdir, roots);
+	kiro_agents_ = engine::kiro::agents(kdir, roots);
+	const std::string q = filter();
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	kiro_rows_.clear();
+	auto add = [&](RichList::Row r, KiroRow k) {
+		rows.push_back(std::move(r));
+		shown_.push_back(kiro_rows_.size());
+		kiro_rows_.push_back(k);
+	};
+	if (!kiro_specs_.empty()) {
+		rows.push_back(header_row("h-specs", "SPECS (.kiro/specs)"));
+		shown_.push_back(kHeader);
+	}
+	for (size_t i = 0; i < kiro_specs_.size(); ++i) {
+		const engine::kiro::Spec& sp = kiro_specs_[i];
+		if (!matches(q, { sp.name, sp.project.filename().string() })) {
+			bool any = false;
+			for (const auto& t : sp.task_list) any = any || matches(q, { t.text });
+			if (!any) continue;
+		}
+		RichList::Row r;
+		r.key = "spec:" + files::generic(sp.dir);
+		RichList::Seg name = seg(sp.name);
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		r.line1.push_back(chip(std::format("{}/{}", sp.done, sp.total), sp.total > 0 && sp.done == sp.total ? RichList::Tone::Success : RichList::Tone::Accent));
+		RichList::Seg where = seg(sp.project.filename().string(), RichList::Tone::Dim);
+		where.fill = true;
+		r.line2.push_back(where);
+		if (sp.requirements.empty()) r.line2.push_back(chip("no requirements", RichList::Tone::Faint));
+		if (sp.design.empty()) r.line2.push_back(chip("no design", RichList::Tone::Faint));
+		add(std::move(r), { KiroRow::Kind::Spec, i, 0 });
+		for (size_t t = 0; t < sp.task_list.size(); ++t) {
+			const engine::kiro::SpecTask& task = sp.task_list[t];
+			if (!matches(q, { task.text, sp.name })) continue;
+			RichList::Row tr;
+			tr.key = r.key + ":" + std::to_string(t);
+			RichList::Seg dot = seg("", task.done ? RichList::Tone::Success : task.in_progress ? RichList::Tone::Warning : RichList::Tone::Faint);
+			dot.dot = true;
+			dot.tip = task.done ? "done" : task.in_progress ? "in progress" : "to do";
+			tr.line1.push_back(dot);
+			RichList::Seg text = seg(std::string(static_cast<size_t>(task.depth) * 3, ' ') + task.id + "  " + task.text, task.done ? RichList::Tone::Dim : RichList::Tone::Text);
+			text.fill = true;
+			tr.line1.push_back(text);
+			if (task.optional) tr.line1.push_back(chip("optional", RichList::Tone::Faint));
+			add(std::move(tr), { KiroRow::Kind::Task, i, t });
+		}
+	}
+	if (!kiro_steering_.empty()) {
+		rows.push_back(header_row("h-steering", "STEERING"));
+		shown_.push_back(kHeader);
+	}
+	for (size_t i = 0; i < kiro_steering_.size(); ++i) {
+		const auto& st = kiro_steering_[i];
+		if (!matches(q, { st.name, st.scope })) continue;
+		RichList::Row r;
+		r.key = "steer:" + files::generic(st.file);
+		RichList::Seg name = seg(st.name);
+		name.fill = true;
+		r.line1.push_back(name);
+		r.line1.push_back(chip(st.scope, RichList::Tone::Faint));
+		if (!st.inclusion.empty() && st.inclusion != "always") r.line1.push_back(chip(st.inclusion, RichList::Tone::Dim));
+		add(std::move(r), { KiroRow::Kind::Steering, i, 0 });
+	}
+	// the user's Kiro agents, and the editor's teammates as published for Kiro
+	std::vector<team::Teammate> published;
+	{
+		std::error_code ec;
+		for (const team::Teammate& t : app_.team().members()) {
+			if (fs::exists(kdir / "agents" / engine::kiro::agent_file_name(t.id), ec)) published.push_back(t);
+		}
+	}
+	if (!kiro_agents_.empty() || !published.empty()) {
+		rows.push_back(header_row("h-agents", "KIRO AGENTS"));
+		shown_.push_back(kHeader);
+	}
+	const size_t own = kiro_agents_.size();
+	for (const team::Teammate& t : published) {
+		team::Teammate copy = t;
+		copy.id = std::string(engine::kiro::kAgentPrefix) + t.id;
+		copy.scope = team::Scope::Personal;
+		kiro_agents_.push_back(std::move(copy));
+	}
+	for (size_t i = 0; i < kiro_agents_.size(); ++i) {
+		const team::Teammate& a = kiro_agents_[i];
+		if (!matches(q, { a.id, a.description })) continue;
+		RichList::Row r;
+		r.key = "agent:" + a.id;
+		RichList::Seg name = seg(a.id);
+		name.bold = i >= own;
+		name.fill = true;
+		r.line1.push_back(name);
+		r.line1.push_back(chip(i >= own ? "editor team" : a.scope == team::Scope::Project ? "project" : "yours", i >= own ? RichList::Tone::Accent : RichList::Tone::Faint));
+		RichList::Seg d = seg(a.description, RichList::Tone::Dim);
+		d.fill = true;
+		r.line2.push_back(d);
+		add(std::move(r), { KiroRow::Kind::Agent, i, 0 });
+	}
+	const engine::Engine& kiro = engine::Registry::get().engine("kiro");
+	const bool installed = kiro.id() == "kiro" && kiro.available();
+	list_->set_empty_text("No Kiro spec, steering file or agent in these projects yet.");
+	list_->set_rows(std::move(rows));
+	set_status(std::format("{} spec{} \xC2\xB7 {} steering file{} \xC2\xB7 {} agent{} \xC2\xB7 Kiro CLI {}", kiro_specs_.size(), kiro_specs_.size() == 1 ? "" : "s",
+		kiro_steering_.size(), kiro_steering_.size() == 1 ? "" : "s", kiro_agents_.size(), kiro_agents_.size() == 1 ? "" : "s",
+		installed ? "found" : "not on the PATH"));
+	global_actions_ = {
+		{ "New Kiro session", "A session on Kiro (kiro-cli acp) in a folder you pick", [this] {
+			 modal_->close();
+			 app_.commands().run("ai.new.kiro");
+		 } },
+		{ published.empty() ? "Publish team to Kiro" : "Update team in Kiro",
+			"Your teammates (Maestro and the others) as Kiro agents: custom-editor-*.json in ~/.kiro/agents (only those files)",
+			[this] { publish_kiro_team(true); } },
+	};
+	if (!published.empty())
+		global_actions_.push_back({ "Remove team from Kiro", "Deletes the editor's custom-editor-*.json from ~/.kiro/agents (nothing else)", [this] { publish_kiro_team(false); } });
+	if (list_->selected() < 0) {
+		for (size_t r = 0; r < shown_.size(); ++r)
+			if (shown_[r] != kHeader) {
+				list_->select(static_cast<int>(r));
+				break;
+			}
+	}
+	select_changed();
+	if (shown_.empty() || kiro_rows_.empty()) {
+		set_actions({}, global_actions_);
+		show_markdown("Kiro",
+			"Kiro's specs (`.kiro/specs/<name>/requirements.md`, `design.md`, `tasks.md`), steering files (`.kiro/steering`, "
+			"`~/.kiro/steering`) and agents (`.kiro/agents`, `~/.kiro/agents`) of your projects show here.\n\n"
+			"A session on Kiro: **AI: New Session with Another Engine...** \xE2\x86\x92 Kiro (it runs `kiro-cli acp`; sign in once with `kiro-cli login`).");
+	}
+}
+
+void Hub::kiro_detail(size_t index) {
+	if (index >= kiro_rows_.size()) return;
+	const KiroRow row = kiro_rows_[index];
+	auto file_text = [](const fs::path& p) {
+		std::string t;
+		if (!p.empty()) files::read(p, t);
+		return t;
+	};
+	std::vector<Action> item;
+	auto open_action = [&](const char* label, fs::path p) {
+		if (!p.empty()) item.push_back({ label, files::generic(p), [this, p] {
+											app_.docs().open(p);
+											modal_->close();
+										} });
+	};
+	if (row.kind == KiroRow::Kind::Spec || row.kind == KiroRow::Kind::Task) {
+		const engine::kiro::Spec sp = kiro_specs_[row.index];
+		std::string md;
+		if (row.kind == KiroRow::Kind::Task && row.task < sp.task_list.size()) {
+			const engine::kiro::SpecTask t = sp.task_list[row.task];
+			md += std::format("**Task {}** \xC2\xB7 {}\n\n{}\n\n", t.id, t.done ? "done" : t.in_progress ? "in progress" : "to do", t.text);
+			if (!t.details.empty()) md += t.details + "\n\n";
+			md += "---\n\n";
+			item.push_back({ "Run with agent", "The task, with the spec's files, drafted in the composer of the session in front (you send it)", [this, sp, t] {
+								app_.claude().draft_prompt(engine::kiro::task_prompt(sp, t), sp.project);
+								modal_->close();
+							}, !t.done });
+		} else {
+			// the next task to do
+			for (const auto& t : sp.task_list) {
+				if (t.done || t.optional) continue;
+				item.push_back({ "Run next task", std::format("Task {}: {}", t.id, t.text), [this, sp, t] {
+									app_.claude().draft_prompt(engine::kiro::task_prompt(sp, t), sp.project);
+									modal_->close();
+								}, true });
+				break;
+			}
+		}
+		md += std::format("# {} \xC2\xB7 {}/{} tasks done\n\n", sp.name, sp.done, sp.total);
+		if (const std::string r = file_text(sp.requirements); !r.empty()) md += r + "\n\n---\n\n";
+		if (const std::string d = file_text(sp.design); !d.empty()) md += d + "\n\n---\n\n";
+		if (const std::string t = file_text(sp.tasks); !t.empty()) md += t;
+		show_markdown(sp.name, md);
+		open_action("Open tasks", sp.tasks);
+		open_action("Open design", sp.design);
+		open_action("Open requirements", sp.requirements);
+	} else if (row.kind == KiroRow::Kind::Steering) {
+		const auto st = kiro_steering_[row.index];
+		show_markdown(st.name + " \xC2\xB7 steering (" + st.scope + ")", file_text(st.file));
+		open_action("Open file", st.file);
+	} else {
+		const team::Teammate a = kiro_agents_[row.index];
+		std::string md = "| Agent | `" + a.id + "` |\n| --- | --- |\n| What for | " + md_escape(a.description) + " |\n";
+		if (!a.model.empty()) md += "| Model | " + a.model + " |\n";
+		if (!a.file.empty()) md += "| File | `" + files::generic(a.file) + "` |\n";
+		md += "\n" + a.instructions.substr(0, 20000);
+		show_markdown(a.id, md);
+		open_action("Open file", a.file);
+	}
+	set_actions(std::move(item), global_actions_);
+}
+
+void Hub::publish_kiro_team(bool publish) {
+	const fs::path dir = engine::kiro::kiro_dir(files::home()) / "agents";
+	Team& team = app_.team();
+	std::error_code ec;
+	if (!publish) {
+		int removed = 0;
+		for (const auto& entry : fs::directory_iterator(dir, ec)) {
+			const std::string name = entry.path().filename().string();
+			if (name.starts_with(engine::kiro::kAgentPrefix) && name.ends_with(".json") && fs::remove(entry.path(), ec)) ++removed;
+		}
+		app_.toast().show(Toast::Kind::Info, std::format("Removed {} of the editor's agents from {}", removed, files::generic(dir)), {}, {}, 4.0);
+		if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
+		return;
+	}
+	std::vector<const team::Teammate*> own;
+	for (const team::Teammate& t : team.members()) {
+		if (t.enabled && (t.scope == team::Scope::BuiltIn || t.scope == team::Scope::Personal)) own.push_back(&t);
+	}
+	if (!ask("Publish the team to Kiro",
+			std::format("Write {} agent file{} (custom-editor-*.json) into {}?\n\nOnly those files are written; your own Kiro agents are not touched.",
+				own.size(), own.size() == 1 ? "" : "s", files::generic(dir))))
+		return;
+	fs::create_directories(dir, ec);
+	const std::vector<fs::path> roots = project_roots();
+	const std::vector<team::Teammate> user_agents = engine::kiro::agents(engine::kiro::kiro_dir(files::home()), roots);
+	int written = 0;
+	for (const team::Teammate* t : own) {
+		std::string prompt = team::full_prompt(*t, team.notes_file(*t), team.notes(*t));
+		if (t->orchestrator) prompt += engine::kiro::maestro_kiro_section(team.members(), user_agents);
+		const Json j = engine::kiro::agent_json(*t, prompt);
+		if (files::write(dir / engine::kiro::agent_file_name(t->id), claude::pretty_json(j))) ++written;
+	}
+	app_.toast().show(Toast::Kind::Info,
+		std::format("{} teammate{} published to Kiro ({}); a Kiro session as Maestro uses custom-editor-maestro", written, written == 1 ? "" : "s", files::generic(dir)), {}, {}, 6.0);
+	if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
+}
 
 bool Hub::preview(const fs::path& path) {
 	const hub::PreviewKind kind = hub::preview_kind(path);

@@ -290,7 +290,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("hub:")) { // the Claude hub at a tab: connectors, skills, memory, packs; hub:skill drafts from the last turn
 				const std::string t(command.substr(4));
 				if (t == "skill") hub_->save_turn_as_skill();
-				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : Hub::Tab::Connectors);
+				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : Hub::Tab::Connectors);
 			}
 			else if (command.starts_with("engine:")) claude_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
 			else if (command.starts_with("hubsel:")) hub_->test_select(std::atoi(std::string(command.substr(7)).c_str()));

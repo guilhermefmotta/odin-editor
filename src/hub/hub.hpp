@@ -20,6 +20,7 @@
 #pragma once
 
 #include "app/module.hpp"
+#include "engine/kiro_model.hpp"
 #include "hub/hub_model.hpp"
 
 #include <Raven.h>
@@ -44,7 +45,7 @@ class Preview;
 
 class Hub : public Module {
 public:
-	enum class Tab { Connectors, Skills, Memory, Packs };
+	enum class Tab { Connectors, Skills, Memory, Packs, Kiro };
 	explicit Hub(EditorApp& app);
 	~Hub() override;
 	void init() override;
@@ -81,6 +82,10 @@ private:
 	void fill_skills();
 	void fill_memory();
 	void fill_packs();
+	// Kiro: its specs (tasks handed to an agent), steering files, agents; the team published to it
+	void fill_kiro();
+	void kiro_detail(size_t index);
+	void publish_kiro_team(bool publish);
 	void fill_import();
 	void select_changed();
 	void set_actions(std::vector<Action> item, std::vector<Action> global);
@@ -132,6 +137,15 @@ private:
 	std::vector<hub::McpServer> servers_;
 	std::vector<hub::SkillFile> skills_;
 	std::vector<size_t> shown_; // the list's rows -> index into the tab's vector (SIZE_MAX: a header)
+	// the Kiro tab's rows
+	struct KiroRow {
+		enum class Kind { Spec, Task, Steering, Agent } kind = Kind::Spec;
+		size_t index = 0, task = 0;
+	};
+	std::vector<engine::kiro::Spec> kiro_specs_;
+	std::vector<engine::kiro::Steering> kiro_steering_;
+	std::vector<team::Teammate> kiro_agents_;
+	std::vector<KiroRow> kiro_rows_;
 
 	// the skill draft under review ("" none)
 	bool drafting_ = false, improving_ = false;

@@ -20,7 +20,7 @@ macOS, Windows and Linux as a single executable.
 
 - [What it does](#what-it-does)
 - [Teammates and Maestro](#teammates-and-maestro)
-- [Claude Code integration](#claude-code-integration)
+- [Claude Code integration](#claude-code-integration) · [Kiro and other ACP agents](#kiro-and-other-acp-agents)
 - [Build](#build) · [Run](#run) · [Keys](#keys) · [Configuration](#configuration)
 - [External panels](#external-panels) · [Architecture](#architecture) · [Tests](#tests) · [CI](#ci)
 - [Bundled fonts](#bundled-fonts)
@@ -179,6 +179,45 @@ The plugin brings:
 Desktop notifications say which teammate finished or needs you (with its mascot on Windows
 and Linux).
 
+## Kiro and other ACP agents
+
+A session can also run on **Kiro** (`kiro-cli acp`) or on any agent that speaks the
+[Agent Client Protocol](https://agentclientprotocol.com) (Gemini CLI, OpenCode...). The chat,
+the plan, the steps, AI CHANGES (from the diffs the agent reports), permissions with the
+approval rules and the inbox, stall detection, keep-awake and notifications work the same.
+
+- **Start one:** "AI: New Session with Another Engine..." (or "Kiro: New Session..."), then the
+  folder. `[ai] engine = "kiro"` makes Kiro the default for new sessions.
+- **Sign in once** with `kiro-cli login` (or set `KIRO_API_KEY`). The editor stores nothing.
+- **The editor's MCP server** goes into every session (`session/new` `mcpServers`), so the agent
+  has `open_file`, `mark_for_review`, `pipeline_status`, `docker_containers`...
+- **History:** the editor keeps each session's transcript in
+  `<config>/acp-sessions/<engine>/`; reopening one resumes it with `session/resume` or
+  `session/load` when the agent offers them (else it goes on in a new agent session).
+- **Kiro's files** (read only): the Kiro tab of the hub ("Kiro: Specs, Steering & Agents...")
+  lists the specs of your projects (`.kiro/specs/<name>/`: requirements, design, tasks with
+  their progress; "Run with agent" drafts a task into the composer), the steering files and
+  the Kiro agents; Kiro's MCP servers (`~/.kiro/settings/mcp.json`, `.kiro/settings/mcp.json`)
+  show in Connectors.
+- **The team in Kiro:** "Kiro: Publish the Team as Kiro Agents" writes Maestro and your enabled
+  teammates as `~/.kiro/agents/custom-editor-<id>.json` (those files only; "Remove the Team's
+  Kiro Agents" deletes them). A Kiro session started as Maestro then asks for that agent.
+
+Another ACP agent, in `editor.toml`:
+
+```toml
+[ai.engines.gemini]
+name = "Gemini CLI"
+command = "gemini"
+args = ["--experimental-acp"]
+# env = ["NAME=value"]
+# client_fs = true    # let the agent read / write files through the editor (inside the session's folder only)
+
+[ai.engines.kiro]     # optional: Kiro's command when it is not on the PATH
+command = "C:/Users/me/AppData/Local/Kiro/kiro-cli.exe"
+args = ["acp"]
+```
+
 ## Build
 
 Requirements: CMake 3.21+, a C++20 compiler with `<format>` (MSVC 2022, Clang 17+ / Apple
@@ -317,6 +356,11 @@ ligatures = true          # -> != === drawn as one sign (Fira Code)
 
 [review]
 base_branches = ["origin/develop", "origin/main", "origin/release/*"]   # what a branch is compared with
+
+[ai]
+engine = "claude"         # or "kiro", or an [ai.engines.<id>] agent: what new sessions run on
+keep_awake = true
+stall_minutes = 10
 
 [builds]
 # patterns = ["go build|test|vet", "mvn", "gradle", "make"]   # commands Builds tracks
