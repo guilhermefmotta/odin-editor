@@ -32,7 +32,7 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 | `Mod+,` | Settings |
 | `Mod+N`, `Mod+S`, `Mod+Shift+S`, `Mod+Alt+S` | New, save, save as, save all |
 | `Mod+Alt+P`, `Mod+Shift+K` | Open file, open a folder without Claude |
-| `Mod+F4`, `Mod+Q` | Close tab, quit |
+| `Mod+W`, `Mod+Q` | Close tab, quit |
 | `Mod+F`, `Mod+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
 | `Mod+Shift+F` | Search in files |
 | `Mod+G` | Go to line |
@@ -42,7 +42,7 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 | `Mod+Shift+M` | Problems |
 | `Mod+D`, `Shift+Alt+Up` / `Down` | Delete line, move lines |
 | `Ctrl+Space` | Completion |
-| `Mod+W`, `Mod+Shift+W`, `Mod+O` | Split, close split, next pane |
+| `Mod+\`, `Mod+Shift+W`, `Mod+O` | Split, close split, next pane |
 | `Mod+PgUp` / `PgDn`, `Ctrl+Tab` | Previous / next tab, recent tab |
 | `Mod+B`, `Mod+;`, `Mod+Alt+O`, `Mod+J` | Toggle sidebar, explorer, outline, bottom panel |
 | `` Ctrl+` ``, `` Ctrl+Shift+` `` | Toggle terminal, new terminal |

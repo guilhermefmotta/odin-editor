@@ -726,7 +726,7 @@ void DocumentManager::init() {
 	});
 	c.add("file.save_as", "Save As...", "Mod+Shift+S", [this] { save(current(), true); });
 	c.add("file.save_all", "Save All", "Mod+Alt+S", [this] { save_all(); });
-	c.add("file.close", "Close Tab", "Mod+F4", [this] { close(current()); });
+	c.add("file.close", "Close Tab", "Mod+W", [this] { close(current()); });
 	c.add("file.reload", "Reload File From Disk", "", [this] {
 		Document* doc = current();
 		if (!doc || doc->untitled()) return;
@@ -764,7 +764,7 @@ void DocumentManager::init() {
 		c.add(std::format("tab.go{}", n), n == 9 ? std::string("Go to Last Tab") : std::format("Go to Tab {}", n), std::format("Mod+{}", n),
 			[this, n] { go_to_tab(n == 9 ? -1 : n - 1); });
 	}
-	c.add("pane.split", "Split Vertical", "Mod+W", [this] { toggle_split(); });
+	c.add("pane.split", "Split Vertical", "Mod+\\", [this] { toggle_split(); });
 	c.add("pane.close", "Close Split", "Mod+Shift+W", [this] { if (split_visible_) toggle_split(); });
 	c.add("pane.next", "Next Pane", "Mod+O", [this] { if (split_visible_) focus_pane(1 - active_pane_); });
 	c.add("view.numbers", "Toggle Line Numbers", "Mod+Shift+L", [this] {
