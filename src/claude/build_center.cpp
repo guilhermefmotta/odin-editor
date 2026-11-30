@@ -1,4 +1,6 @@
 #include "claude/build_center.hpp"
+#include "claude/agent_view.hpp"
+#include "claude/claude_sessions.hpp"
 
 #include "ci/ci_center.hpp"
 
@@ -131,6 +133,8 @@ bool BuildCenter::build() {
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
 	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Builds", "bug", "builds.content");
+	modal_->set_drawer(true); // a glance at the builds beside the work: a drawer
+	modal_->set_size_policy("drawer.builds", 0.38f, 1.0f);
 	const std::string path = files::generic(app_.ui_dir() / "panels" / "builds.xml");
 	root_ = Rwidget_create_from_xml_file(path.c_str());
 	if (root_ == R_INVALID_ID) return false;
@@ -143,6 +147,8 @@ bool BuildCenter::build() {
 	title_ = find_widget(root_, "builds.title");
 	count_ = find_widget(root_, "builds.count");
 	copy_ = find_widget(root_, "builds.copy");
+	stop_ = find_widget(root_, "builds.stop");
+	Rbutton_set_clicked_callback(stop_, &BuildCenter::on_button, this);
 	output_ = Rtext_editor_create(nullptr);
 	Rtext_editor_set_read_only(output_, R_TRUE);
 	Rtext_editor_set_line_numbers(output_, R_TRUE);
@@ -418,6 +424,7 @@ void BuildCenter::show_selected() {
 	}
 	set_visible(Rwidget_get_parent(output_), b != nullptr);
 	set_visible(copy_, b != nullptr);
+	set_visible(stop_, b && b->background && b->state == Build::State::Running);
 	if (!b) {
 		set_text(title_, "");
 		set_visible(errors_, false);
@@ -634,6 +641,8 @@ void BuildCenter::on_button(Rid button, void* user_data) {
 	if (button == self->all_) {
 		self->show_all_ = !self->show_all_;
 		post_ui([self] { self->refresh_list(); });
+	} else if (button == self->stop_) {
+		if (AgentView* v = self->app_.claude().session_view(self->selected_.key)) v->stop_task(self->selected_.tool_use_id);
 	} else if (button == self->copy_) {
 		Source source;
 		if (const Build* b = self->find(self->selected_, &source)) {

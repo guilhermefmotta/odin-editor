@@ -1,4 +1,5 @@
 #include "lsp/location_peek.hpp"
+#include "workspace/file_kind_ui.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/draggable.hpp"
@@ -131,6 +132,7 @@ void LocationPeek::fill() {
 		const auto& list = groups[file];
 		const Rid group = Rtree_view_add_item(tree_, R_INVALID_ID, std::format("{}   {}", file, list.size()).c_str());
 		Rtree_item_set_icon(group, app_.icons().for_file(file), 0, 0, 1, 1);
+		set_tree_file_kind(group, file);
 		Rtree_item_set_expanded(group, R_TRUE);
 		for (const Location* l : list) {
 			const Rid item = Rtree_view_add_item(tree_, group, std::format("{:>5}   {}", l->line + 1, one_line(l->text)).c_str());

@@ -201,9 +201,25 @@ ChatView::~ChatView() {
 	*alive_ = false; // link checks still running drop their result
 	if (widget_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(widget_)) {
 		Rcustom_set_paint_callback(widget_, nullptr, nullptr);
+		if (fit_) Rcustom_set_measure_callback(widget_, nullptr, nullptr);
 		Rwidget_set_event_callback(widget_, nullptr, nullptr);
 		Rwidget_set_destroy_callback(widget_, nullptr, nullptr);
 	}
+}
+
+void ChatView::fit_content() {
+	fit_ = true;
+	stick_bottom_ = false;
+	if (widget_ != R_INVALID_ID) Rcustom_set_measure_callback(widget_, &ChatView::on_measure, this);
+}
+
+void ChatView::on_measure(Rid, float* width, float* height, void* user_data) {
+	auto* self = static_cast<ChatView*>(user_data);
+	// laid out at the width of the last paint (a first guess before it); a paint at another width measures again
+	self->relayout(self->width_ > 0.0f ? self->width_ : 480.0f);
+	self->fit_height_ = self->content_height();
+	*width = 0.0f;
+	*height = std::max(18.0f, self->fit_height_);
 }
 
 void ChatView::on_destroy(Rid, void* user_data) { static_cast<ChatView*>(user_data)->widget_ = R_INVALID_ID; }
@@ -803,8 +819,10 @@ float ChatView::paint_card(const ci::Card& c, float x, float y, float w, bool li
 	if (p) {
 		const float h = paint_card(c, 0.0f, 0.0f, w, live, nullptr);
 		const Rgba edge = failed ? kRed : c.g.status == Status::Success ? kGreen : p->tint;
-		Rdraw_rect(p->painter, x, y, w, h, 10.0f, 0.0f, 0.0f, 0.0f, 0.22f);
-		Rdraw_rect(p->painter, x, y, w, h, 10.0f, edge.r, edge.g, edge.b, failed ? 0.10f : 0.05f);
+		// the card's surface: a recess on dark themes, white on light ones; tinted by its state
+		if (g_dark) Rdraw_rect(p->painter, x, y, w, h, 10.0f, 0.0f, 0.0f, 0.0f, 0.22f);
+		else Rdraw_rect(p->painter, x, y, w, h, 10.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+		Rdraw_rect(p->painter, x, y, w, h, 10.0f, edge.r, edge.g, edge.b, failed ? (g_dark ? 0.10f : 0.06f) : (g_dark ? 0.05f : 0.03f));
 		Rdraw_rect_outline(p->painter, x, y, w, h, 10.0f, 1.0f, edge.r, edge.g, edge.b, failed ? 0.55f : 0.30f);
 		Rdraw_rect(p->painter, x + 1.0f, y + 6.0f, 3.0f, h - 12.0f, 1.5f, edge.r, edge.g, edge.b, 0.85f);
 	}
@@ -830,7 +848,19 @@ float ChatView::paint_card(const ci::Card& c, float x, float y, float w, bool li
 	const std::string glyph = c.waiting ? "\xE2\x97\x8B" : ci::glyph(c.g.status);
 	const float gw = advance(ui_font_, font_size_, glyph + " ");
 	text_at(ui_font_, font_size_, left, cy, glyph, c.waiting ? (p ? p->dim : Rgba{}) : color(c.g.status));
-	text_at(ui_font_, font_size_, left + gw, cy, ellipsize_end(c.title(), inner - gw - 4.0f, big), p ? fade(p->text, 0.95f) : Rgba{});
+	// at its top right: ⋯ (stop watching, mute the repository) and ✕ (dismiss the card)
+	const float corner_w = 44.0f;
+	text_at(ui_font_, font_size_, left + gw, cy, ellipsize_end(c.title(), inner - gw - 4.0f - corner_w, big), p ? fade(p->text, 0.95f) : Rgba{});
+	if (p && conversation_ && !conversation_->blocks().empty()) {
+		const char* const kCorner[] = { "\xE2\x8B\xAF", "\xE2\x9C\x95" }; // ⋯ ✕
+		const char* const kWhat[] = { "menu", "dismiss" };
+		for (int k = 0; k < 2; ++k) {
+			const float bx = x + w - pad - 20.0f * static_cast<float>(2 - k) - 2.0f * static_cast<float>(1 - k);
+			text_at(ui_font_, fs, bx + 5.0f, cy + 1.0f, kCorner[k], p->dim);
+			card_actions_.push_back({ c.key, kWhat[k] });
+			hits_.push_back({ bx, cy - 1.0f, 20.0f, head_h, conversation_->size() - 1, Action::Pipeline, static_cast<int>(card_actions_.size() - 1) });
+		}
+	}
 	cy += head_h;
 	// its state, and the buttons on its right
 	{
@@ -998,9 +1028,10 @@ void ChatView::layout_block(size_t index, float width) {
 	case Block::Kind::Text: {
 		if (document) {
 			// Markdown across the pane, a little space between the blocks
-			y = 4.0f;
-			wrap_markdown(b.text, kPadX, inner, Style::Normal, l.lines, y);
-			y += 10.0f;
+			// (fit to its text in a card: no margins of its own)
+			y = fit_ ? 0.0f : 4.0f;
+			wrap_markdown(b.text, fit_ ? 0.0f : kPadX, fit_ ? std::max(80.0f, width - 6.0f) : inner, Style::Normal, l.lines, y);
+			y += fit_ ? 2.0f : 10.0f;
 			break;
 		}
 		// messenger style: the speaker's mascot, its name and the time over the turn's first answer;
@@ -1075,7 +1106,15 @@ void ChatView::layout_block(size_t index, float width) {
 		l.bubble_y = 0.0f;
 		y = kCardPad;
 		const float x = col + kCardPad, tw = w - 2.0f * kCardPad;
-		const std::string name = speaker ? who_.name : std::string("Claude");
+		// who asks: a subagent / background agent / teammate speaks as itself
+		std::string name = speaker ? who_.name : std::string("Claude");
+		l.own_who = false;
+		if (!b.agent.empty()) {
+			l.own_who = agent_speaker != nullptr;
+			if (l.own_who) l.who = agent_speaker(b.agent, std::string());
+			// "Backend (via Maestro)"; an agent that is no teammate: "Maestro (general-purpose)"
+			name = l.own_who && !l.who.name.empty() ? l.who.name + (l.who.via.empty() ? std::string() : " (" + l.who.via + ")") : b.agent;
+		}
 		auto head_line = [&](const std::string& rest) {
 			Line head;
 			head.y = y;
@@ -1130,6 +1169,14 @@ void ChatView::layout_block(size_t index, float width) {
 				if (!b.result.empty()) wrap_plain(b.result, kNoSource, ui_font_, size_of(Style::Dim), x, tw, Style::Dim, l.lines, y);
 				y += 8.0f + kButtonH + kCardPad;
 			}
+			break;
+		}
+		if (b.request_kind == "elicitation") {
+			head_line(" asks for your input: ");
+			l.lines.back().runs.push_back({ b.tool_name, Style::Strong, x + advance(ui_font_, font_size_, name) + advance(ui_font_, font_size_, " asks for your input: ") });
+			if (!b.tool_arg.empty()) wrap_plain(b.tool_arg, 0, ui_font_, font_size_, x, tw, Style::Normal, l.lines, y);
+			if (!b.text.empty()) wrap_plain(b.text, b.tool_arg.size() + 1, ui_font_, size_of(Style::Dim), x, tw, Style::Dim, l.lines, y);
+			y += 8.0f + kButtonH + kCardPad;
 			break;
 		}
 		const bool run = b.tool_name == "Bash";
@@ -1231,7 +1278,7 @@ void ChatView::relayout(float width) {
 	}
 	const float history_card_w = std::min(560.0f, std::max(160.0f, width - column_x() - kPadX));
 	offsets_.resize(n + 1);
-	float y = 16.0f;
+	float y = fit_ ? 0.0f : 16.0f;
 	int prev_visible = -1;
 	for (size_t i = 0; i < n; ++i) {
 		const bool open_turn = turn_at_[i] < 0 || turn_open(turn_at_[i]);
@@ -1287,7 +1334,7 @@ void ChatView::relayout(float width) {
 		live_heights_.push_back(h);
 		if (h > 0.0f) y += h + 6.0f;
 	}
-	offsets_[n] = y + 8.0f;
+	offsets_[n] = fit_ ? std::max(0.0f, y - kGap) : y + 8.0f;
 }
 
 bool ChatView::turn_open(int turn) const {
@@ -1328,7 +1375,11 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		~PopClip() { Rdraw_pop_clip_rect(p); }
 	} pop_clip{ painter };
 	relayout(width);
-	if (was_bottom) scroll_ = max_scroll();
+	if (fit_ && std::fabs(content_height() - fit_height_) > 0.5f) {
+		fit_height_ = content_height();
+		Rwidget_invalidate(widget_); // measured again at this width (the next frame)
+	}
+	if (was_bottom && !fit_) scroll_ = max_scroll();
 	clamp_scroll();
 	hits_.clear();
 	live_keys_.clear();
@@ -1482,7 +1533,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		}
 	};
 
-	rect(0, 0, width, height, 0.0f, bg);
+	if (!fit_) rect(0, 0, width, height, 0.0f, bg); // (fit in a card: the card is the background)
 	if (!conversation_ || conversation_->size() == 0) {
 		const std::string& hint = placeholder_.empty() ? std::string("Ask Claude to change something.") : placeholder_;
 		const float w = advance(ui_font_, font_size_ + 1.0f, hint);
@@ -1694,8 +1745,15 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Approval: {
-			// a bubble of the speaker who asks, in its color; the answers as buttons in it
+			// a bubble of the speaker who asks, in its color (a subagent's: its own); the answers as buttons in it
 			const bool pending = b.answer == Block::Answer::Pending;
+			const Rgba keep_tint = tint;
+			struct Restore {
+				Rgba& t;
+				Rgba v;
+				~Restore() { t = v; }
+			} restore{ tint, keep_tint };
+			if (l.own_who && l.who.r >= 0.0f) tint = readable(Rgba{ l.who.r, l.who.g, l.who.b, 1.0f });
 			rect(l.box_x, top, l.box_w, l.height, 14.0f, pending ? fade(tint, 0.13f) : fade(tint, 0.05f));
 			outline(l.box_x, top, l.box_w, l.height, 14.0f, pending ? fade(tint, 0.50f) : fade(tint, 0.20f));
 			draw_lines(l, top, i);
@@ -1769,8 +1827,10 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					Action action;
 					bool primary;
 				};
-				for (const Choice& c : { Choice{ "Allow once", Action::Allow, true }, Choice{ "Always allow...", Action::Always, false },
-						 Choice{ "Deny", Action::Deny, false } }) {
+				const bool elicit = b.request_kind == "elicitation";
+				for (const Choice& c : { Choice{ elicit ? "Accept" : "Allow once", Action::Allow, true }, Choice{ "Always allow...", Action::Always, false },
+						 Choice{ elicit ? "Decline" : "Deny", Action::Deny, false } }) {
+					if (elicit && c.action == Action::Always) continue; // nothing to keep as a rule
 					const float w = advance(ui_font_, font_size_, c.label) + 24.0f;
 					button(bx, by, w, c.label, c.primary);
 					hits_.push_back({ bx, by, w, kButtonH, i, c.action });
@@ -1867,8 +1927,22 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				// a click on the line of a one-task bubble opens that task
 				if (!r.line_key.empty() && !conversation_->blocks().empty()) {
 					live_keys_.push_back(r.line_key);
-					hits_.push_back({ x, y, w, line_height(Style::Normal) + 2.0f * kLivePad, conversation_->size() - 1, Action::OpenTask,
-						static_cast<int>(live_keys_.size() - 1) });
+					const int key_index = static_cast<int>(live_keys_.size() - 1);
+					hits_.push_back({ x, y, w, line_height(Style::Normal) + 2.0f * kLivePad, conversation_->size() - 1, Action::OpenTask, key_index });
+					// a bubble that is one task: its ✕ at the top right
+					if (r.line_stoppable) {
+						const float bh = line_height(Style::Normal);
+						if (r.line_stopping) {
+							const float sw = advance(ui_font_, fs, "stopping\xE2\x80\xA6");
+							draw(ui_font_, fs, x + w - kLivePad - sw, ty, "stopping\xE2\x80\xA6", kAmber);
+						} else {
+							const float sx = x + w - kLivePad - 20.0f;
+							rect(sx, ty - 1.0f, 20.0f, bh, 5.0f, fade(kRed, 0.10f));
+							outline(sx, ty - 1.0f, 20.0f, bh, 5.0f, fade(kRed, 0.40f));
+							draw(ui_font_, fs - 1.0f, sx + 6.0f, ty + 1.0f, "\xE2\x9C\x95", kRed);
+							hits_.push_back({ sx, ty - 1.0f, 20.0f, bh, conversation_->size() - 1, Action::StopTask, key_index });
+						}
+					}
 				}
 				float sy = ty + line_height(Style::Normal) + 2.0f;
 				if (!r.notice.empty()) {
@@ -1895,12 +1969,27 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					const char* glyph = sb.status == 2 ? "\xE2\x9C\x93" : sb.status == 3 ? "\xE2\x9C\x95" : sb.status == 4 ? "\xE2\x97\x86" : kSpin[r.frame % 4];
 					const Rgba gc = sb.status == 2 ? kGreen : sb.status == 3 ? kRed : sb.status == 4 ? kAmber : c;
 					draw(ui_font_, fs, x + kLivePad + 10.0f, sy, glyph, gc);
-					const float maxw = w - 2.0f * kLivePad - 30.0f;
+					// a running task can be stopped alone: a small ✕ at the right of its line ("stopping…" once asked)
+					const bool can_stop = sb.stoppable && (sb.status == 1 || sb.status == 4) && !sb.key.empty() && !conversation_->blocks().empty();
+					const float stop_w = can_stop ? (sb.stopping ? advance(ui_font_, fs, "stopping\xE2\x80\xA6") + 12.0f : 22.0f) : 0.0f;
+					const float maxw = w - 2.0f * kLivePad - 30.0f - stop_w;
 					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
 					draw(ui_font_, fs, x + kLivePad + 28.0f, sy, ellipsize_end(sb.text, maxw, measure), sb.status == 2 ? dim : fade(text, 0.88f));
 					if (!sb.key.empty() && !conversation_->blocks().empty()) {
 						live_keys_.push_back(sb.key);
-						hits_.push_back({ x, sy, w, plan_line, conversation_->size() - 1, Action::OpenTask, static_cast<int>(live_keys_.size() - 1) });
+						const int key_index = static_cast<int>(live_keys_.size() - 1);
+						hits_.push_back({ x, sy, w - stop_w, plan_line, conversation_->size() - 1, Action::OpenTask, key_index });
+						if (can_stop) {
+							const float sx = x + w - kLivePad - stop_w;
+							if (sb.stopping) {
+								draw(ui_font_, fs, sx + 6.0f, sy, "stopping\xE2\x80\xA6", kAmber);
+							} else {
+								rect(sx, sy - 1.0f, 20.0f, plan_line - 2.0f, 5.0f, fade(kRed, 0.10f));
+								outline(sx, sy - 1.0f, 20.0f, plan_line - 2.0f, 5.0f, fade(kRed, 0.40f));
+								draw(ui_font_, fs - 1.0f, sx + 6.0f, sy, "\xE2\x9C\x95", kRed);
+								hits_.push_back({ sx, sy - 1.0f, 20.0f, plan_line - 2.0f, conversation_->size() - 1, Action::StopTask, key_index });
+							}
+						}
 					}
 					sy += plan_line;
 				}
@@ -1965,6 +2054,7 @@ bool ChatView::handle(const REvent& event) {
 	const bool mod = (event.modifiers & kMod) != 0;
 	switch (event.type) {
 	case R_EVENT_MOUSE_DOWN: {
+		if (on_press) on_press();
 		if (event.button == R_MOUSE_RIGHT) {
 			Rwidget_focus(widget_);
 			open_context_menu(event);
@@ -2000,10 +2090,18 @@ bool ChatView::handle(const REvent& event) {
 			case Action::Stall:
 				if (on_stall) on_stall(h->index == 1 ? "stop" : "resume");
 				break;
-			case Action::OpenTask: {
-				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_open_task) {
+			case Action::StopTask: {
+				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_stop_task) {
 					const std::string key = live_keys_[static_cast<size_t>(h->index)];
-					on_open_task(key);
+					on_stop_task(key);
+				}
+				break;
+			}
+			case Action::OpenTask: {
+				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size()) {
+					const std::string key = live_keys_[static_cast<size_t>(h->index)];
+					if (on_task_menu) on_task_menu(key);
+					else if (on_open_task) on_open_task(key);
 				}
 				break;
 			}
@@ -2199,6 +2297,7 @@ bool ChatView::handle(const REvent& event) {
 		}
 		return false;
 	case R_EVENT_MOUSE_WHEEL: {
+		if (fit_) return false; // the list around it scrolls
 		const float unit = event.wheel_precise ? 48.0f : line_height(Style::Normal) * 3.0f;
 		scroll_ -= event.wheel_y * unit;
 		clamp_scroll();
@@ -2386,7 +2485,7 @@ void ChatView::copy_selection() const {
 }
 
 namespace {
-enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll, kMenuClipSelection, kMenuClipMessage, kMenuClipCode };
+enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll, kMenuClipSelection, kMenuClipMessage, kMenuClipCode, kMenuStopTask };
 
 // the fenced code block around a source offset: its content, without the ``` lines
 bool code_block_at(std::string_view text, size_t offset, std::string& out) {
@@ -2435,6 +2534,17 @@ void ChatView::open_context_menu(const REvent& event) {
 		add("\xF0\x9F\x93\x8C Save Message to Clips", kMenuClipMessage, menu_at_.block < conversation_->size());
 		add("\xF0\x9F\x93\x8C Save Code Block to Clips", kMenuClipCode, in_code);
 	}
+	// on a running background task's line: stop that one
+	menu_task_.clear();
+	for (const Hit& h : hits_) {
+		if (h.action == Action::StopTask && event.local_y >= h.y && event.local_y < h.y + h.h && h.index >= 0 &&
+			static_cast<size_t>(h.index) < live_keys_.size())
+			menu_task_ = live_keys_[static_cast<size_t>(h.index)];
+	}
+	if (!menu_task_.empty() && on_stop_task) {
+		Rmenu_add_separator(menu_);
+		add("\xE2\x8F\xB9 Stop this task", kMenuStopTask, true);
+	}
 	Rmenu_add_separator(menu_);
 	add("Select All", kMenuSelectAll, true);
 	Rmenu_open(menu_, event.window, event.x, event.y);
@@ -2447,6 +2557,9 @@ void ChatView::on_menu_item(Rid item, void* user_data) {
 	const Pos at = self->menu_at_;
 	switch (id) {
 	case kMenuCopy: self->copy_selection(); break;
+	case kMenuStopTask:
+		if (!self->menu_task_.empty() && self->on_stop_task) self->on_stop_task(self->menu_task_);
+		break;
 	case kMenuCopyMessage:
 		if (at.block < self->conversation_->size()) {
 			const Block& b = self->conversation_->blocks()[at.block];

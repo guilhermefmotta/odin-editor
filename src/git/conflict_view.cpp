@@ -185,6 +185,8 @@ bool ConflictView::build() {
 	ours_label_ = find_widget(root_, "conflict.ours.label");
 	theirs_label_ = find_widget(root_, "conflict.theirs.label");
 	result_ = find_widget(root_, "conflict.result");
+	// the result is a canvas between the two sides: no frame, no focus ring
+	Rwidget_set_metric(result_, R_METRIC_BORDER_WIDTH, 0.0f);
 
 	const Rid font = app_.code_font() != R_INVALID_ID ? app_.code_font() : Rfont_get_monospace();
 	const float size = app_.config().font_size;

@@ -1,5 +1,6 @@
 #include "ci/ci_center.hpp"
 #include "core/signals.hpp"
+#include "daemon/ci_fetch.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_protocol.hpp"
@@ -7,9 +8,13 @@
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/claude_sessions.hpp"
+#include "claude/changes_tree.hpp"
+#include "core/appearance.hpp"
+#include "core/avatar.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
+#include "git/diff_preview.hpp"
 #include "git/diff_view.hpp"
 #include "core/process.hpp"
 #include "core/toast.hpp"
@@ -552,6 +557,13 @@ CiCenter::~CiCenter() {
 void CiCenter::init() {
 	auto& c = app_.commands();
 	c.add("ci.show", "Pipelines & MRs... (GitLab / GitHub: pipelines, jobs, merge requests)", "Mod+Alt+I", [this] { open("pipelines"); });
+	c.add("ci.unmute_all", "Pipelines & MRs: Unmute Every Repository", "", [this] {
+		const size_t n = muted_.size();
+		muted_.clear();
+		update_muted_pill();
+		save_muted();
+		app_.status("{} repositor{} unmuted", n, n == 1 ? "y" : "ies");
+	});
 	c.add("ci.mrs", "Pipelines & MRs: Merge Requests of the Repository", "", [this] { open("mrs"); });
 	c.add("ci.mine", "Pipelines & MRs: My Merge Requests", "", [this] { open("mine"); });
 	c.add("ci.review", "Pipelines & MRs: Merge Requests to Review", "", [this] { open("review"); });
@@ -561,6 +573,7 @@ void CiCenter::init() {
 	});
 	load_folds();
 	load_cards();
+	load_muted();
 }
 
 void CiCenter::shutdown() {
@@ -694,7 +707,7 @@ void CiCenter::select_repo(size_t index) {
 
 void CiCenter::busy(const std::string& text) {
 	set_visible(empty_, true);
-	set_visible(Rwidget_get_parent(log_), false);
+	set_visible(Rwidget_get_parent(Rwidget_get_parent(log_)), false);
 	set_visible(errors_list_, false);
 	set_text(empty_title_, text);
 	set_text(empty_text_, "");
@@ -715,7 +728,7 @@ void CiCenter::load_pipelines(bool more) {
 		set_text(empty_title_, title);
 		set_text(empty_text_, text);
 		set_visible(empty_, true);
-		set_visible(Rwidget_get_parent(log_), false);
+		set_visible(Rwidget_get_parent(Rwidget_get_parent(log_)), false);
 		update_buttons();
 	};
 	if (!r) {
@@ -777,7 +790,7 @@ void CiCenter::load_pipelines(bool more) {
 				set_text(empty_title_, !error.empty() ? "The pipelines could not be read" : "No pipeline");
 				set_text(empty_text_, !error.empty() ? error : "Run one with \xE2\x96\xB6 Run pipeline, or push a branch.");
 				set_visible(empty_, true);
-				set_visible(Rwidget_get_parent(log_), false);
+				set_visible(Rwidget_get_parent(Rwidget_get_parent(log_)), false);
 				update_buttons();
 				return;
 			}
@@ -1247,7 +1260,7 @@ void CiCenter::reveal_job(const std::string& path) {
 	selected_path_ = path;
 	refresh_tree_rows();
 	show_selected_node(true);
-	Rwidget_focus(tree_list_);
+	if (tree_view_) tree_view_->focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -1571,7 +1584,7 @@ void CiCenter::load_tree(bool quiet) {
 				set_text(empty_title_, "The pipeline could not be read");
 				set_text(empty_text_, error);
 				set_visible(empty_, true);
-				set_visible(Rwidget_get_parent(log_), false);
+				set_visible(Rwidget_get_parent(Rwidget_get_parent(log_)), false);
 				return;
 			}
 			apply_tree(id, **tree);
@@ -1620,9 +1633,42 @@ void CiCenter::refresh_tree_rows() {
 		}
 	}
 	Rlist_view_set_virtual_items(tree_list_, static_cast<int>(rows_.size()), &CiCenter::item_text, this);
+	// the same rows painted: a chevron, the status icon, the name, the duration at the right
+	if (tree_view_) {
+		using T = RichList::Tone;
+		std::vector<RichList::Row> list;
+		list.reserve(rows_.size());
+		for (const Row& r : rows_) {
+			const Node& n = *r.node;
+			RichList::Row row;
+			row.key = n.path;
+			row.indent = static_cast<float>(r.depth) * 16.0f;
+			row.header = n.kind == Node::Kind::Stage;
+			// (a fold opens / closes with a double click or Enter, as before)
+			row.line1.push_back({ .text = r.has_children ? (r.open ? "\xE2\x96\xBE" : "\xE2\x96\xB8") : "", .tone = T::Faint, .width = 12.0f });
+			const bool allowed = n.allow_failure && n.status == Status::Failed;
+			row.line1.push_back({ .tone = T::Text, .size = 2.0f, .icon = icon_of(n.status, allowed), .tip = ci::word(n.status) });
+			std::string name;
+			if (n.kind == Node::Kind::Pipeline) name = n.name.starts_with("#") ? std::format("Pipeline {}", n.name) : std::format("{} #{}", n.name, n.id);
+			else name = n.name;
+			const bool strong = n.kind == Node::Kind::Pipeline || n.kind == Node::Kind::Stage;
+			row.line1.push_back({ .text = name, .tone = n.status == Status::Failed && !allowed ? T::Danger : T::Text, .bold = strong });
+			if (n.kind == Node::Kind::Pipeline && !n.ref.empty()) row.line1.push_back({ .text = n.ref, .tone = T::Info, .size = -1.0f });
+			if (n.kind == Node::Kind::Stage) row.line1.push_back({ .text = std::to_string(n.children.size()), .tone = T::Faint, .chip = true, .size = -2.0f, .tip = "jobs" });
+			if (n.kind == Node::Kind::Bridge) row.line1.push_back({ .text = n.down_id ? std::format("\xE2\x87\xA2 pipeline #{}", n.down_id) : std::string("\xE2\x87\xA2"), .tone = T::Info, .size = -1.0f });
+			row.line1.push_back({ .text = "", .fill = true });
+			if (const std::string d = ci::duration_text(n.duration); !d.empty() && n.kind != Node::Kind::Step) row.line1.push_back({ .text = d, .tone = T::Faint, .right = true, .size = -1.0f });
+			if (allowed) row.line1.push_back({ .text = "allowed", .tone = T::Warning, .right = true, .chip = true, .size = -2.0f, .tip = "Failed, allowed to fail" });
+			else if (!n.failure_reason.empty() && n.status == Status::Failed) row.line1.push_back({ .text = n.failure_reason, .tone = T::Danger, .right = true, .chip = true, .size = -2.0f });
+			else if (n.status == Status::Manual) row.line1.push_back({ .text = "manual", .tone = T::Dim, .right = true, .chip = true, .size = -2.0f });
+			list.push_back(std::move(row));
+		}
+		tree_view_->set_rows(std::move(list));
+	}
 	if (select >= 0) {
 		Rlist_view_set_selected(tree_list_, select);
 		Rlist_view_scroll_to_item(tree_list_, select);
+		if (tree_view_) tree_view_->select(select);
 		selected_path_ = rows_[static_cast<size_t>(select)].node->path;
 	}
 	std::string count;
@@ -1702,7 +1748,7 @@ void CiCenter::show_selected_node(bool force) {
 	set_text(hint_, hint);
 	if (n->kind == Node::Kind::Job && n->id) {
 		set_visible(empty_, false);
-		set_visible(Rwidget_get_parent(log_), true);
+		set_visible(Rwidget_get_parent(Rwidget_get_parent(log_)), true);
 		set_visible(errors_list_, log_job_ == n->id && !errors_.empty());
 		if (force || log_job_ != n->id) load_log(*n, false);
 		return;
@@ -1710,7 +1756,7 @@ void CiCenter::show_selected_node(bool force) {
 	// a pipeline, stage or bridge: what is in it
 	log_job_ = 0;
 	log_timer_.cancel();
-	set_visible(Rwidget_get_parent(log_), false);
+	set_visible(Rwidget_get_parent(Rwidget_get_parent(log_)), false);
 	set_visible(errors_list_, false);
 	set_visible(empty_, true);
 	set_text(empty_title_, title);
@@ -1777,9 +1823,13 @@ void CiCenter::show_log() {
 	if (log_ == R_INVALID_ID) return;
 	const std::string shown = ci::tail_lines(log_text_, 5000, 2u << 20);
 	Rtext_editor_set_text(log_, shown.c_str());
-	const int last = std::max(0, Rtext_editor_get_line_count(log_) - 1);
-	Rtext_editor_set_cursor(log_, last, 0);
-	Rtext_editor_scroll_to_line(log_, last);
+	color_log(shown);
+	// Follow: the end in view (off: the place the user scrolled to stays)
+	if (follow_) {
+		const int last = std::max(0, Rtext_editor_get_line_count(log_) - 1);
+		Rtext_editor_set_cursor(log_, last, 0);
+		Rtext_editor_scroll_to_line(log_, last);
+	}
 	errors_.clear();
 	Rlist_view_clear_items(errors_list_);
 	for (const claude::BuildError& e : claude::parse_build_errors(shown, 80)) {
@@ -1794,9 +1844,134 @@ void CiCenter::show_log() {
 	set_visible(errors_list_, !errors_.empty());
 }
 
+namespace {
+
+bool has_word(std::string_view line, std::initializer_list<std::string_view> words) {
+	for (std::string_view w : words) {
+		if (line.find(w) != std::string_view::npos) return true;
+	}
+	return false;
+}
+
+} // namespace
+
+void CiCenter::color_log(const std::string& shown) {
+	if (log_ == R_INVALID_ID) return;
+	// a language of its own with nothing in it: the editor paints token spans only over a language's lines
+	static const bool registered = [] {
+		RLanguageDesc d{};
+		d.name = "CI Log";
+		return Rlanguage_register(&d) != 0;
+	}();
+	if (registered) Rtext_editor_set_language(log_, "CI Log");
+	std::vector<int> red;        // (line, from, to) triples: the error lines, tinted
+	std::vector<uint32_t> marks; // a bar per line by the line numbers: red error, amber warning, green success, accent a command
+	std::vector<int> spans;      // (line, from, to, token), sorted: the level's color, the links blue
+	const auto pal = appearance::palette();
+	auto hex = [](const appearance::Rgba& c) {
+		return (static_cast<uint32_t>(c.r * 255.0f) << 16) | (static_cast<uint32_t>(c.g * 255.0f) << 8) | static_cast<uint32_t>(c.b * 255.0f);
+	};
+	const uint32_t bar = static_cast<uint32_t>(R_LINE_MARK_BAR) << 24;
+	int index = 0;
+	size_t start = 0;
+	while (start <= shown.size()) {
+		size_t end = shown.find('\n', start);
+		if (end == std::string::npos) end = shown.size();
+		const std::string_view line(shown.data() + start, end - start);
+		uint32_t mark = 0;
+		int token = static_cast<int>(R_TOKEN_VARIABLE); // the whole line's color (plain: the text's; no dotted names / numbers colored) (the theme's syntax: String red, Attribute amber, Function green, Heading, Comment dim)
+		const bool error = has_word(line, { "error", "Error", "ERROR", "FAIL", "fatal", "Fatal", "panic:", "Exception", "\xE2\x9C\x95", "Job failed" }) &&
+			!has_word(line, { "0 errors", "no error", "0 failed" });
+		if (error) {
+			red.insert(red.end(), { index, 0, static_cast<int>(line.size()) });
+			mark = bar | hex(pal.red);
+			token = static_cast<int>(R_TOKEN_STRING);
+		} else if (has_word(line, { "warning", "Warning", "WARN", "deprecated", "Deprecated" })) {
+			mark = bar | hex(pal.amber);
+			token = static_cast<int>(R_TOKEN_ATTRIBUTE);
+		} else if (has_word(line, { "Job succeeded", "PASS", "passed", "--- ok", " ok ", "\xE2\x9C\x93", "SUCCESS", "Success" }) || line.starts_with("ok ") || line.starts_with("ok\t")) {
+			mark = bar | hex(pal.green);
+			token = static_cast<int>(R_TOKEN_FUNCTION);
+		} else if (line.starts_with("$ ")) {
+			mark = bar | hex(pal.accent);
+			token = static_cast<int>(R_TOKEN_HEADING);
+		} else if (line.starts_with("section_") || line.starts_with("Running with") || line.starts_with("Executing") || line.starts_with("Preparing") ||
+				   line.starts_with("Getting source") || line.starts_with("Fetching") || line.starts_with("Checking out") || line.starts_with("Skipping") ||
+				   line.starts_with("Cleaning up") || line.starts_with("Using ") || line.starts_with("Uploading")) {
+			token = static_cast<int>(R_TOKEN_COMMENT);
+		}
+		marks.push_back(mark);
+		// file:line, drawn as a link (a click opens it)
+		int link_from = -1, link_to = -1;
+		if (!line.starts_with("$ ") && line.size() < 2000) {
+			for (const claude::BuildError& e : claude::parse_build_errors(line, 2)) {
+				if (e.path.empty() || e.line <= 0) continue;
+				const size_t at = line.find(e.path);
+				if (at == std::string_view::npos) continue;
+				size_t to = at + e.path.size();
+				while (to < line.size() && (line[to] == ':' || std::isdigit(static_cast<unsigned char>(line[to])))) ++to;
+				link_from = static_cast<int>(at);
+				link_to = static_cast<int>(to);
+				break;
+			}
+		}
+		const int n = static_cast<int>(line.size());
+		auto piece = [&](int from, int to, int tok) {
+			if (to > from && tok >= 0) spans.insert(spans.end(), { index, from, to, tok });
+		};
+		if (link_from >= 0) {
+			piece(0, link_from, token);
+			piece(link_from, link_to, static_cast<int>(R_TOKEN_LINK));
+			piece(link_to, n, token);
+		} else {
+			piece(0, n, token);
+		}
+		++index;
+		if (end == shown.size()) break;
+		start = end + 1;
+	}
+	Rtext_editor_set_highlights(log_, red.empty() ? nullptr : red.data(), static_cast<int>(red.size() / 3), pal.red.r, pal.red.g, pal.red.b, 0.10f);
+	Rtext_editor_set_line_marks(log_, marks.data(), static_cast<int>(marks.size()));
+	Rtext_editor_set_token_spans(log_, spans.empty() ? nullptr : spans.data(), static_cast<int>(spans.size() / 4));
+}
+
+int CiCenter::on_log_event(Rid editor, const REvent* event, void* user_data) {
+	auto* self = static_cast<CiCenter*>(user_data);
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_LEFT || event->clicks != 1) return R_FALSE;
+	int line = 0, column = 0;
+	if (!Rtext_editor_get_position_at(editor, event->local_x, event->local_y, &line, &column)) return R_FALSE;
+	const char* all = Rtext_editor_get_text(editor);
+	if (!all) return R_FALSE;
+	std::string_view text(all);
+	for (int i = 0; i < line && !text.empty(); ++i) {
+		const size_t nl = text.find('\n');
+		text = nl == std::string_view::npos ? std::string_view() : text.substr(nl + 1);
+	}
+	const std::string_view row = text.substr(0, text.find('\n'));
+	for (const claude::BuildError& e : claude::parse_build_errors(row, 2)) {
+		if (e.path.empty() || e.line <= 0) continue;
+		const size_t at = row.find(e.path);
+		if (at == std::string_view::npos) continue;
+		size_t to = at + e.path.size();
+		while (to < row.size() && (row[to] == ':' || std::isdigit(static_cast<unsigned char>(row[to])))) ++to;
+		// only a click on the link itself: the rest of the line selects as text does
+		if (column < static_cast<int>(at) || column > static_cast<int>(to)) return R_FALSE;
+		const std::string path = e.path;
+		const int l = e.line, c = e.column;
+		post_ui([self, path, l, c] { self->open_shown(path, l, c); });
+		return R_TRUE;
+	}
+	return R_FALSE;
+}
+
 void CiCenter::open_location(size_t index) {
 	if (index >= errors_.size()) return;
 	const Shown& e = errors_[index];
+	open_shown(e.path, e.line, e.column);
+}
+
+void CiCenter::open_shown(const std::string& where, int line, int column) {
+	const Shown e{ where, line, column, {} };
 	const Repo* r = repo();
 	std::string written = e.path;
 	std::replace(written.begin(), written.end(), '\\', '/');
@@ -1845,6 +2020,7 @@ void CiCenter::watch_command(const std::string& command, const std::string& cwd,
 			const auto a = alive.lock();
 			if (!a || !*a || !*r || (*r)->remote.forge == Forge::None) return;
 			if (t.forge != Forge::None && t.forge != (*r)->remote.forge) return;
+			if (muted(generic((*r)->dir))) return; // muted from a card's ⋯
 			Watch w;
 			w.repo = **r;
 			w.ref = t.ref.empty() ? w.repo.branch : t.ref;
@@ -2071,7 +2247,7 @@ void CiCenter::link(const std::string& key, const std::string& parent, const std
 			if (it == links_.end()) return;
 			LinkRec& rec = it->second;
 			// not a repository on a forge: nothing to show (kept: not asked again)
-			if (!*r || (*r)->remote.forge == Forge::None || (forge != Forge::None && forge != (*r)->remote.forge)) {
+			if (!*r || (*r)->remote.forge == Forge::None || (forge != Forge::None && forge != (*r)->remote.forge) || muted(generic((*r)->dir))) {
 				rec.failed = true;
 				return;
 			}
@@ -2243,7 +2419,7 @@ std::optional<ci::Card> CiCenter::card(const std::string& key) const {
 			if (r.parent == key && r.has_card && (!found || !found->has_card || r.at > found->at)) found = &r;
 		}
 	}
-	if (!found || !found->has_card) return std::nullopt;
+	if (!found || !found->has_card || found->dismissed || (found->resolved && muted(generic(found->repo.dir)))) return std::nullopt;
 	return found->card;
 }
 
@@ -2255,6 +2431,27 @@ void CiCenter::card_action(const std::string& key, const std::string& what) {
 		if (r.has_card && r.card.key == c->key) rec = &r;
 	}
 	if (!rec) return;
+	if (what == "dismiss" || what == "unwatch" || what == "mute") {
+		const std::string dir = generic(rec->repo.dir);
+		const long long id = c->g.id;
+		// the card goes (every link showing it), kept dismissed in ci-cards.json
+		for (auto& [k, r] : links_) {
+			if (r.has_card && r.card.key == c->key) r.dismissed = true;
+		}
+		if (what != "dismiss") {
+			// no more polling of it (mute: of anything of that repository)
+			for (Watch& w : watches_) {
+				if (generic(w.repo.dir) == dir && (what == "mute" || w.pipeline == id || (w.has_tree && w.tree && w.tree->id == id))) w.done = true;
+			}
+		}
+		if (what == "mute") set_muted(dir, true);
+		save_cards();
+		app_.status("{}", what == "mute" ? std::format("Pipelines of {} muted (Pipelines & MRs › Unmute)", rec->repo.name)
+						 : what == "unwatch"   ? std::string("Not watching that pipeline any more")
+											   : std::string("Card dismissed"));
+		cards_changed();
+		return;
+	}
 	if (what == "open" || what == "log") {
 		preferred_repo_ = generic(rec->repo.dir);
 		shown_pipeline_ = c->g.id;
@@ -2315,6 +2512,7 @@ void CiCenter::load_cards() {
 		r.errors_asked = true;
 		r.card = std::move(*c);
 		r.has_card = true;
+		r.dismissed = x["dismissed"].is_bool() && x["dismissed"].as_bool();
 		// not watched again: what it ended as
 		r.card.done = true;
 		if (!r.parent.empty()) parents_.insert(r.parent);
@@ -2322,10 +2520,61 @@ void CiCenter::load_cards() {
 	}
 }
 
+bool CiCenter::muted(const std::string& repo_dir) const { return !repo_dir.empty() && muted_.count(repo_dir) > 0; }
+
+void CiCenter::set_muted(const std::string& repo_dir, bool on) {
+	if (repo_dir.empty()) return;
+	if (on) muted_.insert(repo_dir);
+	else muted_.erase(repo_dir);
+	save_muted();
+	update_muted_pill();
+}
+
+void CiCenter::update_muted_pill() {
+	if (root_ == R_INVALID_ID) return;
+	const Rid pill = find_widget(root_, "ci.muted");
+	set_visible(pill, !muted_.empty());
+	if (!muted_.empty()) Rbutton_set_text(pill, std::format("\xF0\x9F\x94\x95 {} muted", muted_.size()).c_str());
+}
+
+void CiCenter::open_muted_menu() {
+	std::vector<std::pair<std::string, std::function<void()>>> items;
+	for (const std::string& dir : muted_) {
+		items.emplace_back(std::format("Unmute {}   \xC2\xB7 {}", fs::path(dir).filename().string(), dir), [this, dir] {
+			set_muted(dir, false);
+			app_.status("Unmuted {}", dir);
+		});
+	}
+	if (items.size() > 1) {
+		items.emplace_back("", nullptr);
+		items.emplace_back("Unmute Every Repository", [this] { app_.commands().run("ci.unmute_all"); });
+	}
+	if (items.empty()) return;
+	float x = 0, y = 0, w = 0, h = 0;
+	const Rid pill = find_widget(root_, "ci.muted");
+	Rwidget_get_rect(pill, &x, &y, &w, &h);
+	open_menu(std::move(items), x, y + h + 4.0f);
+}
+
+void CiCenter::load_muted() {
+	const auto j = Json::parse(read_file(files::config_dir() / "ci-muted.json"));
+	if (!j || !j->is_array()) return;
+	for (const Json& x : j->items())
+		if (x.is_string()) muted_.insert(x.as_string());
+}
+
+void CiCenter::save_muted() const {
+	Json out = Json::array();
+	for (const std::string& d : muted_) out.push(Json(d));
+	std::error_code error;
+	fs::create_directories(files::config_dir(), error);
+	files::write(files::config_dir() / "ci-muted.json", out.dump());
+}
+
 void CiCenter::save_cards() const {
 	std::vector<const LinkRec*> ended;
 	for (const auto& [k, r] : links_) {
-		if (r.has_card && r.card.done) ended.push_back(&r);
+		if (r.has_card && (r.card.done || r.dismissed)) ended.push_back(&r);
 	}
 	std::sort(ended.begin(), ended.end(), [](const LinkRec* a, const LinkRec* b) { return a->at > b->at; });
 	if (ended.size() > 300) ended.resize(300);
@@ -2334,6 +2583,7 @@ void CiCenter::save_cards() const {
 		Json j = ci::card_json(r->card);
 		j.set("parent", r->parent);
 		j.set("at", r->at);
+		if (r->dismissed) j.set("dismissed", Json(true));
 		out.push(std::move(j));
 	}
 	std::error_code error;
@@ -2615,8 +2865,11 @@ RichList::Row CiCenter::mr_row(const ci::MergeRequest& mr, double now) const {
 	}(mr.title) : mr.title, .tone = T::Text, .fill = true });
 	if (const std::string when = ci::ago(mr.updated_at, now); !when.empty()) row.line1.push_back({ .text = "updated " + when, .tone = T::Faint, .right = true, .size = -1.0f });
 	// line 2: who, where to, its state at a glance
-	if (!mr.author.empty()) row.line2.push_back({ .text = "@" + mr.author, .tone = T::Dim, .size = -1.0f });
-	row.line2.push_back({ .text = std::format("{} \xE2\x86\x92 {}", mr.source, mr.target), .tone = T::Faint, .fill = true, .size = -1.0f });
+	if (!mr.author.empty()) {
+		row.line2.push_back({ .text = mr.author, .tone = T::Dim, .size = -1.0f, .tip = "@" + mr.author, .avatar = true });
+		row.line2.push_back({ .text = mr.author, .tone = T::Dim, .size = -1.0f });
+	}
+	row.line2.push_back({ .text = std::format("{} \xE2\x86\x92 {}", mr.source, mr.target), .tone = T::Info, .fill = true, .size = -1.5f });
 	if (view_ != View::Mrs && !mr.project_path.empty()) row.line2.push_back({ .text = mr.project_path, .tone = T::Faint, .right = true, .size = -1.0f });
 	if (mr.approvals >= 0) {
 		const bool met = mr.approvals_required > 0 ? mr.approvals >= mr.approvals_required : mr.approvals > 0;
@@ -2694,7 +2947,8 @@ void CiCenter::show_mr(bool force) {
 	set_visible(mr_threads_pane_, mr && mr_tab_ == MrTab::Threads);
 	set_visible(mr_pipes_box_, mr && mr_tab_ == MrTab::Pipelines);
 	set_visible(mr_changes_pane_, mr && mr_tab_ == MrTab::Changes);
-	set_visible(mr_text_box_, !mr || mr_tab_ == MrTab::Overview || mr_tab_ == MrTab::Threads);
+	set_visible(mr_text_box_, !mr || mr_tab_ == MrTab::Overview);
+	show_mr_card(mr);
 	if (!mr) {
 		const Repo* r = repo();
 		set_text(mr_title_, mrs_loading_ ? "Reading\xE2\x80\xA6" : !mr_error_.empty() ? "The merge requests could not be read" : "No open merge request");
@@ -2715,11 +2969,7 @@ void CiCenter::show_mr(bool force) {
 	const bool changed = key != selected_mr_key_;
 	selected_mr_key_ = key;
 	const bool gh = mr->forge == Forge::GitHub;
-	set_text(mr_title_, std::format("{}{}  {}", gh ? "#" : "!", mr->iid, mr->title));
-	std::string hint = std::format("{} \xE2\x86\x92 {}", mr->source, mr->target);
-	if (!mr->author.empty()) hint += "  \xC2\xB7  by @" + mr->author;
-	if (!mr->project_path.empty()) hint += "  \xC2\xB7  " + mr->project_path;
-	set_text(mr_hint_, hint);
+	(void)gh;
 	// the tabs with their counts
 	set_text(mr_tab_threads_, mr->detailed ? (mr->unresolved > 0 ? std::format("Threads ({} open / {})", mr->unresolved, mr->threads.size()) : std::format("Threads ({})", mr->threads.size())) : std::string("Threads"));
 	set_text(mr_tab_pipes_, mr->pipelines_read ? std::format("Pipelines ({})", mr->pipelines.size()) : std::string("Pipelines"));
@@ -2749,39 +2999,108 @@ void CiCenter::show_mr(bool force) {
 }
 
 void CiCenter::show_mr_overview(const ci::MergeRequest& m) {
-	const ci::MergeRequest* mr = &m;
-	const double now = epoch();
-	const bool gh = mr->forge == Forge::GitHub;
+	// the state, the people and the branches are in the card above: the description here
 	std::vector<std::string> blocks;
-	std::string badges;
-	auto add = [&](const std::string& b) { badges += (badges.empty() ? "" : "  \xC2\xB7  ") + b; };
-	add(std::format("**{}**", mr->state.empty() ? std::string("opened") : mr->state));
-	if (mr->draft) add("`Draft`");
-	if (mr->approvals >= 0) {
-		std::string who;
-		for (const std::string& a : mr->approved_by) who += (who.empty() ? " by " : ", ") + ("@" + a);
-		add(std::format("\xE2\x9C\x93 {}{} approval{}{}", mr->approvals, mr->approvals_required > 0 ? std::format("/{}", mr->approvals_required) : std::string(),
-			mr->approvals == 1 && mr->approvals_required <= 1 ? "" : "s", who));
-	}
-	if (mr->unresolved > 0) add(std::format("\xF0\x9F\x92\xAC {} unresolved", mr->unresolved));
-	if (mr->pipeline != Status::Unknown) add(std::format("{} pipeline {}", ci::glyph(mr->pipeline), ci::word(mr->pipeline)));
-	if (mr->conflicts) add("\xE2\x9A\xA0 **conflicts**");
-	if (mr->behind > 0) add(std::format("\xE2\x86\x93 {} behind", mr->behind));
-	blocks.push_back(badges);
-	std::string meta = std::format("`{}` \xE2\x86\x92 `{}`", mr->source, mr->target);
-	if (!mr->author.empty()) meta += "  \xC2\xB7  by @" + mr->author;
-	if (const std::string ag = ci::ago(mr->created_at, now); !ag.empty()) meta += "  \xC2\xB7  opened " + ag;
-	if (const std::string ag = ci::ago(mr->updated_at, now); !ag.empty()) meta += "  \xC2\xB7  updated " + ag;
-	if (!mr->reviewers.empty()) {
-		std::string who;
-		for (const std::string& r : mr->reviewers) who += (who.empty() ? "" : ", ") + ("@" + r);
-		meta += "\n\nReviewers: " + who;
-	}
-	if (!mr->url.empty()) meta += std::format("\n\n[Open {}{} in the browser]({})", gh ? "#" : "!", mr->iid, mr->url);
-	blocks.push_back(meta);
-	if (!mr->detailed) blocks.push_back("_Reading\xE2\x80\xA6_");
-	else blocks.push_back(mr->description.empty() ? std::string("_(no description)_") : mr->description);
+	if (!m.detailed) blocks.push_back("_Reading\xE2\x80\xA6_");
+	else blocks.push_back(m.description.empty() ? std::string("_(no description)_") : m.description);
 	show_markdown(blocks);
+}
+
+namespace {
+
+std::string xml_escape(std::string_view text) {
+	std::string out;
+	out.reserve(text.size());
+	for (char c : text) {
+		if (c == '<') out += "&lt;";
+		else if (c == '>') out += "&gt;";
+		else if (c == '&') out += "&amp;";
+		else if (c == '"') out += "&quot;";
+		else out += c;
+	}
+	return out;
+}
+
+// a pill: <Border Class="chip-x"><Label Class="t-x">text</Label></Border>
+Rid make_chip(const std::string& text, const char* chip, const char* label, const std::string& tip = {}) {
+	const std::string xml = std::format(R"X(<Border Class="{}" Padding="8,1" Slot.VAlign="Center"{}><Label Class="{}" FontSize="11.5" Wrap="false">{}</Label></Border>)X", chip,
+		tip.empty() ? std::string() : " Tooltip=\"" + xml_escape(tip) + "\"", label, xml_escape(text));
+	return Rwidget_create_from_xml(xml.c_str(), xml.size());
+}
+
+Rid make_xml(const std::string& xml) { return Rwidget_create_from_xml(xml.c_str(), xml.size()); }
+
+} // namespace
+
+void CiCenter::show_mr_card(const ci::MergeRequest* mr) {
+	if (root_ == R_INVALID_ID) return;
+	auto w = [this](const char* name) { return find_widget(root_, name); };
+	const Rid badges = w("ci.mr.badges"), author = w("ci.mr.author"), reviewers = w("ci.mr.reviewers");
+	Rwidget_clear_children(badges);
+	Rwidget_clear_children(author);
+	Rwidget_clear_children(reviewers);
+	for (const char* n : { "ci.mr.source.box", "ci.mr.arrow", "ci.mr.target.box", "ci.mr.reviewers.label" }) set_visible(w(n), mr != nullptr);
+	set_visible(badges, mr != nullptr);
+	if (!mr) {
+		set_text(w("ci.mr.iid"), "");
+		set_text(mr_title_, mrs_loading_ ? "Reading\xE2\x80\xA6" : !mr_error_.empty() ? "The merge requests could not be read" : "No open merge request");
+		set_text(mr_hint_, "");
+		set_visible(w("ci.mr.reviewers.label"), false);
+		return;
+	}
+	const bool gh = mr->forge == Forge::GitHub;
+	const double now = epoch();
+	set_text(w("ci.mr.iid"), std::format("{}{}", gh ? "#" : "!", mr->iid));
+	std::string title = mr->title;
+	for (const char* p : { "Draft: ", "Draft:", "[Draft] ", "WIP: " }) {
+		if (title.starts_with(p)) title = title.substr(std::string_view(p).size());
+	}
+	set_text(mr_title_, title);
+	// the state, then what stands between it and a merge
+	auto add = [&](Rid chip) {
+		if (chip != R_INVALID_ID) Rwidget_add_child(badges, chip);
+	};
+	const std::string state = mr->state.empty() ? std::string("opened") : mr->state;
+	const bool merged = state == "merged", closed = state == "closed";
+	add(make_chip(merged ? "Merged" : closed ? "Closed" : "Open", merged ? "chip-violet" : closed ? "chip-red" : "chip-emerald",
+		merged ? "t-violet" : closed ? "t-red" : "t-emerald"));
+	if (mr->draft) add(make_chip("Draft", "chip", "muted", "A draft: not ready to merge"));
+	if (mr->approvals >= 0) {
+		const bool met = mr->approvals_required > 0 ? mr->approvals >= mr->approvals_required : mr->approvals > 0;
+		std::string who;
+		for (const std::string& a : mr->approved_by) who += (who.empty() ? "" : ", ") + ("@" + a);
+		add(make_chip(mr->approvals_required > 0 ? std::format("\xE2\x9C\x93 {}/{} approvals", mr->approvals, mr->approvals_required)
+												 : std::format("\xE2\x9C\x93 {} approval{}", mr->approvals, mr->approvals == 1 ? "" : "s"),
+			met ? "chip-emerald" : "chip", met ? "t-emerald" : "muted", who.empty() ? std::string("No approval yet") : "Approved by " + who));
+	}
+	if (mr->unresolved > 0) add(make_chip(std::format("{} unresolved", mr->unresolved), "chip-amber", "t-amber", "Unresolved threads: the Threads tab"));
+	if (mr->conflicts) add(make_chip("\xE2\x9A\xA0 Conflicts", "chip-red", "t-red", std::format("Conflicts with {}", mr->target)));
+	if (mr->pipeline != Status::Unknown) {
+		const Status p = mr->pipeline;
+		const bool ok = p == Status::Success, bad = p == Status::Failed || p == Status::Canceled, run = ci::active(p);
+		add(make_chip(std::format("{} Pipeline {}", ci::glyph(p), ci::word(p)), ok ? "chip-emerald" : bad ? "chip-red" : run ? "chip-cyan" : "chip",
+			ok ? "t-emerald" : bad ? "t-red" : run ? "t-cyan" : "muted", "Its pipelines: the Pipelines tab"));
+	}
+	if (mr->behind > 0) add(make_chip(std::format("\xE2\x86\x93 {} behind", mr->behind), "chip", "muted", std::format("{} commits behind {}", mr->behind, mr->target)));
+	// who opened it, the branches, when
+	if (!mr->author.empty()) {
+		if (const Rid a = make_xml(avatar::xml(mr->author, 20.0f, "@" + mr->author)); a != R_INVALID_ID) Rwidget_add_child(author, a);
+		if (const Rid n = make_xml(std::format(R"X(<Label Class="name" Slot.VAlign="Center" Wrap="false">{}</Label>)X", xml_escape(mr->author))); n != R_INVALID_ID)
+			Rwidget_add_child(author, n);
+	}
+	set_text(w("ci.mr.source"), mr->source);
+	set_text(w("ci.mr.target"), mr->target);
+	std::string hint;
+	if (const std::string ag = ci::ago(mr->created_at, now); !ag.empty()) hint = "opened " + ag;
+	if (const std::string ag = ci::ago(mr->updated_at, now); !ag.empty()) hint += (hint.empty() ? "" : " \xC2\xB7 ") + ("updated " + ag);
+	if (view_ != View::Mrs && !mr->project_path.empty()) hint += (hint.empty() ? "" : " \xC2\xB7 ") + mr->project_path;
+	set_text(mr_hint_, hint);
+	// the reviewers as a row of avatars (an approval: a green ring by its name in the tooltip)
+	set_visible(w("ci.mr.reviewers.label"), !mr->reviewers.empty());
+	for (const std::string& r : mr->reviewers) {
+		const bool approved = std::find(mr->approved_by.begin(), mr->approved_by.end(), r) != mr->approved_by.end();
+		if (const Rid a = make_xml(avatar::xml(r, 22.0f, "@" + r + (approved ? " \xC2\xB7 approved" : " \xC2\xB7 reviewer"))); a != R_INVALID_ID) Rwidget_add_child(reviewers, a);
+	}
 }
 
 CiCenter::PipeRef CiCenter::mr_ref(const ci::MergeRequest& mr, long long pipeline) const {
@@ -2915,25 +3234,52 @@ void CiCenter::load_mr_changes(size_t index) {
 }
 
 void CiCenter::show_mr_changes() {
-	if (mr_changes_ == R_INVALID_ID) return;
+	if (!changes_tree_) return;
 	ci::MergeRequest* mr = selected_mr();
-	Rlist_view_clear_items(mr_changes_);
-	change_texts_.clear();
+	const std::string key = mr ? std::format("{}!{}:{}:{}", mr->project_path, mr->iid, mr->changes_read ? 1 : 0, mr->changes.size()) : std::string();
+	if (key == changes_for_) return; // the same files: the tree keeps its folds and selection
+	changes_for_ = key;
+	std::vector<claude::ChangesTree::Group> groups;
+	std::vector<claude::ChangesTree::File> files;
+	int plus = 0, minus = 0;
+	if (mr && !mr->changes.empty()) {
+		claude::ChangesTree::Group g;
+		g.key = "mr";
+		g.title = std::format("{} file{} changed", mr->changes.size(), mr->changes.size() == 1 ? "" : "s");
+		g.detail = std::format("{} \xE2\x86\x92 {}", mr->source, mr->target);
+		groups.push_back(std::move(g));
+		for (size_t i = 0; i < mr->changes.size(); ++i) {
+			const ci::Change& c = mr->changes[i];
+			claude::ChangesTree::File f;
+			f.group = "mr";
+			f.rel = c.new_path.empty() ? c.old_path : c.new_path;
+			f.id = std::to_string(i);
+			f.added = c.plus;
+			f.removed = c.minus;
+			f.state = c.added ? 'A' : c.deleted ? 'D' : 'M';
+			if (c.renamed && c.old_path != c.new_path) f.hint = "\xE2\x86\x90 " + c.old_path;
+			plus += c.plus;
+			minus += c.minus;
+			files.push_back(std::move(f));
+		}
+	}
+	changes_tree_->set(std::move(groups), std::move(files));
 	if (!mr) return;
 	if (mr->changes.empty()) {
-		Rlist_view_add_item(mr_changes_, mr->changes_read ? "No change read (see the status bar)" : "Reading the changes\xE2\x80\xA6");
+		Rtree_view_add_item(changes_tree_->widget(), R_INVALID_ID, mr->changes_read ? "No change read (see the status bar)" : "Reading the changes\xE2\x80\xA6");
+		if (changes_preview_) changes_preview_->message(mr->changes_read ? "No change" : "Reading the changes\xE2\x80\xA6");
 		return;
 	}
-	int plus = 0, minus = 0;
-	for (const ci::Change& c : mr->changes) {
-		const char* mark = c.added ? "A" : c.deleted ? "D" : c.renamed ? "R" : "M";
-		std::string path = c.new_path.empty() ? c.old_path : c.new_path;
-		if (c.renamed && c.old_path != c.new_path) path = c.old_path + " \xE2\x86\x92 " + c.new_path;
-		Rlist_view_add_item(mr_changes_, std::format("{}  {}    +{} \xE2\x88\x92{}", mark, path, c.plus, c.minus).c_str());
-		plus += c.plus;
-		minus += c.minus;
-	}
 	set_text(count_, std::format("{} file{} changed \xC2\xB7 +{} \xE2\x88\x92{}", mr->changes.size(), mr->changes.size() == 1 ? "" : "s", plus, minus));
+	preview_change(0); // the first file's diff right away
+}
+
+void CiCenter::preview_change(int index) {
+	ci::MergeRequest* mr = selected_mr();
+	if (!changes_preview_ || !mr || index < 0 || static_cast<size_t>(index) >= mr->changes.size()) return;
+	const ci::Change& c = mr->changes[static_cast<size_t>(index)];
+	const std::string path = c.new_path.empty() ? c.old_path : c.new_path;
+	changes_preview_->show(ci::change_diff(c), path, c.added ? "new file" : c.deleted ? "deleted" : c.renamed ? "renamed" : "");
 }
 
 void CiCenter::open_change(int row) {
@@ -2947,10 +3293,6 @@ void CiCenter::open_change(int row) {
 	if (modal_ && !modal_->pinned()) modal_->close();
 }
 
-void CiCenter::on_change_activated(Rid, int index, void* user_data) {
-	auto* self = static_cast<CiCenter*>(user_data);
-	post_ui([self, index] { self->open_change(index); });
-}
 
 namespace {
 
@@ -3022,6 +3364,186 @@ void CiCenter::fill_threads(const ci::MergeRequest& mr) {
 		if (i == kept) select = static_cast<int>(row);
 	}
 	Rlist_view_set_selected(mr_threads_, select);
+	fill_thread_cards(mr, bots);
+}
+
+void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<size_t>& bots) {
+	if (thread_cards_ == R_INVALID_ID) return;
+	// the same threads (a refresh that changed nothing): the cards, their fields and scroll stay
+	std::string sig = std::format("{}!{}:{}:{}", mr.project_path, mr.iid, mr.detailed ? 1 : 0, bots_open_ ? 1 : 0);
+	for (const ci::Thread& t : mr.threads) {
+		sig += t.id + (t.resolved ? "r" : "o") + std::to_string(t.notes.size());
+		for (const ci::Note& n : t.notes) sig += n.time;
+	}
+	if (sig == cards_for_) return;
+	cards_for_ = sig;
+	Rwidget_clear_children(thread_cards_);
+	note_views_.clear();
+	note_convs_.clear();
+	card_ctx_.clear();
+	const double now = epoch();
+	if (!mr.detailed || mr.threads.empty()) {
+		const std::string text = !mr.detailed ? "Reading the threads\xE2\x80\xA6" : "No thread yet.";
+		if (const Rid l = make_xml(std::format(R"X(<Label Class="muted" Slot.Padding="6,8,6,8">{}</Label>)X", text)); l != R_INVALID_ID) Rwidget_add_child(thread_cards_, l);
+		return;
+	}
+	auto hook = [this](Rid card, const char* name, int row, const char* what, Rid input = R_INVALID_ID) {
+		const Rid b = find_widget(card, name);
+		if (b == R_INVALID_ID) return;
+		auto ctx = std::make_unique<CardCtx>();
+		ctx->self = this;
+		ctx->row = row;
+		ctx->input = input;
+		const std::string action = what;
+		CardCtx* raw = ctx.get();
+		card_ctx_.push_back(std::move(ctx));
+		if (action == "reply") {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* c = static_cast<CardCtx*>(u);
+				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "reply"); });
+			}, raw);
+		} else if (action == "open") {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* c = static_cast<CardCtx*>(u);
+				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "open"); });
+			}, raw);
+		} else if (action == "send") {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* c = static_cast<CardCtx*>(u);
+				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "send"); });
+			}, raw);
+		} else if (action == "bots") {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* c = static_cast<CardCtx*>(u);
+				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "bots"); });
+			}, raw);
+		}
+	};
+	const float body_size = std::max(10.0f, app_.config().font_size - 1.0f);
+	for (size_t row = 0; row < thread_rows_.size(); ++row) {
+		const size_t i = thread_rows_[row];
+		if (i == kBots) {
+			// the bots' notes: one quiet card, opened on demand
+			std::set<std::string> who;
+			for (size_t b : bots) who.insert("@" + mr.threads[b].notes.front().author);
+			std::string names;
+			for (const std::string& x : who) names += (names.empty() ? "" : ", ") + x;
+			const std::string xml = std::format(R"X(<Border Class="card-dim" Padding="12,6,8,6"><HBox Spacing="8">
+				<Label Class="muted" Slot.VAlign="Center" Wrap="false" Slot.Fill="1">{} note{} from bots · {}</Label>
+				<Button Name="bots" Style="Flat">{}</Button></HBox></Border>)X", bots.size(), bots.size() == 1 ? "" : "s", xml_escape(names), bots_open_ ? "Hide" : "Show");
+			if (const Rid card = make_xml(xml); card != R_INVALID_ID) {
+				Rwidget_add_child(thread_cards_, card);
+				hook(card, "bots", static_cast<int>(row), "bots");
+			}
+			continue;
+		}
+		const ci::Thread& t = mr.threads[i];
+		const bool bot = thread_by_bot(t);
+		const bool open = t.resolvable && !t.resolved;
+		// the card: unresolved ringed in amber, resolved and bots quieter
+		const char* card_class = open ? "card-unresolved" : (bot || t.resolved) ? "card-dim" : "card";
+		std::string state;
+		if (t.resolvable) state = t.resolved ? R"X(<Border Class="chip-emerald" Padding="8,1" Slot.VAlign="Center"><Label Class="t-emerald" FontSize="11">✓ Resolved</Label></Border>)X"
+											 : R"X(<Border Class="chip-amber" Padding="8,1" Slot.VAlign="Center"><Label Class="t-amber" FontSize="11">● Unresolved</Label></Border>)X";
+		else state = R"X(<Border Class="chip" Padding="8,1" Slot.VAlign="Center"><Label Class="muted" FontSize="11">Comment</Label></Border>)X";
+		std::string where;
+		if (!t.path.empty()) {
+			where = std::format(R"X(<Button Name="open" Style="Flat" Tooltip="Open the file at the line, in the worktree"><Label Font="monospace" Class="t-cyan" FontSize="11.5">{}{}</Label></Button>)X",
+				xml_escape(t.path), t.line ? std::format(":{}", t.line) : std::string());
+		} else {
+			where = R"X(<Label Class="dim" Slot.VAlign="Center">General comment</Label>)X";
+		}
+		std::string xml = std::format(R"X(<Border Class="{}" Padding="14,10,14,10"><VBox Spacing="10">
+			<HBox Spacing="8">{}{}<Spacer Slot.Fill="1"/><Label Class="dim" Slot.VAlign="Center">{}</Label>
+			<Button Name="send" Style="Flat" Class="ai" Tooltip="Draft this thread to the teammate below (not sent)">To Agent</Button></HBox>
+			<VBox Name="notes" Spacing="12"/>)X",
+			card_class, state, where, t.notes.size() > 1 ? std::format("{} repl{}", t.notes.size() - 1, t.notes.size() == 2 ? "y" : "ies") : std::string());
+		if (!t.id.empty())
+			xml += R"X(<HBox Spacing="8"><TextInput Name="reply.input" Placeholder="Reply…" Slot.Fill="1"/><Button Name="reply" Class="pill" Tooltip="Post the reply in this thread">Reply</Button></HBox>)X";
+		xml += "</VBox></Border>";
+		const Rid card = make_xml(xml);
+		if (card == R_INVALID_ID) continue;
+		Rwidget_add_child(thread_cards_, card);
+		const Rid notes = find_widget(card, "notes");
+		for (const ci::Note& n : t.notes) {
+			const std::string when = ci::ago(n.time, now);
+			const std::string note_xml = std::format(R"X(<HBox Spacing="10">{}<VBox Spacing="2" Slot.Fill="1">
+				<HBox Spacing="6"><Label Class="name" Wrap="false">{}</Label><Label Class="dim" Wrap="false">@{}{}</Label></HBox>
+				<VBox Name="body"/></VBox></HBox>)X",
+				avatar::xml(n.author, 28.0f, "@" + n.author), xml_escape(n.author), xml_escape(n.author), when.empty() ? std::string() : " \xC2\xB7 " + when);
+			const Rid note = make_xml(note_xml);
+			if (note == R_INVALID_ID) continue;
+			if (const Rid a = Rwidget_get_child(note, 0); a != R_INVALID_ID) Rslot_set_valign(a, R_VALIGN_TOP);
+			Rwidget_add_child(notes, note);
+			// the text, drawn as the chat draws Markdown (as tall as it is)
+			auto conv = std::make_unique<claude::Conversation>();
+			auto view = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), body_size);
+			view->fold_steps = false;
+			view->document = true;
+			view->fit_content();
+			view->set_conversation(conv.get());
+			if (const Repo* r = repo_of_mr(mr)) view->set_link_roots({ r->dir });
+			view->on_open_location = [this](const fs::path& path, int line, int column, int, bool) {
+				app_.docs().open_at(path, { std::max(0, line - 1), std::max(0, column - 1) });
+				if (modal_ && !modal_->pinned()) modal_->close();
+			};
+			Json item = Json::object({ { "type", "text" }, { "text", trimmed(n.body).empty() ? std::string("_(empty)_") : std::string(trimmed(n.body)) } });
+			Json content = Json::array();
+			content.push(std::move(item));
+			conv->apply(Json::object({ { "type", "assistant" },
+				{ "message", Json::object({ { "id", std::format("n-{}", note_convs_.size()) }, { "role", "assistant" }, { "content", std::move(content) } }) } }));
+			conv->settle();
+			Rwidget_add_child(find_widget(note, "body"), view->widget());
+			view->refresh();
+			note_convs_.push_back(std::move(conv));
+			note_views_.push_back(std::move(view));
+		}
+		const Rid input = find_widget(card, "reply.input");
+		hook(card, "open", static_cast<int>(row), "open");
+		hook(card, "send", static_cast<int>(row), "send");
+		hook(card, "reply", static_cast<int>(row), "reply", input);
+		if (input != R_INVALID_ID) {
+			auto ctx = std::make_unique<CardCtx>();
+			ctx->self = this;
+			ctx->row = static_cast<int>(row);
+			ctx->input = input;
+			Rtext_input_set_committed_callback(input, [](Rid, const char*, void* u) {
+				auto* c = static_cast<CardCtx*>(u);
+				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "reply"); });
+			}, ctx.get());
+			card_ctx_.push_back(std::move(ctx));
+		}
+	}
+}
+
+void CiCenter::thread_card_action(int row, const std::string& what) {
+	ci::MergeRequest* mr = selected_mr();
+	if (!mr || row < 0 || static_cast<size_t>(row) >= thread_rows_.size()) return;
+	if (what == "bots") {
+		bots_open_ = !bots_open_;
+		fill_threads(*mr);
+		return;
+	}
+	// the thread as the selection (the actions below act on it)
+	Rlist_view_set_selected(mr_threads_, row);
+	if (what == "open") open_thread_file();
+	else if (what == "send") test_action("thread.send");
+	else if (what == "reply") {
+		for (const auto& c : card_ctx_) {
+			if (c->row != row || c->input == R_INVALID_ID) continue;
+			const char* text = Rtext_input_get_text(c->input);
+			const std::string body = text ? trimmed(text) : std::string();
+			if (body.empty()) {
+				Rwidget_focus(c->input);
+				return;
+			}
+			reply_text_ = body;
+			Rtext_input_set_text(c->input, "");
+			break;
+		}
+		test_action("thread.reply");
+		reply_text_.clear();
+	}
 }
 
 void CiCenter::show_markdown(const std::vector<std::string>& blocks) {
@@ -3163,6 +3685,7 @@ bool CiCenter::build_modal() {
 	mine_toggle_ = w("ci.mine.toggle");
 	pipe_filter_input_ = w("ci.pipe.filter");
 	pipe_view_ = std::make_unique<RichList>();
+	pipe_view_->set_cards(true);
 	pipelines_list_ = pipe_view_->widget();
 	Rwidget_add_child(w("ci.pipelines.box"), pipelines_list_);
 	Rslot_set_fill(pipelines_list_, 1.0f);
@@ -3171,7 +3694,7 @@ bool CiCenter::build_modal() {
 			if (index >= 0 && static_cast<size_t>(index) < pipe_rows_.size()) pick_pipeline(pipelines_[pipe_rows_[static_cast<size_t>(index)]].id);
 		});
 	};
-	pipe_view_->on_activate = [this](int) { post_ui([this] { Rwidget_focus(tree_list_); }); };
+	pipe_view_->on_activate = [this](int) { post_ui([this] { if (tree_view_) tree_view_->focus(); }); };
 	pipe_view_->on_action = [this](int index, const std::string& what) { post_ui([this, index, what] { pipeline_action(index, what); }); };
 	pipe_view_->on_more = [this] { post_ui([this] { load_pipelines(true); }); };
 	// ← → walk the selected row's stages (and downstream pipelines), Enter opens one's jobs
@@ -3202,6 +3725,27 @@ bool CiCenter::build_modal() {
 		return true;
 	};
 	tree_list_ = w("ci.tree");
+	tree_view_ = std::make_unique<RichList>();
+	Rwidget_add_child(w("ci.tree.box"), tree_view_->widget());
+	Rslot_set_fill(tree_view_->widget(), 1.0f);
+	tree_view_->on_select = [this](int index) {
+		Rlist_view_set_selected(tree_list_, index);
+		post_ui([this] { show_selected_node(false); });
+	};
+	tree_view_->on_activate = [this](int index) { on_tree_activated(tree_list_, index, this); };
+	tree_view_->on_action = [this](int index, const std::string& what) {
+		if (what == "fold") on_tree_activated(tree_list_, index, this);
+	};
+	if (const Rid follow = w("ci.log.follow"); follow != R_INVALID_ID) {
+		Rcheckbox_set_changed_callback(follow, [](Rid, int on, void* u) {
+			auto* self = static_cast<CiCenter*>(u);
+			self->follow_ = on != 0;
+			if (self->follow_ && self->log_ != R_INVALID_ID) {
+				const int last = std::max(0, Rtext_editor_get_line_count(self->log_) - 1);
+				Rtext_editor_scroll_to_line(self->log_, last);
+			}
+		}, this);
+	}
 	title_ = w("ci.title");
 	hint_ = w("ci.hint");
 	run_ = w("ci.run");
@@ -3226,6 +3770,7 @@ bool CiCenter::build_modal() {
 	empty_title_ = w("ci.empty.title");
 	empty_text_ = w("ci.empty.text");
 	mr_rich_ = std::make_unique<RichList>();
+	mr_rich_->set_cards(true);
 	mr_list_ = mr_rich_->widget();
 	Rwidget_add_child(w("ci.mr.list.box"), mr_list_);
 	Rslot_set_fill(mr_list_, 1.0f);
@@ -3242,9 +3787,53 @@ bool CiCenter::build_modal() {
 	mr_threads_pane_ = w("ci.mr.threads.pane");
 	mr_pipes_box_ = w("ci.mr.pipes.box");
 	mr_changes_pane_ = w("ci.mr.changes.pane");
-	mr_changes_ = w("ci.mr.changes");
 	mr_text_box_ = w("ci.mr.text.box");
+	thread_cards_ = w("ci.mr.thread.cards");
+	// Changes: a folder tree, the selected file's diff beside it
+	if (const Rid tree = w("ci.mr.changes.tree"); tree != R_INVALID_ID) {
+		changes_tree_ = std::make_unique<claude::ChangesTree>(app_, tree);
+		auto index_of = [](const claude::ChangesTree::Target& t) {
+			return t.kind == claude::ChangesTree::Target::Kind::File && !t.files.empty() ? std::atoi(t.files.front()->id.c_str()) : -1;
+		};
+		changes_tree_->on_open = [this, index_of](const claude::ChangesTree::Target& t) {
+			const int i = index_of(t);
+			post_ui([this, i] { open_change(i); });
+		};
+		changes_tree_->on_select = [this, index_of] {
+			const auto sel = changes_tree_->selection();
+			if (sel.size() == 1) preview_change(index_of(sel.front()));
+		};
+		changes_tree_->on_menu = [this, index_of](const claude::ChangesTree::Target& t, Rid menu) {
+			const int i = index_of(t);
+			if (i < 0) return;
+			Rmenu_item_set_clicked_callback(Rmenu_add_item(menu, "Open Diff"), [](Rid, void* u) {
+				auto* self = static_cast<CiCenter*>(u);
+				const auto sel = self->changes_tree_->selection();
+				if (!sel.empty() && !sel.front().files.empty()) {
+					const int index = std::atoi(sel.front().files.front()->id.c_str());
+					post_ui([self, index] { self->open_change(index); });
+				}
+			}, this);
+		};
+	}
+	if (const Rid host = w("ci.mr.changes.preview"); host != R_INVALID_ID) {
+		changes_preview_ = std::make_unique<DiffPreview>(app_);
+		Rwidget_add_child(host, changes_preview_->widget());
+		Rslot_set_fill(changes_preview_->widget(), 1.0f);
+		changes_preview_->on_open = [this] {
+			ci::MergeRequest* mr = selected_mr();
+			if (!mr) return;
+			for (size_t i = 0; i < mr->changes.size(); ++i) {
+				const ci::Change& c = mr->changes[i];
+				if ((c.new_path.empty() ? c.old_path : c.new_path) == changes_preview_->path()) {
+					const int index = static_cast<int>(i);
+					post_ui([this, index] { open_change(index); });
+				}
+			}
+		};
+	}
 	mr_pipes_view_ = std::make_unique<RichList>();
+	mr_pipes_view_->set_cards(true);
 	Rwidget_add_child(mr_pipes_box_, mr_pipes_view_->widget());
 	Rslot_set_fill(mr_pipes_view_->widget(), 1.0f);
 	mr_pipes_view_->on_action = [this](int index, const std::string& what) {
@@ -3304,6 +3893,8 @@ bool CiCenter::build_modal() {
 		return e;
 	};
 	log_ = editor("ci.log.box", true);
+	Rtext_editor_set_line_numbers(log_, R_TRUE); // the level bars are drawn by the numbers
+	Rwidget_set_event_callback(log_, &CiCenter::on_log_event, this);
 	mr_conv_ = std::make_unique<claude::Conversation>();
 	mr_view_ = std::make_unique<claude::ChatView>(Rfont_get_default(), app_.code_font(), app_.config().font_size);
 	mr_text_ = mr_view_->widget();
@@ -3317,7 +3908,6 @@ bool CiCenter::build_modal() {
 	};
 	form_vars_ = editor("ci.form.vars.box", false);
 	Rlist_view_set_virtual_items(tree_list_, 0, &CiCenter::item_text, this);
-	Rlist_view_set_activated_callback(mr_changes_, &CiCenter::on_change_activated, this);
 	Rwidget_set_event_callback(pipe_filter_input_, &CiCenter::on_pipe_filter_event, this);
 	Rtext_input_set_changed_callback(pipe_filter_input_, &CiCenter::on_pipe_filter_changed, this);
 	Rlist_view_set_selection_changed_callback(tree_list_, &CiCenter::on_tree_selected, this);
@@ -3330,6 +3920,8 @@ bool CiCenter::build_modal() {
 	Rwidget_set_event_callback(repo_filter_, &CiCenter::on_repo_filter_event, this);
 	Rtext_input_set_changed_callback(repo_filter_, &CiCenter::on_repo_filter_changed, this);
 	Rtext_input_set_changed_callback(mr_filter_input_, &CiCenter::on_filter, this);
+	Rbutton_set_clicked_callback(w("ci.muted"), &CiCenter::on_button, this);
+	update_muted_pill();
 	for (const Rid b : { scope_all_, scope_finished_, scope_branches_, mine_toggle_, tab_pipes_, tab_mrs_, tab_mine_, tab_review_, refresh_, run_, again_, retry_failed_, cancel_, open_, copy_, job_retry_, job_play_, job_send_,
 			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_create_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_, mr_tab_overview_, mr_tab_threads_, mr_tab_pipes_, mr_tab_changes_ }) {
 		Rbutton_set_clicked_callback(b, &CiCenter::on_button, this);
@@ -3448,6 +4040,7 @@ void CiCenter::on_button(Rid button, void* user_data) {
 		else if (button == s.tab_mrs_) s.set_view(View::Mrs);
 		else if (button == s.tab_mine_) s.set_view(View::Mine);
 		else if (button == s.tab_review_) s.set_view(View::Review);
+		else if (button == find_widget(s.root_, "ci.muted")) s.open_muted_menu();
 		else if (button == s.refresh_) s.discover([self] { self->select_repo(self->repo_index_); });
 		else if (button == s.run_) s.run_pipeline_form();
 		else if (button == s.form_cancel_) set_visible(s.form_, false);
@@ -3487,6 +4080,7 @@ void CiCenter::test_select(int row) {
 	if (view_ == View::Pipelines) {
 		if (row >= 0 && static_cast<size_t>(row) < rows_.size()) {
 			Rlist_view_set_selected(tree_list_, row);
+			if (tree_view_) tree_view_->select(row);
 			show_selected_node(true);
 		}
 	} else if (row >= 0 && static_cast<size_t>(row) < mr_rows_.size() && mr_rich_) {
@@ -3540,6 +4134,24 @@ void CiCenter::test_action(const std::string& what) {
 		const size_t colon = what.find(':', 4);
 		if (colon != std::string::npos) pipeline_action(row, what.substr(colon + 1));
 		else if (pipe_view_) pipe_view_->select(row, true);
+		return;
+	}
+	if (what == "muted") {
+		open_muted_menu();
+		return;
+	}
+	if (what.starts_with("unmute:")) {
+		set_muted(what.substr(7), false);
+		return;
+	}
+	// tests: a thread card's inline reply ("reply:0:the text"), its Reply button
+	if (what.starts_with("reply:")) {
+		const int row = std::atoi(what.c_str() + 6);
+		const size_t colon = what.find(':', 6);
+		for (const auto& c : card_ctx_) {
+			if (c->row == row && c->input != R_INVALID_ID) Rtext_input_set_text(c->input, colon == std::string::npos ? "" : what.substr(colon + 1).c_str());
+		}
+		thread_card_action(row, "reply");
 		return;
 	}
 	if (what.starts_with("thread.sel:")) {
@@ -3664,7 +4276,10 @@ void CiCenter::test_action(const std::string& what) {
 	} else if (what == "thread.reply") {
 		const ci::Thread* t = selected_thread();
 		if (!t || t->id.empty()) return;
-		const auto body = prompt_text(app_.window(), "Reply", std::format("Reply to @{} on {}", t->notes.front().author, t->path.empty() ? std::string("the MR") : t->path), "");
+		// an inline reply (a thread card's field) goes as it is; else asked
+		std::optional<std::string> body;
+		if (!reply_text_.empty()) body = std::exchange(reply_text_, std::string());
+		else body = prompt_text(app_.window(), "Reply", std::format("Reply to @{} on {}", t->notes.front().author, t->path.empty() ? std::string("the MR") : t->path), "");
 		if (!body || trimmed(*body).empty()) return;
 		std::vector<std::string> args;
 		if (gh) {
@@ -4170,5 +4785,78 @@ void CiCenter::post_mr_reply(const fs::path& dir, const std::string& project_pat
 		});
 	});
 }
+
+// ---------------------------------------------------------------------------
+//  Without a window: the background service (daemon/ci_fetch.hpp)
+// ---------------------------------------------------------------------------
+
+namespace ci_fetch {
+
+RepoInfo repo_info(const fs::path& dir) {
+	RepoInfo info;
+	const auto r = read_repo(dir);
+	if (!r) return info;
+	info.dir = generic(r->dir);
+	info.name = r->name;
+	info.branch = r->branch;
+	info.forge = r->remote.forge != Forge::None;
+	return info;
+}
+
+std::vector<ci::MergeRequest> mr_snapshot(const fs::path& dir, const std::string& scope, size_t detail, std::string& error) {
+	auto r = tool_repo(dir, error);
+	if (!r) return {};
+	auto list = fetch_mrs(*r, scope.empty() ? "repo" : scope, error);
+	for (size_t i = 0; i < list.size() && i < detail; ++i) {
+		std::string e;
+		if (list[i].project_path.empty()) list[i].project_path = r->remote.path;
+		fetch_mr_detail(*r, list[i], e);
+	}
+	return list;
+}
+
+std::optional<ci::Node> latest_pipeline(const fs::path& dir, std::string& error) {
+	auto r = tool_repo(dir, error);
+	if (!r || r->branch.empty() || r->branch == "HEAD") return std::nullopt;
+	std::optional<Node> newest;
+	if (r->remote.forge == Forge::GitLab) {
+		auto j = gl_get(*r, std::format("projects/{}/pipelines?ref={}&per_page=1&order_by=id&sort=desc", r->remote.encoded(), url_param(r->branch)), &error);
+		if (!j) return std::nullopt;
+		auto list = ci::gl_pipelines(*j);
+		if (list.empty()) return std::nullopt;
+		newest = std::move(list.front());
+	} else {
+		std::vector<std::string> args{ "run", "list", "--branch", r->branch, "--limit", "1", "--json", kGhRunFields };
+		for (std::string& a : gh_repo(*r)) args.push_back(std::move(a));
+		auto j = gh_json(*r, std::move(args), &error);
+		if (!j) return std::nullopt;
+		auto list = ci::gh_runs(*j);
+		if (list.empty()) return std::nullopt;
+		newest = std::move(list.front());
+	}
+	// a failure: its jobs (which one failed is what a routine's prompt wants)
+	if (newest->status == Status::Failed) {
+		std::string e;
+		if (auto tree = fetch_tree(*r, newest->id, newest->project, e)) {
+			if (tree->url.empty()) tree->url = newest->url;
+			if (tree->ref.empty()) tree->ref = newest->ref;
+			newest = std::move(*tree);
+		}
+	}
+	if (newest->ref.empty()) newest->ref = r->branch;
+	error.clear();
+	return newest;
+}
+
+std::string job_log_tail(const fs::path& dir, long long job, long long project, size_t lines, bool& ok) {
+	ok = false;
+	std::string text;
+	auto r = tool_repo(dir, text);
+	if (!r) return text;
+	std::string log = fetch_log(*r, job, project, ok);
+	return ok ? ci::tail_lines(log, lines, 60000) : log;
+}
+
+} // namespace ci_fetch
 
 } // namespace ed

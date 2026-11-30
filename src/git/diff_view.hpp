@@ -5,6 +5,9 @@
 // (`git apply [--cached] [-R]` with a patch built by diffmodel).
 #pragma once
 
+#include "git/diff_model.hpp"
+#include "git/line_pane.hpp"
+
 #include <Raven.h>
 
 #include <filesystem>
@@ -18,6 +21,12 @@ namespace ed {
 
 class EditorApp;
 class Git;
+
+// the rows of a unified diff for a LinePane: tints, signs, both line numbers, the changed words of
+// a pair, syntax colors by the file of each header (the tabs, Git Studio's and the MRs' previews)
+std::vector<LinePane::Row> diff_rows(const diffmodel::Diff& diff, const std::string& path, LinePane& pane, std::vector<std::string>* row_files = nullptr);
+// a new file as a diff that adds all of it
+std::string untracked_diff_text(const std::string& path, const std::string& content);
 
 class DiffView {
 public:

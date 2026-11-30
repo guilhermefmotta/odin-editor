@@ -100,6 +100,8 @@ void TeamWindow::build_roster() {
 	overlay_ = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay_ == R_INVALID_ID) return;
 	roster_modal_ = std::make_unique<ModalPanel>(overlay_, files::generic(app_.ui_dir()), "Team", "sparkle", "team.content");
+	roster_modal_->set_drawer(true); // the team at a glance
+	roster_modal_->set_size_policy("drawer.team", 0.50f, 1.0f);
 	const std::string xml = R"x(<HBox Spacing="14" Slot.Padding="14,10,14,12">
 		<VBox Slot.Fill="3" Spacing="8">
 			<Label Class="section">YOUR WORKFLOW</Label>

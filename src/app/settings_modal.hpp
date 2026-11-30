@@ -45,6 +45,12 @@ private:
 	void fill();             // widgets from the configuration
 	void fill_panels();
 	void fill_rules();
+	void fill_muted(); // Review / Git: the repositories muted in Pipelines & MRs, each with Unmute
+	struct MutedRow {
+		SettingsModal* self;
+		std::string dir;
+	};
+	std::vector<std::unique_ptr<MutedRow>> muted_rows_;
 	void show_panel(int index);
 	void preview_theme(int index);
 	void restore_theme();

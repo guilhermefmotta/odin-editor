@@ -12,6 +12,7 @@
 	<ListView Name="builds.list" MinHeight="110" MaxHeight="210"/>
 	<HBox Spacing="8">
 		<Label Name="builds.title" Class="section" Slot.VAlign="Center" Slot.Fill="1"/>
+		<Button Name="builds.stop" Class="danger" Visibility="Collapsed" Tooltip="Stop this command (Claude Code's stop_task): the rest of the session goes on">Stop</Button>
 		<Button Name="builds.copy" Style="Flat" Tooltip="Copy the output">Copy output</Button>
 	</HBox>
 	<ListView Name="builds.errors" MaxHeight="130" Visibility="Collapsed"/>

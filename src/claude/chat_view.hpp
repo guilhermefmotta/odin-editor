@@ -92,6 +92,9 @@ public:
 	// a document, not a conversation (a merge request's text, its threads): text blocks as plain
 	// Markdown across the pane, no speaker, no bubble
 	bool document = false;
+	// as tall as its text, no scrolling of its own (a note in a list of cards; the list scrolls):
+	// the wheel goes to the parent
+	void fit_content();
 	// a teammate's report: who wrote it (its subagent_type) and the task it was given
 	std::function<Speaker(const std::string& agent, const std::string& task)> agent_speaker;
 	// the status a teammate's report ends with ("## STATUS: READY"...): 0 none, 1 ok, 2 warn, 3 error, and its word
@@ -116,9 +119,12 @@ public:
 		struct Sub {
 			std::string text, key;
 			int status = 1;
+			bool stoppable = false; // a ✕ at its right: on_stop_task(key)
+			bool stopping = false;  // asked to stop, its end not seen yet
 		};
 		std::vector<Sub> subs;
 		std::string line_key; // a bubble that is one task: that task
+		bool line_stoppable = false, line_stopping = false; // its ✕ (on_stop_task(line_key)), "stopping…"
 		std::vector<Step> plan; // the main one: its checklist ("plan 2/4")
 		std::string plan_title;
 		// the pipelines its tasks wait on (ci::Card): stages, what runs, the downstream pipelines
@@ -131,6 +137,12 @@ public:
 	std::function<void(const std::string& what)> on_stall;
 	// a background task's line clicked: its conversation
 	std::function<void(const std::string& key)> on_open_task;
+	// a background task's ✕ (or "Stop this task" in its menu): stop that one task
+	std::function<void(const std::string& key)> on_stop_task;
+	// any press on the conversation (a drawer over it closes)
+	std::function<void()> on_press;
+	// a click on a background task's line: its menu (Open / Stop this task / Copy id); unset: on_open_task
+	std::function<void(const std::string& key)> on_task_menu;
 	// the pipeline a tool call (Bash, Agent, a task's card) waited on: its card under the turn
 	// it ended in (the ones still waited on are in the live bubbles)
 	std::function<std::optional<ci::Card>(const std::string& tool_id)> pipeline_card;
@@ -205,7 +217,7 @@ private:
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -291,6 +303,9 @@ private:
 	std::vector<Hit> hits_;
 	std::string placeholder_;
 	float width_ = 0.0f, height_ = 0.0f;
+	bool fit_ = false;
+	float fit_height_ = -1.0f;
+	static void on_measure(Rid widget, float* width, float* height, void* user_data);
 	float scroll_ = 0.0f;
 	bool stick_bottom_ = true;
 	bool dragging_thumb_ = false;
@@ -305,6 +320,7 @@ private:
 	Hit pending_{}; // a link or path pressed: opened on release when the mouse did not drag
 	bool pending_open_ = false, pending_other_pane_ = false;
 	Pos menu_at_;
+	std::string menu_task_; // the background task under the menu (its "Stop this task")
 	Rid menu_ = R_INVALID_ID;
 	std::vector<std::filesystem::path> link_roots_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

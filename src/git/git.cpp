@@ -271,8 +271,10 @@ void Git::discard(std::vector<std::string> tracked, std::vector<std::string> unt
 void Git::stage_all() { run_mutation({ "add", "-A" }, "stage all"); }
 void Git::unstage_all() { run_mutation({ "reset", "-q" }, "unstage all"); }
 
-void Git::commit(const std::string& message) {
-	if (status_.count_staged() == 0 && status_.count_conflicts() == 0) {
+void Git::commit(const std::string& message) { commit(message, false, false, false); }
+
+void Git::commit(const std::string& message, bool amend, bool signoff, bool then_push) {
+	if (!amend && status_.count_staged() == 0 && status_.count_conflicts() == 0) {
 		app_.status("Nothing staged to commit.");
 		return;
 	}
@@ -281,10 +283,14 @@ void Git::commit(const std::string& message) {
 		return;
 	}
 	// the message goes through stdin: no quoting problem, any length
-	run({ "commit", "-q", "-F", "-" }, [this](const ProcessResult& r) {
+	std::vector<std::string> args = { "commit", "-q", "-F", "-" };
+	if (amend) args.push_back("--amend");
+	if (signoff) args.push_back("--signoff");
+	run(args, [this, then_push](const ProcessResult& r) {
 		if (r.exit_code == 0) {
 			app_.status("Committed.");
 			if (studio_) studio_->clear_message();
+			if (then_push) push();
 		} else {
 			app_.status("git commit failed: {}", first_line(r));
 		}
@@ -456,6 +462,7 @@ void Git::update_operation_ui() {
 		watched_ = git_dir_ / "index";
 		if (!watcher_) watcher_ = std::make_unique<FileWatcher>();
 		watcher_->stop();
+		watcher_->ignore_attributes(true); // git reading the index (its access time) is no change
 		std::weak_ptr<bool> alive = alive_;
 		watcher_->start(watched_, [this, alive] {
 			post_ui([this, alive] {
@@ -536,7 +543,13 @@ void Git::init() {
 	c.add("git.choose_repo", "Git: Choose Repository...", "", [this] { choose_repo(); });
 	c.add("git.refresh", "Git: Refresh", "", [this] { refresh(); });
 	c.add("git.commit", "Git: Commit", "Mod+Enter", [this] {
-		if (studio_) commit(studio_->message());
+		if (studio_) commit(studio_->message(), studio_->amend(), studio_->signoff(), false);
+	}, repo);
+	c.add("git.commit_push", "Git: Commit and Push", "", [this] {
+		if (studio_) commit(studio_->message(), studio_->amend(), studio_->signoff(), true);
+	}, repo);
+	c.add("git.view.changes", "Git Studio: Changes", "", [this] {
+		if (studio_) studio_->show_changes();
 	}, repo);
 	c.add("git.stage_all", "Git: Stage All", "", [this] { stage_all(); }, repo);
 	c.add("git.unstage_all", "Git: Unstage All", "", [this] { unstage_all(); }, repo);

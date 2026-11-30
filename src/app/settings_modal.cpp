@@ -1,4 +1,5 @@
 #include "app/settings_modal.hpp"
+#include "ci/ci_center.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/claude_sessions.hpp"
@@ -238,6 +239,7 @@ void SettingsModal::fill() {
 	if (preview_ != R_INVALID_ID && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(preview_, app_.code_font(), c.font_size);
 	fill_panels();
 	fill_rules();
+	fill_muted();
 	refresh_integration();
 	set_text(find("set.file"), "Saved to " + files::generic(Config::user_file()));
 	// what the workspace's own editor.toml sets wins over the user file
@@ -249,6 +251,43 @@ void SettingsModal::fill() {
 	set_visible(find("set.override"), !overridden.empty());
 	if (!overridden.empty()) set_text(find("set.override"), "This workspace's editor.toml sets " + overridden + ": it wins over the values here.");
 	filling_ = false;
+}
+
+void SettingsModal::fill_muted() {
+	const Rid box = find("set.muted");
+	if (box == R_INVALID_ID) return;
+	Rwidget_clear_children(box);
+	muted_rows_.clear();
+	const auto& muted = app_.ci().muted_repos();
+	if (muted.empty()) {
+		static const char kNone[] = R"(<Label Class="dim" FontSize="12">None muted.</Label>)";
+		if (const Rid l = Rwidget_create_from_xml(kNone, sizeof(kNone) - 1); l != R_INVALID_ID) Rwidget_add_child(box, l);
+		return;
+	}
+	for (const std::string& dir : muted) {
+		const std::string name = fs::path(dir).filename().string();
+		std::string esc;
+		for (char ch : dir) esc += ch == '<' ? std::string("&lt;") : ch == '&' ? std::string("&amp;") : std::string(1, ch);
+		std::string ename;
+		for (char ch : name) ename += ch == '<' ? std::string("&lt;") : ch == '&' ? std::string("&amp;") : std::string(1, ch);
+		const std::string xml = "<Border Class=\"card\" Padding=\"10,4,6,4\"><HBox Spacing=\"8\"><Label Class=\"name\" Slot.VAlign=\"Center\">" + ename +
+			"</Label><Label Class=\"dim\" Slot.VAlign=\"Center\" Slot.Fill=\"1\" Wrap=\"false\">" + esc +
+			"</Label><Button Name=\"unmute\" Class=\"pill\">Unmute</Button></HBox></Border>";
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(box, row);
+		muted_rows_.push_back(std::make_unique<MutedRow>(MutedRow{ this, dir }));
+		Rbutton_set_clicked_callback(find_widget(row, "unmute"), [](Rid, void* u) {
+			auto* r = static_cast<MutedRow*>(u);
+			SettingsModal* self = r->self;
+			const std::string dir = r->dir;
+			post_ui([self, dir] {
+				self->app_.ci().set_muted(dir, false);
+				self->app_.status("Unmuted {}", dir);
+				self->fill_muted();
+			});
+		}, muted_rows_.back().get());
+	}
 }
 
 void SettingsModal::fill_rules() {

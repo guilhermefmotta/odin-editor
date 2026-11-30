@@ -85,6 +85,8 @@ bool SubagentViewer::build() {
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
 	panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Agent", "sparkle", "claude.subagent");
+	panel_->set_drawer(true); // an agent's work read beside its parent's chat
+	panel_->set_size_policy("drawer.agent", 0.42f, 1.0f);
 	// who it is and what it did so far; the task it was given (folded); the files it changed;
 	// then its conversation with every step in the flow
 	const std::string xml = R"x(<VBox Spacing="4" Slot.Fill="1">

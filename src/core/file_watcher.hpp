@@ -12,6 +12,7 @@
 namespace ed {
 
 class FileWatcher {
+	bool ignore_attrib_ = false;
 public:
 	FileWatcher();
 	~FileWatcher(); // stops and joins the thread
@@ -21,6 +22,9 @@ public:
 	// watches `file` (its folder must exist; the file may not yet); false when the
 	// platform cannot watch it (the caller then checks at other moments)
 	bool start(const std::filesystem::path& file, std::function<void()> on_change);
+	// a change of attributes only (an access time, macOS kqueue NOTE_ATTRIB) does not count: for
+	// files whose content alone matters (.git/index: git reading it must not look like a change)
+	void ignore_attributes(bool on) { ignore_attrib_ = on; }
 	void stop();
 	bool watching() const;
 

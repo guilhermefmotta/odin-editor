@@ -13,6 +13,15 @@
 namespace ed {
 
 std::vector<ModalPanel*> ModalPanel::all_;
+std::vector<std::pair<const void*, std::function<bool()>>> ModalPanel::escape_hooks_;
+
+void ModalPanel::add_escape_hook(const void* owner, std::function<bool()> hook) {
+	escape_hooks_.emplace_back(owner, std::move(hook));
+}
+
+void ModalPanel::remove_escape_hook(const void* owner) {
+	std::erase_if(escape_hooks_, [owner](const auto& h) { return h.first == owner; });
+}
 ModalPanel* ModalPanel::resizing_ = nullptr;
 Rid ModalPanel::backdrop_ = R_INVALID_ID;
 
@@ -53,12 +62,18 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 	const std::string icons = xml_escape(ui_dir) + "/icons/";
 	const std::string xml = std::format(
 		R"xml(<Border Class="overlay" Padding="0" Visibility="Collapsed" Slot.HAlign="Center" Slot.VAlign="Top" Slot.Padding="0,{0},0,0">
-			<VBox>
+			<HBox>
+			<!-- a drawer's left edge: drag it to make the drawer wider -->
+			<Border Name="modal.lgrip" Width="6" Visibility="Collapsed" Tooltip="Drag to resize"/>
+			<VBox Slot.Fill="1">
 				<HBox Name="modal.header" Spacing="10" Slot.Padding="14,10,10,10">
-					<Border Class="chip-cyan" Width="26" Height="26" Slot.VAlign="Center">
+					<Border Name="modal.icon" Class="chip-cyan" Width="26" Height="26" Slot.VAlign="Center">
 						<Image Source="{1}{2}.svg" TintText="true" Width="15" Height="15" Slot.HAlign="Center" Slot.VAlign="Center"/>
 					</Border>
-					<Label Name="modal.title" Class="sheet-title" Slot.VAlign="Center">{3}</Label>
+					<VBox Spacing="2" Slot.VAlign="Center">
+						<Label Name="modal.caption" Class="caption" Visibility="Collapsed">{3}</Label>
+						<Label Name="modal.title" Class="sheet-title" Slot.VAlign="Center">{3}</Label>
+					</VBox>
 					<Border Name="modal.badge.box" Class="chip" Padding="8,2" Visibility="Collapsed" Slot.VAlign="Center">
 						<Label Name="modal.badge" Class="muted" FontSize="11"/>
 					</Border>
@@ -73,6 +88,7 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 					<Border Name="modal.grip" Width="16" Height="12" Tooltip="Drag to resize"><Label Class="dim" FontSize="9">◢</Label></Border>
 				</HBox>
 			</VBox>
+			</HBox>
 		</Border>)xml",
 		kTop, icons, xml_escape(icon), xml_escape(upper), xml_escape(content_name));
 	box_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -82,6 +98,8 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 	pin_ = find_widget(box_, "modal.pin");
 	close_ = find_widget(box_, "modal.close");
 	title_ = find_widget(box_, "modal.title");
+	title_text_ = title;
+	upper_title_ = upper;
 	badge_box_ = find_widget(box_, "modal.badge.box");
 	badge_ = find_widget(box_, "modal.badge");
 	grip_ = find_widget(box_, "modal.grip");
@@ -90,6 +108,10 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 	Rwidget_set_hit_testable(grip_, R_TRUE);
 	Rwidget_set_cursor(grip_, R_CURSOR_RESIZE_NWSE);
 	Rwidget_set_event_callback(grip_, &ModalPanel::on_grip_event, this);
+	lgrip_ = find_widget(box_, "modal.lgrip");
+	Rwidget_set_hit_testable(lgrip_, R_TRUE);
+	Rwidget_set_cursor(lgrip_, R_CURSOR_RESIZE_H);
+	Rwidget_set_event_callback(lgrip_, &ModalPanel::on_grip_event, this);
 	drag_ = std::make_unique<Draggable>(Draggable::Kind::Overlay, box_, std::initializer_list<Rid>{ find_widget(box_, "modal.header") },
 		Draggable::Home{ R_HALIGN_CENTER, R_VALIGN_TOP, 0.0f, kTop, 0.0f, 0.0f });
 	all_.push_back(this);
@@ -103,6 +125,24 @@ ModalPanel::~ModalPanel() {
 void ModalPanel::apply_size() {
 	float ox = 0, oy = 0, ow = 0, oh = 0;
 	Rwidget_get_rect(overlay_, &ox, &oy, &ow, &oh);
+	if (drawer_) {
+		// a drawer: the window's whole height at its right edge; its width the user's (else ~38%)
+		int ww = 0, wh = 0;
+		Rwindow_get_size(Rwidget_get_window(box_), &ww, &wh);
+		if (!sized_ && ww > 0) {
+			width_ = std::clamp(static_cast<float>(ww) * (width_fraction_ > 0.0f ? width_fraction_ : 0.38f), 420.0f, 900.0f);
+			std::string text;
+			if (!size_key_.empty() && files::read(files::config_dir() / "modal-sizes.json", text)) {
+				if (auto j = Json::parse(text); j && j->is_object() && (*j)[size_key_].is_array() && (*j)[size_key_].size() == 2)
+					width_ = static_cast<float>((*j)[size_key_][0].as_number());
+			}
+			sized_ = true;
+		}
+		width_ = std::clamp(width_, 360.0f, std::max(360.0f, static_cast<float>(ww) - 120.0f));
+		height_ = static_cast<float>(wh);
+		if (ww > 0) Rwidget_set_size(box_, width_, height_);
+		return;
+	}
 	if (!sized_ && ow > 0.0f && !size_key_.empty()) {
 		// a size of its own: the one the user gave it last time, else most of the window
 		int ww = 0, wh = 0;
@@ -137,7 +177,32 @@ void ModalPanel::apply_size() {
 	if (width_ > 0.0f && height_ > 0.0f) Rwidget_set_size(box_, width_, height_);
 }
 
+void ModalPanel::set_drawer(bool on) {
+	drawer_ = on;
+	if (box_ == R_INVALID_ID) return;
+	set_class(box_, "overlay", !on);
+	set_class(box_, "inspector", on);
+	set_visible(lgrip_, on);
+	set_visible(grip_, !on);
+	set_visible(find_widget(box_, "modal.caption"), on);
+	set_visible(find_widget(box_, "modal.icon"), !on);
+	if (title_ != R_INVALID_ID) {
+		set_class(title_, "sheet-title", !on);
+		set_class(title_, "drawer-title", on);
+		// a drawer's title: as written (its caption above says it in capitals)
+		Rlabel_set_text(title_, on ? title_text_.c_str() : upper_title_.c_str());
+	}
+	sized_ = false;
+}
+
 void ModalPanel::center_in_window() {
+	if (drawer_) {
+		// a drawer sits at the window's right edge, the whole height
+		Rslot_set_halign(box_, R_HALIGN_RIGHT);
+		Rslot_set_valign(box_, R_VALIGN_TOP);
+		Rslot_set_padding(box_, 0.0f, 0.0f, 0.0f, 0.0f);
+		return;
+	}
 	float ox = 0, oy = 0, ow = 0, oh = 0;
 	Rwidget_get_rect(overlay_, &ox, &oy, &ow, &oh);
 	int ww = 0, wh = 0;
@@ -157,7 +222,10 @@ void ModalPanel::center_in_window() {
 void ModalPanel::set_title(const std::string& title) {
 	std::string upper = title;
 	std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-	if (title_ != R_INVALID_ID) Rlabel_set_text(title_, upper.c_str());
+	title_text_ = title;
+	upper_title_ = upper;
+	if (title_ != R_INVALID_ID) Rlabel_set_text(title_, drawer_ ? title.c_str() : upper.c_str());
+	set_text(find_widget(box_, "modal.caption"), upper);
 }
 
 void ModalPanel::set_badge(const std::string& text) {
@@ -182,6 +250,9 @@ void ModalPanel::update_backdrop() {
 		Rwidget_set_hit_testable(backdrop_, R_TRUE);
 		Rwidget_add_child(top->overlay_, backdrop_);
 	}
+	// a drawer: the window dimmed and blurred behind it; a sheet: only dimmed
+	set_class(backdrop_, "drawer-backdrop", top->drawer_);
+	set_class(backdrop_, "backdrop", !top->drawer_);
 	// just under the sheet in front
 	Rwidget_remove_child(top->overlay_, backdrop_);
 	Rwidget_remove_child(top->overlay_, top->box_);
@@ -311,8 +382,13 @@ bool ModalPanel::on_window_event(Rid window, const REvent& event) {
 				resizing_ = nullptr;
 				return false;
 			}
-			self->width_ = self->start_w_ + (event.x - self->grab_x_);
-			self->height_ = self->start_h_ + (event.y - self->grab_y_);
+			if (self->drawer_) {
+				// its left edge: wider to the left
+				self->width_ = self->start_w_ - (event.x - self->grab_x_);
+			} else {
+				self->width_ = self->start_w_ + (event.x - self->grab_x_);
+				self->height_ = self->start_h_ + (event.y - self->grab_y_);
+			}
 			self->apply_size();
 			return true;
 		}
@@ -323,6 +399,10 @@ bool ModalPanel::on_window_event(Rid window, const REvent& event) {
 		}
 	}
 	if (event.type == R_EVENT_KEY_DOWN && event.key == R_KEY_ESCAPE && !Rwindow_has_popup(window)) {
+		// a drawer of a view (the changes drawer) first: it floats over everything
+		for (auto it = escape_hooks_.rbegin(); it != escape_hooks_.rend(); ++it) {
+			if (it->second && it->second()) return true;
+		}
 		// Esc closes the panel that has the keyboard, else the unpinned one in front
 		// (a pinned panel stays unless it has the keyboard: Esc belongs to the editor then)
 		const Rid focused = Rwindow_get_focused_widget(window);

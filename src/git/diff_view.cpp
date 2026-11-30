@@ -92,6 +92,12 @@ public:
 	Rid title_label = R_INVALID_ID, mode_label = R_INVALID_ID, added_label = R_INVALID_ID, removed_label = R_INVALID_ID;
 	Rid hint = R_INVALID_ID, stage_button = R_INVALID_ID, unstage_button = R_INVALID_ID, discard_button = R_INVALID_ID;
 	std::unique_ptr<LinePane> pane;
+	// side by side (macOS diff): the old lines on the left, the new on the right, aligned; the
+	// unified pane above stays for staging (S / U / X act on it)
+	std::unique_ptr<LinePane> left, right;
+	Rid split_box = R_INVALID_ID, split_button = R_INVALID_ID, unified_button = R_INVALID_ID;
+	bool split = true;
+	void show_mode();
 	dm::Diff diff;
 	int generation = 0;
 	fs::path base_dir;                    // the diff's paths are relative to it
@@ -103,14 +109,15 @@ public:
 	int next_hunk(int step) const;
 };
 
-void DiffView::Tab::render(std::string_view text, bool keep_view) {
-	diff = dm::parse(text);
+std::string untracked_diff_text(const std::string& path, const std::string& content) { return untracked_diff(path, content); }
+
+std::vector<LinePane::Row> diff_rows(const diffmodel::Diff& diff, const std::string& path, LinePane& pane, std::vector<std::string>* row_files_out) {
 	std::vector<LinePane::Row> rows;
 	rows.reserve(diff.lines.size());
 	// syntax colors: the language of the file each line belongs to (from the file headers)
-	uint8_t lang = path.empty() ? 0 : pane->language_id(language_of(path));
+	uint8_t lang = path.empty() ? 0 : pane.language_id(language_of(path));
 	std::string file = path;
-	row_files.clear();
+	std::vector<std::string> row_files;
 	row_files.reserve(diff.lines.size());
 	for (const dm::Line& l : diff.lines) {
 		LinePane::Row row;
@@ -123,7 +130,7 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 			row.tint = LinePane::Tint::Header;
 			if (const std::string named = header_file(l.text); !named.empty()) {
 				file = named;
-				lang = pane->language_id(language_of(named));
+				lang = pane.language_id(language_of(named));
 			}
 			break;
 		case dm::LineKind::Hunk:
@@ -173,11 +180,56 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 			b.mark_to = bt;
 		}
 	}
+	if (row_files_out) *row_files_out = std::move(row_files);
+	return rows;
+}
+
+void DiffView::Tab::render(std::string_view text, bool keep_view) {
+	diff = dm::parse(text);
+	std::vector<LinePane::Row> rows = diff_rows(diff, path, *pane, &row_files);
 	if (rows.empty()) {
 		LinePane::Row row;
 		row.text = "No changes.";
 		row.tint = LinePane::Tint::Muted;
 		rows.push_back(std::move(row));
+	}
+	// side by side: context on both, a run of removed lines beside the added ones, the shorter padded
+	if (left && right) {
+		std::vector<LinePane::Row> l_rows, r_rows;
+		// (a language id is the pane's own: looked up again in the side pane)
+		auto side = [&](size_t index, bool old_side) {
+			LinePane::Row x = rows[index];
+			if (old_side) x.new_no = 0;
+			else x.old_no = 0;
+			if (x.lang) x.lang = (old_side ? left : right)->language_id(language_of(index < row_files.size() ? row_files[index] : path));
+			return x;
+		};
+		for (size_t i = 0; i < rows.size() && i < diff.lines.size();) {
+			const dm::LineKind k = diff.lines[i].kind;
+			if (k == dm::LineKind::Removed || k == dm::LineKind::Added) {
+				size_t a = i;
+				while (a < diff.lines.size() && diff.lines[a].kind == dm::LineKind::Removed) ++a;
+				size_t b = a;
+				while (b < diff.lines.size() && diff.lines[b].kind == dm::LineKind::Added) ++b;
+				const size_t n_removed = a - i, n_added = b - a, n = std::max(n_removed, n_added);
+				for (size_t k2 = 0; k2 < n; ++k2) {
+					LinePane::Row pad;
+					pad.tint = LinePane::Tint::Muted;
+					l_rows.push_back(k2 < n_removed ? side(i + k2, true) : pad);
+					r_rows.push_back(k2 < n_added ? side(a + k2, false) : pad);
+				}
+				i = b;
+				continue;
+			}
+			// (the git header lines stay in the unified view: the file is in the bar above)
+			if (k != dm::LineKind::Header) {
+				l_rows.push_back(side(i, true));
+				r_rows.push_back(side(i, false));
+			}
+			++i;
+		}
+		left->set_rows(std::move(l_rows), keep_view);
+		right->set_rows(std::move(r_rows), keep_view);
 	}
 	pane->set_rows(std::move(rows), keep_view);
 	if (!keep_view && !diff.hunks.empty()) {
@@ -185,6 +237,13 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 		pane->reveal(diff.hunks.front().header, 0.15f);
 	}
 	update_chrome();
+}
+
+void DiffView::Tab::show_mode() {
+	set_visible(pane ? pane->widget() : R_INVALID_ID, !split);
+	set_visible(split_box, split);
+	set_class(split_button, "active", split);
+	set_class(unified_button, "active", !split);
 }
 
 void DiffView::Tab::update_chrome() {
@@ -309,6 +368,39 @@ DiffView::Tab* DiffView::create(const std::string& key) {
 	const Rid body = find_widget(root, "diff.body");
 	Rwidget_add_child(body, tab->pane->widget());
 	Rslot_set_fill(tab->pane->widget(), 1.0f);
+	// side by side: two panes in an HBox, scrolled together
+	{
+		static const char kSplit[] = R"(<HBox Spacing="0"/>)";
+		tab->split_box = Rwidget_create_from_xml(kSplit, sizeof(kSplit) - 1);
+		if (tab->split_box != R_INVALID_ID) {
+			Rwidget_add_child(body, tab->split_box);
+			Rslot_set_fill(tab->split_box, 1.0f);
+			tab->left = std::make_unique<LinePane>(font, app_.config().font_size);
+			tab->right = std::make_unique<LinePane>(font, app_.config().font_size);
+			for (LinePane* p : { tab->left.get(), tab->right.get() }) {
+				p->set_gutters(1);
+				Rwidget_add_child(tab->split_box, p->widget());
+				Rslot_set_fill(p->widget(), 1.0f);
+				if (p == tab->left.get()) {
+					// a hairline between the two sides
+					static const char kLine[] = R"(<Border Class="vline" Width="1"/>)";
+					if (const Rid line = Rwidget_create_from_xml(kLine, sizeof(kLine) - 1); line != R_INVALID_ID) Rwidget_add_child(tab->split_box, line);
+				}
+			}
+			LinePane* l = tab->left.get();
+			LinePane* r = tab->right.get();
+			l->on_scroll = [l, r] { r->set_top(l->top()); };
+			r->on_scroll = [l, r] { l->set_top(r->top()); };
+		}
+	}
+	tab->split_button = find_widget(root, "diff.split");
+	tab->unified_button = find_widget(root, "diff.unified");
+	{
+		Tab* t = tab.get();
+		Rbutton_set_clicked_callback(tab->split_button, [](Rid, void* u) { auto* tt = static_cast<Tab*>(u); tt->split = true; tt->show_mode(); }, t);
+		Rbutton_set_clicked_callback(tab->unified_button, [](Rid, void* u) { auto* tt = static_cast<Tab*>(u); tt->split = false; tt->show_mode(); }, t);
+	}
+	tab->show_mode();
 
 	Tab* self = tab.get();
 	tab->pane->on_cursor = [self] { self->update_chrome(); };

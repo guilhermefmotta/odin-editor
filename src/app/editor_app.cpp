@@ -1,8 +1,10 @@
 #include "app/editor_app.hpp"
 
 #include "core/appearance.hpp"
+#include "workspace/file_tree_view.hpp"
 #include "claude/approvals.hpp"
 #include "inbox/inbox.hpp"
+#include <ctime>
 #include "routines/routine_center.hpp"
 #include "engine/acp_engine.hpp"
 #include "engine/engine.hpp"
@@ -14,6 +16,7 @@
 #include "app/session.hpp"
 #include "app/status_bar.hpp"
 #include "core/power.hpp"
+#include "claude/agent_view.hpp"
 #include "claude/claude_sessions.hpp"
 #include "claude/session_workspace.hpp"
 #include "core/draggable.hpp"
@@ -71,6 +74,11 @@ void EditorApp::status(const std::string& text) {
 
 void EditorApp::refresh_chrome() {
 	if (status_bar_) status_bar_->refresh();
+	// the toolbar's inspector badge follows the session in front (another session's tab: its counts)
+	if (claude_) {
+		if (claude::AgentView* v = claude_->focus_view()) v->update_inspector(false);
+		else set_visible(widget("header.inspector.badge"), false);
+	}
 }
 
 void EditorApp::quit() {
@@ -98,7 +106,12 @@ std::string EditorApp::use_theme(const std::string& name) {
 	const std::string resolved = appearance::resolve_theme(name, config_.theme_light, config_.theme_dark);
 	if (!Rtheme_use(resolved.c_str())) Rtheme_use("MidnightCupertino");
 	if (ui_font_ != R_INVALID_ID) Rtheme_set_font(ui_font_);
+	const bool changed = !applied_theme_.empty() && applied_theme_ != resolved;
 	applied_theme_ = resolved;
+	if (changed) {
+		FileTreeView::restyle_all(); // the folders take the new accent
+		if (docs_) docs_->restyle_tabs(); // the tabs' kind words
+	}
 	if (window_ != R_INVALID_ID) Rwindow_request_redraw(window_);
 	return resolved;
 }
@@ -120,6 +133,11 @@ void EditorApp::load_theme_and_fonts() {
 	}
 	// the interface in the system's own font (San Francisco, Segoe UI Variable), as macOS apps are
 	ui_font_ = appearance::system_ui_font();
+	// no system font found (a Linux without Adwaita / Cantarell / Ubuntu / DejaVu): Inter, bundled (SIL OFL, ui/fonts/Inter-OFL.txt)
+	if (ui_font_ == R_INVALID_ID) {
+		if (const fs::path inter = ui_dir_ / "fonts" / "Inter-Regular.ttf"; assets::exists(inter))
+			ui_font_ = Rfont_create_from_file(files::generic(inter).c_str());
+	}
 	if (loaded) use_theme(config_.theme);
 
 	// the code font: [font] path when set, else Fira Code (compiled into the executable)
@@ -142,6 +160,8 @@ void EditorApp::load_theme_and_fonts() {
 	if (emoji != R_INVALID_ID) {
 		Rfont_set_fallback(Rfont_get_default(), emoji);
 		if (code_font_ != Rfont_get_default()) Rfont_set_fallback(code_font_, emoji);
+		// the system's interface font (San Francisco, Segoe UI) shows the same emoji
+		if (ui_font_ != R_INVALID_ID) Rfont_set_fallback(ui_font_, emoji);
 	}
 
 	// symbols missing from the UI and code fonts (⌘ ⇧ ⌥ ↵ ↑↓ …)
@@ -163,6 +183,7 @@ void EditorApp::load_theme_and_fonts() {
 		else {
 			Rfont_set_fallback(Rfont_get_default(), fallback);
 			if (code_font_ != Rfont_get_default()) Rfont_set_fallback(code_font_, fallback);
+			if (ui_font_ != R_INVALID_ID) Rfont_set_fallback(ui_font_, fallback);
 		}
 		break;
 	}
@@ -258,6 +279,7 @@ int EditorApp::run_automated(int frames) {
 				Rwindow_inject_mouse_move(window_, std::strtof(args.c_str(), nullptr),
 					colon == std::string::npos ? 0.0f : std::strtof(args.c_str() + colon + 1, nullptr));
 			} else if (command == "down" || command == "up") Rwindow_inject_mouse_button(window_, R_MOUSE_LEFT, command == "down");
+			else if (command == "rdown" || command == "rup") Rwindow_inject_mouse_button(window_, R_MOUSE_RIGHT, command == "rdown");
 			else if (command.starts_with("wheel:")) { // wheel:-3, wheel:-3x40 (40 frames in a row, one notch each)
 				const std::string args(command.substr(6));
 				const size_t times = args.find('x');
@@ -301,9 +323,29 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("answer:")) bridge_->answer_question(std::string(command.substr(7))); // Claude's ask_user dialog
 			else if (command.starts_with("ask:")) claude::QuestionDialog::answer_open(std::string(command.substr(4))); // Claude's AskUserQuestion dialog
 			else if (command == "decline") bridge_->answer_question({}, true);
+			else if (command == "changes:expand") { // every folder of the changes trees open (tests)
+				if (claude::AgentView* v = claude_->focus_view()) v->expand_changes();
+			} else if (command.starts_with("stoptask:")) { // a background task's ✕ (tests)
+				if (claude::AgentView* v = claude_->focus_view()) v->stop_task(std::string(command.substr(9)));
+			}
 			else if (command.starts_with("routine:")) routines_->run_now(std::string(command.substr(8))); // a routine run now (tests)
 			else if (command.starts_with("signal:")) RoutineCenter::test_signal(std::string(command.substr(7))); // an event, as a source emits it (tests)
 			else if (command.starts_with("inbox:")) inbox_->test_action({}, std::string(command.substr(6))); // the selected inbox item's action
+			else if (command.starts_with("inboxitem:")) { // inboxitem:kind|title|body (tests, screenshots)
+				const std::string spec(command.substr(10));
+				const size_t a = spec.find('|'), b = a == std::string::npos ? a : spec.find('|', a + 1);
+				inbox::Item item;
+				item.kind = spec.substr(0, a);
+				item.title = a == std::string::npos ? spec : spec.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1);
+				if (b != std::string::npos) item.body = spec.substr(b + 1);
+				for (char& c : item.body) if (c == '~') c = '\n';
+				item.id = "test-" + std::to_string(std::hash<std::string>{}(spec));
+				item.who = "Maestro";
+				item.emoji = "\xF0\x9F\xA6\x89";
+				item.dir = fs::current_path().string();
+				item.time = static_cast<int64_t>(std::time(nullptr)) - 300;
+				inbox_->add(std::move(item), false);
+			}
 			else if (command == "rule:save" || command == "rule:cancel") claude::Approvals::test_close(command == "rule:save"); // the rule editor's buttons
 			else if (command.starts_with("ci:")) ci_->open(std::string(command.substr(3))); // Pipelines & MRs: pipelines, mrs, mine, review
 			else if (command.starts_with("cisel:")) ci_->test_select(std::atoi(std::string(command.substr(6)).c_str()));

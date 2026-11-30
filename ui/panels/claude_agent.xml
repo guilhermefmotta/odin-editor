@@ -13,15 +13,22 @@
 			<Label Name="agent.title" TextSize="14">New session</Label>
 			<Label Name="agent.cwd" Class="dim"/>
 		</VBox>
+		<!-- the session's changes as badges: a click opens them in a drawer over the chat (Mod+Alt+K) -->
+		<Button Name="agent.badge.ai" Class="pill" Visibility="Collapsed" Tooltip="What Claude changed in this session (Mod+Alt+K)">✦ 0</Button>
+		<Button Name="agent.badge.git" Class="pill" Visibility="Collapsed" Tooltip="What git sees changed in the session's places (Mod+Alt+K)">± 0</Button>
+		<Label Name="agent.badge.dot" Class="t-amber" FontSize="10" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Files Claude asks you to review">●</Label>
 		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
 		</Border>
-		<Button Name="agent.model" Style="Flat" Tooltip="Model (click to choose)">model</Button>
-		<Button Name="agent.mode" Style="Flat" Tooltip="Permission mode (click to choose)">mode</Button>
+		<!-- macOS pop-up buttons: the model, the permission mode (amber when it bypasses the prompts) -->
+		<Button Name="agent.model" Class="popup" Tooltip="Model (click to choose)">model</Button>
+		<Button Name="agent.mode" Class="popup" Tooltip="Permission mode (click to choose)">mode</Button>
 		<Button Name="agent.clips" Style="Flat" Tooltip="Session clips: what you kept of this session (Mod+Shift+Y)">📌</Button>
 		<Button Name="agent.terminal" Style="Flat" Tooltip="Continue this session in a terminal (claude --resume)"><Image Source="../icons/terminal.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>
 	<Separator/>
+	<!-- the changes: docked as the right pane (pinned), else a drawer over the chat -->
+	<Overlay Name="agent.overlay" Slot.Fill="1">
 	<Splitter Name="agent.split" Slot.Fill="1" MinPaneSize="220">
 		<!-- the conversation fills; the composer below keeps a fixed height -->
 		<VBox Slot.Fill="3" Spacing="0">
@@ -82,49 +89,90 @@
 				</VBox>
 			</Border>
 		</VBox>
-		<VBox Slot.Fill="1" Spacing="4">
+		<!-- the session's changes (macOS inspector): a caption and a big title, the filter, the AI and the
+		     GIT sections stacked (each: a summary card, then inset-grouped rows per place), a footer -->
+		<VBox Name="agent.side" Slot.Fill="1" Spacing="0">
+			<HBox Spacing="6" Slot.Padding="20,16,12,6">
+				<VBox Spacing="2" Slot.Fill="1">
+					<Label Name="agent.side.caption" Class="caption">CHANGES</Label>
+					<Label Name="agent.side.title" Class="drawer-title" Wrap="false">Changes</Label>
+				</VBox>
+				<Button Name="agent.side.pin" Style="Flat" Slot.VAlign="Top" Tooltip="Pin: keep the changes docked at the right of the chat"><Image Source="../icons/pin.svg" TintText="true" Width="14" Height="14"/></Button>
+				<Button Name="agent.side.close" Style="Flat" Slot.VAlign="Top" Tooltip="Close (Esc)"><Image Source="../icons/close.svg" TintText="true" Width="12" Height="12"/></Button>
+			</HBox>
 			<!-- one filter for both lists: a part of the file's name or path -->
-			<TextInput Name="agent.changes.filter" Placeholder="Filter changed files..." Slot.Padding="8,8,8,0"/>
-			<!-- AI CHANGES: what the session's own tools changed (its transcript), whatever git says -->
-			<HBox Slot.Padding="8,4,8,0" Spacing="6">
-				<Button Name="agent.ai.toggle" Style="Flat" Tooltip="What Claude's own edits changed in this session, from its transcript: commits, pushes and branch switches do not hide them"><Label Name="agent.ai.toggle.label" Class="section">▾ AI CHANGES</Label></Button>
-				<Border Class="chip-violet" Padding="6,1" Slot.VAlign="Center">
-					<Label Name="agent.ai.count" Class="t-violet" FontSize="10">0</Label>
-				</Border>
-				<Spacer Slot.Fill="1"/>
-				<Button Name="agent.ai.diff_all" Style="Flat" Tooltip="One diff of everything Claude changed since the session started">Diff all</Button>
-				<Button Name="agent.files.refresh" Style="Flat" Tooltip="Read the changes again"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
-			</HBox>
-			<VBox Name="agent.ai.body" Slot.Fill="1" Spacing="4">
-				<Label Name="agent.ai.stats" Class="dim" Slot.Padding="12,0,12,0" Wrap="true">No change by Claude yet</Label>
-				<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,0">
-					<VBox Name="agent.ai.files" Spacing="1"/>
-				</ScrollBox>
-				<Label Name="agent.ai.note" Class="dim" FontSize="10" Slot.Padding="12,0,12,4" Wrap="true" Visibility="Collapsed">Commands may have changed other files — see GIT CHANGES</Label>
-			</VBox>
+			<TextInput Name="agent.changes.filter" Placeholder="Filter changed files..." Slot.Padding="20,6,20,10"/>
+			<!-- AI CHANGES above, GIT CHANGES below: each its share of the height (the divider drags), its own
+			     scroll, its files as a folder tree per place (virtualized: 700+ files stay smooth) -->
+			<Splitter Name="agent.side.split" Orientation="Vertical" Slot.Fill="1" MinPaneSize="90">
+				<VBox Name="agent.ai.pane" Slot.Fill="1" Spacing="6" Slot.Padding="16,2,16,6">
+					<!-- AI CHANGES: what the session's own tools changed (its transcript), whatever git says -->
+					<HBox Spacing="6" Slot.Padding="4,4,0,0">
+						<Button Name="agent.ai.toggle" Style="Flat" Tooltip="What Claude's own edits changed in this session, from its transcript: commits, pushes and branch switches do not hide them"><Label Name="agent.ai.toggle.label" Class="section">▾ AI CHANGES</Label></Button>
+						<Border Class="chip-violet" Padding="6,1" Slot.VAlign="Center">
+							<Label Name="agent.ai.count" Class="t-violet" FontSize="10">0</Label>
+						</Border>
+						<Spacer Slot.Fill="1"/>
+						<Button Name="agent.files.refresh" Style="Flat" Tooltip="Read the changes again"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
+					</HBox>
+					<VBox Name="agent.ai.body" Spacing="6" Slot.Fill="1">
+						<!-- the summary card: the stats and the actions -->
+						<Border Class="group" Padding="14,8,14,8">
+							<HBox Spacing="8">
+								<Label Name="agent.ai.stats" Class="muted" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">No change by Claude yet</Label>
+								<Button Name="agent.ai.diff_all" Class="pill" Slot.VAlign="Center" Tooltip="One diff of everything Claude changed since the session started">Diff all</Button>
+							</HBox>
+						</Border>
+						<Border Name="agent.ai.treebox" Class="group" Padding="4" Slot.Fill="1">
+							<TreeView Name="agent.ai.tree" Slot.Fill="1"/>
+						</Border>
+						<VBox Name="agent.ai.files" Visibility="Collapsed"/>
+						<Label Name="agent.ai.note" Class="dim" FontSize="10" Slot.Padding="6,0,6,0" Wrap="true" Visibility="Collapsed">Commands may have changed other files — see GIT CHANGES</Label>
+					</VBox>
+				</VBox>
+				<VBox Name="agent.git.pane" Slot.Fill="1" Spacing="6" Slot.Padding="16,6,16,10">
+					<!-- GIT CHANGES: the repositories the session works in, against their base -->
+					<HBox Spacing="6" Slot.Padding="4,4,0,0">
+						<Button Name="agent.git.toggle" Style="Flat" Tooltip="Every change git sees in the places the session works in (yours, commands, Claude's)"><Label Name="agent.git.toggle.label" Class="section">▾ GIT CHANGES</Label></Button>
+						<Border Class="chip-cyan" Padding="6,1" Slot.VAlign="Center">
+							<Label Name="agent.files.count" Class="t-cyan" FontSize="10">0</Label>
+						</Border>
+						<Spacer Slot.Fill="1"/>
+						<Button Name="agent.files.diagnose" Style="Flat" Tooltip="Diagnose: what GIT CHANGES saw and decided, in a text file to send along with a problem"><Image Source="../icons/info.svg" TintText="true" Width="14" Height="14"/></Button>
+					</HBox>
+					<VBox Name="agent.git.body" Spacing="6" Slot.Fill="1">
+						<Border Class="group" Padding="14,8,14,8">
+							<VBox Spacing="6">
+								<Label Name="agent.files.stats" Class="muted" Wrap="true">No change yet</Label>
+								<Button Name="agent.git.conflicts" Style="Flat" Class="t-amber" Visibility="Collapsed" Tooltip="Open the merge resolver on the place with conflicts">⚠ conflicts</Button>
+								<!-- actions as pill buttons; the filters as a segmented control (macOS) -->
+								<WrapBox Spacing="6">
+									<Button Name="agent.files.review_all" Class="pill" Tooltip="Mark every file reviewed">Review all</Button>
+									<Button Name="agent.files.diff_all" Class="pill" Tooltip="One diff of every change">Diff all</Button>
+									<Border Class="segmented" Padding="2">
+										<HBox Spacing="2">
+											<Button Name="agent.files.tests" Style="Flat" Class="seg active" Tooltip="Hide test files (test/, *Test.java, *.spec.ts, *_test.go...): review the implementation">Hide tests</Button>
+											<Button Name="agent.files.all" Style="Flat" Class="seg" Tooltip="Every place the session touched at once (off: only the place selected in PLACES, else the session's own)">All places</Button>
+										</HBox>
+									</Border>
+								</WrapBox>
+							</VBox>
+						</Border>
+						<Border Name="agent.git.treebox" Class="group" Padding="4" Slot.Fill="1">
+							<TreeView Name="agent.git.tree" Slot.Fill="1"/>
+						</Border>
+						<VBox Name="agent.files" Visibility="Collapsed"/>
+					</VBox>
+				</VBox>
+			</Splitter>
+			<!-- the footer: a hairline, Refresh at the left, Close at the right -->
 			<Separator/>
-			<!-- GIT CHANGES: the repositories the session works in, against their base -->
-			<HBox Slot.Padding="8,4,8,0" Spacing="6">
-				<Button Name="agent.git.toggle" Style="Flat" Tooltip="Every change git sees in the places the session works in (yours, commands, Claude's)"><Label Name="agent.git.toggle.label" Class="section">▾ GIT CHANGES</Label></Button>
-				<Border Class="chip-cyan" Padding="6,1" Slot.VAlign="Center">
-					<Label Name="agent.files.count" Class="t-cyan" FontSize="10">0</Label>
-				</Border>
+			<HBox Spacing="8" Slot.Padding="16,8,16,10">
+				<Button Name="agent.side.refresh" Style="Flat" Tooltip="Read the changes again">Refresh</Button>
 				<Spacer Slot.Fill="1"/>
+				<Button Name="agent.side.done" Class="pill" Tooltip="Close (Esc)">Close</Button>
 			</HBox>
-			<VBox Name="agent.git.body" Slot.Fill="1" Spacing="6">
-				<Button Name="agent.git.conflicts" Style="Flat" Class="t-amber" Visibility="Collapsed" Slot.Padding="8,0" Tooltip="Open the merge resolver on the place with conflicts">⚠ conflicts</Button>
-				<Label Name="agent.files.stats" Class="dim" Slot.Padding="12,0,12,0" Wrap="true">No change yet</Label>
-				<WrapBox Spacing="4" Slot.Padding="8,0">
-					<Button Name="agent.files.review_all" Style="Flat" Tooltip="Mark every file reviewed">Review all</Button>
-					<Button Name="agent.files.diff_all" Style="Flat" Tooltip="One diff of every change">Diff all</Button>
-					<Button Name="agent.files.tests" Style="Flat" Class="active" Tooltip="Hide test files (test/, *Test.java, *.spec.ts, *_test.go...): review the implementation">Hide tests</Button>
-					<Button Name="agent.files.all" Style="Flat" Tooltip="Every place the session touched at once (off: only the place selected in PLACES, else the session's own)">All</Button>
-					<Button Name="agent.files.diagnose" Style="Flat" Tooltip="Diagnose: what GIT CHANGES saw and decided, in a text file to send along with a problem">?</Button>
-				</WrapBox>
-				<ScrollBox Slot.Fill="1" Slot.Padding="4,0,4,8">
-					<VBox Name="agent.files" Spacing="1"/>
-				</ScrollBox>
-			</VBox>
 		</VBox>
 	</Splitter>
+	</Overlay>
 </VBox>

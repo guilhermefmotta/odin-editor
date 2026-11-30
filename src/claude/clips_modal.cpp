@@ -70,6 +70,8 @@ bool ClipsModal::build() {
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
 	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Session Clips", "pin", "clips.content");
+	modal_->set_drawer(true); // the clips beside the conversation
+	modal_->set_size_policy("drawer.clips", 0.38f, 1.0f);
 	const std::string path = files::generic(app_.ui_dir() / "panels" / "clips.xml");
 	root_ = Rwidget_create_from_xml_file(path.c_str());
 	if (root_ == R_INVALID_ID) return false;

@@ -19,7 +19,7 @@ macOS, Windows and Linux as a single executable.
 ## Contents
 
 - [What it does](#what-it-does)
-- [Teammates and Maestro](#teammates-and-maestro)
+- [Teammates and Maestro](#teammates-and-maestro) · [Routines in the background](#routines-in-the-background)
 - [Claude Code integration](#claude-code-integration) · [Kiro and other ACP agents](#kiro-and-other-acp-agents)
 - [Build](#build) · [Run](#run) · [Keys](#keys) · [Configuration](#configuration)
 - [External panels](#external-panels) · [Architecture](#architecture) · [Tests](#tests) · [CI](#ci)
@@ -141,6 +141,41 @@ You are Gito. Your only job is to commit and push finished work...
 
 Teammates remember: each has a notes file it updates with the `remember` tool, read back in
 its next session.
+
+## Routines in the background
+
+Routines (`Routines...` in the command palette) are teammates that run by themselves: on a
+schedule, a failed pipeline, a merge request comment, a container that stopped. They run in a
+background service, `custom_editor --daemon`, so they **keep working after the editor is closed**.
+
+- When the editor starts, or a routine is turned on, and no service runs, the editor starts one as
+  a detached process: it is not the editor's child, not in its process group or job, and does not
+  inherit its handles or its IPC variables. Closing (or crashing) the editor never stops it.
+- One service per user (a lock file): two editors never start two.
+- With no routine on for 10 minutes (and nothing running or waiting for an approval), the service
+  stops by itself; turning a routine on starts it again.
+- Results, drafts and approval requests go to the inbox, with a desktop notification whose click
+  opens the editor on them.
+- `<config>/logs/daemon.log` is its log; `custom_editor --daemon-status` / `--daemon-stop` from a
+  terminal.
+
+| Command | What it does |
+|---|---|
+| Routines: Keep Running After the Editor Closes | the default (`[routines] background = true`) |
+| Routines: Start at Login | also starts the service with your session, with no editor (it then never stops by itself) |
+| Routines: Stop Running in the Background | stops the service; the editor runs routines only while it is open, until turned on again |
+| Routines: Background Service Status | which mode, whether it runs, runs today |
+
+| Platform | Detached service | Start at Login |
+|---|---|---|
+| macOS | double fork + `setsid` (re-parented to launchd, SIGHUP ignored) | a LaunchAgent in `~/Library/LaunchAgents` |
+| Linux | double fork + `setsid` (re-parented to init / the user's subreaper) | a systemd user unit (`systemctl --user`) |
+| Windows | `DETACHED_PROCESS`, new process group, no window, out of the editor's job | a logon task of the Task Scheduler |
+
+The computer must be on: nothing runs while it sleeps or is off. When it wakes, a schedule
+missed today runs once (`catch_up = true`, the default); runs are never repeated for every missed
+slot. On Linux, where logind kills a user's processes at logout (`KillUserProcesses=yes`), a service
+started by the editor ends with the session; "Start at Login" brings it back at the next one.
 
 ## Claude Code integration
 
@@ -361,6 +396,9 @@ base_branches = ["origin/develop", "origin/main", "origin/release/*"]   # what a
 engine = "claude"         # or "kiro", or an [ai.engines.<id>] agent: what new sessions run on
 keep_awake = true
 stall_minutes = 10
+
+[routines]
+background = true         # routines keep running after the editor closes (a background service)
 
 [builds]
 # patterns = ["go build|test|vet", "mvn", "gradle", "make"]   # commands Builds tracks

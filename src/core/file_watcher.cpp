@@ -171,7 +171,7 @@ bool FileWatcher::start(const fs::path& file, std::function<void()> on_change) {
 	impl_->stop = false;
 	impl_->running = true;
 	const std::string path = file.string();
-	impl_->thread = std::thread([this, kq, dir_fd, path, on_change = std::move(on_change)] {
+	impl_->thread = std::thread([this, kq, dir_fd, path, ignore_attrib = ignore_attrib_, on_change = std::move(on_change)] {
 		// the folder (a rename over the file, a new file) and the file itself (written in place)
 		int file_fd = -1;
 		auto watch_file = [&] {
@@ -195,7 +195,7 @@ bool FileWatcher::start(const fs::path& file, std::function<void()> on_change) {
 			bool hit = false, wake = false;
 			for (int i = 0; i < n; ++i) {
 				if (static_cast<int>(events[i].ident) == impl_->wake[0]) wake = true;
-				else hit = true;
+				else if (!(ignore_attrib && static_cast<int>(events[i].ident) != dir_fd && (events[i].fflags & ~static_cast<unsigned>(NOTE_ATTRIB)) == 0)) hit = true;
 			}
 			if (wake) break;
 			if (hit) {

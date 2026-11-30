@@ -62,6 +62,8 @@ Rid system_ui_font() {
 	static Rid font = R_INVALID_ID;
 	if (tried) return font;
 	tried = true;
+	// tests: EDITOR_UI_FONT=bundled leaves the system's font (the bundled Inter is used)
+	if (const char* forced = std::getenv("EDITOR_UI_FONT"); forced && std::strcmp(forced, "bundled") == 0) return font;
 	std::error_code error;
 	const char* const files[] = {
 #if defined(__APPLE__)

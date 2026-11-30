@@ -1,4 +1,5 @@
 #include "features/global_search.hpp"
+#include "workspace/file_kind_ui.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
@@ -262,6 +263,7 @@ void GlobalSearch::add_results(std::vector<FileResult>&& batch) {
 		file_row.item = Rtree_view_add_item(tree_, R_INVALID_ID, label.c_str());
 		Rtree_item_set_user_handle(file_row.item, &file_row);
 		if (Rid icon = app_.icons().for_file(name); icon != R_INVALID_ID) Rtree_item_set_icon(file_row.item, icon, 0, 0, 1, 1);
+		set_tree_file_kind(file_row.item, name);
 		for (const Hit& hit : file.hits) {
 			const std::string text = std::format("{}   {}", hit.line + 1, hit.preview);
 			rows_.push_back({ &file, &hit, R_INVALID_ID });

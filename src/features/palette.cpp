@@ -1,4 +1,5 @@
 #include "features/palette.hpp"
+#include "workspace/file_kind_ui.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/profile.hpp"
@@ -28,7 +29,7 @@ bool is_separator(char c) { return c == '/' || c == '\\' || c == '_' || c == '-'
 constexpr const char* kRowXml = R"(
 <Border Padding="10,7" CornerRadius="6" BorderWidth="1" BorderColor="#00000000">
 	<HBox Spacing="12">
-		<Border Name="r.icobox" Class="chip" Padding="7" Slot.VAlign="Center"><Image Name="r.icon" Width="18" Height="18"/></Border>
+		<Border Name="r.icobox" Class="chip" Padding="7" Slot.VAlign="Center"><HBox><Image Name="r.icon" Width="18" Height="18"/><Label Name="r.kind" Font="monospace" TextSize="10.5" TextAlign="Center" MinWidth="18" Slot.VAlign="Center" Visibility="Collapsed"/></HBox></Border>
 		<VBox Slot.Fill="1" Slot.VAlign="Center" Spacing="2">
 			<HBox Spacing="8">
 				<Label Name="r.name" Markdown="true" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
@@ -231,6 +232,7 @@ bool Palette::build() {
 		if (row.box == R_INVALID_ID) return false;
 		Rwidget_add_child(rows_box_, row.box);
 		row.icon = Rwidget_find(row.box, "r.icon");
+		row.kind = Rwidget_find(row.box, "r.kind");
 		row.name = Rwidget_find(row.box, "r.name");
 		row.badge_box = Rwidget_find(row.box, "r.badgebox");
 		row.badge = Rwidget_find(row.box, "r.badge");
@@ -556,6 +558,16 @@ void Palette::update_symbols(const std::string& query) {
 void Palette::fill_row(const Row& row, const Item& item, bool selected) {
 	set_visible(row.box, true);
 	Rimage_set_texture(row.icon, app_.icons().get(item.icon));
+	// a file: its kind as a colored word in the tile (macOS explorer), else the icon
+	const FileKind kind = mode_ == Mode::Files && !item.target.empty() ? file_kind(item.name) : FileKind{};
+	set_visible(row.icon, kind.word == nullptr);
+	set_visible(row.kind, kind.word != nullptr);
+	if (kind.word) {
+		set_text(row.kind, kind.word);
+		const uint32_t c = file_kind_rgb(kind);
+		Rwidget_set_color(row.kind, R_COLOR_TEXT, static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f,
+			static_cast<float>(c & 0xFF) / 255.0f, 1.0f);
+	}
 	set_text(row.name, highlighted(item.name, item.matched));
 	set_text(row.path, item.detail);
 	set_visible(row.path, !item.detail.empty());

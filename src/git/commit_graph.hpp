@@ -8,6 +8,7 @@
 #include <Raven.h>
 
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,10 @@ public:
 	const gitmodel::GraphCommit* selected() const;
 	void set_empty_text(std::string text);
 	void select_row(int index) { select(index, true); }
+	// branches checked out in another worktree (their pill says so)
+	void set_worktree_branches(std::set<std::string> branches);
+	// the remotes' names ("origin"): "origin/main" is a remote's branch
+	void set_remotes(std::set<std::string> remotes);
 
 	std::function<void(const gitmodel::GraphCommit&)> on_select; // single click, arrows
 	std::function<void(const gitmodel::GraphCommit&)> on_open;   // double click, Enter
@@ -49,6 +54,8 @@ private:
 	std::vector<gitmodel::GraphCommit> commits_;
 	std::vector<gitmodel::GraphRow> rows_;
 	std::string empty_text_ = "No history";
+	std::set<std::string> worktree_branches_;
+	std::set<std::string> remotes_ = { "origin", "upstream" };
 	bool more_ = false, asked_more_ = false;
 	int selected_ = -1, hovered_ = -1;
 	float scroll_ = 0.0f, view_height_ = 0.0f;

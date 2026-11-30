@@ -1,4 +1,5 @@
 #include "core/rich_list.hpp"
+#include "core/avatar.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,6 +7,9 @@
 namespace ed {
 
 namespace {
+
+constexpr float kCardGap = 8.0f;
+
 
 struct Rgba {
 	float r = 1, g = 1, b = 1, a = 1;
@@ -153,6 +157,13 @@ float RichList::font_size() const {
 	return s > 0.0f ? s : 13.0f;
 }
 
+void RichList::set_cards(bool on) {
+	if (cards_ == on) return;
+	cards_ = on;
+	layout();
+	Rwidget_invalidate(widget_);
+}
+
 void RichList::layout() {
 	const float fs = font_size();
 	laid_font_ = fs;
@@ -161,7 +172,7 @@ void RichList::layout() {
 	float y = 0.0f;
 	for (size_t i = 0; i < rows_.size(); ++i) {
 		tops_[i] = y;
-		y += rows_[i].line2.empty() ? line + 8.0f : line * 2.0f + 10.0f;
+		y += (rows_[i].line2.empty() ? line + 8.0f : line * 2.0f + 10.0f) + (cards_ ? kCardGap + 6.0f : 0.0f);
 	}
 	tops_[rows_.size()] = y;
 }
@@ -324,8 +335,36 @@ void RichList::paint(Rid, RPainter* painter, float width, float height, void* us
 
 void RichList::paint_row(RPainter* painter, size_t index, float y, float width) {
 	const Row& row = rows_[index];
-	const float h = tops_[index + 1] - tops_[index];
 	const bool selected = static_cast<int>(index) == selected_;
+	if (cards_) {
+		// a card: the canvas, a hairline, the selection as an accent ring over a light tint
+		const float h = tops_[index + 1] - tops_[index] - kCardGap;
+		const float cx = 3.0f, cw = width - 12.0f;
+		const Rgba bg = theme(R_COLOR_PANEL), border = theme(R_COLOR_BORDER);
+		Rdraw_rect(painter, cx, y, cw, h, 10.0f, bg.r, bg.g, bg.b, 1.0f);
+		if (selected) {
+			const Rgba s = theme(R_COLOR_SELECTION), a = theme(R_COLOR_ACCENT);
+			Rdraw_rect(painter, cx, y, cw, h, 10.0f, s.r, s.g, s.b, std::max(0.30f, s.a));
+			Rdraw_rect_outline(painter, cx, y, cw, h, 10.0f, 1.5f, a.r, a.g, a.b, 0.85f);
+		} else {
+			if (static_cast<int>(index) == hovered_) {
+				const Rgba s = theme(R_COLOR_ROW_HOVERED);
+				Rdraw_rect(painter, cx, y, cw, h, 10.0f, s.r, s.g, s.b, std::max(0.25f, s.a));
+			}
+			Rdraw_rect_outline(painter, cx, y, cw, h, 10.0f, 1.0f, border.r, border.g, border.b, 1.0f);
+		}
+		const float fs = font_size();
+		const float line = std::round(fs * 1.45f);
+		const float x0 = 16.0f + row.indent, x1 = width - 22.0f;
+		if (row.line2.empty()) {
+			paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 7.0f, line);
+		} else {
+			paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 8.0f, line);
+			paint_line(painter, static_cast<int>(index), row.line2, x0, x1, y + 9.0f + line, line);
+		}
+		return;
+	}
+	const float h = tops_[index + 1] - tops_[index];
 	if (row.header) {
 		const Rgba band = theme(R_COLOR_HEADER);
 		Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, h - 2.0f, 4.0f, band.r, band.g, band.b, 0.55f);
@@ -369,7 +408,7 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		float w = s.width;
 		if (s.icon != Icon::None && w <= 0.0f) w = size + 2.0f;
 		else if (w <= 0.0f && !s.fill) {
-			w = s.dot ? size + 6.0f : measure(font_, size, s.text);
+			w = s.dot || s.avatar ? size + 6.0f : measure(font_, size, s.text);
 			if (s.chip || !s.action.empty()) w += 14.0f;
 		}
 		if (s.fill) ++fills;
@@ -420,6 +459,19 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 			}
 			draw_icon(painter, s.icon, cx, cy, r, hot);
 			if (!s.action.empty() || !s.tip.empty()) hits_.push_back({ row, x - 2.0f, y, x + w + 2.0f, y + line_h, s.action, s.tip });
+			continue;
+		}
+		if (s.avatar) {
+			const float r = size * 0.5f + 2.0f;
+			const float cx = x + r, cy = y + line_h * 0.5f;
+			float ar, ag, ab;
+			avatar::rgb(avatar::color(s.text), ar, ag, ab);
+			Rdraw_circle(painter, cx, cy, r, ar, ag, ab, 1.0f);
+			const std::string ini = avatar::initials(s.text);
+			const float gs = std::max(7.0f, size - 4.0f);
+			const float gw = measure(font_, gs, ini);
+			Rdraw_text(painter, font_, gs, cx - gw * 0.5f, cy - gs * 0.62f, ini.c_str(), 1.0f, 1.0f, 1.0f, 1.0f);
+			if (!s.tip.empty()) hits_.push_back({ row, x, y, x + w, y + line_h, {}, s.tip });
 			continue;
 		}
 		if (s.dot) {

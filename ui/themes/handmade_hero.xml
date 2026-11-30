@@ -16,14 +16,35 @@
 		Success="#6B8E23" Warning="#CD950C" Danger="#FF4040" Link="#CDAA7D" Code="#CDAA7D"/>
 	<!-- 4/8 px rhythm, 28 px controls, 24 px rows, 12 px sheets (macOS Sequoia) -->
 	<Metrics FontSize="13" CornerRadius="6" ControlHeight="28" PaddingX="10" PaddingY="5"
-		Spacing="6" RowHeight="24" Indent="14" SplitterSize="6" PopupRadius="10" ScrollbarSize="8"/>
+		Spacing="6" RowHeight="24" Indent="14" SplitterSize="6" PopupRadius="10" ScrollbarSize="7"/>
 	<Syntax Keyword="#CD950C" Type="#CD950C" Function="#A08563" Method="#A08563" Property="#A08563" Variable="#A08563" Parameter="#A08563" Constant="#6B8E23" Namespace="#A08563" Macro="#DAB98F" String="#6B8E23" Number="#6B8E23" Comment="#7D7D7D" Punctuation="#A08563" Directive="#DAB98F" Tag="#CD950C" Attribute="#DAB98F" Heading="#CD950C" Strong="#CDAA7D" Emphasis="#DAB98F" Link="#DAB98F"/>
 
 	<!-- surfaces: the shell, the sidebar, the canvas card, the bars -->
 	<Style Class="plate" Background="#161616" Panel="#161616" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="10"/>
 	<Style Class="canvas" Background="#161616" Panel="#161616" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="0"/>
 	<Style Class="bar" Background="#0C0C0C" Panel="#0C0C0C" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="0"/>
+	<Style Class="filecard" Background="#FFFFFF08" Panel="#FFFFFF08" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="filecard flagged" Background="#CD950C14" Panel="#CD950C14" BorderColor="#CD950C73" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="filecard selected" Background="#CDAA7D24" Panel="#CDAA7D24" BorderColor="#CDAA7D73" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="segmented" Background="#CDAA7D0F" Panel="#CDAA7D0F" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="8"/>
+	<Style Class="vline" Background="#FFFFFF24" Panel="#FFFFFF24"/>
+	<!-- the inspector drawer (changes): a solid full-height sheet over a dimmed, blurred window -->
+	<Style Class="inspector" Background="#121212" Panel="#121212" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="0" ShadowColor="#000000B3" ShadowSize="40"/>
+	<Style Class="drawer-backdrop" Background="#00000061" Panel="#00000061" Material="FrostedGlass"/>
+	<Style Class="group" Background="#232323" Panel="#232323" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="12"/>
+	<Style Class="grouprow" Background="None" Panel="#00000000"/>
+	<Style Class="grouprow flagged" Background="#CD950C1A" Panel="#CD950C1A" CornerRadius="10"/>
+	<Style Class="kindtile" Background="#CDAA7D0D" Panel="#CDAA7D0D" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="7"/>
+	<Style Widget="Label" Class="caption" Text="#8A7A66" FontSize="10.5"/>
+	<Style Widget="Label" Class="drawer-title" Text="#CDAA7D" FontSize="19"/>
+	<Style Widget="Label" Class="group-title" Text="#A08563" FontSize="11.5"/>
 	<Style Class="card" Background="#161616" Panel="#161616" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="12"/>
+	<Style Class="card-dim" Background="#CDAA7D08" Panel="#CDAA7D08" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="10"/>
+	<Style Class="card-unresolved" Background="#161616" Panel="#161616" BorderColor="#CD950C8C" BorderWidth="1" CornerRadius="12"/>
+	<Style Class="hoverbar" Background="#232323" Panel="#232323" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="7" ShadowColor="#000000B3" ShadowSize="8"/>
+	<Style Class="branch" Background="#CDAA7D14" Panel="#CDAA7D14" BorderColor="#CDAA7D40" BorderWidth="1" CornerRadius="6"/>
+	<Style Widget="Label" Class="branch-text" Text="#CDAA7D" FontSize="11.5"/>
+	<Style Widget="Label" Class="name" Text="#CDAA7D" FontSize="12.5"/>
 	<Style Class="sidebar" Background="#121212" Panel="#121212" BorderColor="#FFFFFF14" BorderWidth="1"/>
 	<Style Class="activitybar" Background="#0C0C0C" Panel="#0C0C0C"/>
 	<Style Class="statusbar" Background="#0C0C0C" Panel="#0C0C0C" BorderColor="#FFFFFF14" BorderWidth="1"/>
@@ -63,11 +84,21 @@
 	<Style Widget="Button" State="Primary" Background="#CDAA7D" BorderColor="#CDAA7D" Foreground="#161616"/>
 	<Style Widget="Button" State="Primary Hovered" Background="#DAB98F" BorderColor="#DAB98F" Foreground="#161616"/>
 	<Style Widget="Button" State="Primary Pressed" Background="#A08563" Foreground="#161616"/>
+	<Style Widget="Button" State="Primary Disabled" Background="#CDAA7D1A" BorderColor="#CDAA7D1A" Foreground="#5B4D3C"/>
+	<Style Widget="Button" State="Disabled" Foreground="#5B4D3C"/>
+
+	<!-- menus: the hovered entry filled with the accent, white text, rounded (macOS) -->
+	<Style Widget="Menu" Part="Item" State="Hovered" Background="#CDAA7D" Foreground="#161616" CornerRadius="5"/>
 	<Style Widget="Button" Class="active" Background="#CDAA7D24" BorderColor="#CDAA7D66" Foreground="#CDAA7D"/>
 	<Style Widget="Button" Class="activity" CornerRadius="8" Foreground="#A08563"/>
 	<Style Widget="Button" Class="activity active" Background="#CDAA7D24" BorderColor="#CDAA7D59" Foreground="#CDAA7D"/>
 	<Style Widget="Button" Class="quick" Background="#FFFFFF0F" BorderColor="#FFFFFF24" Foreground="#A08563" CornerRadius="8"/>
 	<Style Widget="Button" Class="quick" State="Hovered" Background="#FFFFFF12" Foreground="#CDAA7D"/>
+	<Style Widget="Button" Class="pill" CornerRadius="12"/>
+	<Style Widget="Button" Class="popup" Background="#FFFFFF0F" BorderColor="#FFFFFF24" Foreground="#CDAA7D" CornerRadius="7"/>
+	<Style Widget="Button" Class="popup warn" Background="#CD950C1F" BorderColor="#CD950C80" Foreground="#CD950C"/>
+	<Style Widget="Button" Class="seg" CornerRadius="6" Foreground="#A08563"/>
+	<Style Widget="Button" Class="seg active" Background="#FFFFFF24" BorderColor="#FFFFFF24" Foreground="#CDAA7D"/>
 	<Style Widget="Button" Class="ai" Background="#DAB98F1A" BorderColor="#DAB98F66" Foreground="#DAB98F"/>
 	<Style Widget="Button" Class="ai" State="Hovered" Background="#DAB98F2E" Foreground="#DAB98F"/>
 	<Style Widget="Button" Class="danger" Background="#FF40401A" BorderColor="#FF404066" Foreground="#FF4040"/>
@@ -91,6 +122,8 @@
 	<Style Widget="TreeView" Part="Item" State="Selected" Background="#CDAA7D24" BorderColor="None" Foreground="#CDAA7D" CornerRadius="6"/>
 	<Style Widget="ListView" Part="Item" State="Hovered" Background="#FFFFFF0A" CornerRadius="6"/>
 	<Style Widget="ListView" Part="Item" State="Selected" Background="#CDAA7D24" BorderColor="None" Foreground="#CDAA7D" CornerRadius="6"/>
-	<Style Part="ScrollThumb" Background="#FFFFFF1F"/>
+	<!-- thin overlay scrollbars: no track, a rounded thumb -->
+	<Style Part="Scrollbar" Background="None" BorderColor="None"/>
+	<Style Part="ScrollThumb" Background="#FFFFFF1F" CornerRadius="4"/>
 	<Style Part="Tooltip" CornerRadius="6"/>
 </Theme>

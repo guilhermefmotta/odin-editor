@@ -433,19 +433,25 @@ void Explorer::update_headers() {
 		any_open = any_open || open;
 		set_visible(s.pane, open);
 		set_visible(s.strip_head, !hidden && s.collapsed);
-		set_text(app_.widget(std::format("sec.{}.label", s.id).c_str()), std::format("\xE2\x96\xBC  {}", s.title));  // ▾
-		set_text(app_.widget(std::format("sec.{}.label2", s.id).c_str()), std::format("\xE2\x96\xB6  {}", s.title)); // ▸
-		set_text(app_.widget(std::format("sec.{}.count", s.id).c_str()), s.count);
-		set_text(app_.widget(std::format("sec.{}.count2", s.id).c_str()), s.count);
+		set_text(app_.widget(std::format("sec.{}.label", s.id).c_str()), std::format("\xE2\x96\xBE  {}", s.title));  // ▾
+		set_text(app_.widget(std::format("sec.{}.label2", s.id).c_str()), std::format("\xE2\x96\xB8  {}", s.title)); // ▸
+		// the count as a pill (none when empty)
+		for (const char* suffix : { "count", "count2" }) {
+			const Rid label = app_.widget(std::format("sec.{}.{}", s.id, suffix).c_str());
+			set_text(label, s.count);
+			if (label != R_INVALID_ID) set_visible(Rwidget_get_parent(label), !s.count.empty());
+		}
 	}
 	for (ExtraSection& x : extras_) {
 		any_open = any_open || !x.collapsed;
 		set_visible(x.pane, !x.collapsed);
 		set_visible(x.strip_head, x.collapsed);
-		set_text(x.label, std::format("\xE2\x96\xBC  {}", x.title));
-		set_text(x.label2, std::format("\xE2\x96\xB6  {}", x.title));
+		set_text(x.label, std::format("\xE2\x96\xBE  {}", x.title));
+		set_text(x.label2, std::format("\xE2\x96\xB8  {}", x.title));
 		set_text(x.count_label, x.count);
 		set_text(x.count_label2, x.count);
+		if (x.count_label != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label), !x.count.empty());
+		if (x.count_label2 != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label2), !x.count.empty());
 	}
 	// every section collapsed: the strip of headers is all there is
 	set_visible(splitter_, any_open);
@@ -497,13 +503,13 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 		R"(<VBox Slot.Fill="2">
 			<HBox Spacing="4" Slot.Padding="6,6,10,2">
 				<Button Style="Flat" OnClicked="{}" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="x.label" Class="section"/></Button>
-				<Label Name="x.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+				<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="x.count" Class="muted" FontSize="10"/></Border>
 			</HBox>
 		</VBox>)", command);
 	const std::string strip_xml = std::format(
 		R"(<HBox Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 			<Button Style="Flat" OnClicked="{}" Slot.Fill="1" Tooltip="Expand"><Label Name="x.label" Class="section"/></Button>
-			<Label Name="x.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+			<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="x.count" Class="muted" FontSize="10"/></Border>
 		</HBox>)", command);
 	ExtraSection x;
 	x.id = id;
@@ -558,6 +564,8 @@ void Explorer::set_section_count(const std::string& id, const std::string& count
 		x->count = count;
 		set_text(x->count_label, count);
 		set_text(x->count_label2, count);
+		if (x->count_label != R_INVALID_ID) set_visible(Rwidget_get_parent(x->count_label), !count.empty());
+		if (x->count_label2 != R_INVALID_ID) set_visible(Rwidget_get_parent(x->count_label2), !count.empty());
 	}
 }
 

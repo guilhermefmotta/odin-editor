@@ -1,0 +1,41 @@
+--- a/src/widgets/menu.c
++++ b/src/widgets/menu.c
+@@ -447,12 +447,20 @@
+ 	rvn_color_t dim = rvn_widget_color(widget, R_COLOR_TEXT_DISABLED);
+ 	const int icons = rvn_menu_has_icons(widget);
+ 	uint32_t i;
++	int styled;
++	rvn_part_look_t hot_look;
+ 
+ 	if (rvn_widget_family(widget) != RVN_FAMILY_RAVEN) {
+ 		rvn_menu_paint_fluent(widget, painter);
+ 		return;
+ 	}
+ 	rvn_paint_popup_surface(painter, widget, rect, radius, 16.0f);
++	/* a theme's own highlight (<Style Widget="Menu" Part="Item" State="Hovered" .../>): its fill, radius and text color */
++	styled = rvn_part_styled(widget, RVN_PART_ITEM); 
++	if (styled) {
++		rvn_platform_item_look(widget, RVN_PART_ITEM, RVN_STATE_HOVERED, RVN_ITEM_MENU, &hot_look);
++		row_radius = hot_look.radius;
++	}
+ 
+ 	/* the highlight slides under the pointer from entry to entry */
+ 	{
+@@ -461,7 +469,7 @@
+ 			!(widget->children[menu->hot]->flags & RVN_WF_DISABLED) && !rvn_menu_entry_is_separator(widget->children[menu->hot])) {
+ 			row.y = rvn_paint_track(painter, &menu->hot_y, row.y, R_MOTION_SNAPPY, menu->hot_by_pointer);
+ 			row.h = rvn_paint_track(painter, &menu->hot_h, row.h, R_MOTION_SNAPPY, menu->hot_by_pointer);
+-			rvn_paint_box(painter, row, row_radius, rvn_widget_color(widget, R_COLOR_SELECTION), 0.0f, 0);
++			rvn_paint_box(painter, row, row_radius, styled ? hot_look.background : rvn_widget_color(widget, R_COLOR_SELECTION), 0.0f, 0);
+ 		} else {
+ 			menu->hot_y.started = R_FALSE;
+ 			menu->hot_h.started = R_FALSE;
+@@ -483,7 +491,7 @@
+ 			continue;
+ 		}
+ 		if (hot && enabled) {
+-			rvn_paint_box(painter, row, row_radius, rvn_widget_color(widget, R_COLOR_SELECTION), 0.0f, 0);
++			rvn_paint_box(painter, row, row_radius, styled ? hot_look.background : rvn_widget_color(widget, R_COLOR_SELECTION), 0.0f, 0);
+ 		}
+ 		if (child->cls->type == R_WIDGET_MENU_ITEM && ((rvn_menu_item_t*)child)->has_icon) {
+ 			const rvn_menu_item_t* item = (const rvn_menu_item_t*)child;

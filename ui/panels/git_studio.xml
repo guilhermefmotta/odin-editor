@@ -1,101 +1,171 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Git Studio (sidebar page 2), layout/git_diff_conflict_resolver.
-  Filled by src/git/git_studio.cpp. Keys on the tree: S stage, U unstage,
-  X discard, D / Enter diff (or resolve a conflict).
+  Git Studio (macOS source control): a toolbar (repository, branch with ↑↓, Fetch / Pull / Push),
+  a sidebar of sources (Changes, History, Stashes, Tags, Branches), and the source shown:
+  the changes as inset-grouped sections with the commit composer under them, or the history /
+  stashes / tags. Filled by src/git/git_studio.cpp and git_history.cpp. Keys on the tree:
+  S stage, U unstage, X discard, D / Enter diff (or resolve a conflict).
 -->
-<VBox Name="git.studio" Spacing="6">
-	<HBox Slot.Padding="14,8,10,2" Spacing="6">
-		<Border Name="git.conflicts.chip" Class="chip" Padding="6,1" Slot.VAlign="Center" Visibility="Collapsed">
-			<Label Name="git.conflicts" Class="t-red" FontSize="10">0 Conflicts</Label>
+<VBox Name="git.studio" Spacing="0">
+	<!-- the toolbar -->
+	<HBox Spacing="8" Slot.Padding="14,10,12,10">
+		<Button Name="git.repo.pick" Class="popup" OnClicked="git.choose_repo" Tooltip="Repository of another folder of the workspace" Visibility="Collapsed">⇄</Button>
+		<Label Name="git.repo" Class="sheet-title" Slot.VAlign="Center">No repository</Label>
+		<Button Name="git.branch" Class="popup" OnClicked="git.checkout" Slot.VAlign="Center" Tooltip="Switch branch">—</Button>
+		<Border Name="git.sync.box" Class="chip" Padding="7,1" Slot.VAlign="Center" Visibility="Collapsed">
+			<Label Name="git.sync" Class="muted" FontSize="11"/>
+		</Border>
+		<Border Name="git.conflicts.chip" Class="chip-red" Padding="7,1" Slot.VAlign="Center" Visibility="Collapsed">
+			<Label Name="git.conflicts" Class="t-red" FontSize="11">0 Conflicts</Label>
 		</Border>
 		<Spacer Slot.Fill="1"/>
-		<Button Style="Flat" OnClicked="git.refresh" Tooltip="Refresh"><Image Source="../icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
-	</HBox>
-	<HBox Slot.Padding="14,0,10,0" Spacing="4">
-		<Label Name="git.repo" Class="muted" Slot.VAlign="Center" Slot.Fill="1">No repository</Label>
-		<Button Name="git.repo.pick" Style="Flat" OnClicked="git.choose_repo" Tooltip="Repository of another folder of the workspace" Visibility="Collapsed">⇄</Button>
-	</HBox>
-	<HBox Slot.Padding="10,0,10,0" Spacing="4">
-		<Button Name="git.branch" Style="Flat" OnClicked="git.checkout" Tooltip="Switch branch">—</Button>
-		<Spacer Slot.Fill="1"/>
-		<Button Style="Flat" OnClicked="git.fetch" Tooltip="Fetch">Fetch</Button>
-		<Button Style="Flat" OnClicked="git.pull" Tooltip="Pull">Pull</Button>
-		<Button Style="Flat" OnClicked="git.push" Tooltip="Push">Push</Button>
+		<Label Name="git.output" Class="dim" Slot.VAlign="Center"/>
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Style="Flat" Class="seg" OnClicked="git.fetch" Tooltip="Fetch every remote"><HBox Spacing="5"><Image Source="../icons/refresh.svg" TintText="true" Width="13" Height="13" Slot.VAlign="Center"/><Label Slot.VAlign="Center">Fetch</Label></HBox></Button>
+				<Button Style="Flat" Class="seg" OnClicked="git.pull" Tooltip="Pull"><HBox Spacing="5"><Image Source="../icons/down.svg" TintText="true" Width="13" Height="13" Slot.VAlign="Center"/><Label Slot.VAlign="Center">Pull</Label></HBox></Button>
+				<Button Style="Flat" Class="seg" OnClicked="git.push" Tooltip="Push"><HBox Spacing="5"><Image Source="../icons/up.svg" TintText="true" Width="13" Height="13" Slot.VAlign="Center"/><Label Slot.VAlign="Center">Push</Label></HBox></Button>
+			</HBox>
+		</Border>
+		<Button Style="Flat" OnClicked="git.refresh" Slot.VAlign="Center" Tooltip="Refresh"><Image Source="../icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>
 	<!-- a merge / rebase / cherry-pick in progress: what, how many conflicts, and what to do -->
-	<Border Name="git.mergebar" Class="chip" Padding="10,6" Slot.Padding="14,0" Visibility="Collapsed">
-		<VBox Spacing="4">
-			<Label Name="git.op.line" Class="t-amber" Wrap="true">Merge in progress</Label>
-			<HBox Spacing="4">
-				<Button Name="git.op.resolve" Style="Primary" OnClicked="git.resolve" Tooltip="Open the next conflicted file in the resolver">Resolve…</Button>
-				<Button Name="git.op.claude" Style="Flat" OnClicked="git.ask_claude" Tooltip="Write a request in the Claude session's composer: resolve these conflicts and stage them">Ask Claude</Button>
-				<Spacer Slot.Fill="1"/>
-				<Button Name="git.op.continue" Style="Flat" OnClicked="git.merge_continue" Tooltip="Commit the merge / go on with the rebase or cherry-pick (every conflict resolved)">Continue</Button>
-				<Button Name="git.op.abort" Style="Flat" OnClicked="git.merge_abort" Tooltip="Back to the state before it started">Abort</Button>
-			</HBox>
-		</VBox>
+	<Border Name="git.mergebar" Class="chip-amber" Padding="12,8" Slot.Padding="14,0,14,8" Visibility="Collapsed">
+		<HBox Spacing="8">
+			<Label Name="git.op.line" Class="t-amber" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">Merge in progress</Label>
+			<Button Name="git.op.resolve" Style="Primary" OnClicked="git.resolve" Tooltip="Open the next conflicted file in the resolver">Resolve…</Button>
+			<Button Name="git.op.claude" Class="pill" OnClicked="git.ask_claude" Tooltip="Write a request in the Claude session's composer: resolve these conflicts and stage them">Ask Claude</Button>
+			<Button Name="git.op.continue" Class="pill" OnClicked="git.merge_continue" Tooltip="Commit the merge / go on with the rebase or cherry-pick (every conflict resolved)">Continue</Button>
+			<Button Name="git.op.abort" Style="Flat" Class="danger" OnClicked="git.merge_abort" Tooltip="Back to the state before it started">Abort</Button>
+		</HBox>
 	</Border>
-	<!-- wraps onto a second line when the sidebar is narrow -->
-	<WrapBox Spacing="2" Slot.Padding="10,0">
-		<Button Style="Flat" OnClicked="git.stage_selected" Tooltip="Stage the selection (S)">Stage</Button>
-		<Button Style="Flat" OnClicked="git.unstage_selected" Tooltip="Unstage the selection (U)">Unstage</Button>
-		<Button Style="Flat" OnClicked="git.discard_selected" Tooltip="Discard the changes of the selection (X)">Discard</Button>
-		<Button Style="Flat" OnClicked="git.diff_selected" Tooltip="Diff or resolve (D, Enter)">Diff</Button>
-		<Button Style="Flat" OnClicked="git.stage_all" Tooltip="Stage all">+ All</Button>
-		<Button Style="Flat" OnClicked="git.unstage_all" Tooltip="Unstage all">− All</Button>
-	</WrapBox>
-	<Splitter Orientation="Vertical" Slot.Fill="1" MinPaneSize="60">
-		<TreeView Name="git.tree" Slot.Fill="2"/>
-		<VBox Slot.Fill="3" Spacing="6">
-			<VBox Spacing="6" Slot.Padding="14,6,14,0">
-				<TextInput Name="git.message" Placeholder="Commit message" OnCommitted="git.commit"/>
-				<HBox Spacing="6">
-					<Label Name="git.staged" Class="muted" Slot.VAlign="Center" Slot.Fill="1">0 staged</Label>
-					<Button Name="git.commit.button" Style="Primary" OnClicked="git.commit">Commit Changes</Button>
-				</HBox>
+	<Separator/>
+	<Splitter Slot.Fill="1" MinPaneSize="140">
+		<!-- the sources -->
+		<Border Class="sidebar" Slot.Fill="1">
+			<VBox Spacing="2" Slot.Padding="10,12,10,10">
+				<Label Class="section" Slot.Padding="8,0,0,6">SOURCE CONTROL</Label>
+				<Button Name="git.src.changes" Style="Flat" Class="activity active" OnClicked="git.view.changes" Tooltip="What changed: staged, modified, untracked"><HBox Spacing="8"><Image Source="../icons/files.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/><Label Slot.Fill="1" Slot.VAlign="Center">Changes</Label><Label Name="git.src.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox></Button>
+				<Button Name="git.tab.history" Style="Flat" Class="activity" OnClicked="git.view.history" Tooltip="The commit graph"><HBox Spacing="8"><Image Source="../icons/commit.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/><Label Slot.Fill="1" Slot.VAlign="Center">History</Label></HBox></Button>
+				<Button Name="git.tab.stashes" Style="Flat" Class="activity" OnClicked="git.view.stashes" Tooltip="Stashes"><HBox Spacing="8"><Image Source="../icons/archive.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/><Label Slot.Fill="1" Slot.VAlign="Center">Stashes</Label><Label Name="git.stash.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox></Button>
+				<Button Name="git.tab.tags" Style="Flat" Class="activity" OnClicked="git.view.tags" Tooltip="Tags"><HBox Spacing="8"><Image Source="../icons/tag.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/><Label Slot.Fill="1" Slot.VAlign="Center">Tags</Label><Label Name="git.tag.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox></Button>
+				<Button Style="Flat" Class="activity" OnClicked="git.checkout" Tooltip="Switch branch (the branch list)"><HBox Spacing="8"><Image Source="../icons/branch.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/><Label Slot.Fill="1" Slot.VAlign="Center">Branches…</Label></HBox></Button>
 			</VBox>
-			<HBox Slot.Padding="10,6,10,0" Spacing="2">
-				<Button Name="git.tab.history" Style="Flat" Class="active" OnClicked="git.view.history">History</Button>
-				<Button Name="git.tab.stashes" Style="Flat" OnClicked="git.view.stashes">Stashes</Button>
-				<Button Name="git.tab.tags" Style="Flat" OnClicked="git.view.tags">Tags</Button>
-				<Spacer Slot.Fill="1"/>
-				<Label Name="git.output" Class="dim" Slot.VAlign="Center"/>
-			</HBox>
-			<Switcher Name="git.views" Slot.Fill="1">
-				<!-- 0: history graph and the files of the selected commit -->
-				<Splitter Orientation="Vertical" MinPaneSize="40">
-					<VBox Name="git.graph.host" Slot.Fill="3"/>
-					<VBox Slot.Fill="1" Spacing="2">
-						<Label Name="git.commit.title" Slot.Padding="12,4,12,0">Select a commit</Label>
-						<Label Name="git.commit.meta" Class="dim" Slot.Padding="12,0"/>
-						<ListView Name="git.commit.files" Slot.Fill="1" Slot.Padding="6,2"/>
+		</Border>
+		<Switcher Name="git.main" Slot.Fill="4">
+			<!-- 0: the changes, the commit composer under them -->
+			<VBox Spacing="8" Slot.Padding="14,10,14,12">
+				<HBox Spacing="6">
+					<Label Class="sheet-title" Slot.VAlign="Center" Slot.Fill="1">Changes</Label>
+					<Border Class="segmented" Padding="2">
+						<HBox Spacing="2">
+							<Button Style="Flat" Class="seg" OnClicked="git.stage_selected" Tooltip="Stage the selection (S)">Stage</Button>
+							<Button Style="Flat" Class="seg" OnClicked="git.unstage_selected" Tooltip="Unstage the selection (U)">Unstage</Button>
+							<Button Style="Flat" Class="seg" OnClicked="git.diff_selected" Tooltip="Diff or resolve (D, Enter)">Diff</Button>
+						</HBox>
+					</Border>
+					<Button Class="pill" OnClicked="git.stage_all" Tooltip="Stage all">Stage All</Button>
+					<Button Class="pill" OnClicked="git.unstage_all" Tooltip="Unstage all">Unstage All</Button>
+					<Button Style="Flat" Class="danger" OnClicked="git.discard_selected" Tooltip="Discard the changes of the selection (X)">Discard</Button>
+				</HBox>
+				<!-- the files as folder trees (left), the selected file's diff (right) -->
+				<Splitter Slot.Fill="1" MinPaneSize="200">
+					<VBox Spacing="8" Slot.Fill="2">
+						<Border Class="group" Padding="4" Slot.Fill="1">
+							<Overlay Slot.Fill="1">
+								<TreeView Name="git.tree"/>
+								<!-- the hovered row's actions -->
+								<Border Name="git.hoverbar" Class="hoverbar" Padding="2,1" Visibility="Collapsed" Slot.HAlign="Right" Slot.VAlign="Top" Slot.Padding="0,0,40,0">
+									<HBox Spacing="0">
+										<Button Name="git.hover.stage" Style="Flat" Tooltip="Stage (S)"><Image Source="../icons/plus.svg" TintText="true" Width="12" Height="12"/></Button>
+										<Button Name="git.hover.unstage" Style="Flat" Tooltip="Unstage (U)"><Image Source="../icons/minus.svg" TintText="true" Width="12" Height="12"/></Button>
+										<Button Name="git.hover.discard" Style="Flat" Tooltip="Discard the changes... (X)"><Image Source="../icons/undo.svg" TintText="true" Width="12" Height="12"/></Button>
+										<Button Name="git.hover.diff" Style="Flat" Tooltip="Open the diff (D, Enter)"><Image Source="../icons/diff.svg" TintText="true" Width="12" Height="12"/></Button>
+									</HBox>
+								</Border>
+							</Overlay>
+						</Border>
+						<!-- the commit composer: a summary, a description, the switches, Commit -->
+						<Border Class="card" Padding="12,10,12,10">
+							<VBox Spacing="8">
+								<TextInput Name="git.message" Placeholder="Summary" OnCommitted="git.commit"/>
+								<Border Class="group" Padding="2" Height="76">
+									<TextEditor Name="git.description" LineNumbers="false" Slot.Fill="1"/>
+								</Border>
+								<HBox Spacing="10">
+									<Checkbox Name="git.amend" Style="Switch">Amend</Checkbox>
+									<Checkbox Name="git.signoff" Style="Switch">Sign off</Checkbox>
+									<Label Name="git.staged" Class="muted" Slot.VAlign="Center" Slot.Fill="1">0 staged</Label>
+								</HBox>
+								<HBox Spacing="8">
+									<Spacer Slot.Fill="1"/>
+									<Button Name="git.commit.push" Class="pill" OnClicked="git.commit_push" Tooltip="Commit, then push">Commit &amp; Push</Button>
+									<Button Name="git.commit.button" Style="Primary" OnClicked="git.commit">Commit</Button>
+								</HBox>
+							</VBox>
+						</Border>
 					</VBox>
+					<Border Class="group" Padding="0" Slot.Fill="3">
+						<VBox Name="git.preview.host" Slot.Fill="1"/>
+					</Border>
+				</Splitter>
+			</VBox>
+			<!-- 1: history / stashes / tags -->
+			<Switcher Name="git.views">
+				<!-- 0: history graph and the selected commit's card -->
+				<Splitter Orientation="Vertical" MinPaneSize="60">
+					<Border Class="group" Padding="4" Slot.Fill="3" Slot.Padding="14,12,14,6">
+						<VBox Name="git.graph.host" Slot.Fill="1"/>
+					</Border>
+					<Border Class="card" Padding="0" Slot.Fill="3" Slot.Padding="14,6,14,12">
+						<VBox Spacing="0">
+							<!-- the selected commit: who (initials), what, when, its hash -->
+							<HBox Spacing="10" Slot.Padding="14,10,12,10">
+								<Border Name="git.commit.avatar" Padding="0" Width="30" Height="30" Slot.VAlign="Center" Visibility="Collapsed">
+									<Label Name="git.commit.initials" FontSize="11.5" Slot.HAlign="Center" Slot.VAlign="Center"/>
+								</Border>
+								<VBox Spacing="2" Slot.Fill="1">
+									<Label Name="git.commit.title" Class="sheet-title" Wrap="true">Select a commit</Label>
+									<Label Name="git.commit.meta" Class="muted" FontSize="11.5"/>
+								</VBox>
+								<Border Name="git.commit.hash.box" Class="chip" Padding="7,1" Slot.VAlign="Center" Visibility="Collapsed">
+									<Label Name="git.commit.hash" Class="muted" Font="monospace" FontSize="11"/>
+								</Border>
+								<Button Class="pill" OnClicked="git.graph.copy_hash" Slot.VAlign="Center" Tooltip="Copy the full hash">Copy</Button>
+								<Button Class="pill" OnClicked="git.graph.show" Slot.VAlign="Center" Tooltip="The whole commit in a diff tab (Enter)">Show</Button>
+							</HBox>
+							<Separator/>
+							<Splitter Slot.Fill="1" MinPaneSize="140">
+								<TreeView Name="git.commit.tree" Slot.Fill="2"/>
+								<VBox Name="git.commit.preview" Slot.Fill="3"/>
+							</Splitter>
+						</VBox>
+					</Border>
 				</Splitter>
 				<!-- 1: stashes -->
-				<VBox Spacing="4">
-					<HBox Spacing="2" Slot.Padding="10,0">
-						<Button Style="Flat" OnClicked="git.stash" Tooltip="Stash the changes (untracked included)">Stash…</Button>
-						<Button Style="Flat" OnClicked="git.stash_apply" Tooltip="Apply the selected stash">Apply</Button>
-						<Button Style="Flat" OnClicked="git.stash_pop" Tooltip="Apply and drop the selected stash">Pop</Button>
-						<Button Style="Flat" OnClicked="git.stash_drop" Tooltip="Delete the selected stash">Drop</Button>
-						<Spacer Slot.Fill="1"/>
-						<Button Style="Flat" OnClicked="git.stash_show" Tooltip="Diff of the selected stash (Enter)">Show</Button>
+				<VBox Spacing="8" Slot.Padding="14,12,14,12">
+					<HBox Spacing="6">
+						<Label Class="sheet-title" Slot.VAlign="Center" Slot.Fill="1">Stashes</Label>
+						<Button Class="pill" OnClicked="git.stash" Tooltip="Stash the changes (untracked included)">Stash…</Button>
+						<Button Class="pill" OnClicked="git.stash_apply" Tooltip="Apply the selected stash">Apply</Button>
+						<Button Class="pill" OnClicked="git.stash_pop" Tooltip="Apply and drop the selected stash">Pop</Button>
+						<Button Class="pill" OnClicked="git.stash_show" Tooltip="Diff of the selected stash (Enter)">Show</Button>
+						<Button Style="Flat" Class="danger" OnClicked="git.stash_drop" Tooltip="Delete the selected stash">Drop</Button>
 					</HBox>
-					<ListView Name="git.stashes" Slot.Fill="1" Slot.Padding="6,0"/>
+					<Border Class="group" Padding="4" Slot.Fill="1"><ListView Name="git.stashes" Slot.Fill="1"/></Border>
 				</VBox>
 				<!-- 2: tags -->
-				<VBox Spacing="4">
-					<HBox Spacing="2" Slot.Padding="10,0">
-						<Button Style="Flat" OnClicked="git.tag_create" Tooltip="Tag HEAD, or the commit selected in History">New…</Button>
-						<Button Style="Flat" OnClicked="git.tag_checkout" Tooltip="Check out the selected tag (detached HEAD)">Checkout</Button>
-						<Button Style="Flat" OnClicked="git.tag_delete" Tooltip="Delete the selected tag">Delete</Button>
-						<Spacer Slot.Fill="1"/>
-						<Button Style="Flat" OnClicked="git.push_tags" Tooltip="git push --tags">Push Tags</Button>
+				<VBox Spacing="8" Slot.Padding="14,12,14,12">
+					<HBox Spacing="6">
+						<Label Class="sheet-title" Slot.VAlign="Center" Slot.Fill="1">Tags</Label>
+						<Button Class="pill" OnClicked="git.tag_create" Tooltip="Tag HEAD, or the commit selected in History">New…</Button>
+						<Button Class="pill" OnClicked="git.tag_checkout" Tooltip="Check out the selected tag (detached HEAD)">Checkout</Button>
+						<Button Class="pill" OnClicked="git.push_tags" Tooltip="git push --tags">Push Tags</Button>
+						<Button Style="Flat" Class="danger" OnClicked="git.tag_delete" Tooltip="Delete the selected tag">Delete</Button>
 					</HBox>
-					<ListView Name="git.tags" Slot.Fill="1" Slot.Padding="6,0"/>
+					<Border Class="group" Padding="4" Slot.Fill="1"><ListView Name="git.tags" Slot.Fill="1"/></Border>
 				</VBox>
 			</Switcher>
-		</VBox>
+		</Switcher>
 	</Splitter>
 </VBox>

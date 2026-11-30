@@ -7,12 +7,19 @@
 -->
 <VBox Name="diff.root" Spacing="0">
 	<HBox Spacing="6" Slot.Padding="10,6,10,6">
+		<!-- Split / Unified: a segmented control (macOS); staging acts on the unified view -->
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Name="diff.split" Style="Flat" Class="seg active" Tooltip="Side by side: the old lines left, the new right">Split Diff</Button>
+				<Button Name="diff.unified" Style="Flat" Class="seg" Tooltip="One column, the hunks staged with S / U / X">Unified</Button>
+			</HBox>
+		</Border>
 		<Label Name="diff.title" TextSize="14" Slot.VAlign="Center">Diff</Label>
 		<Border Class="chip" Padding="6,1" Slot.VAlign="Center">
 			<Label Name="diff.mode" FontSize="10" Class="muted">UNSTAGED</Label>
 		</Border>
-		<Label Name="diff.added" FontSize="11" Class="t-emerald" Slot.VAlign="Center"/>
-		<Label Name="diff.removed" FontSize="11" Class="t-red" Slot.VAlign="Center"/>
+		<Border Class="chip-emerald" Padding="6,0" Slot.VAlign="Center"><Label Name="diff.added" FontSize="11" Class="t-emerald"/></Border>
+		<Border Class="chip-red" Padding="6,0" Slot.VAlign="Center"><Label Name="diff.removed" FontSize="11" Class="t-red"/></Border>
 		<Spacer Slot.Fill="1"/>
 		<Label Name="diff.hint" Class="dim" Slot.VAlign="Center"/>
 		<Button Name="diff.stage" Style="Flat" OnClicked="git.stage_hunk" Tooltip="Stage the hunk under the cursor, or the selected lines (S)">Stage Hunk</Button>

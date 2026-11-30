@@ -35,6 +35,10 @@ public:
 	// the header's title (shown in capitals)
 	void set_title(const std::string& title);
 	bool pinned() const { return pinned_; }
+	// a drawer (macOS inspector) instead of a centered sheet: the window's right edge, its whole
+	// height, a caption over a big title, a blurred backdrop, its width dragged from its left edge
+	void set_drawer(bool on);
+	bool drawer() const { return drawer_; }
 	// a pill beside the title ("2 pending"); empty hides it
 	void set_badge(const std::string& text);
 
@@ -54,6 +58,9 @@ public:
 	// from the window event hook: resize drags, Esc, clicks outside; R_TRUE when taken
 	static bool on_window_event(Rid window, const REvent& event);
 	static bool any_visible();
+	// other floating layers (the changes drawer) that Esc closes before any panel: return true when closed
+	static void add_escape_hook(const void* owner, std::function<bool()> hook);
+	static void remove_escape_hook(const void* owner);
 
 private:
 	bool contains(Rid widget) const;
@@ -65,7 +72,9 @@ private:
 	static int on_grip_event(Rid grip, const REvent* event, void* user_data);
 
 	Rid overlay_ = R_INVALID_ID, box_ = R_INVALID_ID, content_ = R_INVALID_ID;
-	Rid badge_ = R_INVALID_ID, badge_box_ = R_INVALID_ID;
+	Rid badge_ = R_INVALID_ID, badge_box_ = R_INVALID_ID, lgrip_ = R_INVALID_ID;
+	bool drawer_ = false;
+	std::string title_text_, upper_title_;
 	Rid pin_ = R_INVALID_ID, close_ = R_INVALID_ID, grip_ = R_INVALID_ID, title_ = R_INVALID_ID;
 	std::unique_ptr<Draggable> drag_;
 	bool visible_ = false, pinned_ = false, sized_ = false;
@@ -79,6 +88,7 @@ private:
 	float grab_x_ = 0.0f, grab_y_ = 0.0f, start_w_ = 0.0f, start_h_ = 0.0f;
 
 	static std::vector<ModalPanel*> all_;
+	static std::vector<std::pair<const void*, std::function<bool()>>> escape_hooks_;
 	static ModalPanel* resizing_;
 	static Rid backdrop_;
 };

@@ -51,6 +51,7 @@ public:
 class FileTreeView {
 public:
 	FileTreeView(EditorApp& app, Rid tree, TreeSource& source);
+	~FileTreeView();
 	FileTreeView(const FileTreeView&) = delete;
 	FileTreeView& operator=(const FileTreeView&) = delete;
 
@@ -60,6 +61,8 @@ public:
 	// these keys open (and are populated) after the rebuild, top-down
 	void rebuild(const std::vector<std::string>& open_too);
 	void refresh_badges();
+	// every tree's icons and colors again (the theme changed: its accent, its grays)
+	static void restyle_all();
 	void collapse_all();
 	const TreeRow* selected() const;
 	// opens every folder of the chain of keys and selects the last one

@@ -1,4 +1,6 @@
 #include "claude/agent_view.hpp"
+#include "core/modal_panel.hpp"
+#include "workspace/file_kind_ui.hpp"
 #include "features/find_widget.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
@@ -42,7 +44,37 @@ constexpr const char* kNudge = "The editor saw no activity from you for a while 
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff };
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff,
+	kBadge, kSidePin, kSideClose };
+
+// the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
+bool& changes_docked() {
+	static bool docked = [] {
+		std::string text;
+		if (!files::read(files::config_dir() / "changes-drawer.json", text)) return false;
+		const auto j = Json::parse(text);
+		return j && j->is_object() && (*j)["docked"].is_bool() && (*j)["docked"].as_bool();
+	}();
+	return docked;
+}
+
+// the AI section's share of the drawer's height (the rest is GIT CHANGES), kept with the pin
+float& changes_split() {
+	static float share = [] {
+		std::string text;
+		if (!files::read(files::config_dir() / "changes-drawer.json", text)) return 0.5f;
+		const auto j = Json::parse(text);
+		return j && j->is_object() && (*j)["split"].is_number() ? static_cast<float>((*j)["split"].as_number()) : 0.5f;
+	}();
+	return share;
+}
+
+void save_changes_drawer() {
+	Json j = Json::object({ { "docked", Json(changes_docked()) }, { "split", Json(static_cast<double>(changes_split())) } });
+	std::error_code error;
+	fs::create_directories(files::config_dir(), error);
+	files::write(files::config_dir() / "changes-drawer.json", j.dump());
+}
 
 // Changes settings shared by every session, kept in the config folder (claude/review.txt):
 // "Hide tests" (on by default) and "all" places at once (off: the selected place only)
@@ -149,6 +181,13 @@ std::string trim(std::string s) {
 
 AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	: app_(app), host_(std::move(host)), key_(record.key) {
+	// Esc closes the changes drawer wherever the keyboard is (the tree, the filter, the chat)
+	ModalPanel::add_escape_hook(this, [this] {
+		if (!drawer_open_ || changes_docked()) return false;
+		drawer_open_ = false;
+		apply_dock();
+		return true;
+	});
 	const fs::path cwd = record.cwd.empty() ? fs::path(record.repo) : fs::path(record.cwd);
 	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine);
 	session_->set_resume_id(record.claude_id);
@@ -206,6 +245,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 }
 
 AgentView::~AgentView() {
+	ModalPanel::remove_escape_hook(this);
 	*alive_ = false;
 	if (busy_reported_) power::set_busy(key_, false);
 	if (root_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(root_)) {
@@ -213,6 +253,10 @@ AgentView::~AgentView() {
 		Rwidget_set_destroy_callback(root_, nullptr, nullptr);
 		if (composer_ != R_INVALID_ID && Rwidget_is_valid(composer_)) Rwidget_set_event_callback(composer_, nullptr, nullptr);
 		Rwidget_destroy(root_);
+	}
+	// the drawer lives over the window, not in the tab (the panel in it goes with it)
+	for (Rid w : { drawer_, backdrop_ }) {
+		if (w != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(w)) Rwidget_destroy(w);
 	}
 	if (menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	if (ai_menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(ai_menu_)) Rwidget_destroy(ai_menu_);
@@ -288,6 +332,45 @@ void AgentView::build() {
 	// who answers: the session's teammate (Maestro also for plain Claude)
 	chat_->live = [this] { return live_rows_; };
 	chat_->on_open_task = [this](const std::string& key) { open_task(key); };
+	chat_->on_stop_task = [this](const std::string& key) { stop_task(key); };
+	chat_->on_press = [this] { close_changes(); };
+	// a background task's line: a small menu (open it, stop it, copy its id)
+	chat_->on_task_menu = [this](const std::string& key) {
+		const Activity& a = session_->conversation().activity();
+		const SideTask* t = nullptr;
+		for (const SideTask& x : a.tasks()) {
+			if (!key.empty() && (x.tool_use_id == key || x.task_id == key)) t = &x;
+		}
+		if (task_menu_ != R_INVALID_ID && Rwidget_is_valid(task_menu_)) Rwidget_destroy(task_menu_);
+		task_menu_ = Rwidget_create(R_WIDGET_MENU);
+		task_menu_key_ = key;
+		task_menu_id_ = t ? (t->task_id.empty() ? t->tool_use_id : t->task_id) : key;
+		auto add = [this](const char* text, uintptr_t what, bool enabled) {
+			const Rid item = Rmenu_add_item(task_menu_, text);
+			Rwidget_set_user_handle(item, reinterpret_cast<void*>(what));
+			Rwidget_set_enabled(item, enabled ? R_TRUE : R_FALSE);
+			Rmenu_item_set_clicked_callback(item, [](Rid it, void* u) {
+				auto* self = static_cast<AgentView*>(u);
+				const auto what = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(it));
+				const std::string k = self->task_menu_key_, id = self->task_menu_id_;
+				post_ui([self, what, k, id] {
+					if (what == 1) self->open_task(k);
+					else if (what == 2) self->stop_task(k);
+					else if (what == 3) {
+						Rclipboard_set_text(id.c_str());
+						self->app_.status("Task id copied: {}", id);
+					}
+				});
+			}, this);
+		};
+		add(t && t->kind == SideTask::Kind::Agent ? "Open the Agent" : "Open Its Output", 1, true);
+		add("\xE2\x9C\x95  Stop This Task", 2, t && t->state == SideTask::State::Running);
+		Rmenu_add_separator(task_menu_);
+		add("Copy Task Id", 3, true);
+		float mx = 0, my = 0;
+		Rwindow_get_mouse_position(app_.window(), &mx, &my);
+		Rmenu_open(task_menu_, app_.window(), mx, my);
+	};
 	chat_->on_stall = [this](const std::string& what) {
 		post_ui([this, alive = std::weak_ptr<bool>(alive_), what] {
 			if (const auto a = alive.lock(); !a || !*a) return;
@@ -303,7 +386,31 @@ void AgentView::build() {
 		}
 		return app_.ci().card(key);
 	};
-	chat_->on_pipeline = [this](const std::string& key, const std::string& what) { app_.ci().card_action(key, what); };
+	chat_->on_pipeline = [this](const std::string& key, const std::string& what) {
+		if (what != "menu") {
+			app_.ci().card_action(key, what);
+			return;
+		}
+		// the card's ⋯: stop watching it, mute its repository, dismiss it
+		if (card_menu_ != R_INVALID_ID && Rwidget_is_valid(card_menu_)) Rwidget_destroy(card_menu_);
+		card_menu_ = Rwidget_create(R_WIDGET_MENU);
+		card_menu_key_ = key;
+		const std::pair<const char*, const char*> items[] = { { "Stop Watching This Pipeline", "unwatch" },
+			{ "Mute Pipelines of This Repository", "mute" }, { "Dismiss", "dismiss" } };
+		for (const auto& [text, act] : items) {
+			const Rid item = Rmenu_add_item(card_menu_, text);
+			Rwidget_set_user_handle(item, const_cast<char*>(act));
+			Rmenu_item_set_clicked_callback(item, [](Rid it, void* u) {
+				auto* self = static_cast<AgentView*>(u);
+				const std::string act = static_cast<const char*>(Rwidget_get_user_handle(it));
+				const std::string key = self->card_menu_key_;
+				post_ui([self, key, act] { self->app_.ci().card_action(key, act); });
+			}, this);
+		}
+		float mx = 0, my = 0;
+		Rwindow_get_mouse_position(app_.window(), &mx, &my);
+		Rmenu_open(card_menu_, app_.window(), mx, my);
+	};
 	{
 		std::weak_ptr<bool> alive = alive_;
 		app_.ci().on_cards([this, alive] {
@@ -424,7 +531,47 @@ void AgentView::build() {
 	bind("agent.ai.toggle", kAiToggle);
 	bind("agent.git.toggle", kGitToggle);
 	bind("agent.ai.diff_all", kAiDiffAll);
+	// the changes: badges in the header, the panel docked or in a drawer (Mod+Alt+K)
+	bind("agent.badge.ai", kBadge);
+	bind("agent.badge.git", kBadge);
+	bind("agent.side.pin", kSidePin);
+	bind("agent.side.close", kSideClose);
+	badge_ai_ = find_widget(root_, "agent.badge.ai");
+	badge_git_ = find_widget(root_, "agent.badge.git");
+	badge_dot_ = find_widget(root_, "agent.badge.dot");
+	side_ = find_widget(root_, "agent.side");
+	split_ = find_widget(root_, "agent.split");
+	bind("agent.side.refresh", kRefresh);
+	bind("agent.side.done", kSideClose);
+	{
+		// the drawer over the whole window (the toolbar and the status bar too): a dimmed, blurred
+		// backdrop (a click on it closes) and the sheet at the right edge
+		const Rid layer = app_.widget("window.overlay");
+		static const char kBackdrop[] = R"(<Border Class="drawer-backdrop" Visibility="Collapsed"/>)";
+		static const char kDrawer[] = R"(<Border Class="inspector" Visibility="Collapsed" Slot.HAlign="Right" Slot.VAlign="Fill"/>)";
+		backdrop_ = Rwidget_create_from_xml(kBackdrop, sizeof(kBackdrop) - 1);
+		drawer_ = Rwidget_create_from_xml(kDrawer, sizeof(kDrawer) - 1);
+		if (layer != R_INVALID_ID && backdrop_ != R_INVALID_ID && drawer_ != R_INVALID_ID) {
+			Rwidget_add_child(layer, backdrop_);
+			Rwidget_add_child(layer, drawer_);
+			Rwidget_set_hit_testable(backdrop_, R_TRUE);
+			Rwidget_set_event_callback(backdrop_, [](Rid, const REvent* e, void* u) -> int {
+				if (e->type != R_EVENT_MOUSE_DOWN) return R_FALSE;
+				static_cast<AgentView*>(u)->close_changes();
+				return R_TRUE;
+			}, this);
+		}
+	}
+	side_pin_ = find_widget(root_, "agent.side.pin");
+	{
+		// after the constructor found every widget of the panel in the tab: then it may move to the drawer
+		std::weak_ptr<bool> alive = alive_;
+		post_ui([this, alive] {
+			if (const auto a = alive.lock(); a && *a) apply_dock();
+		});
+	}
 	ai_files_ = find_widget(root_, "agent.ai.files");
+	setup_trees();
 	ai_count_ = find_widget(root_, "agent.ai.count");
 	ai_stats_ = find_widget(root_, "agent.ai.stats");
 	changes_filter_ = find_widget(root_, "agent.changes.filter");
@@ -804,6 +951,12 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 		self->send();
 		return R_TRUE;
 	}
+	// Esc closes the changes drawer first
+	if (event->key == R_KEY_ESCAPE && self->drawer_open_ && !changes_docked()) {
+		self->drawer_open_ = false;
+		self->apply_dock();
+		return R_TRUE;
+	}
 	if (event->key == R_KEY_ESCAPE && (self->session_->state() == AgentSession::State::Working || self->session_->state() == AgentSession::State::Waiting)) {
 		self->session_->interrupt();
 		return R_TRUE;
@@ -862,6 +1015,7 @@ void AgentView::update_header() {
 	if (model.empty()) model = session_->conversation().info().model;
 	set_text(model_button_, (model.empty() ? std::string("Default model") : model) + "  ▾");
 	set_text(mode_button_, mode_label(session_->permission_mode()) + "  ▾");
+	set_class(mode_button_, "warn", session_->permission_mode() == "bypassPermissions");
 	const bool busy = state == AgentSession::State::Working || state == AgentSession::State::Waiting;
 	set_visible(stop_button_, busy);
 }
@@ -933,7 +1087,10 @@ void AgentView::on_clicked(Rid, void* user_data) {
 			self->update_files();
 		}
 		break;
-	case kDiffAll: self->show_all_diffs(); break;
+	case kDiffAll:
+		self->show_all_diffs();
+		self->close_changes(); // what opens takes the place of the drawer
+		break;
 	case kDiagnose: self->diagnose_changes(); break;
 	case kAiGroupToggle: {
 		const std::string root = b->path;
@@ -966,7 +1123,27 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		save_review_settings();
 		post_ui([self] { self->update_sections(); });
 		break;
-	case kAiDiffAll: self->show_ai_all(); break;
+	case kAiDiffAll:
+		self->show_ai_all();
+		self->close_changes();
+		break;
+	case kBadge: self->toggle_changes(); break;
+	case kSidePin: {
+		changes_docked() = !changes_docked();
+		save_changes_drawer();
+		self->drawer_open_ = false;
+		self->apply_dock();
+		break;
+	}
+	case kSideClose:
+		if (changes_docked()) {
+			// docked: closing unpins it (back to the drawer, closed)
+			changes_docked() = false;
+			save_changes_drawer();
+		}
+		self->drawer_open_ = false;
+		self->apply_dock();
+		break;
 	case kTasksToggle:
 		self->tasks_open_ = !(self->tasks_open_ || self->tasks_auto_);
 		self->tasks_toggled_ = true;
@@ -1435,12 +1612,14 @@ void AgentView::keep_group(size_t index) {
 void AgentView::update_files() {
 	if (!valid() || files_ == R_INVALID_ID) return;
 	Rwidget_clear_children(files_);
+	git_group_rows_ = R_INVALID_ID;
 	file_bindings_.clear();
 	const SessionRecord* r = host_.record(key_);
 	int reviewed = 0, added = 0, removed = 0, by_claude = 0;
 	size_t total = 0;
-	constexpr size_t kMaxRows = 300; // a widget row each: past that, the counts and "Diff all"
 	size_t shown = 0;
+	std::vector<ChangesTree::Group> git_tree_groups;
+	std::vector<ChangesTree::File> git_tree_files;
 	// every group has its header: its branch names it (a lone own repository too)
 	const bool headers = !groups_.empty();
 	auto bind_button = [this](Rid row, const char* name, int what, size_t group, const std::string& path) {
@@ -1520,42 +1699,16 @@ void AgentView::update_files() {
 						return w;
 					});
 			}
-			const auto [g_reviewed, g_total] = reviewed_of(gi);
-			const std::string xml = std::format(
-				// line 1 the branch (the whole width), line 2 where it is, line 3 counts and actions
-				R"(<VBox Spacing="0" Slot.Padding="2,8,2,2">
-					<HBox Spacing="4">
-						<Button Name="toggle" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Class="section">{} {}</Label></Button>
-						<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{}"><Label Class="t-cyan" FontSize="9">principal</Label></Border>
-					</HBox>
-					<Label Class="dim" FontSize="10" Slot.Padding="22,0,8,0">{}</Label>
-					<HBox Spacing="2" Slot.Padding="22,0,0,0">
-						<Label Class="dim" FontSize="10" Slot.VAlign="Center">{}</Label>
-						<Label Class="dim" FontSize="10" Slot.VAlign="Center" Slot.Padding="6,0,0,0">{}</Label>
-						<Spacer Slot.Fill="1"/>
-						<Button Name="link" Style="Flat" Tooltip="Keep in Workspace: a folder of the explorer, search and quick open" Visibility="{}">Keep</Button>
-						<Button Name="diff" Style="Flat" Tooltip="Diff of this group" Visibility="{}">Δ</Button>
-						<Button Name="review" Style="Flat" Tooltip="Mark this group reviewed">✓</Button>
-						<Button Name="revert" Style="Flat" Tooltip="Revert this group to how it was when the session started" Visibility="{}">↺</Button>
-					</HBox>
-				</VBox>)",
-				xml_escape(tip), collapsed ? "▸" : "▾", xml_escape(label.title), !outside && label.main_checkout ? "Visible" : "Collapsed",
-				xml_escape(shorten(label.detail, 60)),
-				outside ? std::format("{} file{}", g.files.size(), g.files.size() == 1 ? "" : "s") : std::format("+{} −{}", g_added, g_removed),
-				std::format("{}/{} reviewed", g_reviewed, g_total),
-				linkable ? "Visible" : "Collapsed", outside ? "Collapsed" : "Visible", outside || g.files.empty() ? "Collapsed" : "Visible");
-			if (const Rid header = Rwidget_create_from_xml(xml.c_str(), xml.size()); header != R_INVALID_ID) {
-				Rwidget_add_child(files_, header);
-				bind_button(header, "toggle", kGroupToggle, gi, {});
-				bind_button(header, "link", kGroupLink, gi, {});
-				bind_button(header, "diff", kGroupDiff, gi, {});
-				bind_button(header, "review", kGroupReview, gi, {});
-				bind_button(header, "revert", kGroupRevert, gi, {});
-			}
-			if (!g.error.empty() && !outside) {
-				const std::string err = std::format(R"(<Label Class="dim" FontSize="10" Slot.Padding="10,0">{}</Label>)", xml_escape(shorten(g.error, 120)));
-				if (const Rid label = Rwidget_create_from_xml(err.c_str(), err.size()); label != R_INVALID_ID) Rwidget_add_child(files_, label);
-			}
+			// the tree's top row for the place: its branch, where it is (an error after it)
+			std::string detail = label.detail;
+			if (!g.error.empty() && !outside) detail += " \xC2\xB7 " + shorten(g.error, 60);
+			if (label.main_checkout && !outside) detail += " \xC2\xB7 principal";
+			(void)tip;
+			(void)linkable;
+			(void)collapsed;
+			git_tree_groups.push_back({ std::to_string(gi), label.title, detail, static_cast<int>(gi) });
+		} else {
+			git_tree_groups.push_back({ std::to_string(gi), g.root.empty() ? std::string("Outside git") : fs::path(g.root).filename().string(), {}, static_cast<int>(gi) });
 		}
 		for (const ReviewFile& f : g.files) {
 			if (hidden(f)) {
@@ -1568,49 +1721,30 @@ void AgentView::update_files() {
 			added += std::max(0, f.added);
 			removed += std::max(0, f.removed);
 			by_claude += f.claude_edits > 0 ? 1 : 0;
-			if (collapsed || ++shown > kMaxRows) continue;
-			const bool outside = g.root.empty();
-			const char letter = outside ? '~' : f.status == '?' ? 'U' : f.status;
-			const char* color = outside ? "t-cyan" : f.status == 'A' || f.status == '?' ? "t-emerald" : f.status == 'D' ? "t-red" : "t-amber";
-			const std::string name = fs::path(f.path).filename().string();
-			const std::string counts = outside ? std::string() : f.added < 0 ? std::string("bin") : std::format("+{}", f.added);
-			const std::string tip = outside ? f.path + "\nclick: open (outside git: no diff)" : f.path + "\nclick: diff since the session started";
-			const std::string xml = std::format(
-				R"(<HBox Spacing="4" Slot.Padding="{},1,4,1">
-					<Checkbox Name="reviewed" Checked="{}" Slot.VAlign="Center" Tooltip="Reviewed"/>
-					<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="12">{}</Label>
-					<Button Name="open" Style="Flat" Slot.Fill="1" Tooltip="{}"><Label Opacity="{}">{}</Label></Button>
-					<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">{}</Label>
-					<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
-					<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
-					<Button Name="revert" Style="Flat" Tooltip="Revert this file to how it was when the session started" Visibility="{}">↺</Button>
-				</HBox>)",
-				headers ? 12 : 4, done ? "true" : "false", color, letter, xml_escape(tip), done ? "0.5" : "1",
-				xml_escape(shorten(name, 26)), f.claude_edits ? std::format("✦{}", f.claude_edits) : "", counts,
-				f.removed > 0 ? std::format("−{}", f.removed) : "", outside ? "Collapsed" : "Visible");
-			const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
-			if (row == R_INVALID_ID) continue;
-			Rwidget_add_child(files_, row);
-			bind_button(row, "open", kFileDiff, gi, f.path);
-			bind_button(row, "revert", kFileRevert, gi, f.path);
-			Binding* reviewed_binding = &file_bindings_.emplace_back(Binding{ this, -1, review_key(g, f), gi });
-			Rcheckbox_set_changed_callback(Rwidget_find(row, "reviewed"), [](Rid, int checked, void* user_data) {
-				auto* b = static_cast<Binding*>(user_data);
-				AgentView* self = b->self;
-				if (SessionRecord* rec = self->host_.record(self->key_)) {
-					if (checked) rec->reviewed.insert(b->path);
-					else rec->reviewed.erase(b->path);
-					if (self->host_.changed) self->host_.changed(self->key_);
-				}
-				post_ui([self] { self->update_files(); });
-			}, reviewed_binding);
+			++shown;
+			ChangesTree::File tf;
+			tf.group = std::to_string(gi);
+			tf.rel = f.path.starts_with('/') ? f.path.substr(1) : f.path;
+			tf.id = review_key(g, f);
+			tf.added = f.added;
+			tf.removed = f.removed;
+			tf.state = g.root.empty() ? '?' : f.status == '?' ? 'U' : f.status;
+			tf.reviewed = done;
+			git_tree_files.push_back(std::move(tf));
 		}
 	}
-	if (shown > kMaxRows) {
-		const std::string more = std::format(R"(<Label Class="dim" Slot.Padding="8,4">… and {} more (Diff all shows every one)</Label>)", shown - kMaxRows);
-		if (const Rid label = Rwidget_create_from_xml(more.c_str(), more.size()); label != R_INVALID_ID) Rwidget_add_child(files_, label);
+	if (git_tree_) git_tree_->set(std::move(git_tree_groups), std::move(git_tree_files));
+	update_sections();
+	{
+		// the caption: where (the session's project · its branch), the title says what
+		std::string where = session_->cwd().filename().string(), branch;
+		for (const ChangeGroup& g : groups_)
+			if (g.own && !g.branch.empty()) branch = g.branch;
+		if (branch.empty() && !groups_.empty()) branch = groups_.front().branch;
+		set_text(Rwidget_find(side_, "agent.side.caption"), branch.empty() ? where : where + " \xC2\xB7 " + branch);
 	}
 	set_text(files_count_, std::to_string(total));
+	set_badge(badge_git_, "\xC2\xB1 ", total, git_badge_n_);
 	// a place with merge conflicts: a banner on top, to the resolver
 	int conflicts = 0;
 	conflicts_root_.clear();
@@ -1980,6 +2114,152 @@ void AgentView::rebuild_plan() {
 	}
 }
 
+// One background task stops (its ✕ in a live bubble, "Stop this task"): Claude Code's stop_task
+// control request with its task id; an engine without it is asked in words. A subagent asks first.
+// The changes: the right pane of the splitter when pinned, else in the drawer over the chat
+// (shown while drawer_open_). The panel itself moves between the two.
+void AgentView::apply_dock() {
+	if (side_ == R_INVALID_ID || split_ == R_INVALID_ID || drawer_ == R_INVALID_ID) return;
+	const bool docked = changes_docked();
+	const Rid parent = Rwidget_get_parent(side_);
+	if (docked && parent != split_) {
+		Rwidget_remove_child(parent, side_);
+		Rwidget_add_child(split_, side_);
+		Rslot_set_fill(side_, 1.0f);
+	} else if (!docked && parent != drawer_) {
+		Rwidget_remove_child(parent, side_);
+		Rwidget_add_child(drawer_, side_);
+	}
+	const bool open = !docked && drawer_open_;
+	if (open) {
+		// ~38% of the window (420..760), the whole height; in front of the rest of the overlay
+		int ww = 0, wh = 0;
+		Rwindow_get_size(app_.window(), &ww, &wh);
+		const float w = std::clamp(static_cast<float>(ww) * 0.38f, 420.0f, std::max(420.0f, std::min(760.0f, static_cast<float>(ww) - 120.0f)));
+		Rwidget_set_size(drawer_, w, static_cast<float>(wh));
+		const Rid layer = Rwidget_get_parent(drawer_);
+		if (layer != R_INVALID_ID) {
+			Rwidget_remove_child(layer, backdrop_);
+			Rwidget_remove_child(layer, drawer_);
+			Rwidget_add_child(layer, backdrop_);
+			Rwidget_add_child(layer, drawer_);
+		}
+	}
+	set_visible(backdrop_, open);
+	set_visible(drawer_, open);
+	if (open) {
+		std::weak_ptr<bool> alive = alive_;
+		post_ui([this, alive] {
+			if (const auto a = alive.lock(); a && *a) update_sections();
+		});
+	}
+	{
+		// the title: what is in it
+		const size_t ai = ai_badge_n_ == static_cast<size_t>(-1) ? 0 : ai_badge_n_;
+		const size_t git = git_badge_n_ == static_cast<size_t>(-1) ? 0 : git_badge_n_;
+		(void)ai;
+		(void)git;
+	}
+	set_class(side_pin_, "active", docked);
+	set_class(badge_ai_, "active", docked || drawer_open_);
+	set_class(badge_git_, "active", docked || drawer_open_);
+	update_inspector(false);
+}
+
+// the divider between the two sections, as the user left it (only when both are open)
+void AgentView::remember_split() {
+	if (!ai_open() || !git_open() || side_ == R_INVALID_ID) return;
+	float x = 0, y = 0, w = 0, ah = 0, gh = 0;
+	Rwidget_get_rect(Rwidget_find(side_, "agent.ai.pane"), &x, &y, &w, &ah);
+	Rwidget_get_rect(Rwidget_find(side_, "agent.git.pane"), &x, &y, &w, &gh);
+	if (ah + gh < 100.0f) return;
+	const float share = ah / (ah + gh);
+	if (std::fabs(share - changes_split()) < 0.01f) return;
+	changes_split() = share;
+	save_changes_drawer();
+}
+
+void AgentView::toggle_changes() {
+	if (drawer_open_) remember_split();
+	if (changes_docked()) return; // docked: always shown
+	drawer_open_ = !drawer_open_;
+	apply_dock();
+	if (drawer_open_ && changes_filter_ != R_INVALID_ID) Rwidget_focus(changes_filter_);
+}
+
+void AgentView::close_changes() {
+	if (!drawer_open_ || changes_docked()) return;
+	remember_split();
+	drawer_open_ = false;
+	apply_dock();
+}
+
+// a badge's number; it lights up for a moment when it grows (no animation that keeps running)
+void AgentView::set_badge(Rid badge, const char* prefix, size_t n, size_t& last) {
+	set_text(badge, std::format("{}{}", prefix, n));
+	const bool grew = n > last && last != static_cast<size_t>(-1);
+	last = n;
+	{
+		const size_t ai = ai_badge_n_ == static_cast<size_t>(-1) ? 0 : ai_badge_n_;
+		const size_t git = git_badge_n_ == static_cast<size_t>(-1) ? 0 : git_badge_n_;
+		(void)ai;
+		(void)git;
+	}
+	update_inspector(grew);
+	if (grew) {
+		set_class(badge, "chip-amber", true);
+		badge_flash_.start(0.9, false, [this, badge] {
+			if (Rwidget_is_valid(badge)) set_class(badge, "chip-amber", false);
+		});
+	}
+}
+
+// the toolbar's inspector button: the session in front's count (AI + git) and review dot; it lights
+// up for a moment when the count grows (no animation that keeps running)
+void AgentView::update_inspector(bool grew) {
+	if (app_.claude().focus_view() != this) return;
+	const size_t ai = ai_badge_n_ == static_cast<size_t>(-1) ? 0 : ai_badge_n_;
+	const size_t git = git_badge_n_ == static_cast<size_t>(-1) ? 0 : git_badge_n_;
+	const Rid box = app_.widget("header.inspector.badge");
+	set_text(app_.widget("header.inspector.count"), std::format("{}", ai + git));
+	set_visible(box, ai + git > 0);
+	set_visible(app_.widget("header.inspector.dot"), host_.review_marks && !host_.review_marks(key_).empty());
+	set_class(app_.widget("header.inspector"), "active", changes_docked() || drawer_open_);
+	if (grew) {
+		set_class(box, "chip-amber", true);
+		inspector_flash_.start(0.9, false, [box] {
+			if (Rwidget_is_valid(box)) set_class(box, "chip-amber", false);
+		});
+	}
+}
+
+void AgentView::stop_task(const std::string& key) {
+	const Activity& a = session_->conversation().activity();
+	const SideTask* t = nullptr;
+	for (const SideTask& x : a.tasks()) {
+		if (!key.empty() && (x.tool_use_id == key || x.task_id == key)) t = &x;
+	}
+	if (!t || t->state != SideTask::State::Running) return;
+	const std::string what = !t->description.empty() ? t->description : !t->command.empty() ? t->command : t->task_id;
+	if (t->kind == SideTask::Kind::Agent &&
+		!confirm(app_.window(), "Stop the agent", std::format("Stop \"{}\"? Its work so far stays; it does not finish.", shorten(what, 80))))
+		return;
+	const std::string mark = t->tool_use_id.empty() ? t->task_id : t->tool_use_id;
+	stopping_[mark] = Activity::now();
+	if (session_->can_stop_task() && !t->task_id.empty()) {
+		session_->stop_task(t->task_id);
+	} else {
+		// no control request (another engine, an id not known yet): the model stops it with its own tool
+		const std::string id = t->task_id.empty() ? t->tool_use_id : t->task_id;
+		session_->send(std::format("Stop the background task {} (\"{}\") now with your task-stopping tool (TaskStop / KillShell), "
+								   "then go on without it.",
+						   id, shorten(what, 80)),
+			{});
+		session_->conversation().add_notice(std::format("\xE2\x8F\xB9 stop requested: {}", shorten(what, 80)));
+	}
+	update_activity();
+}
+
 void AgentView::open_task(const std::string& id) {
 	const Activity& a = session_->conversation().activity();
 	const SideTask* task = nullptr;
@@ -2033,11 +2313,14 @@ void AgentView::show_diff(size_t group, const std::string& path) {
 		const ProcessResult diff = untracked ? Process::run({ "git", "diff", "--no-color", "--no-index", "--", "/dev/null", path }, root)
 											 : Process::run({ "git", "diff", "--no-color", from, "--", path }, root);
 		auto text = std::make_shared<std::string>(diff.out);
-		post_ui([this, alive, text, key, title, root] {
+		post_ui([this, alive, text, key, title, root, path] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (text->empty()) {
-				app_.status("No difference any more.");
+				// no difference any more: open the file itself
+				const fs::path file = root / fs::path(path);
+				if (fs::exists(file)) app_.docs().open(file);
+				app_.status("No difference any more: opened the file.");
 				return;
 			}
 			std::weak_ptr<bool> still = alive_;
@@ -2405,6 +2688,25 @@ void AgentView::update_sections() {
 	set_visible(git_body_, git_open());
 	set_text(ai_toggle_label_, ai_open() ? "▾ AI CHANGES" : "▸ AI CHANGES");
 	set_text(git_toggle_label_, git_open() ? "▾ GIT CHANGES" : "▸ GIT CHANGES");
+	// each section its share of the height (the divider drags; kept in changes-drawer.json); a closed
+	// one only its header, the other gets the room
+	const Rid ai_pane = Rwidget_find(side_, "agent.ai.pane"), git_pane = Rwidget_find(side_, "agent.git.pane");
+	const float share = std::clamp(changes_split(), 0.1f, 0.9f);
+	// an empty section keeps only its summary line: no blank box taking half the height
+	const bool ai_full = ai_open() && ai_tree_ && !ai_tree_->empty();
+	const bool git_full = git_open() && git_tree_ && !git_tree_->empty();
+	set_visible(Rwidget_find(side_, "agent.ai.treebox"), ai_full);
+	set_visible(Rwidget_find(side_, "agent.git.treebox"), git_full);
+	// (the splitter's weights are shares of its height: a small pane gets the weight of its own
+	// height, its header and summary, the other the rest)
+	float sx = 0, sy = 0, sw = 0, sh = 0;
+	Rwidget_get_rect(Rwidget_find(side_, "agent.side.split"), &sx, &sy, &sw, &sh);
+	auto small = [&](bool open) {
+		const float want = open ? 112.0f : 40.0f;
+		return sh > want * 2.0f ? 10.0f * want / (sh - want) : 2.0f;
+	};
+	Rslot_set_fill(ai_pane, !ai_full ? small(ai_open()) : git_full ? share * 10.0f : 10.0f);
+	Rslot_set_fill(git_pane, !git_full ? small(git_open()) : ai_full ? (1.0f - share) * 10.0f : 10.0f);
 }
 
 // The path inside root ("src/main.go"), or empty when path is not below root. Lexical first (with
@@ -2429,9 +2731,9 @@ static std::string path_in(const fs::path& path, const fs::path& root) {
 void AgentView::update_ai() {
 	if (!valid() || ai_files_ == R_INVALID_ID) return;
 	Rwidget_clear_children(ai_files_);
+	ai_group_rows_ = R_INVALID_ID;
 	ai_bindings_.clear();
 	int added = 0, removed = 0, changed = 0, back = 0, unknown = 0;
-	constexpr size_t kMaxRows = 300;
 	size_t shown = 0;
 	// Claude's review requests (mark_for_review) on top, flagged, with its note; then the rest
 	const auto marks = host_.review_marks ? host_.review_marks(key_) : std::vector<std::pair<std::string, std::string>>{};
@@ -2491,79 +2793,46 @@ void AgentView::update_ai() {
 		gs.removed += r.removed;
 		if (r.state != 'R' && r.state != ' ') ++gs.files;
 	}
-	std::string current_group = "\x01";
+	// the tree: a top row per place, the files under their folders (virtualized: every file, no cap)
+	std::vector<ChangesTree::Group> tree_groups;
+	std::vector<ChangesTree::File> tree_files;
+	std::set<std::string> seen_groups;
 	for (const size_t oi : sorted) {
 		const auto& [r, note] = order[oi];
 		if (!matches_filter(r.shown.empty() ? r.path : r.shown)) continue; // the path as shown: not the folders above the project
 		const std::string& gkey = row_key[oi];
-		if (gkey != current_group) {
-			current_group = gkey;
-			add_ai_group_header(gkey, sums[gkey].added, sums[gkey].removed, sums[gkey].files);
+		if (seen_groups.insert(gkey).second) {
+			const auto [title, detail] = ai_group_label(gkey);
+			tree_groups.push_back({ gkey, title, detail, 0 });
 		}
-		const bool folded = ai_collapsed_.count(gkey) > 0;
 		if (r.state == 'R') ++back;
 		else if (r.state != ' ') ++changed;
 		if (r.state == '?') ++unknown;
 		added += r.added;
 		removed += r.removed;
-		if (folded || ++shown > kMaxRows) continue;
-		// the path inside its repository (the group's header names the repository)
+		++shown;
+		// the path inside its repository (the group's row names the repository)
 		const std::string in_repo = gkey.empty() ? std::string() : path_in(fs::path(r.path), fs::path(gkey));
-		const fs::path p(in_repo.empty() ? r.shown : in_repo);
-		const std::string name = p.filename().string();
-		const std::string dir = p.has_parent_path() ? p.parent_path().generic_string() : std::string();
-		const char* color = r.state == 'A' ? "t-emerald" : r.state == 'D' ? "t-red" : r.state == 'R' ? "dim" : r.state == '?' ? "t-violet" : "t-amber";
-		const char* what = r.state == 'A' ? "created by Claude"
-			: r.state == 'D'               ? "deleted since Claude changed it"
-			: r.state == 'R'               ? "on disk as before the session (reverted, another branch): click shows Claude's steps"
-			: r.state == '?'               ? "changed outside Claude since: only Claude's own steps can be shown"
-										   : "changed by Claude";
-		std::string tip = std::format("{}\n{} · {} step{}\nclick: diff since the session started · right click: more", r.path, what, r.edits,
-			r.edits == 1 ? "" : "s");
-		if (note) tip = std::format("Claude asks you to review it: {}\n\n{}", *note, tip);
-		// a flagged row: the note in place of the folder
-		const std::string xml = std::format(
-			R"(<HBox Spacing="4" Slot.Padding="4,1,4,1">
-				<Button Name="open" Style="Flat" Slot.Fill="1" Tooltip="{}"><HBox Spacing="6">
-					<Label Class="{}" FontSize="11" Slot.VAlign="Center" MinWidth="12">{}</Label>
-					<VBox Spacing="0" Slot.Fill="1" Opacity="{}">
-						<Label>{}</Label>
-						<Label Class="{}" FontSize="10" Visibility="{}">{}</Label>
-					</VBox>
-					<Label Class="t-violet" FontSize="10" Slot.VAlign="Center">✦{}</Label>
-					<Label Class="t-emerald" FontSize="10" Slot.VAlign="Center">{}</Label>
-					<Label Class="t-red" FontSize="10" Slot.VAlign="Center">{}</Label>
-				</HBox></Button>
-				<Button Name="reviewed" Style="Flat" Tooltip="Reviewed: the flag goes" Visibility="{}">✓</Button>
-				<Button Name="revert" Style="Flat" Tooltip="Back to how it was when the session started" Visibility="{}">↺</Button>
-			</HBox>)",
-			xml_escape(tip), note ? "t-amber" : color, note ? std::string("\xE2\x9A\x91") : std::string(1, r.state == '?' ? '~' : r.state == 'R' ? '=' : r.state),
-			r.state == 'R' ? "0.5" : "1", xml_escape(shorten(name, 30)), note ? "t-amber" : "dim",
-			note || !dir.empty() ? "Visible" : "Collapsed", xml_escape(note ? shorten(*note, 60) : shorten(dir, 40)), r.edits, r.added > 0 ? std::format("+{}", r.added) : std::string(),
-			r.removed > 0 ? std::format("−{}", r.removed) : std::string(), note ? "Visible" : "Collapsed",
-			r.state == 'R' || r.state == '?' || r.state == ' ' ? "Collapsed" : "Visible");
-		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
-		if (row == R_INVALID_ID) continue;
-		Rwidget_add_child(ai_files_, row);
-		if (const Rid open = Rwidget_find(row, "open"); open != R_INVALID_ID) {
-			ai_bindings_.push_back({ this, kAiDiff, r.path, 0 });
-			Rbutton_set_clicked_callback(open, &AgentView::on_clicked, &ai_bindings_.back());
-			Rwidget_set_event_callback(open, &AgentView::on_ai_row_event, &ai_bindings_.back());
-		}
-		if (const Rid done = Rwidget_find(row, "reviewed"); done != R_INVALID_ID && note) {
-			ai_bindings_.push_back({ this, kAiReviewed, r.path, 0 });
-			Rbutton_set_clicked_callback(done, &AgentView::on_clicked, &ai_bindings_.back());
-		}
-		if (const Rid revert = Rwidget_find(row, "revert"); revert != R_INVALID_ID) {
-			ai_bindings_.push_back({ this, kAiRevert, r.path, 0 });
-			Rbutton_set_clicked_callback(revert, &AgentView::on_clicked, &ai_bindings_.back());
-		}
+		ChangesTree::File f;
+		f.group = gkey;
+		f.rel = fs::path(in_repo.empty() ? r.shown : in_repo).generic_string();
+		f.id = r.path;
+		f.added = r.added;
+		f.removed = r.removed;
+		f.state = r.state == ' ' ? 'M' : r.state;
+		f.flagged = note != nullptr;
+		f.reviewed = r.state == 'R';
+		if (note) f.note = *note;
+		tree_files.push_back(std::move(f));
 	}
-	if (shown > kMaxRows) {
-		const std::string more = std::format(R"(<Label Class="dim" Slot.Padding="8,4">… and {} more (Diff all shows every one)</Label>)", shown - kMaxRows);
-		if (const Rid label = Rwidget_create_from_xml(more.c_str(), more.size()); label != R_INVALID_ID) Rwidget_add_child(ai_files_, label);
-	}
+	if (ai_tree_) ai_tree_->set(std::move(tree_groups), std::move(tree_files));
+	update_sections();
 	set_text(ai_count_, std::to_string(changed));
+	set_badge(badge_ai_, "\xE2\x9C\xA6 ", changed, ai_badge_n_);
+	{
+		// a dot when Claude asks for a review of some of them
+		set_visible(badge_dot_, host_.review_marks && !host_.review_marks(key_).empty());
+	}
 	std::string stats;
 	if (ai_rows_.empty()) stats = transcript_path().empty() ? "No change by Claude yet" : "Claude has not changed a file in this session";
 	else {
@@ -2670,14 +2939,158 @@ void AgentView::show_ai_diff(const std::string& path) {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (text->empty()) {
-				// never a click that does nothing: say why, and offer the file itself
-				app_.toast().show(Toast::Kind::Info, "No diff to show: the file is as it was when the session started, or its start is unknown.",
-					"Open file", [this, path] { app_.docs().open(fs::path(path)); });
+				// never a click that does nothing: open the file itself, and say why there is no diff
+				if (fs::exists(fs::path(path))) app_.docs().open(fs::path(path));
+				app_.toast().show(Toast::Kind::Info, "No diff to show: the file is as it was when the session started, or its start is unknown. Opened the file.");
 				return;
 			}
 			app_.git().diffs().show(key, title, *text, dir);
 		});
 	});
+}
+
+// a macOS inset group under a section title: a rounded container whose rows are split by hairlines
+Rid AgentView::new_group(Rid parent) {
+	static const char kXml[] = R"(<Border Class="group" Padding="0"><VBox Name="rows" Spacing="0"/></Border>)";
+	const Rid box = Rwidget_create_from_xml(kXml, sizeof(kXml) - 1);
+	if (box == R_INVALID_ID) return R_INVALID_ID;
+	Rwidget_add_child(parent, box);
+	return Rwidget_find(box, "rows");
+}
+
+// a row into the group (a hairline before it, but the first), else straight into `fallback`
+void AgentView::add_group_row(Rid group, Rid fallback, Rid row) {
+	if (group == R_INVALID_ID) {
+		Rwidget_add_child(fallback, row);
+		return;
+	}
+	if (Rwidget_get_child_count(group) > 0) {
+		static const char kLine[] = R"(<Separator Slot.Padding="48,0,0,0"/>)";
+		if (const Rid line = Rwidget_create_from_xml(kLine, sizeof(kLine) - 1); line != R_INVALID_ID) Rwidget_add_child(group, line);
+	}
+	Rwidget_add_child(group, row);
+}
+
+void AgentView::add_menu_item(Rid menu, const char* text, std::function<void()> action, bool enabled) {
+	const Rid item = Rmenu_add_item(menu, text);
+	menu_actions_.push_back(std::move(action));
+	Rwidget_set_user_handle(item, reinterpret_cast<void*>(menu_actions_.size() - 1));
+	Rwidget_set_enabled(item, enabled ? R_TRUE : R_FALSE);
+	Rmenu_item_set_clicked_callback(item, [](Rid it, void* u) {
+		auto* self = static_cast<AgentView*>(u);
+		const auto i = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(it));
+		if (i >= self->menu_actions_.size()) return;
+		auto action = self->menu_actions_[i];
+		post_ui([action] { action(); });
+	}, this);
+}
+
+// The two trees and what their rows do. Opening something (a diff, a file) closes the drawer;
+// selecting, reviewing and reverting keep it open.
+void AgentView::setup_trees() {
+	ai_tree_ = std::make_unique<ChangesTree>(app_, find_widget(root_, "agent.ai.tree"));
+	git_tree_ = std::make_unique<ChangesTree>(app_, find_widget(root_, "agent.git.tree"));
+	auto run = [this](int what, const std::string& path, size_t group) {
+		Binding b{ this, what, path, group };
+		on_clicked(R_INVALID_ID, &b);
+	};
+	auto gi_of = [](const ChangesTree::Target& t) { return t.g ? static_cast<size_t>(t.g->index) : static_cast<size_t>(0); };
+	// ---- AI CHANGES ----
+	ai_tree_->on_open = [this, run](const ChangesTree::Target& t) {
+		if (t.files.empty()) return;
+		run(kAiDiff, t.files.front()->id, 0);
+		close_changes();
+	};
+	ai_tree_->on_review = [this, run](const ChangesTree::Target& t, bool) {
+		for (const auto* f : t.files)
+			if (f->flagged) run(kAiReviewed, f->id, 0);
+	};
+	ai_tree_->on_menu = [this, run](const ChangesTree::Target& t, Rid menu) {
+		menu_actions_.clear();
+		if (t.kind == ChangesTree::Target::Kind::File && !t.files.empty()) {
+			const std::string path = t.files.front()->id;
+			add_menu_item(menu, "Diff Since the Session Started", [this, run, path] { run(kAiDiff, path, 0); close_changes(); });
+			add_menu_item(menu, "Open File", [this, path] { app_.docs().open(fs::path(path)); close_changes(); }, fs::exists(fs::path(path)));
+			if (t.files.front()->flagged) add_menu_item(menu, "Mark Reviewed (the flag goes)", [run, path] { run(kAiReviewed, path, 0); });
+			Rmenu_add_separator(menu);
+			add_menu_item(menu, "Revert to the Session's Start...", [run, path] { run(kAiRevert, path, 0); });
+			add_menu_item(menu, "Copy Path", [path] { Rclipboard_set_text(path.c_str()); });
+		} else {
+			const std::string root = t.group;
+			add_menu_item(menu, t.kind == ChangesTree::Target::Kind::Group ? "Diff of This Place" : "Diff of This Place (the folder's files in it)",
+				[this, root] { show_ai_all(root); close_changes(); });
+			std::vector<std::string> flagged;
+			for (const auto* f : t.files)
+				if (f->flagged) flagged.push_back(f->id);
+			add_menu_item(menu, "Mark Every Flag Reviewed", [run, flagged] { for (const auto& p : flagged) run(kAiReviewed, p, 0); }, !flagged.empty());
+		}
+	};
+	// ---- GIT CHANGES ----
+	git_tree_->on_open = [this, run, gi_of](const ChangesTree::Target& t) {
+		if (t.files.empty()) return;
+		const size_t gi = gi_of(t);
+		const std::string rel = t.files.front()->rel;
+		const std::string path = gi < groups_.size() && groups_[gi].root.empty() ? "/" + rel : rel;
+		run(kFileDiff, path, gi);
+		close_changes();
+	};
+	git_tree_->on_review = [this](const ChangesTree::Target& t, bool on) {
+		if (SessionRecord* rec = host_.record(key_)) {
+			for (const auto* f : t.files) {
+				if (on) rec->reviewed.insert(f->id);
+				else rec->reviewed.erase(f->id);
+			}
+			if (host_.changed) host_.changed(key_);
+		}
+		post_ui([this] { update_files(); });
+	};
+	git_tree_->on_menu = [this, run, gi_of](const ChangesTree::Target& t, Rid menu) {
+		menu_actions_.clear();
+		const size_t gi = gi_of(t);
+		const bool outside = gi < groups_.size() && groups_[gi].root.empty();
+		const bool all_done = std::all_of(t.files.begin(), t.files.end(), [](const ChangesTree::File* f) { return f->reviewed; });
+		auto review = [this, t, all_done] { git_tree_->on_review(t, !all_done); };
+		if (t.kind == ChangesTree::Target::Kind::File && !t.files.empty()) {
+			const std::string rel = t.files.front()->rel;
+			const std::string path = outside ? "/" + rel : rel;
+			add_menu_item(menu, "Diff", [this, run, path, gi] { run(kFileDiff, path, gi); close_changes(); }, !outside);
+			add_menu_item(menu, "Open File", [this, gi, path] {
+				const fs::path full = gi < groups_.size() && !groups_[gi].root.empty() ? groups_[gi].root / path : fs::path(path);
+				app_.docs().open(full);
+				close_changes();
+			});
+			add_menu_item(menu, all_done ? "Mark Not Reviewed" : "Mark Reviewed", review);
+			Rmenu_add_separator(menu);
+			add_menu_item(menu, "Revert to the Session's Start...", [run, path, gi] { run(kFileRevert, path, gi); }, !outside);
+		} else {
+			if (t.kind == ChangesTree::Target::Kind::Group) {
+				add_menu_item(menu, "Diff of This Place", [this, run, gi] { run(kGroupDiff, {}, gi); close_changes(); }, !outside);
+				add_menu_item(menu, all_done ? "Mark Not Reviewed" : "Mark Every File Reviewed", review);
+				add_menu_item(menu, "Keep in Workspace", [run, gi] { run(kGroupLink, {}, gi); }, !outside);
+				Rmenu_add_separator(menu);
+				add_menu_item(menu, "Revert This Place to the Session's Start...", [run, gi] { run(kGroupRevert, {}, gi); }, !outside);
+			} else {
+				add_menu_item(menu, "Diff of This Place", [this, run, gi] { run(kGroupDiff, {}, gi); close_changes(); }, !outside);
+				add_menu_item(menu, all_done ? "Mark Not Reviewed" : "Mark Every File Here Reviewed", review);
+			}
+		}
+	};
+}
+
+// the title and the second line of an AI CHANGES place: its branch, where it is
+std::pair<std::string, std::string> AgentView::ai_group_label(const std::string& root) const {
+	std::string title = "Outside git", detail = "files outside any repository";
+	for (const ChangeGroup& g : groups_) {
+		if (g.root.empty() || !files::same_path(g.root, fs::path(root))) continue;
+		const PlaceLabel label = place_label(g.branch, g.head, g.repo.empty() ? g.name : g.repo, g.worktree, g.base_label, 30);
+		title = label.title;
+		detail = label.detail;
+	}
+	if (!root.empty() && title == "Outside git") {
+		title = fs::path(root).filename().string();
+		detail = root;
+	}
+	return { title, detail };
 }
 
 void AgentView::add_ai_group_header(const std::string& root, int added, int removed, int files_count) {
@@ -2710,6 +3123,7 @@ void AgentView::add_ai_group_header(const std::string& root, int added, int remo
 	const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (row == R_INVALID_ID) return;
 	Rwidget_add_child(ai_files_, row);
+	ai_group_rows_ = folded ? R_INVALID_ID : new_group(ai_files_);
 	if (const Rid toggle = Rwidget_find(row, "toggle"); toggle != R_INVALID_ID) {
 		ai_bindings_.push_back({ this, kAiGroupToggle, root, 0 });
 		Rbutton_set_clicked_callback(toggle, &AgentView::on_clicked, &ai_bindings_.back());
@@ -2940,6 +3354,12 @@ void AgentView::update_presence(double now) {
 			sub.key = p.task;
 			sub.status = p.state == S::WaitingYou ? 4 : 1;
 			const SideTask* t = task_of(p.task);
+			// a running task with a task id can be stopped alone (Claude Code's stop_task; else asked of the model)
+			sub.stoppable = t && t->state == SideTask::State::Running && (!t->task_id.empty() || !t->tool_use_id.empty());
+			if (sub.stoppable) {
+				const auto st = stopping_.find(t->tool_use_id.empty() ? t->task_id : t->tool_use_id);
+				sub.stopping = st != stopping_.end() && now - st->second < 30.0;
+			}
 			// the pipeline it waits on: its card in the bubble (a task that only says so, "Wait for the
 			// pipeline", is linked by its words: the newest pipeline watched in the session's repository)
 			if (t && !t->tool_use_id.empty() && !app_.ci().linked(t->tool_use_id) && link_asked_.insert(t->tool_use_id).second)
@@ -2997,6 +3417,8 @@ void AgentView::update_presence(double now) {
 				if (it->status != 1 && it->status != 4) continue;
 				r.line = it->text;
 				r.line_key = it->key;
+				r.line_stoppable = it->stoppable;
+				r.line_stopping = it->stopping;
 				r.subs.erase(it);
 				break;
 			}

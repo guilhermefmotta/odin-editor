@@ -27,8 +27,11 @@ void Layout::init() {
 	const std::string ui = files::generic(app_.ui_dir());
 	panels_[0] = std::make_unique<ModalPanel>(overlay, ui, "Search in Files", "search", "sb.search");
 	panels_[1] = std::make_unique<ModalPanel>(overlay, ui, "Git Studio", "git", "sb.git");
+	panels_[1]->set_size_policy("git.studio", 0.78f, 0.86f); // a full source-control window
 	panels_[2] = std::make_unique<ModalPanel>(overlay, ui, "Debugger", "bug", "sb.debug");
 	panels_[3] = std::make_unique<ModalPanel>(overlay, ui, "Claude Sessions", "sparkle", "sb.claude");
+	panels_[3]->set_drawer(true); // the sessions at a glance
+	panels_[3]->set_size_policy("drawer.sessions", 0.36f, 1.0f);
 	const std::string search_xml = files::generic(app_.ui_dir() / "panels" / "search.xml");
 	if (const Rid page = Rwidget_create_from_xml_file(search_xml.c_str()); page != R_INVALID_ID) {
 		Rwidget_add_child(panel(ToolPanel::Search).content(), page);

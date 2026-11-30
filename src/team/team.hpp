@@ -113,6 +113,7 @@ private:
 	static void on_strip_click(Rid, void* user_data);
 	std::vector<std::string> strip_ids_;
 	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
+	std::vector<std::pair<Rid, Rid>> strip_marks_; // a row's state dot and its word ("idle", "waiting")
 	std::vector<std::string> strip_texts_; // what each row's second line says, before fitting
 	float strip_width_ = 0.0f;
 	std::string fit_strip_text(const std::string& text);

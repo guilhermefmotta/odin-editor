@@ -15,6 +15,7 @@
 		<Button Name="ci.tab.mrs" Style="Flat" Tooltip="Open merge requests of the repository">MRs</Button>
 		<Button Name="ci.tab.mine" Style="Flat" Tooltip="Open merge requests you opened, every project">Mine</Button>
 		<Button Name="ci.tab.review" Style="Flat" Tooltip="Open merge requests waiting for your review, every project">To review</Button>
+		<Button Name="ci.muted" Class="pill" Visibility="Collapsed" Tooltip="Repositories muted from a CI card: unmute one">Muted</Button>
 		<Button Name="ci.refresh" Style="Flat" Tooltip="Read again">↻</Button>
 	</HBox>
 	<VBox Name="ci.repo.pick" Visibility="Collapsed" Height="260">
@@ -55,63 +56,102 @@
 			<Button Name="ci.open" Style="Flat" Tooltip="Open in the browser">Open</Button>
 			<Button Name="ci.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
 		</HBox>
-		<HBox Spacing="12" Slot.Fill="1">
-			<ListView Name="ci.tree" Width="400"/>
-			<VBox Spacing="6" Slot.Fill="1">
-				<HBox Spacing="8">
-					<Label Name="ci.title" Class="section" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
-					<Button Name="ci.job.retry" Style="Flat" Tooltip="Retry this job">Retry</Button>
-					<Button Name="ci.job.play" Style="Flat" Tooltip="Run this manual job">Play</Button>
-					<Button Name="ci.job.open" Style="Flat" Tooltip="Open the job in the browser">Open</Button>
-					<Button Name="ci.job.send" Style="Flat" Tooltip="Draft its errors and the end of its log to the teammate below (not sent)">To agent</Button>
-				</HBox>
-				<Label Name="ci.hint" Class="dim" FontSize="11" Wrap="false"/>
-				<ListView Name="ci.errors" MaxHeight="120" Visibility="Collapsed"/>
-				<VBox Name="ci.log.box" Slot.Fill="1" MinHeight="120"/>
-				<VBox Name="ci.empty" Spacing="8" Visibility="Collapsed" Slot.Fill="1">
-					<Label Name="ci.empty.title" Class="section"/>
-					<Label Name="ci.empty.text" Class="muted" Wrap="true"/>
+		<Splitter Slot.Fill="1" MinPaneSize="220">
+			<!-- the pipeline as a tree: stages, jobs, downstream pipelines (ci.tree stays, hidden, for the selection) -->
+			<Border Class="group" Padding="4" Slot.Fill="2">
+				<VBox Spacing="0">
+					<VBox Name="ci.tree.box" Slot.Fill="1"/>
+					<ListView Name="ci.tree" Height="1" Visibility="Collapsed"/>
 				</VBox>
-			</VBox>
-		</HBox>
+			</Border>
+			<!-- the selected job: its header, its errors, its log in a code card -->
+			<Border Class="card" Padding="12,10,12,10" Slot.Fill="3">
+				<VBox Spacing="6">
+					<HBox Spacing="8">
+						<Label Name="ci.title" Class="sheet-title" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+						<Checkbox Name="ci.log.follow" Style="Switch" Checked="true" Tooltip="Keep the end of the log in view while it runs">Follow</Checkbox>
+						<Button Name="ci.job.retry" Class="pill" Tooltip="Retry this job">Retry</Button>
+						<Button Name="ci.job.play" Class="pill" Tooltip="Run this manual job">Play</Button>
+						<Button Name="ci.job.open" Style="Flat" Tooltip="Open the job in the browser">Open</Button>
+						<Button Name="ci.job.send" Class="pill ai" Tooltip="Draft its errors and the end of its log to the teammate below (not sent)">To Agent</Button>
+					</HBox>
+					<Label Name="ci.hint" Class="dim" FontSize="11" Wrap="false"/>
+					<ListView Name="ci.errors" MaxHeight="120" Visibility="Collapsed"/>
+					<Border Class="group" Padding="2" Slot.Fill="1">
+						<VBox Name="ci.log.box" Slot.Fill="1" MinHeight="120"/>
+					</Border>
+					<VBox Name="ci.empty" Spacing="8" Visibility="Collapsed" Slot.Fill="1">
+						<Label Name="ci.empty.title" Class="section"/>
+						<Label Name="ci.empty.text" Class="muted" Wrap="true"/>
+					</VBox>
+				</VBox>
+			</Border>
+		</Splitter>
 	</VBox>
 	<HBox Name="ci.mrs" Spacing="12" Slot.Fill="1" Visibility="Collapsed">
 		<VBox Spacing="6" Width="480">
 			<TextInput Name="ci.mr.filter" Placeholder="Filter: title, branch, author, !iid..."/>
 			<VBox Name="ci.mr.list.box" Slot.Fill="1"/>
 		</VBox>
-		<VBox Spacing="6" Slot.Fill="1">
-			<HBox Spacing="6">
-				<Label Name="ci.mr.title" Class="section" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
-				<Button Name="ci.mr.resolve" Style="Flat" Class="t-amber" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve conflicts</Button>
-				<Button Name="ci.mr.ready" Style="Flat" Tooltip="Mark as ready (no longer a draft)">Mark ready</Button>
-				<Button Name="ci.mr.create" Style="Flat" Tooltip="A draft merge request of the current branch (asks first)">Draft MR</Button>
-				<Button Name="ci.mr.send" Style="Flat" Tooltip="Draft its unresolved threads (or its conflicts) to the teammate below (not sent)">To agent</Button>
-				<Button Name="ci.mr.pipeline" Style="Flat" Visibility="Collapsed" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
-				<Button Name="ci.mr.open" Style="Flat" Tooltip="Open in the browser">Open</Button>
-				<Button Name="ci.mr.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
-			</HBox>
-			<Label Name="ci.mr.hint" Class="dim" FontSize="11" Wrap="false"/>
-			<HBox Spacing="6">
-				<Button Name="ci.mr.tab.overview" Style="Flat" Class="active">Overview</Button>
-				<Button Name="ci.mr.tab.threads" Style="Flat">Threads</Button>
-				<Button Name="ci.mr.tab.pipes" Style="Flat">Pipelines</Button>
-				<Button Name="ci.mr.tab.changes" Style="Flat">Changes</Button>
-			</HBox>
-			<Separator/>
-			<VBox Name="ci.mr.threads.pane" Spacing="6" Visibility="Collapsed">
-				<ListView Name="ci.mr.threads" Height="210"/>
-				<HBox Spacing="8">
-					<Spacer Slot.Fill="1"/>
-					<Button Name="ci.thread.open" Style="Flat" Tooltip="Open the file at the line, in the worktree">Open file</Button>
-					<Button Name="ci.thread.reply" Style="Flat" Tooltip="Reply in the thread">Reply</Button>
-					<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the teammate below (not sent)">Thread to agent</Button>
-				</HBox>
+		<VBox Spacing="8" Slot.Fill="1">
+			<!-- the selected merge request: its header card -->
+			<Border Name="ci.mr.card" Class="card" Padding="14,10,14,10">
+				<VBox Spacing="7">
+					<HBox Spacing="8">
+						<Label Name="ci.mr.iid" Class="t-cyan" FontSize="13" Slot.VAlign="Center"/>
+						<Label Name="ci.mr.title" Class="sheet-title" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
+						<Button Name="ci.mr.open" Class="pill" Tooltip="Open in the browser">Open</Button>
+						<Button Name="ci.mr.copy" Style="Flat" Tooltip="Copy its link">Copy</Button>
+					</HBox>
+					<!-- state, draft, approvals, threads, conflicts, pipeline, behind -->
+					<HBox Name="ci.mr.badges" Spacing="6"/>
+					<HBox Name="ci.mr.people.row" Spacing="8">
+						<HBox Name="ci.mr.author" Spacing="6" Slot.VAlign="Center"/>
+						<Border Name="ci.mr.source.box" Class="branch" Padding="7,1" Slot.VAlign="Center" Visibility="Collapsed"><Label Name="ci.mr.source" Class="branch-text" Font="monospace" Wrap="false"/></Border>
+						<Label Name="ci.mr.arrow" Class="dim" Slot.VAlign="Center" Visibility="Collapsed">→</Label>
+						<Border Name="ci.mr.target.box" Class="branch" Padding="7,1" Slot.VAlign="Center" Visibility="Collapsed"><Label Name="ci.mr.target" Class="branch-text" Font="monospace" Wrap="false"/></Border>
+						<Label Name="ci.mr.hint" Class="dim" FontSize="11" Wrap="false" Slot.VAlign="Center" Slot.Fill="1"/>
+						<Label Name="ci.mr.reviewers.label" Class="dim" FontSize="11" Slot.VAlign="Center" Visibility="Collapsed">Reviewers</Label>
+						<HBox Name="ci.mr.reviewers" Spacing="3" Slot.VAlign="Center"/>
+					</HBox>
+					<HBox Spacing="6">
+						<Border Class="segmented" Padding="2">
+							<HBox Spacing="2">
+								<Button Name="ci.mr.tab.overview" Style="Flat" Class="seg active">Overview</Button>
+								<Button Name="ci.mr.tab.threads" Style="Flat" Class="seg">Threads</Button>
+								<Button Name="ci.mr.tab.pipes" Style="Flat" Class="seg">Pipelines</Button>
+								<Button Name="ci.mr.tab.changes" Style="Flat" Class="seg">Changes</Button>
+							</HBox>
+						</Border>
+						<Spacer Slot.Fill="1"/>
+						<Button Name="ci.mr.resolve" Class="pill" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve Conflicts</Button>
+						<Button Name="ci.mr.ready" Class="pill" Tooltip="Mark as ready (no longer a draft)">Mark Ready</Button>
+						<Button Name="ci.mr.create" Class="pill" Tooltip="A draft merge request of the current branch (asks first)">Draft MR</Button>
+						<Button Name="ci.mr.pipeline" Class="pill" Visibility="Collapsed" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
+						<Button Name="ci.mr.send" Class="pill ai" Tooltip="Draft its unresolved threads (or its conflicts) to the teammate below (not sent)">To Agent</Button>
+					</HBox>
+				</VBox>
+			</Border>
+			<!-- Threads: one card per discussion (the list under it stays for the keyboard and the tests) -->
+			<VBox Name="ci.mr.threads.pane" Spacing="6" Visibility="Collapsed" Slot.Fill="1">
+				<ScrollBox Name="ci.mr.thread.scroll" Slot.Fill="1">
+					<VBox Name="ci.mr.thread.cards" Spacing="10" Slot.Padding="2,2,10,8"/>
+				</ScrollBox>
+				<VBox Visibility="Collapsed">
+					<ListView Name="ci.mr.threads" Height="10"/>
+					<HBox Spacing="8">
+						<Button Name="ci.thread.open" Style="Flat" Tooltip="Open the file at the line, in the worktree">Open file</Button>
+						<Button Name="ci.thread.reply" Style="Flat" Tooltip="Reply in the thread">Reply</Button>
+						<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the teammate below (not sent)">Thread to agent</Button>
+					</HBox>
+				</VBox>
 			</VBox>
 			<VBox Name="ci.mr.pipes.box" Slot.Fill="1" Visibility="Collapsed"/>
-			<VBox Name="ci.mr.changes.pane" Slot.Fill="1" Visibility="Collapsed">
-				<ListView Name="ci.mr.changes" Slot.Fill="1" Tooltip="Double click / Enter: its diff"/>
-			</VBox>
+			<!-- Changes: the files as a folder tree, the selected one's diff beside it -->
+			<Splitter Name="ci.mr.changes.pane" Slot.Fill="1" Visibility="Collapsed" MinPaneSize="160">
+				<Border Class="group" Padding="4" Slot.Fill="2"><TreeView Name="ci.mr.changes.tree" Slot.Fill="1" Tooltip="Double click / Enter: the full diff"/></Border>
+				<Border Class="group" Padding="0" Slot.Fill="3"><VBox Name="ci.mr.changes.preview" Slot.Fill="1"/></Border>
+			</Splitter>
 			<VBox Name="ci.mr.text.box" Slot.Fill="1" MinHeight="160"/>
 		</VBox>
 	</HBox>

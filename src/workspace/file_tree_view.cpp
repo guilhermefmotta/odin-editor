@@ -1,4 +1,5 @@
 #include "workspace/file_tree_view.hpp"
+#include "workspace/file_kind.hpp"
 
 #include "app/editor_app.hpp"
 
@@ -33,7 +34,21 @@ void rgb(uint32_t c, float& r, float& g, float& b) {
 
 } // namespace
 
+namespace {
+std::vector<FileTreeView*>& trees() {
+	static std::vector<FileTreeView*> all;
+	return all;
+}
+} // namespace
+
+FileTreeView::~FileTreeView() { std::erase(trees(), this); }
+
+void FileTreeView::restyle_all() {
+	for (FileTreeView* t : trees()) t->refresh_badges();
+}
+
 FileTreeView::FileTreeView(EditorApp& app, Rid tree, TreeSource& source) : app_(app), tree_(tree), source_(source) {
+	trees().push_back(this);
 	if (tree_ == R_INVALID_ID) return;
 	Rtree_view_set_activated_callback(tree_, &FileTreeView::on_activated, this);
 	Rtree_view_set_selection_changed_callback(tree_, &FileTreeView::on_selected, this);
@@ -117,38 +132,54 @@ void FileTreeView::apply_look(Node& node) {
 	const bool open = node.row.is_dir && Rtree_item_is_expanded(node.item);
 	const bool active_file = !active_.empty() && !node.row.is_dir && node.row.key == active_.back();
 	const bool on_path = node.row.is_dir && std::find(active_.begin(), active_.end(), node.row.key) != active_.end();
-	// the icon: the source's, else the file's kind; the open file shows braces in the accent
+	// macOS (Finder) look: filled folders, amber when closed, the accent when open or on the open
+	// file's path (the root too); files show their kind as a small colored word ("go", "xml", "h")
 	FileLook look = node.row.icon.empty() ? file_look(node.row.label, node.row.is_dir, open) : FileLook{ node.row.icon.c_str(), 0 };
-	if (active_file && std::string_view(look.icon) == "code") look.icon = "braces";
-	// the theme's accent (Finder's blue folders) and its quiet gray for the other icons
 	float ar = 0, ag = 0, ab = 0, aa = 1, ir = 0, ig = 0, ib = 0, ia = 1;
 	Rtheme_get_color(R_COLOR_ACCENT, &ar, &ag, &ab, &aa);
 	Rtheme_get_color(R_COLOR_TEXT_PLACEHOLDER, &ir, &ig, &ib, &ia);
-	uint32_t tint = look.tint;
+	const bool dark = Rtheme_is_dark() != 0;
 	const bool folder = node.row.is_dir && std::string_view(look.icon).starts_with("folder");
+	float r, g, b;
+	if (folder) look.icon = open ? "folder_open_fill" : "folder_fill";
+	const FileKind kind = node.row.is_dir || !node.row.icon.empty() ? FileKind{} : file_kind(node.row.label);
+	if (kind.word) {
+		rgb(dark ? kind.dark : kind.light, r, g, b);
+		Rtree_item_set_icon_text(node.item, kind.word, r, g, b, 1.0f);
+	} else {
+		Rtree_item_set_icon_text(node.item, nullptr, 0, 0, 0, 0);
+	}
 	if (const Rid icon = app_.icons().get(look.icon); icon != R_INVALID_ID) {
 		Rtree_item_set_icon(node.item, icon, 0, 0, 1, 1);
-		float r, g, b;
-		if (on_path || active_file || folder) Rtree_item_set_icon_tint(node.item, ar, ag, ab, folder && !on_path ? 0.85f : 1.0f);
-		else if (tint && tint != kIcon) {
-			rgb(tint, r, g, b);
+		if (folder && (open || on_path)) Rtree_item_set_icon_tint(node.item, ar, ag, ab, 1.0f);
+		else if (folder) {
+			rgb(dark ? 0xF2B33D : 0xF0A020, r, g, b); // Finder's folders, warm
+			Rtree_item_set_icon_tint(node.item, r, g, b, 1.0f);
+		} else if (active_file) Rtree_item_set_icon_tint(node.item, ar, ag, ab, 1.0f);
+		else if (look.tint && look.tint != kIcon) {
+			rgb(look.tint, r, g, b);
 			Rtree_item_set_icon_tint(node.item, r, g, b, 1.0f);
 		} else Rtree_item_set_icon_tint(node.item, ir, ig, ib, 1.0f);
 	}
-	// the text: the accent on the open file's folder, the source's color, else the theme's
-	float r, g, b;
+	// the text: the accent on the open file and its folder, git's color on changed files, the source's, else the theme's
 	const bool parent_of_active = on_path && active_.size() >= 2 && node.row.key == active_[active_.size() - 2];
+	const char git = node.row.is_dir ? 0 : source_.badge(node.row);
 	if (parent_of_active || active_file) {
 		Rtree_item_set_text_color(node.item, ar, ag, ab, 1.0f);
 	} else if (node.row.color) {
 		rgb(node.row.color, r, g, b);
+		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
+	} else if (git == 'M' || git == 'A' || git == 'U' || git == 'D' || git == 'C') {
+		const uint32_t c = git == 'M' ? (dark ? 0xFBBF24 : 0xB45309) : git == 'D' || git == 'C' ? (dark ? 0xF87171 : 0xC81E1E)
+																		  : (dark ? 0x4ADE80 : 0x15803D);
+		rgb(c, r, g, b);
 		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
 	} else {
 		Rtree_item_set_text_color(node.item, 0, 0, 0, 0.0f); // the theme's
 	}
 	Rtree_item_set_text(node.item, node.row.label.c_str());
 	// git: a pill with the letter on files (folders: none)
-	const char status = node.row.is_dir ? 0 : source_.badge(node.row);
+	const char status = git;
 	if (const uint32_t c = badge_rgb(status)) {
 		const char letter[2] = { status, 0 };
 		rgb(c, r, g, b);
@@ -166,8 +197,7 @@ void FileTreeView::refresh_folder_icons() {
 		const bool open = Rtree_item_is_expanded(node.item) != 0;
 		if (open == node.shown_open) continue;
 		node.shown_open = open;
-		const FileLook look = file_look(node.row.label, true, open);
-		if (const Rid icon = app_.icons().get(look.icon); icon != R_INVALID_ID) Rtree_item_set_icon(node.item, icon, 0, 0, 1, 1);
+		apply_look(node); // open: the blue open folder; closed: the amber one
 	}
 }
 

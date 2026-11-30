@@ -430,8 +430,8 @@ void Team::refresh_strip() {
 	for (const auto& t : members_) enabled += t.enabled ? 1 : 0;
 	const std::string head = std::format(
 		R"x(<HBox Spacing="4">
-			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM</Label></Button>
-			<Label Class="dim" FontSize="11" Slot.VAlign="Center">{}</Label>
+			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM &amp; AGENTS</Label></Button>
+			<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Class="muted" FontSize="10">{}</Label></Border>
 			<Button Style="Flat" OnClicked="team.new" Tooltip="New Teammate...">+</Button>
 		</HBox>)x",
 		enabled);
@@ -442,6 +442,7 @@ void Team::refresh_strip() {
 	const Rid rows = scroll != R_INVALID_ID ? Rwidget_find(scroll, "team.rows") : R_INVALID_ID;
 	if (scroll != R_INVALID_ID) Rwidget_add_child(strip_, scroll);
 	strip_states_.clear();
+	strip_marks_.clear();
 	strip_texts_.clear();
 	for (const auto& t : members_) {
 		if (!t.enabled || rows == R_INVALID_ID) continue;
@@ -452,6 +453,8 @@ void Team::refresh_strip() {
 					<Label FontSize="12" Wrap="false">{1}</Label>
 					<Label Name="state" Class="dim" FontSize="10" Wrap="false">{3}</Label>
 				</VBox>
+				<Label Name="word" Class="dim" FontSize="10" Slot.VAlign="Center">idle</Label>
+				<Label Name="dot" Class="t-emerald" FontSize="9" Slot.VAlign="Center" Visibility="Collapsed">●</Label>
 			</HBox></Button>)",
 			t.id, esc(t.name), esc(t.role), esc(t.role));
 		const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -462,6 +465,7 @@ void Team::refresh_strip() {
 		strip_avatars_.emplace_back(t.id, img);
 		strip_ids_.push_back(t.id);
 		strip_states_.emplace_back(Rwidget_find(r, "state"), t.role);
+		strip_marks_.emplace_back(Rwidget_find(r, "dot"), Rwidget_find(r, "word"));
 		Rbutton_set_clicked_callback(r, &Team::on_strip_click, this);
 	}
 	strip_lines_ = R_INVALID_ID; // what each one does shows in its own row
@@ -522,6 +526,19 @@ void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 		set_class(label, "t-amber", it != lines.end() && it->state == 4);
 		set_class(label, "t-cyan", it != lines.end() && it->state != 4);
 		set_class(label, "dim", it == lines.end());
+		// at the right: a dot of its state (green at work, amber waiting for you), else "idle"
+		if (i < strip_marks_.size()) {
+			const auto& [dot, word] = strip_marks_[i];
+			const bool working = it != lines.end() && it->state != 4;
+			const bool waiting = it != lines.end() && it->state == 4;
+			set_visible(dot, working || waiting);
+			set_class(dot, "t-emerald", working);
+			set_class(dot, "t-amber", waiting);
+			set_visible(word, !working);
+			set_text(word, waiting ? "waiting" : "idle");
+			set_class(word, "t-amber", waiting);
+			set_class(word, "dim", !waiting);
+		}
 	}
 	// the ones at work bob in their rows
 	for (const auto& [id, img] : strip_avatars_) {

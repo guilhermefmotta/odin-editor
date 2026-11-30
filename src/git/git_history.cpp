@@ -2,6 +2,9 @@
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
+#include "claude/changes_tree.hpp"
+#include "core/avatar.hpp"
+#include "git/diff_preview.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -9,6 +12,7 @@
 #include "git/git.hpp"
 
 #include <format>
+#include <set>
 
 namespace ed {
 
@@ -30,6 +34,7 @@ std::string first_line(const ProcessResult& r) {
 } // namespace
 
 GitHistory::GitHistory(EditorApp& app, Git& git) : app_(app), git_(git) {}
+GitHistory::~GitHistory() = default;
 
 void GitHistory::init() {
 	views_ = app_.widget("git.views");
@@ -38,7 +43,42 @@ void GitHistory::init() {
 	tabs_[2] = app_.widget("git.tab.tags");
 	commit_title_ = app_.widget("git.commit.title");
 	commit_meta_ = app_.widget("git.commit.meta");
-	commit_files_ = app_.widget("git.commit.files");
+	// the selected commit's files as a folder tree, the selected file's diff beside it
+	if (const Rid tree = app_.widget("git.commit.tree"); tree != R_INVALID_ID) {
+		commit_tree_ = std::make_unique<claude::ChangesTree>(app_, tree);
+		auto index_of = [](const claude::ChangesTree::Target& t) {
+			return t.kind == claude::ChangesTree::Target::Kind::File && !t.files.empty() ? std::atoi(t.files.front()->id.c_str()) : -1;
+		};
+		commit_tree_->on_open = [this, index_of](const claude::ChangesTree::Target& t) { open_commit_file(index_of(t)); };
+		commit_tree_->on_select = [this] {
+			const auto sel = commit_tree_->selection();
+			if (sel.size() == 1 && sel.front().kind == claude::ChangesTree::Target::Kind::File && !sel.front().files.empty())
+				preview_commit_file(std::atoi(sel.front().files.front()->id.c_str()));
+		};
+		commit_tree_->on_menu = [this, index_of](const claude::ChangesTree::Target& t, Rid menu) {
+			const int index = index_of(t);
+			if (index < 0) return;
+			const Rid open = Rmenu_add_item(menu, "Open Diff");
+			Rmenu_item_set_clicked_callback(open, [](Rid, void* u) {
+				auto* self = static_cast<GitHistory*>(u);
+				const auto sel = self->commit_tree_->selection();
+				if (!sel.empty() && !sel.front().files.empty()) self->open_commit_file(std::atoi(sel.front().files.front()->id.c_str()));
+			}, this);
+			Rmenu_add_separator(menu);
+			Rwidget_set_action(Rmenu_add_item(menu, "Show Commit"), "git.graph.show");
+		};
+	}
+	if (const Rid host = app_.widget("git.commit.preview"); host != R_INVALID_ID) {
+		commit_preview_ = std::make_unique<DiffPreview>(app_);
+		Rwidget_add_child(host, commit_preview_->widget());
+		Rslot_set_fill(commit_preview_->widget(), 1.0f);
+		commit_preview_->message("Select a commit, then a file");
+		commit_preview_->on_open = [this] {
+			for (size_t i = 0; i < files_.size(); ++i) {
+				if (files_[i].path == commit_preview_->path()) open_commit_file(static_cast<int>(i));
+			}
+		};
+	}
 	stash_list_ = app_.widget("git.stashes");
 	tag_list_ = app_.widget("git.tags");
 
@@ -54,7 +94,6 @@ void GitHistory::init() {
 			load_history();
 		};
 	}
-	if (commit_files_ != R_INVALID_ID) Rlist_view_set_activated_callback(commit_files_, &GitHistory::on_file_activated, this);
 	if (stash_list_ != R_INVALID_ID) Rlist_view_set_activated_callback(stash_list_, &GitHistory::on_stash_activated, this);
 	if (tag_list_ != R_INVALID_ID) Rlist_view_set_activated_callback(tag_list_, &GitHistory::on_tag_activated, this);
 
@@ -106,12 +145,16 @@ void GitHistory::init() {
 		if (!confirm(app_.window(), "Revert commit", "Create a commit that reverts " + sel->short_hash + " \"" + sel->subject + "\"?")) return;
 		git_.run_mutation({ "revert", "--no-edit", sel->hash }, "revert " + sel->short_hash);
 	});
-	show_view(0);
+	// the history page ready under "Changes" (the Git Studio opens on the changes)
+	if (views_ != R_INVALID_ID) Rswitcher_set_index(views_, 0);
 }
 
 void GitHistory::show_view(int index) {
 	if (views_ != R_INVALID_ID) Rswitcher_set_index(views_, index);
 	for (int i = 0; i < 3; ++i) set_class(tabs_[i], "active", i == index);
+	// the Git Studio's sidebar: this source shown, "Changes" not
+	if (const Rid main = app_.widget("git.main"); main != R_INVALID_ID) Rswitcher_set_index(main, 1);
+	set_class(app_.widget("git.src.changes"), "active", false);
 }
 
 // ---------------------------------------------------------------------------
@@ -124,17 +167,18 @@ void GitHistory::reset() {
 	++generation_;
 	files_for_.clear();
 	files_.clear();
-	file_lines_.clear();
 	stashes_.clear();
 	stash_lines_.clear();
 	tags_.clear();
 	tag_lines_.clear();
 	if (graph_) graph_->set_commits({}, false);
-	if (commit_files_ != R_INVALID_ID) Rlist_view_set_virtual_items(commit_files_, 0, &GitHistory::file_text, this);
+	show_commit_files();
 	if (stash_list_ != R_INVALID_ID) Rlist_view_set_virtual_items(stash_list_, 0, &GitHistory::stash_text, this);
 	if (tag_list_ != R_INVALID_ID) Rlist_view_set_virtual_items(tag_list_, 0, &GitHistory::tag_text, this);
 	set_text(commit_title_, "Select a commit");
 	set_text(commit_meta_, "");
+	set_visible(app_.widget("git.commit.avatar"), false);
+	set_visible(app_.widget("git.commit.hash.box"), false);
 }
 
 void GitHistory::on_status() {
@@ -163,6 +207,34 @@ void GitHistory::on_status() {
 }
 
 void GitHistory::reload_all() {
+	// the branches checked out in other worktrees: their own pill in the graph
+	git_.run({ "worktree", "list", "--porcelain" }, [this](const ProcessResult& r) {
+		if (!graph_) return;
+		std::set<std::string> branches;
+		std::string_view out = r.out;
+		bool first = true; // the main worktree is the first entry
+		while (!out.empty()) {
+			const size_t nl = out.find('\n');
+			std::string_view line = out.substr(0, nl);
+			out = nl == std::string_view::npos ? std::string_view() : out.substr(nl + 1);
+			if (line.empty()) first = false;
+			else if (line.starts_with("branch refs/heads/") && !first) branches.insert(std::string(line.substr(18)));
+		}
+		graph_->set_worktree_branches(std::move(branches));
+	});
+	git_.run({ "remote" }, [this](const ProcessResult& r) {
+		if (!graph_ || r.exit_code != 0) return;
+		std::set<std::string> names;
+		std::string_view out = r.out;
+		while (!out.empty()) {
+			const size_t nl = out.find('\n');
+			std::string_view line = out.substr(0, nl);
+			out = nl == std::string_view::npos ? std::string_view() : out.substr(nl + 1);
+			while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+			if (!line.empty()) names.insert(std::string(line));
+		}
+		graph_->set_remotes(std::move(names));
+	});
 	load_history();
 	load_stashes();
 	load_tags();
@@ -193,7 +265,8 @@ void GitHistory::load_stashes() {
 		for (const auto& s : stashes_) stash_lines_.push_back(std::format("{}   {}   · {}", s.ref, s.message, s.when));
 		if (stash_lines_.empty()) stash_lines_.emplace_back("No stashes");
 		Rlist_view_set_virtual_items(stash_list_, static_cast<int>(stash_lines_.size()), &GitHistory::stash_text, this);
-		if (tabs_[1] != R_INVALID_ID) Rbutton_set_text(tabs_[1], stashes_.empty() ? "Stashes" : std::format("Stashes {}", stashes_.size()).c_str());
+		// the count beside the sidebar's "Stashes" (the button keeps its icon)
+		set_text(app_.widget("git.stash.count"), stashes_.empty() ? std::string() : std::to_string(stashes_.size()));
 	});
 }
 
@@ -208,6 +281,7 @@ void GitHistory::load_tags() {
 			for (const auto& t : tags_) {
 				tag_lines_.push_back(t.annotated ? std::format("◆ {}   {}   · {}", t.name, t.subject, t.when) : std::format("◇ {}   · {}", t.name, t.when));
 			}
+			set_text(app_.widget("git.tag.count"), tags_.empty() ? std::string() : std::to_string(tags_.size()));
 			if (tag_lines_.empty()) tag_lines_.emplace_back("No tags");
 			Rlist_view_set_virtual_items(tag_list_, static_cast<int>(tag_lines_.size()), &GitHistory::tag_text, this);
 		});
@@ -219,16 +293,19 @@ void GitHistory::load_tags() {
 
 void GitHistory::select_commit(const gitmodel::GraphCommit& commit) {
 	set_text(commit_title_, commit.subject);
-	set_text(commit_meta_, std::format("{} · {} · {}{}", commit.short_hash, commit.author, commit.when,
-		commit.parents.size() > 1 ? " · merge" : ""));
+	set_text(commit_meta_, std::format("{} \xC2\xB7 {}{}", commit.author, commit.when, commit.parents.size() > 1 ? " \xC2\xB7 merge" : ""));
+	const Rid av = app_.widget("git.commit.avatar");
+	avatar::apply(av, app_.widget("git.commit.initials"), commit.author, 30.0f);
+	set_visible(av, true);
+	set_text(app_.widget("git.commit.hash"), commit.short_hash);
+	set_visible(app_.widget("git.commit.hash.box"), true);
 	if (files_for_ == commit.hash) return;
 	files_for_ = commit.hash;
 	const std::string hash = commit.hash;
 	// against the first parent (merges included); -z: paths as they are
 	git_.run({ "show", "-m", "--first-parent", "--name-status", "-z", "--format=", hash }, [this, hash](const ProcessResult& r) {
-		if (hash != files_for_ || commit_files_ == R_INVALID_ID) return;
+		if (hash != files_for_) return;
 		files_.clear();
-		file_lines_.clear();
 		std::string_view out = r.out;
 		auto next = [&out]() {
 			const size_t end = out.find('\0');
@@ -249,11 +326,57 @@ void GitHistory::select_commit(const gitmodel::GraphCommit& commit) {
 				f.path = std::string(next());
 			}
 			if (f.path.empty()) continue;
-			file_lines_.push_back(f.old_path.empty() ? std::format("{}   {}", f.status, f.path) : std::format("{}   {} ← {}", f.status, f.path, f.old_path));
 			files_.push_back(std::move(f));
 		}
-		if (files_.empty()) file_lines_.emplace_back("No file changes");
-		Rlist_view_set_virtual_items(commit_files_, static_cast<int>(file_lines_.size()), &GitHistory::file_text, this);
+		show_commit_files();
+		// the first file's diff right away
+		if (!files_.empty()) preview_commit_file(0);
+		else if (commit_preview_) commit_preview_->message("No file changes");
+	});
+}
+
+void GitHistory::show_commit_files() {
+	if (!commit_tree_) return;
+	std::vector<claude::ChangesTree::Group> groups;
+	std::vector<claude::ChangesTree::File> files;
+	if (!files_.empty()) {
+		claude::ChangesTree::Group g;
+		g.key = "commit";
+		g.title = std::format("{} file{} changed", files_.size(), files_.size() == 1 ? "" : "s");
+		groups.push_back(std::move(g));
+	}
+	for (size_t i = 0; i < files_.size(); ++i) {
+		const ChangedFile& c = files_[i];
+		claude::ChangesTree::File f;
+		f.group = "commit";
+		f.rel = c.path;
+		f.id = std::to_string(i);
+		f.state = c.status == 'R' || c.status == 'C' ? 'M' : c.status;
+		f.pill = std::string(1, c.status);
+		switch (c.status) {
+		case 'A': f.pill_light = 0x248A3D; f.pill_dark = 0x30D158; break;
+		case 'D': f.pill_light = 0xD70015; f.pill_dark = 0xFF6961; break;
+		case 'R': case 'C': f.pill_light = 0xAF52DE; f.pill_dark = 0xBF5AF2; break;
+		default: f.pill_light = 0xC76A00; f.pill_dark = 0xFFB340; break;
+		}
+		if (!c.old_path.empty()) f.hint = "\xE2\x86\x90 " + c.old_path;
+		files.push_back(std::move(f));
+	}
+	commit_tree_->set(std::move(groups), std::move(files));
+	if (files_.empty() && commit_preview_) commit_preview_->message(files_for_.empty() ? "Select a commit, then a file" : "No file changes");
+}
+
+void GitHistory::preview_commit_file(int index) {
+	if (!commit_preview_ || index < 0 || index >= static_cast<int>(files_.size()) || files_for_.empty()) return;
+	const ChangedFile& f = files_[static_cast<size_t>(index)];
+	const std::string hash = files_for_, path = f.path;
+	std::vector<std::string> args = { "show", "-m", "--first-parent", "--format=", hash, "--" };
+	if (!f.old_path.empty()) args.push_back(f.old_path);
+	args.push_back(path);
+	const int generation = ++preview_generation_;
+	git_.run(std::move(args), [this, hash, path, generation](const ProcessResult& r) {
+		if (generation != preview_generation_ || hash != files_for_ || !commit_preview_) return;
+		commit_preview_->show(r.out, path, "@" + hash.substr(0, 7));
 	});
 }
 
@@ -413,12 +536,6 @@ const char* GitHistory::tag_text(Rid, int index, void* user_data) {
 	return index >= 0 && index < static_cast<int>(lines.size()) ? lines[static_cast<size_t>(index)].c_str() : "";
 }
 
-const char* GitHistory::file_text(Rid, int index, void* user_data) {
-	const auto& lines = static_cast<const GitHistory*>(user_data)->file_lines_;
-	return index >= 0 && index < static_cast<int>(lines.size()) ? lines[static_cast<size_t>(index)].c_str() : "";
-}
-
-void GitHistory::on_file_activated(Rid, int index, void* user_data) { static_cast<GitHistory*>(user_data)->open_commit_file(index); }
 
 void GitHistory::on_stash_activated(Rid, int, void* user_data) { static_cast<GitHistory*>(user_data)->stash_show(); }
 

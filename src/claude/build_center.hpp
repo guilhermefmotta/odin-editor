@@ -82,7 +82,8 @@ private:
 	Sources sources_;
 	std::unique_ptr<ModalPanel> modal_;
 	Rid root_ = R_INVALID_ID, list_ = R_INVALID_ID, errors_ = R_INVALID_ID, output_ = R_INVALID_ID;
-	Rid scope_ = R_INVALID_ID, all_ = R_INVALID_ID, title_ = R_INVALID_ID, count_ = R_INVALID_ID, copy_ = R_INVALID_ID;
+	Rid scope_ = R_INVALID_ID, all_ = R_INVALID_ID, title_ = R_INVALID_ID, count_ = R_INVALID_ID, copy_ = R_INVALID_ID,
+		stop_ = R_INVALID_ID; // a running background command: stop that one
 	Rid status_ = R_INVALID_ID;
 	std::string session_;  // the modal's session ("" all)
 	bool show_all_ = false;

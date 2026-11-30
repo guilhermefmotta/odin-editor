@@ -73,6 +73,8 @@ public:
 	void stage_all();
 	void unstage_all();
 	void commit(const std::string& message);
+	// the composer's options: amend the last commit, add a Signed-off-by line, push after it
+	void commit(const std::string& message, bool amend, bool signoff, bool then_push);
 	void checkout(const std::string& branch, bool remote);
 	void fetch();
 	void pull();

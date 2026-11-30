@@ -5,33 +5,46 @@
   the selected one on the right: what it is about, its text (a draft: editable before it goes)
   and its actions.
 -->
-<VBox Spacing="6" Slot.Padding="12,6,12,10">
-	<HBox Spacing="12" Slot.Fill="1">
-		<VBox Spacing="6" Width="520">
+<VBox Spacing="0">
+	<HBox Spacing="0" Slot.Fill="1">
+		<!-- the items, as cards (macOS sheet, left pane) -->
+		<VBox Spacing="6" Width="460" Slot.Padding="12,8,12,8">
 			<VBox Name="inbox.list.box" Slot.Fill="1"/>
 		</VBox>
-		<VBox Spacing="8" Slot.Fill="1">
-			<Label Name="inbox.title" Class="section" Wrap="true"/>
-			<Label Name="inbox.meta" Class="muted" FontSize="12" Wrap="true"/>
-			<VBox Name="inbox.body.box" Slot.Fill="1" MinHeight="160"/>
-			<VBox Name="inbox.edit.box" Visibility="Collapsed" Slot.Fill="1" MinHeight="160"/>
-			<HBox Spacing="8">
-				<Spacer Slot.Fill="1"/>
-				<Button Name="inbox.b0" Style="Flat" Visibility="Collapsed"/>
-				<Button Name="inbox.b1" Style="Flat" Visibility="Collapsed"/>
-				<Button Name="inbox.b2" Style="Flat" Visibility="Collapsed"/>
-				<Button Name="inbox.b3" Style="Flat" Visibility="Collapsed"/>
-				<Button Name="inbox.b4" Style="Primary" Visibility="Collapsed"/>
-			</HBox>
+		<Separator/>
+		<!-- the one selected: who and where, a tinted banner of what it is, its text in a card (the log), its actions -->
+		<VBox Spacing="10" Slot.Fill="1" Slot.Padding="14,10,14,8">
+			<Label Name="inbox.title" Class="sheet-title" Wrap="true"/>
+			<Border Name="inbox.banner" Class="chip-cyan" Padding="10,7">
+				<Label Name="inbox.meta" FontSize="12" Wrap="true"/>
+			</Border>
+			<Border Name="inbox.card" Class="card" Padding="4" Slot.Fill="1">
+				<VBox Slot.Fill="1">
+					<VBox Name="inbox.body.box" Slot.Fill="1" MinHeight="160"/>
+					<VBox Name="inbox.edit.box" Visibility="Collapsed" Slot.Fill="1" MinHeight="160"/>
+				</VBox>
+			</Border>
 			<VBox Name="inbox.empty" Spacing="8" Visibility="Collapsed" Slot.Fill="1">
-				<Label Class="section">Nothing waits for you</Label>
+				<Label Class="sheet-title">Nothing waits for you</Label>
 				<Label Class="muted" Wrap="true">Prompts of your sessions, files they ask you to review, drafts of your routines and failed pipelines show up here.</Label>
 			</VBox>
 		</VBox>
 	</HBox>
-	<HBox Spacing="8">
-		<Label Name="inbox.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+	<Separator/>
+	<!-- the footer: the keys as keycaps on the left, the actions on the right (the primary last) -->
+	<HBox Spacing="8" Slot.Padding="14,8,14,6">
+		<Border Class="keycap" Padding="6,1" Slot.VAlign="Center"><Label Class="key">Enter</Label></Border>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">opens</Label>
+		<Border Class="keycap" Padding="6,1" Slot.VAlign="Center"><Label Class="key">↑↓</Label></Border>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">switch</Label>
+		<Border Class="keycap" Padding="6,1" Slot.VAlign="Center"><Label Class="key">Esc</Label></Border>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">dismiss</Label>
+		<Label Name="inbox.count" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Padding="10,0,0,0"/>
 		<Spacer Slot.Fill="1"/>
-		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Enter opens · the row's buttons answer at once · Esc</Label>
+		<Button Name="inbox.b0" Style="Flat" Visibility="Collapsed"/>
+		<Button Name="inbox.b1" Visibility="Collapsed"/>
+		<Button Name="inbox.b2" Visibility="Collapsed"/>
+		<Button Name="inbox.b3" Visibility="Collapsed"/>
+		<Button Name="inbox.b4" Style="Primary" Visibility="Collapsed"/>
 	</HBox>
 </VBox>

@@ -1,6 +1,7 @@
 #include "git/commit_graph.hpp"
 
 #include "core/appearance.hpp"
+#include "core/avatar.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,9 +20,11 @@ constexpr float kChipFontSize = 10.5f;
 struct Rgb {
 	float r, g, b;
 };
-// lane colors of Obsidian Glass: cyan, violet, emerald, amber, rose, sky, lime
-constexpr Rgb kLaneColors[] = { { 0.22f, 0.74f, 0.97f }, { 0.74f, 0.76f, 1.00f }, { 0.20f, 0.83f, 0.60f },
-	{ 0.98f, 0.75f, 0.14f }, { 1.00f, 0.55f, 0.62f }, { 0.49f, 0.83f, 0.99f }, { 0.64f, 0.90f, 0.21f } };
+// lane colors: the theme's own (core/appearance): accent, violet, green, amber, red, cyan, then
+// mixes of them, set at the start of each paint
+Rgb kLaneColors[8] = { { 0.22f, 0.74f, 0.97f }, { 0.74f, 0.76f, 1.00f }, { 0.20f, 0.83f, 0.60f },
+	{ 0.98f, 0.75f, 0.14f }, { 1.00f, 0.55f, 0.62f }, { 0.49f, 0.83f, 0.99f }, { 0.64f, 0.90f, 0.21f }, { 0.80f, 0.60f, 0.90f } };
+Rgb kGreen = { 0.20f, 0.83f, 0.60f }, kAmber = { 0.98f, 0.75f, 0.14f }, kViolet = { 0.74f, 0.76f, 1.0f };
 // the theme's text colors (core/appearance), set at the start of each paint
 Rgb kText = { 0.89f, 0.88f, 0.92f };
 Rgb kDim = { 0.53f, 0.57f, 0.60f };
@@ -35,6 +38,19 @@ void use_palette() {
 	kDim = { p.dim.r, p.dim.g, p.dim.b };
 	kAccent = { p.accent.r, p.accent.g, p.accent.b };
 	kCanvas = { p.input.r, p.input.g, p.input.b };
+	auto rgb = [](const ed::appearance::Rgba& c) { return Rgb{ c.r, c.g, c.b }; };
+	auto mix = [](Rgb a, Rgb b) { return Rgb{ (a.r + b.r) * 0.5f, (a.g + b.g) * 0.5f, (a.b + b.b) * 0.5f }; };
+	kGreen = rgb(p.green);
+	kAmber = rgb(p.amber);
+	kViolet = rgb(p.violet);
+	kLaneColors[0] = rgb(p.accent);
+	kLaneColors[1] = rgb(p.violet);
+	kLaneColors[2] = rgb(p.green);
+	kLaneColors[3] = rgb(p.amber);
+	kLaneColors[4] = rgb(p.red);
+	kLaneColors[5] = rgb(p.cyan);
+	kLaneColors[6] = mix(rgb(p.accent), rgb(p.green));
+	kLaneColors[7] = mix(rgb(p.red), rgb(p.violet));
 }
 
 const Rgb& lane_color(int index) {
@@ -85,6 +101,18 @@ void CommitGraphView::set_commits(std::vector<gitmodel::GraphCommit> commits, bo
 		}
 	}
 	clamp_scroll();
+	Rwidget_invalidate(widget_);
+}
+
+void CommitGraphView::set_remotes(std::set<std::string> remotes) {
+	if (remotes == remotes_) return;
+	remotes_ = std::move(remotes);
+	Rwidget_invalidate(widget_);
+}
+
+void CommitGraphView::set_worktree_branches(std::set<std::string> branches) {
+	if (branches == worktree_branches_) return;
+	worktree_branches_ = std::move(branches);
 	Rwidget_invalidate(widget_);
 }
 
@@ -158,35 +186,63 @@ void CommitGraphView::paint_row(RPainter* painter, size_t index, float y, float 
 		const size_t comma = refs.find(", ");
 		std::string_view ref = refs.substr(0, comma);
 		refs = comma == std::string_view::npos ? std::string_view() : refs.substr(comma + 2);
-		Rgb color = kLaneColors[0];
-		bool head = false;
+		// each kind its own pill: HEAD (the current branch) filled with the accent, a local branch
+		// green, a remote gray with its remote dim, a tag amber with a diamond, a branch checked out
+		// in another worktree violet with a square
+		enum class Kind { Head, Detached, Local, Remote, Tag, Worktree } kind = Kind::Local;
 		if (ref.starts_with("HEAD -> ")) {
 			ref.remove_prefix(8);
-			head = true;
+			kind = Kind::Head;
 		} else if (ref == "HEAD") {
-			head = true;
-		}
-		if (ref.starts_with("tag: ")) {
+			kind = Kind::Detached;
+		} else if (ref.starts_with("tag: ")) {
 			ref.remove_prefix(5);
-			color = kLaneColors[3];
-		} else if (ref.find('/') != std::string_view::npos && !head) {
-			color = kLaneColors[1]; // remote
-		} else if (!head) {
-			color = kLaneColors[2];
+			kind = Kind::Tag;
+		} else if (worktree_branches_.count(std::string(ref))) {
+			kind = Kind::Worktree;
+		} else if (const size_t slash = ref.find('/'); slash != std::string_view::npos && remotes_.count(std::string(ref.substr(0, slash)))) {
+			kind = Kind::Remote; // "origin/main" (a local "feature/x" has no remote's name first)
 		}
-		const std::string label = (head ? "● " : "") + std::string(ref);
-		const float w = text_width(font_, kChipFontSize, label) + 10.0f;
-		Rdraw_rect(painter, x, y + 4.0f, w, kRowHeight - 8.0f, 4.0f, color.r, color.g, color.b, head ? 0.30f : 0.16f);
-		Rdraw_text(painter, R_INVALID_ID, kChipFontSize, x + 5.0f, y + (kRowHeight - 13.5f) * 0.5f, label.c_str(), color.r, color.g, color.b, 1.0f);
+		Rgb color = kGreen;
+		std::string label(ref);
+		bool solid = false;
+		switch (kind) {
+		case Kind::Head: color = kAccent; solid = true; label = "\xE2\x97\x8F " + label; break;
+		case Kind::Detached: color = kLaneColors[4]; solid = true; label = "HEAD (detached)"; break;
+		case Kind::Local: color = kGreen; break;
+		case Kind::Remote: color = kDim; label = "\xE2\x87\xA3 " + label; break;
+		case Kind::Tag: color = kAmber; label = "\xE2\x97\x86 " + label; break;
+		case Kind::Worktree: color = kViolet; label = "\xE2\x96\xA3 " + label; break;
+		}
+		const float w = text_width(font_, kChipFontSize, label) + 12.0f;
+		const float ch = kRowHeight - 8.0f;
+		if (solid) {
+			Rdraw_rect(painter, x, y + 4.0f, w, ch, ch * 0.5f, color.r, color.g, color.b, 1.0f);
+			Rdraw_text(painter, R_INVALID_ID, kChipFontSize, x + 6.0f, y + (kRowHeight - 13.5f) * 0.5f, label.c_str(), 1.0f, 1.0f, 1.0f, 1.0f);
+		} else {
+			Rdraw_rect(painter, x, y + 4.0f, w, ch, ch * 0.5f, color.r, color.g, color.b, g_dark ? 0.20f : 0.13f);
+			Rdraw_rect_outline(painter, x + 0.5f, y + 4.5f, w - 1.0f, ch - 1.0f, ch * 0.5f, 1.0f, color.r, color.g, color.b, 0.45f);
+			Rdraw_text(painter, R_INVALID_ID, kChipFontSize, x + 6.0f, y + (kRowHeight - 13.5f) * 0.5f, label.c_str(), color.r, color.g, color.b, 1.0f);
+		}
 		x += w + 4.0f;
 	}
 	const std::string meta = c.author + ", " + c.when;
 	const float meta_w = text_width(font_, kFontSize - 1.0f, meta);
-	const bool show_meta = width - x > meta_w + 120.0f;
-	Rdraw_push_clip_rect(painter, x, y, std::max(0.0f, width - x - (show_meta ? meta_w + 16.0f : 8.0f)), kRowHeight);
+	const bool show_meta = width - x > meta_w + 150.0f;
+	Rdraw_push_clip_rect(painter, x, y, std::max(0.0f, width - x - (show_meta ? meta_w + 40.0f : 8.0f)), kRowHeight);
 	Rdraw_text(painter, R_INVALID_ID, kFontSize, x + 2.0f, text_y, c.subject.c_str(), kText.r, kText.g, kText.b, 1.0f);
 	Rdraw_pop_clip_rect(painter);
-	if (show_meta) Rdraw_text(painter, R_INVALID_ID, kFontSize - 1.0f, width - meta_w - 10.0f, text_y + 1.0f, meta.c_str(), kDim.r, kDim.g, kDim.b, 1.0f);
+	if (show_meta) {
+		Rdraw_text(painter, R_INVALID_ID, kFontSize - 1.0f, width - meta_w - 10.0f, text_y + 1.0f, meta.c_str(), kDim.r, kDim.g, kDim.b, 1.0f);
+		// the author's initials in a circle of their color, before the name
+		const float r = 8.0f, cx = width - meta_w - 10.0f - r - 6.0f, cy = y + kRowHeight * 0.5f;
+		float ar, ag, ab;
+		avatar::rgb(avatar::color(c.author), ar, ag, ab);
+		Rdraw_circle(painter, cx, cy, r, ar, ag, ab, 1.0f);
+		const std::string ini = avatar::initials(c.author);
+		const float iw = text_width(font_, 8.0f, ini);
+		Rdraw_text(painter, R_INVALID_ID, 8.0f, cx - iw * 0.5f, cy - 5.5f, ini.c_str(), 1.0f, 1.0f, 1.0f, 1.0f);
+	}
 }
 
 // ---------------------------------------------------------------------------

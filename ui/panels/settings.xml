@@ -106,6 +106,9 @@
 					<Label Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center">origin/release/* picks the highest version.</Label>
 					<Button Name="set.bases.save" Style="Primary">Save</Button>
 				</HBox>
+				<Label Class="section" Slot.Padding="0,8,0,0">PIPELINES — MUTED REPOSITORIES</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">No card, no notification and no watch for these (a CI card's ⋯ → Mute repository).</Label>
+				<VBox Name="set.muted" Spacing="4"/>
 			</VBox>
 			<!-- 5 Claude -->
 			<VBox Spacing="10">

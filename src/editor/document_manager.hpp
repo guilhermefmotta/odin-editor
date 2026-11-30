@@ -75,6 +75,8 @@ public:
 	void apply_options();
 	void apply_options(Document& doc);
 	void update_title(Document& doc);
+	// the tabs' kind words again (the theme changed: light or dark shades)
+	void restyle_tabs();
 	// a path changed in the explorer (to == nullptr: deleted)
 	void path_renamed(const fs::path& from, const fs::path* to);
 

@@ -36,6 +36,7 @@ public:
 		Icon icon = Icon::None; // a status icon (`size`: its diameter added to the font's)
 		bool link = false;   // an icon joined to the icon before it by a thin line (GitLab's stages)
 		std::string tip;     // its tooltip
+		bool avatar = false; // the initials of `text` in a circle of its own color (core/avatar)
 	};
 	struct Row {
 		std::string key; // the selection follows it across set_rows
@@ -50,6 +51,8 @@ public:
 	RichList& operator=(const RichList&) = delete;
 
 	Rid widget() const { return widget_; }
+	// each row a card (rounded, a hairline, a gap under it; the selection an accent ring)
+	void set_cards(bool on);
 
 	// replaces the rows; the selection follows its key (else stays at its index)
 	void set_rows(std::vector<Row> rows);
@@ -109,6 +112,7 @@ private:
 	int selected_ = -1, hovered_ = -1;
 	float scroll_ = 0.0f, view_height_ = 0.0f;
 	bool more_ = false, asked_more_ = false;
+	bool cards_ = false;
 };
 
 } // namespace ed

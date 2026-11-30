@@ -1,0 +1,64 @@
+--- a/include/raven/raven_controls.h
++++ b/include/raven/raven_controls.h
+@@ -410,6 +410,8 @@
+ 	/** @brief Tint of the item's icon (a white icon takes the color); alpha 0: the icon's own colors. */
+ 	RAVEN_API void Rtree_item_set_icon_tint(Rid item, float r, float g, float b, float a);
+ 	/** @brief A short pill at the right end of the row ("M", "v5.0") in that color; NULL or "" removes it. */
++	/** A short colored word drawn in place of the icon (a file's kind: "go", "xml", "h"); NULL: the icon again. */
++	RAVEN_API void Rtree_item_set_icon_text(Rid item, const char* text, float r, float g, float b, float a);
+ 	RAVEN_API void Rtree_item_set_badge(Rid item, const char* text, float r, float g, float b, float a);
+ 	/** @brief A dim note at the right end of the row, before the badge ("11", "go, java"); NULL removes it. */
+ 	RAVEN_API void Rtree_item_set_hint(Rid item, const char* text);
+--- a/src/widgets/tree_view.c
++++ b/src/widgets/tree_view.c
+@@ -40,6 +40,9 @@
+ 	rvn_color_t badge_color;
+ 	/** A dim note at the right end of the row (before the badge), or NULL. */
+ 	char* hint;
++	/** A short colored word in place of the icon ("go", "xml", "h"), or NULL; and its color. */
++	char* icon_text;
++	rvn_color_t icon_text_color;
+ } rvn_tree_item_t;
+ 
+ struct rvn_tree_view_t {
+@@ -156,6 +159,7 @@
+ 		rvn_free(item->text);
+ 		rvn_free(item->badge);
+ 		rvn_free(item->hint);
++		rvn_free(item->icon_text);
+ 		rvn_free(item);
+ 	}
+ }
+@@ -445,7 +449,15 @@
+ 			rvn_paint_icon(painter, item->expanded ? RVN_ICON_CHEVRON_DOWN : RVN_ICON_CHEVRON_RIGHT,
+ 				x + indent * 0.5f, line.y + row * 0.5f, 7.0f, rvn_color_fade(text, 0.75f));
+ 		}
+-		if (item->icon != R_INVALID_ID) {
++		if (item->icon_text && item->icon_text[0]) {
++			/* the file's kind as a small colored word, in a column as wide as an icon (or its word) */
++			float fs = rvn_maxf(8.0f, rvn_widget_font_size(widget, 0.0f) - 3.5f);
++			Rid mono = Rfont_get_monospace();
++			float w = rvn_widget_text_width(widget, mono, fs, item->icon_text);
++			float slot = rvn_maxf(18.0f, w);
++			rvn_paint_text_in(painter, mono, fs, rvn_rect(text_x, line.y, slot, row), 0.0f, item->icon_text, -1, item->icon_text_color);
++			text_x += slot + 6.0f;
++		} else if (item->icon != R_INVALID_ID) {
+ 			float size = rvn_maxf(4.0f, row - 6.0f);
+ 			if (tree->style & R_TREE_STYLE_GLOW) size = rvn_minf(size, 15.0f);
+ 			rvn_paint_image(painter, rvn_rect(text_x, line.y + (row - size) * 0.5f, size, size), item->icon, item->icon_uv,
+@@ -888,6 +900,15 @@
+ 	rvn_widget_invalidate_paint(&item->tree->base);
+ }
+ 
++void Rtree_item_set_icon_text(Rid id, const char* text, float r, float g, float b, float a) {
++	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
++	if (!item) return;
++	rvn_free(item->icon_text);
++	item->icon_text = text && text[0] ? rvn_strdup(text) : NULL;
++	item->icon_text_color = rvn_rgba(r, g, b, a);
++	rvn_widget_invalidate_paint(&item->tree->base);
++}
++
+ void Rtree_item_set_badge(Rid id, const char* text, float r, float g, float b, float a) {
+ 	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
+ 	if (!item) return;

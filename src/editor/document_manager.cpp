@@ -1,4 +1,5 @@
 #include "editor/document_manager.hpp"
+#include "workspace/file_kind_ui.hpp"
 #include "core/signals.hpp"
 #include "claude/image_preview.hpp"
 
@@ -61,7 +62,17 @@ bool DocumentManager::any_modified() const {
 
 void DocumentManager::update_title(Document& doc) {
 	const std::string title = doc.title();
-	Rtab_view_set_tab_title(panes_[static_cast<size_t>(doc.pane())].tabs, doc.editor(), title.c_str());
+	const Rid tabs = panes_[static_cast<size_t>(doc.pane())].tabs;
+	Rtab_view_set_tab_title(tabs, doc.editor(), title.c_str());
+	// the file's kind before its name ("go", "xml", "h"), in the light or dark shade of the theme
+	const FileKind k = doc.path().empty() ? FileKind{} : file_kind(doc.path().filename().string());
+	const uint32_t c = k.word ? file_kind_rgb(k) : 0;
+	Rtab_view_set_tab_icon_text(tabs, doc.editor(), k.word, static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f,
+		static_cast<float>(c & 0xFF) / 255.0f, 1.0f);
+}
+
+void DocumentManager::restyle_tabs() {
+	for (const auto& doc : docs_) update_title(*doc);
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +580,7 @@ void DocumentManager::toggle_split() {
 			doc->set_pane(0);
 			const std::string title = doc->title();
 			Rtab_view_add_tab(panes_[0].tabs, title.c_str(), doc->editor());
+			update_title(*doc);
 		}
 		split_visible_ = false;
 		set_visible(panes_[1].box, false);
@@ -898,6 +910,7 @@ void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
 	add(git, "Show Commit of This Line", "git.blame_commit");
 	add(git, "Diff of This File", "git.diff_file");
 	add(git, "History", "git.history");
+	add(m, "Split Right", "pane.split");
 	Rmenu_add_separator(m);
 	add(m, "Cut", "edit.cut");
 	add(m, "Copy", "edit.copy");

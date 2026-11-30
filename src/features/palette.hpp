@@ -42,7 +42,7 @@ private:
 	enum class Mode { Files, Commands, Line, Symbols };
 
 	struct Row {
-		Rid box = R_INVALID_ID, icon = R_INVALID_ID, name = R_INVALID_ID, badge_box = R_INVALID_ID, badge = R_INVALID_ID;
+		Rid box = R_INVALID_ID, icon = R_INVALID_ID, kind = R_INVALID_ID, name = R_INVALID_ID, badge_box = R_INVALID_ID, badge = R_INVALID_ID;
 		Rid lang_box = R_INVALID_ID, lang = R_INVALID_ID, path = R_INVALID_ID, meta = R_INVALID_ID, active = R_INVALID_ID;
 	};
 

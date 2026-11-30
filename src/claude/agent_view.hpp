@@ -8,6 +8,7 @@
 #include "claude/agent_session.hpp"
 #include "engine/engine.hpp"
 #include "claude/ai_changes.hpp"
+#include "claude/changes_tree.hpp"
 #include "claude/chat_view.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/image_preview.hpp"
@@ -20,6 +21,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <map>
 #include <set>
 #include <string>
 #include <unordered_set>
@@ -317,9 +319,48 @@ public:
 	// the stall notice's buttons: interrupt and tell it to go on / stop it
 	void resume_stalled();
 	void stop_stalled();
+	// one background task stops (its ✕, its menu; the inbox, tests): key = its tool_use_id or task id
+	void stop_task(const std::string& key);
+	// the changes drawer (badges, Mod+Alt+K): open / close it; a click on the chat closes it
+	void toggle_changes();
+	void expand_changes() {
+		if (ai_tree_) ai_tree_->expand_all();
+		if (git_tree_) git_tree_->expand_all();
+	}
+	void close_changes();
 
 private:
 	int spin_ = 0;
+	// tasks asked to stop (their tool_use_id, else task id): "stopping…" until their end comes
+	// (with the time asked: after 30 s without an end the ✕ comes back, the stop did not take)
+	std::map<std::string, double> stopping_;
+	Rid card_menu_ = R_INVALID_ID; // a pipeline card's ⋯ menu
+	Rid task_menu_ = R_INVALID_ID; // a background task's line: Open / Stop / Copy id
+	std::string task_menu_key_, task_menu_id_;
+	std::string card_menu_key_;
+	// the changes: badges in the header, the panel docked or in a drawer
+	Rid badge_ai_ = R_INVALID_ID, badge_git_ = R_INVALID_ID, badge_dot_ = R_INVALID_ID;
+	Rid side_ = R_INVALID_ID, split_ = R_INVALID_ID, drawer_ = R_INVALID_ID, side_pin_ = R_INVALID_ID;
+	bool drawer_open_ = false;
+	size_t ai_badge_n_ = static_cast<size_t>(-1), git_badge_n_ = static_cast<size_t>(-1);
+	Timer badge_flash_, inspector_flash_;
+public:
+	// the toolbar's inspector badge: this session's counts (when it is the one in front)
+	void update_inspector(bool grew);
+private:
+	void remember_split();
+	// the files as folder trees (claude/changes_tree): AI CHANGES, GIT CHANGES; their menus' actions
+	std::unique_ptr<ChangesTree> ai_tree_, git_tree_;
+	std::vector<std::function<void()>> menu_actions_;
+	void add_menu_item(Rid menu, const char* text, std::function<void()> action, bool enabled = true);
+	void setup_trees();
+	std::pair<std::string, std::string> ai_group_label(const std::string& root) const;
+	// the inset groups the rows go into (one per place), R_INVALID_ID: straight in the list
+	Rid ai_group_rows_ = R_INVALID_ID, git_group_rows_ = R_INVALID_ID, backdrop_ = R_INVALID_ID;
+	Rid new_group(Rid parent);
+	void add_group_row(Rid group, Rid fallback, Rid row);
+	void apply_dock();
+	void set_badge(Rid badge, const char* prefix, size_t n, size_t& last);
 	bool tasks_open_ = false;
 	Rid clips_button_ = R_INVALID_ID;
 	Rid plan_chat_ = R_INVALID_ID;

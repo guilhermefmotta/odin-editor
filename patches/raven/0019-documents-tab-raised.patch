@@ -1,0 +1,15 @@
+--- a/src/widgets/tab_view.c
++++ b/src/widgets/tab_view.c
+@@ -583,8 +583,10 @@
+ 			radii[0] = radii[1] = radius;
+ 			radii[2] = radii[3] = 0.0f;
+ 			if (is_active) {
+-				rvn_paint_box4(painter, rvn_rect(tab.x, tab.y, tab.w, tab.h + 1.0f), radii, rvn_widget_color(widget, R_COLOR_TAB_ACTIVE), 0.0f, 0);
+-				rvn_paint_box4(painter, rvn_rect(tab.x, tab.y, tab.w, 2.0f), radii, rvn_widget_color(widget, R_COLOR_ACCENT), 0.0f, 0);
++				/* the active tab is a piece of the page raised into the bar: rounded on top, a hairline
++				 * around it, open on the page below (macOS documents) */
++				rvn_paint_box4(painter, rvn_rect(tab.x, tab.y, tab.w, tab.h + 1.0f), radii, rvn_widget_color(widget, R_COLOR_SEPARATOR), 0.0f, 0);
++				rvn_paint_box4(painter, rvn_rect(tab.x + 1.0f, tab.y + 1.0f, tab.w - 2.0f, tab.h + 1.0f), radii, rvn_widget_color(widget, R_COLOR_TAB_ACTIVE), 0.0f, 0);
+ 			} else if (is_hot) {
+ 				rvn_paint_box4(painter, tab, radii, rvn_widget_color(widget, R_COLOR_HEADER_HOVERED), 0.0f, 0);
+ 			} else if (i + 1 < widget->child_count && (int)i + 1 != tabs->active) {

@@ -49,7 +49,14 @@
 					<Border Name="badge.lsp.box" Class="chip-emerald" Padding="8,3" Slot.VAlign="Center">
 						<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
 					</Border>
-					<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
+					<!-- the inspector (Xcode / Finder "Show Inspector"): the session's changes in a drawer, its count on it -->
+					<Button Name="header.inspector" Style="Flat" OnClicked="claude.changes" Tooltip="The session's changes: AI / GIT CHANGES (Mod+Alt+K)">
+						<HBox Spacing="4">
+							<Image Source="icons/sidebar_right.svg" TintText="true" Width="17" Height="17" Slot.VAlign="Center"/>
+							<Border Name="header.inspector.badge" Class="chip-cyan" Padding="5,0" Visibility="Collapsed" Slot.VAlign="Center"><Label Name="header.inspector.count" Class="t-cyan" FontSize="10"/></Border>
+							<Label Name="header.inspector.dot" Class="t-amber" FontSize="9" Visibility="Collapsed" Slot.VAlign="Center">●</Label>
+						</HBox>
+					</Button>
 					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
 				</HBox>
 			</HBox>
@@ -83,7 +90,7 @@
 								<VBox Name="sec.places" Slot.Fill="3">
 									<HBox Name="sec.places.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.places.toggle" Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.places.label" Class="section">▾  PLACES</Label></Button>
-										<Label Name="sec.places.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.places.count" Class="muted" FontSize="10"/></Border>
 										<Checkbox Name="sec.places.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 									</HBox>
 									<!-- PLACES: the repository checkouts / worktrees the sessions work in (their files: the session's AI CHANGES / GIT CHANGES) -->
@@ -92,7 +99,7 @@
 								<VBox Name="sec.files" Slot.Fill="2">
 									<HBox Name="sec.files.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.files.toggle" Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.files.label" Class="section">▾  FILE EXPLORER</Label></Button>
-										<Label Name="sec.files.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.files.count" Class="muted" FontSize="10"/></Border>
 										<Checkbox Name="sec.files.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 									</HBox>
 									<TreeView Name="explorer" Slot.Fill="1"/>
@@ -100,7 +107,7 @@
 								<VBox Name="sec.ai" Slot.Fill="1">
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.ai.toggle" Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.ai.label" Class="section">▾  AI SESSIONS</Label></Button>
-										<Label Name="sec.ai.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.ai.count" Class="muted" FontSize="10"/></Border>
 									</HBox>
 									<!-- the Claude sessions of this workspace: a click opens / focuses the session -->
 									<ScrollBox Slot.Fill="1"><VBox Name="ai.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
@@ -108,7 +115,7 @@
 								<VBox Name="sec.outline" Slot.Fill="1">
 									<HBox Name="sec.outline.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.outline.toggle" Style="Flat" OnClicked="explorer.section.outline" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.outline.label" Class="section">▾  OUTLINE / SYMBOLS</Label></Button>
-										<Label Name="sec.outline.count" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.outline.count" Class="muted" FontSize="10"/></Border>
 										<Label Name="outline.mini.file" Class="dim" Slot.VAlign="Center"/>
 									</HBox>
 									<TreeView Name="outline.mini" Slot.Fill="1"/>
@@ -117,21 +124,21 @@
 							<VBox Name="explorer.strip">
 								<HBox Name="sec.places.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.places.label2" Class="section">▸  PLACES</Label></Button>
-									<Label Name="sec.places.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.places.count2" Class="muted" FontSize="10"/></Border>
 									<Checkbox Name="sec.places.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 								</HBox>
 								<HBox Name="sec.files.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.files.label2" Class="section">▸  FILE EXPLORER</Label></Button>
-									<Label Name="sec.files.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.files.count2" Class="muted" FontSize="10"/></Border>
 									<Checkbox Name="sec.files.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 								</HBox>
 								<HBox Name="sec.ai.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.ai.label2" Class="section">▸  AI SESSIONS</Label></Button>
-									<Label Name="sec.ai.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.ai.count2" Class="muted" FontSize="10"/></Border>
 								</HBox>
 								<HBox Name="sec.outline.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.outline" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.outline.label2" Class="section">▸  OUTLINE / SYMBOLS</Label></Button>
-									<Label Name="sec.outline.count2" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.outline.count2" Class="muted" FontSize="10"/></Border>
 								</HBox>
 							</VBox>
 						</VBox>
@@ -160,7 +167,6 @@
 							<Button Name="tb.inbox" Style="Flat" Class="t-amber" OnClicked="inbox.show" Visibility="Collapsed" Tooltip="Waiting for you: prompts, reviews, drafts, failed pipelines (Mod+Alt+W)"/>
 							<Label Name="tb.info" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 							<Button Name="tb.mode" Style="Flat" Class="chip-violet" OnClicked="keymap.menu" Tooltip="Keymap: Default, Vim or Emacs">EDIT</Button>
-							<Button Style="Flat" OnClicked="pane.split" Tooltip="Split editor"><Image Source="icons/split.svg" TintText="true" Width="17" Height="17"/></Button>
 						</HBox>
 					</Border>
 

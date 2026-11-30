@@ -47,10 +47,12 @@ namespace ed {
 namespace fs = std::filesystem;
 
 namespace claude {
+class ChangesTree;
 class ChatView;
 class Conversation;
 } // namespace claude
 
+class DiffPreview;
 class ModalPanel;
 class Process;
 
@@ -131,7 +133,21 @@ private:
 		bool has_card = false;
 		std::shared_ptr<const ci::Node> tree; // the newest one seen (for "Send to agent"): the watch's, shared
 		bool has_tree = false;
+		bool dismissed = false; // its ✕: the card is not shown again
 	};
+	// repositories muted from the cards' ⋯ (their generic dirs; <config>/ci-muted.json): no card,
+	// no notification, no watch started for them until unmuted
+	std::set<std::string> muted_;
+	void load_muted();
+	void save_muted() const;
+public:
+	bool muted(const std::string& repo_dir) const;
+	const std::set<std::string>& muted_repos() const { return muted_; }
+	// the "n muted" pill of the modal: a menu with Unmute per repository
+	void open_muted_menu();
+	void update_muted_pill();
+	void set_muted(const std::string& repo_dir, bool on);
+private:
 	struct Row {
 		const ci::Node* node = nullptr;
 		int depth = 0;
@@ -214,7 +230,12 @@ private:
 	void show_mr_changes();
 	void open_change(int row);
 	PipeRef mr_ref(const ci::MergeRequest& mr, long long pipeline) const;
-	static void on_change_activated(Rid list, int index, void* user_data);
+	void preview_change(int index);
+	// the MR's header card: title, state and badges, author, branches, reviewers
+	void show_mr_card(const ci::MergeRequest* mr);
+	// the threads as conversation cards (avatar, name, time, Markdown, resolved, a reply field)
+	void fill_thread_cards(const ci::MergeRequest& mr, const std::vector<size_t>& bots);
+	void thread_card_action(int row, const std::string& what);
 	void fill_threads(const ci::MergeRequest& mr);
 	void update_buttons();
 	void update_status();
@@ -234,6 +255,10 @@ private:
 	void action(const std::string& what);
 	void send_to_agent(const std::string& text, const fs::path& dir);
 	void open_location(size_t index);
+	void open_shown(const std::string& path, int line, int column);
+	// the log's levels colored (errors, warnings, commands, sections) and its file:line as links
+	void color_log(const std::string& shown);
+	static int on_log_event(Rid editor, const REvent* event, void* user_data);
 	void open_thread_file();
 	void save_folds() const;
 	void load_folds();
@@ -295,6 +320,8 @@ private:
 	bool has_tree_ = false, tree_loading_ = false;
 	std::vector<Row> rows_;
 	std::vector<std::string> texts_;
+	std::unique_ptr<RichList> tree_view_; // rows_ painted (ci.tree, hidden, keeps the selection)
+	bool follow_ = true;                    // the log's end kept in view while it runs
 	std::map<std::string, bool> folds_; // node path -> open (what the user changed)
 	std::string selected_path_;
 	uint64_t tree_generation_ = 0, tree_request_ = 0;
@@ -348,8 +375,22 @@ private:
 	MrTab mr_tab_ = MrTab::Overview;
 	std::unique_ptr<RichList> mr_rich_, mr_pipes_view_;
 	Rid mr_tab_overview_ = R_INVALID_ID, mr_tab_threads_ = R_INVALID_ID, mr_tab_pipes_ = R_INVALID_ID, mr_tab_changes_ = R_INVALID_ID;
-	Rid mr_threads_pane_ = R_INVALID_ID, mr_pipes_box_ = R_INVALID_ID, mr_changes_pane_ = R_INVALID_ID, mr_changes_ = R_INVALID_ID, mr_text_box_ = R_INVALID_ID;
-	std::vector<std::string> change_texts_;
+	Rid mr_threads_pane_ = R_INVALID_ID, mr_pipes_box_ = R_INVALID_ID, mr_changes_pane_ = R_INVALID_ID, mr_text_box_ = R_INVALID_ID;
+	std::unique_ptr<claude::ChangesTree> changes_tree_;
+	std::unique_ptr<DiffPreview> changes_preview_;
+	std::string changes_for_; // the MR whose changes the tree shows
+	// the thread cards: a note's text drawn by a ChatView of its own (fit to its text)
+	Rid thread_cards_ = R_INVALID_ID;
+	std::vector<std::unique_ptr<claude::Conversation>> note_convs_;
+	std::vector<std::unique_ptr<claude::ChatView>> note_views_;
+	struct CardCtx {
+		CiCenter* self = nullptr;
+		int row = -1; // in thread_rows_
+		Rid input = R_INVALID_ID;
+	};
+	std::vector<std::unique_ptr<CardCtx>> card_ctx_;
+	std::string cards_for_;   // the MR + its threads' signature the cards show
+	std::string reply_text_;  // an inline reply on its way (thread.reply takes it instead of asking)
 
 	// the run form (GitHub: its workflows)
 	std::vector<std::string> workflows_;
