@@ -1,0 +1,38 @@
+# Third-party notices
+
+Custom Editor is released under the [MIT License](LICENSE). It builds on, bundles or
+redistributes the components below, each under its own license. When you redistribute a binary
+of the editor (the single executable, the macOS `.app`, the Linux tarball), keep this file and
+the license files it points to next to it.
+
+## Compiled into the executable
+
+| Component | Where | License | Notes |
+|---|---|---|---|
+| [Raven](https://github.com/oscar-soirey/Raven) (Oscar Soirey) | `third_party/raven` (git submodule) | Apache License 2.0, see `third_party/raven/LICENSE` and `third_party/raven/NOTICE` | The GUI toolkit (Vulkan). The editor applies its own changes to it at configure time from `patches/raven/*.patch`; those patches are modifications of Raven and are under Apache 2.0 as well. A binary must carry Raven's `NOTICE`. |
+| Raven's own third-party code | `third_party/raven/third_party/` | see `third_party/raven/THIRD_PARTY.md` | stb_truetype and stb_image (public domain or MIT), nanosvg (zlib), Roboto (Apache 2.0), Roboto Mono (OFL 1.1), Wayland protocol XML (MIT). |
+| [libvterm](https://www.leonerd.org.uk/code/libvterm/) (Paul Evans) | `third_party/libvterm` | MIT, see `third_party/libvterm/LICENSE` | The embedded terminal. |
+| [stb_image_write](https://github.com/nothings/stb) 1.16 (Sean Barrett) | `third_party/stb/stb_image_write.h` | Public domain or MIT (the header's own text) | Screenshots / PNG output. |
+
+## Fonts and graphics (in `ui/`, compiled into the executable)
+
+| Asset | File | License | Notes |
+|---|---|---|---|
+| [Fira Code](https://github.com/tonsky/FiraCode) | `ui/fonts/FiraCode-Regular.ttf` | SIL Open Font License 1.1, see `ui/fonts/FiraCode-OFL.txt` | The code font. |
+| [Inter](https://github.com/rsms/inter) | `ui/fonts/Inter-Regular.ttf` | SIL Open Font License 1.1, see `ui/fonts/Inter-OFL.txt` | The interface font. |
+| [Twemoji Mozilla](https://github.com/mozilla/twemoji-colr) v0.7.0 | `ui/fonts/Twemoji.Mozilla.ttf` | Graphics: Twemoji, Copyright Twitter, Inc and other contributors, [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). Font build: Mozilla Foundation, Apache License 2.0. See `ui/fonts/Twemoji-LICENSE.txt` | Color emoji (COLR), unmodified. CC-BY 4.0 requires this attribution to travel with the font. |
+| Icons and mascots | `ui/icons/*.svg`, `ui/icons/mascots/*.svg`, `assets/icon.*` | MIT (this project) | Made for this project. |
+| Theme palettes | `ui/themes/*.xml` | MIT (this project) | Dracula, Gruvbox Dark and Handmade Hero reuse the color values of those schemes (Dracula and Gruvbox are MIT; Handmade Hero follows the 4coder theme of that name); no code or files of theirs are included. |
+
+## Needed to build or run, not part of the repository
+
+| Component | License | How it is used |
+|---|---|---|
+| Vulkan-Headers (Khronos) | Apache 2.0 or MIT | From the Vulkan SDK or downloaded by Raven's CMake at configure time; no Vulkan library is linked (the loader is opened at run time). |
+| [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (macOS) | Apache License 2.0 | `scripts/package_macos.sh` copies `libMoltenVK.dylib` into the `.app` when found; a redistributed `.app` must include MoltenVK's license. |
+| Claude Code, `kiro-cli`, other ACP agents, `glab`, `gh`, `git`, `docker`, language servers | their own licenses | Run as external programs found on `PATH`; nothing of them is bundled. |
+
+## Design references (not compiled in)
+
+`layout/` holds HTML / PNG mockups of the "Obsidian Glass" design that the first interface was
+modeled on. They load Tailwind CSS and Google Fonts from their CDNs and are not part of the build.
