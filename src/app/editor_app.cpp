@@ -1,4 +1,6 @@
 #include "app/editor_app.hpp"
+
+#include "core/appearance.hpp"
 #include "claude/approvals.hpp"
 #include "inbox/inbox.hpp"
 #include "routines/routine_center.hpp"
@@ -92,14 +94,33 @@ void EditorApp::find_paths() {
 	embedded_ui_ = true; // mounted once Raven runs
 }
 
+std::string EditorApp::use_theme(const std::string& name) {
+	const std::string resolved = appearance::resolve_theme(name, config_.theme_light, config_.theme_dark);
+	if (!Rtheme_use(resolved.c_str())) Rtheme_use("MidnightCupertino");
+	if (ui_font_ != R_INVALID_ID) Rtheme_set_font(ui_font_);
+	applied_theme_ = resolved;
+	if (window_ != R_INVALID_ID) Rwindow_request_redraw(window_);
+	return resolved;
+}
+
+void EditorApp::follow_system_appearance() {
+	// a theme that follows the system: checked when the window comes back to the front (no polling)
+	const std::string& t = config_.theme;
+	if (!(t.empty() || t == "System" || t == "system" || t == "Auto")) return;
+	if (appearance::resolve_theme(t, config_.theme_light, config_.theme_dark) != applied_theme_) use_theme(t);
+}
+
 void EditorApp::load_theme_and_fonts() {
 	// the editor's themes (Settings › Appearance lists them with Raven's own looks); Obsidian Glass first
 	bool loaded = false;
-	for (const char* file : { "obsidian_glass.xml", "dracula.xml", "gruvbox_dark.xml", "handmade_hero.xml" }) {
+	for (const char* file : { "cupertino_light.xml", "midnight_cupertino.xml", "obsidian_glass.xml", "dracula.xml", "gruvbox_dark.xml",
+			 "handmade_hero.xml" }) {
 		const fs::path path = ui_dir_ / "themes" / file;
 		if (assets::exists(path) && Rtheme_load(files::generic(path).c_str())) loaded = true;
 	}
-	if (loaded) Rtheme_use(config_.theme.c_str());
+	// the interface in the system's own font (San Francisco, Segoe UI Variable), as macOS apps are
+	ui_font_ = appearance::system_ui_font();
+	if (loaded) use_theme(config_.theme);
 
 	// the code font: [font] path when set, else Fira Code (compiled into the executable)
 	std::vector<fs::path> candidates;
@@ -208,6 +229,7 @@ void EditorApp::on_frame(double, void* user_data) {
 	// back from another program: what it changed on disk shows up (no polling)
 	const bool active = Rwindow_is_active(app->window_) != 0;
 	if (active && !app->window_active_) {
+		app->follow_system_appearance();
 		app->docs_->reload_changed();
 		app->git_->refresh();
 		if (app->panels_) app->panels_->refresh_all(); // panels whose folder could not be watched
@@ -397,6 +419,8 @@ int EditorApp::run(int argc, char** argv) {
 	// the settings file exists from the first run (beside the .exe on Windows)
 	const bool first_run = Config::write_default(config_);
 	config_.load_file(Config::user_file());
+	// the macOS-style themes are the new default: the dark theme the old default file wrote follows the system now
+	if (config_.appearance_version < 2 && config_.theme == "ObsidianGlass") config_.theme = "System";
 	// the AI engines (Claude Code) and the one new sessions run on ([ai] engine)
 	engine::register_builtin();
 	{

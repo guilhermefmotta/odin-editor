@@ -223,6 +223,10 @@ void SettingsModal::fill() {
 	Rlist_view_clear_items(themes_);
 	theme_names_.clear();
 	int selected = -1;
+	// "System": the light or the dark theme as macOS / Windows asks (the default)
+	if (c.theme == "System" || c.theme.empty()) selected = 0;
+	theme_names_.emplace_back("System");
+	Rlist_view_add_item(themes_, "System (light / dark like the computer)");
 	for (int i = 0; i < Rtheme_get_count(); ++i) {
 		const char* name = Rtheme_get_name_at(i);
 		if (!name || !*name) continue;
@@ -320,12 +324,12 @@ void SettingsModal::apply_editor_options() {
 
 void SettingsModal::preview_theme(int index) {
 	if (index < 0 || index >= static_cast<int>(theme_names_.size())) return;
-	Rtheme_use(theme_names_[static_cast<size_t>(index)].c_str());
+	app_.use_theme(theme_names_[static_cast<size_t>(index)]);
 }
 
 void SettingsModal::restore_theme() {
 	// a theme browsed but not applied goes back to the one in use
-	if (!theme_before_.empty() && app_.config().theme == theme_before_) Rtheme_use(theme_before_.c_str());
+	if (!theme_before_.empty() && app_.config().theme == theme_before_) app_.use_theme(theme_before_);
 }
 
 void SettingsModal::set_font(const std::string& path) {
@@ -409,13 +413,14 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		if (selected < 0 || selected >= static_cast<int>(theme_names_.size())) break;
 		c.theme = theme_names_[static_cast<size_t>(selected)];
 		theme_before_ = c.theme;
-		Rtheme_use(c.theme.c_str());
+		app_.use_theme(c.theme);
 		write("", "theme", toml_edit::quote(c.theme));
+		write("", "appearance", "2");
 		app_.status("Theme: {}", c.theme);
 		break;
 	}
 	case kThemeCancel:
-		Rtheme_use(theme_before_.c_str());
+		app_.use_theme(theme_before_);
 		for (size_t i = 0; i < theme_names_.size(); ++i) {
 			if (theme_names_[i] == theme_before_) Rlist_view_set_selected(themes_, static_cast<int>(i));
 		}

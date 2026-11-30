@@ -85,6 +85,9 @@ void Config::load_file(const fs::path& path) {
 		const std::string value = scalar(raw);
 		if (section.empty()) {
 			if (key == "theme") theme = value;
+			else if (key == "theme_light") theme_light = value;
+			else if (key == "theme_dark") theme_dark = value;
+			else if (key == "appearance") appearance_version = std::atoi(value.c_str());
 		} else if (section == "editor") {
 			if (key == "tab_size") tab_size = std::max(1, std::atoi(value.c_str()));
 			else if (key == "use_spaces") use_spaces = as_bool(value);
@@ -188,7 +191,7 @@ bool Config::write_default(const Config& c) {
 	const char* keymap = c.keymap == KeymapMode::Vim ? "vim" : c.keymap == KeymapMode::Emacs ? "emacs" : "default";
 	files::write(path, std::format(
 		"# Custom Editor settings (same format as the Odin editor's editor.toml)\n"
-		"theme = \"{}\"\n\n"
+		"theme = \"{}\"   # System follows macOS / Windows light and dark (theme_light, theme_dark)\nappearance = 2\n\n"
 		"[editor]\ntab_size = {}\nuse_spaces = {}\nline_numbers = {}\nword_wrap = {}\n"
 		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"
 		"[font]\nsize = {}\nligatures = true   # -> != === drawn as one sign (fonts with calt / liga: Fira Code, JetBrains Mono)\n# path = \"/path/to/font.ttf\"\n\n"

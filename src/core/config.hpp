@@ -43,7 +43,13 @@ struct Config {
 	float text_contrast = 1.0f;
 	float zoom = 1.0f;
 	KeymapMode keymap = KeymapMode::Default;
-	std::string theme = "ObsidianGlass";
+	// "System" (the default): the light or the dark theme below, as the system's appearance asks
+	std::string theme = "System";
+	std::string theme_light = "CupertinoLight";
+	std::string theme_dark = "MidnightCupertino";
+	// "appearance = 2" in the file: its theme was chosen after the macOS-style default came; before it,
+	// the ObsidianGlass the old default file wrote is read as "System"
+	int appearance_version = 0;
 	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
 	// [ai] keep_awake: the computer does not go to sleep on its own while a session works (core/power)
 	bool ai_keep_awake = true;

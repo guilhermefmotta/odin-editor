@@ -59,6 +59,8 @@ public:
 	CommandRegistry& commands() { return commands_; }
 	const fs::path& ui_dir() const { return ui_dir_; }
 	Rid code_font() const { return code_font_; }
+	// Puts a theme in use ("System": the light or dark one the system asks for), with the system's font; the name used.
+	std::string use_theme(const std::string& name);
 	// turns the ligatures of a code font on or off ([font] ligatures)
 	static void apply_ligatures(Rid font, bool on) { Rfont_set_features(font, on ? "calt,liga" : nullptr); }
 	const Icons& icons() const { return icons_; }
@@ -108,6 +110,7 @@ public:
 private:
 	void find_paths();
 	void load_theme_and_fonts();
+	void follow_system_appearance();
 	void register_commands();
 	static int on_close(Rid window, void* user_data);
 	static int on_drop(Rid target, const RDropEvent* event, void* user_data);
@@ -118,6 +121,8 @@ private:
 	Rid window_ = R_INVALID_ID;
 	bool window_active_ = true;
 	Rid code_font_ = R_INVALID_ID;
+	Rid ui_font_ = R_INVALID_ID; // the system's interface font (appearance::system_ui_font)
+	std::string applied_theme_;  // the theme in use ("System" resolved)
 	Icons icons_;
 	Config config_;
 	CommandRegistry commands_;
