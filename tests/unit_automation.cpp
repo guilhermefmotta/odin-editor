@@ -258,7 +258,7 @@ trigger = "schedule"
 		CHECK(again.size() == 2 && again[0].prompt == list[0].prompt && again[1].prompt == list[1].prompt && again[0].filter == "feature/*");
 	}
 	CHECK(expand("a {{x}} b {{y|none}} {{z}}", { { "x", "1" } }) == "a 1 b none ");
-	CHECK(glob_match("feature/*", "feature/CLOUD-1"));
+	CHECK(glob_match("feature/*", "feature/ISSUE-1"));
 	CHECK(!glob_match("feature/*", "main"));
 	CHECK(glob_match("", "anything"));
 

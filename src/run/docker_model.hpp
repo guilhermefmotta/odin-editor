@@ -108,7 +108,7 @@ struct BuildProgress {
 };
 BuildProgress parse_build_progress(std::string_view output);
 
-// "financeiro (23) · 22 healthy · 1 unhealthy"
+// "shop (23) · 22 healthy · 1 unhealthy"
 std::string group_summary(std::string_view name, const std::vector<const Container*>& containers);
 
 } // namespace ed::run

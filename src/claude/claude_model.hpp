@@ -195,9 +195,9 @@ bool same_folder(std::string_view a, std::string_view b);
 // (runs git; call it off the UI thread)
 fs::path place_of_dir(const fs::path& dir, const fs::path& home);
 
-// "fix/CLOUD-48434-…-integration" cut in the middle (UTF-8 safe), never at the end
+// "fix/ISSUE-123-…-integration" cut in the middle (UTF-8 safe), never at the end
 std::string middle_ellipsis(std::string_view text, size_t max_chars);
-// how a place reads: its branch first ("fix/CLOUD-48434"; detached HEAD: the short sha),
+// how a place reads: its branch first ("fix/ISSUE-123"; detached HEAD: the short sha),
 // then "<repo> · worktree · vs origin/develop" (or "main checkout")
 struct PlaceLabel {
 	std::string title, detail;

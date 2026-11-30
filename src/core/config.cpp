@@ -202,7 +202,7 @@ bool Config::write_default(const Config& c) {
 		"# [[lsp.servers]]\n# id = \"clangd\"\n# command = \"clangd\"\n# args = []\n# languages = [\"c\", \"cpp\"]\n\n"
 		"# A sidebar panel drawn from a JSON file another program writes (README: External panels);\n"
 		"# its actions run `action` + <action id> <item id>.\n"
-		"# [[panels]]\n# id = \"esteira\"\n# title = \"Esteira\"\n# source = \"C:/path/to/state.json\"\n"
+		"# [[panels]]\n# id = \"tickets\"\n# title = \"Tickets\"\n# source = \"C:/path/to/state.json\"\n"
 		"# action = [\"node\", \"C:/path/to/action.js\"]\n# shortcut = \"Mod+Shift+E\"\n",
 		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb, c.max_index_entries));
 	return fs::exists(path, error);

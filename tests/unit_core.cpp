@@ -563,23 +563,23 @@ void test_claude_layout() {
 	CHECK(mid.ends_with("/menu.ts") && mid.find("…") != std::string::npos && m(mid) <= 24);
 	CHECK(ellipsize_middle("C:\\Users\\me\\dev\\docs\\plano.md", 20, m).ends_with("\\plano.md"));
 	// paths made short in a line of text, commands as their program and argument (the live lines)
-	CHECK(compact_path("C:\\Users\\guilherme.motta\\dev\\financeiro-gestaofinanceira-frontend\\src") == "\xE2\x80\xA6/financeiro-gestaofinanceira-frontend/src");
+	CHECK(compact_path("C:\\Users\\jane.doe\\dev\\acme-billing-frontend\\src") == "\xE2\x80\xA6/acme-billing-frontend/src");
 	CHECK(compact_path("/short/path") == "/short/path");
-	CHECK(compact_paths("Searching C:/Users/guilherme.motta/dev/financeiro-gestaofinanceira-frontend/r for X") ==
-		"Searching \xE2\x80\xA6/financeiro-gestaofinanceira-frontend/r for X");
+	CHECK(compact_paths("Searching C:/Users/jane.doe/dev/acme-billing-frontend/r for X") ==
+		"Searching \xE2\x80\xA6/acme-billing-frontend/r for X");
 	CHECK(compact_paths("cd \"/Users/me/dev/very/long/folder/name/here/repo\" && ls") == "cd \"\xE2\x80\xA6/here/repo\" && ls");
 	CHECK(compact_paths("no paths: a/b and 1/2") == "no paths: a/b and 1/2");
-	const std::string step = compact_step("Running cd C:/Users/guilherme.motta/dev; grep -rll \"X-Event-Token\\|EventToken\" financeiro");
-	CHECK(step.starts_with("Running ") && step.find("guilherme.motta") == std::string::npos && step.size() < 60);
+	const std::string step = compact_step("Running cd C:/Users/jane.doe/dev; grep -rll \"X-Event-Token\\|EventToken\" acme");
+	CHECK(step.starts_with("Running ") && step.find("jane.doe") == std::string::npos && step.size() < 60);
 	CHECK(compact_step("Investigação p1: modal de autorização em loop") == "Investigação p1: modal de autorização em loop"); // UTF-8 untouched
 
 	const ed::fs::path home = "/home/me", cwd = "/home/me/repo";
 	CHECK(normalize_tool_path("~/worktrees/a/b.ts", cwd, home) == ed::fs::path("/home/me/worktrees/a/b.ts"));
 	CHECK(normalize_tool_path("src/x.c", cwd, home) == ed::fs::path("/home/me/repo/src/x.c"));
 	CHECK(normalize_tool_path("../other/y.c", cwd, home) == ed::fs::path("/home/me/other/y.c"));
-	const auto dirs = bash_dirs("W=~/worktrees/fin/CLOUD-1; cd \"$W\" && git -C ~/worktrees/fin/CLOUD-1 commit -m x; cd /tmp/x && pushd 'a b'");
+	const auto dirs = bash_dirs("W=~/worktrees/fin/ISSUE-1; cd \"$W\" && git -C ~/worktrees/fin/ISSUE-1 commit -m x; cd /tmp/x && pushd 'a b'");
 	// only where it works: git -C x commit; a cd followed by nothing that changes it is no work there
-	CHECK(dirs.size() == 1 && dirs[0] == "~/worktrees/fin/CLOUD-1");
+	CHECK(dirs.size() == 1 && dirs[0] == "~/worktrees/fin/ISSUE-1");
 	CHECK(bash_dirs("cd ~/dev/custom_editor && grep -rn foo src | head; ls ~/dev/other").empty());
 	CHECK(bash_dirs("cd ~/dev/api && git add -A && git commit -m x").size() == 1);
 	CHECK(bash_dirs("cd ~/dev/api && git -C ~/dev/web status").empty());
@@ -614,8 +614,8 @@ void test_claude_layout() {
 		CHECK(ok && c.path == "C:/Users/x/worktrees/fin/menu.ts" && c.line == 32 && c.end_line == 36 && c.column == 0);
 	}
 	{
-		const auto [ok, c] = one("C:\\Users\\x\\docs\\plano-CLOUD-48171.md");
-		CHECK(ok && c.path == "C:\\Users\\x\\docs\\plano-CLOUD-48171.md" && c.line == 0);
+		const auto [ok, c] = one("C:\\Users\\x\\docs\\plano-ISSUE-48171.md");
+		CHECK(ok && c.path == "C:\\Users\\x\\docs\\plano-ISSUE-48171.md" && c.line == 0);
 	}
 	{
 		const auto [ok, c] = one("~/notes/a.md:69");
@@ -681,14 +681,14 @@ void test_claude_history() {
 	// a fake disk for the decoder
 	const std::set<std::string> dirs = { "/Users", "/Users/me", "/Users/me/dev", "/Users/me/dev/c_custom_editor",
 		"/Users/me/dev/git-crab", "/Users/me/.config", "/Users/me/my app", "C:/Users", "C:/Users/me", "C:/Users/me/dev",
-		"C:/Users/me/dev/financeiro-gestaofinanceira-backend", "/Users/me/dev/site.com" };
+		"C:/Users/me/dev/acme-billing-backend", "/Users/me/dev/site.com" };
 	auto is_dir = [&](const std::string& p) { return dirs.count(p) > 0; };
 	CHECK(decode_project_folder("-Users-me-dev-c-custom-editor", is_dir) == "/Users/me/dev/c_custom_editor");
 	CHECK(decode_project_folder("-Users-me-dev-git-crab", is_dir) == "/Users/me/dev/git-crab");
 	CHECK(decode_project_folder("-Users-me--config", is_dir) == "/Users/me/.config");
 	CHECK(decode_project_folder("-Users-me-my-app", is_dir) == "/Users/me/my app");
 	CHECK(decode_project_folder("-Users-me-dev-site-com", is_dir) == "/Users/me/dev/site.com");
-	CHECK(decode_project_folder("C--Users-me-dev-financeiro-gestaofinanceira-backend", is_dir) == "C:/Users/me/dev/financeiro-gestaofinanceira-backend");
+	CHECK(decode_project_folder("C--Users-me-dev-acme-billing-backend", is_dir) == "C:/Users/me/dev/acme-billing-backend");
 	// a folder that is gone: one folder per part after what exists
 	CHECK(decode_project_folder("-Users-me-gone-away", is_dir) == "/Users/me/gone/away");
 	// the cwd recorded in the transcript wins over the decoding
@@ -844,7 +844,7 @@ void commit_line(const ed::fs::path& dir, const std::string& file, const std::st
 void test_review(const ed::fs::path& dir) {
 	using namespace ed::claude;
 	// tab titles of a ticket's worktree
-	CHECK(folder_title("/w/worktrees/CLOUD-41111-integracao", { "/w/api" }) == "CLOUD-41111-integracao");
+	CHECK(folder_title("/w/worktrees/ISSUE-41111-integracao", { "/w/api" }) == "ISSUE-41111-integracao");
 	CHECK(folder_title("/w/api/", { "/w/api" }).empty()); // the workspace root: the prompt names it
 	CHECK(folder_title("C:/Users/g/worktrees/front/x", { "C:/Users/g/dev" }) == "x");
 	CHECK(folder_title("/home/me/dev/git-crab", {}) == "git-crab");
@@ -896,7 +896,7 @@ void test_review(const ed::fs::path& dir) {
 	commit_line(repo, "r.txt", "r1");
 	git_in(repo, { "update-ref", "refs/remotes/origin/release/1.10.0", git_in(repo, { "rev-parse", "HEAD" }) });
 	// the feature: 3 commits on develop
-	git_in(repo, { "checkout", "-q", "-b", "fix/CLOUD-48434", c2 });
+	git_in(repo, { "checkout", "-q", "-b", "fix/ISSUE-48434", c2 });
 	commit_line(repo, "b.txt", "f1");
 	commit_line(repo, "b.txt", "f2");
 	commit_line(repo, "b.txt", "f3");
@@ -910,7 +910,7 @@ void test_review(const ed::fs::path& dir) {
 	// on the base branch itself, everything pushed: no base (the session's start is used instead)
 	git_in(repo, { "checkout", "-q", "-b", "dev-local", c2 });
 	CHECK(choose_review_base(repo, { "origin/develop", "origin/release/*" }).commit.empty());
-	git_in(repo, { "checkout", "-q", "fix/CLOUD-48434" });
+	git_in(repo, { "checkout", "-q", "fix/ISSUE-48434" });
 	// untracked: a nested worktree and dependencies are not files of the repository
 	git_in(repo, { "worktree", "add", "-q", "worktrees/x", "-b", "wt" });
 	ed::fs::create_directories(repo / "worktrees" / "x" / "node_modules");
@@ -929,13 +929,13 @@ void test_places(const ed::fs::path& dir) {
 	using namespace ed::claude;
 	namespace fs = ed::fs;
 	// labels: the branch first, cut in the middle; the repository, the kind and the base under it
-	const std::string long_branch = "fix/CLOUD-48434-make-the-very-long-branch-name-fit-integration";
+	const std::string long_branch = "fix/ISSUE-48434-make-the-very-long-branch-name-fit-integration";
 	const std::string cut = middle_ellipsis(long_branch, 32);
-	CHECK(cut.starts_with("fix/CLOUD-48434") && cut.ends_with("integration") && cut.find("\xE2\x80\xA6") != std::string::npos);
+	CHECK(cut.starts_with("fix/ISSUE-48434") && cut.ends_with("integration") && cut.find("\xE2\x80\xA6") != std::string::npos);
 	CHECK(middle_ellipsis("fix/a", 24) == "fix/a");
 	CHECK(middle_ellipsis("\xC3\xA1\xC3\xA9\xC3\xAD\xC3\xB3\xC3\xBA\xC3\xA7", 4) == "\xC3\xA1\xC3\xA9\xE2\x80\xA6\xC3\xA7"); // UTF-8 safe
-	PlaceLabel wt = place_label("fix/CLOUD-48434", "1a2b3c4d", "api", true, "origin/develop @ 7dd0f51");
-	CHECK(wt.title == "fix/CLOUD-48434" && wt.detail == "api \xC2\xB7 worktree \xC2\xB7 vs origin/develop" && !wt.main_checkout);
+	PlaceLabel wt = place_label("fix/ISSUE-48434", "1a2b3c4d", "api", true, "origin/develop @ 7dd0f51");
+	CHECK(wt.title == "fix/ISSUE-48434" && wt.detail == "api \xC2\xB7 worktree \xC2\xB7 vs origin/develop" && !wt.main_checkout);
 	PlaceLabel main = place_label("develop", "", "api", false, "");
 	CHECK(main.title == "develop" && main.detail == "api \xC2\xB7 main checkout" && main.main_checkout);
 	CHECK(place_label("HEAD", "1a2b3c4d9", "api", true, "").title == "1a2b3c4"); // detached: its sha
@@ -966,7 +966,7 @@ void test_places(const ed::fs::path& dir) {
 		commit(r, "a.txt", "1\n");
 	}
 	fs::create_directories(home / "worktrees");
-	git(home / "dev" / "api", { "worktree", "add", "-q", (home / "worktrees" / "api-fix").string(), "-b", "fix/CLOUD-48434" });
+	git(home / "dev" / "api", { "worktree", "add", "-q", (home / "worktrees" / "api-fix").string(), "-b", "fix/ISSUE-48434" });
 	commit(home / "worktrees" / "api-fix", "b.txt", "1\n2\n");
 	ed::files::write(home / "worktrees" / "api-fix" / "new.txt", "n\n");
 	ed::files::write(home / "dev" / "web" / "a.txt", "1\n2\n3\n");
@@ -1016,7 +1016,7 @@ void test_places(const ed::fs::path& dir) {
 void test_panels(const ed::fs::path& dir) {
 	using namespace ed::panels;
 	// a valid panel, every field
-	const char* full = R"({"version":1,"title":"Esteira","generated_at":"2026-11-23T14:02:11Z",
+	const char* full = R"({"version":1,"title":"Pipeline","generated_at":"2026-11-23T14:02:11Z",
 		"items":[
 			{"id":"b","label":"done one","state":"done"},
 			{"id":"a","label":"main","subtitle":"sub","detail":"status","state":"attention","message":"decide",
@@ -1028,7 +1028,7 @@ void test_panels(const ed::fs::path& dir) {
 		"footer":{"label":"feito hoje: 2","entries":[{"label":"13:40 x","path":"C:/abs/e.md"}]}})";
 	PanelState p = parse_panel(full);
 	CHECK(p.status == PanelState::Status::Ok);
-	CHECK(p.version == 1 && p.title == "Esteira" && p.warning.empty());
+	CHECK(p.version == 1 && p.title == "Pipeline" && p.warning.empty());
 	CHECK(p.items.size() == 4);
 	CHECK(p.items[0].id == "a" && p.items[1].id == "c" && p.items[2].id == "r" && p.items[3].id == "b"); // attention, error, running, done
 	CHECK(p.attention() == 1);
@@ -1100,8 +1100,8 @@ void test_place_rule(const ed::fs::path& dir) {
 	CHECK(same_folder("C:/Users/G", "c:\\users\\g") && !same_folder("C:/Users/g", "C:/Users/g/worktrees"));
 	PlaceFacts ok;
 	ok.has_git_entry = ok.work_tree = ok.has_commits = true;
-	ok.toplevel = "C:/Users/g/worktrees/api/CLOUD-1";
-	CHECK(place_rule("C:\\Users\\g\\worktrees\\api\\CLOUD-1", "C:\\Users\\g", ok));
+	ok.toplevel = "C:/Users/g/worktrees/api/ISSUE-1";
+	CHECK(place_rule("C:\\Users\\g\\worktrees\\api\\ISSUE-1", "C:\\Users\\g", ok));
 	// the "worktrees" folder inside a dotfiles home: git's top is the home -> no place
 	PlaceFacts above = ok;
 	above.toplevel = "C:/Users/g";
@@ -1120,7 +1120,7 @@ void test_place_rule(const ed::fs::path& dir) {
 	CHECK(place_rule("C:/Users/g/worktrees", "C:/Users/g", container)); // a fresh repository is a place
 	PlaceFacts bare = ok;
 	bare.work_tree = false;
-	CHECK(!place_rule("C:/Users/g/worktrees/api/CLOUD-1", "C:/Users/g", bare));
+	CHECK(!place_rule("C:/Users/g/worktrees/api/ISSUE-1", "C:/Users/g", bare));
 	PlaceFacts drive = ok;
 	drive.toplevel = "C:/";
 	CHECK(!place_rule("C:\\", "C:/Users/g", drive));
@@ -1155,7 +1155,7 @@ void test_place_rule(const ed::fs::path& dir) {
 		for (unsigned char c : t) n += (c & 0xC0) != 0x80; // one unit per character
 		return n;
 	};
-	const std::string repo = "financeiro-gestaofinanceira-backend";
+	const std::string repo = "acme-billing-backend";
 	const std::string full = fit_place_detail(repo, true, "origin/develop @ 1a2b3c4", 200, measure);
 	CHECK(full == repo + " \xC2\xB7 worktree \xC2\xB7 vs origin/develop");
 	const std::string tight = fit_place_detail(repo, true, "origin/develop", 40, measure);
@@ -1318,16 +1318,16 @@ void test_windows_worktrees(const ed::fs::path& dir) {
 	CHECK(windows_path("/cache/x") == "/cache/x");   // a word, not a drive letter
 	// commands: worktrees made, folders gone to (Git Bash and PowerShell)
 	auto has = [](const std::vector<std::string>& v, const std::string& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
-	const auto d1 = bash_dirs("git -C /c/Users/g/dev/api worktree add -b fix/CLOUD-1 /c/Users/g/worktrees/api/CLOUD-1-backend origin/develop");
-	CHECK(has(d1, "/c/Users/g/worktrees/api/CLOUD-1-backend"));
+	const auto d1 = bash_dirs("git -C /c/Users/g/dev/api worktree add -b fix/ISSUE-1 /c/Users/g/worktrees/api/ISSUE-1-backend origin/develop");
+	CHECK(has(d1, "/c/Users/g/worktrees/api/ISSUE-1-backend"));
 	const auto d2 = bash_dirs("Set-Location -Path 'C:\\Users\\g\\worktrees\\api\\x'; git commit -am fix");
 	CHECK(has(d2, "C:\\Users\\g\\worktrees\\api\\x"));
 	CHECK(bash_dirs("Set-Location C:\\Users\\g\\dev\\other; mvn test").empty()); // a build is no git work there
 	const auto d3 = bash_dirs("git worktree add ../wt/y && cd ../wt/y");
 	CHECK(has(d3, "../wt/y"));
 	// what a command printed: git-wt's path, git worktree add's line
-	const auto p1 = printed_paths("Created worktree 'fix/CLOUD-1' at C:/Users/g/worktrees/api/CLOUD-1-backend.\nswitched");
-	CHECK(has(p1, "C:/Users/g/worktrees/api/CLOUD-1-backend"));
+	const auto p1 = printed_paths("Created worktree 'fix/ISSUE-1' at C:/Users/g/worktrees/api/ISSUE-1-backend.\nswitched");
+	CHECK(has(p1, "C:/Users/g/worktrees/api/ISSUE-1-backend"));
 	const auto p2 = printed_paths("Preparing worktree (new branch 'x') at '/c/Users/g/worktrees/api/x'");
 	CHECK(has(p2, "/c/Users/g/worktrees/api/x"));
 	// CRLF files, hunks without '\r', no originalFile: undone from the file on disk
@@ -1366,11 +1366,11 @@ void test_windows_worktrees(const ed::fs::path& dir) {
 	CHECK(kept.size() == 1 && kept[0] == ed::fs::path("/d/api"));
 	CHECK(kept_saved_places(saved, std::nullopt).empty());
 	// a linked worktree (its .git is a file) is a place of its own
-	const ed::fs::path repo = dir / "wt_repo", wt = dir / "wt_trees" / "CLOUD-2-backend";
+	const ed::fs::path repo = dir / "wt_repo", wt = dir / "wt_trees" / "ISSUE-2-backend";
 	ed::fs::create_directories(repo);
 	git_in(repo, { "init", "-q" });
 	commit_line(repo, "a.txt", "one");
-	git_in(repo, { "worktree", "add", "-q", "-b", "fix/CLOUD-2", wt.string() });
+	git_in(repo, { "worktree", "add", "-q", "-b", "fix/ISSUE-2", wt.string() });
 	CHECK(ed::fs::is_regular_file(wt / ".git"));
 	const ed::fs::path placed = place_of_dir(wt, dir / "nohome");
 	CHECK(!placed.empty() && ed::fs::equivalent(placed, wt)); // (a temp folder may be a symlink: /var -> /private/var)
@@ -1589,9 +1589,9 @@ void test_workflow() {
 	for (const auto& d : { claude / "agents", claude / "skills" / "dev-ia-plan", claude / "scripts", proj / ".claude" / "agents" })
 		ed::fs::create_directories(d, ec);
 	auto put = [](const ed::fs::path& f, std::string_view text) { ed::files::write(f, std::string(text)); };
-	// an Esteira-like setup: the main session orchestrates, agents end with STATUS lines
+	// an Pipeline-like setup: the main session orchestrates, agents end with STATUS lines
 	put(claude / "CLAUDE.md",
-		"# Esteira\nVoce e o orquestrador: planeja, delega e coordena subagents. Nao escreve codigo.\n"
+		"# Pipeline\nVoce e o orquestrador: planeja, delega e coordena subagents. Nao escreve codigo.\n"
 		"O orquestrador commita (1 commit por milestone).\n@regras.md\n"
 		"Cada agent termina com ## STATUS: READY | BLOCKED | ERROR.\nplan-reviewer: APPROVED | CHANGES_REQUESTED\n");
 	put(claude / "regras.md", "Regra importada: nunca push --force.\n");
@@ -1617,7 +1617,7 @@ void test_workflow() {
 	CHECK(has(h.vocab.error, "ERROR") && !has(h.vocab.ok, "OK"));
 	CHECK(!heuristic_profile("# My notes\nUse tabs.\n").has_orchestrator);
 	// the review's answer: in the `claude -p --output-format json` envelope, in a fence, with prose, partial
-	const std::string answer = R"({"has_orchestrator":true,"orchestrator":"claude-md","summary":"Esteira","git":{"who_commits":"o orquestrador","rules":["sem force"]},)"
+	const std::string answer = R"({"has_orchestrator":true,"orchestrator":"claude-md","summary":"Pipeline","git":{"who_commits":"o orquestrador","rules":["sem force"]},)"
 		R"("stages":[{"name":"plan","agents":["planner","plan-reviewer"],"loop_with":"plan-reviewer","max_rounds":5},{"agents":["x"]}],)"
 		R"("status_vocab":{"ok":["READY"],"warn":["BLOCKED"],"error":["ERROR"]},"agents":[{"name":"planner","role":"plano","model":"opus"},{"role":"no name"}]})";
 	const ed::Json envelope = ed::Json::object({ { "type", "result" }, { "result", answer } });
@@ -2009,7 +2009,7 @@ void test_chat_search() {
 	blocks[0].kind = Block::Kind::User;
 	blocks[0].text = "quero ver a tabela";
 	blocks[1].kind = Block::Kind::Text;
-	blocks[1].text = "| Melhoria | Status |\n|---|---|\n| CLOUD-44311 | Conclu\xC3\xAD" "do |\n\nfeito";
+	blocks[1].text = "| Melhoria | Status |\n|---|---|\n| ISSUE-44311 | Conclu\xC3\xAD" "do |\n\nfeito";
 	blocks[2].kind = Block::Kind::Tool;
 	blocks[2].result = "BUILD SUCCESS\nTests run: 38";
 	blocks[3].kind = Block::Kind::Approval;
@@ -2018,13 +2018,13 @@ void test_chat_search() {
 	const auto lines = search_lines(blocks);
 	CHECK(lines.size() == 9); // 1 + 4 (blank skipped) + 2 + 2
 	CHECK(lines[0].block == 0 && lines[0].text == "quero ver a tabela");
-	CHECK(lines[3].block == 1 && lines[3].text.find("CLOUD-44311") != std::string::npos);
+	CHECK(lines[3].block == 1 && lines[3].text.find("ISSUE-44311") != std::string::npos);
 	// a match inside a table cell maps to its byte in the block's source
 	const std::string& row = lines[3].text;
-	const int col = static_cast<int>(row.find("CLOUD"));
+	const int col = static_cast<int>(row.find("ISSUE"));
 	size_t block = 99, offset = 99;
 	search_to_source(lines, 3, col, block, offset);
-	CHECK(block == 1 && blocks[1].text.substr(offset, 11) == "CLOUD-44311");
+	CHECK(block == 1 && blocks[1].text.substr(offset, 11) == "ISSUE-44311");
 	int line = -1, column = -1;
 	source_to_search(lines, block, offset, line, column);
 	CHECK(line == 3 && column == col);
@@ -2095,8 +2095,8 @@ void test_activity_no_phantom() {
 
 void test_markdown_tables() {
 	using namespace ed::claude::md;
-	auto row = table_row("| CLOUD-44311 | Admin: Cadastro | In Progress | 44312 ✅ Concluído |");
-	CHECK(row.size() == 4 && row[0].text == "CLOUD-44311" && row[3].text == "44312 ✅ Concluído");
+	auto row = table_row("| ISSUE-44311 | Admin: Cadastro | In Progress | 44312 ✅ Concluído |");
+	CHECK(row.size() == 4 && row[0].text == "ISSUE-44311" && row[3].text == "44312 ✅ Concluído");
 	CHECK(row[0].offset == 2);
 	// no outer pipes, escaped pipe, code span with a pipe
 	auto r2 = table_row("a \\| b | `x | y` | c");
@@ -2444,8 +2444,8 @@ void test_builds() {
 	}
 	// Windows paths
 	{
-		const auto e = parse_build_errors("C:\\Users\\guilherme motta\\api\\main.go:3:2: \"fmt\" imported and not used\n");
-		CHECK(e.size() == 1 && e[0].path == "C:\\Users\\guilherme motta\\api\\main.go" && e[0].line == 3 && e[0].column == 2);
+		const auto e = parse_build_errors("C:\\Users\\jane doe\\api\\main.go:3:2: \"fmt\" imported and not used\n");
+		CHECK(e.size() == 1 && e[0].path == "C:\\Users\\jane doe\\api\\main.go" && e[0].line == 3 && e[0].column == 2);
 		CHECK(resolve_build_path("C:\\a\\b.go", "/x") == "C:/a/b.go");
 		CHECK(resolve_build_path("./b.go", "C:\\a") == "C:/a/b.go");
 		CHECK(resolve_build_path("/abs/b.go", "/x") == "/abs/b.go");
@@ -2866,9 +2866,9 @@ void test_docker() {
 void test_changes_diagnosis() {
 	using namespace ed::claude;
 	// a session above its repositories (~/dev): home's subfolders are places, home itself is not
-	CHECK(!never_a_place("C:/Users/guilherme.motta/dev/financeiro-backend", "C:/Users/guilherme.motta"));
-	CHECK(!never_a_place("C:/Users/guilherme.motta/dev", "C:/Users/guilherme.motta"));
-	CHECK(never_a_place("C:/Users/guilherme.motta", "C:/Users/guilherme.motta"));
+	CHECK(!never_a_place("C:/Users/jane.doe/dev/acme-backend", "C:/Users/jane.doe"));
+	CHECK(!never_a_place("C:/Users/jane.doe/dev", "C:/Users/jane.doe"));
+	CHECK(never_a_place("C:/Users/jane.doe", "C:/Users/jane.doe"));
 	ChangesDiagnosis d;
 	d.session = "k1";
 	d.cwd = "C:/Users/g/dev";
@@ -2882,7 +2882,7 @@ void test_changes_diagnosis() {
 	d.touched.push_back(t);
 	ChangesDiagnosis::Group g;
 	g.root = "C:/Users/g/dev/api";
-	g.branch = "fix/CLOUD-1";
+	g.branch = "fix/ISSUE-1";
 	g.files = 3;
 	d.groups.push_back(g);
 	const std::string r = diagnosis_report(d);

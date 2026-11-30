@@ -56,7 +56,7 @@ struct Node {
 	std::string created_at, started_at, finished_at;
 	double duration = 0.0; // seconds (0 unknown); a running one: since it started
 	std::string path;      // a name path kept across pipelines ("build/trigger-api/test"): what is folded
-	std::string user_name; // the one who triggered it, as shown ("Guilherme Motta"); `user`: the login
+	std::string user_name; // the one who triggered it, as shown ("Jane Doe"); `user`: the login
 	bool warnings = false; // passed with allowed failures
 	bool latest = false;   // the newest pipeline of its ref (in the list)
 	std::vector<Node> children;

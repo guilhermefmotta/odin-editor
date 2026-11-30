@@ -1,4 +1,4 @@
-// Initials avatars (macOS Contacts style): "Ana Lima" -> "AL", "marco.tancredo" -> "MT", in a
+// Initials avatars (macOS Contacts style): "Ana Lima" -> "AL", "jane.doe" -> "JD", in a
 // circle of a color that is always the same for the same name (a hash into a small palette that
 // reads on both themes, white letters). Used by Git Studio (commits) and Pipelines & MRs (people).
 #pragma once

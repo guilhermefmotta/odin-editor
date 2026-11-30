@@ -980,7 +980,7 @@ void AgentView::update_header() {
 	const SessionRecord* r = host_.record(key_);
 	std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
 	if (const std::string folder = folder_title(session_->cwd(), workspace_root_paths()); !folder.empty())
-		title = title.empty() ? folder : folder + "  \xE2\x80\x94  " + title; // "integracao — first prompt"
+		title = title.empty() ? folder : folder + "  \xE2\x80\x94  " + title; // "checkout — first prompt"
 	set_text(title_, title.empty() ? std::string("New session") : shorten(title, 72));
 	const fs::path cwd = session_->cwd();
 	std::string where = files::generic(cwd);
@@ -1449,7 +1449,7 @@ void AgentView::refresh_changes() {
 				own.head = nl == std::string::npos ? std::string() : trimmed(heads.substr(nl + 1)).substr(0, 7);
 			}
 			{
-				// a worktree (its git folder is not the common one): "api ⎇ CLOUD-48434-integracao"
+				// a worktree (its git folder is not the common one): "api ⎇ ISSUE-123-checkout"
 				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, own_top).out;
 				const size_t nl = dirs.find('\n');
 				const std::string git_dir = trimmed(dirs.substr(0, nl));
@@ -2711,7 +2711,7 @@ void AgentView::update_sections() {
 
 // The path inside root ("src/main.go"), or empty when path is not below root. Lexical first (with
 // the file system's case rules), then through the real paths: /tmp vs /private/tmp, a symlinked
-// checkout, C:/Users/GUILHE~1 vs C:/Users/guilherme.motta - the forms Claude and git each report.
+// checkout, C:/Users/GUILHE~1 vs C:/Users/jane.doe - the forms Claude and git each report.
 static std::string path_in(const fs::path& path, const fs::path& root) {
 	if (root.empty()) return {};
 	auto inside = [](const fs::path& p, const fs::path& r) -> std::string {
