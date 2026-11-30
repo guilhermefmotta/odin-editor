@@ -1,5 +1,7 @@
 #include "git/line_pane.hpp"
 
+#include "core/appearance.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -18,10 +20,20 @@ struct Rgba {
 	float r = 0, g = 0, b = 0, a = 0;
 };
 
-constexpr Rgba kGreen{ 0.204f, 0.827f, 0.600f, 1.0f };
-constexpr Rgba kRed{ 0.973f, 0.443f, 0.443f, 1.0f };
-constexpr Rgba kCyan{ 0.220f, 0.741f, 0.973f, 1.0f };
-constexpr Rgba kViolet{ 0.655f, 0.545f, 0.980f, 1.0f };
+// the theme's semantic colors (core/appearance), set at the start of each paint
+Rgba kGreen{ 0.204f, 0.827f, 0.600f, 1.0f };
+Rgba kRed{ 0.973f, 0.443f, 0.443f, 1.0f };
+Rgba kCyan{ 0.220f, 0.741f, 0.973f, 1.0f };
+Rgba kViolet{ 0.655f, 0.545f, 0.980f, 1.0f };
+bool g_dark = true;
+void use_palette() {
+	const auto p = ed::appearance::palette();
+	g_dark = p.dark;
+	kGreen = { p.green.r, p.green.g, p.green.b, 1.0f };
+	kRed = { p.red.r, p.red.g, p.red.b, 1.0f };
+	kCyan = { p.accent.r, p.accent.g, p.accent.b, 1.0f };
+	kViolet = { p.violet.r, p.violet.g, p.violet.b, 1.0f };
+}
 
 Rgba fade(Rgba c, float a) { return { c.r, c.g, c.b, a }; }
 
@@ -36,7 +48,7 @@ TintLook look_of(LinePane::Tint tint) {
 	case T::Added: return { fade(kGreen, 0.11f), fade(kGreen, 0.20f), fade(kGreen, 0.30f) };
 	case T::Removed: return { fade(kRed, 0.12f), fade(kRed, 0.22f), fade(kRed, 0.32f) };
 	case T::Hunk: return { fade(kCyan, 0.07f), fade(kCyan, 0.10f), {} };
-	case T::Header: return { { 1, 1, 1, 0.03f }, { 1, 1, 1, 0.03f }, {} };
+	case T::Header: return g_dark ? TintLook{ { 1, 1, 1, 0.03f }, { 1, 1, 1, 0.03f }, {} } : TintLook{ { 0, 0, 0, 0.035f }, { 0, 0, 0, 0.035f }, {} };
 	case T::Ours: return { fade(kCyan, 0.11f), fade(kCyan, 0.20f), fade(kCyan, 0.28f) };
 	case T::Theirs: return { fade(kViolet, 0.12f), fade(kViolet, 0.22f), fade(kViolet, 0.30f) };
 	case T::Resolved: return { fade(kGreen, 0.06f), fade(kGreen, 0.12f), {} };
@@ -348,6 +360,7 @@ void LinePane::on_paint(Rid, RPainter* painter, float width, float height, void*
 }
 
 void LinePane::paint(RPainter* painter, float width, float height) {
+	use_palette();
 	width_ = width;
 	height_ = height;
 	if (pending_row_ >= 0) {

@@ -11,7 +11,7 @@
 		Input="#FFFFFF" Focus="#007AFF" Selection="#B3D7FF" RowHovered="#ECECEF"
 		Track="#EBEBF0" Handle="#D1D1D6" HandleHovered="#8E8E93" Separator="#E5E5EA"
 		Header="#F5F5F7" HeaderHovered="#E8E8ED" TabActive="#FFFFFF"
-		Popup="#FFFFFFF7" PopupBorder="#D1D1D6" Shadow="#00000024"
+		Popup="#FFFFFFFF" PopupBorder="#D1D1D6" Shadow="#00000024"
 		Tooltip="#2C2C2E" TooltipText="#F5F5F7" Switch="#007AFF"
 		Success="#248A3D" Warning="#C93400" Danger="#D70015" Link="#007AFF" Code="#1D1D1F"/>
 	<!-- 4/8 px rhythm, 28 px controls, 24 px rows, 12 px sheets (macOS Sequoia) -->
@@ -21,13 +21,15 @@
 
 	<!-- surfaces: the shell, the sidebar, the canvas card, the bars -->
 	<Style Class="plate" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="10"/>
+	<Style Class="canvas" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="0"/>
+	<Style Class="bar" Background="#F5F5F7" Panel="#F5F5F7" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="0"/>
 	<Style Class="card" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="12"/>
 	<Style Class="sidebar" Background="#FBFBFD" Panel="#FBFBFD" BorderColor="#E5E5EA" BorderWidth="1"/>
 	<Style Class="activitybar" Background="#F5F5F7" Panel="#F5F5F7"/>
 	<Style Class="statusbar" Background="#F5F5F7" Panel="#F5F5F7" BorderColor="#E5E5EA" BorderWidth="1"/>
 
 	<!-- sheets and popovers: rounded 12, a hairline and a soft deep shadow -->
-	<Style Class="overlay" Background="#FFFFFFF7" Panel="#FFFFFFF7" BorderColor="#D1D1D6" BorderWidth="1" CornerRadius="12"
+	<Style Class="overlay" Background="#FFFFFFFF" Panel="#FFFFFFFF" BorderColor="#D1D1D6" BorderWidth="1" CornerRadius="12"
 		ShadowColor="#00000024" ShadowSize="36"/>
 	<Style Class="backdrop" Background="#0000001F" Panel="#0000001F"/>
 
@@ -36,6 +38,9 @@
 	<Style Widget="Label" Class="muted" Text="#636366" FontSize="12"/>
 	<Style Widget="Label" Class="dim" Text="#8E8E93" FontSize="11"/>
 	<Style Widget="Label" Class="title" Text="#1D1D1F" FontSize="15"/>
+	<Style Widget="Label" Class="sheet-title" Text="#1D1D1F" FontSize="12.5"/>
+	<Style Widget="Label" Class="key" Text="#636366" FontSize="11"/>
+	<Style Class="keycap" Background="#1D1D1F0D" Panel="#1D1D1F0D" BorderColor="#D1D1D6" BorderWidth="1" CornerRadius="4"/>
 
 	<!-- pills: counters, states, branches -->
 	<Style Class="chip" Background="#1D1D1F0F" Panel="#1D1D1F0F" BorderColor="#E5E5EA" BorderWidth="1" CornerRadius="10"/>

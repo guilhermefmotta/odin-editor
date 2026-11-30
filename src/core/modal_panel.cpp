@@ -14,6 +14,7 @@ namespace ed {
 
 std::vector<ModalPanel*> ModalPanel::all_;
 ModalPanel* ModalPanel::resizing_ = nullptr;
+Rid ModalPanel::backdrop_ = R_INVALID_ID;
 
 namespace {
 
@@ -53,15 +54,21 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 	const std::string xml = std::format(
 		R"xml(<Border Class="overlay" Padding="0" Visibility="Collapsed" Slot.HAlign="Center" Slot.VAlign="Top" Slot.Padding="0,{0},0,0">
 			<VBox>
-				<HBox Name="modal.header" Spacing="8" Slot.Padding="12,8,8,6">
-					<Image Source="{1}{2}.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center"/>
-					<Label Name="modal.title" Class="section" Slot.VAlign="Center" Slot.Fill="1">{3}</Label>
+				<HBox Name="modal.header" Spacing="10" Slot.Padding="14,10,10,10">
+					<Border Class="chip-cyan" Width="26" Height="26" Slot.VAlign="Center">
+						<Image Source="{1}{2}.svg" TintText="true" Width="15" Height="15" Slot.HAlign="Center" Slot.VAlign="Center"/>
+					</Border>
+					<Label Name="modal.title" Class="sheet-title" Slot.VAlign="Center">{3}</Label>
+					<Border Name="modal.badge.box" Class="chip" Padding="8,2" Visibility="Collapsed" Slot.VAlign="Center">
+						<Label Name="modal.badge" Class="muted" FontSize="11"/>
+					</Border>
+					<Spacer Slot.Fill="1"/>
 					<Button Name="modal.pin" Style="Flat" Tooltip="Pin: keep it open while you work"><Image Source="{1}pin.svg" TintText="true" Width="14" Height="14"/></Button>
 					<Button Name="modal.close" Style="Flat" Tooltip="Close (Esc)"><Image Source="{1}close.svg" TintText="true" Width="13" Height="13"/></Button>
 				</HBox>
 				<Separator/>
-				<VBox Name="{4}" Slot.Fill="1"/>
-				<HBox Height="12">
+				<VBox Name="{4}" Slot.Fill="1" Slot.Padding="2,4,2,0"/>
+				<HBox Height="14">
 					<Spacer Slot.Fill="1"/>
 					<Border Name="modal.grip" Width="16" Height="12" Tooltip="Drag to resize"><Label Class="dim" FontSize="9">◢</Label></Border>
 				</HBox>
@@ -75,6 +82,8 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 	pin_ = find_widget(box_, "modal.pin");
 	close_ = find_widget(box_, "modal.close");
 	title_ = find_widget(box_, "modal.title");
+	badge_box_ = find_widget(box_, "modal.badge.box");
+	badge_ = find_widget(box_, "modal.badge");
 	grip_ = find_widget(box_, "modal.grip");
 	Rbutton_set_clicked_callback(pin_, &ModalPanel::on_button, this);
 	Rbutton_set_clicked_callback(close_, &ModalPanel::on_button, this);
@@ -151,6 +160,36 @@ void ModalPanel::set_title(const std::string& title) {
 	if (title_ != R_INVALID_ID) Rlabel_set_text(title_, upper.c_str());
 }
 
+void ModalPanel::set_badge(const std::string& text) {
+	if (badge_ != R_INVALID_ID) Rlabel_set_text(badge_, text.c_str());
+	set_visible(badge_box_, !text.empty());
+}
+
+// the dim layer under an unpinned sheet (macOS sheets darken what is behind them); shared, one per overlay
+void ModalPanel::update_backdrop() {
+	ModalPanel* top = nullptr;
+	for (ModalPanel* m : all_) {
+		if (m->visible_ && !m->pinned_) top = m;
+	}
+	if (!top) {
+		if (backdrop_ != R_INVALID_ID) set_visible(backdrop_, false);
+		return;
+	}
+	if (backdrop_ == R_INVALID_ID || Rwidget_get_parent(backdrop_) != top->overlay_) {
+		static const char kXml[] = R"xml(<Border Class="backdrop"/>)xml";
+		backdrop_ = Rwidget_create_from_xml(kXml, sizeof(kXml) - 1);
+		if (backdrop_ == R_INVALID_ID) return;
+		Rwidget_set_hit_testable(backdrop_, R_TRUE);
+		Rwidget_add_child(top->overlay_, backdrop_);
+	}
+	// just under the sheet in front
+	Rwidget_remove_child(top->overlay_, backdrop_);
+	Rwidget_remove_child(top->overlay_, top->box_);
+	Rwidget_add_child(top->overlay_, backdrop_);
+	Rwidget_add_child(top->overlay_, top->box_);
+	set_visible(backdrop_, true);
+}
+
 void ModalPanel::raise() {
 	// the last child of an overlay is drawn on top
 	Rwidget_remove_child(overlay_, box_);
@@ -177,6 +216,7 @@ void ModalPanel::open(bool pin) {
 	// where it was dragged last time); a pinned one stays where it was put
 	if (pinned_ && was_visible) drag_->restore();
 	else center_in_window();
+	update_backdrop();
 	if (on_open) on_open();
 }
 
@@ -185,6 +225,7 @@ void ModalPanel::close() {
 	visible_ = false;
 	if (resizing_ == this) resizing_ = nullptr;
 	set_visible(box_, false);
+	update_backdrop();
 	if (usable(focus_back_)) Rwidget_focus(focus_back_);
 	focus_back_ = R_INVALID_ID;
 	if (on_close) on_close();
@@ -198,6 +239,7 @@ void ModalPanel::toggle() {
 void ModalPanel::set_pinned(bool pinned) {
 	pinned_ = pinned;
 	set_class(pin_, "active", pinned);
+	if (visible_) update_backdrop();
 	Rwidget_set_attribute(pin_, "Tooltip", pinned ? "Unpin: close it like any modal" : "Pin: keep it open while you work");
 }
 

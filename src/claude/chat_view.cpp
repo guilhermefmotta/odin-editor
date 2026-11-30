@@ -9,6 +9,7 @@
 #include "claude/link_parse.hpp"
 #include "claude/text_fit.hpp"
 
+#include "core/appearance.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 
@@ -33,12 +34,28 @@ constexpr Ruint kMod = R_MOD_CTRL;
 struct Rgba {
 	float r = 0, g = 0, b = 0, a = 0;
 };
-constexpr Rgba kGreen{ 0.204f, 0.827f, 0.600f, 1.0f };
-constexpr Rgba kRed{ 0.973f, 0.443f, 0.443f, 1.0f };
-constexpr Rgba kAmber{ 0.984f, 0.749f, 0.141f, 1.0f };
-constexpr Rgba kCyan{ 0.220f, 0.741f, 0.973f, 1.0f };
-constexpr Rgba kViolet{ 0.741f, 0.761f, 1.0f, 1.0f };
+// the semantic colors of the theme in use (core/appearance), set at the start of each paint
+Rgba kGreen{ 0.204f, 0.827f, 0.600f, 1.0f };
+Rgba kRed{ 0.973f, 0.443f, 0.443f, 1.0f };
+Rgba kAmber{ 0.984f, 0.749f, 0.141f, 1.0f };
+Rgba kCyan{ 0.220f, 0.741f, 0.973f, 1.0f };
+Rgba kViolet{ 0.741f, 0.761f, 1.0f, 1.0f };
+bool g_dark = true;
 Rgba fade(Rgba c, float a) { return { c.r, c.g, c.b, a }; }
+// a veil of the text's side: white over a dark theme, black over a light one (light needs a bit more)
+Rgba ink(float a) { return g_dark ? Rgba{ 1, 1, 1, a } : Rgba{ 0, 0, 0, std::min(1.0f, a * 1.25f) }; }
+// a shadow / recess: black over a dark theme, a faint gray over a light one
+Rgba shade(float a) { return g_dark ? Rgba{ 0, 0, 0, a } : Rgba{ 0, 0, 0, a * 0.16f }; }
+void use_palette() {
+	const auto p = ed::appearance::palette();
+	auto c = [](ed::appearance::Rgba x) { return Rgba{ x.r, x.g, x.b, 1.0f }; };
+	g_dark = p.dark;
+	kGreen = c(p.green);
+	kRed = c(p.red);
+	kAmber = c(p.amber);
+	kCyan = c(p.accent);
+	kViolet = c(p.violet);
+}
 
 constexpr float kPadX = 22.0f;      // left and right margin of the conversation
 constexpr float kAvatarSize = 32.0f; // a speaker's mascot
@@ -1300,6 +1317,7 @@ void ChatView::on_paint(Rid, RPainter* painter, float width, float height, void*
 }
 
 void ChatView::paint(RPainter* painter, float width, float height) {
+	use_palette();
 	width_ = width;
 	height_ = height;
 	const bool was_bottom = stick_bottom_;
@@ -1325,6 +1343,14 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	// toward the middle so the name stays readable on the dark conversation
 	auto readable = [](Rgba c) {
 		const float lum = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b;
+		// on a light theme, a light color goes darker instead (the name on white)
+		if (!g_dark) {
+			if (lum > 0.55f) {
+				const float k = (lum - 0.55f) / std::max(0.01f, lum);
+				c = Rgba{ c.r * (1.0f - k), c.g * (1.0f - k), c.b * (1.0f - k), 1.0f };
+			}
+			return c;
+		}
 		if (lum < 0.30f) {
 			const float k = (0.30f - lum) / std::max(0.01f, 1.0f - lum);
 			c = Rgba{ c.r + (1.0f - c.r) * k, c.g + (1.0f - c.g) * k, c.b + (1.0f - c.b) * k, 1.0f };
@@ -1344,10 +1370,10 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	};
 	auto color_of = [&](Style s) {
 		switch (s) {
-		case Style::Strong: return Rgba{ 1, 1, 1, 0.98f };
+		case Style::Strong: return ink(0.98f);
 		case Style::Code: return kCyan;
 		case Style::Dim: return dim;
-		case Style::Heading: return Rgba{ 1, 1, 1, 1 };
+		case Style::Heading: return ink(1);
 		case Style::Accent: return accent;
 		case Style::Error: return kRed;
 		case Style::StatusOk: return kGreen;
@@ -1376,8 +1402,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			if (y + line.h < 0.0f || y > height) continue;
 			if (line.code) {
 				// inside a bubble: its width; else the pane's (neutral, whoever speaks)
-				if (l.box_w > 0.0f) rect(l.box_x + 6.0f, y, l.box_w - 12.0f, line.h, 0.0f, Rgba{ 0, 0, 0, 0.28f });
-				else rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, Rgba{ 1, 1, 1, 0.04f });
+				if (l.box_w > 0.0f) rect(l.box_x + 6.0f, y, l.box_w - 12.0f, line.h, 0.0f, shade(0.28f));
+				else rect(kPadX, y, l.width - 2.0f * kPadX, line.h, 0.0f, ink(0.04f));
 			}
 			if (line.quote) rect((l.box_w > 0.0f ? l.box_x + kCardPad : kPadX) + 2.0f, y + 2.0f, 2.5f, line.h - 4.0f, 1.0f, fade(dim, 0.6f));
 			if (line.rule) {
@@ -1390,7 +1416,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				const auto& cols = *line.table_cols;
 				const float tx = cols.front(), tw = cols.back() - cols.front();
 				if (line.table_row == 0) rect(tx, y, tw, line.h, 0.0f, fade(accent, 0.14f));
-				else if (line.table_row % 2 == 0) rect(tx, y, tw, line.h, 0.0f, Rgba{ 1, 1, 1, 0.035f });
+				else if (line.table_row % 2 == 0) rect(tx, y, tw, line.h, 0.0f, ink(0.035f));
 				const Rgba grid = fade(dim, 0.35f);
 				for (float cx : cols) rect(cx, y, 1.0f, line.h, 0.0f, grid);
 				if (line.row_first && (line.table_row == 0 || cols.size() == 2)) rect(tx, y, tw, 1.0f, 0.0f, grid);
@@ -1472,8 +1498,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const bool open = open_groups_.count(all[g.first].tool_id) > 0;
 		const float x0 = column_x(), w = std::max(80.0f, width - kPadX - x0);
 		const bool hot = hover_group_ == static_cast<int>(g.first);
-		rect(x0, top, w, kToolHeader, 8.0f, Rgba{ 1, 1, 1, hot ? 0.055f : 0.03f });
-		outline(x0, top, w, kToolHeader, 8.0f, Rgba{ 1, 1, 1, 0.07f });
+		rect(x0, top, w, kToolHeader, 8.0f, ink(hot ? 0.055f : 0.03f));
+		outline(x0, top, w, kToolHeader, 8.0f, ink(0.07f));
 		const float ty = top + std::floor((kToolHeader - font_size_ * 1.2f) * 0.5f);
 		float x = x0 + kCardPad;
 		const Block::State st = g.running ? Block::State::Running : g.failed ? Block::State::Failed : Block::State::Done;
@@ -1481,7 +1507,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		draw(ui_font_, font_size_, x, ty, tool_glyph(st), state);
 		x += 18.0f;
 		const std::string count = std::format("{} steps", g.steps);
-		draw(ui_font_, font_size_, x, ty, count, Rgba{ 1, 1, 1, 0.95f });
+		draw(ui_font_, font_size_, x, ty, count, ink(0.95f));
 		x += advance(ui_font_, font_size_, count);
 		// the running / failed step first, then the others in order
 		// the step it names first (running: amber, failed: red), then the others, dim
@@ -1553,7 +1579,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				const Rid texture = Thumbnails::get().texture(b.images[k], [this] { refresh(); }, &iw, &ih, &failed);
 				const float tw = thumbnail_width(iw, ih, kThumbH);
 				const float x = right - tw;
-				rect(x, thumbs_top, tw, kThumbH, 8.0f, Rgba{ 1, 1, 1, 0.04f });
+				rect(x, thumbs_top, tw, kThumbH, 8.0f, ink(0.04f));
 				if (texture != R_INVALID_ID) {
 					// cover: the middle of a picture longer or taller than the box
 					Rdraw_push_clip_rect(painter, x, thumbs_top, tw, kThumbH);
@@ -1575,8 +1601,9 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				break;
 			}
 			const float bubble_top = top + l.bubble_y, bubble_h = l.height - l.bubble_y;
-			rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(accent, selected && !any_selection ? 0.26f : 0.18f));
-			outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(accent, 0.32f));
+			// the user's bubble: the accent, as a sent message
+			rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(accent, selected && !any_selection ? (g_dark ? 0.26f : 0.22f) : (g_dark ? 0.18f : 0.13f)));
+			outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(accent, g_dark ? 0.32f : 0.24f));
 			draw_lines(l, top, i);
 			hits_.push_back({ l.box_x, bubble_top, l.box_w, bubble_h, i, Action::Select });
 			break;
@@ -1591,8 +1618,19 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			else if (l.own_who) tint = readable(who.r >= 0.0f ? Rgba{ who.r, who.g, who.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f });
 			if (l.avatar && who.texture != R_INVALID_ID) Rdraw_image(painter, who.texture, kPadX, top, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
 			if (l.box_w > 0.0f) {
-				rect(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, selected && !any_selection ? fade(tint, 0.18f) : fade(tint, 0.12f));
-				outline(l.box_x, bubble_top, l.box_w, bubble_h, 14.0f, fade(tint, 0.40f));
+				// a message card (macOS: a white card, a hairline, a soft shadow; the speaker's color in a
+				// stripe at its left and faint in its fill)
+				const bool sel = selected && !any_selection;
+				if (!g_dark) {
+					rect(l.box_x, bubble_top + 1.0f, l.box_w, bubble_h + 1.0f, 12.0f, Rgba{ 0, 0, 0, 0.035f });
+					rect(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, Rgba{ 1, 1, 1, 1 });
+					rect(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(tint, sel ? 0.10f : 0.035f));
+					outline(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(tint, 0.28f));
+				} else {
+					rect(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(tint, sel ? 0.16f : 0.09f));
+					outline(l.box_x, bubble_top, l.box_w, bubble_h, 12.0f, fade(tint, 0.30f));
+				}
+				rect(l.box_x + 1.0f, bubble_top + 10.0f, 2.5f, std::max(0.0f, bubble_h - 20.0f), 1.25f, fade(tint, 0.85f));
 			}
 			draw_lines(l, top, i);
 			tint = keep;
@@ -1600,8 +1638,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			// the mouse on it: a pin that keeps it in the session's clips
 			if (hover_text_ == static_cast<int>(i) && on_save_clip && l.box_w > 0.0f) {
 				const float pw = 26.0f, ph = 22.0f, px = l.box_x + l.box_w - pw - 6.0f, py = bubble_top + 6.0f;
-				rect(px, py, pw, ph, 6.0f, Rgba{ 0.0f, 0.0f, 0.0f, 0.45f });
-				draw(ui_font_, size_of(Style::Dim), px + 5.0f, py + 3.0f, "\xF0\x9F\x93\x8C", Rgba{ 1, 1, 1, 0.9f });
+				rect(px, py, pw, ph, 6.0f, shade(0.45f));
+				draw(ui_font_, size_of(Style::Dim), px + 5.0f, py + 3.0f, "\xF0\x9F\x93\x8C", ink(0.9f));
 				hits_.push_back({ px, py, pw, ph, i, Action::SaveClip });
 			}
 			break;
@@ -1617,8 +1655,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		}
 		case Block::Kind::Tool: {
 			const Rgba state = b.state == Block::State::Running ? kAmber : b.state == Block::State::Done ? kGreen : kRed;
-			rect(l.box_x, top, l.box_w, l.height, 8.0f, Rgba{ 1, 1, 1, hover_ == static_cast<int>(i) ? 0.055f : 0.035f });
-			outline(l.box_x, top, l.box_w, l.height, 8.0f, Rgba{ 1, 1, 1, 0.08f });
+			rect(l.box_x, top, l.box_w, l.height, 8.0f, ink(hover_ == static_cast<int>(i) ? 0.055f : 0.035f));
+			outline(l.box_x, top, l.box_w, l.height, 8.0f, ink(0.08f));
 			const float ty = top + std::floor((kToolHeader - font_size_ * 1.2f) * 0.5f);
 			float x = l.box_x + kCardPad;
 			draw(ui_font_, font_size_, x, ty, tool_glyph(b.state), state);
@@ -1641,14 +1679,14 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				const bool path_like = !words && (file || b.tool_name == "Glob" || b.tool_name == "Grep");
 				const std::string shown = path_like ? ellipsize_middle(header, right - x, measure) : ellipsize_end(header, right - x, measure);
 				Rdraw_push_clip_rect(painter, x, top, right - x, kToolHeader);
-				draw(font, size, x, ty + (words ? 0.0f : 1.0f), shown, file ? kCyan : Rgba{ 1, 1, 1, 0.9f });
+				draw(font, size, x, ty + (words ? 0.0f : 1.0f), shown, file ? kCyan : ink(0.9f));
 				Rdraw_pop_clip_rect(painter);
 				if (file) hits_.push_back({ x, top, std::min(right - x, measure(header)), kToolHeader, i, Action::OpenPath });
 			}
 			if (expandable) draw(ui_font_, font_size_, l.box_x + l.box_w - kCardPad - 10.0f, ty, b.collapsed ? "▸" : "▾", dim);
 			hits_.push_back({ l.box_x, top, l.box_w, kToolHeader, i, Action::Toggle });
 			if (!b.collapsed && !l.lines.empty()) {
-				rect(l.box_x + 1.0f, top + kToolHeader, l.box_w - 2.0f, 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
+				rect(l.box_x + 1.0f, top + kToolHeader, l.box_w - 2.0f, 1.0f, 0.0f, ink(0.06f));
 				Rdraw_push_clip_rect(painter, l.box_x, top, l.box_w, l.height);
 				draw_lines(l, top, i);
 				Rdraw_pop_clip_rect(painter);
@@ -1663,10 +1701,10 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			draw_lines(l, top, i);
 			const bool ask = b.tool_name == kAskTool;
 			auto button = [&](float bx, float by, float w, const char* label, bool primary) {
-				rect(bx, by, w, kButtonH, 7.0f, primary ? fade(tint, 0.85f) : Rgba{ 1, 1, 1, 0.07f });
-				if (!primary) outline(bx, by, w, kButtonH, 7.0f, Rgba{ 1, 1, 1, 0.14f });
+				rect(bx, by, w, kButtonH, 7.0f, primary ? fade(tint, 0.85f) : ink(0.07f));
+				if (!primary) outline(bx, by, w, kButtonH, 7.0f, ink(0.14f));
 				draw(ui_font_, font_size_, bx + 12.0f, by + std::floor((kButtonH - font_size_ * 1.2f) * 0.5f), label,
-					primary ? Rgba{ 0.03f, 0.05f, 0.08f, 1.0f } : text);
+					primary ? (g_dark ? Rgba{ 0.03f, 0.05f, 0.08f, 1.0f } : Rgba{ 1, 1, 1, 1 }) : text);
 			};
 			if (ask && pending) {
 				// the options of each question (a click picks; one question with one choice: sent at once)
@@ -1698,8 +1736,8 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					const AskOption& o = q.options[static_cast<size_t>(c.option)];
 					const bool on = is_picked(c.question, c.option);
 					const bool hot = hover_ == static_cast<int>(i);
-					rect(c.x, cy, c.w, c.h, 8.0f, on ? fade(tint, 0.32f) : Rgba{ 1, 1, 1, hot ? 0.06f : 0.04f });
-					outline(c.x, cy, c.w, c.h, 8.0f, on ? fade(tint, 0.85f) : o.recommended ? fade(tint, 0.55f) : Rgba{ 1, 1, 1, 0.10f });
+					rect(c.x, cy, c.w, c.h, 8.0f, on ? fade(tint, 0.32f) : ink(hot ? 0.06f : 0.04f));
+					outline(c.x, cy, c.w, c.h, 8.0f, on ? fade(tint, 0.85f) : o.recommended ? fade(tint, 0.55f) : ink(0.10f));
 					// a box for several choices, a dot for one
 					const float mx = c.x + 10.0f, my = cy + 8.0f;
 					if (q.multi) {
@@ -1710,7 +1748,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 						if (on) rect(mx + 3.0f, my + 3.0f, 6.0f, 6.0f, 3.0f, tint);
 					}
 					const float lx = mx + 20.0f;
-					draw(ui_font_, font_size_, lx, cy + 4.0f, o.label, Rgba{ 1, 1, 1, 0.95f });
+					draw(ui_font_, font_size_, lx, cy + 4.0f, o.label, ink(0.95f));
 					if (o.recommended) {
 						const float rx = lx + advance(ui_font_, font_size_, o.label) + 8.0f;
 						draw(ui_font_, size_of(Style::Dim), rx, cy + 5.0f, "recommended", tint);
@@ -1752,7 +1790,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Result:
-			rect(column_x(), top - kGap * 0.5f, width - kPadX - column_x(), 1.0f, 0.0f, Rgba{ 1, 1, 1, 0.06f });
+			rect(column_x(), top - kGap * 0.5f, width - kPadX - column_x(), 1.0f, 0.0f, ink(0.06f));
 			draw_lines(l, top, i);
 			break;
 		case Block::Kind::Notice:

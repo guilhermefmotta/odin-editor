@@ -1,5 +1,7 @@
 #include "git/commit_graph.hpp"
 
+#include "core/appearance.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <string_view>
@@ -20,8 +22,20 @@ struct Rgb {
 // lane colors of Obsidian Glass: cyan, violet, emerald, amber, rose, sky, lime
 constexpr Rgb kLaneColors[] = { { 0.22f, 0.74f, 0.97f }, { 0.74f, 0.76f, 1.00f }, { 0.20f, 0.83f, 0.60f },
 	{ 0.98f, 0.75f, 0.14f }, { 1.00f, 0.55f, 0.62f }, { 0.49f, 0.83f, 0.99f }, { 0.64f, 0.90f, 0.21f } };
-constexpr Rgb kText = { 0.89f, 0.88f, 0.92f };
-constexpr Rgb kDim = { 0.53f, 0.57f, 0.60f };
+// the theme's text colors (core/appearance), set at the start of each paint
+Rgb kText = { 0.89f, 0.88f, 0.92f };
+Rgb kDim = { 0.53f, 0.57f, 0.60f };
+Rgb kAccent = { 0.22f, 0.74f, 0.97f };
+Rgb kCanvas = { 0.07f, 0.08f, 0.11f };
+bool g_dark = true;
+void use_palette() {
+	const auto p = ed::appearance::palette();
+	g_dark = p.dark;
+	kText = { p.text.r, p.text.g, p.text.b };
+	kDim = { p.dim.r, p.dim.g, p.dim.b };
+	kAccent = { p.accent.r, p.accent.g, p.accent.b };
+	kCanvas = { p.input.r, p.input.g, p.input.b };
+}
 
 const Rgb& lane_color(int index) {
 	return kLaneColors[static_cast<size_t>(index) % (sizeof(kLaneColors) / sizeof(kLaneColors[0]))];
@@ -93,6 +107,7 @@ void CommitGraphView::paint(Rid, RPainter* painter, float width, float height, v
 		self->view_height_ = height;
 		self->clamp_scroll();
 	}
+	use_palette();
 	Rdraw_push_clip_rect(painter, 0.0f, 0.0f, width, height);
 	if (self->commits_.empty()) {
 		Rdraw_text(painter, R_INVALID_ID, kFontSize, 14.0f, 10.0f, self->empty_text_.c_str(), kDim.r, kDim.g, kDim.b, 1.0f);
@@ -105,7 +120,8 @@ void CommitGraphView::paint(Rid, RPainter* painter, float width, float height, v
 		if (total > height) {
 			const float bar = std::max(24.0f, height * height / total);
 			const float y = (height - bar) * (self->scroll_ / (total - height));
-			Rdraw_rect(painter, width - 4.0f, y, 3.0f, bar, 1.5f, 1.0f, 1.0f, 1.0f, 0.18f);
+			const float ink = g_dark ? 1.0f : 0.0f;
+			Rdraw_rect(painter, width - 4.0f, y, 3.0f, bar, 1.5f, ink, ink, ink, g_dark ? 0.18f : 0.22f);
 		}
 	}
 	Rdraw_pop_clip_rect(painter);
@@ -116,8 +132,8 @@ void CommitGraphView::paint_row(RPainter* painter, size_t index, float y, float 
 	const gitmodel::GraphCommit& c = commits_[index];
 	const gitmodel::GraphRow& row = rows_[index];
 	const bool selected = static_cast<int>(index) == selected_;
-	if (selected) Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, kRowHeight - 2.0f, 5.0f, 0.22f, 0.74f, 0.97f, 0.16f);
-	else if (static_cast<int>(index) == hovered_) Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, kRowHeight - 2.0f, 5.0f, 1.0f, 1.0f, 1.0f, 0.04f);
+	if (selected) Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, kRowHeight - 2.0f, 5.0f, kAccent.r, kAccent.g, kAccent.b, 0.16f);
+	else if (static_cast<int>(index) == hovered_) Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, kRowHeight - 2.0f, 5.0f, g_dark ? 1.0f : 0.0f, g_dark ? 1.0f : 0.0f, g_dark ? 1.0f : 0.0f, g_dark ? 0.04f : 0.05f);
 
 	const float mid = y + kRowHeight * 0.5f;
 	for (const auto& e : row.upper) edge(painter, lane_x(e.from_lane), y, lane_x(e.to_lane), mid, lane_color(e.color));
@@ -129,7 +145,7 @@ void CommitGraphView::paint_row(RPainter* painter, size_t index, float y, float 
 	if (c.parents.size() > 1) {
 		// a merge: a ring
 		Rdraw_circle(painter, lane_x(row.lane), mid, 4.5f, dot.r, dot.g, dot.b, 1.0f);
-		Rdraw_circle(painter, lane_x(row.lane), mid, 2.4f, 0.07f, 0.08f, 0.11f, 1.0f);
+		Rdraw_circle(painter, lane_x(row.lane), mid, 2.4f, kCanvas.r, kCanvas.g, kCanvas.b, 1.0f);
 	} else {
 		Rdraw_circle(painter, lane_x(row.lane), mid, 4.0f, dot.r, dot.g, dot.b, 1.0f);
 	}

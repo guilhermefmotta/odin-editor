@@ -35,6 +35,8 @@ public:
 	// the header's title (shown in capitals)
 	void set_title(const std::string& title);
 	bool pinned() const { return pinned_; }
+	// a pill beside the title ("2 pending"); empty hides it
+	void set_badge(const std::string& text);
 
 	void open(bool pin = false);
 	void close();
@@ -56,12 +58,14 @@ public:
 private:
 	bool contains(Rid widget) const;
 	void raise();
+	static void update_backdrop();
 	void apply_size();
 	void center_in_window();
 	static void on_button(Rid button, void* user_data);
 	static int on_grip_event(Rid grip, const REvent* event, void* user_data);
 
 	Rid overlay_ = R_INVALID_ID, box_ = R_INVALID_ID, content_ = R_INVALID_ID;
+	Rid badge_ = R_INVALID_ID, badge_box_ = R_INVALID_ID;
 	Rid pin_ = R_INVALID_ID, close_ = R_INVALID_ID, grip_ = R_INVALID_ID, title_ = R_INVALID_ID;
 	std::unique_ptr<Draggable> drag_;
 	bool visible_ = false, pinned_ = false, sized_ = false;
@@ -76,6 +80,7 @@ private:
 
 	static std::vector<ModalPanel*> all_;
 	static ModalPanel* resizing_;
+	static Rid backdrop_;
 };
 
 } // namespace ed

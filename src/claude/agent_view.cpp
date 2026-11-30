@@ -371,6 +371,10 @@ void AgentView::build() {
 	Rtext_editor_set_word_wrap(composer_, R_TRUE);
 	Rtext_editor_set_completion(composer_, R_FALSE);
 	Rtext_editor_set_auto_pairs(composer_, R_FALSE);
+	// it sits in the composer card (macOS): no frame, no band on the caret's line, the card's surface
+	Rwidget_set_metric(composer_, R_METRIC_BORDER_WIDTH, 0.0f);
+	Rwidget_set_color(composer_, R_COLOR_ROW_HOVERED, 0.0f, 0.0f, 0.0f, 0.0f);
+	Rwidget_set_color(composer_, R_COLOR_INPUT, 0.0f, 0.0f, 0.0f, 0.0f);
 	// the code font when it draws ligatures: what you type shows -> => != as one sign
 	if (app_.config().ligatures && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(composer_, app_.code_font(), app_.config().font_size);
 	else Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size + 1.0f);
@@ -378,7 +382,7 @@ void AgentView::build() {
 		// the engine the session runs on names it (Claude, Kiro, ...)
 		const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
 		const std::string who = eng.id() == "claude" ? std::string("Claude") : eng.name();
-		Rtext_editor_set_placeholder(composer_, std::format("Ask {}… (@path mentions a file; Explorer › Send to Claude adds one)", who).c_str());
+		Rtext_editor_set_placeholder(composer_, std::format("Message {}… (@ mentions a file)", who).c_str());
 	}
 	Rwidget_set_event_callback(composer_, &AgentView::on_composer_event, this);
 	Rwidget_add_child(find_widget(root_, "agent.composer"), composer_);

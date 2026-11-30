@@ -1,5 +1,7 @@
 #include "git/conflict_view.hpp"
 
+#include "core/appearance.hpp"
+
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "core/files.hpp"
@@ -577,7 +579,9 @@ void ConflictView::paint_gutter(bool left, RPainter* painter, float width, float
 	const float res_top = Rtext_editor_get_top_line(result_, &res_lh, &res_area);
 	auto side_y = [&](int line) { return (static_cast<float>(line) - side_top) * side_lh; };
 	auto res_y = [&](int line) { return res_area + (static_cast<float>(line) - res_top) * res_lh; };
-	const Rgb dim{ 0.47f, 0.50f, 0.58f };
+	const auto pal = appearance::palette();
+	const Rgb dim{ pal.dim.r, pal.dim.g, pal.dim.b };
+	const Rgb ink{ pal.text.r, pal.text.g, pal.text.b };
 
 	// the blocks: a band from the side's lines to the result's, filled, with curved edges
 	for (int k = 0; k < doc_.count(); ++k) {
@@ -617,12 +621,12 @@ void ConflictView::paint_gutter(bool left, RPainter* painter, float width, float
 		const float ay = s0 + std::floor((side_lh - th) * 0.5f);
 		const char* first = left ? "\xE2\x9C\x95" : "\xC2\xAB";
 		const char* second = left ? "\xC2\xBB" : "\xE2\x9C\x95";
-		Rdraw_text(painter, font, size + 1.0f, actions_x + cell * 0.6f, ay, first, 0.86f, 0.88f, 0.94f, 0.95f);
-		Rdraw_text(painter, font, size + 1.0f, actions_x + cell * 2.5f, ay, second, 0.86f, 0.88f, 0.94f, 0.95f);
+		Rdraw_text(painter, font, size + 1.0f, actions_x + cell * 0.6f, ay, first, ink.r, ink.g, ink.b, 0.95f);
+		Rdraw_text(painter, font, size + 1.0f, actions_x + cell * 2.5f, ay, second, ink.r, ink.g, ink.b, 0.95f);
 		// a conflict that merges by itself: the magic wand at the result's lines (left gutter)
 		if (left && c.conflict() && doc_.simple(k)) {
 			const float wy = q0 + std::floor((res_lh - th) * 0.5f);
-			Rdraw_text(painter, font, size + 1.0f, result_x0 - cell * 1.6f, wy, "\xE2\x9C\xA6", 0.98f, 0.82f, 0.36f, 1.0f);
+			Rdraw_text(painter, font, size + 1.0f, result_x0 - cell * 1.6f, wy, "\xE2\x9C\xA6", pal.amber.r, pal.amber.g, pal.amber.b, 1.0f);
 		}
 	}
 	// line numbers: the side's, the result's

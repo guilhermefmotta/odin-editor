@@ -60,7 +60,13 @@ void StatusBar::refresh() {
 	const fs::path& folder = app_.workspace().folder();
 
 	// header: folder › dirs › file
-	set_text(header_crumbs_, folder.empty() ? std::string(EditorApp::kName) : app_.workspace().display_name() + " ›");
+	set_text(header_crumbs_, folder.empty() ? std::string(EditorApp::kName) : app_.workspace().display_name());
+	{
+		// the branch as a pill beside the project (macOS toolbar)
+		const std::string b = app_.git().branch();
+		set_text(app_.widget("header.branch"), b);
+		set_visible(app_.widget("header.branch.box"), !b.empty());
+	}
 	if (doc && !doc->untitled()) {
 		// at most the last three parts (a file outside the workspace has an absolute path)
 		std::string relative = app_.workspace().relative(doc->path());
@@ -72,9 +78,9 @@ void StatusBar::refresh() {
 			if (c == '/') crumbs += " › ";
 			else crumbs += c;
 		}
-		set_text(header_file_, crumbs);
+		set_text(header_file_, "/  " + crumbs);
 	} else {
-		set_text(header_file_, doc ? doc->title() : "");
+		set_text(header_file_, doc ? "/  " + doc->title() : "");
 	}
 
 	// toolbar chips

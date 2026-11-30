@@ -135,7 +135,7 @@ def chip(cls, color, p, alpha_bg=None):
 def theme(p):
     look = "RavenDark" if p["dark"] else "RavenLight"
     syntax = " ".join(f'{k}="{v}"' for k, v in p["syntax"].items())
-    popup = a(p["elevated"], 0.97)
+    popup = a(p["elevated"], 1.0)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<!-- {p["title"]}: {p["about"]}',
@@ -160,6 +160,8 @@ def theme(p):
         '',
         '\t<!-- surfaces: the shell, the sidebar, the canvas card, the bars -->',
         f'\t<Style Class="plate" Background="{p["canvas"]}" Panel="{p["canvas"]}" BorderColor="{p["hair"]}" BorderWidth="1" CornerRadius="10"/>',
+        f'\t<Style Class="canvas" Background="{p["canvas"]}" Panel="{p["canvas"]}" BorderColor="{p["hair"]}" BorderWidth="1" CornerRadius="0"/>',
+        f'\t<Style Class="bar" Background="{p["window"]}" Panel="{p["window"]}" BorderColor="{p["hair"]}" BorderWidth="1" CornerRadius="0"/>',
         f'\t<Style Class="card" Background="{p["canvas"]}" Panel="{p["canvas"]}" BorderColor="{p["hair"]}" BorderWidth="1" CornerRadius="12"/>',
         f'\t<Style Class="sidebar" Background="{p["sidebar"]}" Panel="{p["sidebar"]}" BorderColor="{p["hair"]}" BorderWidth="1"/>',
         f'\t<Style Class="activitybar" Background="{p["window"]}" Panel="{p["window"]}"/>',
@@ -175,6 +177,9 @@ def theme(p):
         f'\t<Style Widget="Label" Class="muted" Text="{p["muted"]}" FontSize="12"/>',
         f'\t<Style Widget="Label" Class="dim" Text="{p["dim"]}" FontSize="11"/>',
         f'\t<Style Widget="Label" Class="title" Text="{p["text"]}" FontSize="15"/>',
+        f'\t<Style Widget="Label" Class="sheet-title" Text="{p["text"]}" FontSize="12.5"/>',
+        f'\t<Style Widget="Label" Class="key" Text="{p["muted"]}" FontSize="11"/>',
+        f'\t<Style Class="keycap" Background="{a(p["text"], 0.05)}" Panel="{a(p["text"], 0.05)}" BorderColor="{p["hair_strong"]}" BorderWidth="1" CornerRadius="4"/>',
         '',
         '\t<!-- pills: counters, states, branches -->',
         f'\t<Style Class="chip" Background="{a(p["text"], 0.06)}" Panel="{a(p["text"], 0.06)}" BorderColor="{p["hair"]}" BorderWidth="1" CornerRadius="10"/>',

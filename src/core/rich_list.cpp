@@ -310,7 +310,8 @@ void RichList::paint(Rid, RPainter* painter, float width, float height, void* us
 		if (total > height) {
 			const float bar = std::max(24.0f, height * height / total);
 			const float y = (height - bar) * (self->scroll_ / (total - height));
-			Rdraw_rect(painter, width - 4.0f, y, 3.0f, bar, 1.5f, 1.0f, 1.0f, 1.0f, 0.18f);
+			const float ink = Rtheme_is_dark() ? 1.0f : 0.0f;
+			Rdraw_rect(painter, width - 4.0f, y, 3.0f, bar, 1.5f, ink, ink, ink, ink > 0.5f ? 0.18f : 0.22f);
 		}
 		if (self->more_ && !self->asked_more_ && self->on_more && self->scroll_ + height * 1.5f >= total) {
 			self->asked_more_ = true;
