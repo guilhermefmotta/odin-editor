@@ -3,11 +3,13 @@
 
 #include "core/command_registry.hpp"
 #include "core/config.hpp"
+#include "core/file_watcher.hpp"
 #include "core/ui_kit.hpp"
 
 #include <Raven.h>
 
 #include <filesystem>
+#include <map>
 #include <format>
 #include <memory>
 #include <string>
@@ -107,7 +109,16 @@ public:
 
 	void quit();
 
+	// <config>/keybindings.json into the command registry (at startup, and when the file
+	// changes on disk); a file that is not JSON (being edited) keeps the shortcuts in use
+	void reload_keybindings(bool report);
+
 private:
+	// the shortcuts shown outside the registry's lists: the header's keycaps, the tooltips
+	// of the buttons that run a command ("Toggle Explorer (⌘B)")
+	void refresh_shortcut_hints();
+	std::map<Rid, std::pair<std::string, std::string>> tooltip_bases_; // widget -> its text without keys, the tooltip set last
+	std::unique_ptr<FileWatcher> keybindings_watcher_;
 	void find_paths();
 	void load_theme_and_fonts();
 	void follow_system_appearance();

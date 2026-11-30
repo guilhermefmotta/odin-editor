@@ -52,6 +52,33 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 
 Vim and Emacs keymaps are chosen in Settings or with `keymap_mode` in `editor.toml`.
 
+### Customizing shortcuts
+
+Every shortcut above can be changed in **Settings → Keyboard Shortcuts** (or the palette's
+*Keyboard Shortcuts...*). The list groups every command, shows its keys as key caps and marks
+the ones you changed; search by name, id or keys, or press **Record Keys** and type the
+combination to find what runs it. Click a row (or one of its key caps) and press the new keys:
+Esc cancels, Backspace / Delete removes that shortcut, `+` adds another one. When another
+command already uses the keys you choose Replace (it loses them), Keep Both (yours wins) or
+Cancel; keys the system keeps for itself (⌘Q, ⌘Tab, Alt+F4, Ctrl+Alt+Del...) are flagged.
+Each row can be reset, or all of them with *Reset All*.
+
+Only what differs from the defaults is saved, in `<config>/keybindings.json`: command id → list
+of keys, `[]` unbinds the command.
+
+```json
+{
+  "view.zen": ["Mod+Alt+Shift+Z", "F11"],
+  "view.bottom": []
+}
+```
+
+`Mod` is Cmd on macOS and Ctrl elsewhere (keys are shown as ⌘⇧⌥⌃ on macOS). Changes apply at once
+(palette, menus, tooltips, hints), with no restart, and so does the file edited by hand: *Open
+keybindings.json* opens it in a tab and saving it reloads the shortcuts. Import / Export copy it
+to or from another machine. One key combination per shortcut (no chords). Overrides apply to the
+editor's commands; the Vim and Emacs keymaps keep their own keys inside the text.
+
 ## Configuration
 
 Everything is editable in the Settings window (`Mod+,`), which writes `editor.toml` keeping its

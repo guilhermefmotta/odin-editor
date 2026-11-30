@@ -35,10 +35,7 @@ void StatusBar::init() {
 	// ☕ while the computer is kept awake for a working session (core/power)
 	const Rid awake = app_.widget("status.awake");
 	power::set_on_changed([awake] { set_visible(awake, power::holding()); });
-	// the keys shown on buttons follow the platform (⌘ on macOS)
-	set_text(app_.widget("header.quick.keys"), CommandRegistry::display("Mod+P"));
-	set_text(app_.widget("header.commands.keys"), CommandRegistry::display("Mod+Shift+P"));
-	set_text(app_.widget("gsearch.keys"), CommandRegistry::display("Mod+Shift+F"));
+	// (the keys shown on buttons: EditorApp::refresh_shortcut_hints, they follow keybindings.json)
 }
 
 void StatusBar::set_message(const std::string& text) { set_text(message_, text); }

@@ -37,6 +37,7 @@ public:
 		bool link = false;   // an icon joined to the icon before it by a thin line (GitLab's stages)
 		std::string tip;     // its tooltip
 		bool avatar = false; // the initials of `text` in a circle of its own color (core/avatar)
+		bool keycap = false; // a key cap behind it (a shortcut: "⌘⇧P"), its button look when it has an action
 	};
 	struct Row {
 		std::string key; // the selection follows it across set_rows
@@ -53,6 +54,9 @@ public:
 	Rid widget() const { return widget_; }
 	// each row a card (rounded, a hairline, a gap under it; the selection an accent ring)
 	void set_cards(bool on);
+	// macOS' inset grouped rows (System Settings): the rows between two headers on one rounded
+	// plate, hairlines between them; a header is a small caption above its plate
+	void set_grouped(bool on);
 
 	// replaces the rows; the selection follows its key (else stays at its index)
 	void set_rows(std::vector<Row> rows);
@@ -79,6 +83,7 @@ public:
 
 	std::function<void(int index)> on_select;   // a click, the arrows
 	std::function<void(int index)> on_activate; // a double click, Enter
+	std::function<void(int index)> on_click;    // a click on a row (not on one of its buttons)
 	std::function<void(int index, const std::string& action)> on_action;
 	std::function<void()> on_more;
 	// a key the list does not use itself (Left / Right...): true when handled
@@ -113,6 +118,8 @@ private:
 	float scroll_ = 0.0f, view_height_ = 0.0f;
 	bool more_ = false, asked_more_ = false;
 	bool cards_ = false;
+	bool grouped_ = false;
+	void paint_grouped_row(RPainter* painter, size_t index, float y, float width);
 };
 
 } // namespace ed

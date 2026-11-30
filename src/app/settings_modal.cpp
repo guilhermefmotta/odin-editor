@@ -2,6 +2,7 @@
 #include "ci/ci_center.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/shortcuts_page.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
@@ -67,13 +68,16 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Files & search", "Review / git", "Claude", "Panels" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "Claude", "Panels" };
 
 } // namespace
 
 SettingsModal::SettingsModal(EditorApp& app, Rid overlay) : app_(app) {
 	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Settings", "settings", "settings.content");
-	modal_->on_close = [this] { restore_theme(); };
+	modal_->on_close = [this] {
+		restore_theme();
+		if (shortcuts_) shortcuts_->stop();
+	};
 }
 
 SettingsModal::~SettingsModal() { *alive_ = false; }
@@ -152,6 +156,8 @@ bool SettingsModal::build() {
 		Rwidget_add_child(holder, bases_);
 		Rslot_set_fill(bases_, 1.0f);
 	}
+	shortcuts_ = std::make_unique<ShortcutsPage>(app_, root_);
+	shortcuts_->on_close_request = [this] { modal_->close(); };
 	Rlist_view_set_selected(sections_, 0);
 	return true;
 }
@@ -188,11 +194,16 @@ void SettingsModal::bind_combo(const char* name, Field field, std::initializer_l
 	Rcombo_box_set_changed_callback(c, &SettingsModal::on_combo, &bindings_.back());
 }
 
-void SettingsModal::open() {
+void SettingsModal::open(int section) {
 	if (!build()) return;
 	theme_before_ = app_.config().theme;
 	fill();
+	if (section >= 0 && section < static_cast<int>(std::size(kSections))) {
+		Rlist_view_set_selected(sections_, section);
+		Rswitcher_set_index(pages_, section);
+	}
 	modal_->open();
+	if (section == kShortcutsSection && shortcuts_) shortcuts_->focus_search();
 }
 
 void SettingsModal::fill() {
@@ -241,6 +252,7 @@ void SettingsModal::fill() {
 	fill_rules();
 	fill_muted();
 	refresh_integration();
+	if (shortcuts_) shortcuts_->fill();
 	set_text(find("set.file"), "Saved to " + files::generic(Config::user_file()));
 	// what the workspace's own editor.toml sets wins over the user file
 	std::string overridden;
@@ -616,6 +628,7 @@ void SettingsModal::on_combo(Rid, int index, void* user_data) {
 void SettingsModal::on_section(Rid, int index, void* user_data) {
 	auto* self = static_cast<SettingsModal*>(user_data);
 	if (index >= 0) Rswitcher_set_index(self->pages_, index);
+	if (index != kShortcutsSection && self->shortcuts_) self->shortcuts_->stop(); // keys go back to the window
 }
 
 void SettingsModal::on_theme(Rid, int index, void* user_data) {

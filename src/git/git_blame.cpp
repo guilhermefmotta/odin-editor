@@ -139,7 +139,7 @@ void GitBlame::load(Document& doc) {
 				apply(editor, *blame);
 				if (s.announce) {
 					s.announce = false;
-					app_.status("Blame on: {} commits ({} turns it off).", blame->commits.size(), CommandRegistry::display("Mod+Alt+L"));
+					app_.status("Blame on: {} commits ({} turns it off).", blame->commits.size(), [this] { const std::string k = app_.commands().shortcut("git.blame_toggle"); return k.empty() ? std::string("Git: Toggle Blame") : k; }());
 				}
 				if (s.again) {
 					s.again = false;
@@ -198,7 +198,7 @@ void GitBlame::show_line_details() {
 void GitBlame::open_line_commit() {
 	const gitmodel::BlameEntry* e = entry_at_cursor();
 	if (!e) {
-		app_.status("Turn blame on first ({}).", CommandRegistry::display("Mod+Alt+L"));
+		app_.status("Turn blame on first ({}).", [this] { const std::string k = app_.commands().shortcut("git.blame_toggle"); return k.empty() ? std::string("Git: Toggle Blame") : k; }());
 		return;
 	}
 	if (uncommitted(e->hash)) {

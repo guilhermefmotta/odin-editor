@@ -31,7 +31,7 @@ public:
 	void open_panel(ToolPanel which, bool pin = false);
 	void toggle_panel(ToolPanel which);
 	// Settings (Mod+,) and Show Open Tabs (Mod+Shift+A), modals as well
-	void open_settings();
+	void open_settings(int section = -1);
 	void open_tabs();
 
 	// the explorer panel

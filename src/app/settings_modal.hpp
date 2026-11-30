@@ -19,6 +19,7 @@ namespace ed {
 
 class EditorApp;
 class ModalPanel;
+class ShortcutsPage;
 
 class SettingsModal {
 public:
@@ -27,7 +28,9 @@ public:
 	SettingsModal(const SettingsModal&) = delete;
 	SettingsModal& operator=(const SettingsModal&) = delete;
 
-	void open();
+	// `section`: the page shown (kShortcuts...); -1 the one shown last
+	void open(int section = -1);
+	static constexpr int kShortcutsSection = 3;
 
 private:
 	enum Field {
@@ -79,6 +82,7 @@ private:
 
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> modal_;
+	std::unique_ptr<ShortcutsPage> shortcuts_;
 	Rid root_ = R_INVALID_ID, sections_ = R_INVALID_ID, pages_ = R_INVALID_ID, themes_ = R_INVALID_ID;
 	Rid preview_ = R_INVALID_ID, bases_ = R_INVALID_ID, panels_ = R_INVALID_ID, rules_ = R_INVALID_ID;
 	std::vector<std::string> rule_ids_;

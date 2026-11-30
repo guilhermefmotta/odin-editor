@@ -55,6 +55,7 @@ void Layout::init() {
 	c.add("view.bottom", "Toggle Bottom Panel", "Mod+J", [this] { show_bottom(!bottom_visible_); });
 	c.add("view.zen", "Toggle Zen Mode", "Mod+Alt+Z", [this] { toggle_zen(); });
 	c.add("view.theme", "Choose Theme...", "", [this] { open_settings(); });
+	c.add("settings.shortcuts", "Keyboard Shortcuts...", "", [this] { open_settings(SettingsModal::kShortcutsSection); });
 	// the old ids (keymaps, buttons, muscle memory): not listed in the palette (no title)
 	c.add("sidebar.explorer", "", "", [this] { show_explorer(true); });
 	c.add("sidebar.search", "", "", [this] { open_panel(ToolPanel::Search); });
@@ -65,8 +66,8 @@ void Layout::init() {
 
 void Layout::open_panel(ToolPanel which, bool pin) { panel(which).open(pin); }
 
-void Layout::open_settings() {
-	if (settings_) settings_->open();
+void Layout::open_settings(int section) {
+	if (settings_) settings_->open(section);
 }
 
 void Layout::open_tabs() {

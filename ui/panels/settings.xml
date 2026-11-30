@@ -80,9 +80,41 @@
 					<Label Slot.VAlign="Center" Width="190">Keys</Label>
 					<ComboBox Name="set.keymap" Width="180"/>
 				</HBox>
-				<Label Class="muted" FontSize="12">Vim and Emacs keep the editor's own shortcuts (Mod+P, Mod+Shift+P…).</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Vim and Emacs keep the editor's own shortcuts (Mod+P, Mod+Shift+P…): Keyboard Shortcuts changes those; the Vim and Emacs keys stay as they are.</Label>
 			</VBox>
-			<!-- 3 Files & search -->
+			<!-- 3 Keyboard Shortcuts (src/app/shortcuts_page.cpp) -->
+			<VBox Spacing="8">
+				<HBox Spacing="8">
+					<TextInput Name="set.kb.search" Placeholder="Search by name, id or keys" Slot.Fill="1"/>
+					<Button Name="set.kb.record" Style="Flat" Tooltip="Look for a shortcut by pressing its keys">Record Keys</Button>
+				</HBox>
+				<Border Name="set.kb.capture" Class="card" Padding="14,10,14,10" Visibility="Collapsed">
+					<VBox Spacing="6">
+						<Label Name="set.kb.capture.title" Class="sheet-title">Press the new shortcut</Label>
+						<HBox Spacing="10">
+							<Border Class="keycap" Padding="12,3" Slot.VAlign="Center"><Label Name="set.kb.capture.keys" FontSize="15">…</Label></Border>
+							<Label Name="set.kb.capture.hint" Class="dim" FontSize="12" Slot.VAlign="Center" Slot.Fill="1">Esc cancels</Label>
+						</HBox>
+						<Label Name="set.kb.capture.conflict" Class="t-amber" FontSize="12" Wrap="true" Visibility="Collapsed"/>
+						<Label Name="set.kb.capture.reserved" Class="t-red" FontSize="12" Wrap="true" Visibility="Collapsed"/>
+						<HBox Name="set.kb.capture.actions" Spacing="6" Visibility="Collapsed">
+							<Spacer Slot.Fill="1"/>
+							<Button Name="set.kb.cancel" Style="Flat">Cancel</Button>
+							<Button Name="set.kb.both" Style="Flat">Keep Both</Button>
+							<Button Name="set.kb.replace" Style="Primary">Replace</Button>
+						</HBox>
+					</VBox>
+				</Border>
+				<VBox Name="set.kb.list" Slot.Fill="1"/>
+				<HBox Spacing="8">
+					<Label Name="set.kb.count" Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+					<Button Name="set.kb.import" Style="Flat">Import…</Button>
+					<Button Name="set.kb.export" Style="Flat">Export…</Button>
+					<Button Name="set.kb.open" Style="Flat">Open keybindings.json</Button>
+					<Button Name="set.kb.resetall" Style="Flat">Reset All…</Button>
+				</HBox>
+			</VBox>
+			<!-- 4 Files & search -->
 			<VBox Spacing="10">
 				<Label Class="section">FILES AND SEARCH</Label>
 				<HBox Spacing="8">
@@ -95,7 +127,7 @@
 				</HBox>
 				<Label Class="muted" FontSize="12">Folders like .git, node_modules, target and build are never indexed. Changes to the index size apply to the next scan.</Label>
 			</VBox>
-			<!-- 4 Review -->
+			<!-- 5 Review -->
 			<VBox Spacing="10">
 				<Label Class="section">REVIEW / GIT</Label>
 				<Label>Branches a branch or worktree is compared with (the newest merge-base wins); one per line:</Label>
@@ -110,7 +142,7 @@
 				<Label Class="muted" FontSize="12" Wrap="true">No card, no notification and no watch for these (a CI card's ⋯ → Mute repository).</Label>
 				<VBox Name="set.muted" Spacing="4"/>
 			</VBox>
-			<!-- 5 Claude -->
+			<!-- 6 Claude -->
 			<VBox Spacing="10">
 				<Label Class="section">CLAUDE</Label>
 				<Checkbox Style="Switch" Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
@@ -133,7 +165,7 @@
 					<Button Name="set.claude.uninstall" Style="Flat">Uninstall</Button>
 				</HBox>
 			</VBox>
-			<!-- 6 Panels -->
+			<!-- 7 Panels -->
 			<VBox Spacing="8">
 				<Label Class="section">EXTERNAL PANELS</Label>
 				<HBox Spacing="10" Slot.Fill="1">

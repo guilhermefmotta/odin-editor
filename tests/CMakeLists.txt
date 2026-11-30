@@ -4,6 +4,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/config.cpp
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/keybindings.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
@@ -105,6 +106,24 @@ if(MSVC)
 	target_compile_options(editor_automation_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_automation COMMAND editor_automation_tests)
+
+# Keyboard shortcuts: keybindings.json, combos, conflicts, overrides (core/keybindings, the registry)
+add_executable(editor_keybindings_tests
+	unit_keybindings.cpp
+	${PROJECT_SOURCE_DIR}/src/core/keybindings.cpp
+	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_keybindings_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_keybindings_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_keybindings_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_keybindings_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_keybindings COMMAND editor_keybindings_tests)
 
 # Paste stress test: needs a window and a Vulkan driver, so it is labelled "gpu"
 # (CI runs `ctest -LE gpu`). Locally: ctest -L gpu, or run perf_paste directly.

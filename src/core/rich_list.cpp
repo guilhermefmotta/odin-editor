@@ -164,6 +164,13 @@ void RichList::set_cards(bool on) {
 	Rwidget_invalidate(widget_);
 }
 
+void RichList::set_grouped(bool on) {
+	if (grouped_ == on) return;
+	grouped_ = on;
+	layout();
+	Rwidget_invalidate(widget_);
+}
+
 void RichList::layout() {
 	const float fs = font_size();
 	laid_font_ = fs;
@@ -172,6 +179,13 @@ void RichList::layout() {
 	float y = 0.0f;
 	for (size_t i = 0; i < rows_.size(); ++i) {
 		tops_[i] = y;
+		if (grouped_) {
+			// a caption with room above it; a row; the last row of a plate keeps a gap under it
+			const bool last = i + 1 == rows_.size() || rows_[i + 1].header;
+			if (rows_[i].header) y += line + (i == 0 ? 6.0f : 14.0f);
+			else y += (rows_[i].line2.empty() ? line + 14.0f : line * 2.0f + 14.0f) + (last ? 4.0f : 0.0f);
+			continue;
+		}
 		y += (rows_[i].line2.empty() ? line + 8.0f : line * 2.0f + 10.0f) + (cards_ ? kCardGap + 6.0f : 0.0f);
 	}
 	tops_[rows_.size()] = y;
@@ -333,9 +347,57 @@ void RichList::paint(Rid, RPainter* painter, float width, float height, void* us
 	Rdraw_pop_clip_rect(painter);
 }
 
+void RichList::paint_grouped_row(RPainter* painter, size_t index, float y, float width) {
+	const Row& row = rows_[index];
+	const float fs = font_size();
+	const float line = std::round(fs * 1.45f);
+	const float px = 4.0f, pw = width - 14.0f; // the plate
+	const float h = tops_[index + 1] - tops_[index];
+	if (row.header) {
+		paint_line(painter, static_cast<int>(index), row.line1, px + 12.0f, px + pw - 12.0f, y + h - line - 3.0f, line);
+		return;
+	}
+	const bool first = index == 0 || rows_[index - 1].header;
+	const bool last = index + 1 == rows_.size() || rows_[index + 1].header;
+	const float ph = h - (last ? 4.0f : 0.0f);
+	const float radius = 10.0f;
+	const Rgba bg = theme(R_COLOR_PANEL);
+	// the plate's part this row covers: rounded where the plate starts and ends (a rounded
+	// rectangle taller than the row, cut to it)
+	const float top = first ? y : y - radius * 2.0f;
+	const float bottom = last ? y + ph : y + ph + radius * 2.0f;
+	Rdraw_push_clip_rect(painter, 0.0f, y, width, ph);
+	Rdraw_rect(painter, px, top, pw, bottom - top, radius, bg.r, bg.g, bg.b, 1.0f);
+	const bool selected = static_cast<int>(index) == selected_;
+	if (selected) {
+		const Rgba s = theme(R_COLOR_SELECTION);
+		Rdraw_rect(painter, px, top, pw, bottom - top, radius, s.r, s.g, s.b, std::max(0.30f, s.a));
+	} else if (static_cast<int>(index) == hovered_) {
+		const Rgba s = theme(R_COLOR_ROW_HOVERED);
+		Rdraw_rect(painter, px, top, pw, bottom - top, radius, s.r, s.g, s.b, std::max(0.25f, s.a));
+	}
+	// hairlines of the text's color, faint (the theme's border is a control's, too strong on a plate)
+	const Rgba hair = tone_color(Tone::Text);
+	Rdraw_rect_outline(painter, px, top, pw, bottom - top, radius, 1.0f, hair.r, hair.g, hair.b, 0.12f);
+	Rdraw_pop_clip_rect(painter);
+	// a hairline between two rows, from the text's start (as macOS draws it)
+	if (!first) Rdraw_rect(painter, px + 14.0f + row.indent, y, pw - 14.0f - row.indent, 1.0f, 0.0f, hair.r, hair.g, hair.b, 0.10f);
+	const float x0 = px + 14.0f + row.indent, x1 = px + pw - 12.0f;
+	if (row.line2.empty()) {
+		paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + (ph - line) * 0.5f, line);
+	} else {
+		paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 6.0f, line);
+		paint_line(painter, static_cast<int>(index), row.line2, x0, x1, y + 6.0f + line, line);
+	}
+}
+
 void RichList::paint_row(RPainter* painter, size_t index, float y, float width) {
 	const Row& row = rows_[index];
 	const bool selected = static_cast<int>(index) == selected_;
+	if (grouped_) {
+		paint_grouped_row(painter, index, y, width);
+		return;
+	}
 	if (cards_) {
 		// a card: the canvas, a hairline, the selection as an accent ring over a light tint
 		const float h = tops_[index + 1] - tops_[index] - kCardGap;
@@ -408,8 +470,10 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		float w = s.width;
 		if (s.icon != Icon::None && w <= 0.0f) w = size + 2.0f;
 		else if (w <= 0.0f && !s.fill) {
-			w = s.dot || s.avatar ? size + 6.0f : measure(font_, size, s.text);
-			if (s.chip || !s.action.empty()) w += 14.0f;
+			// key caps in the interface's font: its ⌘⇧⌥⌃ are drawn as the labels draw them
+			const Rid f = s.keycap && Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : font_;
+			w = s.dot || s.avatar ? size + 6.0f : measure(f, size, s.text);
+			if (s.chip || s.keycap || !s.action.empty()) w += 14.0f;
 		}
 		if (s.fill) ++fills;
 		else fixed += w;
@@ -485,6 +549,29 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 			continue;
 		}
 		const bool button = !s.action.empty();
+		if (s.keycap) {
+			// a key cap: a faint fill of the text's color, a hairline, small corners
+			const float ch = std::min(line_h - 2.0f, th + 6.0f);
+			const float cy = y + (line_h - ch) * 0.5f;
+			const bool hot = button && hover_action_row_ == row && hover_action_ == s.action;
+			const Rgba ink = tone_color(Tone::Text);
+			if (hot) {
+				const Rgba ctl = theme(R_COLOR_CONTROL_HOVERED);
+				Rdraw_rect(painter, x, cy, w, ch, 5.0f, ctl.r, ctl.g, ctl.b, 1.0f);
+			} else {
+				Rdraw_rect(painter, x, cy, w, ch, 5.0f, ink.r, ink.g, ink.b, 0.06f);
+			}
+			Rdraw_rect_outline(painter, x, cy, w, ch, 5.0f, 1.0f, ink.r, ink.g, ink.b, 0.22f);
+			if (focused) {
+				const Rgba a = theme(R_COLOR_ACCENT);
+				Rdraw_rect_outline(painter, x - 2.0f, cy - 2.0f, w + 4.0f, ch + 4.0f, 6.0f, 1.5f, a.r, a.g, a.b, 1.0f);
+			}
+			if (button || !s.tip.empty()) hits_.push_back({ row, x, cy, x + w, cy + ch, s.action, s.tip });
+			const Rid f = Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : font_;
+			const std::string t = fit(f, size, s.text, w - 14.0f);
+			Rdraw_text(painter, f, size, x + 7.0f, ty, t.c_str(), c.r, c.g, c.b, 1.0f);
+			continue;
+		}
 		if (s.chip || button) {
 			const float ch = std::min(line_h - 2.0f, th + 6.0f);
 			const float cy = y + (line_h - ch) * 0.5f;
@@ -576,6 +663,7 @@ int RichList::event(Rid widget, const REvent* e, void* user_data) {
 		const int row = self->row_at(e->local_y);
 		if (row < 0) return R_TRUE;
 		if (row != self->selected_) self->select(row, true);
+		if (e->button == R_MOUSE_LEFT && self->on_click) self->on_click(row);
 		if (e->clicks >= 2 && self->on_activate) self->on_activate(row);
 		return R_TRUE;
 	}

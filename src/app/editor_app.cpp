@@ -19,6 +19,7 @@
 #include "claude/agent_view.hpp"
 #include "claude/claude_sessions.hpp"
 #include "claude/session_workspace.hpp"
+#include "app/shortcuts_page.hpp"
 #include "core/draggable.hpp"
 #include "core/modal_panel.hpp"
 #include "core/assets.hpp"
@@ -26,6 +27,8 @@
 #include "core/files.hpp"
 #include "core/toml_edit.hpp"
 #include "core/profile.hpp"
+#include "core/raven.hpp"
+#include "core/keybindings.hpp"
 #include "core/toast.hpp"
 #include "debug/debugger.hpp"
 #include "ci/ci_center.hpp"
@@ -70,6 +73,59 @@ Rid EditorApp::widget(const char* name) const { return find_widget(window_, name
 
 void EditorApp::status(const std::string& text) {
 	if (status_bar_) status_bar_->set_message(text);
+}
+
+void EditorApp::reload_keybindings(bool report) {
+	std::vector<std::string> problems;
+	std::optional<keybindings::Overrides> loaded = keybindings::load(keybindings::file(), &problems);
+	for (const std::string& p : problems) std::fprintf(stderr, "keybindings: %s\n", p.c_str());
+	if (report && !problems.empty()) status("keybindings.json: {}", problems.front());
+	if (loaded) commands_.set_overrides(std::move(*loaded));
+}
+
+void EditorApp::refresh_shortcut_hints() {
+	if (window_ == R_INVALID_ID) return;
+	auto keys = [this](const char* id, const char* fallback) {
+		const Command* c = commands_.find(id);
+		return c ? (c->keys.empty() ? std::string() : CommandRegistry::display(c->keys)) : CommandRegistry::display(fallback);
+	};
+	auto set_keycap = [this](const char* name, const std::string& text) {
+		const Rid label = find_widget(window_, name);
+		if (label == R_INVALID_ID) return;
+		set_text(label, text);
+		set_visible(label, !text.empty());
+	};
+	set_keycap("header.quick.keys", keys("palette.files", "Mod+P"));
+	set_keycap("header.commands.keys", keys("palette.commands", "Mod+Shift+P"));
+	set_keycap("gsearch.keys", keys("search.show", "Mod+Shift+F"));
+	// the buttons that run a command and name its keys at the end of their tooltip
+	std::vector<Rid> stack{ Rwindow_get_content(window_) };
+	while (!stack.empty()) {
+		const Rid w = stack.back();
+		stack.pop_back();
+		if (w == R_INVALID_ID) continue;
+		for (int i = 0, n = Rwidget_get_child_count(w); i < n; ++i) stack.push_back(Rwidget_get_child(w, i));
+		const char* action = Rwidget_get_action(w);
+		const char* tip = Rwidget_get_tooltip(w);
+		if (!action || !*action || !tip || !*tip) continue;
+		const Command* command = commands_.find(action);
+		if (!command) continue;
+		std::string base;
+		if (auto it = tooltip_bases_.find(w); it != tooltip_bases_.end() && it->second.second == tip) {
+			base = it->second.first;
+		} else {
+			// "Toggle Explorer (Mod+B)": the part in parentheses names the command's default keys
+			const std::string_view t(tip);
+			const size_t open = t.rfind(" (");
+			if (open == std::string_view::npos || t.back() != ')') continue;
+			const std::string_view inner = t.substr(open + 2, t.size() - open - 3);
+			if (!keybindings::same(inner, command->default_keys) && inner != CommandRegistry::display(command->default_keys)) continue;
+			base = std::string(t.substr(0, open));
+		}
+		const std::string shown = command->keys.empty() ? base : base + " (" + CommandRegistry::display(command->keys) + ")";
+		Rwidget_set_tooltip(w, shown.c_str());
+		tooltip_bases_[w] = { base, shown };
+	}
 }
 
 void EditorApp::refresh_chrome() {
@@ -227,6 +283,7 @@ int EditorApp::on_drop(Rid, const RDropEvent* event, void* user_data) {
 // (NSUpArrowFunctionKey = U+F700...) and Raven passes it on as typed text: text
 // fields would insert it.
 int EditorApp::on_window_event(Rid window, const REvent* event, void* user_data) {
+	if (ShortcutsPage::on_window_event(*event)) return R_TRUE; // Settings > Keyboard Shortcuts takes the keys pressed
 	if (Draggable::on_window_event(*event)) return R_TRUE; // a panel dragged by its header
 	if (ModalPanel::on_window_event(window, *event)) return R_TRUE; // resizing, Esc, a click outside
 	// Cmd / Ctrl held over a word: it shows as a link (Mod+click goes to its definition)
@@ -585,7 +642,14 @@ int EditorApp::run(int argc, char** argv) {
 		module->init();
 	}
 	profile::mark("modules ready");
+	reload_keybindings(true);
 	commands_.register_shortcuts(window_);
+	commands_.on_changed([this] { refresh_shortcut_hints(); });
+	// keybindings.json edited by hand (or by another editor window): applied when saved
+	keybindings_watcher_ = std::make_unique<FileWatcher>();
+	keybindings_watcher_->start(keybindings::file(), [this] {
+		post_ui([this] { reload_keybindings(true); });
+	});
 
 	Rwindow_set_close_callback(window_, &EditorApp::on_close, this);
 	Rwindow_set_drop_callback(window_, &EditorApp::on_drop, this);
@@ -608,6 +672,7 @@ int EditorApp::run(int argc, char** argv) {
 	}
 	layout_->apply_responsive();
 	refresh_chrome();
+	refresh_shortcut_hints();
 	profile::mark("before first frame");
 
 	int code = 0;
@@ -620,6 +685,7 @@ int EditorApp::run(int argc, char** argv) {
 		session_->save();
 	}
 
+	keybindings_watcher_.reset(); // its thread stops before what it posts to goes
 	for (auto it = modules_.rbegin(); it != modules_.rend(); ++it) (*it)->shutdown();
 	power::shutdown(); // the sleep assertion goes with the app
 	Rshutdown();
