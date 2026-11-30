@@ -1,0 +1,198 @@
+# Reference
+
+Running, keys, configuration, external panels, architecture and tests. `Mod` is **Cmd** on macOS and **Ctrl** on Windows and Linux.
+
+## Run
+
+```
+custom_editor [folder] [files...]
+```
+
+Without arguments the editor starts on its session picker: start a new Claude session (pick a
+folder), resume one, or open a folder without Claude. A folder argument opens it as the
+workspace; files open as tabs. Folders and files can also be dropped on the window.
+
+## Keys
+
+The command palette (`Mod+Shift+P`) lists every command with its keys.
+
+| Keys | Command |
+|---|---|
+| `Mod+P`, `Mod+K` | Find file, quick switcher (`:` line, `@` symbol, `>` command) |
+| `Mod+Shift+P` | Command palette |
+| `Mod+Shift+R` | Switch to a Claude session (any project) |
+| `Mod+Shift+T` | Team |
+| `Mod+Shift+C`, `Mod+Alt+J` | Claude sessions, show the agent tab |
+| `Mod+Shift+B` | Builds |
+| `Mod+Alt+R`, `Mod+F5` | Run…, run the last target |
+| `Mod+Alt+D` | Containers… (Docker) |
+| `Mod+Alt+I` | Pipelines & MRs… (GitLab / GitHub) |
+| `Mod+Shift+G`, `Mod+Enter`, `Mod+Alt+L` | Git Studio, commit, blame |
+| `Mod+Shift+A` | Open tabs |
+| `Mod+,` | Settings |
+| `Mod+N`, `Mod+S`, `Mod+Shift+S`, `Mod+Alt+S` | New, save, save as, save all |
+| `Mod+Alt+P`, `Mod+Shift+K` | Open file, open a folder without Claude |
+| `Mod+F4`, `Mod+Q` | Close tab, quit |
+| `Mod+F`, `Mod+H`, `F3`, `Shift+F3` | Find, replace, next, previous |
+| `Mod+Shift+F` | Search in files |
+| `Mod+G` | Go to line |
+| `F12`, `Shift+F12`, `Mod+[`, `Mod+]` | Definition, references, back, forward |
+| `Mod+Shift+O`, `Mod+T` | Symbols in file, workspace symbols |
+| `F2`, `Mod+.`, `Mod+Shift+I` | Rename, code actions, format |
+| `Mod+Shift+M` | Problems |
+| `Mod+D`, `Shift+Alt+Up` / `Down` | Delete line, move lines |
+| `Ctrl+Space` | Completion |
+| `Mod+W`, `Mod+Shift+W`, `Mod+O` | Split, close split, next pane |
+| `Mod+PgUp` / `PgDn`, `Ctrl+Tab` | Previous / next tab, recent tab |
+| `Mod+B`, `Mod+;`, `Mod+Alt+O`, `Mod+J` | Toggle sidebar, explorer, outline, bottom panel |
+| `` Ctrl+` ``, `` Ctrl+Shift+` `` | Toggle terminal, new terminal |
+| `F5`, `F9`, `F10`, `F11`, `Shift+F5` | Debug: start / continue, breakpoint, step over, step in, stop |
+| `Mod+=`, `Mod+-`, `Mod+0` | Zoom |
+| `Alt+Z`, `Mod+Shift+L`, `Mod+Shift+V` | Word wrap, line numbers, Markdown preview |
+
+Vim and Emacs keymaps are chosen in Settings or with `keymap_mode` in `editor.toml`.
+
+## Configuration
+
+Everything is editable in the Settings window (`Mod+,`), which writes `editor.toml` keeping its
+comments and order. Layers: built-in defaults, then the user's file, then
+`<workspace>/editor.toml`.
+
+| Platform | User file |
+|---|---|
+| macOS, Linux | `~/.config/custom_editor/editor.toml` (`$XDG_CONFIG_HOME` when set) |
+| Windows | `editor.toml` beside `custom_editor.exe` when it can be written there, else `%APPDATA%\custom_editor\editor.toml` |
+
+```toml
+theme = "System"          # follow the system appearance, or one theme (picked in Settings)
+theme_light = "CupertinoLight"
+theme_dark = "MidnightCupertino"
+
+[editor]
+tab_size = 4
+use_spaces = false
+format_on_save = false
+keymap_mode = "default"   # default, vim, emacs
+
+[font]
+size = 14
+ligatures = true          # -> != === drawn as one sign (Fira Code)
+# path = "/path/to/font.ttf"
+
+[review]
+base_branches = ["origin/develop", "origin/main", "origin/release/*"]   # what a branch is compared with
+
+[team]
+orchestrator = "auto"     # auto, claude-md (follow your own CLAUDE.md workflow), maestro
+
+[ai]
+engine = "claude"         # or "kiro", or an [ai.engines.<id>] agent: what new sessions run on
+keep_awake = true
+stall_minutes = 10
+
+[routines]
+background = true         # routines keep running after the editor closes (a background service)
+
+[builds]
+# patterns = ["go build|test|vet", "mvn", "gradle", "make"]   # commands Builds tracks
+
+[[run]]                   # a target of your own in Run…
+name = "api (dev)"
+command = ["make", "run"]
+cwd = "backend"
+
+[[lsp.servers]]
+id = "clangd"
+command = "clangd"
+args = ["--background-index"]
+languages = ["c", "cpp"]
+```
+
+The editor's own data (sessions, teammates, workspace state, logs) lives in the same folder.
+
+## External panels
+
+A program writes a JSON file; the editor shows it as a section of the sidebar and runs a
+command when you click one of its actions. The editor never interprets ids or labels.
+
+```toml
+[[panels]]
+id = "tickets"
+title = "Tickets"
+source = "/path/to/tickets-state.json"
+action = ["node", "/path/to/tickets-action.js"]   # + <action.id> <item.id>
+shortcut = "Mod+Shift+E"   # optional: toggles the section
+```
+
+The file (format version 1; only `version`, `items[].id`, `items[].label` and `items[].state`
+are required, unknown fields are ignored):
+
+```json
+{ "version": 1, "title": "Tickets", "generated_at": "2026-11-23T14:02:11Z",
+  "items": [ { "id": "opaque", "label": "main text", "subtitle": "second line", "detail": "status",
+               "state": "attention", "message": "what is expected of you",
+               "actions": [ { "id": "decide", "label": "Decide" } ],
+               "files": [ { "label": "X.java", "path": "C:/abs/X.java", "line": 212, "line_end": 230 } ],
+               "scope_paths": [ "C:/abs/work-folder" ],
+               "link": { "label": "MR 412", "url": "https://..." }, "updated_at": "..." } ],
+  "footer": { "label": "done today: 2", "entries": [ { "label": "13:40 ...", "path": "C:/abs/e.md" } ] } }
+```
+
+- `state`: attention, error, running, idle, done (shown in that order). The header counts
+  `attention`; the status bar sums them across panels.
+- The file is watched and read on a worker 200 ms after its last change; a missing file shows
+  "No state".
+- An action runs `action` + `<action.id> <item.id>` (no shell) in `scope_paths[0]`:
+  exit 0 shows a toast with the last line of stdout; exit 3 puts stdout in the prompt of the
+  Claude session working in `scope_paths[0]` (not sent); any other exit shows an error with
+  "View output".
+- Commands: `panels.toggle.<id>`, `panels.refresh`, `panels.next_attention`.
+
+## Architecture
+
+```
+src/
+  main.cpp       EditorApp().run(), or `--mcp`: the MCP server
+  app/           EditorApp (Raven, the window, the modules), Layout, Settings, StatusBar,
+                 Session, EditorBridge (the IPC server the MCP server talks to)
+  core/          Raven helpers (post_ui, run_async, Timer), CommandRegistry, Config, Process,
+                 files, IPC (Unix socket / named pipe), file watcher
+  editor/        Document (a Raven TextEditor), DocumentManager (tabs, panes), keymaps, languages
+  workspace/     Workspace (places, async index), Explorer, file looks
+  claude/        sessions, stream-json protocol, chat view, activity, AI CHANGES, Builds,
+                 attachments, image previews, question dialog
+  team/          teammates, Claude Code config discovery, Maestro's prompt, mascots, presence
+  run/           Run targets (Compose, Go, Spring Boot, [[run]]) and their logs
+  mcp/           the MCP server (JSON-RPC over stdio)
+  git/ lsp/ debug/ terminal/ panels/ features/
+ui/              workspace.xml, panels/*.xml, themes, icons (and mascots), fonts — compiled in
+patches/raven/   the editor's patches to Raven, applied at configure time
+```
+
+- **Modules.** Every feature is a `Module` owned by `EditorApp`; modules reach each other
+  through it. `init()` registers commands; `shutdown()` stops threads and child processes.
+- **One command path.** Every operation is a command: an id (also a Raven action, so XML
+  buttons fire it), a title for the palette and default keys.
+- **Event-driven loop.** `Rwait_frame(-1)` sleeps until input, a timer or a posted task;
+  animations run on one timer and only while something is active.
+- **Worker threads.** Index, search, git, language servers, Claude's streams and the terminal
+  run off the UI thread and post results back with `post_ui`.
+
+## Tests
+
+```sh
+cmake -S . -B build -DEDITOR_BUILD_TESTS=ON && cmake --build build
+ctest --test-dir build -LE gpu     # unit tests and the MCP tests (no window)
+ctest --test-dir build -L gpu      # paste stress test (needs a Vulkan driver)
+```
+
+The editor also runs headless for screenshots and UI tests: `EDITOR_FRAMES=N` renders N frames
+and exits, `EDITOR_CAPTURE=shot.ppm` saves the last one, and `EDITOR_RUN="cmd.id,wait,type:x,key:Enter"`
+drives it with commands, typing and keys. `EDITOR_PROFILE=1` prints timings.
+
+## CI
+
+`.github/workflows/build.yml` builds Windows (MSVC x64), macOS (arm64 `.app` with MoltenVK)
+and Linux (GCC 13) and runs the tests; `.github/workflows/windows.yml` builds the single
+`custom_editor.exe`. A `v*` tag publishes the packages as a release. The workflows do not run at the moment (an account billing limit, see [#28](https://github.com/guilhermefmotta/custom-editor/issues/28)).
+
