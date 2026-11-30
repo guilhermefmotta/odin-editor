@@ -58,6 +58,7 @@ void GitStudio::init() {
 	branch_ = find_widget(root_, "git.branch");
 	staged_ = find_widget(root_, "git.staged");
 	output_ = find_widget(root_, "git.output");
+	new_mr_ = find_widget(root_, "git.new_mr");
 	conflicts_chip_ = find_widget(root_, "git.conflicts.chip");
 	conflicts_ = find_widget(root_, "git.conflicts");
 	mergebar_ = find_widget(root_, "git.mergebar");
@@ -278,6 +279,8 @@ void GitStudio::clear_message() {
 	if (description_ != R_INVALID_ID) Rtext_editor_set_text(description_, "");
 }
 void GitStudio::set_output(const std::string& text) { set_text(output_, text); }
+
+void GitStudio::show_new_mr(bool show) { set_visible(new_mr_, show); }
 
 void GitStudio::set_operation(const std::string& line, const gitmodel::Operation& op, int conflicts) {
 	set_visible(mergebar_, !line.empty());

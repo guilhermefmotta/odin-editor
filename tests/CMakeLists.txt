@@ -189,3 +189,38 @@ if(MSVC)
 	target_compile_options(editor_daemon_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_daemon COMMAND editor_daemon_tests)
+
+# The New Merge Request sheet's pure side: titles, templates, the target, the glab / gh arguments
+# (fake glab / gh scripts record them; no real forge) (src/ci/mr_new)
+add_executable(editor_mr_tests
+	unit_mr.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/mr_new.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_mr_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_mr_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_mr_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_mr_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_mr COMMAND editor_mr_tests)

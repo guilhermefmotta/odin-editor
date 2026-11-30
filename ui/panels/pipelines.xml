@@ -90,7 +90,10 @@
 	</VBox>
 	<HBox Name="ci.mrs" Spacing="12" Slot.Fill="1" Visibility="Collapsed">
 		<VBox Spacing="6" Width="480">
-			<TextInput Name="ci.mr.filter" Placeholder="Filter: title, branch, author, !iid..."/>
+			<HBox Spacing="6">
+				<TextInput Name="ci.mr.filter" Placeholder="Filter: title, branch, author, !iid..." Slot.Fill="1"/>
+				<Button Name="ci.mr.new" Style="Primary" Tooltip="Open a merge request of a branch: target, title, description, reviewers, labels (Git: New Merge Request…)">New MR</Button>
+			</HBox>
 			<VBox Name="ci.mr.list.box" Slot.Fill="1"/>
 		</VBox>
 		<VBox Spacing="8" Slot.Fill="1">
@@ -126,7 +129,7 @@
 						<Spacer Slot.Fill="1"/>
 						<Button Name="ci.mr.resolve" Class="pill" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve Conflicts</Button>
 						<Button Name="ci.mr.ready" Class="pill" Tooltip="Mark as ready (no longer a draft)">Mark Ready</Button>
-						<Button Name="ci.mr.create" Class="pill" Tooltip="A draft merge request of the current branch (asks first)">Draft MR</Button>
+						<Button Name="ci.mr.create" Class="pill" Tooltip="A draft merge request of the current branch: the New Merge Request sheet, Draft on">Draft MR</Button>
 						<Button Name="ci.mr.pipeline" Class="pill" Visibility="Collapsed" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
 						<Button Name="ci.mr.send" Class="pill ai" Tooltip="Draft its unresolved threads (or its conflicts) to the teammate below (not sent)">To Agent</Button>
 					</HBox>

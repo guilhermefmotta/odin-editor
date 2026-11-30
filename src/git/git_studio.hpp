@@ -37,6 +37,8 @@ public:
 	void show_changes();
 	void clear_message();
 	void set_output(const std::string& text);
+	// the toolbar's New MR (after a push)
+	void show_new_mr(bool show);
 	// the operation in progress: its banner (line "" hides it)
 	void set_operation(const std::string& line, const gitmodel::Operation& op, int conflicts);
 
@@ -80,7 +82,7 @@ private:
 	std::map<std::string, std::vector<std::string>> untracked_files_;
 	std::string untracked_for_; // the status signature they were read for
 	bool untracked_reading_ = false;
-	Rid repo_ = R_INVALID_ID, branch_ = R_INVALID_ID, staged_ = R_INVALID_ID, output_ = R_INVALID_ID;
+	Rid repo_ = R_INVALID_ID, branch_ = R_INVALID_ID, staged_ = R_INVALID_ID, output_ = R_INVALID_ID, new_mr_ = R_INVALID_ID;
 	Rid conflicts_chip_ = R_INVALID_ID, conflicts_ = R_INVALID_ID, mergebar_ = R_INVALID_ID, menu_ = R_INVALID_ID;
 	Rid branches_popup_ = R_INVALID_ID, branches_filter_ = R_INVALID_ID, branches_list_ = R_INVALID_ID;
 	std::unique_ptr<Draggable> branches_drag_; // by its frame and title

@@ -27,6 +27,7 @@
 				<Button Style="Flat" Class="seg" OnClicked="git.push" Tooltip="Push"><HBox Spacing="5"><Image Source="../icons/up.svg" TintText="true" Width="13" Height="13" Slot.VAlign="Center"/><Label Slot.VAlign="Center">Push</Label></HBox></Button>
 			</HBox>
 		</Border>
+		<Button Name="git.new_mr" Style="Primary" OnClicked="git.new_mr" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Open a merge request of this branch (Git: New Merge Request…)">New MR</Button>
 		<Button Style="Flat" OnClicked="git.refresh" Slot.VAlign="Center" Tooltip="Refresh"><Image Source="../icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>
 	<!-- a merge / rebase / cherry-pick in progress: what, how many conflicts, and what to do -->

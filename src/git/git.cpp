@@ -1,4 +1,5 @@
 #include "git/git.hpp"
+#include "ci/ci_center.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
@@ -316,11 +317,24 @@ void Git::pull() {
 
 void Git::push() {
 	app_.status("git push...");
-	if (status_.upstream.empty() && !status_.branch.empty() && status_.branch != "(detached)") {
-		run_mutation({ "push", "-u", "origin", status_.branch }, "push");
-	} else {
-		run_mutation({ "push" }, "push");
-	}
+	const bool first = status_.upstream.empty() && !status_.branch.empty() && status_.branch != "(detached)";
+	std::vector<std::string> args = first ? std::vector<std::string>{ "push", "-u", "origin", status_.branch } : std::vector<std::string>{ "push" };
+	const std::string branch = status_.branch;
+	const fs::path folder = target_folder();
+	run(std::move(args), [this, branch, folder](const ProcessResult& r) {
+		if (!r.started) app_.status("git is not installed or not in PATH.");
+		else if (r.exit_code != 0) app_.status("git push failed: {}", first_line(r));
+		else app_.status("git push: {}", first_line(r).empty() ? std::string("done") : first_line(r));
+		if (studio_) {
+			studio_->set_output(r.exit_code == 0 ? "push \xE2\x9C\x93" : "push failed");
+			// pushed: its merge request is one click away (Git Studio's New MR)
+			if (r.exit_code == 0) studio_->show_new_mr(true);
+		}
+		// a branch the remote did not have: offer to open its merge request
+		if (r.started && r.exit_code == 0 && (r.err + r.out).find("[new branch]") != std::string::npos) app_.ci().offer_new_mr(folder, branch);
+		reload_clean_documents();
+		refresh();
+	});
 }
 
 void Git::merge_continue() { operation_continue(); }
@@ -556,6 +570,7 @@ void Git::init() {
 	c.add("git.fetch", "Git: Fetch", "", [this] { fetch(); }, repo);
 	c.add("git.pull", "Git: Pull", "", [this] { pull(); }, repo);
 	c.add("git.push", "Git: Push", "", [this] { push(); }, repo);
+	c.add("git.new_mr", "Git: New Merge Request of This Branch\xE2\x80\xA6", "", [this] { app_.ci().new_mr(target_folder()); }, repo);
 	c.add("git.checkout", "Git: Switch Branch...", "", [this] { studio_->open_branch_picker(); }, repo);
 	c.add("git.merge_continue", "Git: Continue Merge / Rebase / Cherry-pick", "", [this] { operation_continue(); }, repo);
 	c.add("git.merge_abort", "Git: Abort Merge / Rebase / Cherry-pick", "", [this] { operation_abort(); }, repo);

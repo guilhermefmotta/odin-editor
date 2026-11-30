@@ -54,6 +54,7 @@ class Conversation;
 
 class DiffPreview;
 class ModalPanel;
+class NewMrSheet;
 class Process;
 
 class CiCenter : public Module {
@@ -65,6 +66,12 @@ public:
 
 	// the modal: "pipelines" (default), "mrs", "mine", "review"
 	void open(const std::string& view = {});
+
+	// "New Merge Request": the sheet for the repository of `dir` (empty: the one the modal shows,
+	// else the current root's); `draft` turns its Draft switch on. Creation is the user's click only.
+	void new_mr(const fs::path& dir = {}, bool draft = false);
+	// a push of `dir` made a new branch on the remote: a toast offers to open its MR
+	void offer_new_mr(const fs::path& dir, const std::string& branch);
 
 	// a session's Bash started a pipeline (ci::trigger_of): watched, told with its face
 	void watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png);
@@ -107,6 +114,8 @@ public:
 		bool worktree = false;
 		int pin = 3; // the picker's order: 0 a session's worktree, 1 a session's folder, 2 recent, 3 the rest
 	};
+	// an MR just created: the modal on it (MRs, that repository), its branch's pipeline watched
+	void show_created_mr(const Repo& repo, long long iid, const std::string& branch);
 
 private:
 	struct Watch {
@@ -425,6 +434,8 @@ private:
 	Rid mr_pipeline_ = R_INVALID_ID, thread_open_ = R_INVALID_ID, thread_reply_ = R_INVALID_ID, thread_send_ = R_INVALID_ID;
 	Rid agent_combo_ = R_INVALID_ID, count_ = R_INVALID_ID;
 	std::vector<std::string> agent_ids_;
+	Rid mr_new_ = R_INVALID_ID;
+	std::unique_ptr<NewMrSheet> sheet_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

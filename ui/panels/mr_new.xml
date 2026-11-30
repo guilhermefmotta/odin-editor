@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  New Merge Request (src/ci/mr_sheet.cpp), a sheet over the editor. The branches on top (source →
+  target, each a field with its matching branches under it), what to know before creating (not
+  pushed, nothing ahead, an MR already open), then the title and the description (Write / Preview,
+  a template, Write with AI) beside the inspector: reviewers, assignees, labels, milestone, the
+  switches, the commits and the changed files. Creation only on the user's click.
+-->
+<VBox Spacing="10" Slot.Padding="16,8,16,12">
+	<HBox Spacing="8">
+		<Label Class="dim" Slot.VAlign="Center">From</Label>
+		<Border Class="branch" Padding="2,0" Slot.VAlign="Center">
+			<TextInput Name="mrn.source" Width="250" Placeholder="source branch" Tooltip="The branch to merge: type to find one (local and remote branches)"/>
+		</Border>
+		<Label Class="dim" Slot.VAlign="Center">→</Label>
+		<Label Class="dim" Slot.VAlign="Center">into</Label>
+		<Border Class="branch" Padding="2,0" Slot.VAlign="Center">
+			<TextInput Name="mrn.target" Width="250" Placeholder="target branch" Tooltip="The branch it merges into: the default branch or the closest base; type to find another"/>
+		</Border>
+		<Spacer Slot.Fill="1"/>
+		<Label Name="mrn.where" Class="muted" FontSize="12" Slot.VAlign="Center" Wrap="false"/>
+	</HBox>
+	<VBox Name="mrn.branch.pick" Visibility="Collapsed" Height="180">
+		<Border Class="group" Padding="2" Slot.Fill="1"><ListView Name="mrn.branch.list" Slot.Fill="1"/></Border>
+	</VBox>
+	<!-- before creating: not pushed / nothing ahead / an MR already open -->
+	<Border Name="mrn.warn.box" Class="chip-amber" Padding="12,7" Visibility="Collapsed">
+		<HBox Spacing="8">
+			<Label Name="mrn.warn" Class="t-amber" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+			<Button Name="mrn.warn.push" Class="pill" Visibility="Collapsed" Tooltip="git push -u origin, then create the merge request">Push &amp; Create</Button>
+			<Button Name="mrn.warn.open" Class="pill" Visibility="Collapsed" Tooltip="The merge request already open for this branch">Open It</Button>
+		</HBox>
+	</Border>
+	<HBox Spacing="16" Slot.Fill="1">
+		<!-- the text -->
+		<VBox Spacing="8" Slot.Fill="3">
+			<Label Class="caption">TITLE</Label>
+			<TextInput Name="mrn.title" Placeholder="What it does (a ticket like ISSUE-1234 kept in front)"/>
+			<HBox Spacing="8">
+				<Label Class="caption" Slot.VAlign="Center">DESCRIPTION</Label>
+				<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+					<HBox Spacing="2">
+						<Button Name="mrn.tab.write" Style="Flat" Class="seg active">Write</Button>
+						<Button Name="mrn.tab.preview" Style="Flat" Class="seg">Preview</Button>
+					</HBox>
+				</Border>
+				<Spacer Slot.Fill="1"/>
+				<ComboBox Name="mrn.template" Width="190" Slot.VAlign="Center" Tooltip="The repository's merge request templates (.gitlab/merge_request_templates, .github/pull_request_template.md)"/>
+				<Button Name="mrn.ai" Class="pill ai" Slot.VAlign="Center" Tooltip="Draft the title and the description from the commits and the diff stat (Claude, haiku; the template's sections kept). Never creates anything.">✦ Write with AI</Button>
+				<Button Name="mrn.send" Style="Flat" Slot.VAlign="Center" Tooltip="Draft a request in the Claude composer: a teammate writes the title and the description (not sent)">Send to Agent</Button>
+			</HBox>
+			<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="200">
+				<VBox Spacing="0">
+					<VBox Name="mrn.desc.box" Slot.Fill="1"/>
+					<VBox Name="mrn.preview.box" Slot.Fill="1" Visibility="Collapsed"/>
+				</VBox>
+			</Border>
+			<Border Name="mrn.error.box" Class="chip-red" Padding="10,6" Visibility="Collapsed">
+				<Label Name="mrn.error" Class="t-red" Wrap="true"/>
+			</Border>
+		</VBox>
+		<!-- the inspector -->
+		<Border Class="card" Padding="12,10,12,10" Width="370">
+			<VBox Spacing="7">
+				<Label Class="caption">REVIEWERS</Label>
+				<WrapBox Name="mrn.reviewers.chips" Spacing="4"/>
+				<TextInput Name="mrn.reviewers.input" Placeholder="Add a reviewer…" Tooltip="Type a name or a login: the project's members"/>
+				<ListView Name="mrn.reviewers.list" Height="120" Visibility="Collapsed"/>
+				<Label Class="caption">ASSIGNEES</Label>
+				<WrapBox Name="mrn.assignees.chips" Spacing="4"/>
+				<TextInput Name="mrn.assignees.input" Placeholder="Add an assignee…"/>
+				<ListView Name="mrn.assignees.list" Height="120" Visibility="Collapsed"/>
+				<Label Class="caption">LABELS</Label>
+				<WrapBox Name="mrn.labels.chips" Spacing="4"/>
+				<TextInput Name="mrn.labels.input" Placeholder="Add a label…"/>
+				<ListView Name="mrn.labels.list" Height="120" Visibility="Collapsed"/>
+				<HBox Spacing="8">
+					<Label Class="caption" Slot.VAlign="Center" Width="80">MILESTONE</Label>
+					<ComboBox Name="mrn.milestone" Slot.Fill="1"/>
+				</HBox>
+				<Checkbox Name="mrn.draft" Style="Switch" Tooltip="Not ready to merge yet">Draft</Checkbox>
+				<Checkbox Name="mrn.remove" Style="Switch" Checked="true" Tooltip="GitLab: the source branch is deleted when it is merged">Delete source branch after merge</Checkbox>
+				<Checkbox Name="mrn.squash" Style="Switch" Tooltip="GitLab: one commit when it is merged">Squash commits</Checkbox>
+				<HBox Spacing="6">
+					<Border Class="segmented" Padding="2">
+						<HBox Spacing="2">
+							<Button Name="mrn.tab.commits" Style="Flat" Class="seg active">Commits</Button>
+							<Button Name="mrn.tab.files" Style="Flat" Class="seg">Files</Button>
+						</HBox>
+					</Border>
+					<Spacer Slot.Fill="1"/>
+					<Label Name="mrn.stat" Class="dim" FontSize="11" Slot.VAlign="Center" Wrap="false"/>
+				</HBox>
+				<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="120">
+					<VBox Spacing="0">
+						<ListView Name="mrn.commits" Slot.Fill="1"/>
+						<TreeView Name="mrn.files" Slot.Fill="1" Visibility="Collapsed"/>
+					</VBox>
+				</Border>
+			</VBox>
+		</Border>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Name="mrn.status" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+		<Button Name="mrn.cancel" Style="Flat">Cancel</Button>
+		<Button Name="mrn.create" Style="Primary" Tooltip="glab mr create / gh pr create">Create Merge Request</Button>
+	</HBox>
+</VBox>

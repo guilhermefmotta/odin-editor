@@ -1,4 +1,6 @@
 #include "ci/ci_center.hpp"
+#include "ci/ci_cli.hpp"
+#include "ci/mr_sheet.hpp"
 #include "core/signals.hpp"
 #include "daemon/ci_fetch.hpp"
 
@@ -144,14 +146,6 @@ void read_hosts() {
 		for (std::string& h : ci::config_hosts(read_file(p))) g_github_hosts.push_back(std::move(h));
 	}
 	if (const std::string h = env("GITLAB_HOST"); !h.empty()) g_gitlab_hosts.push_back(lower(ci::parse_remote("https://" + h + "/x/y").host));
-}
-
-std::string git_line(const fs::path& dir, std::initializer_list<std::string> args) {
-	std::vector<std::string> argv{ "git", "-C", dir.string() };
-	argv.insert(argv.end(), args.begin(), args.end());
-	const ProcessResult r = Process::run(argv, dir);
-	if (!r.started || r.exit_code != 0) return {};
-	return trimmed(r.out);
 }
 
 // the remote's url from a repository's config file ("[remote \"origin\"]" first, else the first one)
@@ -514,27 +508,6 @@ std::vector<std::string> fetch_workflows(const CiCenter::Repo& repo) {
 	return out;
 }
 
-// the branch the MR of `branch` likely targets: the remote's default, develop, main or master, the closest
-std::string guess_target(const fs::path& dir) {
-	std::vector<std::string> candidates;
-	if (std::string head = git_line(dir, { "symbolic-ref", "--short", "refs/remotes/origin/HEAD" }); head.starts_with("origin/")) candidates.push_back(head.substr(7));
-	for (const char* c : { "develop", "development", "main", "master" }) {
-		if (std::find(candidates.begin(), candidates.end(), c) == candidates.end()) candidates.push_back(c);
-	}
-	std::string best;
-	long best_count = -1;
-	for (const std::string& c : candidates) {
-		const std::string count = git_line(dir, { "rev-list", "--count", "origin/" + c + "..HEAD" });
-		if (count.empty()) continue;
-		const long n = std::atol(count.c_str());
-		if (best_count < 0 || n < best_count) {
-			best = c;
-			best_count = n;
-		}
-	}
-	return best.empty() ? std::string("main") : best;
-}
-
 std::string without_draft(std::string title) {
 	for (const char* p : { "Draft: ", "Draft:", "[Draft] ", "[Draft]", "(Draft) ", "(Draft)", "WIP: ", "WIP:" }) {
 		if (title.starts_with(p)) return trimmed(title.substr(std::string_view(p).size()));
@@ -543,6 +516,13 @@ std::string without_draft(std::string title) {
 }
 
 } // namespace
+
+ProcessResult ci::forge_run(const CiCenter::Repo& repo, std::vector<std::string> args, std::string_view input) {
+	return Process::run(cli_argv(repo, std::move(args)), repo.dir, input);
+}
+std::string ci::forge_error(const ProcessResult& r, const CiCenter::Repo& repo) { return cli_error(r, repo); }
+std::vector<std::string> ci::gh_repo_args(const CiCenter::Repo& repo) { return gh_repo(repo); }
+std::optional<CiCenter::Repo> ci::repo_at(const fs::path& dir) { return read_repo(dir); }
 
 // ---------------------------------------------------------------------------
 
@@ -571,9 +551,68 @@ void CiCenter::init() {
 		open("pipelines");
 		run_pipeline_form();
 	});
+	c.add("ci.new_mr", "Git: New Merge Request\xE2\x80\xA6 (GitLab / GitHub: target, title, description, reviewers)", "", [this] { new_mr(); });
 	load_folds();
 	load_cards();
 	load_muted();
+}
+
+void CiCenter::new_mr(const fs::path& dir, bool draft) {
+	fs::path where = dir;
+	if (where.empty() && modal_ && modal_->visible()) {
+		if (const Repo* r = repo()) where = r->dir;
+	}
+	if (where.empty()) where = app_.workspace().current_root();
+	if (where.empty()) {
+		app_.status("Open a folder of a Git repository first.");
+		return;
+	}
+	if (!sheet_) sheet_ = std::make_unique<NewMrSheet>(app_, *this);
+	std::weak_ptr<bool> alive = alive_;
+	// the repository read off the UI thread (its files, glab's / gh's hosts)
+	run_async([this, alive, where, draft] {
+		auto r = std::make_shared<std::optional<Repo>>(ci::repo_at(where));
+		post_ui([this, alive, r, where, draft] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (!*r) {
+				app_.toast().show(Toast::Kind::Info, std::format("{} is not in a Git repository.", generic(where)), {}, {}, 6.0);
+				return;
+			}
+			if ((*r)->remote.forge == Forge::None) {
+				app_.toast().show(Toast::Kind::Info, std::format("{}: its remote is neither GitLab nor GitHub (glab / gh).", (*r)->name), {}, {}, 6.0);
+				return;
+			}
+			if (modal_ && modal_->visible() && !modal_->pinned()) modal_->close();
+			sheet_->open(**r, draft);
+		});
+	});
+}
+
+void CiCenter::show_created_mr(const Repo& repo, long long iid, const std::string& branch) {
+	preferred_repo_ = generic(repo.dir);
+	if (iid > 0) selected_mr_key_ = repo.remote.path + "!" + std::to_string(iid);
+	mr_tab_ = MrTab::Overview;
+	open("mrs");
+	// its pipelines (the branch's, the MR's): watched, told when they end
+	if (!muted(generic(repo.dir)) && !branch.empty()) {
+		Watch w;
+		w.repo = repo;
+		w.ref = branch;
+		w.pipeline = 0;
+		w.since = epoch() - 120.0; // the push's pipeline started a moment ago
+		w.found_by = epoch() + kFindFor;
+		w.who = "You";
+		w.emoji = "\xF0\x9F\x9A\x80"; // 🚀
+		w.next = epoch() + 4.0;
+		add_watch(std::move(w));
+	}
+}
+
+void CiCenter::offer_new_mr(const fs::path& dir, const std::string& branch) {
+	if (branch.empty() || branch == "HEAD") return;
+	const fs::path d = dir;
+	app_.toast().show(Toast::Kind::Info, std::format("{} is on the remote now.", branch), "Create MR", [this, d] { new_mr(d); }, 12.0);
 }
 
 void CiCenter::shutdown() {
@@ -2954,7 +2993,7 @@ void CiCenter::show_mr(bool force) {
 		set_text(mr_title_, mrs_loading_ ? "Reading\xE2\x80\xA6" : !mr_error_.empty() ? "The merge requests could not be read" : "No open merge request");
 		std::string text = mr_error_;
 		if (text.empty() && !mrs_loading_ && r && view_ == View::Mrs && r->remote.forge != Forge::None)
-			text = "Draft MR opens one for the current branch (" + r->branch + ").";
+			text = "New MR opens one for the current branch (" + r->branch + ").";
 		set_text(mr_hint_, "");
 		set_text(mr_tab_threads_, "Threads");
 		set_text(mr_tab_changes_, "Changes");
@@ -3873,6 +3912,7 @@ bool CiCenter::build_modal() {
 	mr_copy_ = w("ci.mr.copy");
 	mr_ready_ = w("ci.mr.ready");
 	mr_create_ = w("ci.mr.create");
+	mr_new_ = w("ci.mr.new");
 	mr_resolve_ = w("ci.mr.resolve");
 	mr_send_ = w("ci.mr.send");
 	mr_pipeline_ = w("ci.mr.pipeline");
@@ -3923,7 +3963,7 @@ bool CiCenter::build_modal() {
 	Rbutton_set_clicked_callback(w("ci.muted"), &CiCenter::on_button, this);
 	update_muted_pill();
 	for (const Rid b : { scope_all_, scope_finished_, scope_branches_, mine_toggle_, tab_pipes_, tab_mrs_, tab_mine_, tab_review_, refresh_, run_, again_, retry_failed_, cancel_, open_, copy_, job_retry_, job_play_, job_send_,
-			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_create_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_, mr_tab_overview_, mr_tab_threads_, mr_tab_pipes_, mr_tab_changes_ }) {
+			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_create_, mr_new_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_, mr_tab_overview_, mr_tab_threads_, mr_tab_pipes_, mr_tab_changes_ }) {
 		Rbutton_set_clicked_callback(b, &CiCenter::on_button, this);
 	}
 	modal_->on_open = [this] {
@@ -4017,6 +4057,7 @@ void CiCenter::update_buttons() {
 	set_visible(mr_resolve_, mr && mr->conflicts);
 	set_visible(mr_send_, mr != nullptr);
 	set_visible(mr_pipeline_, false); // its pipelines: the Pipelines tab
+	set_visible(mr_new_, forge && view_ == View::Mrs);
 	set_visible(mr_create_, forge && view_ == View::Mrs && !has_current_mr_ && !mrs_loading_ && r->branch != "HEAD" && !r->branch.empty() && r->branch != "main" &&
 								r->branch != "master" && r->branch != "develop");
 	set_visible(thread_open_, t && !t->path.empty());
@@ -4059,6 +4100,7 @@ void CiCenter::on_button(Rid button, void* user_data) {
 		else if (button == s.mr_tab_threads_) s.set_mr_tab(MrTab::Threads);
 		else if (button == s.mr_tab_pipes_) s.set_mr_tab(MrTab::Pipelines);
 		else if (button == s.mr_tab_changes_) s.set_mr_tab(MrTab::Changes);
+		else if (button == s.mr_new_) s.test_action("mr.new");
 		else {
 			ci::MergeRequest* mr = s.selected_mr();
 			if (!mr) {
@@ -4159,39 +4201,13 @@ void CiCenter::test_action(const std::string& what) {
 		show_thread();
 		return;
 	}
-	if (what == "mr.create") {
-		if (!r || r->remote.forge == Forge::None) return;
-		const Repo copy = *r;
-		std::weak_ptr<bool> alive = alive_;
-		run_async_slow([this, alive, copy] {
-			const std::string target = guess_target(copy.dir);
-			const std::string subject = git_line(copy.dir, { "log", "-1", "--format=%s" });
-			const bool pushed = !git_line(copy.dir, { "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}" }).empty();
-			post_ui([this, alive, copy, target, subject, pushed] {
-				const auto a = alive.lock();
-				if (!a || !*a) return;
-				if (!pushed) {
-					app_.toast().show(Toast::Kind::Info, std::format("{} is not pushed yet: push it first (git push -u origin {}).", copy.branch, copy.branch), {}, {}, 8.0);
-					return;
-				}
-				const std::string title = subject.empty() ? copy.branch : subject;
-				const bool gh = copy.remote.forge == Forge::GitHub;
-				std::vector<std::string> args;
-				if (gh) {
-					args = { "pr", "create", "--draft", "--title", title, "--base", target, "--head", copy.branch, "--body", "" };
-					for (std::string& x : gh_repo(copy)) args.push_back(std::move(x));
-				} else {
-					args = { "api", "-X", "POST", std::format("projects/{}/merge_requests", copy.remote.encoded()), "-f", "source_branch=" + copy.branch, "-f",
-						"target_branch=" + target, "-f", "title=Draft: " + title, "-f", "remove_source_branch=true" };
-				}
-				if (!confirm(app_.window(), "Create draft MR", std::format("{} \xE2\x86\x92 {}\n\"{}\"\n\nA draft {} in {}. The title and target can be changed later.", copy.branch, target,
-															  title, gh ? "pull request" : "merge request", copy.remote.path)))
-					return;
-				run_cli(copy, std::move(args), "Creating the draft MR", [this](bool ok, const std::string&) {
-					if (ok) load_mrs();
-				});
-			});
-		});
+	if (what == "mr.create" || what == "mr.new") {
+		// the New Merge Request sheet (the old Draft MR button opens it with Draft on)
+		new_mr(r ? r->dir : fs::path(), what == "mr.create");
+		return;
+	}
+	if (what.starts_with("new:")) { // the sheet's own actions (tests): new:ai, new:create, new:preview...
+		if (sheet_) sheet_->test_action(what.substr(4));
 		return;
 	}
 	if (!mr) return;
