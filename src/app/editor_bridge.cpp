@@ -7,6 +7,7 @@
 #include "core/files.hpp"
 #include "ci/ci_center.hpp"
 #include "inbox/inbox.hpp"
+#include "routines/routine_center.hpp"
 #include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
@@ -118,6 +119,36 @@ std::vector<std::string> EditorBridge::claude_env(const std::string& session_key
 }
 
 void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply) {
+	// --- the routines' background service (daemon/) and its notifications ---
+	if (method == "inbox_add") {
+		inbox::Item it;
+		if (!inbox::from_json(params["item"], it)) {
+			reply(Json::object({ { "error", "no item" } }));
+			return;
+		}
+		app_.inbox().add(std::move(it), params["notify"].as_bool(true));
+		reply(Json::object({ { "result", Json::object() } }));
+		return;
+	}
+	if (method == "inbox_remove") {
+		app_.inbox().remove_kept(params["id"].as_string());
+		reply(Json::object({ { "result", Json::object() } }));
+		return;
+	}
+	if (method == "open_inbox") {
+		app_.inbox().open_item(params["id"].as_string());
+		reply(Json::object({ { "result", Json::object() } }));
+		return;
+	}
+	if (method == "daemon_event") {
+		app_.routines().on_daemon_event(params["what"].as_string());
+		reply(Json::object({ { "result", Json::object() } }));
+		return;
+	}
+	if (method == "ping") {
+		reply(Json::object({ { "result", Json::object({ { "pid", this_pid() } }) } }));
+		return;
+	}
 	if (method == "ask_user") {
 		Question q;
 		q.session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));

@@ -58,4 +58,9 @@ private:
 // newest first within a rank, most urgent rank first
 void sort_items(std::vector<Item>& items);
 
+// an item as inbox.json keeps it (also what the background service sends the editor)
+Json to_json(const Item& item);
+// false when it has no id or kind
+bool from_json(const Json& json, Item& item);
+
 } // namespace ed::inbox

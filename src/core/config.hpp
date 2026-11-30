@@ -80,6 +80,9 @@ struct Config {
 	std::string team_orchestrator = "auto";
 	// [team] review_model: the model that reviews the user's setup once (a cheap one)
 	std::string team_review_model = "haiku";
+	// [routines] background: the routines run in a background service (`custom_editor --daemon`)
+	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
+	bool routines_background = true;
 	std::vector<LspServerConfig> lsp_servers;
 	std::vector<PanelConfig> panels;
 	// [claude] integration_panel: the "Claude" panel fed by the editor's Claude Code plugin

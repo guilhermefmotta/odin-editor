@@ -4,10 +4,18 @@
 #include "ci/ci_center.hpp"
 #include "ci/ci_model.hpp"
 #include "claude/claude_sessions.hpp"
+#include "core/config.hpp"
 #include "core/files.hpp"
+#include "core/ipc.hpp"
+#include "core/process.hpp"
+#include "core/toml_edit.hpp"
 #include "core/json.hpp"
 #include "core/modal_panel.hpp"
 #include "core/rich_list.hpp"
+#include "core/toast.hpp"
+#include "daemon/autostart.hpp"
+#include "daemon/daemon_client.hpp"
+#include "daemon/daemon_model.hpp"
 #include "core/ui_kit.hpp"
 #include "inbox/inbox.hpp"
 #include "team/team.hpp"
@@ -17,6 +25,7 @@
 #include <chrono>
 #include <ctime>
 #include <format>
+#include <thread>
 
 namespace ed {
 
@@ -83,14 +92,29 @@ RoutineCenter::~RoutineCenter() { *alive_ = false; }
 void RoutineCenter::init() {
 	auto& c = app_.commands();
 	c.add("routines.show", "Routines... (teammates that run by themselves: on a failed pipeline, a comment, a schedule)", "", [this] { open(); });
+	// the background service: routines go on with the editor closed (daemon/)
+	// TODO(settings): a switch in Settings › Claude for these (the XML is being redesigned)
+	c.add("routines.background.keep", "Routines: Keep Running After the Editor Closes (the default: a background service the editor starts)", "",
+		[this] { service_command("keep"); });
+	c.add("routines.background.install", "Routines: Start at Login (the background service starts with your session, also with no editor)", "",
+		[this] { service_command("install"); });
+	c.add("routines.background.uninstall", "Routines: Stop Running in the Background (the editor runs them while it is open)", "",
+		[this] { service_command("uninstall"); });
+	c.add("routines.background.status", "Routines: Background Service Status", "", [this] { service_command("status"); });
+	c.add("routines.background.pause", "Routines: Pause / Resume the Background Routines", "", [this] { service_command("pause"); });
 	load_state();
+	// the service runs: it owns the routines (this editor never runs one too)
+	delegated_ = daemon::service_running();
 	load();
+	// a routine is on and nothing runs it in the background: the service, started now
+	ensure_service();
 	signal_id_ = signals::subscribe([this](const signals::Signal& s) { on_signal(s); });
 	// another workspace: its projects' routines
 	app_.workspace().on_changed([this, alive = std::weak_ptr<bool>(alive_)](bool) {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
 		load();
+		ensure_service();
 		if (modal_ && modal_->visible()) fill_list();
 	});
 	// a schedule missed while the editor was closed (once, a little after startup)
@@ -104,7 +128,174 @@ void RoutineCenter::shutdown() {
 	signals::unsubscribe(signal_id_);
 	schedule_timer_.cancel();
 	mr_timer_.cancel();
-	save_state();
+	if (!delegated_) save_state(); // the service's state is the service's
+}
+
+// ---------------------------------------------------------------------------
+//  The background service (daemon/)
+// ---------------------------------------------------------------------------
+
+void RoutineCenter::set_delegated(bool delegated) {
+	if (delegated == delegated_) return;
+	delegated_ = delegated;
+	if (delegated_) {
+		schedule_timer_.cancel();
+		mr_timer_.cancel();
+		mr_polling_ = false;
+		queue_.clear();
+		app_.status("Routines run in the background service now.");
+	} else {
+		load_state();
+		load();
+		catch_up();
+		app_.status("The background service stopped: the editor runs the routines.");
+	}
+	if (modal_ && modal_->visible()) fill_list();
+}
+
+void RoutineCenter::on_daemon_event(const std::string& what) {
+	if (what == "started") set_delegated(true);
+	else if (what == "stopped") set_delegated(false);
+	else if (what == "routines") {
+		load_state();
+		if (modal_ && modal_->visible()) fill_list();
+	}
+}
+
+void RoutineCenter::remember_repo(const std::string& dir) {
+	if (dir.empty()) return;
+	std::string text;
+	Json repos = Json::array();
+	if (files::read(daemon::repos_file(), text)) {
+		if (const auto j = Json::parse(text)) {
+			for (const Json& d : (*j)["repos"].items()) {
+				if (d.as_string() == dir) return; // known
+				repos.push(d);
+			}
+		}
+	}
+	repos.push(Json(dir));
+	while (repos.size() > 20) {
+		Json kept = Json::array();
+		for (size_t i = 1; i < repos.size(); ++i) kept.push(repos[i]);
+		repos = std::move(kept);
+	}
+	std::error_code ec;
+	fs::create_directories(daemon::repos_file().parent_path(), ec);
+	files::write(daemon::repos_file(), Json::object({ { "repos", std::move(repos) } }).dump());
+}
+
+void RoutineCenter::service_command(const std::string& what) {
+	std::weak_ptr<bool> alive = alive_;
+	const std::string exe = files::generic(files::executable_path());
+	if (what == "keep" || what == "install") write_background(true);
+	else if (what == "uninstall") write_background(false);
+	const bool background = app_.config().routines_background;
+	run_async_slow([this, alive, what, exe, background] {
+		std::string message, error;
+		bool ok = true;
+		if (what == "keep") {
+			message = "Routines keep running after the editor closes (a background service; it stops by itself when no routine is on).";
+		} else if (what == "install") {
+			ok = autostart::install(exe, error);
+			if (ok && !autostart::dry_run()) {
+				// the system starts it; a moment for it to answer
+				for (int i = 0; i < 20 && !daemon::service_running(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+			}
+			message = ok ? std::format("The background service starts with your session now ({}).", files::generic(autostart::file_path()))
+						 : "The background service was not installed: " + error;
+		} else if (what == "uninstall") {
+			daemon::service_call("stop", Json::object(), error);
+			error.clear();
+			ok = autostart::uninstall(error);
+			// it stopped: the editor's own (they stop when it closes) until turned on again
+			for (int i = 0; i < 20 && daemon::service_running(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			message = ok ? std::string("Routines no longer run in the background: the editor runs them while it is open (\"Routines: Keep Running After "
+									   "the Editor Closes\" turns it on again).")
+						 : "The background service was not removed: " + error;
+		} else if (what == "pause") {
+			const auto state = daemon::service_call("state", Json::object(), error);
+			if (!state) {
+				ok = false;
+				message = "The background service does not run.";
+			} else {
+				const bool paused = (*state)["paused"].as_bool();
+				ok = daemon::service_call(paused ? "resume" : "pause", Json::object(), error).has_value();
+				message = ok ? (paused ? std::string("Background routines resumed.") : std::string("Background routines paused (nothing starts until resumed)."))
+							 : "The background service did not answer: " + error;
+			}
+		} else {
+			const autostart::Status a = autostart::status();
+			const auto state = daemon::service_call("state", Json::object(), error);
+			const std::string mode = !background ? "Mode: in the editor (routines stop when it closes)."
+								   : a.installed ? "Mode: background service, started at login (keeps running after the editor closes)."
+												 : "Mode: background service (keeps running after the editor closes; stops by itself when no routine is on).";
+			if (state)
+				message = std::format("{} The service runs (pid {}): {}, {} running, {} run(s) in 24 h (cap {}). Starts at login: {}.", mode,
+					static_cast<long long>((*state)["pid"].as_number(0)), (*state)["paused"].as_bool() ? "paused" : "active",
+					static_cast<long long>((*state)["running"].as_number(0)), static_cast<long long>((*state)["runs_today"].as_number(0)),
+					static_cast<long long>((*state)["daily_cap"].as_number(0)), a.installed ? "yes" : "no");
+			else message = std::format("{} The service does not run now. Starts at login: {}.", mode, a.installed ? "yes" : "no");
+		}
+		post_ui([this, alive, ok, message, what] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			app_.toast().show(ok ? Toast::Kind::Info : Toast::Kind::Error, message);
+			const bool runs = daemon::service_running();
+			set_delegated(runs);
+			if (what == "keep" || what == "install") ensure_service();
+		});
+	});
+}
+
+void RoutineCenter::write_background(bool on) {
+	app_.config().routines_background = on;
+	const fs::path path = Config::user_file();
+	Config::write_default(app_.config()); // the file exists from here on (never overwritten)
+	std::string text;
+	files::read(path, text);
+	files::write(path, toml_edit::set(std::move(text), "routines", "background", toml_edit::boolean(on)));
+}
+
+void RoutineCenter::ensure_service() {
+	if (delegated_ || starting_service_ || !app_.config().routines_background) return;
+	bool any = false;
+	for (const Routine& r : routines_) any = any || r.enabled;
+	if (!any) return;
+	starting_service_ = true;
+	schedule_timer_.cancel(); // the service takes today's schedules (no run here and there too)
+	std::weak_ptr<bool> alive = alive_;
+	const fs::path exe = files::executable_path();
+	run_async_slow([this, alive, exe] {
+		bool runs = daemon::service_running();
+		long long pid = -1;
+		if (!runs) {
+			// detached: its own session / process group (Windows: out of the editor's job), nothing
+			// inherited, not the editor's IPC (it would talk to this editor as if it were its session)
+			std::error_code ec;
+			fs::create_directories(daemon::log_file().parent_path(), ec);
+			pid = Process::spawn_detached({ files::generic(exe), "--daemon" }, files::home(), daemon::log_file(), { ipc::kEndpointEnv, ipc::kSessionEnv });
+			// a moment for it to answer (another editor may have started one first: the lock lets one live)
+			for (int i = 0; i < 40 && pid != 0 && !runs; ++i) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(150));
+				runs = daemon::service_running();
+			}
+		}
+		post_ui([this, alive, runs, pid] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			starting_service_ = false;
+			if (runs) {
+				set_delegated(true);
+				return;
+			}
+			// it did not start: the editor runs them while it is open
+			app_.status(pid == 0 ? "Routines: the background service could not be started; the editor runs them while it is open"
+								 : "Routines: the background service did not answer; the editor runs them while it is open (see logs/daemon.log)");
+			schedule_timer();
+			catch_up();
+		});
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +318,19 @@ void RoutineCenter::load() {
 		if (!files::read(f, t)) continue;
 		for (Routine& r : routines::parse(t, files::generic(f), true)) routines_.push_back(std::move(r));
 	}
+	// the background service reads the same projects' routines
+	{
+		Json roots = Json::array();
+		for (const fs::path& p : project_roots_) roots.push(Json(files::generic(p)));
+		const std::string text_now = Json::object({ { "roots", std::move(roots) } }).dump();
+		std::string before;
+		files::read(daemon::projects_file(), before);
+		if (before != text_now) {
+			std::error_code ec;
+			fs::create_directories(daemon::projects_file().parent_path(), ec);
+			files::write(daemon::projects_file(), text_now);
+		}
+	}
 	schedule_timer();
 	update_mr_poll();
 }
@@ -142,6 +346,14 @@ void RoutineCenter::save_file(const std::string& source) {
 	if (!files::write(path, routines::serialize(mine))) app_.status("Cannot write {}", source);
 	schedule_timer();
 	update_mr_poll();
+	ensure_service(); // a routine turned on: the service, if it does not run
+	if (delegated_) {
+		// the service reads them again
+		run_async_slow([] {
+			std::string error;
+			daemon::service_call("reload", Json::object(), error);
+		});
+	}
 }
 
 void RoutineCenter::load_state() {
@@ -196,6 +408,32 @@ void RoutineCenter::set_result(const std::string& key, const std::string& result
 // ---------------------------------------------------------------------------
 
 void RoutineCenter::on_signal(const signals::Signal& s) {
+	const bool pipeline = s.kind == "pipeline_failed" || s.kind == "pipeline_passed";
+	if (pipeline) {
+		bool wanted = false;
+		for (const Routine& r : routines_) wanted = wanted || (r.enabled && r.trigger == s.kind);
+		if (wanted) remember_repo(s.dir); // the service follows it while the editor is closed
+	}
+	if (delegated_) {
+		// what only the editor sees goes to the service (containers, schedules and merge requests it reads itself)
+		if (!pipeline && s.kind != "build_failed" && s.kind != "file_saved") return;
+		Json vars = Json::object();
+		for (const auto& [k, v] : s.vars) vars.set(k, v);
+		Json params = Json::object({ { "kind", s.kind }, { "dir", s.dir }, { "vars", std::move(vars) } });
+		std::weak_ptr<bool> alive = alive_;
+		run_async_slow([this, alive, params, s] {
+			std::string error;
+			if (daemon::service_call("signal", params, error)) return;
+			// it stopped without saying: the editor takes the routines back, and this event
+			post_ui([this, alive, s] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				set_delegated(false);
+				on_signal(s);
+			});
+		});
+		return;
+	}
 	for (const Routine& r : routines_) {
 		if (!routines::wants(r, s.kind, s.vars)) continue;
 		auto vars = s.vars;
@@ -247,6 +485,7 @@ fs::path RoutineCenter::run_dir(const Routine& r, const std::string& event_dir) 
 }
 
 void RoutineCenter::consider(const Routine& r, const std::string& trigger, const std::string& dir, std::map<std::string, std::string> vars, bool manual) {
+	if (delegated_) return; // the background service runs them
 	const int64_t now = now_seconds();
 	const std::tm t = local(now);
 	vars["now"] = std::format("{:04}-{:02}-{:02} {:02}:{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min);
@@ -374,6 +613,7 @@ void RoutineCenter::finished(const std::string& routine_key, const std::string& 
 
 void RoutineCenter::schedule_timer() {
 	schedule_timer_.cancel();
+	if (delegated_ || starting_service_) return;
 	const int64_t now = now_seconds();
 	int64_t next = 0;
 	for (const Routine& r : routines_) {
@@ -403,6 +643,7 @@ void RoutineCenter::on_timer() {
 }
 
 void RoutineCenter::catch_up() {
+	if (delegated_ || starting_service_) return;
 	const int64_t now = now_seconds();
 	const std::tm today = local(now);
 	for (const Routine& r : routines_) {
@@ -424,6 +665,11 @@ void RoutineCenter::catch_up() {
 // ---------------------------------------------------------------------------
 
 void RoutineCenter::update_mr_poll() {
+	if (delegated_) {
+		mr_timer_.cancel();
+		mr_polling_ = false;
+		return;
+	}
 	bool needed = false;
 	for (const Routine& r : routines_) needed = needed || (r.enabled && (r.trigger == "mr_comment" || r.trigger == "review_requested"));
 	if (!needed) {
@@ -516,6 +762,20 @@ void RoutineCenter::poll_mrs() {
 }
 
 void RoutineCenter::run_now(const std::string& name) {
+	if (delegated_) {
+		std::weak_ptr<bool> alive = alive_;
+		run_async_slow([this, alive, name] {
+			std::string error;
+			const bool ok = daemon::service_call("run_now", Json::object({ { "name", name } }), error).has_value();
+			post_ui([this, alive, ok, error, name] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				if (ok) app_.status("{}: started by the background service", name);
+				else app_.status("The background service did not run {}: {}", name, error);
+			});
+		});
+		return;
+	}
 	for (const Routine& r : routines_) {
 		if (r.name == name || r.key() == name) {
 			consider(r, r.trigger == "schedule" ? "schedule" : "manual", {}, {}, true);

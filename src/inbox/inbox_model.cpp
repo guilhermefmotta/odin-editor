@@ -28,6 +28,30 @@ std::string kind_label(const std::string& kind) {
 	return kind;
 }
 
+Json to_json(const Item& it) {
+	Json j = Json::object({ { "id", it.id }, { "kind", it.kind }, { "title", it.title }, { "body", it.body }, { "session", it.session },
+		{ "who", it.who }, { "emoji", it.emoji }, { "mascot", it.mascot }, { "color", it.color }, { "dir", it.dir }, { "time", it.time } });
+	if (!it.data.is_null()) j.set("data", it.data);
+	return j;
+}
+
+bool from_json(const Json& j, Item& it) {
+	it.id = j["id"].as_string();
+	it.kind = j["kind"].as_string();
+	if (it.id.empty() || it.kind.empty()) return false;
+	it.title = j["title"].as_string();
+	it.body = j["body"].as_string();
+	it.session = j["session"].as_string();
+	it.who = j["who"].as_string();
+	it.emoji = j["emoji"].as_string();
+	it.mascot = j["mascot"].as_string();
+	it.color = j["color"].as_string();
+	it.dir = j["dir"].as_string();
+	it.time = static_cast<int64_t>(j["time"].as_number(0));
+	it.data = j["data"];
+	return true;
+}
+
 bool Store::load(const fs::path& file) {
 	items_.clear();
 	dismissed_.clear();
@@ -38,19 +62,7 @@ bool Store::load(const fs::path& file) {
 	if (!json) return false;
 	for (const Json& j : (*json)["items"].items()) {
 		Item it;
-		it.id = j["id"].as_string();
-		it.kind = j["kind"].as_string();
-		if (it.id.empty() || it.kind.empty()) continue;
-		it.title = j["title"].as_string();
-		it.body = j["body"].as_string();
-		it.session = j["session"].as_string();
-		it.who = j["who"].as_string();
-		it.emoji = j["emoji"].as_string();
-		it.mascot = j["mascot"].as_string();
-		it.color = j["color"].as_string();
-		it.dir = j["dir"].as_string();
-		it.time = static_cast<int64_t>(j["time"].as_number(0));
-		it.data = j["data"];
+		if (!from_json(j, it)) continue;
 		it.kept = true;
 		items_.push_back(std::move(it));
 	}
@@ -65,12 +77,7 @@ bool Store::load(const fs::path& file) {
 
 bool Store::save(const fs::path& file) const {
 	Json items = Json::array();
-	for (const Item& it : items_) {
-		Json j = Json::object({ { "id", it.id }, { "kind", it.kind }, { "title", it.title }, { "body", it.body }, { "session", it.session },
-			{ "who", it.who }, { "emoji", it.emoji }, { "mascot", it.mascot }, { "color", it.color }, { "dir", it.dir }, { "time", it.time } });
-		if (!it.data.is_null()) j.set("data", it.data);
-		items.push(std::move(j));
-	}
+	for (const Item& it : items_) items.push(to_json(it));
 	Json dismissed = Json::array();
 	for (const auto& [id, time] : dismissed_at_) dismissed.push(Json::object({ { "id", id }, { "time", time } }));
 	std::error_code ec;

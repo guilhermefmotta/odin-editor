@@ -50,6 +50,11 @@ public:
 	void run_now(const std::string& name);
 	// tests (EDITOR_RUN signal:<kind>:<k=v;k=v>): an event, as a source would emit it
 	static void test_signal(const std::string& spec);
+	// the background service (daemon/) told something: "started" (it owns the routines now),
+	// "stopped" (the editor takes them back), "routines" (a state changed: the list again)
+	void on_daemon_event(const std::string& what);
+	// the background service runs the routines (this editor only shows them and forwards events)
+	bool delegated() const { return delegated_; }
 
 private:
 	struct Pending {
@@ -85,6 +90,13 @@ private:
 	std::filesystem::path run_dir(const routines::Routine& r, const std::string& event_dir) const;
 	std::string agent_for(const routines::Routine& r, std::string& note) const;
 	void set_result(const std::string& key, const std::string& result, const std::string& session = {});
+	void set_delegated(bool delegated);
+	void service_command(const std::string& what); // the commands of the background service
+	// [routines] background and a routine on, no service: starts `<exe> --daemon` detached (it
+	// outlives the editor) and hands it the routines once it answers
+	void ensure_service();
+	void write_background(bool on); // [routines] background in editor.toml
+	void remember_repo(const std::string& dir);      // a repository a pipeline routine follows (daemon/repos.json)
 
 	// the modal
 	bool build_modal();
@@ -108,6 +120,8 @@ private:
 	Timer schedule_timer_, mr_timer_;
 	double mr_interval_ = 300.0;
 	bool mr_polling_ = false, mr_baseline_ = false;
+	bool delegated_ = false;
+	bool starting_service_ = false; // ensure_service() waits for it: no schedule here meanwhile
 	std::set<std::string> seen_threads_, seen_reviews_; // "<mr url>#<thread>:<notes>", "<mr url>"
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 

@@ -549,6 +549,42 @@ std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& arg
 
 #ifdef _WIN32
 
+long long Process::spawn_detached(const std::vector<std::string>& argv, const fs::path& cwd, const fs::path& log, const std::vector<std::string>& unset_env) {
+	(void)log; // nothing is inherited: the program writes its own log
+	if (argv.empty()) return 0;
+	std::wstring block;
+	if (wchar_t* env = GetEnvironmentStringsW()) {
+		for (const wchar_t* p = env; *p; p += wcslen(p) + 1) {
+			const std::wstring entry(p);
+			bool drop = false;
+			for (const std::string& name : unset_env) {
+				const std::wstring prefix = widen(name) + L"=";
+				drop = drop || (entry.size() >= prefix.size() && lower(entry.substr(0, prefix.size())) == lower(prefix));
+			}
+			if (!drop) block.append(entry).push_back(L'\0');
+		}
+		FreeEnvironmentStringsW(env);
+	}
+	block.push_back(L'\0');
+	std::wstring line = windows_command_line(argv);
+	const std::wstring dir = cwd.empty() ? std::wstring() : cwd.wstring();
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION info{};
+	const DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+	BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, flags | CREATE_BREAKAWAY_FROM_JOB, block.data(),
+		dir.empty() ? nullptr : dir.c_str(), &si, &info);
+	// a job that does not allow breaking away (ERROR_ACCESS_DENIED): started inside it
+	if (!ok) ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, flags, block.data(), dir.empty() ? nullptr : dir.c_str(), &si, &info);
+	if (!ok) return 0;
+	const long long pid = static_cast<long long>(info.dwProcessId);
+	CloseHandle(info.hThread);
+	CloseHandle(info.hProcess);
+	return pid;
+}
+
 std::wstring Process::windows_command_line(const std::vector<std::string>& argv) {
 	if (argv.empty()) return {};
 	const std::wstring found = find_program(widen(argv[0]));
@@ -571,6 +607,79 @@ std::string Process::which(const std::string& program) {
 }
 
 #else
+
+long long Process::spawn_detached(const std::vector<std::string>& argv, const fs::path& cwd, const fs::path& log, const std::vector<std::string>& unset_env) {
+	if (argv.empty()) return 0;
+	// everything is ready before fork: the child of a threaded process may only make
+	// async-signal-safe calls (no allocation, no locks) until exec
+	std::string program = argv[0];
+	if (program.find('/') == std::string::npos) program = which(program);
+	if (program.empty()) return 0;
+	std::vector<std::string> env;
+	for (char** e = environ; e && *e; ++e) {
+		const std::string_view entry(*e);
+		bool drop = false;
+		for (const std::string& name : unset_env) drop = drop || (entry.size() > name.size() && entry.starts_with(name) && entry[name.size()] == '=');
+		if (!drop) env.emplace_back(entry);
+	}
+	auto c_args = c_strings(argv);
+	auto c_env = c_strings(env);
+	const std::string dir = cwd.empty() ? std::string("/") : cwd.string();
+	const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+	if (null_fd < 0) return 0;
+	int out_fd = log.empty() ? -1 : ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+	if (out_fd < 0) out_fd = null_fd;
+	int report[2]; // the grandchild's pid, from the middle child
+	if (make_pipe(report) != 0) {
+		::close(null_fd);
+		if (out_fd != null_fd) ::close(out_fd);
+		return 0;
+	}
+	long max_fd = sysconf(_SC_OPEN_MAX);
+	if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
+	const pid_t middle = fork();
+	if (middle == 0) {
+		// the middle child: a session of its own (no controlling terminal, out of the editor's
+		// process group), then the program in a child of it, and gone: init adopts the program
+		setsid();
+		struct sigaction ignore{};
+		ignore.sa_handler = SIG_IGN;
+		sigaction(SIGHUP, &ignore, nullptr);
+		const pid_t child = fork();
+		if (child == 0) {
+			struct sigaction dfl{};
+			dfl.sa_handler = SIG_DFL;
+			sigaction(SIGPIPE, &dfl, nullptr);
+			sigset_t none;
+			sigemptyset(&none);
+			sigprocmask(SIG_SETMASK, &none, nullptr);
+			dup2(null_fd, 0);
+			dup2(out_fd, 1);
+			dup2(out_fd, 2);
+			for (long fd = 3; fd < max_fd; ++fd) ::close(static_cast<int>(fd));
+			if (chdir(dir.c_str()) != 0 && chdir("/") != 0) _exit(127);
+			execve(program.c_str(), c_args.data(), c_env.data());
+			_exit(127);
+		}
+		const long long value = child;
+		ssize_t written = ::write(report[1], &value, sizeof(value));
+		(void)written;
+		_exit(child > 0 ? 0 : 1);
+	}
+	::close(report[1]);
+	::close(null_fd);
+	if (out_fd != null_fd) ::close(out_fd);
+	long long pid = 0;
+	if (middle > 0) {
+		long long value = 0;
+		ssize_t n;
+		while ((n = ::read(report[0], &value, sizeof(value))) < 0 && errno == EINTR) {}
+		if (n == static_cast<ssize_t>(sizeof(value)) && value > 0) pid = value;
+		wait_exit(middle);
+	}
+	::close(report[0]);
+	return pid;
+}
 
 std::string Process::which(const std::string& program) {
 	if (program.find('/') != std::string::npos) return access(program.c_str(), X_OK) == 0 ? program : std::string();

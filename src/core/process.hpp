@@ -39,6 +39,15 @@ public:
 	static std::unique_ptr<Process> spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
 		std::function<void(std::string_view chunk)> on_output, std::function<void(int exit_code)> on_exit,
 		const std::vector<std::string>& extra_env = {});
+	// A program that outlives the editor (the routines' background service): no pipes, nothing
+	// inherited (handles / descriptors), no tie to the editor's session. POSIX: a double fork,
+	// setsid, SIGHUP ignored, stdin from /dev/null, stdout / stderr appended to `log` (/dev/null
+	// when empty), every other descriptor closed, then exec; nobody waits for it (init reaps it).
+	// Windows: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW and out of the
+	// editor's job (CREATE_BREAKAWAY_FROM_JOB, without it when the job does not allow it).
+	// `unset_env`: variables of the editor the program must not see. Returns its pid (0: failed).
+	static long long spawn_detached(const std::vector<std::string>& argv, const fs::path& cwd, const fs::path& log = {},
+		const std::vector<std::string>& unset_env = {});
 	// the full path of a program found in PATH (Windows: with PATHEXT), empty when it is not there
 	static std::string which(const std::string& program);
 #ifdef _WIN32
