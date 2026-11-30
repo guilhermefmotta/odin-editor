@@ -22,103 +22,19 @@ namespace ed {
 namespace {
 
 constexpr size_t kMaxHits = 20000;        // stop there: more is noise, and costs memory
-constexpr size_t kMaxHitsPerFile = 1000;
-constexpr size_t kPreviewLength = 160;
+constexpr size_t kMaxHitsPerFile = text_search::kMaxHitsPerFile;
 constexpr size_t kBatchFiles = 32;
 constexpr auto kBatchDelay = std::chrono::milliseconds(60);
-
-std::string_view trim(std::string_view s) {
-	while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-	while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-	return s;
-}
 
 std::string input_text(Rid input) {
 	const char* text = Rtext_input_get_text(input);
 	return text ? text : "";
 }
 
-bool looks_binary(std::string_view data) {
-	return std::memchr(data.data(), '\0', std::min<size_t>(data.size(), 8192)) != nullptr;
-}
-
-// a preview of the line around the match, the leading indentation dropped
-std::string preview_of(std::string_view line, int column) {
-	size_t start = 0;
-	while (start < line.size() && (line[start] == ' ' || line[start] == '\t')) ++start;
-	// long lines: start a little before the match
-	if (static_cast<size_t>(column) > start + kPreviewLength / 2) start = static_cast<size_t>(column) - 40;
-	// never cut a UTF-8 character in two
-	while (start > 0 && start < line.size() && (static_cast<unsigned char>(line[start]) & 0xC0) == 0x80) --start;
-	std::string out(line.substr(start, kPreviewLength));
-	while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) out.pop_back();
-	if (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0xC0) out.pop_back();
-	return out;
-}
+using text_search::looks_binary;
+using text_search::preview_of;
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-//  Globs
-// ---------------------------------------------------------------------------
-
-GlobList::GlobList(std::string_view text) {
-	size_t start = 0;
-	while (start <= text.size()) {
-		size_t end = text.find(',', start);
-		if (end == std::string_view::npos) end = text.size();
-		const std::string_view piece = trim(text.substr(start, end - start));
-		if (!piece.empty()) patterns_.emplace_back(piece);
-		start = end + 1;
-	}
-}
-
-bool GlobList::match(std::string_view p, std::string_view t) {
-	// "**" any characters (and "**/" any folders, none included), "*" any but '/', "?" one but '/'
-	if (p.empty()) return t.empty();
-	if (p.size() >= 2 && p[0] == '*' && p[1] == '*') {
-		std::string_view rest = p.substr(2);
-		const bool folders = !rest.empty() && rest.front() == '/';
-		if (folders) rest.remove_prefix(1);
-		for (size_t i = 0; i <= t.size(); ++i) {
-			if (folders && i > 0 && t[i - 1] != '/') continue;
-			if (match(rest, t.substr(i))) return true;
-		}
-		return false;
-	}
-	if (p[0] == '*') {
-		for (size_t i = 0; i <= t.size(); ++i) {
-			if (match(p.substr(1), t.substr(i))) return true;
-			if (i < t.size() && t[i] == '/') break;
-		}
-		return false;
-	}
-	if (t.empty()) return false;
-	if (p[0] == '?' ? t[0] == '/' : p[0] != t[0]) return false;
-	return match(p.substr(1), t.substr(1));
-}
-
-bool GlobList::matches(std::string_view path) const {
-	const size_t slash = path.rfind('/');
-	const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
-	for (const auto& pattern : patterns_) {
-		if (pattern.find('/') == std::string::npos) {
-			if (match(pattern, name)) return true;
-			// "build" excludes a folder anywhere
-			if (pattern.find_first_of("*?") == std::string::npos) {
-				const std::string inner = "/" + pattern + "/";
-				if (("/" + std::string(path)).find(inner) != std::string::npos) return true;
-			}
-		} else {
-			std::string_view pat = pattern;
-			if (!pat.empty() && pat.front() == '/') pat.remove_prefix(1);
-			if (match(pat, path)) return true;
-			// "src/" or "src" with a slash: everything below
-			if (!pat.empty() && pat.back() == '/' && path.substr(0, pat.size()) == pat) return true;
-		}
-	}
-	return false;
-}
 
 // ---------------------------------------------------------------------------
 //  The search job

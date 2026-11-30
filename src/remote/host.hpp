@@ -1,0 +1,154 @@
+// Where file and process operations run (docs/remote.md, "Host interface"): LocalHost does them
+// in this process, RemoteHost sends them to the target's server. Every call is asynchronous: the
+// callback runs on a worker or transport thread (never on the caller's stack for remote calls
+// that reached the network; a request refused at once — not connected — may call back right
+// away), so the UI thread never waits; UI code posts the result with post_ui.
+//
+// Paths given to a Host are its own absolute paths ('/' separators): a remote POSIX path for a
+// RemoteHost ("/home/alice/acme/main.c", not the ssh:// URI), a local path for the LocalHost.
+// host_for() picks the Host of an editor path (a URI or a local path) and gives the path to use.
+#pragma once
+
+#include "features/text_search.hpp"
+#include "remote/fs_ops.hpp"
+#include "remote/target.hpp"
+#include "workspace/file_index.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace ed::remote {
+
+namespace fs = std::filesystem;
+
+class Connection;
+
+template <class T>
+struct Result {
+	T value{};
+	std::optional<Error> error;
+	bool ok() const { return !error.has_value(); }
+	static Result failure(Error e) { return { {}, std::move(e) }; }
+};
+
+struct FileData {
+	std::string data;
+	FileStat stat;
+};
+
+struct IndexRoot {
+	std::string path;       // the host's absolute path
+	std::string prefix;     // as file_index::ScanRoot
+	int root = 0;
+	std::string root_entry;
+	int base_depth = 0;
+};
+
+struct SearchQuery {
+	std::string root; // the host's absolute path; hits are relative to it
+	std::string query;
+	SearchOptions options;
+	std::string include, exclude; // GlobList texts
+	size_t max_hits = 20000;
+	uint64_t max_file_size = 0;
+	std::unordered_map<std::string, std::string> overrides; // relative path -> text (modified documents)
+};
+
+struct SearchSummary {
+	size_t files = 0, hits = 0;
+	bool limited = false;
+};
+
+struct ExecResult {
+	int code = -1;
+	std::string out, err;
+};
+
+struct SpawnSpec {
+	std::vector<std::string> argv; // empty with pty: the user's login shell
+	std::string cwd;               // the host's path ("~": home)
+	std::vector<std::string> env;  // "NAME=value"
+	bool pty = false;
+	int rows = 24, cols = 80;
+};
+
+struct SpawnCallbacks {
+	std::function<void(std::string_view data)> on_output; // the process's output (stdout + stderr)
+	std::function<void(int code)> on_exit;                // once, after the last output (-1: unknown / failed to start)
+	std::function<void(const Error& error)> on_error;     // it could not start, or the connection went away
+};
+
+// a long request that can be stopped (index, search)
+class Op {
+public:
+	virtual ~Op() = default;
+	virtual void cancel() = 0;
+};
+
+// a running process of spawn()
+class ProcessHandle {
+public:
+	virtual ~ProcessHandle() = default;
+	virtual bool write(std::string_view data) = 0;
+	virtual void resize(int rows, int cols) = 0;
+	virtual void kill() = 0;
+	// the output was consumed (drawn): lets more come (a RemoteHost's flow control)
+	virtual void consumed(size_t bytes) { (void)bytes; }
+};
+
+class Host {
+public:
+	virtual ~Host() = default;
+	virtual bool remote() const = 0;
+	virtual Target target() const = 0;
+	virtual bool connected() const = 0;
+	// the remote home ("/home/alice"); the local home for the LocalHost
+	virtual std::string home() const = 0;
+
+	virtual void stat(const std::string& path, std::function<void(Result<FileStat>)> done) = 0;
+	virtual void list(const std::string& path, std::function<void(Result<std::vector<DirEntry>>)> done) = 0;
+	virtual void read(const std::string& path, std::function<void(Result<FileData>)> done) = 0;
+	// atomic; `expect`: CONFLICT when the file is no longer the one that was read
+	virtual void write(const std::string& path, std::string data, std::optional<FileStat> expect, std::function<void(Result<FileStat>)> done) = 0;
+	virtual void rename(const std::string& from, const std::string& to, bool overwrite, std::function<void(Result<bool>)> done) = 0;
+	virtual void remove(const std::string& path, bool recursive, std::function<void(Result<bool>)> done) = 0;
+	virtual void mkdir(const std::string& path, bool parents, std::function<void(Result<bool>)> done) = 0;
+
+	// pushed changes under `path` (no polling); 0 when it cannot be watched. Survives reconnects.
+	virtual uint64_t watch(const std::string& path, bool recursive, std::function<void(std::vector<Change>&&)> on_changes) = 0;
+	virtual void unwatch(uint64_t id) = 0;
+
+	virtual std::shared_ptr<Op> index(std::vector<IndexRoot> roots, size_t max, std::function<void(std::vector<IndexEntry>&&)> on_batch,
+		std::function<void(Result<size_t>)> done) = 0;
+	virtual std::shared_ptr<Op> search(SearchQuery query, std::function<void(std::vector<text_search::FileHits>&&)> on_batch,
+		std::function<void(Result<SearchSummary>)> done) = 0;
+
+	// runs to completion (git status, a CLI)
+	virtual void exec(std::vector<std::string> argv, std::string cwd, std::vector<std::string> env, std::string input,
+		std::function<void(Result<ExecResult>)> done) = 0;
+	// a long-running process, with a pseudo-terminal when spec.pty (terminals)
+	virtual std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks callbacks) = 0;
+};
+
+// this machine
+std::shared_ptr<Host> local_host();
+// the Host of a connection
+std::shared_ptr<Host> make_remote_host(std::shared_ptr<Connection> connection);
+
+// ---- which Host a path belongs to ----
+void register_host(const std::shared_ptr<Host>& host);   // a remote one, by its target key
+void unregister_host(const std::string& key);
+std::shared_ptr<Host> host_by_key(const std::string& key);
+struct Located {
+	std::shared_ptr<Host> host; // null: a remote path whose target is not connected (registered)
+	std::string path;           // the path on that host
+};
+// a URI -> its target's RemoteHost and remote path; anything else -> the LocalHost and the path
+Located host_for(const fs::path& editor_path);
+
+} // namespace ed::remote

@@ -5,7 +5,10 @@
 #include "daemon/daemon_client.hpp"
 #include "daemon/daemon_model.hpp"
 #include "mcp/mcp_server.hpp"
+#include "remote/protocol.hpp"
+#include "remote/server.hpp"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -16,10 +19,17 @@ int main(int argc, char** argv) {
 	// `custom_editor --mcp`: the MCP server Claude Code starts (no window, no Raven)
 	// `custom_editor --daemon`: the routines' background service (no window); --daemon-status /
 	// --daemon-stop / --daemon-install / --daemon-uninstall control it
+	// `custom_editor --remote-server`: the server of remote development, next to the files of a
+	// remote machine (docs/remote.md); frames on stdin / stdout, no window, no Raven
 	std::string open_inbox;
 	std::vector<char*> rest = { argv[0] };
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--mcp") == 0) return ed::mcp::run_stdio();
+		if (std::strcmp(argv[i], "--remote-server") == 0) return ed::remote::run_server();
+		if (std::strcmp(argv[i], "--version") == 0) {
+			std::printf("custom_editor %s (remote protocol %d)\n", ed::remote::version(), ed::remote::kProtocolVersion);
+			return 0;
+		}
 		if (std::strcmp(argv[i], "--daemon") == 0) return ed::daemon::run();
 		if (std::strcmp(argv[i], "--daemon-status") == 0) return ed::daemon::print_status();
 		if (std::strcmp(argv[i], "--daemon-stop") == 0) return ed::daemon::stop();

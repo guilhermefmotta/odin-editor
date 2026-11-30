@@ -9,6 +9,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_look.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
@@ -243,3 +244,21 @@ if(MSVC)
 	target_compile_options(editor_mr_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_mr COMMAND editor_mr_tests)
+
+# Remote development (src/remote, docs/remote.md): frames, the channel and the server in one process,
+# URIs and path mapping, ssh config / WSL parsing, the Hosts, and the whole connection path through a
+# local "sh -c" transport with another HOME (the slim server is installed by the bootstrap)
+add_executable(editor_remote_tests
+	unit_remote.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp)
+target_include_directories(editor_remote_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_tests)
+add_dependencies(editor_remote_tests custom_editor_server)
+# the same version as the server it installs (set on protocol.cpp at the top level, not seen here)
+target_compile_definitions(editor_remote_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>" EDITOR_VERSION="${EDITOR_VERSION}")
+if(MSVC)
+	target_compile_options(editor_remote_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote COMMAND editor_remote_tests)
+set_tests_properties(unit_remote PROPERTIES TIMEOUT 180)

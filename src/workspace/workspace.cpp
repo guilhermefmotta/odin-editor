@@ -23,18 +23,8 @@
 
 namespace ed {
 
-namespace {
 
-constexpr std::string_view kSkipped[] = {
-	".git", ".hg", ".svn", "node_modules", ".zig-cache", "zig-out", "target", "build", "dist",
-	".cache", ".idea", ".vscode", "__pycache__", ".venv", "venv", ".gradle", "DerivedData",
-};
-
-} // namespace
-
-bool Workspace::skipped_dir(std::string_view name) {
-	return std::find(std::begin(kSkipped), std::end(kSkipped), name) != std::end(kSkipped);
-}
+bool Workspace::skipped_dir(std::string_view name) { return file_index::skipped_dir(name); }
 
 const fs::path& Workspace::current_root() const {
 	if (const Document* doc = app_.docs().current(); doc && !doc->untitled()) {
