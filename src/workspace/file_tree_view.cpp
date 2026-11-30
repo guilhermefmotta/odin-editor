@@ -10,7 +10,7 @@ namespace ed {
 namespace {
 
 // Obsidian Glass: amber modified, emerald added, sky untracked, red deleted / conflict, violet renamed
-constexpr uint32_t kAccent = 0x7AB8FF, kAmber = 0xFBBF24, kGreen = 0x34D399, kSky = 0x38BDF8, kRed = 0xF87171, kViolet = 0xA78BFA,
+constexpr uint32_t kAmber = 0xFBBF24, kGreen = 0x34D399, kSky = 0x38BDF8, kRed = 0xF87171, kViolet = 0xA78BFA,
 				   kIcon = 0x8B93A7;
 
 uint32_t badge_rgb(char status) {
@@ -120,20 +120,26 @@ void FileTreeView::apply_look(Node& node) {
 	// the icon: the source's, else the file's kind; the open file shows braces in the accent
 	FileLook look = node.row.icon.empty() ? file_look(node.row.label, node.row.is_dir, open) : FileLook{ node.row.icon.c_str(), 0 };
 	if (active_file && std::string_view(look.icon) == "code") look.icon = "braces";
+	// the theme's accent (Finder's blue folders) and its quiet gray for the other icons
+	float ar = 0, ag = 0, ab = 0, aa = 1, ir = 0, ig = 0, ib = 0, ia = 1;
+	Rtheme_get_color(R_COLOR_ACCENT, &ar, &ag, &ab, &aa);
+	Rtheme_get_color(R_COLOR_TEXT_PLACEHOLDER, &ir, &ig, &ib, &ia);
 	uint32_t tint = look.tint;
-	if (on_path || active_file) tint = kAccent;
+	const bool folder = node.row.is_dir && std::string_view(look.icon).starts_with("folder");
 	if (const Rid icon = app_.icons().get(look.icon); icon != R_INVALID_ID) {
 		Rtree_item_set_icon(node.item, icon, 0, 0, 1, 1);
 		float r, g, b;
-		rgb(tint ? tint : kIcon, r, g, b);
-		Rtree_item_set_icon_tint(node.item, r, g, b, 1.0f);
+		if (on_path || active_file || folder) Rtree_item_set_icon_tint(node.item, ar, ag, ab, folder && !on_path ? 0.85f : 1.0f);
+		else if (tint && tint != kIcon) {
+			rgb(tint, r, g, b);
+			Rtree_item_set_icon_tint(node.item, r, g, b, 1.0f);
+		} else Rtree_item_set_icon_tint(node.item, ir, ig, ib, 1.0f);
 	}
 	// the text: the accent on the open file's folder, the source's color, else the theme's
 	float r, g, b;
 	const bool parent_of_active = on_path && active_.size() >= 2 && node.row.key == active_[active_.size() - 2];
 	if (parent_of_active || active_file) {
-		rgb(kAccent, r, g, b);
-		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
+		Rtree_item_set_text_color(node.item, ar, ag, ab, 1.0f);
 	} else if (node.row.color) {
 		rgb(node.row.color, r, g, b);
 		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
