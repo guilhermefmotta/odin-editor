@@ -23,12 +23,12 @@
 					<Label Slot.VAlign="Center" Width="190">Indent with</Label>
 					<ComboBox Name="set.indent" Width="160"/>
 				</HBox>
-				<Checkbox Name="set.numbers">Line numbers</Checkbox>
-				<Checkbox Name="set.wrap">Word wrap</Checkbox>
+				<Checkbox Style="Switch" Name="set.numbers">Line numbers</Checkbox>
+				<Checkbox Style="Switch" Name="set.wrap">Word wrap</Checkbox>
 				<Label Class="section" Slot.Padding="0,8,0,0">ON SAVE</Label>
-				<Checkbox Name="set.format">Format with the language server</Checkbox>
-				<Checkbox Name="set.trim">Trim trailing whitespace</Checkbox>
-				<Checkbox Name="set.newline">Insert a final newline</Checkbox>
+				<Checkbox Style="Switch" Name="set.format">Format with the language server</Checkbox>
+				<Checkbox Style="Switch" Name="set.trim">Trim trailing whitespace</Checkbox>
+				<Checkbox Style="Switch" Name="set.newline">Insert a final newline</Checkbox>
 			</VBox>
 			<!-- 1 Appearance -->
 			<VBox Spacing="10">
@@ -64,7 +64,7 @@
 				</HBox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="120"></Label>
-					<Checkbox Name="set.ligatures">Ligatures  (-&gt;  !=  ===  when the font has them)</Checkbox>
+					<Checkbox Style="Switch" Name="set.ligatures">Ligatures  (-&gt;  !=  ===  when the font has them)</Checkbox>
 				</HBox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="120">Text contrast</Label>
@@ -110,9 +110,9 @@
 			<!-- 5 Claude -->
 			<VBox Spacing="10">
 				<Label Class="section">CLAUDE</Label>
-				<Checkbox Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
-				<Checkbox Name="set.claude.panel">"Claude" panel fed by the Claude Code plugin</Checkbox>
-				<Checkbox Name="set.claude.awake">Keep the computer awake while a session works (the screen may still sleep)</Checkbox>
+				<Checkbox Style="Switch" Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
+				<Checkbox Style="Switch" Name="set.claude.panel">"Claude" panel fed by the Claude Code plugin</Checkbox>
+				<Checkbox Style="Switch" Name="set.claude.awake">Keep the computer awake while a session works (the screen may still sleep)</Checkbox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
 					<SpinBox Name="set.claude.stall" Width="90"/>

@@ -68,7 +68,7 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 				</HBox>
 				<Separator/>
 				<VBox Name="{4}" Slot.Fill="1" Slot.Padding="2,4,2,0"/>
-				<HBox Height="14">
+				<HBox Height="14" Slot.Padding="0,0,8,6">
 					<Spacer Slot.Fill="1"/>
 					<Border Name="modal.grip" Width="16" Height="12" Tooltip="Drag to resize"><Label Class="dim" FontSize="9">◢</Label></Border>
 				</HBox>

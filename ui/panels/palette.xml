@@ -13,7 +13,7 @@
 			<Border Name="pal.mode.box" Class="chip-cyan" Padding="8,3" Slot.VAlign="Center" Visibility="Collapsed">
 				<Label Name="pal.mode" Class="t-cyan" FontSize="12">Commands</Label>
 			</Border>
-			<TextInput Name="pal.input" Placeholder="Search files by name" Slot.Fill="1" Metric.ControlHeight="34"/>
+			<TextInput Name="pal.input" Placeholder="Search files by name" Slot.Fill="1" Metric.ControlHeight="34" Metric.BorderWidth="0" Color.Input="#00000000" Metric.FontSize="16"/>
 			<Border Class="chip" Padding="8,3" Slot.VAlign="Center"><Label FontSize="11" Class="muted">ESC</Label></Border>
 		</HBox>
 		<Separator/>

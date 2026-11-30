@@ -17,7 +17,7 @@
 				<HBox Spacing="8">
 					<Label Width="110" Slot.VAlign="Center">Name</Label>
 					<TextInput Name="rt.name" Slot.Fill="1"/>
-					<Checkbox Name="rt.enabled">On</Checkbox>
+					<Checkbox Style="Switch" Name="rt.enabled">On</Checkbox>
 				</HBox>
 				<HBox Spacing="8">
 					<Label Width="110" Slot.VAlign="Center">When</Label>
@@ -26,7 +26,7 @@
 				<HBox Spacing="8">
 					<Label Width="110" Slot.VAlign="Center">Time</Label>
 					<TextInput Name="rt.when" Placeholder="mon 09:00 · weekdays 18:30 · daily 08:00 · every 30m" Slot.Fill="1"/>
-					<Checkbox Name="rt.catchup" Tooltip="Missed today (the editor was closed): runs once when it opens">Catch up</Checkbox>
+					<Checkbox Style="Switch" Name="rt.catchup" Tooltip="Missed today (the editor was closed): runs once when it opens">Catch up</Checkbox>
 				</HBox>
 				<HBox Spacing="8">
 					<Label Width="110" Slot.VAlign="Center">Only for</Label>

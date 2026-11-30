@@ -7,7 +7,11 @@
 namespace ed {
 
 Document::Document(int pane, int untitled_number)
-	: editor_(Rtext_editor_create(nullptr)), pane_(pane), untitled_number_(untitled_number) {}
+	: editor_(Rtext_editor_create(nullptr)), pane_(pane), untitled_number_(untitled_number) {
+	// the code is the canvas itself (macOS editors): no frame, no focus ring around it
+	Rwidget_set_metric(editor_, R_METRIC_BORDER_WIDTH, 0.0f);
+	Rwidget_set_metric(editor_, R_METRIC_CORNER_RADIUS, 0.0f);
+}
 
 void Document::set_path(const fs::path& path) {
 	path_ = path;
