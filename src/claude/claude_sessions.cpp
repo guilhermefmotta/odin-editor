@@ -130,6 +130,9 @@ void ClaudeSessions::init() {
 		show_clips(v ? v->key() : context_key_);
 	});
 	c.add("claude.clip_selection", "Save Selection to Session Clips", "Mod+Alt+C", [this] { save_selection_clip(); });
+	c.add("claude.changes", "Claude: Show / Hide the Session's Changes (AI / GIT CHANGES)", "Mod+Alt+K", [this] {
+		if (claude::AgentView* v = focus_view()) v->toggle_changes();
+	});
 	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
 	// another engine than the default one: Kiro, an agent of [ai.engines.*] (the Agent Client Protocol)
 	c.add("ai.new_with", "AI: New Session with Another Engine...", "", [this] { choose_engine(); });
@@ -302,6 +305,10 @@ void ClaudeSessions::save() const { claude::save_records(dir_ / "sessions.tsv", 
 void ClaudeSessions::always_allow(const std::string& key, size_t block) {
 	claude::AgentView* v = view_of(key);
 	if (!v || !approvals_) return;
+	if (block < v->session().conversation().size() && v->session().conversation().blocks()[block].request_kind == "elicitation") {
+		v->session().answer(block, claude::Block::Answer::Allowed); // an MCP server's question: no rule to keep
+		return;
+	}
 	std::weak_ptr<bool> alive = alive_;
 	approvals_->open_editor(v->session(), block, [this, alive, key, block](bool allowed) {
 		const auto a = alive.lock();
@@ -536,6 +543,16 @@ void ClaudeSessions::focus_session(const std::string& claude_id, const fs::path&
 	resume_past(past, false);
 }
 
+void ClaudeSessions::resume_claude_session(const std::string& claude_id, const std::string& cwd, const std::string& title) {
+	if (claude_id.empty() || cwd.empty()) return;
+	claude::PastSession past;
+	past.id = claude_id;
+	past.cwd = cwd;
+	past.title = title;
+	past.updated = now_seconds();
+	resume_past(past, false);
+}
+
 void ClaudeSessions::resume_past(const claude::PastSession& session, bool terminal) {
 	std::error_code error;
 	if (!fs::is_directory(fs::path(session.cwd), error)) {
@@ -611,20 +628,24 @@ void ClaudeSessions::attention(const std::string& key) {
 	const SessionRecord* r = record(key);
 	claude::AgentView* v = view_of(key);
 	if (!r || !v) return;
-	const bool waiting = v->session().state() == claude::AgentSession::State::Waiting;
+	const bool waiting = v->session().state() == claude::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
 	const std::string name = r->title.empty() ? fs::path(r->repo).filename().string() : r->title;
-	// a question (AskUserQuestion) or a tool to allow
+	// a question (AskUserQuestion) or a tool to allow; who asks (a subagent / background agent: itself)
 	bool question = false;
+	std::string asker = v->session().agent();
 	for (const claude::Block& b : v->session().conversation().blocks()) {
-		if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) question = b.tool_name == claude::kAskTool;
+		if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) {
+			question = b.tool_name == claude::kAskTool;
+			asker = b.agent.empty() ? v->session().agent() : b.agent;
+		}
 	}
-	const std::string asks = std::format("{} {}", app_.team().who(v->session().agent()).name, question ? "asks you a question" : "asks for your permission");
+	const std::string asks = std::format("{} {}", app_.team().who(asker).name, question ? "asks you a question" : "asks for your permission");
 	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
 		waiting ? asks : r->title);
 	// in the editor: the teammate's mascot says it, unless that session is the one in front
 	if (focus_view() != v) {
-		const team::Teammate& who = app_.team().who(v->session().agent());
+		const team::Teammate& who = app_.team().who(waiting ? asker : v->session().agent());
 		const std::string key_copy = key;
 		app_.toast().show_as(app_.team().texture(who.mascot, who.color), Toast::Kind::Info,
 			waiting ? std::format("{} ({})", asks, name) : std::format("{} finished in {}", who.name, name), "Open", [this, key_copy] { open_session(key_copy); }, 8.0);
@@ -647,7 +668,7 @@ void ClaudeSessions::attention(const std::string& key) {
 		}
 		if (said.size() > 160) said = claude::middle_ellipsis(said, 160);
 		// the teammate who speaks for the session: its emoji and name, its mascot where the system shows a picture
-		const team::Teammate& who = app_.team().who(v->session().agent());
+		const team::Teammate& who = app_.team().who(waiting ? asker : v->session().agent());
 		notify(std::format("{} {} \xC2\xB7 {}", who.emoji, who.name, name), waiting ? asks : said.empty() ? std::string("Finished") : said,
 			app_.team().mascot_png(who));
 	}
@@ -850,8 +871,9 @@ void ClaudeSessions::update_status_bar() {
 	for (const auto& v : views_) {
 		if (!v->valid()) continue;
 		const auto s = v->session().state();
-		count(record(v->key()), s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting,
-			s == claude::AgentSession::State::Waiting);
+		// a prompt of a background agent waits even while the main agent works
+		const bool asks = s == claude::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
+		count(record(v->key()), !asks && (s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting), asks);
 	}
 	for (const Live& l : live_) {
 		if (l.exited) continue;
@@ -1839,6 +1861,8 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 			p.tool = b.tool_name;
 			p.arg = b.tool_arg;
 			p.why = b.text;
+			p.agent = b.agent;
+			p.elicitation = b.request_kind == "elicitation";
 			p.question = b.tool_name == claude::kAskTool;
 			p.when = b.when;
 			w.prompts.push_back(std::move(p));

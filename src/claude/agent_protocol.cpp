@@ -332,6 +332,7 @@ bool Conversation::apply(const Json& line) {
 	else if (type == "user") apply_user(line);
 	else if (type == "result") apply_result(line);
 	else if (type == "control_request") apply_control_request(line);
+	else if (type == "control_cancel_request") apply_control_cancel(line);
 	else if (type == "summary") {
 		Block& b = push(Block::Kind::Notice);
 		b.text = "Summary: " + line["summary"].as_string();
@@ -346,6 +347,13 @@ bool Conversation::apply(const Json& line) {
 }
 
 void Conversation::settle() {
+	// nobody asks any more: the process that asked is gone
+	for (Block& b : blocks_) {
+		if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending) {
+			b.answer = Block::Answer::Expired;
+			++b.revision;
+		}
+	}
 	activity_.settle();
 	builds_.settle();
 	sync_side_cards();
@@ -569,7 +577,9 @@ void Conversation::apply_result(const Json& line) {
 			if (b.result.empty()) b.result = "(interrupted)";
 			++b.revision;
 		}
-		if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending) {
+		// the main agent's prompts end with its turn; a background agent's (agent_id) still waits:
+		// Claude Code keeps it open until it is answered or withdrawn (control_cancel_request)
+		if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending && !outlives_turn(b)) {
 			b.answer = Block::Answer::Expired;
 			++b.revision;
 		}
@@ -580,20 +590,72 @@ void Conversation::apply_result(const Json& line) {
 	else if (s.error && !line["errors"].items().empty()) b.text += "\n" + line["errors"][size_t{ 0 }].as_string();
 }
 
+bool Conversation::outlives_turn(const Block& b) const {
+	if (b.agent_id.empty()) return false; // the main agent's own
+	for (const SideTask& t : activity_.tasks()) {
+		if (t.task_id == b.agent_id || t.agent_id == b.agent_id)
+			return t.background && t.state == SideTask::State::Running; // a foreground subagent ends with the turn
+	}
+	return true; // an agent the activity does not know (a teammate): Claude Code withdraws it when it is over
+}
+
+size_t Conversation::pending_approvals() const {
+	size_t n = 0;
+	for (const Block& b : blocks_) n += b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending ? 1 : 0;
+	return n;
+}
+
+// can_use_tool (a tool to allow: the main agent's, a subagent's, a background agent's: agent_id)
+// and elicitation (an MCP server asks for input): one approval block each, once per request_id
+// (Claude Code may send one again: initialize's pending_permission_requests, a replayed frame)
 void Conversation::apply_control_request(const Json& line) {
 	const Json& request = line["request"];
-	if (request["subtype"].as_string() != "can_use_tool") return;
+	const std::string& subtype = request["subtype"].as_string();
+	if (subtype != "can_use_tool" && subtype != "elicitation") return;
+	const std::string& request_id = line["request_id"].as_string();
+	if (!request_id.empty() && approval_index(request_id) >= 0) return;
 	Block& b = push(Block::Kind::Approval);
-	b.request_id = line["request_id"].as_string();
+	b.request_id = request_id;
+	b.collapsed = false;
+	if (subtype == "elicitation") {
+		b.request_kind = "elicitation";
+		const std::string& server = request["mcp_server_name"].as_string();
+		b.tool_name = server.empty() ? std::string("MCP server") : "MCP " + server;
+		std::string what = request["title"].as_string();
+		if (what.empty()) what = request["message"].as_string();
+		else if (!request["message"].as_string().empty()) what += "\n" + request["message"].as_string();
+		if (!request["url"].as_string().empty()) what += (what.empty() ? "" : "\n") + request["url"].as_string();
+		b.tool_arg = what;
+		b.input_json = request["requested_schema"].is_object() ? request["requested_schema"].dump() : "{}";
+		b.text = request["description"].as_string();
+		return;
+	}
 	b.tool_name = request["tool_name"].as_string();
 	b.tool_arg = argument(b.tool_name, request["input"]);
 	b.input_json = request["input"].dump();
 	b.suggestions_json = request["permission_suggestions"].is_array() ? request["permission_suggestions"].dump() : "";
 	b.tool_id = request["tool_use_id"].as_string();
+	// who asks: a subagent, a background agent, a teammate (its subagent_type when its task is known)
+	b.agent_id = request["agent_id"].as_string();
+	if (!b.agent_id.empty()) {
+		for (const SideTask& t : activity_.tasks()) {
+			if ((t.task_id == b.agent_id || t.agent_id == b.agent_id) && !t.agent_type.empty()) b.agent = t.agent_type;
+		}
+		if (b.agent.empty()) b.agent = "subagent";
+	}
 	std::string why = request["decision_reason"].as_string();
 	if (why.empty()) why = request["blocked_path"].as_string();
 	b.text = why;
-	b.collapsed = false;
+}
+
+// Claude Code withdrew a request (the agent that asked stopped, was interrupted, timed out)
+void Conversation::apply_control_cancel(const Json& line) {
+	const int at = approval_index(line["request_id"].as_string());
+	if (at < 0) return;
+	Block& b = blocks_[static_cast<size_t>(at)];
+	if (b.answer != Block::Answer::Pending) return;
+	b.answer = Block::Answer::Expired;
+	++b.revision;
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +685,24 @@ std::string user_message_line(std::string_view text, const std::vector<ImageAtta
 
 std::string control_request_line(std::string_view request_id, Json request) {
 	Json line = Json::object({ { "type", "control_request" }, { "request_id", Json(request_id) }, { "request", std::move(request) } });
+	return line.dump() + "\n";
+}
+
+std::string elicitation_response_line(std::string_view request_id, bool accept, std::string_view schema_json) {
+	Json answer = Json::object({ { "action", Json(accept ? "accept" : "decline") } });
+	if (accept) {
+		Json content = Json::object();
+		if (const auto schema = Json::parse(schema_json)) {
+			for (const auto& [name, prop] : (*schema)["properties"].members()) {
+				if (!prop["default"].is_null()) content.set(name, prop["default"]);
+				else if (prop["enum"].is_array() && !prop["enum"].items().empty()) content.set(name, prop["enum"][size_t{ 0 }]);
+				else if (prop["type"].as_string() == "boolean") content.set(name, Json(false));
+			}
+		}
+		answer.set("content", std::move(content));
+	}
+	Json line = Json::object({ { "type", "control_response" },
+		{ "response", Json::object({ { "subtype", "success" }, { "request_id", Json(request_id) }, { "response", std::move(answer) } }) } });
 	return line.dump() + "\n";
 }
 

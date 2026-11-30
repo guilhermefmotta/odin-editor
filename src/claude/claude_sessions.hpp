@@ -204,7 +204,9 @@ public:
 		struct Prompt {
 			size_t block = 0;
 			std::string tool, arg, why;
+			std::string agent;        // who asks: "" the session's agent; a subagent's subagent_type
 			bool question = false;
+			bool elicitation = false; // an MCP server asks for input (accept / decline)
 			int64_t when = 0;
 		};
 		std::vector<Prompt> prompts;   // permissions / questions not answered yet
@@ -239,6 +241,8 @@ public:
 	void always_allow(const std::string& key, size_t block);
 	// the session the editor shows (the context's, else the one selected): what the team does now
 	claude::AgentView* focus_view();
+	// a session's view ("" or not open: nullptr) — the Builds modal stops one of its commands
+	claude::AgentView* session_view(const std::string& key) { return view_of(key); }
 	// told when a session's activity changed (its step, its agents)
 	void on_activity(std::function<void()> fn) { activity_listeners_.push_back(std::move(fn)); }
 	void activity_changed() {
@@ -246,6 +250,8 @@ public:
 	}
 	// tests (EDITOR_RUN drop:path): files dropped on the agent tab in front
 	void drop_files(const std::vector<fs::path>& paths);
+	// a Claude session run by the background service (daemon/): an agent tab on it, resumed
+	void resume_claude_session(const std::string& claude_id, const std::string& cwd, const std::string& title);
 private:
 	claude::AgentView* open_view(claude::SessionRecord& record, bool start, bool shown = true);
 	void close_view(const std::string& key);

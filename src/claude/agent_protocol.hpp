@@ -68,6 +68,12 @@ struct Block {
 	std::string request_id;
 	std::string input_json;       // the tool input, sent back as updatedInput
 	std::string suggestions_json; // permission_suggestions, sent back for "always"
+	// who asks: "" the session's own agent; a subagent / background agent / teammate: its agent_id
+	// (can_use_tool's agent_id), its subagent_type in `agent` when the activity knows it
+	std::string agent_id;
+	// the control request: "" can_use_tool; "elicitation" an MCP server asks for input (input_json:
+	// its requested_schema; Allow accepts, Deny declines)
+	std::string request_kind;
 	Answer answer = Answer::Pending;
 	// streaming bookkeeping
 	std::string message_id;
@@ -122,6 +128,8 @@ public:
 	void add_report(const std::string& tool_use_id, std::string text, bool failed);
 	// the approval block of a control request, -1 when none
 	int approval_index(std::string_view request_id) const;
+	// approvals still waiting for the user (any agent's)
+	size_t pending_approvals() const;
 	// files the session wrote (Edit / Write / MultiEdit / NotebookEdit), in order, with counts
 	const std::vector<std::pair<std::string, int>>& edited() const { return edited_; }
 	// folders shell commands moved to or ran git in (cd X, git -C X), as written
@@ -147,6 +155,10 @@ private:
 	void apply_user(const Json& line);
 	void apply_result(const Json& line);
 	void apply_control_request(const Json& line);
+	void apply_control_cancel(const Json& line);
+	// a pending approval asked by a background agent (or a teammate) that still runs: it outlives
+	// the main agent's turn
+	bool outlives_turn(const Block& approval) const;
 	void note_edit(const std::string& name, const Json& input);
 	// the cards of Agent / Bash calls that run in the background follow their task
 	void sync_side_cards();
@@ -177,6 +189,10 @@ std::string user_message_line(std::string_view text);
 std::string user_message_line(std::string_view text, const std::vector<ImageAttachment>& images);
 std::string control_request_line(std::string_view request_id, Json request);
 // the answer to can_use_tool
+// the answer to an MCP elicitation (control request "elicitation"): accept with the content built
+// from its requested_schema (each property's default; a boolean false, an enum its first value),
+// or decline
+std::string elicitation_response_line(std::string_view request_id, bool accept, std::string_view schema_json);
 std::string permission_response_line(std::string_view request_id, bool allow, std::string_view input_json,
 	std::string_view suggestions_json, bool always, std::string_view deny_message = {});
 

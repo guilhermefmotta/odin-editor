@@ -114,7 +114,7 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 	if (!im.process) return false;
 	// the host's handshake: models, the permission mode in use, commands
 	im.init_request = im.next_request_id();
-	im.write(claude::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", Json() } })));
+	im.write(claude::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", Json() }, { "perTaskStopAffordance", Json(true) } })));
 	return true;
 }
 
@@ -166,11 +166,26 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 		}
 		e.permission_mode = init["current_permission_mode"].as_string();
 		out.push_back(std::move(e));
+		// prompts this process had already raised (a host joining late): shown like live ones (the
+		// conversation keeps one card per request_id). Each is the request as it was sent.
+		for (const char* list : { "pending_permission_requests", "pending_elicitation_requests" }) {
+			for (const Json& p : response[list].items()) {
+				Json frame = p["request"].is_object() ? p : Json::object({ { "type", "control_request" }, { "request_id", p["request_id"] }, { "request", p } });
+				frame.set("type", Json("control_request"));
+				if (frame["request_id"].as_string().empty()) continue;
+				Event pending;
+				pending.kind = Event::Kind::ApprovalRequest;
+				pending.json = std::move(frame);
+				out.push_back(std::move(pending));
+			}
+		}
 		return;
 	}
 	if (type == "control_request") {
 		const std::string& subtype = line["request"]["subtype"].as_string();
-		if (subtype == "can_use_tool") {
+		// a tool to allow (from any agent: the main one, a subagent, a background agent: agent_id)
+		// or an MCP server's elicitation: a card in the chat and in "Waiting for you"
+		if (subtype == "can_use_tool" || subtype == "elicitation") {
 			Event e;
 			e.kind = Event::Kind::ApprovalRequest;
 			e.json = std::move(*value);
@@ -204,6 +219,12 @@ void ClaudeEngineSession::interrupt() {
 	impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "interrupt" } })));
 }
 
+// Claude Code's control request "stop_task" {task_id}: one background command or subagent stops
+void ClaudeEngineSession::stop_task(const std::string& task_id) {
+	if (!running() || task_id.empty()) return;
+	impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "stop_task" }, { "task_id", Json(task_id) } })));
+}
+
 void ClaudeEngineSession::set_model(const std::string& model) {
 	if (running())
 		impl_->write(claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_model" }, { "model", Json(model) } })));
@@ -218,6 +239,10 @@ void ClaudeEngineSession::set_permission_mode(const std::string& mode) {
 void ClaudeEngineSession::answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 	const std::string& suggestions_json, const std::string& deny_message) {
 	impl_->write(claude::permission_response_line(request_id, allow, input_json, suggestions_json, always, deny_message));
+}
+
+void ClaudeEngineSession::answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) {
+	impl_->write(claude::elicitation_response_line(request_id, accept, schema_json));
 }
 
 void ClaudeEngineSession::answer_questions(const std::string& request_id, const std::string& input_json,

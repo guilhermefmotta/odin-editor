@@ -21,10 +21,13 @@ public:
 	void stop() override;
 	void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) override;
 	void interrupt() override;
+	bool can_stop_task() const override { return true; }
+	void stop_task(const std::string& task_id) override;
 	void set_model(const std::string& model) override;
 	void set_permission_mode(const std::string& mode) override;
 	void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 		const std::string& suggestions_json, const std::string& deny_message) override;
+	void answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) override;
 	void answer_questions(const std::string& request_id, const std::string& input_json,
 		const std::vector<std::pair<std::string, std::string>>& answers) override;
 

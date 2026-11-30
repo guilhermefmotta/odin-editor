@@ -86,11 +86,20 @@ public:
 	virtual void stop() = 0;
 	virtual void send(const std::string& text, const std::vector<claude::ImageAttachment>& images) = 0;
 	virtual void interrupt() = 0;
+	// stops one background task (a command, a subagent) by its task id; false when the engine
+	// cannot (the caller asks the model instead)
+	virtual bool can_stop_task() const { return false; }
+	virtual void stop_task(const std::string& task_id) { (void)task_id; }
 	virtual void set_model(const std::string& model) = 0;
 	virtual void set_permission_mode(const std::string& mode) = 0;
 	// the answer to an ApprovalRequest (its request id, the tool input it came with)
 	virtual void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 		const std::string& suggestions_json, const std::string& deny_message) = 0;
+	// the answer to an MCP elicitation (an ApprovalRequest of subtype "elicitation"): accept (with
+	// the content its schema's defaults give) or decline
+	virtual void answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) {
+		(void)request_id, (void)accept, (void)schema_json;
+	}
 	// the answers to a question ({question, answer})
 	virtual void answer_questions(const std::string& request_id, const std::string& input_json,
 		const std::vector<std::pair<std::string, std::string>>& answers) = 0;

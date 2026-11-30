@@ -357,6 +357,14 @@ bool Activity::apply(const Json& line) {
 	if (type == "control_request") {
 		const Json& request = line["request"];
 		if (request["subtype"].as_string() != "can_use_tool") return false;
+		// a subagent / background agent asks: its own line says it waits (the main step goes on)
+		if (const std::string& agent = request["agent_id"].as_string(); !agent.empty()) {
+			if (SideTask* t = find({}, agent)) {
+				t->doing = "Waiting for your permission: " + step_of(request["tool_name"].as_string(), arg_of(request["tool_name"].as_string(), request["input"]));
+				changed_tasks();
+				return true;
+			}
+		}
 		set_phase(Phase::Permission, request["tool_name"].as_string(), arg_of(request["tool_name"].as_string(), request["input"]));
 		return true;
 	}

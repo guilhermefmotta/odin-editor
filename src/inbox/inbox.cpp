@@ -13,12 +13,14 @@
 #include "core/signals.hpp"
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
+#include "daemon/daemon_client.hpp"
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
 #include "team/team.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <map>
 #include <set>
@@ -68,6 +70,24 @@ void Inbox::init() {
 	store_.prune(now_seconds());
 	auto& c = app_.commands();
 	c.add("inbox.show", "Waiting for You... (prompts, reviews, drafts, failed pipelines)", "Mod+Alt+W", [this] { open(); });
+	// every permission / MCP input still asked, of any session and any of its agents: the inbox on
+	// the first (they sort first); answered there or in the session's chat
+	c.add("claude.pending_permissions", "Claude: Pending Permissions", "", [this] {
+		refresh();
+		std::string first;
+		size_t n = 0;
+		for (const inbox::Item& it : items_) {
+			if (it.kind != "permission" && it.kind != "question" && it.kind != "approval") continue;
+			if (first.empty()) first = it.id;
+			++n;
+		}
+		if (first.empty()) {
+			app_.status("Claude: no permission is pending.");
+			return;
+		}
+		app_.status("Claude: {} pending permission{}", n, n == 1 ? "" : "s");
+		open_item(first);
+	});
 	// what the sessions say changed: read again (coalesced)
 	app_.claude().on_activity([this, alive = std::weak_ptr<bool>(alive_)] {
 		if (const auto a = alive.lock(); a && *a) schedule_refresh();
@@ -90,6 +110,27 @@ void Inbox::init() {
 		add(std::move(it), false); // the pipeline's own toast told already
 	});
 	schedule_refresh();
+	// started from a notification of the background service: on that item
+	if (const char* id = std::getenv("CUSTOM_EDITOR_OPEN_INBOX"); id && *id) {
+		const std::string item_id = id;
+		post_ui([this, item_id, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a = alive.lock(); a && *a) open_item(item_id);
+		});
+	}
+}
+
+void Inbox::remove_kept(const std::string& id) {
+	if (!store_.remove(id)) return;
+	save();
+	refresh();
+}
+
+void Inbox::open_item(const std::string& id) {
+	store_.load(file_of()); // what the service wrote while no editor ran
+	refresh();
+	open();
+	selected_ = id;
+	if (list_) list_->select_key(id, true);
 }
 
 void Inbox::shutdown() {
@@ -136,13 +177,22 @@ void Inbox::refresh() {
 			inbox::Item it;
 			it.id = std::format("prompt:{}:{}", w.key, p.block);
 			it.kind = p.question ? "question" : "permission";
-			it.title = p.question ? std::format("asks a question \xC2\xB7 {}", one_line(w.title, 60)) : std::format("wants to {} {}", p.tool == "Bash" ? "run" : "use", one_line(p.tool == "Bash" ? p.arg : p.tool + (p.arg.empty() ? "" : " " + p.arg), 90));
+			it.title = p.question ? std::format("asks a question \xC2\xB7 {}", one_line(w.title, 60))
+				: p.elicitation ? std::format("{} asks for input: {}", p.tool, one_line(p.arg, 80))
+								: std::format("wants to {} {}", p.tool == "Bash" ? "run" : "use", one_line(p.tool == "Bash" ? p.arg : p.tool + (p.arg.empty() ? "" : " " + p.arg), 90));
 			it.body = p.question ? std::string("Answer it in the session's chat.") : std::format("```\n{}\n```\n{}", p.arg.empty() ? p.tool : p.arg, p.why);
 			it.session = w.key;
 			it.dir = w.folder;
 			it.time = p.when ? p.when : now;
-			it.data = Json::object({ { "block", static_cast<double>(p.block) } });
-			face(it, w.agent);
+			it.data = Json::object({ { "block", static_cast<double>(p.block) }, { "elicitation", p.elicitation } });
+			// who asks: a subagent / background agent as itself (a teammate's face; another agent: its
+			// type beside the session's teammate)
+			face(it, p.agent.empty() ? w.agent : p.agent);
+			if (!p.agent.empty() && !app_.team().find(p.agent)) {
+				face(it, w.agent);
+				it.who += " (" + p.agent + ")";
+			}
+			if (!p.agent.empty()) it.body += std::format("\n\nAsked by the {} agent, not the main one.", p.agent);
 			if (app_.claude().is_background(w.key)) background_prompts.insert(it.id);
 			list.push_back(std::move(it));
 		}
@@ -304,7 +354,8 @@ void Inbox::finish_approval(const std::string& id, const std::string& choice) {
 std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::Item& it) const {
 	std::vector<std::pair<std::string, std::string>> out; // the last one is the primary
 	const std::string& k = it.kind;
-	if (k == "permission") out = { { "open", "Open session" }, { "rule", "Always allow..." }, { "deny", "Deny" }, { "allow", "Allow once" } };
+	if (k == "permission" && it.data["elicitation"].as_bool()) out = { { "open", "Open session" }, { "deny", "Decline" }, { "allow", "Accept" } };
+	else if (k == "permission") out = { { "open", "Open session" }, { "rule", "Always allow..." }, { "deny", "Deny" }, { "allow", "Allow once" } };
 	else if (k == "question") out = { { "open", "Answer in the chat" } };
 	else if (k == "approval") {
 		out.push_back({ "decline", "Decline" });
@@ -318,7 +369,8 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 		if (it.data["type"].as_string() == "mr_reply") out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "post", "Post reply" } };
 		else out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "send", "Send to agent" } };
 	} else out = { { "dismiss", "Dismiss" }, { "open", "Open session" } };
-	if (it.session.empty()) std::erase_if(out, [](const auto& a) { return a.first == "open"; });
+	// a run of the background service: its Claude session resumes here
+	if (it.session.empty() && it.data["claude_id"].as_string().empty()) std::erase_if(out, [](const auto& a) { return a.first == "open"; });
 	return out;
 }
 
@@ -337,8 +389,26 @@ void Inbox::act(const std::string& id, const std::string& action) {
 		store_.dismiss(it.id, now_seconds());
 		save();
 	};
+	// a card of the background service (a prompt of its run, a request_approval): the service answers
+	if (it.data["daemon"].as_bool() && (action == "decline" || action.starts_with("approve:"))) {
+		const bool declined = action == "decline";
+		const std::string choice = declined ? std::string() : action.substr(8);
+		run_async_slow([id, choice, declined] {
+			std::string error;
+			daemon::service_call("answer", Json::object({ { "id", id }, { "choice", choice }, { "declined", declined } }), error);
+		});
+		store_.remove(id);
+		save();
+		refresh();
+		return;
+	}
 	if (action == "open") {
 		if (modal_) modal_->close();
+		if (it.session.empty() && !it.data["claude_id"].as_string().empty()) {
+			claude.resume_claude_session(it.data["claude_id"].as_string(), it.data["cwd"].as_string().empty() ? it.dir : it.data["cwd"].as_string(),
+				it.data["title"].as_string().empty() ? it.title : it.data["title"].as_string());
+			return;
+		}
 		claude.open_session(it.session);
 		return;
 	}
@@ -543,6 +613,7 @@ void Inbox::fill_list() {
 	set_text(count_label_, items_.empty() ? std::string("Nothing waits for you") : std::format("{} waiting", items_.size()));
 	set_visible(empty_, items_.empty());
 	set_visible(body_box_, !items_.empty());
+	set_visible(find_widget(root_, "inbox.card"), !items_.empty());
 	if (!selected_.empty()) list_->select_key(selected_);
 	if (list_->selected() < 0 && !items_.empty()) list_->select(0, false);
 	const auto* row = list_->selected_row();
@@ -561,6 +632,7 @@ void Inbox::show_selected() {
 	if (!it) {
 		set_text(title_, "");
 		set_text(meta_, "");
+		set_visible(find_widget(root_, "inbox.banner"), false);
 		return;
 	}
 	set_text(title_, std::format("{} {}", it->emoji, it->title));
@@ -569,6 +641,17 @@ void Inbox::show_selected() {
 	if (const std::string a = ago(it->time, now_seconds()); !a.empty()) meta += (meta.empty() ? "" : " \xC2\xB7 ") + a;
 	if (!it->session.empty()) meta += " \xC2\xB7 session: " + app_.claude().session_title(it->session);
 	set_text(meta_, meta);
+	{
+		// the banner takes the item's color: red a failure, amber what waits on you, blue the rest
+		const Rid banner = find_widget(root_, "inbox.banner");
+		const bool bad = it->kind == "pipeline" || it->kind == "conflict" || it->kind == "stalled";
+		const bool asks = it->kind == "approval" || it->kind == "waiting";
+		set_class(banner, "chip-red", bad);
+		set_class(banner, "chip-amber", asks && !bad);
+		set_class(banner, "chip-cyan", !bad && !asks);
+		set_text(meta_, (bad ? "\xE2\x9C\x95  " : asks ? "\xE2\x97\x86  " : "") + meta);
+		set_visible(banner, !meta.empty());
+	}
 	if (draft) {
 		if (editing_id_ != it->id) {
 			editing_id_ = it->id;

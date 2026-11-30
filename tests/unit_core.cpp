@@ -3168,6 +3168,71 @@ void test_ci() {
 	}
 }
 
+// Permission prompts of every agent (Claude Code 2.1.325's control_request shapes): a background
+// agent's can_use_tool (agent_id) outlives the main turn's result; a foreground subagent's and the
+// main agent's expire with it; control_cancel_request withdraws one; the same request_id twice is
+// one card; an MCP elicitation is a card answered with accept / decline.
+void test_background_permissions() {
+	using namespace ed::claude;
+	Conversation c;
+	c.apply_line(R"({"type":"system","subtype":"init","session_id":"s1","model":"opus","permissionMode":"default","cwd":"C:/Users/dev/app"})");
+	// the main agent launches Backend in the background, and a foreground Explore
+	c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"ag1","name":"Agent","input":{"description":"Backend work","subagent_type":"backend","run_in_background":true,"prompt":"..."}},{"type":"tool_use","id":"ag2","name":"Agent","input":{"description":"Look around","subagent_type":"Explore","prompt":"..."}}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"system","subtype":"task_started","task_id":"a1b2c3","tool_use_id":"ag1","description":"Backend work","subagent_type":"backend","task_type":"local_agent","is_backgrounded":true})");
+	c.apply_line(R"({"type":"system","subtype":"task_started","task_id":"f9e8d7","tool_use_id":"ag2","description":"Look around","subagent_type":"Explore","task_type":"local_agent","is_backgrounded":false})");
+	c.apply_line(R"j({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"ag1","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: a1b2c3 (internal ID)"}]}]},"parent_tool_use_id":null})j");
+	// Backend asks to run a command (a Windows path in it); the main agent and Explore ask too
+	c.apply_line(R"({"type":"control_request","request_id":"p-bg","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"cd C:\\Users\\dev\\app && npm test","description":"Run tests"},"tool_use_id":"toolu_bg1","agent_id":"a1b2c3","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"npm test:*"}],"behavior":"allow","destination":"localSettings"}],"decision_reason":"This command requires approval"}})");
+	c.apply_line(R"({"type":"control_request","request_id":"p-fg","request":{"subtype":"can_use_tool","tool_name":"Read","input":{"file_path":"C:/secret/x.txt"},"tool_use_id":"toolu_fg1","agent_id":"f9e8d7","blocked_path":"C:/secret/x.txt"}})");
+	c.apply_line(R"({"type":"control_request","request_id":"p-main","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"C:/Users/dev/app/a.txt","content":"x"},"tool_use_id":"toolu_m1"}})");
+	const int bg = c.approval_index("p-bg"), fg = c.approval_index("p-fg"), main = c.approval_index("p-main");
+	CHECK(bg >= 0 && fg >= 0 && main >= 0 && c.pending_approvals() == 3);
+	const Block& b = c.blocks()[static_cast<size_t>(bg)];
+	CHECK(b.agent_id == "a1b2c3" && b.agent == "backend" && b.tool_name == "Bash");
+	CHECK(b.tool_arg.find("C:\\Users\\dev\\app") != std::string::npos);
+	CHECK(b.text == "This command requires approval" && !b.suggestions_json.empty());
+	CHECK(c.blocks()[static_cast<size_t>(fg)].agent == "Explore" && c.blocks()[static_cast<size_t>(main)].agent.empty());
+	// the same request again (a replayed frame, initialize's pending_permission_requests): one card
+	const size_t n = c.size();
+	c.apply_line(R"({"type":"control_request","request_id":"p-bg","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"npm test"},"tool_use_id":"toolu_bg1","agent_id":"a1b2c3"}})");
+	CHECK(c.size() == n);
+	// the main turn ends: its own prompt and the foreground subagent's expire; Backend's still waits
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":9000,"total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":5}})");
+	CHECK(c.take_turn_finished());
+	CHECK(c.blocks()[static_cast<size_t>(bg)].answer == Block::Answer::Pending);
+	CHECK(c.blocks()[static_cast<size_t>(fg)].answer == Block::Answer::Expired);
+	CHECK(c.blocks()[static_cast<size_t>(main)].answer == Block::Answer::Expired);
+	CHECK(c.pending_approvals() == 1);
+	// a teammate the activity does not know asks after the turn: pending too
+	c.apply_line(R"({"type":"control_request","request_id":"p-tm","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"C:/w/b.ts"},"tool_use_id":"toolu_tm","agent_id":"qa@team"}})");
+	CHECK(c.pending_approvals() == 2 && c.blocks()[static_cast<size_t>(c.approval_index("p-tm"))].agent == "subagent");
+	// Claude Code withdraws one
+	c.apply_line(R"({"type":"control_cancel_request","request_id":"p-tm"})");
+	CHECK(c.blocks()[static_cast<size_t>(c.approval_index("p-tm"))].answer == Block::Answer::Expired && c.pending_approvals() == 1);
+	// another turn of the main agent ends while Backend still runs: its prompt survives again
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":100,"total_cost_usd":0.0,"usage":{"input_tokens":1,"output_tokens":1}})");
+	CHECK(c.blocks()[static_cast<size_t>(bg)].answer == Block::Answer::Pending);
+	// an MCP server asks for input
+	c.apply_line(R"({"type":"control_request","request_id":"e1","request":{"subtype":"elicitation","mcp_server_name":"jira","message":"Which project?","mode":"form","requested_schema":{"type":"object","properties":{"project":{"type":"string","enum":["WEB","API"]},"notify":{"type":"boolean"},"note":{"type":"string","default":"from the editor"}},"required":["project"]}}})");
+	const int el = c.approval_index("e1");
+	CHECK(el >= 0 && c.blocks()[static_cast<size_t>(el)].request_kind == "elicitation" && c.blocks()[static_cast<size_t>(el)].tool_name == "MCP jira");
+	CHECK(c.blocks()[static_cast<size_t>(el)].tool_arg == "Which project?");
+	const auto accept = ed::Json::parse(elicitation_response_line("e1", true, c.blocks()[static_cast<size_t>(el)].input_json));
+	CHECK(accept && (*accept)["type"].as_string() == "control_response" && (*accept)["response"]["request_id"].as_string() == "e1");
+	CHECK(accept && (*accept)["response"]["response"]["action"].as_string() == "accept");
+	CHECK(accept && (*accept)["response"]["response"]["content"]["project"].as_string() == "WEB");
+	CHECK(accept && (*accept)["response"]["response"]["content"]["note"].as_string() == "from the editor");
+	CHECK(accept && (*accept)["response"]["response"]["content"]["notify"].is_bool());
+	const auto decline = ed::Json::parse(elicitation_response_line("e1", false, "{}"));
+	CHECK(decline && (*decline)["response"]["response"]["action"].as_string() == "decline" && (*decline)["response"]["response"]["content"].is_null());
+	// Backend's answer goes back with its own request id and input
+	const auto allow = ed::Json::parse(permission_response_line("p-bg", true, c.blocks()[static_cast<size_t>(bg)].input_json, "", false));
+	CHECK(allow && (*allow)["response"]["response"]["updatedInput"]["command"].as_string() == "cd C:\\Users\\dev\\app && npm test");
+	// the process ends: nothing asks any more
+	c.settle();
+	CHECK(c.pending_approvals() == 0);
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_keys();
@@ -3198,6 +3263,7 @@ int main() {
 	test_chat_time();
 	test_activity_no_duplicate();
 	test_activity_live_set();
+	test_background_permissions();
 	test_markdown_tables();
 	test_activity_no_phantom();
 	test_agent_summary();

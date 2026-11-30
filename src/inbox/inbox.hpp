@@ -48,6 +48,10 @@ public:
 	void add(inbox::Item item, bool notify = true);
 	// how many wait (the badge)
 	size_t count() const { return count_; }
+	// a kept item gone (the background service answered or dropped it)
+	void remove_kept(const std::string& id);
+	// the modal on one item (a notification of the background service was clicked)
+	void open_item(const std::string& id);
 
 	// MCP request_approval: a card that waits for the user's choice; `reply` gets the chosen action
 	struct Approval {

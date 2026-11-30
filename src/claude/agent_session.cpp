@@ -87,8 +87,12 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 	const bool changed = !events.empty() || conversation_.size() != before;
 	if (conversation_.take_files_touched() && on_files_touched) on_files_touched();
 	if (conversation_.take_turn_finished()) {
-		set_state(State::Idle);
+		in_turn_ = false;
+		// a background agent's prompt outlives the turn: still waiting for the user
+		set_state(conversation_.pending_approvals() > 0 ? State::Waiting : State::Idle);
 		if (on_turn_finished) on_turn_finished();
+	} else if (state_ == State::Waiting && conversation_.pending_approvals() == 0) {
+		set_state(in_turn_ ? State::Working : State::Idle); // withdrawn by Claude Code (control_cancel_request)
 	}
 	if (exited && state_ != State::Exited) {
 		if (code != 0 && state_ != State::Idle) {
@@ -98,7 +102,8 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 				true);
 		}
 		backend_.reset();
-		conversation_.settle(); // nothing of it runs any more
+		conversation_.settle(); // nothing of it runs any more (its prompts expire)
+		in_turn_ = false;
 		set_state(State::Exited);
 	}
 	if (changed && on_changed) on_changed();
@@ -132,11 +137,12 @@ void AgentSession::handle(const engine::Event& event) {
 	if (event.kind == Kind::ApprovalRequest) {
 		const size_t before = conversation_.size();
 		conversation_.apply(event.json);
-		// a rule of the editor answers it: no prompt
-		if (approver() && conversation_.size() > before) {
+		if (conversation_.size() == before) return; // one already shown (the same request_id again)
+		// a rule of the editor answers it: no prompt (an MCP server's elicitation: always the user)
+		if (approver()) {
 			const size_t index = conversation_.size() - 1;
 			const Block& b = conversation_.blocks()[index];
-			if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending) {
+			if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending && b.request_kind.empty()) {
 				if (const auto auto_answer = approver()(*this, b)) {
 					conversation_.block(index).result = auto_answer->why;
 					answer(index, auto_answer->answer);
@@ -195,6 +201,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	}
 	conversation_.add_user(text, std::move(shown));
 	conversation_.activity().begin_turn();
+	in_turn_ = true;
 	last_event_ = power::wall_now();
 	backend_->send(text, images);
 	set_state(State::Working);
@@ -205,6 +212,13 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 void AgentSession::interrupt() {
 	if (!running()) return;
 	backend_->interrupt();
+}
+
+bool AgentSession::can_stop_task() const { return backend_ && backend_->can_stop_task(); }
+
+void AgentSession::stop_task(const std::string& task_id) {
+	if (!running() || !backend_) return;
+	backend_->stop_task(task_id);
 }
 
 void AgentSession::stop() {
@@ -231,7 +245,10 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 	b.answer = answer;
 	++b.revision;
 	const bool allow = answer == Block::Answer::Allowed || answer == Block::Answer::AlwaysAllowed;
-	if (b.tool_name == kAskTool && !allow) {
+	if (b.request_kind == "elicitation") {
+		if (answer == Block::Answer::AlwaysAllowed) b.answer = Block::Answer::Allowed; // no rule to keep
+		if (backend_) backend_->answer_elicitation(b.request_id, allow, b.input_json);
+	} else if (b.tool_name == kAskTool && !allow) {
 		if (backend_)
 			backend_->answer_permission(b.request_id, false, false, b.input_json, {},
 				"The user skipped the question. Go on with your best judgement; you can ask again later if it still matters.");
@@ -239,10 +256,8 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 		if (backend_) backend_->answer_permission(b.request_id, allow, answer == Block::Answer::AlwaysAllowed, b.input_json, b.suggestions_json, {});
 	}
 	conversation_.activity().permission_answered();
-	// still waiting on another one?
-	bool waiting = false;
-	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);
-	set_state(waiting ? State::Waiting : State::Working);
+	// still waiting on another one? (a background agent's answer, between turns: idle again)
+	set_state(conversation_.pending_approvals() > 0 ? State::Waiting : in_turn_ || state_ != State::Waiting ? State::Working : State::Idle);
 	if (on_changed) on_changed();
 }
 

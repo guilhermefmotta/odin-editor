@@ -61,8 +61,13 @@ public:
 	// with images (dropped or pasted in the composer): sent as image blocks
 	bool send(const std::string& text, const std::vector<ImageAttachment>& images);
 	void interrupt();
+	// one background task (its Claude Code task id): the stop_task control request
+	bool can_stop_task() const;
+	void stop_task(const std::string& task_id);
 	void stop();
-	// the answer to an approval block (can_use_tool)
+	// approvals waiting for the user: the main agent's, a subagent's, a background agent's
+	size_t pending_approvals() const { return conversation_.pending_approvals(); }
+	// the answer to an approval block (can_use_tool, elicitation)
 	void answer(size_t block, Block::Answer answer);
 	// the answers to Claude's AskUserQuestion block ({question, answer}); skipping it is
 	// answer(block, Denied), which tells Claude the user skipped the question
@@ -107,6 +112,7 @@ private:
 	State state_ = State::Idle;
 	std::string errors_;
 	double last_event_ = 0.0;
+	bool in_turn_ = false; // a message was sent and its result has not come
 };
 
 } // namespace ed::claude
