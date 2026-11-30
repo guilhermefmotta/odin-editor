@@ -767,6 +767,12 @@ void Outline::goto_definition() {
 	Document* doc = app_.docs().current();
 	if (!doc) return;
 	if (app_.lsp().goto_definition()) return; // the language server answers; else the heuristic below
+	guess_definition();
+}
+
+void Outline::guess_definition() {
+	Document* doc = app_.docs().current();
+	if (!doc) return;
 	const TextPos pos = doc->cursor();
 	const std::string word(word_at(doc->line(pos.line), pos.column));
 	if (word.empty()) {
@@ -950,31 +956,21 @@ void Outline::show_definitions(const std::string& word, std::vector<Definition> 
 		open_definition(results.front());
 		return;
 	}
-	// several: a menu near the top of the editor, as the Odin picker
-	definitions_ = std::move(results);
-	if (menu_ != R_INVALID_ID) Rwidget_destroy(menu_);
-	menu_ = Rwidget_create(R_WIDGET_MENU);
-	for (size_t i = 0; i < definitions_.size(); ++i) {
-		const Definition& d = definitions_[i];
-		std::string preview = d.preview.size() > 60 ? d.preview.substr(0, 57) + "..." : d.preview;
-		const std::string text = std::format("{}:{}    {}", d.path.empty() ? "this file" : app_.workspace().relative(d.path), d.line + 1, preview);
-		const Rid item = Rmenu_add_item(menu_, text.c_str());
-		Rmenu_item_set_clicked_callback(item, &Outline::on_definition_clicked, this);
-		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(i + 1)));
+	// several (overloads, implementations in other files): the peek sheet, as the references
+	const size_t count = results.size();
+	std::vector<lsp::Location> places;
+	places.reserve(count);
+	for (Definition& d : results) {
+		lsp::Location l;
+		l.path = std::move(d.path);
+		l.line = d.line;
+		l.column = d.column;
+		l.length = static_cast<int>(word.size());
+		l.text = std::move(d.preview);
+		places.push_back(std::move(l));
 	}
-	int width = 0, height = 0;
-	Rwindow_get_size(app_.window(), &width, &height);
-	Rmenu_open(menu_, app_.window(), static_cast<float>(width) * 0.5f - 260.0f, 120.0f);
-	app_.status("{} definitions of {}.", definitions_.size(), word);
-}
-
-void Outline::on_definition_clicked(Rid item, void* user_data) {
-	auto* self = static_cast<Outline*>(user_data);
-	const auto index = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
-	if (index == 0 || index > self->definitions_.size()) return;
-	const Definition d = self->definitions_[index - 1];
-	// the menu closes after this; open on the next frame
-	post_ui([self, d] { self->open_definition(d); });
+	app_.lsp().peek("Definitions", word, std::move(places));
+	app_.status("{} definitions of {}.", count, word);
 }
 
 // ===========================================================================

@@ -1,7 +1,8 @@
-// References, implementations and other lists of places in a modal over the
-// editor (ui/panels/locations.xml) instead of a tab of the bottom panel:
-// grouped by file, filtered as you type, Up / Down / Enter / Esc, dragged by
-// its header. Opening a place closes it.
+// References, definitions, implementations and other lists of places in a
+// sheet (core/modal_panel, content ui/panels/locations.xml) instead of a tab of
+// the bottom panel: grouped by file, filtered as you type, Up / Down / Enter /
+// Esc, dragged by its header over the whole window, resized from its corner.
+// Opening a place closes it.
 #pragma once
 
 #include "lsp/location_panel.hpp"
@@ -16,7 +17,7 @@
 namespace ed {
 
 class EditorApp;
-class Draggable;
+class ModalPanel;
 
 namespace lsp {
 
@@ -30,7 +31,7 @@ public:
 	// title: "References"; subject: what they are of ("create_commit"), may be empty
 	void show(const std::string& title, const std::string& subject, std::vector<Location> locations);
 	void hide();
-	bool visible() const { return visible_; }
+	bool visible() const;
 
 private:
 	bool build();
@@ -44,21 +45,17 @@ private:
 	static int on_filter_event(Rid input, const REvent* event, void* user_data);
 	static void on_filter_changed(Rid input, const char* text, void* user_data);
 	static void on_activated(Rid tree, Rid item, void* user_data);
-	static void on_close(Rid button, void* user_data);
 
 	EditorApp& app_;
-	Rid box_ = R_INVALID_ID, title_ = R_INVALID_ID, count_ = R_INVALID_ID, subject_ = R_INVALID_ID;
+	std::unique_ptr<ModalPanel> panel_;
 	Rid filter_ = R_INVALID_ID, tree_ = R_INVALID_ID, preview_ = R_INVALID_ID;
 	// files read for the preview (not open in a tab), by path
 	std::map<std::string, std::shared_ptr<const std::string>> texts_;
 	int preview_generation_ = 0;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
-	std::unique_ptr<Draggable> drag_;
 	std::vector<Location> all_;
 	std::vector<Rid> rows_;           // the leaf items in display order
 	std::vector<const Location*> row_locations_;
-	bool visible_ = false;
-	Rid return_focus_ = R_INVALID_ID; // the editor that had the keyboard
 };
 
 } // namespace lsp

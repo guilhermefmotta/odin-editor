@@ -2,7 +2,7 @@
 #include "workspace/file_kind_ui.hpp"
 
 #include "app/editor_app.hpp"
-#include "core/draggable.hpp"
+#include "core/modal_panel.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
@@ -40,19 +40,21 @@ LocationPeek::LocationPeek(EditorApp& app) : app_(app) {}
 LocationPeek::~LocationPeek() { *alive_ = false; }
 
 bool LocationPeek::build() {
-	if (box_ != R_INVALID_ID) return true;
-	// over the editor panes: the overlay that holds the find widget
+	if (panel_) return true;
+	// a sheet over the whole window (ModalPanel moves itself to "window.overlay"): free to be
+	// dragged over the sidebar, resized from its corner, Esc or a click outside closes it
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+	if (overlay == R_INVALID_ID) return false;
+	panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "References", "search", "loc.content");
+	panel_->set_size_policy("locations", 0.5f, 0.62f);
 	const std::string path = files::generic(app_.ui_dir() / "panels" / "locations.xml");
-	box_ = Rwidget_create_from_xml_file(path.c_str());
-	if (box_ == R_INVALID_ID || overlay == R_INVALID_ID) return false;
-	Rwidget_add_child(overlay, box_);
-	title_ = find_widget(box_, "loc.title");
-	count_ = find_widget(box_, "loc.count");
-	subject_ = find_widget(box_, "loc.word");
-	filter_ = find_widget(box_, "loc.filter");
-	tree_ = find_widget(box_, "loc.tree");
+	const Rid page = Rwidget_create_from_xml_file(path.c_str());
+	if (page == R_INVALID_ID || panel_->content() == R_INVALID_ID) return false;
+	Rwidget_add_child(panel_->content(), page);
+	Rslot_set_fill(page, 1.0f);
+	filter_ = find_widget(page, "loc.filter");
+	tree_ = find_widget(page, "loc.tree");
 	Rwidget_set_event_callback(filter_, &LocationPeek::on_filter_event, this);
 	Rtext_input_set_changed_callback(filter_, &LocationPeek::on_filter_changed, this);
 	Rtree_view_set_activated_callback(tree_, &LocationPeek::on_activated, this);
@@ -63,11 +65,11 @@ bool LocationPeek::build() {
 	Rtext_editor_set_line_numbers(preview_, R_FALSE);
 	Rtext_editor_set_completion(preview_, R_FALSE);
 	Rtext_editor_set_font(preview_, app_.code_font(), app_.config().font_size);
-	if (const Rid holder = find_widget(box_, "loc.preview"); holder != R_INVALID_ID) {
+	if (const Rid holder = find_widget(page, "loc.preview"); holder != R_INVALID_ID) {
 		Rwidget_add_child(holder, preview_);
 		Rslot_set_fill(preview_, 1.0f);
 	}
-	// with the list focused (after a click): Esc still closes, Enter opens
+	// with the list focused (after a click): Enter opens (Esc: the sheet's own, from any field)
 	Rwidget_set_event_callback(tree_, [](Rid, const REvent* event, void* user_data) -> int {
 		auto* self = static_cast<LocationPeek*>(user_data);
 		if (event->type != R_EVENT_KEY_DOWN) return R_FALSE;
@@ -81,34 +83,25 @@ bool LocationPeek::build() {
 		}
 		return R_FALSE;
 	}, this);
-	Rbutton_set_clicked_callback(find_widget(box_, "loc.close"), &LocationPeek::on_close, this);
-	drag_ = std::make_unique<Draggable>(Draggable::Kind::Overlay, box_, std::initializer_list<Rid>{ find_widget(box_, "loc.header") },
-		Draggable::Home{ R_HALIGN_CENTER, R_VALIGN_TOP, 0.0f, 56.0f, 0.0f, 0.0f });
+	panel_->on_open = [this] { Rwidget_focus(filter_); };
 	return true;
 }
+
+bool LocationPeek::visible() const { return panel_ && panel_->visible(); }
 
 void LocationPeek::show(const std::string& title, const std::string& subject, std::vector<Location> locations) {
 	if (!build()) return;
 	if (locations.size() > kMaxRows) locations.resize(kMaxRows);
 	all_ = std::move(locations);
-	std::string upper = title;
-	std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-	set_text(title_, upper);
-	set_text(subject_, subject);
+	panel_->set_title(title);
+	panel_->set_subtitle(subject);
 	Rtext_input_set_text(filter_, "");
-	if (Document* doc = app_.docs().current()) return_focus_ = doc->editor();
 	fill();
-	set_visible(box_, true);
-	drag_->reset();
-	visible_ = true;
-	Rwidget_focus(filter_);
+	panel_->open();
 }
 
 void LocationPeek::hide() {
-	if (!visible_) return;
-	visible_ = false;
-	set_visible(box_, false);
-	if (return_focus_ != R_INVALID_ID && Rwidget_is_valid(return_focus_)) Rwidget_focus(return_focus_);
+	if (panel_) panel_->close();
 }
 
 void LocationPeek::fill() {
@@ -121,7 +114,7 @@ void LocationPeek::fill() {
 	std::map<std::string, std::vector<const Location*>> groups;
 	std::vector<std::string> order;
 	for (const Location& l : all_) {
-		const std::string file = app_.workspace().relative(l.path);
+		const std::string file = l.path.empty() ? std::string("this file") : app_.workspace().relative(l.path);
 		if (!query.empty() && lower(file).find(query) == std::string::npos && lower(l.text).find(query) == std::string::npos) continue;
 		auto [it, inserted] = groups.try_emplace(file);
 		if (inserted) order.push_back(file);
@@ -141,7 +134,7 @@ void LocationPeek::fill() {
 			++shown;
 		}
 	}
-	set_text(count_, query.empty() ? std::to_string(all_.size()) : std::format("{} / {}", shown, all_.size()));
+	panel_->set_badge(query.empty() ? std::to_string(all_.size()) : std::format("{} / {}", shown, all_.size()));
 	if (!rows_.empty()) {
 		Rtree_view_set_selected_item(tree_, rows_.front());
 		Rtree_view_scroll_to_item(tree_, rows_.front());
@@ -179,9 +172,17 @@ void LocationPeek::open_selected(bool other_pane) {
 	}
 	if (!target) return;
 	const Location location = *target;
-	return_focus_ = R_INVALID_ID; // the opened file takes the keyboard
 	hide();
 	DocumentManager& docs = app_.docs();
+	if (location.path.empty()) {
+		// a place in an untitled document: the one the list was opened from
+		if (Document* doc = docs.current()) {
+			doc->set_cursor({ location.line, location.column });
+			doc->scroll_to_line(location.line);
+			Rwidget_focus(doc->editor());
+		}
+		return;
+	}
 	if (other_pane) {
 		if (DocumentManager::kPanes > 1) docs.focus_pane(1 - docs.active_pane());
 	}
@@ -224,6 +225,11 @@ void LocationPeek::preview_selected() {
 	}
 	const Location location = *target;
 	// an open file: its text as in the editor (unsaved edits); else the file, read once on a worker
+	if (location.path.empty()) {
+		// an untitled document: the one the list was opened from
+		if (const Document* doc = app_.docs().current()) show_preview(location, std::string(doc->text()));
+		return;
+	}
 	if (const Document* doc = app_.docs().find_path(location.path)) {
 		show_preview(location, std::string(doc->text()));
 		return;
@@ -240,7 +246,7 @@ void LocationPeek::preview_selected() {
 		post_ui([this, alive, location, key, generation, text] {
 			if (!*alive) return;
 			texts_[key] = text;
-			if (generation == preview_generation_ && visible_) show_preview(location, *text);
+			if (generation == preview_generation_ && visible()) show_preview(location, *text);
 		});
 	});
 }
@@ -291,6 +297,5 @@ void LocationPeek::on_filter_changed(Rid, const char*, void* user_data) { static
 
 void LocationPeek::on_activated(Rid, Rid, void* user_data) { static_cast<LocationPeek*>(user_data)->open_selected(false); }
 
-void LocationPeek::on_close(Rid, void* user_data) { static_cast<LocationPeek*>(user_data)->hide(); }
 
 } // namespace ed::lsp

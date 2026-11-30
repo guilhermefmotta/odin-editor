@@ -77,6 +77,7 @@ ModalPanel::ModalPanel(Rid overlay, const std::string& ui_dir, const std::string
 					<Border Name="modal.badge.box" Class="chip" Padding="8,2" Visibility="Collapsed" Slot.VAlign="Center">
 						<Label Name="modal.badge" Class="muted" FontSize="11"/>
 					</Border>
+					<Label Name="modal.subtitle" Class="muted" Visibility="Collapsed" Slot.VAlign="Center"/>
 					<Spacer Slot.Fill="1"/>
 					<Button Name="modal.pin" Style="Flat" Tooltip="Pin: keep it open while you work"><Image Source="{1}pin.svg" TintText="true" Width="14" Height="14"/></Button>
 					<Button Name="modal.close" Style="Flat" Tooltip="Close (Esc)"><Image Source="{1}close.svg" TintText="true" Width="13" Height="13"/></Button>
@@ -231,6 +232,12 @@ void ModalPanel::set_title(const std::string& title) {
 void ModalPanel::set_badge(const std::string& text) {
 	if (badge_ != R_INVALID_ID) Rlabel_set_text(badge_, text.c_str());
 	set_visible(badge_box_, !text.empty());
+}
+
+void ModalPanel::set_subtitle(const std::string& text) {
+	const Rid label = find_widget(box_, "modal.subtitle");
+	set_text(label, text);
+	set_visible(label, !text.empty());
 }
 
 // the dim layer under an unpinned sheet (macOS sheets darken what is behind them); shared, one per overlay

@@ -41,6 +41,8 @@ public:
 	bool drawer() const { return drawer_; }
 	// a pill beside the title ("2 pending"); empty hides it
 	void set_badge(const std::string& text);
+	// muted text after the badge (what the sheet is about: "create_commit"); empty hides it
+	void set_subtitle(const std::string& text);
 
 	void open(bool pin = false);
 	void close();

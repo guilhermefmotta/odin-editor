@@ -43,7 +43,11 @@ public:
 	// the symbols of a text in a language (also used by the palette's @ mode); sorted by line
 	static std::vector<Symbol> parse(std::string_view text, std::string_view language);
 
+	// Mod+click / F12: one definition opens, several are listed in the peek sheet, on the
+	// definition itself its references; the language server's answer, else guess_definition()
 	void goto_definition();
+	// without a language server (or when it found nothing): the symbols of the workspace's files
+	void guess_definition();
 	// the language server's references, else every whole-word use in the workspace
 	void find_references();
 	void jump_push();
@@ -79,10 +83,9 @@ private:
 	static void on_selected(Rid tree, Rid item, void* user_data);
 	static void on_activated(Rid tree, Rid item, void* user_data);
 	static void on_filter_changed(Rid input, const char* text, void* user_data);
-	static void on_definition_clicked(Rid item, void* user_data);
 
 	Rid tree_ = R_INVALID_ID, mini_ = R_INVALID_ID, filter_ = R_INVALID_ID;
-	Rid count_ = R_INVALID_ID, mini_file_ = R_INVALID_ID, menu_ = R_INVALID_ID;
+	Rid count_ = R_INVALID_ID, mini_file_ = R_INVALID_ID;
 	std::vector<Symbol> symbols_;
 	std::vector<int> top_lines_;   // lines of the top-level symbols, sorted (symbol_at_line)
 	std::vector<int> top_index_;   // their indexes in symbols_
@@ -96,7 +99,6 @@ private:
 	std::vector<Jump> back_, forward_;
 	bool jumping_ = false;
 
-	std::vector<Definition> definitions_; // of the open picker menu
 	int definition_generation_ = 0;
 	int references_generation_ = 0;
 };

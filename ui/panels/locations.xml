@@ -1,25 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  A list of places (references, implementations...) in a modal over the
-  editor, filled by src/lsp/location_peek.cpp. Drag it by its header.
+  A list of places (references, definitions, implementations...) in a sheet
+  (core/modal_panel: title, count and subject in its header, moved by it over
+  the whole window, resized from its corner), filled by src/lsp/location_peek.cpp.
   Keys: Up / Down move, Enter opens, Mod+Enter opens in the other pane, Esc closes.
 -->
-<Border Name="loc.box" Class="overlay" Padding="10" MinWidth="560" MaxWidth="820" Visibility="Collapsed"
-	Slot.HAlign="Center" Slot.VAlign="Top" Slot.Padding="0,56,0,0">
-	<VBox Spacing="8">
-		<HBox Name="loc.header" Spacing="8">
-			<Image Source="../icons/search.svg" TintText="true" Width="16" Height="16" Slot.VAlign="Center"/>
-			<Label Name="loc.title" Class="section" Slot.VAlign="Center">REFERENCES</Label>
-			<Border Class="chip-cyan" Padding="6,1" Slot.VAlign="Center"><Label Name="loc.count" Class="t-cyan" FontSize="10">0</Label></Border>
-			<Label Name="loc.word" Class="muted" Slot.VAlign="Center" Slot.Fill="1"/>
-			<Button Name="loc.close" Style="Flat" Tooltip="Close (Esc)"><Image Source="../icons/close.svg" TintText="true" Width="13" Height="13"/></Button>
-		</HBox>
-		<TextInput Name="loc.filter" Placeholder="Filter by file or text..."/>
-		<TreeView Name="loc.tree" MinHeight="120" MaxHeight="300"/>
-		<!-- the selected place with the lines around it -->
-		<Border Class="plate" Padding="2">
-			<VBox Name="loc.preview" MinHeight="172"/>
-		</Border>
-		<Label Class="dim" FontSize="11">↑↓ move · Enter open · Mod+Enter other pane · Esc close</Label>
-	</VBox>
-</Border>
+<VBox Spacing="8" Slot.Fill="1" Slot.Padding="12,6,12,2">
+	<TextInput Name="loc.filter" Placeholder="Filter by file or text..."/>
+	<TreeView Name="loc.tree" MinHeight="96" Slot.Fill="1"/>
+	<!-- the selected place with the lines around it -->
+	<Border Class="plate" Padding="2">
+		<VBox Name="loc.preview" MinHeight="172"/>
+	</Border>
+	<Label Class="dim" FontSize="11">↑↓ move · Enter open · Mod+Enter other pane · Esc close</Label>
+</VBox>

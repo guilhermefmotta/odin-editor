@@ -290,6 +290,12 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
+			else if (command.starts_with("cursor:")) { // cursor:line:column (1-based), the caret of the current document
+				const std::string args(command.substr(7));
+				const size_t colon = args.find(':');
+				if (Document* doc = docs_->current())
+					doc->set_cursor({ std::max(0, std::atoi(args.c_str()) - 1), colon == std::string::npos ? 0 : std::max(0, std::atoi(args.c_str() + colon + 1) - 1) });
+			}
 			else if (command.starts_with("drop:")) claude_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
 			else if (command.starts_with("clip:")) { // clip:text, a clip saved in the session in front (tests)
 				const claude::AgentView* v = claude_->focus_view();

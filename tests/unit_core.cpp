@@ -22,6 +22,7 @@
 #include "claude/markdown.hpp"
 #include "claude/agent_summary.hpp"
 #include "lsp/lsp_util.hpp"
+#include <format>
 #include "panels/panel_model.hpp"
 #include "ci/ci_model.hpp"
 #include "run/docker_model.hpp"
@@ -674,6 +675,42 @@ void test_semantic_tokens() {
 	ed::Json bad = ed::Json::array();
 	for (int v : { 0, 0, 3, 99, 0, 5, 0, 4, 1, 0 }) bad.push(v);
 	CHECK(ed::lsp::decode_semantic_tokens(bad, types, mods, text, false).empty());
+}
+
+// Mod+click: on the declaration itself (its references) or on a use (its definitions)
+void test_definition_is_here() {
+	const std::filesystem::path here = std::filesystem::temp_directory_path() / "acme" / "Acme.java";
+	const std::filesystem::path other = std::filesystem::temp_directory_path() / "acme" / "Other.java";
+	const std::string uri = ed::lsp::path_to_uri(here), other_uri = ed::lsp::path_to_uri(other);
+	const std::string line = "  static Object dao(String name) {";
+	auto loc = [](const std::string& u, int l, int from, int to) {
+		return ed::Json::parse(std::format(R"({{"uri":"{}","range":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}}}})", u, l, from, l, to)).value();
+	};
+	// the cursor on "dao" (bytes 16..19) of line 7
+	CHECK(ed::lsp::definition_is_here(loc(uri, 7, 16, 19), here, 7, 17, line, false));
+	CHECK(ed::lsp::definition_is_here(loc(uri, 7, 16, 19), here, 7, 19, line, false));
+	CHECK(!ed::lsp::definition_is_here(loc(uri, 7, 16, 19), here, 7, 4, line, false));  // "static": not on it
+	CHECK(!ed::lsp::definition_is_here(loc(uri, 8, 16, 19), here, 7, 17, line, false));  // another line
+	CHECK(!ed::lsp::definition_is_here(loc(other_uri, 7, 16, 19), here, 7, 17, line, false)); // another file
+	// several (overloads): one of them here
+	ed::Json many = ed::Json::array();
+	many.push(loc(other_uri, 3, 2, 5));
+	many.push(loc(uri, 7, 16, 19));
+	CHECK(ed::lsp::definition_is_here(many, here, 7, 18, line, true));
+	ed::Json elsewhere = ed::Json::array();
+	elsewhere.push(loc(other_uri, 3, 2, 5));
+	elsewhere.push(loc(other_uri, 9, 2, 5));
+	CHECK(!ed::lsp::definition_is_here(elsewhere, here, 7, 18, line, true));
+	// a LocationLink
+	const auto link = ed::Json::parse(std::format(R"({{"targetUri":"{}","targetSelectionRange":{{"start":{{"line":7,"character":16}},"end":{{"line":7,"character":19}}}},"targetRange":{{"start":{{"line":7,"character":0}},"end":{{"line":9,"character":1}}}}}})", uri)).value();
+	CHECK(ed::lsp::definition_is_here(link, here, 7, 16, line, false));
+	CHECK(!ed::lsp::definition_is_here(ed::Json(), here, 7, 16, line, false));
+	CHECK(!ed::lsp::definition_is_here(ed::Json::array(), here, 7, 16, line, false));
+	// the peek's title
+	CHECK(ed::lsp::locations_title("definition", 3) == "Definitions");
+	CHECK(ed::lsp::locations_title("definition", 1) == "Definition");
+	CHECK(ed::lsp::locations_title("references", 68) == "References");
+	CHECK(ed::lsp::locations_title("implementations", 2) == "Implementations");
 }
 
 void test_claude_history() {
@@ -3248,6 +3285,7 @@ int main() {
 	test_workspace(dir);
 	test_claude_layout();
 	test_semantic_tokens();
+	test_definition_is_here();
 	test_claude_history();
 	test_syntax_tokenize();
 	test_file_index(dir);

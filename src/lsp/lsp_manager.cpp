@@ -8,6 +8,7 @@
 #include "core/ui_kit.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
+#include "features/outline.hpp"
 #include "core/json.hpp"
 #include "lsp/location_panel.hpp"
 #include "lsp/location_peek.hpp"
@@ -922,9 +923,10 @@ void LspManager::show_locations(const Json& result, const std::string& label, bo
 				app_.docs().open_at(l.path, { l.line, l.column }, l.length);
 				return;
 			}
-			app_.status("{} {}.", rows->size(), label);
-			std::string title = label;
-			if (!title.empty()) title[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(title[0])));
+			const std::string title = lsp::locations_title(label, rows->size());
+			std::string lower_title = title;
+			if (!lower_title.empty()) lower_title[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(lower_title[0])));
+			app_.status("{} {}.", rows->size(), lower_title);
 			peek(title, subject, std::move(*rows));
 		});
 	});
@@ -948,7 +950,8 @@ bool LspManager::goto_definition() {
 	DocState* state = current_state();
 	if (!state || !state->client->caps().definition) return false;
 	sync(*state);
-	// already on the definition (Cmd+click on `fn create_commit`): its references instead, as other editors do
+	// as IntelliJ: on a use, one definition opens, several (overloads, implementations) are listed
+	// in the peek sheet; on the declaration itself (Cmd+click on `fn create_commit`): its references
 	const fs::path here = state->doc->path();
 	const TextPos pos = state->doc->cursor();
 	const std::string line_text(state->doc->line(pos.line));
@@ -959,21 +962,15 @@ bool LspManager::goto_definition() {
 				app_.status("definition: {}", error["message"].as_string());
 				return;
 			}
-			const Json& one = result.is_array() ? (result.size() == 1 ? result[0] : Json()) : result;
-			if (one.is_object()) {
-				const bool link = one.has("targetUri");
-				const fs::path target = lsp::uri_to_path((link ? one["targetUri"] : one["uri"]).as_string());
-				const Json& range = link ? one["targetSelectionRange"] : one["range"];
-				const int line = range["start"]["line"].as_int(-1);
-				int from = range["start"]["character"].as_int(), to = range["end"]["character"].as_int();
-				if (!utf8) {
-					from = lsp::utf16_to_byte(line_text, from);
-					to = lsp::utf16_to_byte(line_text, to);
-				}
-				if (line == pos.line && files::same_path(target, here) && pos.column >= from && pos.column <= std::max(to, from + 1)) {
-					if (!references()) app_.status("This is the definition.");
-					return;
-				}
+			if (lsp::definition_is_here(result, here, pos.line, pos.column, line_text, utf8)) {
+				if (!references()) app_.status("This is the definition.");
+				return;
+			}
+			// nothing (a server still indexing, a symbol it does not know): the editor's own guess
+			const bool none = result.is_null() || (result.is_array() && result.size() == 0);
+			if (none) {
+				app_.outline().guess_definition();
+				return;
 			}
 			show_locations(result, "definition", true);
 		});

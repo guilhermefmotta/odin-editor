@@ -286,4 +286,34 @@ std::vector<int> decode_semantic_tokens(const Json& data, const std::vector<std:
 	return out;
 }
 
+bool definition_is_here(const Json& result, const fs::path& here, int line, int column, std::string_view line_text, bool utf8) {
+	auto covers = [&](const Json& l) {
+		if (!l.is_object()) return false;
+		const bool link = l.has("targetUri");
+		if (!link && !l.has("uri")) return false;
+		const Json& range = link ? l["targetSelectionRange"] : l["range"];
+		if (range["start"]["line"].as_int(-1) != line) return false;
+		if (!files::same_path(uri_to_path((link ? l["targetUri"] : l["uri"]).as_string()), here)) return false;
+		int from = range["start"]["character"].as_int(), to = range["end"]["character"].as_int();
+		if (range["end"]["line"].as_int(line) != line) to = static_cast<int>(line_text.size());
+		else if (!utf8) to = utf16_to_byte(line_text, to);
+		if (!utf8) from = utf16_to_byte(line_text, from);
+		return column >= from && column <= std::max(to, from + 1);
+	};
+	if (result.is_array()) {
+		for (const Json& l : result.items()) {
+			if (covers(l)) return true;
+		}
+		return false;
+	}
+	return covers(result);
+}
+
+std::string locations_title(std::string label, size_t count) {
+	if (label.empty()) return label;
+	label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(label[0])));
+	if (count != 1 && label.back() != 's') label += 's';
+	return label;
+}
+
 } // namespace ed::lsp

@@ -52,6 +52,12 @@ private:
 	std::vector<size_t> starts_;
 };
 
+// Mod+click on a declaration itself: the answer to textDocument/definition (Location |
+// Location[] | LocationLink[]) has a place on this line of this file that covers this byte column
+bool definition_is_here(const Json& result, const fs::path& here, int line, int column, std::string_view line_text, bool utf8);
+// the peek sheet's title for a list of places: "definition", 3 -> "Definitions"; "references" -> "References"
+std::string locations_title(std::string label, size_t count);
+
 // {"line","character"} -> line / byte column
 LineColumn position_from_json(const Json& position, const LineSource& lines, bool utf8);
 // semanticTokens data -> (line, from_byte, to_byte, RToken) quadruples for
