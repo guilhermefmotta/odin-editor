@@ -131,9 +131,17 @@ public:
 		std::vector<ci::Card> cards;
 		// an amber line under its words ("no activity for 12m · may be stalled") with Resume / Stop
 		std::string notice;
+		// the notice's buttons, left to right (empty: Resume / Stop, a stall's); its sign ("" ⚠)
+		struct NoticeAction {
+			std::string id, label;
+			bool danger = false;  // red
+			bool primary = false; // filled
+		};
+		std::vector<NoticeAction> actions;
+		std::string notice_icon;
 	};
 	std::function<std::vector<LiveRow>()> live;
-	// a live bubble's notice button: "resume", "stop"
+	// a live bubble's notice button: "resume", "stop" (a stall), or the id of one of its `actions`
 	std::function<void(const std::string& what)> on_stall;
 	// a background task's line clicked: its conversation
 	std::function<void(const std::string& key)> on_open_task;
@@ -287,6 +295,7 @@ private:
 	float live_top_ = 0.0f;
 	std::vector<float> live_heights_;
 	std::vector<std::string> live_keys_; // the tasks the live lines open (Hit::index)
+	std::vector<std::string> notice_ids_; // the notice buttons painted (Hit::index of Action::Stall)
 	// pipeline cards: the ones of the history after their block (by block), their tops this layout
 	std::unordered_map<size_t, std::vector<ci::Card>> cards_at_;
 	std::vector<std::pair<float, ci::Card>> card_tops_;

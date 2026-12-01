@@ -845,6 +845,7 @@ void ClaudeSessions::apply(SessionRecord& r, const claude::HookPayload& p) {
 }
 
 void ClaudeSessions::notify(const std::string& title, const std::string& body, const fs::path& image) {
+	if (const char* quiet = std::getenv("CUSTOM_EDITOR_NO_NOTIFY"); quiet && *quiet) return; // tests
 	const auto argv = claude::notify_argv(title, body, image);
 	run_async([argv] { Process::run(argv, {}); });
 }
@@ -856,7 +857,8 @@ void ClaudeSessions::notify(const std::string& title, const std::string& body, c
 // The status bar counts every running session (one of another project may ask for
 // you); the panel counts the open workspace's.
 void ClaudeSessions::update_status_bar() {
-	int working = 0, waiting = 0, open = 0;
+	int working = 0, waiting = 0, open = 0, paused = 0;
+	int64_t paused_until = 0;
 	int here_open = 0, here_working = 0, here_waiting = 0;
 	auto count = [&](const SessionRecord* r, bool is_working, bool is_waiting) {
 		++open;
@@ -873,6 +875,10 @@ void ClaudeSessions::update_status_bar() {
 		const auto s = v->session().state();
 		// a prompt of a background agent waits even while the main agent works
 		const bool asks = s == claude::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
+		if (v->paused()) {
+			++paused;
+			if (v->resume_at() > 0 && (paused_until == 0 || v->resume_at() < paused_until)) paused_until = v->resume_at();
+		}
 		count(record(v->key()), !asks && (s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting), asks);
 	}
 	for (const Live& l : live_) {
@@ -883,6 +889,8 @@ void ClaudeSessions::update_status_bar() {
 	std::string text;
 	if (waiting) text = std::format("✦ Claude needs you ({})", waiting);
 	else if (working) text = std::format("✦ Claude working{}", working > 1 ? std::format(" ({})", working) : "");
+	else if (paused) text = paused_until > 0 ? std::format("\xE2\x8F\xB8 Claude paused until {}", claude::clock_label(paused_until, now_seconds()))
+										   : std::string("\xE2\x8F\xB8 Claude paused (usage limit)");
 	else if (open) text = "✦ Claude idle";
 	app_.status_bar().set_claude(text);
 	if (summary_ != R_INVALID_ID) {
@@ -1868,6 +1876,15 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 			w.prompts.push_back(std::move(p));
 		}
 		w.stall = v->stalled();
+		if (v->paused()) {
+			w.paused = v->paused_label();
+			std::string quoted = "> " + v->resume_text();
+			for (size_t at = quoted.find('\n'); at != std::string::npos; at = quoted.find('\n', at + 1)) quoted.insert(at + 1, "> ");
+			w.paused_detail = v->resume_at() > 0
+				? std::format("A usage limit stopped it. It resumes by itself at {} and is told:\n\n{}", claude::clock_label(v->resume_at(), now_seconds()), quoted)
+				: std::string("A usage limit stopped it; it does not resume by itself. **Resume now** once the limit has reset.");
+			w.paused_since = v->paused_since();
+		}
 		if (const AgentStatus* st = session_status(v->key()); st && st->state == "waiting") {
 			w.status = st->text;
 			w.status_time = st->time;
@@ -1876,7 +1893,7 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 		for (const auto& g : v->groups()) {
 			if (g.conflicts > 0) w.conflicts.emplace_back(files::generic(g.root), g.conflicts);
 		}
-		if (w.prompts.empty() && w.stall.empty() && w.status.empty() && w.reviews.empty() && w.conflicts.empty()) continue;
+		if (w.prompts.empty() && w.stall.empty() && w.paused.empty() && w.status.empty() && w.reviews.empty() && w.conflicts.empty()) continue;
 		out.push_back(std::move(w));
 	}
 	return out;
@@ -1897,6 +1914,28 @@ void ClaudeSessions::answer_prompt(const std::string& key, size_t block, bool al
 
 void ClaudeSessions::stalled_action(const std::string& key, bool stop) {
 	if (claude::AgentView* v = view_of(key)) stop ? v->stop_stalled() : v->resume_stalled();
+}
+
+void ClaudeSessions::paused_action(const std::string& key, const std::string& action) {
+	claude::AgentView* v = view_of(key);
+	if (!v) return;
+	if (action == "resume") v->resume_after_limit(false);
+	else if (action == "cancel") v->cancel_auto_resume();
+	else if (action == "edit") v->edit_resume_message();
+	activity_changed();
+}
+
+void ClaudeSessions::notify_resumed(const std::string& key) {
+	claude::AgentView* v = view_of(key);
+	const SessionRecord* r = record(key);
+	if (!v) return;
+	const team::Teammate& who = app_.team().who(v->session().agent());
+	const std::string name = r && !r->title.empty() ? r->title : r ? fs::path(r->repo).filename().string() : std::string();
+	const std::string text = std::format("{} resumed after the usage limit", who.name);
+	app_.toast().show_as(app_.team().texture(who.mascot, who.color), Toast::Kind::Info, name.empty() ? text : std::format("{} ({})", text, name), "Open",
+		[this, key] { open_session(key); }, 10.0);
+	app_.status("{}", text);
+	if (!Rwindow_is_active(app_.window())) notify(std::format("{} {}{}", who.emoji, who.name, name.empty() ? "" : " \xC2\xB7 " + name), text, app_.team().mascot_png(who));
 }
 
 bool ClaudeSessions::session_busy(const std::string& key) {

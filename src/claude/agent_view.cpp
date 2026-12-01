@@ -236,6 +236,17 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		// a question from Claude is answered in the chat (its options are buttons there); the
 		// dialog opens from "Other answer..." for a typed one
 	};
+	// a usage limit ended the turn: paused, resumed once it resets
+	session_->on_usage_limit = [this](const UsageLimit& limit) { on_usage_limit(limit); };
+	// the computer slept through the reset: it goes on as it wakes
+	wake_listener_ = power::add_wake_listener([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); !a || !*a || !pause_ || !pause_->resume_at) return;
+		if (power::wall_now() + 0.5 >= static_cast<double>(pause_->resume_at)) resume_after_limit(true);
+		else {
+			arm_limit_timer();
+			update_activity();
+		}
+	});
 	update_header();
 	// a saved session loads its transcript next (load_transcript): one refresh after it, not two
 	post_ui([this, weak = std::weak_ptr<bool>(alive_)] {
@@ -247,6 +258,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 AgentView::~AgentView() {
 	ModalPanel::remove_escape_hook(this);
 	*alive_ = false;
+	if (wake_listener_) power::remove_wake_listener(wake_listener_);
 	if (busy_reported_) power::set_busy(key_, false);
 	if (root_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(root_)) {
 		// dropped while its tab is open (continued in a terminal): the tab goes too
@@ -375,6 +387,9 @@ void AgentView::build() {
 		post_ui([this, alive = std::weak_ptr<bool>(alive_), what] {
 			if (const auto a = alive.lock(); !a || !*a) return;
 			if (what == "stop") stop_stalled();
+			else if (what == "limit:resume") resume_after_limit(false);
+			else if (what == "limit:cancel") cancel_auto_resume();
+			else if (what == "limit:edit") edit_resume_message();
 			else resume_stalled();
 		});
 	};
@@ -924,6 +939,8 @@ void AgentView::send() {
 		// Claude Code queues a message sent mid-turn; say so
 		app_.status("Claude is busy: the message is queued for after this turn.");
 	}
+	// the user takes over from a pause: no resume by itself after this
+	if (pause_) cancel_auto_resume(true);
 	if (!session_->send(text, attachments_)) return;
 	attachments_.clear();
 	attachment_refs_.clear();
@@ -1060,7 +1077,10 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	AgentView* self = b->self;
 	switch (b->what) {
 	case kSend: self->send(); break;
-	case kStop: self->session_->interrupt(); break;
+	case kStop:
+		self->cancel_auto_resume(true);
+		self->session_->interrupt();
+		break;
 	case kMention:
 		// "@" at the end of the message: the list of files opens (the open ones first)
 		self->insert_mention("@");
@@ -1838,6 +1858,7 @@ void AgentView::update_tab_title() {
 }
 
 std::string AgentView::tab_mark() const {
+	if (pause_) return "\xE2\x8F\xB8 "; // ⏸ a usage limit: waits for its reset
 	const Activity& a = session_->conversation().activity();
 	if (a.phase() == Activity::Phase::Permission) return "\xE2\x97\x86 "; // ◆
 	if (a.phase() != Activity::Phase::Idle) return "\xE2\x97\x8F "; // ●
@@ -1919,7 +1940,8 @@ void AgentView::update_activity() {
 	const Activity& a = session_->conversation().activity();
 	const double now = Activity::now();
 	const bool active = a.active();
-	report_busy(active);
+	// paused by a usage limit: nothing keeps the computer awake just to wait for the reset
+	report_busy(active && !pause_);
 	const bool shown = active || !a.tasks().empty() || !a.plan().empty();
 	// what happens now is told in the chat (the teammates' presence bubbles): no bar above the composer
 	set_visible(activity_box_, false);
@@ -3461,6 +3483,40 @@ void AgentView::update_presence(double now) {
 		if (it == live_rows_.end()) it = live_rows_.begin();
 		if (it != live_rows_.end()) it->notice = notice;
 	}
+	// a usage limit: the main bubble says when it goes on, with Resume now / Don't resume / Edit message
+	if (pause_) {
+		auto it = std::find_if(live_rows_.begin(), live_rows_.end(), [](const ChatView::LiveRow& r) { return r.main; });
+		if (it == live_rows_.end()) {
+			ChatView::LiveRow r;
+			const team::Rgb c = color_of(main.color);
+			r.texture = team.texture(main.mascot, main.color);
+			r.name = main.name;
+			r.r = c.r;
+			r.g = c.g;
+			r.b = c.b;
+			r.main = true;
+			live_rows_.insert(live_rows_.begin(), std::move(r));
+			it = live_rows_.begin();
+		}
+		const int64_t wall = static_cast<int64_t>(power::wall_now());
+		const LimitPause& p = *pause_;
+		it->state = L::WaitingYou;
+		it->line = std::format("paused \xC2\xB7 {} hit at {}", describe_kind(p.limit.kind), clock_label(p.since, wall));
+		if (!p.interrupted.empty()) it->line += std::format(" \xC2\xB7 {} task{} interrupted", p.interrupted.size(), p.interrupted.size() == 1 ? "" : "s");
+		it->notice_icon = "\xE2\x8F\xB8"; // ⏸
+		if (p.resume_at > 0)
+			it->notice = std::format("Usage limit reached \xE2\x80\x94 resumes automatically at {} (in {})", clock_label(p.resume_at, wall),
+				until_label(p.resume_at - wall));
+		else if (p.limit.resets_at > 0)
+			it->notice = std::format("Usage limit reached \xE2\x80\x94 resets at {} (in {}) \xC2\xB7 auto-resume off", clock_label(p.limit.resets_at, wall),
+				until_label(p.limit.resets_at - wall));
+		else
+			it->notice = "Usage limit reached \xE2\x80\x94 auto-resume off";
+		it->actions.clear();
+		it->actions.push_back({ "limit:edit", "Edit message", false, false });
+		if (p.resume_at > 0) it->actions.push_back({ "limit:cancel", "Don't resume", true, false });
+		it->actions.push_back({ "limit:resume", "Resume now", false, true });
+	}
 	for (auto& r : live_rows_) r.frame = spin_;
 	if (chat_) chat_->refresh();
 	(void)shown;
@@ -3468,6 +3524,11 @@ void AgentView::update_presence(double now) {
 	if (app_.claude().focus_view() == this) {
 		std::vector<PresenceLine> lines;
 		for (const auto& p : rows) lines.push_back({ p.who->id, p.who->mascot, p.who->color, p.text, static_cast<int>(p.state) });
+		// paused by a usage limit: its row says until when (state 7: paused)
+		if (pause_) {
+			std::erase_if(lines, [&](const PresenceLine& l) { return l.id == main.id; });
+			lines.insert(lines.begin(), { main.id, main.mascot, main.color, paused_label(), 7 });
+		}
 		team.show_presence(lines, spin_);
 	}
 }
@@ -3698,6 +3759,170 @@ void AgentView::stop_stalled() {
 	nudge_timer_.cancel();
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) session_->interrupt();
 	else session_->stop(); // only its background work: the process (and what it runs) ends
+}
+
+// ---------------------------------------------------------------------------
+//  A usage limit: paused, then resumed once it resets (claude/usage_limit)
+// ---------------------------------------------------------------------------
+
+std::string AgentView::activity_summary() const {
+	if (pause_) return paused_label();
+	return session_->conversation().activity().summary();
+}
+
+std::string AgentView::paused_label() const {
+	if (!pause_) return {};
+	const int64_t now = static_cast<int64_t>(power::wall_now());
+	if (pause_->resume_at > 0) return "paused until " + clock_label(pause_->resume_at, now);
+	return "paused \xC2\xB7 " + describe_kind(pause_->limit.kind);
+}
+
+std::string AgentView::resume_text() const {
+	if (!pause_) return {};
+	const std::string& base = pause_->custom.empty() ? app_.config().ai_resume_message : pause_->custom;
+	return resume_message(base, pause_->interrupted, pause_->last_request);
+}
+
+void AgentView::on_usage_limit(const UsageLimit& limit) {
+	const int64_t now = static_cast<int64_t>(power::wall_now());
+	if (pause_) {
+		// the same limit again (the process ended after its result): a better reset, nothing more
+		if (limit.exact && !pause_->limit.exact && limit.resets_at > 0) {
+			pause_->limit.resets_at = limit.resets_at;
+			pause_->limit.exact = true;
+		}
+		update_activity();
+		return;
+	}
+	// a resume that hit the limit again: another attempt (a backoff when the reset is unknown)
+	size_t last_user = static_cast<size_t>(-1);
+	const auto& blocks = session_->conversation().blocks();
+	for (size_t i = blocks.size(); i-- > 0;) {
+		if (blocks[i].kind == Block::Kind::User) {
+			last_user = i;
+			break;
+		}
+	}
+	const bool again = resume_block_ != static_cast<size_t>(-1) && last_user == resume_block_;
+	limit_attempt_ = again ? limit_attempt_ + 1 : 0;
+	if (!again) last_request_ = session_->last_request();
+	constexpr int kMaxAttempts = 8;
+	LimitPause p;
+	p.limit = limit;
+	p.since = now;
+	p.attempt = limit_attempt_;
+	p.interrupted = session_->running_tasks();
+	p.last_request = last_request_;
+	// never by itself when the user stopped it, or turned it off
+	p.auto_resume = app_.config().ai_auto_resume && !session_->stopped_by_user() && limit_attempt_ < kMaxAttempts;
+	if (p.auto_resume) {
+		const uint32_t seed = static_cast<uint32_t>(std::hash<std::string>{}(key_) ^ static_cast<size_t>(now));
+		if (const auto quick = resume_override()) p.resume_at = now + *quick;
+		else p.resume_at = resume_time(limit, now, limit_attempt_, seed);
+	}
+	pause_ = std::move(p);
+	const LimitPause& q = *pause_;
+	std::string note = std::format("\xE2\x8F\xB8 {} reached", describe_kind(limit.kind));
+	if (limit.resets_at > 0) note += " \xC2\xB7 resets " + clock_label(limit.resets_at, now);
+	if (q.resume_at > 0) note += " \xC2\xB7 resumes automatically at " + clock_label(q.resume_at, now);
+	else if (limit_attempt_ >= kMaxAttempts) note += std::format(" \xC2\xB7 still limited after {} resumes: resume it yourself", kMaxAttempts);
+	else note += " \xC2\xB7 auto-resume off";
+	session_->conversation().add_notice(note);
+	arm_limit_timer();
+	// the countdown on the card: once a minute (the resume itself waits on one timer)
+	limit_tick_.start(60.0, true, [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a && pause_) update_activity();
+	});
+	if (chat_) chat_->refresh();
+	update_activity();
+	power::release_idle(); // waiting for the reset keeps nothing awake (other sessions at work still do)
+	update_tab_title();
+	if (host_.changed) host_.changed(key_);
+	if (host_.attention) host_.attention(key_);
+	app_.status("Claude hit its {}: {}", describe_kind(limit.kind), paused_label());
+}
+
+void AgentView::arm_limit_timer() {
+	if (!pause_ || pause_->resume_at <= 0) {
+		limit_timer_.cancel();
+		return;
+	}
+	double wait = static_cast<double>(pause_->resume_at) - power::wall_now();
+	// a timer may not count the time asleep: without wake events, it looks at the wall clock again
+	// every quarter of an hour
+	if (!power::has_wake_events()) wait = std::min(wait, 900.0);
+	limit_timer_.start(std::max(0.25, wait), false, [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); !a || !*a || !pause_ || pause_->resume_at <= 0) return;
+		if (power::wall_now() + 0.5 < static_cast<double>(pause_->resume_at)) {
+			arm_limit_timer();
+			return;
+		}
+		resume_after_limit(true);
+	});
+}
+
+void AgentView::resume_after_limit(bool automatic) {
+	if (!pause_) return;
+	if (automatic && (!pause_->auto_resume || pause_->resume_at <= 0)) return;
+	if (automatic && session_->stopped_by_user()) {
+		// stopped by the user meanwhile: it waits for them
+		pause_->auto_resume = false;
+		pause_->resume_at = 0;
+		limit_timer_.cancel();
+		update_activity();
+		return;
+	}
+	const std::string message = resume_text();
+	pause_.reset();
+	limit_timer_.cancel();
+	limit_tick_.cancel();
+	if (!session_->send(message)) {
+		update_activity();
+		return;
+	}
+	const auto& blocks = session_->conversation().blocks();
+	for (size_t i = blocks.size(); i-- > 0;) {
+		if (blocks[i].kind == Block::Kind::User) {
+			resume_block_ = i;
+			break;
+		}
+	}
+	if (chat_) chat_->scroll_to_bottom();
+	update_activity();
+	update_tab_title();
+	sync_record();
+	if (host_.changed) host_.changed(key_);
+	if (automatic) app_.claude().notify_resumed(key_);
+	else app_.status("Resumed after the usage limit");
+}
+
+void AgentView::cancel_auto_resume(bool quiet) {
+	if (!pause_) return;
+	pause_.reset();
+	limit_timer_.cancel();
+	limit_tick_.cancel();
+	if (!quiet) {
+		session_->conversation().add_notice("Auto-resume cancelled: send a message to go on when the limit has reset");
+		app_.status("Auto-resume cancelled");
+	}
+	if (chat_) chat_->refresh();
+	update_activity();
+	update_tab_title();
+	if (host_.changed) host_.changed(key_);
+}
+
+void AgentView::edit_resume_message() {
+	if (!pause_) return;
+	// the words only: what was in progress (interrupted tasks, the last request) still follows them
+	const std::string current = !pause_->custom.empty() ? pause_->custom
+		: !app_.config().ai_resume_message.empty() ? app_.config().ai_resume_message
+												  : std::string(kResumeMessage);
+	const auto edited = prompt_text(app_.window(), "Message sent on resume",
+		"What Claude is told when the usage limit resets (what was in progress is added after it)", current);
+	if (!edited || !pause_) return;
+	std::string text = trim(*edited);
+	pause_->custom = text.empty() ? std::string() : text;
+	app_.status(text.empty() ? "Resume message: the default one." : "Resume message changed for this session.");
 }
 
 } // namespace ed::claude

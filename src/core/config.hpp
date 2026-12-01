@@ -55,6 +55,10 @@ struct Config {
 	bool ai_keep_awake = true;
 	// [ai] stall_minutes: a session that works with no word from it for that long is said to be stalled (0: never)
 	int ai_stall_minutes = 10;
+	// [ai] auto_resume: a session stopped by a usage limit goes on by itself once the limit resets
+	// (claude/usage_limit); resume_message: what it is told then ("" the default)
+	bool ai_auto_resume = true;
+	std::string ai_resume_message;
 	// [ai.engines.<id>]: an agent that speaks the Agent Client Protocol (engine/acp_engine.hpp)
 	struct AiEngine {
 		std::string id, name, command;

@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <set>
 #include <time.h>
 
 #if defined(__APPLE__)
+#include <IOKit/IOMessage.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
+#include <dispatch/dispatch.h>
 #elif defined(_WIN32)
 #include <windows.h>
 #else
@@ -137,6 +140,14 @@ void set_on_changed(std::function<void()> callback) { state().on_changed = std::
 
 void set_grace(double seconds) { state().keeper.grace = std::max(0.0, seconds); }
 
+void release_idle() {
+	State& s = state();
+	if (!s.keeper.held || !s.busy.empty()) return;
+	s.keeper.held = false;
+	s.keeper.release_at = 0.0;
+	apply(true);
+}
+
 void shutdown() {
 	State& s = state();
 	s.grace_timer.cancel();
@@ -146,6 +157,83 @@ void shutdown() {
 	s.keeper.held = false;
 	s.keeper.release_at = 0.0;
 	system_hold(false);
+}
+
+// ---- waking up ----------------------------------------------------------------------------
+
+namespace {
+
+struct Wake {
+	std::map<int, std::function<void()>> listeners;
+	int next = 1;
+	bool registered = false;
+#if defined(__APPLE__)
+	io_connect_t root = 0;
+	IONotificationPortRef port = nullptr;
+	io_object_t notifier = 0;
+#endif
+};
+
+Wake& wake() {
+	static Wake* w = new Wake();
+	return *w;
+}
+
+[[maybe_unused]] void woke() {
+	// a copy: a listener may remove itself
+	const auto listeners = wake().listeners;
+	for (const auto& [id, callback] : listeners) {
+		if (callback) callback();
+	}
+}
+
+#if defined(__APPLE__)
+void power_callback(void*, io_service_t, natural_t type, void* argument) {
+	switch (type) {
+	case kIOMessageCanSystemSleep:
+	case kIOMessageSystemWillSleep:
+		// never in the way of a sleep
+		IOAllowPowerChange(wake().root, reinterpret_cast<intptr_t>(argument));
+		break;
+	case kIOMessageSystemHasPoweredOn:
+		post_ui([] { woke(); });
+		break;
+	default:
+		break;
+	}
+}
+#endif
+
+void register_wake() {
+	Wake& w = wake();
+	if (w.registered) return;
+	w.registered = true;
+#if defined(__APPLE__)
+	w.root = IORegisterForSystemPower(nullptr, &w.port, &power_callback, &w.notifier);
+	if (w.root == 0) return;
+	IONotificationPortSetDispatchQueue(w.port, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+#endif
+}
+
+} // namespace
+
+int add_wake_listener(std::function<void()> callback) {
+	register_wake();
+	Wake& w = wake();
+	const int id = w.next++;
+	w.listeners[id] = std::move(callback);
+	return id;
+}
+
+void remove_wake_listener(int id) { wake().listeners.erase(id); }
+
+bool has_wake_events() {
+#if defined(__APPLE__)
+	register_wake();
+	return wake().root != 0;
+#else
+	return false;
+#endif
 }
 
 } // namespace ed::power

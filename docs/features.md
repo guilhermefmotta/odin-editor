@@ -191,6 +191,38 @@ The plugin brings:
 Desktop notifications say which teammate finished or needs you (with its mascot on Windows
 and Linux).
 
+**Auto-resume after a usage limit.** When a session hits a limit (the 5-hour or weekly window,
+the Opus limit, out of usage credits, an API rate limit or an overloaded API that Claude Code
+gave up retrying), the editor pauses it and goes on by itself once the limit resets:
+
+- **What it reads.** Claude Code's `rate_limit_event` (`status: "rejected"`, `resetsAt` as a Unix
+  time) when it sends one; else the words of its error ("You've hit your 5-hour limit · resets
+  8:40pm (America/Sao_Paulo)", "resets Dec 3, 9am", "try again in 2h 15m", "retry after 30
+  seconds", the older "usage limit reached|<epoch>"), with the time zone they name. Context and
+  output-length limits are not usage limits. A limit without a known reset waits a backoff
+  (5 min, then 10, 20... up to an hour; an overloaded API a minute, doubling up to 15).
+- **The card.** In the chat: "⏸ Usage limit reached — resumes automatically at 20:40 (in 1h
+  12m)" with **Resume now**, **Don't resume** and **Edit message**. The tab, AI SESSIONS, the TEAM
+  row and the status bar say "paused until 20:40"; "Waiting for you" has it too.
+- **What it remembers.** The session, the background agents and commands that were running, the
+  last request. At the reset (plus 75 s and a little jitter) it sends "The usage limit has
+  reset. Continue exactly where you stopped; check the state of any background work first.",
+  followed by what was in progress. A process still running gets it on stdin; one that ended is
+  started again with `--resume <session>`. Teammates and background agents belong to the same
+  session: the message covers them.
+- **The user decides.** One resume per limit; a resume that hits the limit again is rescheduled
+  (at most 8 times in a row). A session the user stopped (Stop, Esc, Stop on a stall), or one
+  they wrote to meanwhile, is never resumed by itself. `[ai] auto_resume = false` turns it off;
+  `[ai] resume_message` changes the words (Settings › Claude).
+- **Sleep.** One timer per paused session on the wall clock, no polling. A computer asleep at the
+  reset resumes when it wakes (macOS tells the editor; elsewhere the timer looks at the clock at
+  least every 15 minutes). Waiting for a reset does not keep the computer awake.
+- **Routines** run by the background service are resumed the same way (their session, after the
+  reset; "paused until 20:40" as the routine's last result). Kiro and ACP agents are read from
+  the words of their errors.
+- Tests: `CUSTOM_EDITOR_LIMIT_RESUME_SECONDS=N` resumes N seconds after the limit;
+  `tests/fakes/fake_claude_limit.py` is a `claude` that hits one.
+
 ## Kiro and other ACP agents
 
 A session can also run on **Kiro** (`kiro-cli acp`) or on any agent that speaks the

@@ -26,6 +26,15 @@ void set_on_changed(std::function<void()> callback);
 void set_grace(double seconds);
 // releases everything (the app is closing)
 void shutdown();
+// nothing busy: released now, without the grace (a session that only waits, for a usage limit's reset)
+void release_idle();
+
+// The computer woke from sleep (UI thread). macOS: the system says so (IORegisterForSystemPower);
+// elsewhere nobody calls it, and has_wake_events() is false: a wait for a wall-clock time re-arms
+// its timer in chunks instead (a timer may not count the time asleep).
+int add_wake_listener(std::function<void()> callback);
+void remove_wake_listener(int id);
+bool has_wake_events();
 
 // --- the logic without the system calls (tests) --------------------------------------------
 // The decision: hold while something is busy, or until `release_at` once all are done.

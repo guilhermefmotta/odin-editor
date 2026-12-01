@@ -21,6 +21,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <map>
 #include <set>
 #include <string>
@@ -150,8 +151,8 @@ public:
 	void set_agent_status(std::string text, std::string state);
 	// a repository / worktree the session works in becomes a folder of the workspace
 	void keep_group(size_t group);
-	// the sessions list: "working · 2 agents", "needs you", "2 agents running", "" (claude/activity)
-	std::string activity_summary() const { return session_->conversation().activity().summary(); }
+	// the sessions list: "working · 2 agents", "needs you", "2 agents running", "paused until 20:40", ""
+	std::string activity_summary() const;
 	// the main agent works or waits, or an agent / command it started runs
 	bool busy() const { return session_->conversation().activity().active(); }
 	// "Claude: Diagnose Changes": GIT CHANGES' inputs and decisions in <config>/logs/changes-diagnose.txt
@@ -309,6 +310,24 @@ private:
 	Timer nudge_timer_;
 	std::string stall_notice() const;
 	void report_busy(bool busy);
+	// the pause after a usage limit: what was in progress, when it goes on (one timer, on the wall
+	// clock; re-armed on wake)
+	struct LimitPause {
+		UsageLimit limit;
+		int64_t since = 0, resume_at = 0; // resume_at 0: not by itself
+		bool auto_resume = true;
+		int attempt = 0;                      // the resumes in a row that hit the limit again
+		std::vector<std::string> interrupted; // background work running when it was hit
+		std::string last_request, custom;     // custom: the message as the user edited it
+	};
+	std::optional<LimitPause> pause_;
+	Timer limit_timer_, limit_tick_;
+	int wake_listener_ = 0;
+	int limit_attempt_ = 0;
+	size_t resume_block_ = static_cast<size_t>(-1); // the user block of the last automatic / manual resume
+	std::string last_request_; // carried across resumes (the resume message is no request)
+	void on_usage_limit(const UsageLimit& limit);
+	void arm_limit_timer();
 
 public:
 	// a routine's session: an approval it waits for does not bring its tab forward (the inbox has it)
@@ -321,6 +340,20 @@ public:
 	void stop_stalled();
 	// one background task stops (its ✕, its menu; the inbox, tests): key = its tool_use_id or task id
 	void stop_task(const std::string& key);
+	// ---- a usage limit stopped it (claude/usage_limit) ----
+	bool paused() const { return pause_.has_value(); }
+	// "paused until 20:40" ("paused · usage limit" when it does not go on by itself); "" not paused
+	std::string paused_label() const;
+	// when it goes on by itself (Unix seconds), 0 never
+	int64_t resume_at() const { return pause_ ? pause_->resume_at : 0; }
+	int64_t paused_since() const { return pause_ ? pause_->since : 0; }
+	// the pause card's buttons (the inbox's, EDITOR_RUN limit:*): go on now; no automatic resume
+	// (the card goes); the message it will be told
+	void resume_after_limit(bool automatic);
+	void cancel_auto_resume(bool quiet = false);
+	void edit_resume_message();
+	// what it will be told when it goes on
+	std::string resume_text() const;
 	// the changes drawer (badges, Mod+Alt+K): open / close it; a click on the chat closes it
 	void toggle_changes();
 	void expand_changes() {

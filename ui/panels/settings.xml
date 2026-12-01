@@ -152,6 +152,11 @@
 					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
 					<SpinBox Name="set.claude.stall" Width="90"/>
 				</HBox>
+				<Checkbox Style="Switch" Name="set.claude.resume">Resume a session by itself when its usage limit resets</Checkbox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Message sent on resume</Label>
+					<TextInput Name="set.claude.resumemsg" Placeholder="The usage limit has reset. Continue exactly where you stopped; check the state of any background work first." Slot.Fill="1"/>
+				</HBox>
 				<Label Class="section">APPROVAL RULES</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">Prompts the editor answers by itself ("Always allow…" on a prompt adds a rule). git reset --hard, push --force and the like always ask.</Label>
 				<ListView Name="set.rules" Height="120"/>

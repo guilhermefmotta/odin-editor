@@ -127,6 +127,8 @@ bool SettingsModal::build() {
 	bind_check("set.claude.panel", kClaudePanel);
 	bind_check("set.claude.awake", kKeepAwake);
 	bind_spin("set.claude.stall", kStallMinutes, 0, 120, 1, 0);
+	bind_check("set.claude.resume", kAutoResume);
+	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
 	bind_button("set.claude.install", kClaudeInstall);
 	bind_button("set.claude.uninstall", kClaudeUninstall);
 	bind_button("set.panel.add", kPanelAdd);
@@ -231,6 +233,8 @@ void SettingsModal::fill() {
 	Rcheckbox_set_checked(find("set.claude.panel"), c.claude_integration_panel);
 	Rcheckbox_set_checked(find("set.claude.awake"), c.ai_keep_awake);
 	Rspin_box_set_value(find("set.claude.stall"), c.ai_stall_minutes);
+	Rcheckbox_set_checked(find("set.claude.resume"), c.ai_auto_resume);
+	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
 	// the themes: every named one (Obsidian Glass and Raven's looks)
 	Rlist_view_clear_items(themes_);
 	theme_names_.clear();
@@ -550,6 +554,10 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		c.ai_stall_minutes = static_cast<int>(std::lround(number));
 		write("ai", "stall_minutes", std::to_string(c.ai_stall_minutes));
 		break;
+	case kAutoResume:
+		c.ai_auto_resume = checked != 0;
+		write("ai", "auto_resume", toml_edit::boolean(c.ai_auto_resume));
+		break;
 	case kClaudeInstall:
 		app_.commands().run("claude.integration.install");
 		refresh_integration();
@@ -639,6 +647,16 @@ void SettingsModal::on_theme(Rid, int index, void* user_data) {
 void SettingsModal::on_panel(Rid, int index, void* user_data) {
 	auto* self = static_cast<SettingsModal*>(user_data);
 	if (!self->filling_ && index >= 0) self->show_panel(index);
+}
+
+void SettingsModal::on_resume_committed(Rid, const char* text, void* user_data) {
+	auto* self = static_cast<SettingsModal*>(user_data);
+	if (self->filling_) return;
+	std::string value = text ? text : "";
+	while (!value.empty() && (value.back() == ' ' || value.back() == '\n')) value.pop_back();
+	self->app_.config().ai_resume_message = value;
+	self->write("ai", "resume_message", toml_edit::quote(value));
+	self->app_.status(value.empty() ? "Resume message: the default one." : "Resume message saved.");
 }
 
 void SettingsModal::on_font_committed(Rid, const char* text, void* user_data) {

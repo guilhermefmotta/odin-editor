@@ -9,7 +9,7 @@ namespace ed::inbox {
 int rank(const std::string& kind) {
 	if (kind == "approval" || kind == "permission" || kind == "question") return 0;
 	if (kind == "draft") return 1;
-	if (kind == "stalled" || kind == "conflict" || kind == "pipeline") return 2;
+	if (kind == "stalled" || kind == "conflict" || kind == "pipeline" || kind == "paused") return 2;
 	if (kind == "waiting" || kind == "review") return 3;
 	return 4; // result
 }
@@ -20,6 +20,7 @@ std::string kind_label(const std::string& kind) {
 	if (kind == "question") return "question";
 	if (kind == "draft") return "draft";
 	if (kind == "stalled") return "stalled";
+	if (kind == "paused") return "paused";
 	if (kind == "conflict") return "conflicts";
 	if (kind == "pipeline") return "pipeline";
 	if (kind == "waiting") return "waiting";

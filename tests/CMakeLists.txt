@@ -243,3 +243,23 @@ if(MSVC)
 	target_compile_options(editor_mr_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_mr COMMAND editor_mr_tests)
+
+# Auto-resume after a usage limit: the reset read from Claude Code's words and events, when to
+# resume, and a fake `claude` that hits the limit (tests/fakes/fake_claude_limit.py) (claude/usage_limit)
+add_executable(editor_usage_limit_tests
+	unit_usage_limit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp)
+target_include_directories(editor_usage_limit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_usage_limit_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
+find_package(Threads REQUIRED)
+target_link_libraries(editor_usage_limit_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_usage_limit_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_usage_limit_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_usage_limit COMMAND editor_usage_limit_tests)
+set_tests_properties(unit_usage_limit PROPERTIES TIMEOUT 120)

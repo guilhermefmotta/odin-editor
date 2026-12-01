@@ -1383,6 +1383,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	clamp_scroll();
 	hits_.clear();
 	live_keys_.clear();
+	notice_ids_.clear();
 
 	Rgba text, dim, bg, accent, panel;
 	Rwidget_get_color(widget_, R_COLOR_TEXT, &text.r, &text.g, &text.b, &text.a);
@@ -1901,11 +1902,14 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
 				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
 				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
-				static const char* const kStallButtons[] = { "Resume", "Stop" };
+				// the notice's buttons: its own, else a stall's Resume / Stop
+				std::vector<LiveRow::NoticeAction> buttons = r.actions;
+				if (buttons.empty()) buttons = { { "resume", "Resume", false, false }, { "stop", "Stop", true, false } };
+				const std::string notice_text = (r.notice_icon.empty() ? std::string("\xE2\x9A\xA0") : r.notice_icon) + "  " + r.notice;
 				if (!r.notice.empty()) {
 					float bw = 0.0f;
-					for (const char* b : kStallButtons) bw += advance(ui_font_, fs, b) + 14.0f + 6.0f;
-					w = std::max(w, advance(ui_font_, fs, "\xE2\x9A\xA0  " + r.notice) + bw + 2.0f * kLivePad + 16.0f);
+					for (const auto& b : buttons) bw += advance(ui_font_, fs, b.label) + 14.0f + 6.0f;
+					w = std::max(w, advance(ui_font_, fs, notice_text) + bw + 2.0f * kLivePad + 16.0f);
 				}
 				const float room_w = std::max(120.0f, width - kPadX - column_x() - 8.0f);
 				// a pipeline card inside: the width it was measured at
@@ -1949,19 +1953,22 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					// stalled (or asleep): what it seems, and what to do about it
 					const float ny = sy + 2.0f;
 					float bx = x + w - kLivePad;
-					for (int i = 1; i >= 0; --i) {
-						const float bw = advance(ui_font_, fs, kStallButtons[i]) + 14.0f;
+					for (size_t i = buttons.size(); i-- > 0;) {
+						const auto& b = buttons[i];
+						const float bw = advance(ui_font_, fs, b.label) + 14.0f;
 						bx -= bw;
-						const Rgba bc = i == 1 ? kRed : kAmber;
-						Rdraw_rect(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, bc.r, bc.g, bc.b, 0.16f);
+						const Rgba bc = b.danger ? kRed : kAmber;
+						Rdraw_rect(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, bc.r, bc.g, bc.b, b.primary ? 0.85f : 0.16f);
 						Rdraw_rect_outline(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, 1.0f, bc.r, bc.g, bc.b, 0.45f);
-						draw(ui_font_, fs, bx + 7.0f, ny, kStallButtons[i], bc);
-						if (!conversation_->blocks().empty())
-							hits_.push_back({ bx, ny - 1.0f, bw, plan_line, conversation_->size() - 1, Action::Stall, i });
+						draw(ui_font_, fs, bx + 7.0f, ny, b.label, b.primary ? Rgba{ 1.0f, 1.0f, 1.0f, 1.0f } : bc);
+						if (!conversation_->blocks().empty()) {
+							notice_ids_.push_back(b.id);
+							hits_.push_back({ bx, ny - 1.0f, bw, plan_line, conversation_->size() - 1, Action::Stall, static_cast<int>(notice_ids_.size() - 1) });
+						}
 						bx -= 6.0f;
 					}
 					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
-					draw(ui_font_, fs, x + kLivePad + 2.0f, ny, ellipsize_end("\xE2\x9A\xA0  " + r.notice, bx - x - kLivePad - 6.0f, measure), kAmber);
+					draw(ui_font_, fs, x + kLivePad + 2.0f, ny, ellipsize_end(notice_text, bx - x - kLivePad - 6.0f, measure), kAmber);
 					sy += plan_line + 6.0f;
 				}
 				static const char* const kSpin[] = { "\xE2\x97\x90", "\xE2\x97\x93", "\xE2\x97\x91", "\xE2\x97\x92" }; // ◐◓◑◒
@@ -2088,7 +2095,7 @@ bool ChatView::handle(const REvent& event) {
 				break;
 			}
 			case Action::Stall:
-				if (on_stall) on_stall(h->index == 1 ? "stop" : "resume");
+				if (on_stall && h->index >= 0 && static_cast<size_t>(h->index) < notice_ids_.size()) on_stall(notice_ids_[static_cast<size_t>(h->index)]);
 				break;
 			case Action::StopTask: {
 				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_stop_task) {

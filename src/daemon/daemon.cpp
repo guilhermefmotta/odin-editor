@@ -3,6 +3,8 @@
 #include "claude/agent_protocol.hpp"
 #include "claude/approval_rules.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/usage_limit.hpp"
+#include "core/config.hpp"
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
@@ -33,6 +35,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <vector>
@@ -382,6 +385,9 @@ private:
 	struct Pending {
 		std::string key, trigger, dir, dedupe;
 		std::map<std::string, std::string> vars;
+		// a run a usage limit stopped, going on: its Claude session resumed, told this
+		std::string resume_id, resume_text;
+		int limit_attempt = 0;
 	};
 	struct State {
 		std::string result;
@@ -397,6 +403,8 @@ private:
 		std::string buffer, claude_id, said, tail;
 		bool failed = false, finished = false;
 		uint64_t timeout = 0;
+		claude::LimitWatch limits;               // a usage limit that ended it (claude/usage_limit)
+		std::optional<claude::UsageLimit> limit;
 		std::set<std::string> cards; // its permission cards still open
 	};
 	struct Card {
@@ -435,6 +443,8 @@ private:
 	void on_line(const std::string& run_id, const std::string& line);
 	void finish(const std::string& run_id);
 	void permission(Run& run, const Json& line);
+	// a run a usage limit stopped: resumed (its session) after the reset; false when it is not
+	bool resume_after_limit(const Run& run);
 
 	// the inbox
 	void deliver(inbox::Item item, bool notify);
@@ -948,7 +958,7 @@ void Service::start(Pending p) {
 		return;
 	}
 	const std::string agents_path = agents.empty() ? std::string() : files::generic(agents_file());
-	const std::vector<std::string> argv = claude::agent_argv({}, {}, "default", agents_path, run->agent);
+	const std::vector<std::string> argv = claude::agent_argv(p.resume_id, {}, "default", agents_path, run->agent);
 	std::vector<std::string> env = { std::string(ipc::kEndpointEnv) + "=" + endpoint_, std::string(ipc::kSessionEnv) + "=" + run->id };
 	const std::string id = run->id;
 	run->process = Process::spawn(argv, fs::path(p.dir),
@@ -966,6 +976,7 @@ void Service::start(Pending p) {
 			loop_.post([this, id, code] {
 				const auto it = runs_.find(id);
 				if (it == runs_.end()) return;
+				if (!it->second->finished && !it->second->limit) it->second->limit = it->second->limits.exited();
 				if (!it->second->finished) {
 					it->second->failed = true;
 					if (it->second->said.empty())
@@ -981,7 +992,7 @@ void Service::start(Pending p) {
 		pump();
 		return;
 	}
-	run->process->write(claude::user_message_line(prompt));
+	run->process->write(claude::user_message_line(p.resume_id.empty() ? prompt : p.resume_text));
 	run->timeout = loop_.after(kRunTimeout, [this, id] {
 		const auto it = runs_.find(id);
 		if (it == runs_.end()) return;
@@ -1021,6 +1032,7 @@ void Service::on_line(const std::string& run_id, const std::string& line) {
 		return;
 	}
 	const std::string type = (*j)["type"].as_string();
+	if (auto l = run.limits.line(*j, now_seconds(), claude::system_zone_offset())) run.limit = std::move(l);
 	if (type == "system" && (*j)["subtype"].as_string() == "init") {
 		run.claude_id = (*j)["session_id"].as_string();
 	} else if (type == "control_request") {
@@ -1101,6 +1113,11 @@ void Service::finish(const std::string& run_id) {
 	const std::string key = run->p.key;
 	if (const auto r = running_.find(key); r != running_.end() && r->second == run_id) running_.erase(r);
 	awake_.set(!runs_.empty());
+	// a usage limit stopped it: no result yet, it goes on after the reset
+	if (run->limit && resume_after_limit(*run)) {
+		pump();
+		return;
+	}
 	const Routine* r = find(key);
 	const std::string name = r ? r->name : run->routine_name;
 	const bool draft = run->draft && !run->failed;
@@ -1135,6 +1152,39 @@ void Service::finish(const std::string& run_id) {
 	deliver(std::move(item), true);
 	set_result(key, run->failed ? "failed" : draft ? "draft ready" : "done", run_id);
 	pump();
+}
+
+bool Service::resume_after_limit(const Run& run) {
+	constexpr int kMaxAttempts = 8;
+	if (!run.limit || run.claude_id.empty() || run.p.limit_attempt >= kMaxAttempts) return false;
+	Config config;
+	config.load_file(Config::user_file());
+	if (!config.ai_auto_resume) return false;
+	const claude::UsageLimit& limit = *run.limit;
+	const int64_t now = now_seconds();
+	int64_t at = claude::resume_time(limit, now, run.p.limit_attempt, static_cast<uint32_t>(std::hash<std::string>{}(run.id)));
+	if (const auto quick = claude::resume_override()) at = now + *quick;
+	Pending next = run.p;
+	next.resume_id = run.claude_id;
+	next.limit_attempt = run.p.limit_attempt + 1;
+	const Routine* r = find(run.p.key);
+	next.resume_text = claude::resume_message(config.ai_resume_message, {}, r ? routines::expand(r->prompt, run.p.vars) : run.routine_name);
+	const std::string key = run.p.key;
+	set_result(key, std::format("paused until {} ({})", claude::clock_label(at, now), claude::describe_kind(limit.kind)), run.id);
+	log(std::format("{}: {} hit; resumes at {}", run.routine_name, claude::describe_kind(limit.kind), claude::clock_label(at, now)));
+	// the loop's timers are on the wall clock: a sleep through the reset resumes on waking
+	loop_.after(static_cast<double>(std::max<int64_t>(1, at - now)), [this, next = std::move(next)]() mutable {
+		if (running_.count(next.key)) {
+			set_result(next.key, "resume skipped: running");
+			return;
+		}
+		if (settings_.paused) {
+			set_result(next.key, "resume skipped: paused");
+			return;
+		}
+		start(std::move(next));
+	});
+	return true;
 }
 
 // ---------------------------------------------------------------------------

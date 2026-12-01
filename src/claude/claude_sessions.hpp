@@ -211,6 +211,9 @@ public:
 		};
 		std::vector<Prompt> prompts;   // permissions / questions not answered yet
 		std::string stall;             // "no activity for 12m · may be stalled"
+		std::string paused;            // a usage limit: "paused until 20:40"
+		std::string paused_detail;     // what it hit, when it goes on
+		int64_t paused_since = 0;
 		std::string status;            // its set_status(waiting) text
 		int64_t status_time = 0;
 		std::vector<ReviewMark> reviews;
@@ -220,6 +223,11 @@ public:
 	// a prompt answered from the inbox; a stalled session resumed / stopped
 	void answer_prompt(const std::string& key, size_t block, bool allow);
 	void stalled_action(const std::string& key, bool stop);
+	// a session paused by a usage limit: "resume" now, "cancel" its automatic resume
+	void paused_action(const std::string& key, const std::string& action);
+	// it went on by itself after a usage limit: a toast with its teammate's mascot, a desktop
+	// notification when the editor is not in front
+	void notify_resumed(const std::string& key);
 
 	// ---- routines (routines/): a session started in the background ----
 	struct Background {

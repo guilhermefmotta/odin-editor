@@ -36,7 +36,7 @@ private:
 	enum Field {
 		kTab2, kTab4, kTab8, kTab, kIndent, kNumbers, kWrap, kFormat, kTrim, kNewline,
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
-		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kRuleRemove,
+		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
 	};
 	struct Binding {
@@ -79,6 +79,7 @@ private:
 	static void on_theme(Rid list, int index, void* user_data);
 	static void on_panel(Rid list, int index, void* user_data);
 	static void on_font_committed(Rid input, const char* text, void* user_data);
+	static void on_resume_committed(Rid input, const char* text, void* user_data);
 
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> modal_;
