@@ -262,3 +262,24 @@ if(MSVC)
 endif()
 add_test(NAME unit_remote COMMAND editor_remote_tests)
 set_tests_properties(unit_remote PROPERTIES TIMEOUT 180)
+
+# Remote development, phase 2 (docs/remote.md): git, glab, Claude Code (stream-json, the editor's MCP
+# tools forwarded back over the connection) and AI CHANGES on a remote, through the same local
+# transport as unit_remote, with fake claude / glab (tests/fakes) on the remote's PATH
+add_executable(editor_remote_tools_tests
+	unit_remote_tools.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp)
+target_include_directories(editor_remote_tools_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_tools_tests)
+target_link_libraries(editor_remote_tools_tests PRIVATE raven::raven)
+add_dependencies(editor_remote_tools_tests custom_editor_server)
+target_compile_definitions(editor_remote_tools_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_tools_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_tools COMMAND editor_remote_tools_tests)
+set_tests_properties(unit_remote_tools PROPERTIES TIMEOUT 180)
