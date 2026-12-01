@@ -706,8 +706,15 @@ int run_server() {
 	sigset_t none;
 	sigemptyset(&none);
 	sigprocmask(SIG_SETMASK, &none, nullptr);
-	std::signal(SIGTERM, SIG_DFL);
-	std::signal(SIGHUP, SIG_DFL);
+	// SIGTERM / SIGHUP (the transport ended: ssh's session hung up, the editor quit) end the
+	// protocol loop instead of the process: stop_all() then ends what was started here (programs,
+	// in process groups of their own, would otherwise outlive the server)
+	struct sigaction ending {};
+	ending.sa_handler = [](int) { ::close(0); }; // the read loop sees the end (async-signal-safe)
+	sigemptyset(&ending.sa_mask);
+	ending.sa_flags = 0;
+	sigaction(SIGTERM, &ending, nullptr);
+	sigaction(SIGHUP, &ending, nullptr);
 	std::signal(SIGINT, SIG_DFL);
 	std::signal(SIGPIPE, SIG_IGN); // a client gone: writes fail instead of killing the server
 	// the protocol gets a descriptor of its own; fd 1 becomes stderr, so a stray printf (ours or a
