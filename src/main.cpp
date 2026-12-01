@@ -6,6 +6,7 @@
 #include "daemon/daemon_model.hpp"
 #include "mcp/mcp_server.hpp"
 #include "remote/protocol.hpp"
+#include "remote/host_routines.hpp"
 #include "remote/server.hpp"
 
 #include <cstdio>
@@ -25,7 +26,10 @@ int main(int argc, char** argv) {
 	std::vector<char*> rest = { argv[0] };
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--mcp") == 0) return ed::mcp::run_stdio();
-		if (std::strcmp(argv[i], "--remote-server") == 0) return ed::remote::run_server();
+		if (std::strcmp(argv[i], "--remote-server") == 0) {
+			ed::remote::install_host_routines(); // daemon/*: the routines service of this host
+			return ed::remote::run_server_args(argc, argv);
+		}
 		if (std::strcmp(argv[i], "--version") == 0) {
 			std::printf("custom_editor %s (remote protocol %d)\n", ed::remote::version(), ed::remote::kProtocolVersion);
 			return 0;

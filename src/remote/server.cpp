@@ -14,10 +14,14 @@
 #include "workspace/file_index.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <random>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <deque>
+#include <format>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -33,6 +37,12 @@
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
@@ -129,40 +139,220 @@ struct Stream {
 	}
 };
 
+// ---------------------------------------------------------------------------
+//  A persistent server (docs/remote.md, "Persistent terminals"): `--remote-server --persist=N`
+//  relays its stdio to a per-user server process (`--mux=<socket>`) that outlives the transport.
+//  Its terminals (proc/spawn with persist) are kept N minutes when the client goes away, their
+//  output in a ring; proc/attach takes one again with what it printed since.
+// ---------------------------------------------------------------------------
+
+class Server;
+
+std::atomic<DaemonHandler>& daemon_handler() {
+	static std::atomic<DaemonHandler> handler{ nullptr };
+	return handler;
+}
+
+struct PersistentPty {
+	static constexpr size_t kRing = 256u << 10; // the scrollback kept for a reattach
+	std::string session;
+	std::string command, cwd;
+	int64_t started = 0; // seconds since the epoch
+	std::unique_ptr<Pty> pty;
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::string ring;      // the last kRing bytes of output
+	uint64_t produced = 0; // every byte of output since it started
+	// the client it talks to; none: detached (its output only kept)
+	Server* owner = nullptr;
+	std::function<void(const Json&, std::string_view)> send;
+	uint64_t stream = 0;
+	int64_t credit = 0;
+	bool quit = false, exited = false;
+	std::chrono::steady_clock::time_point detached_at = std::chrono::steady_clock::now();
+	std::deque<std::string> input;
+	std::thread reader, writer;
+
+	bool attached() const { return owner != nullptr; }
+	void keep(std::string_view data) {
+		ring.append(data);
+		if (ring.size() > kRing) ring.erase(0, ring.size() - kRing);
+		produced += data.size();
+	}
+	void stop() {
+		{
+			std::lock_guard lock(mutex);
+			quit = true;
+		}
+		cv.notify_all();
+		if (pty) pty->hang_up();
+	}
+	~PersistentPty() {
+		stop();
+		for (std::thread* t : { &reader, &writer }) {
+			if (!t->joinable()) continue;
+			if (t->get_id() == std::this_thread::get_id()) t->detach();
+			else t->join();
+		}
+	}
+};
+
+// what a persistent server process shares between its clients
+struct Mux {
+	int keep_minutes = 0; // > 0: this process is the persistent server
+	std::mutex mutex;
+	std::map<std::string, std::shared_ptr<PersistentPty>> sessions;
+	std::atomic<int> clients{ 0 };
+	std::atomic<bool> stop{ false };
+
+	std::shared_ptr<PersistentPty> find(const std::string& id) {
+		std::lock_guard lock(mutex);
+		auto it = sessions.find(id);
+		return it == sessions.end() ? nullptr : it->second;
+	}
+	void forget(const std::string& id) {
+		std::shared_ptr<PersistentPty> gone;
+		std::lock_guard lock(mutex);
+		if (auto it = sessions.find(id); it != sessions.end()) {
+			gone = std::move(it->second);
+			sessions.erase(it);
+		}
+	}
+	// detached sessions older than the keep time: their programs are hung up
+	void expire() {
+		std::vector<std::shared_ptr<PersistentPty>> gone;
+		const auto limit = std::chrono::minutes(keep_minutes);
+		const auto now = std::chrono::steady_clock::now();
+		{
+			std::lock_guard lock(mutex);
+			for (auto it = sessions.begin(); it != sessions.end();) {
+				bool old = false;
+				{
+					std::lock_guard pty_lock(it->second->mutex);
+					old = !it->second->attached() && now - it->second->detached_at > limit;
+				}
+				if (old) {
+					gone.push_back(std::move(it->second));
+					it = sessions.erase(it);
+				} else {
+					++it;
+				}
+			}
+		}
+		for (auto& g : gone) g->stop();
+	}
+	bool idle() {
+		std::lock_guard lock(mutex);
+		return clients == 0 && sessions.empty();
+	}
+};
+
+Mux& mux() {
+	static auto* m = new Mux; // never destroyed: client threads may outlive main's return
+	return *m;
+}
+
+std::string random_id() {
+	std::random_device rd;
+	std::mt19937_64 gen((static_cast<uint64_t>(rd()) << 32) ^ rd() ^ static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
+	return std::format("{:016x}", gen());
+}
+
+// The editor bridge (docs/remote.md, "Editor bridge"): one IPC endpoint per server process whose
+// requests go to the editor over the connection (ipc/call) and whose answers come back
+// (ipc/reply). A persistent server has several clients over time: the one attached last answers.
+class BridgeHub {
+public:
+	using Forward = std::function<void(const Json& request, ipc::Server::Reply reply)>;
+	// the endpoint ("" when it cannot listen)
+	std::string attach(Server* server, Forward forward) {
+		std::lock_guard lock(mutex_);
+		if (!started_) {
+			started_ = true;
+			std::string error;
+			const std::string endpoint = ipc::endpoint_for_this_process();
+			std::error_code ec;
+			fs::create_directories(fs::path(endpoint).parent_path(), ec);
+			if (server_.start(endpoint, [this](const Json& request, ipc::Server::Reply reply) { route(request, std::move(reply)); }, error)) {
+				endpoint_ = endpoint;
+#ifdef _WIN32
+				_putenv_s(ipc::kEndpointEnv, endpoint.c_str());
+#else
+				::setenv(ipc::kEndpointEnv, endpoint.c_str(), 1);
+#endif
+			} else {
+				std::fprintf(stderr, "custom_editor --remote-server: no editor bridge (%s)\n", error.c_str());
+			}
+		}
+		clients_.emplace_back(server, std::move(forward));
+		// the host's routines service finds "the editor" there (daemon/daemon_client's editor_call):
+		// what it produces reaches this editor through the bridge while one is connected
+		if (!endpoint_.empty()) {
+			std::error_code ec;
+			fs::create_directories(ipc::current_file().parent_path(), ec);
+			files::write(ipc::current_file(), Json::object({ { "pid", static_cast<double>(current_pid()) }, { "endpoint", endpoint_ }, { "remote", true } }).dump());
+		}
+		return endpoint_;
+	}
+	void detach(Server* server) {
+		std::lock_guard lock(mutex_);
+		std::erase_if(clients_, [&](const auto& c) { return c.first == server; });
+		if (clients_.empty() && !endpoint_.empty()) {
+			// no editor connected: the service keeps what it produces in the host's inbox.json
+			std::string text;
+			if (files::read(ipc::current_file(), text))
+				if (const auto j = Json::parse(text); j && (*j)["endpoint"].as_string() == endpoint_) {
+					std::error_code ec;
+					fs::remove(ipc::current_file(), ec);
+				}
+		}
+	}
+
+private:
+	void route(const Json& request, ipc::Server::Reply reply) {
+		std::lock_guard lock(mutex_);
+		if (clients_.empty()) return reply(Json::object({ { "error", "no editor is connected to this host" } }));
+		clients_.back().second(request, std::move(reply));
+	}
+	std::mutex mutex_;
+	bool started_ = false;
+	ipc::Server server_;
+	std::string endpoint_;
+	std::vector<std::pair<Server*, Forward>> clients_;
+};
+
+BridgeHub& bridge_hub() {
+	static auto* hub = new BridgeHub;
+	return *hub;
+}
+
 class Server {
 public:
 	explicit Server(WriteFn write) : write_(std::move(write)) {}
 	~Server() {
-		bridge_.stop();
+		if (bridged_) bridge_hub().detach(this);
 		stop_all();
+		// calls of helpers that wait for this client: answered (it is gone)
+		std::map<uint64_t, ipc::Server::Reply> calls;
+		{
+			std::lock_guard lock(mutex_);
+			calls.swap(calls_);
+		}
+		for (auto& [id, reply] : calls)
+			if (reply) reply(Json::object({ { "error", "the editor went away" } }));
 	}
 
-	// The editor bridge (docs/remote.md, "Editor bridge"): an IPC endpoint on this machine whose
-	// requests go to the editor over the connection (ipc/call) and whose answers come back
-	// (ipc/reply). Its endpoint is CUSTOM_EDITOR_IPC of every process started here, so the MCP
-	// server a Claude on this machine starts reaches the editor the user looks at.
+	// the editor bridge: requests of helpers on this machine forwarded to this client
 	void start_bridge() {
-		std::string error;
-		const std::string endpoint = ipc::endpoint_for_this_process();
-		std::error_code ec;
-		fs::create_directories(fs::path(endpoint).parent_path(), ec);
-		if (!bridge_.start(endpoint, [this](const Json& request, ipc::Server::Reply reply) {
-				const uint64_t call = ++next_call_;
-				{
-					std::lock_guard lock(mutex_);
-					calls_[call] = std::move(reply);
-				}
-				notify("ipc/call", Json::object({ { "call", static_cast<double>(call) }, { "message", request } })); // not "request": that names a progress
-			}, error)) {
-			std::fprintf(stderr, "custom_editor --remote-server: no editor bridge (%s)\n", error.c_str());
-			return;
-		}
-		bridge_endpoint_ = endpoint;
-#ifdef _WIN32
-		_putenv_s(ipc::kEndpointEnv, endpoint.c_str());
-#else
-		::setenv(ipc::kEndpointEnv, endpoint.c_str(), 1);
-#endif
+		bridged_ = true;
+		bridge_endpoint_ = bridge_hub().attach(this, [this](const Json& request, ipc::Server::Reply reply) {
+			const uint64_t call = ++next_call_;
+			{
+				std::lock_guard lock(mutex_);
+				calls_[call] = std::move(reply);
+			}
+			notify("ipc/call", Json::object({ { "call", static_cast<double>(call) }, { "message", request } })); // not "request": that names a progress
+		});
 	}
 
 	bool exiting() const { return exit_; }
@@ -179,8 +369,11 @@ public:
 			return;
 		}
 		if (method == "initialize") return initialize(id, params);
+		if (method == "ping") return reply(id, Json::object()); // the latency indicator: answered at once
 		if (method == "shutdown") {
 			reply(id, Json::object());
+			// {"server": true}: a persistent server ends too, with the terminals it keeps
+			if (params["server"].as_bool() && mux().keep_minutes > 0) mux().stop = true;
 			exit_ = true;
 			return;
 		}
@@ -197,7 +390,7 @@ public:
 			cancels_.erase(id);
 		};
 		// what may take long has its own lane: a search never holds up a stat
-		if (method == "search/text" || method == "fs/index" || method == "proc/exec") long_pool_.post(std::move(task));
+		if (method == "search/text" || method == "fs/index" || method == "proc/exec" || method.starts_with("daemon/")) long_pool_.post(std::move(task));
 		else pool_.post(std::move(task));
 	}
 
@@ -216,6 +409,20 @@ public:
 		for (auto& [id, s] : streams) s->stop();
 		streams.clear();
 		watches.clear();
+		// the persistent terminals stay, detached: another client attaches them again
+		std::unordered_map<uint64_t, std::shared_ptr<PersistentPty>> kept;
+		{
+			std::lock_guard lock(mutex_);
+			kept.swap(persistent_);
+		}
+		for (auto& [id, p] : kept) {
+			std::lock_guard lock(p->mutex);
+			if (p->owner != this) continue;
+			p->owner = nullptr;
+			p->send = nullptr;
+			p->detached_at = std::chrono::steady_clock::now();
+			p->cv.notify_all();
+		}
 	}
 
 private:
@@ -241,7 +448,8 @@ private:
 					  { "arch", dash == std::string::npos ? std::string() : platform.substr(dash + 1) },
 					  { "home", files::generic(files::home()) }, { "user", user_name() }, { "hostname", host_name() },
 					  { "pid", static_cast<double>(current_pid()) }, { "exe", files::generic(files::executable_path()) },
-					  { "ipc", bridge_endpoint_ } }));
+					  { "ipc", bridge_endpoint_ }, { "persist", mux().keep_minutes > 0 }, { "keep_minutes", mux().keep_minutes },
+					  { "exe_size", static_cast<double>(exe_size()) } }));
 	}
 
 	void dispatch(double id, const std::string& method, const Json& p, const std::string& body, const std::atomic<bool>& cancelled) {
@@ -314,7 +522,19 @@ private:
 		if (method == "fs/index") return index(id, p, cancelled);
 		if (method == "search/text") return search(id, p, cancelled);
 		if (method == "proc/exec") return exec(id, p, body, cancelled);
-		if (method == "proc/spawn") return spawn(id, p);
+		if (method == "proc/spawn") {
+			if (p["persist"].as_bool() && p["pty"].is_object() && mux().keep_minutes > 0) return spawn_persistent(id, p);
+			return spawn(id, p);
+		}
+		if (method == "proc/attach") return attach(id, p);
+		if (method.starts_with("daemon/")) {
+			const DaemonHandler handler = daemon_handler().load();
+			if (!handler) return fail(id, { "UNSUPPORTED", "this server has no routines service" });
+			Error e;
+			if (std::optional<Json> result = handler(method, p, e)) return reply(id, std::move(*result));
+			return fail(id, e);
+		}
+		if (method == "proc/sessions") return sessions(id);
 		if (method == "net/connect") return connect(id, p);
 		if (method == "net/ports") {
 			Json list = Json::array();
@@ -583,6 +803,164 @@ private:
 		});
 	}
 
+	static uint64_t exe_size() {
+		std::error_code ec;
+		const auto size = fs::file_size(files::executable_path(), ec);
+		return ec ? 0 : static_cast<uint64_t>(size);
+	}
+
+	// ---- persistent terminals --------------------------------------------------------------
+	void spawn_persistent(double id, const Json& p) {
+		std::vector<std::string> argv = strings_of(p["argv"]);
+		const std::vector<std::string> env = env_of(p["env"]);
+		const std::string cwd = fsops::expand(p["cwd"].as_string_or("~"));
+		if (argv.empty()) argv = Pty::default_shell();
+		std::vector<std::string> full_env = { "TERM=xterm-256color", "COLORTERM=truecolor" };
+		full_env.insert(full_env.end(), env.begin(), env.end());
+		auto pp = std::make_shared<PersistentPty>();
+		pp->pty = Pty::spawn(argv, fs::path(cwd), full_env, std::max(2, p["pty"]["rows"].as_int(24)), std::max(2, p["pty"]["cols"].as_int(80)));
+		if (!pp->pty) return fail(id, { "ENOENT", "cannot start " + (argv.empty() ? std::string("a shell") : argv.front()) });
+		pp->session = random_id();
+		pp->command = argv.empty() ? std::string() : argv.front();
+		pp->cwd = cwd;
+		pp->started = static_cast<int64_t>(std::time(nullptr));
+		{
+			std::lock_guard lock(mux().mutex);
+			mux().sessions[pp->session] = pp;
+		}
+		PersistentPty* raw = pp.get();
+		const std::string session = pp->session;
+		pp->reader = std::thread([raw, session] {
+			std::string buffer(kStreamChunk, '\0');
+			for (;;) {
+				{
+					std::unique_lock lock(raw->mutex);
+					// detached: read on (into the ring) so the program never blocks on its output
+					raw->cv.wait(lock, [raw] { return raw->quit || !raw->attached() || raw->credit > 0; });
+					if (raw->quit) break;
+				}
+				const Pty::ReadResult r = raw->pty->read(buffer.data(), buffer.size(), 1000);
+				if (r.bytes > 0) {
+					std::lock_guard lock(raw->mutex);
+					raw->keep(std::string_view(buffer.data(), r.bytes));
+					if (raw->send) {
+						raw->credit -= static_cast<int64_t>(r.bytes);
+						raw->send(Json::object({ { "stream", static_cast<double>(raw->stream) } }), std::string_view(buffer.data(), r.bytes));
+					}
+				}
+				if (r.eof) break;
+			}
+			bool told = false;
+			{
+				std::lock_guard lock(raw->mutex);
+				raw->exited = true;
+				if (raw->send) {
+					raw->send(Json::object({ { "stream", static_cast<double>(raw->stream) }, { "eof", true } }), {});
+					raw->send(Json::object({ { "method", "proc/exit" }, { "params", Json::object({ { "stream", static_cast<double>(raw->stream) }, { "code", -1 } }) } }), {});
+					told = true;
+				}
+			}
+			// its client saw the end: nothing to keep (a detached one stays for a reattach to see it)
+			if (told) mux().forget(session);
+		});
+		pp->writer = std::thread([raw] {
+			for (;;) {
+				std::string data;
+				{
+					std::unique_lock lock(raw->mutex);
+					raw->cv.wait(lock, [raw] { return raw->quit || !raw->input.empty(); });
+					if (raw->input.empty()) return;
+					data = std::move(raw->input.front());
+					raw->input.pop_front();
+				}
+				if (!raw->pty->write(data)) return;
+			}
+		});
+		const uint64_t sid = ++next_stream_;
+		reply(id, Json::object({ { "stream", static_cast<double>(sid) }, { "session", session } }));
+		bind(pp, sid, 0); // a new shell: all it printed so far
+	}
+
+	// the session becomes this client's stream `sid`; what it printed after `since` is sent first
+	void bind(const std::shared_ptr<PersistentPty>& pp, uint64_t sid, uint64_t since) {
+		{
+			std::lock_guard lock(mutex_);
+			persistent_[sid] = pp;
+		}
+		bool ended = false;
+		{
+			std::lock_guard lock(pp->mutex);
+			pp->owner = this;
+			pp->stream = sid;
+			pp->credit = static_cast<int64_t>(kStreamWindow);
+			pp->send = [this](const Json& header, std::string_view body) { send(header, body); };
+			const uint64_t first = pp->produced - pp->ring.size();
+			std::string_view replay(pp->ring);
+			if (since > first && since <= pp->produced) replay.remove_prefix(static_cast<size_t>(since - first));
+			while (!replay.empty()) {
+				const size_t n = std::min(replay.size(), kStreamChunk);
+				send(Json::object({ { "stream", static_cast<double>(sid) } }), replay.substr(0, n));
+				replay.remove_prefix(n);
+			}
+			if (pp->exited) {
+				send(Json::object({ { "stream", static_cast<double>(sid) }, { "eof", true } }));
+				notify("proc/exit", Json::object({ { "stream", static_cast<double>(sid) }, { "code", -1 } }));
+				pp->owner = nullptr;
+				pp->send = nullptr;
+				ended = true;
+			}
+		}
+		pp->cv.notify_all();
+		if (ended) mux().forget(pp->session);
+	}
+
+	// proc/attach {session, since?, rows?, cols?} -> {stream, produced}: a kept terminal again
+	void attach(double id, const Json& p) {
+		std::shared_ptr<PersistentPty> pp = mux().find(p["session"].as_string());
+		if (!pp) return fail(id, { "ENOENT", "no terminal " + p["session"].as_string() + " on this host (it ended or was kept too long)" });
+		{
+			// another client still holds it (its transport has not ended yet): it is this one's now
+			std::lock_guard lock(pp->mutex);
+			if (pp->owner && pp->owner != this) {
+				pp->owner = nullptr;
+				pp->send = nullptr;
+			}
+		}
+		if (p["rows"].as_int() > 1 && pp->pty) pp->pty->resize(p["rows"].as_int(), std::max(2, p["cols"].as_int(80)));
+		const uint64_t sid = ++next_stream_;
+		uint64_t produced = 0;
+		{
+			std::lock_guard lock(pp->mutex);
+			produced = pp->produced;
+		}
+		reply(id, Json::object({ { "stream", static_cast<double>(sid) }, { "session", pp->session }, { "produced", static_cast<double>(produced) } }));
+		bind(pp, sid, static_cast<uint64_t>(p["since"].as_number(0)));
+	}
+
+	// proc/sessions {} -> {sessions: [{session, command, cwd, attached, exited, started, idle}]}
+	void sessions(double id) {
+		Json list = Json::array();
+		std::vector<std::shared_ptr<PersistentPty>> all;
+		{
+			std::lock_guard lock(mux().mutex);
+			for (const auto& [sid, pp] : mux().sessions) all.push_back(pp);
+		}
+		const auto now = std::chrono::steady_clock::now();
+		for (const auto& pp : all) {
+			std::lock_guard lock(pp->mutex);
+			list.push(Json::object({ { "session", pp->session }, { "command", pp->command }, { "cwd", pp->cwd }, { "attached", pp->attached() },
+				{ "exited", pp->exited }, { "started", static_cast<double>(pp->started) },
+				{ "idle", pp->attached() ? 0.0 : std::chrono::duration<double>(now - pp->detached_at).count() } }));
+		}
+		reply(id, Json::object({ { "sessions", std::move(list) }, { "keep_minutes", mux().keep_minutes } }));
+	}
+
+	std::shared_ptr<PersistentPty> persistent_of(const Json& p) {
+		std::lock_guard lock(mutex_);
+		auto it = persistent_.find(static_cast<uint64_t>(p["stream"].as_number()));
+		return it == persistent_.end() ? nullptr : it->second;
+	}
+
 	std::shared_ptr<Stream> stream_of(const Json& p) {
 		std::lock_guard lock(mutex_);
 		auto it = streams_.find(static_cast<uint64_t>(p["stream"].as_number()));
@@ -594,6 +972,24 @@ private:
 		if (method == "$/cancel") {
 			std::lock_guard lock(mutex_);
 			if (auto it = cancels_.find(p["id"].as_number(-1)); it != cancels_.end()) *it->second = true;
+		} else if (auto pp = (method == "stream/ack" || method == "proc/write" || method == "proc/resize" || method == "proc/kill") ? persistent_of(p) : nullptr) {
+			if (method == "stream/ack") {
+				{
+					std::lock_guard lock(pp->mutex);
+					pp->credit += static_cast<int64_t>(p["bytes"].as_number());
+				}
+				pp->cv.notify_all();
+			} else if (method == "proc/write") {
+				{
+					std::lock_guard lock(pp->mutex);
+					pp->input.push_back(std::move(body));
+				}
+				pp->cv.notify_all();
+			} else if (method == "proc/resize") {
+				if (pp->pty) pp->pty->resize(std::max(2, p["rows"].as_int(24)), std::max(2, p["cols"].as_int(80)));
+			} else { // proc/kill: the user closed it: it is not kept
+				if (pp->pty) pp->pty->hang_up();
+			}
 		} else if (method == "stream/ack") {
 			if (auto s = stream_of(p)) {
 				{
@@ -641,7 +1037,7 @@ private:
 	}
 
 	WriteFn write_;
-	ipc::Server bridge_;
+	bool bridged_ = false;
 	std::string bridge_endpoint_;
 	std::atomic<uint64_t> next_call_{ 0 };
 	std::map<uint64_t, ipc::Server::Reply> calls_;
@@ -652,6 +1048,7 @@ private:
 	std::map<double, std::shared_ptr<std::atomic<bool>>> cancels_;
 	std::map<uint64_t, std::unique_ptr<TreeWatcher>> watches_;
 	std::unordered_map<uint64_t, std::shared_ptr<Stream>> streams_;
+	std::unordered_map<uint64_t, std::shared_ptr<PersistentPty>> persistent_; // by this client's stream id
 	std::atomic<uint64_t> next_watch_{ 0 }, next_stream_{ 0 };
 	// declared last: destroyed (joined) first, while what their tasks use still exists
 	WorkPool long_pool_{ 8 };
@@ -688,7 +1085,16 @@ int serve(const std::function<long(char*, size_t)>& read, const std::function<bo
 	return code;
 }
 
-int run_server() {
+namespace {
+
+// stdin / stdout as the protocol's byte streams (fd 1 becomes stderr: a stray printf never lands
+// in a frame); SIGTERM / SIGHUP end the protocol loop, so what was started here is stopped
+struct Stdio {
+	std::function<long(char*, size_t)> read;
+	std::function<bool(std::string_view)> write;
+};
+
+Stdio take_stdio() {
 #ifdef _WIN32
 	_setmode(_fileno(stdin), _O_BINARY);
 	_setmode(_fileno(stdout), _O_BINARY);
@@ -741,7 +1147,220 @@ int run_server() {
 		return true;
 	};
 #endif
-	return serve(read, write, true);
+	return { read, write };
+}
+
+#ifndef _WIN32
+// the persistent server's socket: beside the binary (one per binary: a reinstalled server starts a
+// new one), in the temporary folder when that path is too long for a socket
+std::string mux_socket_path() {
+	std::error_code ec;
+	const fs::path exe = files::executable_path();
+	const auto size = fs::file_size(exe, ec);
+	struct stat st {};
+	const long long mtime = ::stat(exe.c_str(), &st) == 0 ? static_cast<long long>(st.st_mtime) : 0;
+	uint64_t h = 1469598103934665603ull;
+	for (char c : files::generic(exe) + std::format(":{}:{}", static_cast<unsigned long long>(ec ? 0 : size), mtime)) {
+		h ^= static_cast<unsigned char>(c);
+		h *= 1099511628211ull;
+	}
+	const std::string name = std::format("mux-{:08x}.sock", static_cast<uint32_t>(h ^ (h >> 32)));
+	const std::string beside = files::generic(exe.parent_path() / name);
+	sockaddr_un probe{};
+	if (beside.size() + 1 <= sizeof(probe.sun_path)) return beside;
+	const std::string dir = std::format("/tmp/custom-editor-{}", static_cast<long>(::getuid()));
+	::mkdir(dir.c_str(), 0700);
+	return dir + "/" + name;
+}
+
+int connect_unix(const std::string& path) {
+	const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	sockaddr_un addr{};
+	addr.sun_family = AF_UNIX;
+	std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path.c_str());
+	if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+		::close(fd);
+		return -1;
+	}
+	::fcntl(fd, F_SETFD, FD_CLOEXEC);
+	return fd;
+}
+
+bool send_all_fd(int fd, std::string_view bytes) {
+	while (!bytes.empty()) {
+		const ssize_t n = ::send(fd, bytes.data(), bytes.size(), 0);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) return false;
+		bytes.remove_prefix(static_cast<size_t>(n));
+	}
+	return true;
+}
+
+// the persistent server, started detached (its own session: the transport's hang-up does not reach it)
+bool start_mux(const std::string& socket_path, int keep_minutes) {
+	const std::string exe = files::generic(files::executable_path());
+	const std::string log = files::generic(files::executable_path().parent_path() / "mux.log");
+	const pid_t pid = ::fork();
+	if (pid < 0) return false;
+	if (pid == 0) {
+		::setsid();
+		if (::fork() != 0) ::_exit(0);
+		const int null = ::open("/dev/null", O_RDWR);
+		const int err = ::open(log.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0600);
+		::dup2(null, 0);
+		::dup2(null, 1);
+		::dup2(err >= 0 ? err : null, 2);
+		for (int fd = 3; fd < 256; ++fd) ::close(fd);
+		const std::string mux_arg = "--mux=" + socket_path, keep_arg = std::format("--persist={}", keep_minutes);
+		::execl(exe.c_str(), exe.c_str(), "--remote-server", mux_arg.c_str(), keep_arg.c_str(), static_cast<char*>(nullptr));
+		::_exit(127);
+	}
+	int status = 0;
+	::waitpid(pid, &status, 0); // the first child ends at once (the server is its child)
+	return true;
+}
+#endif
+
+} // namespace
+
+int run_server() {
+	const Stdio io = take_stdio();
+	return serve(io.read, io.write, true);
+}
+
+int run_persistent(int keep_minutes) {
+#ifdef _WIN32
+	(void)keep_minutes;
+	return run_server(); // no persistent server on Windows hosts: terminals end with the transport
+#else
+	const std::string path = mux_socket_path();
+	int fd = connect_unix(path);
+	if (fd < 0 && start_mux(path, keep_minutes)) {
+		for (int i = 0; i < 100 && fd < 0; ++i) {
+			::usleep(50 * 1000);
+			fd = connect_unix(path);
+		}
+	}
+	if (fd < 0) {
+		std::fprintf(stderr, "custom_editor --remote-server: no persistent server (%s): this connection's terminals end with it\n", path.c_str());
+		return run_server();
+	}
+	// a relay: the transport's stdin to the persistent server, its answers to stdout
+	signal(SIGPIPE, SIG_IGN);
+	const Stdio io = take_stdio();
+	std::thread up([fd, read = io.read] {
+		std::string buffer(256 * 1024, '\0');
+		for (;;) {
+			const long n = read(buffer.data(), buffer.size());
+			if (n <= 0 || !send_all_fd(fd, std::string_view(buffer.data(), static_cast<size_t>(n)))) break;
+		}
+		::shutdown(fd, SHUT_RDWR); // the transport ended: the server detaches this client
+	});
+	std::string buffer(256 * 1024, '\0');
+	for (;;) {
+		const ssize_t n = ::recv(fd, buffer.data(), buffer.size(), 0);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0 || !io.write(std::string_view(buffer.data(), static_cast<size_t>(n)))) break;
+	}
+	::shutdown(fd, SHUT_RDWR);
+	::close(fd);
+	up.detach();
+	::_exit(0); // the stdin reader may still wait in read()
+#endif
+}
+
+int run_mux(const std::string& socket_path, int keep_minutes) {
+#ifdef _WIN32
+	(void)socket_path;
+	(void)keep_minutes;
+	return 2;
+#else
+	mux().keep_minutes = std::max(1, keep_minutes);
+	signal(SIGPIPE, SIG_IGN);
+	signal(SIGHUP, SIG_IGN);
+	// one per socket: a second one (two transports starting at once) leaves
+	const std::string lock_path = socket_path + ".lock";
+	const int lock = ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+	if (lock < 0 || ::flock(lock, LOCK_EX | LOCK_NB) != 0) return 0;
+	::unlink(socket_path.c_str());
+	const int listener = ::socket(AF_UNIX, SOCK_STREAM, 0);
+	sockaddr_un addr{};
+	addr.sun_family = AF_UNIX;
+	std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", socket_path.c_str());
+	const mode_t mask = ::umask(0077); // the user's own: nobody else attaches to its shells
+	const bool bound = listener >= 0 && ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 && ::listen(listener, 16) == 0;
+	::umask(mask);
+	if (!bound) {
+		std::fprintf(stderr, "custom_editor --mux: cannot listen on %s\n", socket_path.c_str());
+		return 1;
+	}
+	::fcntl(listener, F_SETFD, FD_CLOEXEC);
+	std::fprintf(stderr, "custom_editor --mux: %s (terminals kept %d min)\n", socket_path.c_str(), mux().keep_minutes);
+	// with no client and no terminal for this long, it ends (CUSTOM_EDITOR_MUX_IDLE_MS for the tests)
+	long idle_ms = 60000;
+	if (const char* v = std::getenv("CUSTOM_EDITOR_MUX_IDLE_MS"); v && *v) idle_ms = std::max(100L, std::atol(v));
+	auto idle_since = std::chrono::steady_clock::now();
+	while (!mux().stop) {
+		pollfd pfd{ listener, POLLIN, 0 };
+		const int ready = ::poll(&pfd, 1, 500);
+		if (ready > 0 && (pfd.revents & POLLIN)) {
+			const int fd = ::accept(listener, nullptr, nullptr);
+			if (fd >= 0) {
+				::fcntl(fd, F_SETFD, FD_CLOEXEC);
+				++mux().clients;
+				std::thread([fd] {
+					auto read = [fd](char* buffer, size_t size) -> long {
+						for (;;) {
+							const ssize_t n = ::recv(fd, buffer, size, 0);
+							if (n < 0 && errno == EINTR) continue;
+							return static_cast<long>(n);
+						}
+					};
+					auto write = [fd](std::string_view bytes) { return send_all_fd(fd, bytes); };
+					serve(read, write, true);
+					::shutdown(fd, SHUT_RDWR);
+					::close(fd);
+					--mux().clients;
+				}).detach();
+			}
+		}
+		mux().expire();
+		if (!mux().idle()) idle_since = std::chrono::steady_clock::now();
+		else if (std::chrono::steady_clock::now() - idle_since > std::chrono::milliseconds(idle_ms)) break;
+	}
+	::unlink(socket_path.c_str());
+	{
+		std::vector<std::shared_ptr<PersistentPty>> all;
+		{
+			std::lock_guard l(mux().mutex);
+			for (auto& [id, pp] : mux().sessions) all.push_back(pp);
+			mux().sessions.clear();
+		}
+		for (auto& pp : all) pp->stop();
+	}
+	std::fprintf(stderr, "custom_editor --mux: done\n");
+	::_exit(0); // client threads may still be in a read
+#endif
+}
+
+} // namespace ed::remote
+
+namespace ed::remote {
+
+void set_daemon_handler(DaemonHandler handler) { daemon_handler() = handler; }
+
+int run_server_args(int argc, char** argv) {
+	int keep = 0;
+	std::string socket;
+	for (int i = 1; i < argc; ++i) {
+		const std::string_view a = argv[i];
+		if (a.starts_with("--persist=")) keep = std::atoi(argv[i] + 10);
+		else if (a.starts_with("--mux=")) socket = std::string(a.substr(6));
+	}
+	if (!socket.empty()) return run_mux(socket, keep);
+	if (keep > 0) return run_persistent(keep);
+	return run_server();
 }
 
 } // namespace ed::remote

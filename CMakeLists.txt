@@ -53,7 +53,7 @@ file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 # the slim remote server's own main (custom_editor_server, below)
-list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/server_main\\.cpp$")
+list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/(server_main|headless)\\.cpp$")
 
 # The version the remote server folder is named after (~/.custom-editor-server/<version>/) and the
 # handshake compares (docs/remote.md, "Versions")
@@ -135,6 +135,8 @@ set(EDITOR_REMOTE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/channel.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/connection.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/devcontainer.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/latency.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/fs_ops.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/tree_watcher.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server.cpp
@@ -167,8 +169,40 @@ function(editor_link_remote target)
 		target_link_libraries(${target} PRIVATE ws2_32) # port forwarding (src/remote/net)
 	endif()
 endfunction()
-add_executable(custom_editor_server ${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server_main.cpp ${EDITOR_REMOTE_SOURCES})
-target_include_directories(custom_editor_server PRIVATE src)
+# the routines' background service on a host (docs/remote.md, "Routines on the host"):
+# `custom_editor --daemon` of the slim server, without the faces of the teammates (EDITOR_HEADLESS)
+set(EDITOR_DAEMON_SOURCES
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon_client.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/autostart.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/inbox/inbox_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/routines/routine_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/config.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/environment.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/power.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/png_encode.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/builds.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/activity.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/attachments.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/run/docker_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/team/teammate.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/hub/hub_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/host_routines.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/headless.cpp)
+add_executable(custom_editor_server ${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server_main.cpp ${EDITOR_REMOTE_SOURCES} ${EDITOR_DAEMON_SOURCES})
+target_include_directories(custom_editor_server PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raven/include)
+target_compile_definitions(custom_editor_server PRIVATE EDITOR_HEADLESS=1)
+if(APPLE)
+	target_link_libraries(custom_editor_server PRIVATE "-framework IOKit")
+endif()
 editor_link_remote(custom_editor_server)
 if(MSVC)
 	target_compile_options(custom_editor_server PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)

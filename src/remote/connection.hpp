@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -28,6 +29,14 @@ struct ServerInfo {
 	long pid = 0;
 	std::string exe; // the server's executable on the remote (it is also `--mcp`)
 	std::string ipc; // the editor bridge's endpoint there ("" when it could not listen)
+	// a persistent server (docs/remote.md, "Persistent terminals"): the terminals outlive the transport
+	bool persist = false;
+	int keep_minutes = 0;
+	uint64_t exe_size = 0; // the installed binary's size (compared with the one this editor would install)
+	// the installed server is not this editor's build (another version or another binary of the
+	// same version): it works (same protocol); "Update Server" reinstalls it
+	bool stale = false;
+	std::string stale_why;
 };
 
 struct ConnectOptions {
@@ -39,12 +48,25 @@ struct ConnectOptions {
 	fs::path control_dir;
 	// the server binary for a platform ("linux-x86_64"); `looked` gets the paths tried
 	std::function<fs::path(const std::string& platform, std::vector<std::string>& looked)> find_binary;
+	// keep the host's terminals N minutes after the transport went away (a persistent server; 0: off)
+	int keep_minutes = 0;
+	// the ssh program ("ssh"; Windows: System32\OpenSSH\ssh.exe when it is there) and extra arguments
+	std::string ssh = default_ssh();
+	// where the server is installed on the host ("" ~/.custom-editor-server)
+	std::string server_dir;
+	std::vector<std::string> ssh_args;
+	// a container target: the docker CLI (on the docker's host), the user and environment of the server
+	std::string docker = "docker";
+	std::string container_user;
+	std::vector<std::string> container_env;
 	std::chrono::milliseconds connect_timeout{ 30000 }, install_timeout{ 600000 };
 	int max_reconnects = 8;
 	std::chrono::milliseconds first_backoff{ 1000 }, max_backoff{ 30000 };
 
 	// CUSTOM_EDITOR_REMOTE_TRANSPORT and CUSTOM_EDITOR_REMOTE_BINARIES applied
 	static ConnectOptions from_environment();
+	// "ssh", or Windows' own OpenSSH client (%SystemRoot%\System32\OpenSSH\ssh.exe) when PATH may not have it
+	static std::string default_ssh();
 };
 
 // the server binary for a platform: $CUSTOM_EDITOR_REMOTE_BINARIES/<p>/custom_editor, <exe dir>/remote/<p>/...,
@@ -78,6 +100,8 @@ public:
 	ServerInfo info() const;
 	// how many times it connected (1 the first time; more after reconnects)
 	int generation() const;
+	// the round trip of a `ping` (worker threads only: it waits); nullopt when not connected / no answer
+	std::optional<std::chrono::milliseconds> ping(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
 
 	// state changes (any thread); returns a token for remove_listener
 	int add_listener(std::function<void(State state, const std::string& detail)> listener);
@@ -94,7 +118,10 @@ public:
 	void on_notification(Channel::NotifyFn fn);
 
 	// exposed for the tests and the docs
-	static std::string bootstrap_script(std::string_view version, bool force);
+	static std::string bootstrap_script(std::string_view version, bool force, int keep_minutes = 0, std::string_view server_dir = {});
+	// [remote] server_dir as the bootstrap's shell word: "~/x" -> "$HOME/x"; "" or one with quotes /
+	// shell syntax -> "$HOME/.custom-editor-server"
+	static std::string server_dir_expr(std::string_view dir);
 	std::vector<std::string> transport_argv(bool force) const;
 	// tests: the transport dies as a dropped network would make it (a reconnect follows)
 	void drop_transport_for_test();

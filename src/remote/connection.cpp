@@ -2,6 +2,7 @@
 
 #include "core/files.hpp"
 #include "core/process.hpp"
+#include "remote/devcontainer.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -63,6 +64,20 @@ fs::path locate_server_binary(const std::string& platform, std::vector<std::stri
 		if (fs::is_regular_file(self, error)) return self;
 	}
 	return {};
+}
+
+std::string ConnectOptions::default_ssh() {
+#ifdef _WIN32
+	// Windows 10+ ships OpenSSH in System32 (not always on a GUI program's PATH)
+	if (const char* root = std::getenv("SystemRoot"); root && *root) {
+		const fs::path ssh = fs::path(root) / "System32" / "OpenSSH" / "ssh.exe";
+		std::error_code error;
+		if (fs::is_regular_file(ssh, error)) return files::generic(ssh);
+	}
+	return "ssh.exe";
+#else
+	return "ssh";
+#endif
 }
 
 ConnectOptions ConnectOptions::from_environment() {
@@ -146,24 +161,41 @@ const char* Connection::state_name(State s) {
 	return "";
 }
 
-std::string Connection::bootstrap_script(std::string_view version, bool force) {
+std::string Connection::server_dir_expr(std::string_view dir) {
+	const std::string fallback = "$HOME/.custom-editor-server";
+	while (!dir.empty() && (dir.back() == '/' || dir.back() == ' ')) dir.remove_suffix(1);
+	if (dir.empty()) return fallback;
+	for (char c : dir)
+		if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '/' || c == '.' || c == '-' || c == '_' || c == '~' || c == '$' || c == '+'))
+			return fallback;
+	std::string out(dir);
+	if (out == "~") out = "$HOME";
+	else if (out.rfind("~/", 0) == 0) out = "$HOME" + out.substr(1);
+	if (out.front() != '/' && out.rfind("$HOME", 0) != 0) out = "$HOME/" + out; // relative: from the home
+	// only $HOME may be expanded
+	for (size_t at = out.find('$'); at != std::string::npos; at = out.find('$', at + 1))
+		if (out.compare(at, 5, "$HOME") != 0) return fallback;
+	return out;
+}
+
+std::string Connection::bootstrap_script(std::string_view version, bool force, int keep_minutes, std::string_view server_dir) {
 	std::string v;
 	for (char c : version) v += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_' || c == '+') ? c : '_';
 	if (v.empty()) v = "dev";
 	// no single quote anywhere: the script goes to ssh as sh -c '<script>'
 	return std::format(
-		"d=\"$HOME/.custom-editor-server/{}\"; b=\"$d/custom_editor\"; "
+		"d=\"{}/{}\"; b=\"$d/custom_editor\"; "
 		"if [ {} = 1 ] || [ ! -x \"$b\" ]; then "
 		"echo \"{} $(uname -s) $(uname -m)\"; "
 		"read n || exit 3; [ \"$n\" -gt 0 ] 2>/dev/null || exit 4; "
 		"mkdir -p \"$d\" && head -c \"$n\" > \"$b.part\" && [ \"$(wc -c < \"$b.part\" | tr -d \" \")\" = \"$n\" ] && "
 		"chmod 755 \"$b.part\" && mv -f \"$b.part\" \"$b\" || {{ echo \"{}\"; rm -f \"$b.part\"; exit 5; }}; "
-		"fi; exec \"$b\" --remote-server",
-		v, force ? 1 : 0, kInstallMarker, kInstallFailedMarker);
+		"fi; exec \"$b\" --remote-server{}",
+		server_dir_expr(server_dir), v, force ? 1 : 0, kInstallMarker, kInstallFailedMarker, keep_minutes > 0 ? std::format(" --persist={}", keep_minutes) : std::string());
 }
 
 std::vector<std::string> Connection::transport_argv(bool force) const {
-	const std::string script = bootstrap_script(options_.version, force);
+	const std::string script = bootstrap_script(options_.version, force, options_.keep_minutes, options_.server_dir);
 	std::vector<std::string> argv;
 	if (!options_.transport.empty()) {
 		argv = options_.transport;
@@ -171,7 +203,15 @@ std::vector<std::string> Connection::transport_argv(bool force) const {
 		return argv;
 	}
 	if (target_.kind == Target::Kind::Wsl) return { "wsl.exe", "-d", target_.distro, "-e", "sh", "-c", script };
-	argv = { "ssh", "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "ConnectTimeout=15" };
+	// a Dev Container: the server runs in it through `docker exec -i` (on this computer, or on the
+	// SSH host whose docker runs it: the same command through ssh)
+	std::vector<std::string> docker;
+	if (target_.kind == Target::Kind::Container) {
+		docker = devcontainer::exec_transport(options_.docker, target_.container, options_.container_user, options_.container_env, script);
+		if (target_.host.empty()) return docker;
+	}
+	argv = { options_.ssh.empty() ? std::string("ssh") : options_.ssh, "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o",
+		"ServerAliveCountMax=3", "-o", "ConnectTimeout=15" };
 	if (target_.port > 0) {
 		argv.push_back("-p");
 		argv.push_back(std::to_string(target_.port));
@@ -182,9 +222,12 @@ std::vector<std::string> Connection::transport_argv(bool force) const {
 									"ControlPersist=600" });
 	}
 #endif
+	// [remote] ssh_args (options only: what is not one is left out, never a host or a command)
+	for (const std::string& a : options_.ssh_args)
+		if (!a.empty() && (a.front() == '-' || (!argv.empty() && argv.back().size() == 2 && argv.back().front() == '-'))) argv.push_back(a);
 	argv.push_back("--");
 	argv.push_back(target_.ssh_destination());
-	argv.push_back("sh -c '" + script + "'");
+	argv.push_back(docker.empty() ? "sh -c '" + script + "'" : devcontainer::shell_join(docker));
 	return argv;
 }
 
@@ -284,6 +327,14 @@ void Connection::disconnect() {
 		if (worker.get_id() == std::this_thread::get_id()) worker.detach();
 		else worker.join();
 	}
+	{
+		// the last attempt goes now (not under the lock, nor in the next connect's)
+		std::shared_ptr<Attempt> gone;
+		{
+			std::lock_guard lock(mutex_);
+			if (!worker.joinable()) gone = std::move(live_);
+		}
+	}
 	set_state(State::Disconnected, "");
 }
 
@@ -379,12 +430,14 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 	auto at = std::make_shared<Attempt>();
 	Attempt* a = at.get();
 	a->channel = std::make_shared<Channel>([a](std::string frame) { return a->push(std::move(frame)); });
+	std::shared_ptr<Attempt> previous; // released outside the lock: its threads take it as they end
 	{
 		std::lock_guard lock(mutex_);
 		if (stop_) return Outcome::Stopped;
 		if (on_notification_) a->channel->on_notification(on_notification_);
-		live_ = at; // stop() reaches it while it starts
+		previous = std::exchange(live_, at); // stop() reaches it while it starts
 	}
+	previous.reset();
 	auto fail = [this, a](std::string message, bool fatal) {
 		{
 			std::lock_guard lock(mutex_);
@@ -414,8 +467,9 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 					a->process->write("0\n");
 					std::string where;
 					for (const std::string& l : looked) where += "\n  " + l;
-					fail(platform.empty() ? std::format("{} runs an unsupported platform ({}): no server binary for it", target_.label(),
-												words.empty() ? std::string("unknown") : words[0] + " " + (words.size() > 1 ? words[1] : ""))
+					fail(platform.empty() ? std::format("{} runs {}, which remote development does not support: the server runs on Linux "
+														"(x86_64, arm64) and macOS (arm64, x86_64) hosts",
+												target_.label(), words.empty() ? std::string("an unknown system") : words[0] + " " + (words.size() > 1 ? words[1] : ""))
 										  : std::format("No server binary for {} ({}). Expected one of:{}\nBuild it on a {} machine with "
 														"scripts/package_remote_server.sh (it makes dist/remote/{}/custom_editor, which runs as "
 														"custom_editor --remote-server).",
@@ -463,7 +517,16 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 						a->info = { r["protocol"].as_int(), r["version"].as_string(), r["os"].as_string(), r["arch"].as_string(), r["home"].as_string(),
 							r["user"].as_string(), r["hostname"].as_string(), static_cast<long>(r["pid"].as_number()),
 							r["exe"].as_string(), r["ipc"].as_string() };
-						if (a->info.protocol != kProtocolVersion || a->info.version != options_.version) {
+						a->info.persist = r["persist"].as_bool();
+						a->info.keep_minutes = r["keep_minutes"].as_int();
+						a->info.exe_size = static_cast<uint64_t>(r["exe_size"].as_number());
+						// the same protocol from another version: it works; the editor offers to update it
+						// (a silent reinstall would end the terminals a persistent server keeps)
+						if (a->info.protocol == kProtocolVersion && a->info.version != options_.version) {
+							a->info.stale = true;
+							a->info.stale_why = std::format("the server on the host is {}, this editor {}", a->info.version, options_.version);
+						}
+						if (a->info.protocol != kProtocolVersion) {
 							a->phase = Attempt::Phase::Failed;
 							a->reinstall = true;
 							a->error = std::format("server version {} (protocol {}), editor {} (protocol {})", a->info.version, a->info.protocol,
@@ -504,7 +567,10 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 		std::lock_guard lock(mutex_);
 		live_.reset();
 		error = std::format("Cannot run {}: {}", argv.front(),
-			argv.front() == "ssh" ? "is OpenSSH installed and in PATH?" : argv.front() == "wsl.exe" ? "is WSL installed?" : "not found");
+			argv.front().find("ssh") != std::string::npos ? "is OpenSSH installed and in PATH? (Settings › Remote: the ssh program)"
+			: argv.front() == "wsl.exe"                 ? "is WSL installed?"
+			: argv.front() == options_.docker           ? "is Docker installed and in PATH?"
+														: "not found");
 		return Outcome::Fatal;
 	}
 	a->writer = std::thread([a] {
@@ -584,6 +650,10 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 			error += "\nConnect once with ssh in a terminal to accept the host key.";
 			return Outcome::Fatal;
 		}
+		if (contains(tail, "No such container") || contains(tail, "is not running") || contains(tail, "Cannot connect to the Docker daemon")) {
+			error += "\nThe container is not there or stopped: Dev Containers: Reopen in Container (or Rebuild Container) starts it again.";
+			return Outcome::Fatal;
+		}
 		if (contains(tail, "Could not resolve hostname") || contains(tail, "Bad configuration") || contains(tail, "not found") ||
 			contains(tail, "No such file"))
 			return Outcome::Fatal;
@@ -606,6 +676,13 @@ uint64_t Connection::request(const std::string& method, Json params, std::string
 Reply Connection::call(const std::string& method, Json params, std::string body, std::chrono::milliseconds timeout) {
 	if (std::shared_ptr<Channel> c = channel()) return c->call(method, std::move(params), std::move(body), timeout);
 	return { {}, {}, Error{ "DISCONNECTED", "not connected to " + target_.label() } };
+}
+
+std::optional<std::chrono::milliseconds> Connection::ping(std::chrono::milliseconds timeout) {
+	const auto start = std::chrono::steady_clock::now();
+	const Reply r = call("ping", Json::object(), {}, timeout);
+	if (!r.ok()) return std::nullopt;
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
 }
 
 void Connection::cancel(uint64_t id) {

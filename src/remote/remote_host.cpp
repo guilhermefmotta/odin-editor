@@ -256,6 +256,12 @@ public:
 	}
 
 	std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks cb) override;
+	std::shared_ptr<ProcessHandle> attach(std::string session, int rows, int cols, SpawnCallbacks cb) override;
+	void terminal_sessions(std::function<void(Result<std::vector<TerminalSession>>)> done) override;
+	int latency_ms() override {
+		const auto rtt = connection_->ping();
+		return rtt ? static_cast<int>(rtt->count()) : -1;
+	}
 	std::shared_ptr<ProcessHandle> connect_tcp(std::string host, int port, SpawnCallbacks cb) override;
 	void ports(std::function<void(Result<std::vector<net::ListeningPort>>)> done) override {
 		connection_->request("net/ports", Json::object(), {}, [done = std::move(done)](Reply r) {
@@ -326,16 +332,18 @@ private:
 				}
 			}
 			for (uint64_t id : ids) subscribe(id);
+			reattach_suspended();
 			return;
 		}
-		// the connection went away: its processes are gone with it
-		std::vector<uint64_t> streams;
-		{
-			std::lock_guard lock(mutex_);
-			for (const auto& [sid, p] : processes_) streams.push_back(sid);
-		}
-		for (uint64_t sid : streams) process_exit(sid, -1, true);
+		// the connection went away: its processes are gone with it, but the terminals a persistent
+		// server keeps wait for the reconnect (attached again then)
+		const bool coming_back = state == Connection::State::Reconnecting || state == Connection::State::Connecting ||
+			state == Connection::State::Installing;
+		suspend_or_end(coming_back);
 	}
+
+	void suspend_or_end(bool coming_back);
+	void reattach_suspended();
 
 	void on_notification(const std::string& method, const Json& params, std::string_view body) {
 		if (method == "fs/changed") {
@@ -367,6 +375,7 @@ private:
 	uint64_t next_watch_ = 0;
 	int subscribed_generation_ = 0;
 	std::map<uint64_t, std::weak_ptr<RemoteProcess>> processes_;
+	std::vector<std::weak_ptr<RemoteProcess>> suspended_; // persistent terminals waiting for the reconnect
 
 	friend class RemoteProcess;
 };
@@ -384,6 +393,56 @@ public:
 		}
 	}
 
+	// a persistent terminal of the host (proc/spawn persist, proc/attach)
+	void set_session(std::string session) {
+		std::lock_guard lock(mutex_);
+		session_ = std::move(session);
+	}
+	bool persistent() {
+		std::lock_guard lock(mutex_);
+		return !session_.empty() && !killed_ && !exited_;
+	}
+	// the transport dropped: the terminal waits on the host; what is typed meanwhile is queued
+	void suspend() {
+		uint64_t old;
+		{
+			std::lock_guard lock(mutex_);
+			old = std::exchange(stream_, 0);
+			unacked_ = 0;
+		}
+		if (old) host_->connection().drop_stream(old);
+		if (cb_.on_output) cb_.on_output("\r\n\x1b[2m[connection lost: reconnecting; the shell keeps running on the host]\x1b[0m\r\n");
+	}
+	// connected again: the host's terminal attached, what it printed since replayed
+	void reattach() {
+		std::string session;
+		uint64_t since;
+		int rows, cols;
+		{
+			std::lock_guard lock(mutex_);
+			session = session_;
+			since = received_;
+			rows = size_ ? size_->first : 0;
+			cols = size_ ? size_->second : 0;
+		}
+		std::weak_ptr<RemoteProcess> weak = weak_from_this();
+		Json params = Json::object({ { "session", session }, { "since", static_cast<double>(since) } });
+		if (rows > 1) {
+			params.set("rows", rows);
+			params.set("cols", cols);
+		}
+		host_->connection().request("proc/attach", std::move(params), {}, [weak](Reply r) {
+			auto p = weak.lock();
+			if (!p) return;
+			if (!r.ok()) {
+				if (r.error->code == "ENOENT") return p->failed({ "ENDED", "the terminal ended on the host" });
+				return p->failed(*r.error);
+			}
+			if (p->cb_.on_output) p->cb_.on_output("\x1b[2m[reattached]\x1b[0m\r\n");
+			p->started(static_cast<uint64_t>(r.result["stream"].as_number()));
+		});
+	}
+
 	void started(uint64_t stream) {
 		std::vector<std::string> queued;
 		std::optional<std::pair<int, int>> size;
@@ -391,6 +450,7 @@ public:
 		{
 			std::lock_guard lock(mutex_);
 			stream_ = stream;
+			started_once_ = true;
 			queued.swap(queued_);
 			size = size_;
 			killed = killed_;
@@ -403,6 +463,10 @@ public:
 		host_->connection().set_stream(stream, [weak](std::string_view data, bool eof) {
 			auto self = weak.lock();
 			if (!self) return;
+			if (!data.empty()) {
+				std::lock_guard lock(self->mutex_);
+				self->received_ += data.size();
+			}
 			if (!data.empty() && self->cb_.on_output) self->cb_.on_output(data);
 			if (eof && self->socket_) self->host_->process_exit(self->stream_, 0);
 		});
@@ -454,22 +518,26 @@ public:
 		uint64_t stream;
 		{
 			std::lock_guard lock(mutex_);
-			if (!stream_) {
-				size_ = std::make_pair(rows, cols);
-				return;
-			}
+			size_ = std::make_pair(rows, cols); // also what a reattach asks for
+			if (!stream_) return;
 			stream = stream_;
 		}
 		host_->connection().notify("proc/resize", Json::object({ { "stream", static_cast<double>(stream) }, { "rows", rows }, { "cols", cols } }));
 	}
 	void kill() override {
 		uint64_t stream;
+		bool waiting = false;
 		{
 			std::lock_guard lock(mutex_);
 			killed_ = true;
-			if (!stream_) return;
+			waiting = !stream_ && !session_.empty() && started_once_;
 			stream = stream_;
 		}
+		if (waiting) {
+			exit(-1); // closed while waiting for a reconnect: it is not attached again
+			return;
+		}
+		if (!stream) return;
 		if (!exited_) host_->connection().notify("proc/kill", Json::object({ { "stream", static_cast<double>(stream) } }));
 	}
 	void consumed(size_t bytes) override {
@@ -490,6 +558,9 @@ private:
 	SpawnCallbacks cb_;
 	std::mutex mutex_;
 	uint64_t stream_ = 0;
+	std::string session_;   // a persistent terminal's id on the host
+	uint64_t received_ = 0; // its output so far (a reattach asks for what came after)
+	bool started_once_ = false;
 	std::vector<std::string> queued_;
 	std::optional<std::pair<int, int>> size_;
 	bool killed_ = false;
@@ -556,14 +627,73 @@ std::shared_ptr<ProcessHandle> RemoteHost::spawn(SpawnSpec spec, SpawnCallbacks 
 	Json params = Json::object({ { "argv", std::move(argv) }, { "cwd", spec.cwd.empty() ? std::string("~") : spec.cwd }, { "env", std::move(env) } });
 	if (spec.pty) params.set("pty", Json::object({ { "rows", spec.rows }, { "cols", spec.cols } }));
 	else if (spec.stderr_apart) params.set("stderr", true);
+	if (spec.pty && spec.persist) params.set("persist", true);
 	std::weak_ptr<RemoteProcess> weak = process;
 	connection_->request("proc/spawn", std::move(params), {}, [weak](Reply r) {
 		auto p = weak.lock();
 		if (!p) return;
 		if (!r.ok()) return p->failed(*r.error);
+		if (const std::string& session = r.result["session"].as_string(); !session.empty()) p->set_session(session);
 		p->started(static_cast<uint64_t>(r.result["stream"].as_number()));
 	});
 	return process;
+}
+
+std::shared_ptr<ProcessHandle> RemoteHost::attach(std::string session, int rows, int cols, SpawnCallbacks cb) {
+	auto process = std::make_shared<RemoteProcess>(shared_from_this(), std::move(cb));
+	process->set_session(std::move(session));
+	if (rows > 1) process->resize(rows, cols);
+	process->reattach();
+	return process;
+}
+
+void RemoteHost::terminal_sessions(std::function<void(Result<std::vector<TerminalSession>>)> done) {
+	connection_->request("proc/sessions", Json::object(), {}, [done = std::move(done)](Reply r) {
+		if (!r.ok()) return done(Result<std::vector<TerminalSession>>::failure(*r.error));
+		std::vector<TerminalSession> out;
+		for (const Json& t : r.result["sessions"].items())
+			out.push_back({ t["session"].as_string(), t["command"].as_string(), t["cwd"].as_string(), t["attached"].as_bool(), t["exited"].as_bool(),
+				static_cast<int64_t>(t["started"].as_number()), t["idle"].as_number() });
+		done({ std::move(out), std::nullopt });
+	});
+}
+
+void RemoteHost::suspend_or_end(bool coming_back) {
+	std::vector<std::pair<uint64_t, std::shared_ptr<RemoteProcess>>> all;
+	std::vector<std::shared_ptr<RemoteProcess>> waiting;
+	{
+		std::lock_guard lock(mutex_);
+		for (const auto& [sid, w] : processes_) all.emplace_back(sid, w.lock());
+		for (const auto& w : suspended_)
+			if (auto p = w.lock()) waiting.push_back(p);
+		if (!coming_back) suspended_.clear();
+	}
+	for (auto& [sid, p] : all) {
+		if (coming_back && p && p->persistent()) {
+			{
+				std::lock_guard lock(mutex_);
+				processes_.erase(sid);
+				suspended_.push_back(p);
+			}
+			p->suspend();
+		} else {
+			process_exit(sid, -1, true);
+		}
+	}
+	// the connection is over for good: the terminals that waited end now
+	if (!coming_back)
+		for (auto& p : waiting) p->failed({ "DISCONNECTED", "connection lost" });
+}
+
+void RemoteHost::reattach_suspended() {
+	std::vector<std::shared_ptr<RemoteProcess>> waiting;
+	{
+		std::lock_guard lock(mutex_);
+		for (const auto& w : suspended_)
+			if (auto p = w.lock()) waiting.push_back(p);
+		suspended_.clear();
+	}
+	for (auto& p : waiting) p->reattach();
 }
 
 std::shared_ptr<ProcessHandle> RemoteHost::connect_tcp(std::string host, int port, SpawnCallbacks cb) {

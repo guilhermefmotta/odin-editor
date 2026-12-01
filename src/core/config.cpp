@@ -117,6 +117,12 @@ void Config::load_file(const fs::path& path) {
 			}
 		} else if (section == "remote") {
 			if (key == "control_master") remote_control_master = as_bool(value);
+			else if (key == "ssh") remote_ssh = value;
+			else if (key == "ssh_args") remote_ssh_args = array(raw);
+			else if (key == "server_dir") remote_server_dir = value;
+			else if (key == "auto_forward") remote_auto_forward = as_bool(value);
+			else if (key == "keep_terminals_minutes") remote_keep_terminals = std::clamp(std::atoi(value.c_str()), 0, 24 * 60);
+			else if (key == "devcontainer_cli") remote_devcontainer_cli = as_bool(value);
 		} else if (section == "builds") {
 			if (key == "patterns") build_patterns = array(raw);
 		} else if (section == "ai") {

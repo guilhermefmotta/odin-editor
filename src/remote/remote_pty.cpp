@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 
 namespace ed::remote {
@@ -51,9 +52,8 @@ private:
 
 } // namespace
 
-std::unique_ptr<Pty> spawn_pty(const std::shared_ptr<Host>& host, SpawnSpec spec) {
-	if (!host) return nullptr;
-	spec.pty = true;
+namespace {
+std::unique_ptr<Pty> host_pty(const std::function<std::shared_ptr<ProcessHandle>(SpawnCallbacks)>& start) {
 	auto shared = std::make_shared<Shared>();
 	auto push = [shared](std::string_view data, bool end) {
 		{
@@ -69,9 +69,21 @@ std::unique_ptr<Pty> spawn_pty(const std::shared_ptr<Host>& host, SpawnSpec spec
 	cb.on_error = [push](const Error& e) {
 		push("\r\n\x1b[31m[" + (e.code == "DISCONNECTED" ? std::string("connection lost") : e.message) + "]\x1b[0m\r\n", true);
 	};
-	std::shared_ptr<ProcessHandle> handle = host->spawn(std::move(spec), std::move(cb));
+	std::shared_ptr<ProcessHandle> handle = start(std::move(cb));
 	if (!handle) return nullptr;
 	return std::make_unique<HostPty>(shared, std::move(handle));
+}
+} // namespace
+
+std::unique_ptr<Pty> spawn_pty(const std::shared_ptr<Host>& host, SpawnSpec spec) {
+	if (!host) return nullptr;
+	spec.pty = true;
+	return host_pty([&](SpawnCallbacks cb) { return host->spawn(std::move(spec), std::move(cb)); });
+}
+
+std::unique_ptr<Pty> attach_pty(const std::shared_ptr<Host>& host, const std::string& session, int rows, int cols) {
+	if (!host) return nullptr;
+	return host_pty([&](SpawnCallbacks cb) { return host->attach(session, rows, cols, std::move(cb)); });
 }
 
 } // namespace ed::remote

@@ -789,15 +789,17 @@ void test_connection(const fs::path& dir) {
 	}));
 	host->unwatch(watch);
 
-	// server version mismatch: reinstalled once, then a clear error
+	// server version mismatch with the same protocol (phase 4): it works, flagged stale (the editor
+	// offers "Update Server"); no silent reinstall (a persistent server's terminals would end)
 	std::atomic<int> reinstalls{ 0 };
 	ConnectOptions old = local_transport(remote_home, binary, &reinstalls);
 	old.version = "v0.0.1-old";
 	auto mismatch = Connection::create(*Target::parse("acme-dev"), old);
 	mismatch->connect();
-	CHECK(wait_until([&] { return mismatch->state() == Connection::State::Error; }, 30000ms));
-	CHECK(reinstalls == 2); // the first install, then the forced reinstall
-	CHECK(mismatch->detail().find("protocol") != std::string::npos);
+	CHECK(wait_until([&] { return mismatch->connected() || mismatch->state() == Connection::State::Error; }, 30000ms));
+	CHECK(mismatch->connected() && mismatch->info().stale);
+	CHECK(reinstalls == 1); // installed once (its folder was empty), not reinstalled
+	mismatch->disconnect();
 
 	// no binary for the platform: an error that says where it looked and how to build one
 	ConnectOptions none = local_transport(dir / "empty-home", binary);

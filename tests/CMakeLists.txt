@@ -307,6 +307,40 @@ endif()
 add_test(NAME unit_remote_dev COMMAND editor_remote_dev_tests)
 set_tests_properties(unit_remote_dev PROPERTIES TIMEOUT 180)
 
+# Remote development, phase 4 (docs/remote.md): the persistent server (terminals kept across a
+# dropped transport and attached again, the scrollback replayed to another client), ping and the
+# latency meter, a stale server kept instead of a silent reinstall, the routines service on the host
+add_executable(editor_remote_mux_tests
+	unit_remote_mux.cpp
+	${EDITOR_REMOTE_SOURCES})
+target_include_directories(editor_remote_mux_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_mux_tests)
+add_dependencies(editor_remote_mux_tests custom_editor_server)
+target_compile_definitions(editor_remote_mux_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_mux_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_mux COMMAND editor_remote_mux_tests)
+set_tests_properties(unit_remote_mux PROPERTIES TIMEOUT 180)
+
+# Dev Containers (docs/remote.md): devcontainer.json (JSONC, image / Dockerfile / compose), its
+# variables, the docker command lines, the exec transport, and the whole path with a fake docker
+# (tests/fakes/fake_docker.py) whose `exec -i` runs the bootstrap in a local "container" folder
+add_executable(editor_remote_containers_tests
+	unit_remote_containers.cpp
+	${EDITOR_REMOTE_SOURCES})
+target_include_directories(editor_remote_containers_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_containers_tests)
+add_dependencies(editor_remote_containers_tests custom_editor_server)
+target_compile_definitions(editor_remote_containers_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_containers_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_containers COMMAND editor_remote_containers_tests)
+set_tests_properties(unit_remote_containers PROPERTIES TIMEOUT 180)
+
 # Auto-resume after a usage limit: the reset read from Claude Code's words and events, when to
 # resume, and a fake `claude` that hits the limit (tests/fakes/fake_claude_limit.py) (claude/usage_limit)
 add_executable(editor_usage_limit_tests

@@ -78,6 +78,17 @@ struct SpawnSpec {
 	bool pty = false;
 	int rows = 24, cols = 80;
 	bool stderr_apart = false; // not a pty: stderr to on_stderr instead of mixed into on_output
+	// a pty that outlives the connection (a persistent server, docs/remote.md "Persistent
+	// terminals"): kept on the host when the transport drops, attached again after the reconnect
+	bool persist = false;
+};
+
+// a terminal a persistent server keeps on the host (proc/sessions)
+struct TerminalSession {
+	std::string session, command, cwd;
+	bool attached = false, exited = false;
+	int64_t started = 0;  // seconds since the epoch
+	double idle = 0;      // seconds detached
 };
 
 struct SpawnCallbacks {
@@ -148,6 +159,16 @@ public:
 		std::function<void(Result<ExecResult>)> done) = 0;
 	// a long-running process, with a pseudo-terminal when spec.pty (terminals)
 	virtual std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks callbacks) = 0;
+	// a terminal the host kept (persistent server): attached again, what it printed replayed first
+	// (its scrollback, up to 256 KiB); null when the host keeps none
+	virtual std::shared_ptr<ProcessHandle> attach(std::string session, int rows, int cols, SpawnCallbacks callbacks) {
+		(void)session, (void)rows, (void)cols, (void)callbacks;
+		return nullptr;
+	}
+	// the terminals the host keeps
+	virtual void terminal_sessions(std::function<void(Result<std::vector<TerminalSession>>)> done) { done({ {}, std::nullopt }); }
+	// the round trip to the host (ping), worker threads only; -1 when it does not answer
+	virtual int latency_ms() { return 0; }
 
 	// port forwarding (phase 3): a TCP connection to `host`:`port` as that machine sees it, as a
 	// "process" whose output is what the peer sends (on_exit(0) when it closed, on_error when it
