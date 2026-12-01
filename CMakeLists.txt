@@ -15,6 +15,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
+# EDITOR_SERVER_ONLY: the remote server alone (scripts/package_remote_server.sh cross-builds it for
+# Linux hosts): no Raven, no libvterm, no libgit2, no editor
+option(EDITOR_SERVER_ONLY "Build only custom_editor_server (the remote development server)" OFF)
+if(NOT EDITOR_SERVER_ONLY)
 # Raven as a subproject: the library only, none of its programs.
 set(RAVEN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(RAVEN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -48,6 +52,7 @@ add_subdirectory(third_party/raven EXCLUDE_FROM_ALL)
 add_subdirectory(third_party/libvterm EXCLUDE_FROM_ALL)
 # the repositories' status in process (src/git/status_engine)
 include(cmake/libgit2.cmake)
+endif()
 
 file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
@@ -57,6 +62,7 @@ list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/(server_main|headless)\\.cp
 
 # The version the remote server folder is named after (~/.custom-editor-server/<version>/) and the
 # handshake compares (docs/remote.md, "Versions")
+find_package(Git QUIET)
 set(EDITOR_VERSION "dev")
 if(GIT_FOUND)
 	execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
@@ -70,6 +76,7 @@ set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp 
 	COMPILE_DEFINITIONS "EDITOR_VERSION=\"${EDITOR_VERSION}\"")
 message(STATUS "Custom Editor version ${EDITOR_VERSION}")
 
+if(NOT EDITOR_SERVER_ONLY)
 # ui/ compiled into the executable (src/core/assets.hpp): a release is one file
 file(GLOB_RECURSE EDITOR_UI_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ui/*)
 set(EDITOR_EMBEDDED_UI ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_ui.cpp)
@@ -127,6 +134,7 @@ else()
 endif()
 
 install(TARGETS editor RUNTIME DESTINATION .)
+endif()
 
 # The remote server alone (docs/remote.md): the editor's pure sources without the interface, so it
 # runs on a headless machine (no X11, no Vulkan). Packaged as dist/remote/<os>-<arch>/custom_editor
@@ -217,7 +225,7 @@ endif()
 
 # Tests: unit tests of the core (no GPU) and the paste stress test (needs a Vulkan driver).
 option(EDITOR_BUILD_TESTS "Build the editor's tests" OFF)
-if(EDITOR_BUILD_TESTS)
+if(EDITOR_BUILD_TESTS AND NOT EDITOR_SERVER_ONLY)
 	enable_testing()
 	add_subdirectory(tests)
 endif()
