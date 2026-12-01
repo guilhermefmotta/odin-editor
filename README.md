@@ -43,7 +43,7 @@ idle CPU is zero, and a 170k-file repository opens from a cached index.
 - [Contributing](#contributing) · [Roadmap](ROADMAP.md) · [License](#license)
 
 More: [features in depth](docs/features.md) · [reference: keys, configuration, panels,
-architecture, tests](docs/reference.md) · [AI engines](docs/engines.md).
+architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [remote development](docs/remote.md).
 
 ## Features
 

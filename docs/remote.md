@@ -181,7 +181,7 @@ pushes them. The editor never polls: an idle remote workspace costs no traffic b
 keep-alive.
 
 `search/text` walks the root on the server (the same skipped folders as the local index: `.git`,
-`node_modules`, `build`…), with the same matcher as the local search (src/remote/text_search),
+`node_modules`, `build`…), with the same matcher as the local search (src/features/text_search),
 skipping binary and too-big files; `overrides` gives the text of open modified documents.
 
 ## Connection states
@@ -216,7 +216,7 @@ class Host {
 ```
 
 - `LocalHost` runs the same operations in the editor's process (src/remote/fs_ops,
-  tree_watcher, text_search, Process, Pty): the code the server runs.
+  tree_watcher, src/features/text_search, Process, Pty): the code the server runs.
 - `RemoteHost` turns each call into requests on its `Connection`.
 - `remote::host_for(path)` gives the Host of a path: a `ssh://` / `wsl://` URI → that target's
   RemoteHost (null when not connected), anything else → the LocalHost.
@@ -250,4 +250,90 @@ Files, the file watcher, the terminal (`RemotePty` adapts a spawned pty process 
 
 ## Phase 1 status
 
-(see the end of this file; updated when phase 1 lands)
+### Done
+
+- **Protocol and server.** `src/remote/protocol` (frames), `channel` (client: ids, progress,
+  streams, cancel), `server` (`custom_editor --remote-server`, also the slim
+  `custom_editor_server` target, ~0.7 MB, no Raven), `fs_ops`, `tree_watcher` (inotify / FSEvents /
+  ReadDirectoryChangesW), the index scan and text search of the editor run on the server.
+- **Connection.** `src/remote/connection`: ssh -T (BatchMode, keep-alives, optional ControlMaster
+  with `[remote] control_master = true`), `wsl.exe -d <distro> -e sh -c`, or
+  `CUSTOM_EDITOR_REMOTE_TRANSPORT`; bootstrap installing the binary over the same stdin
+  (`~/.custom-editor-server/<version>/custom_editor`), handshake, forced reinstall on a version
+  mismatch (and *Remote: Reinstall the Server* for development builds that keep a version name),
+  reconnect with backoff (1 s … 30 s, 8 tries), clear errors (auth, host key, DNS, no binary with
+  the paths looked in, timeouts).
+- **Host interface.** `src/remote/host.hpp` with `LocalHost` and `RemoteHost`; `remote::host_for(path)`;
+  `RemotePty` (`src/remote/remote_pty`) for terminals.
+- **UI.** Target selector in the header with its state dot and menu, *Connect to Host…* (palette
+  and menu), *Open Remote Folder…* (browses over `fs/list`), *Disconnect*, *Reconnect*, *Connection
+  Details*; state in the status bar and toasts; recents in `<config>/remote-hosts.json`;
+  `custom_editor ssh://host/path` opens a remote folder; a remote workspace in the session
+  reconnects on restore.
+- **Remote workspace.** Explorer (index streamed by the server, cached locally like a local one),
+  quick switcher, open / edit / save (atomic, conditional: a file changed on the remote asks
+  overwrite / reload / cancel; a tab closed during a failed save leaves a copy in
+  `<config>/remote-unsaved/`), new / rename / delete, Search in Files and Replace in Files on the
+  server, pushed changes (reload of unmodified tabs, warning for edited ones, tree refresh), the
+  integrated terminal on a remote pty with flow control.
+- **Graceful degradation.** On a remote workspace the commands of git, merge, Claude / AI / Kiro /
+  team / hub / routines / sessions, LSP, debug, run, containers, CI and builds are gated
+  (`RemoteUi::blocked`): the palette shows "Available in a later phase (runs locally)", running one
+  says so in a toast, the window's buttons for them are disabled with that tooltip. Safety nets:
+  `Process::run / spawn / spawn_tree / spawn_detached` and `Pty::spawn` refuse a `ssh://` /
+  `wsl://` cwd, `files::read / write` refuse those paths, Git, LSP and Run skip remote roots.
+- **Tests.** `tests/unit_remote.cpp` (ctest `unit_remote`): framing (byte-by-byte, 8 MiB body cut
+  at random, corrupt input), channel against the server in one process (out-of-order answers,
+  cancellation, close), URIs / path mapping / WorkspaceRoots with a remote root, ssh config and
+  `wsl -l` parsing, recents, fs ops (conflict, chunks, permissions, links), the tree watcher, the
+  same Host scenario on LocalHost and RemoteHost, and the full path over a local `env HOME=… sh -c`
+  transport: install, no reinstall the second time, interleaved process streams, backpressure
+  (4 MB held at the 1 MiB window until acknowledged), kill, reconnect (watch re-subscribed,
+  processes ended), version mismatch → reinstall → error, missing binary, broken / silent transport.
+- **UI runs** with `EDITOR_RUN` (`remote:connect:<host>`, `remote:open:<uri>`, `remote:picker:<path>`,
+  `remote:sheet:<text>`, `remote:menu`, `remote:drop`, `remote:state`, `pause:<ms>`) and
+  `CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c"`; screenshots in
+  `docs/images/remote-*-{light,dark}.png`.
+
+### How to try it without a remote
+
+```sh
+mkdir -p /tmp/rmt/home /tmp/rmt/remote-home/acme
+env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt/home XDG_CONFIG_HOME=/tmp/rmt/home/.config \
+  CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c" \
+  build/custom_editor ssh://acme-dev/tmp/rmt/remote-home/acme
+```
+
+### Limitations
+
+- Not run against a real SSH server, WSL or a Linux remote yet: the Linux code paths (inotify,
+  forkpty linking of the slim server) and Windows ones (wsl.exe, ssh.exe through CreateProcess,
+  ReadDirectoryChangesW) compile but were exercised only on macOS (the MinGW build compiles).
+- One folder per remote workspace (no multi-root, no `.ced-workspace` with remote folders).
+- Remote images / PDFs do not open (text files only); Save As of a remote file goes to a local file.
+- `fs/watch` skips the index's skipped folders (`.git`, `node_modules`…): git's own changes are
+  phase 2's.
+- Terminals end on a reconnect ("[connection lost]"); they are not resumed.
+- Packaging builds `dist/remote/<os>-<arch>/custom_editor` for the machine it runs on only; the
+  release CI must run `scripts/package_remote_server.sh` per platform.
+- The server version is `git describe` at configure time: two development builds with the same
+  name do not reinstall by themselves (*Remote: Reinstall the Server*).
+
+### What phase 2 must know
+
+- **Run things on the remote with the Host, never with `Process`**:
+  `remote::host_for(path)` → `{host, remote_path}`; `host->exec(argv, cwd, env, stdin, done)` for
+  run-to-completion commands (`git status --porcelain=v2 -z`, `git diff`, `glab mr list -F json`,
+  `gh pr view --json …`), `host->spawn(spec, callbacks)` for long ones (Claude Code's
+  `claude -p --input-format stream-json …` stream: write() is its stdin, on_output its stdout,
+  `consumed()` acknowledges what was read). Callbacks run off the UI thread: `post_ui`.
+- `host->read / write / stat / list / watch` for files (`write` takes the last `FileStat` read to
+  detect conflicts). A git module can watch `<root>/.git` with its own `watch()` (the workspace
+  watch skips it).
+- Enable a module on remote workspaces by taking its prefix out of `kGatedPrefixes` in
+  `src/remote/remote_ui.cpp` once its code paths use the Host; keep `is_remote_cwd()` guards.
+- Claude sessions on a remote: the `claude` CLI must exist on the remote (`host->exec({"sh","-lc",
+  "command -v claude"})`); its MCP server (`custom_editor --mcp`, the full editor binary; the slim server does
+  not have it yet) needs the editor bridge forwarded over the connection (a new protocol stream).
+- Paths in the UI stay `ssh://host/abs/path`; `remote::split / join / canonical` convert, and
+  `WorkspaceRoots` keeps remote roots in that spelling.
