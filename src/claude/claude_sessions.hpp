@@ -152,6 +152,7 @@ public:
 	// AI SESSIONS in the explorer: this workspace's sessions (open ones first, then the latest)
 	struct SessionRow {
 		std::string key, title, folder;
+		std::string host; // a session on a remote: its target ("SSH: acme-dev"), shown as a badge
 		claude::Status status = claude::Status::Stopped;
 		bool open = false;
 		std::string activity; // "working · 2 agents", "needs you", "2 agents running" (claude/activity)

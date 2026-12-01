@@ -17,6 +17,10 @@
 		<Button Name="agent.badge.ai" Class="pill" Visibility="Collapsed" Tooltip="What Claude changed in this session (Mod+Alt+K)">✦ 0</Button>
 		<Button Name="agent.badge.git" Class="pill" Visibility="Collapsed" Tooltip="What git sees changed in the session's places (Mod+Alt+K)">± 0</Button>
 		<Label Name="agent.badge.dot" Class="t-amber" FontSize="10" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Files Claude asks you to review">●</Label>
+		<!-- a session on a remote host (docs/remote.md): where Claude runs -->
+		<Border Name="agent.host" Class="chip-cyan" Padding="8,2" Slot.VAlign="Center" Visibility="Collapsed">
+			<Label Name="agent.host.label" FontSize="11" Class="t-cyan">host</Label>
+		</Border>
 		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
 		</Border>

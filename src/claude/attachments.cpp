@@ -108,6 +108,8 @@ std::optional<ImageAttachment> image_from_rgba(const unsigned char* rgba, int wi
 std::string mention_for(const fs::path& path, const fs::path& cwd) {
 	std::string rel = cwd.empty() ? files::generic(path) : files::relative_to(path, cwd);
 	if (rel.empty() || rel.starts_with("..")) rel = files::generic(path);
+	// a remote file outside the session's folder: its path on that host (what Claude there reads)
+	if (const std::string base = files::remote_base(rel); !base.empty()) rel = files::remote_canonical(rel).substr(base.size());
 	std::error_code ec;
 	if (fs::is_directory(path, ec) && !rel.ends_with('/')) rel += '/';
 	if (rel.find(' ') != std::string::npos) rel = "\"" + rel + "\"";

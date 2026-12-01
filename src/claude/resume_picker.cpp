@@ -189,6 +189,20 @@ void ResumePicker::scan() {
 			scanning_ = false;
 			cache_ = fresh;
 			sessions_ = std::move(*found);
+			// the editor's sessions on remote hosts (their history is on those hosts): listed with
+			// their host, resumed by connecting there (docs/remote.md)
+			for (const SessionRecord& r : host_.records()) {
+				const std::string where = r.cwd.empty() ? r.repo : r.cwd;
+				if (r.claude_id.empty() || !files::is_remote(fs::path(where))) continue;
+				PastSession s;
+				s.id = r.claude_id;
+				s.title = r.title;
+				s.cwd = files::generic(fs::path(where));
+				s.transcript = r.transcript;
+				s.updated = r.updated;
+				sessions_.push_back(std::move(s));
+			}
+			std::stable_sort(sessions_.begin(), sessions_.end(), [](const PastSession& a, const PastSession& b) { return a.updated > b.updated; });
 			fill();
 		});
 	});
@@ -254,7 +268,10 @@ void ResumePicker::fill() {
 		case Status::Waiting: status = "  ◆ waiting"; break;
 		default: break;
 		}
-		texts_.push_back(std::format("{}   ·   {}   ·   {}   ·   {}{}", title, folder_name(s.cwd), relative_time(now, s.updated),
+		// a session on a remote: its host ("⇄ SSH: acme-dev")
+		std::string host;
+		if (const std::string base = files::remote_base(s.cwd); !base.empty()) host = "   \xE2\x87\x84 " + base.substr(base.find("://") + 3);
+		texts_.push_back(std::format("{}   ·   {}{}   ·   {}   ·   {}{}", title, folder_name(s.cwd), host, relative_time(now, s.updated),
 			s.id.substr(0, 8), status));
 		shown_.push_back(h.index);
 	}

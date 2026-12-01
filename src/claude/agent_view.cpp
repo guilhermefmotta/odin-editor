@@ -15,6 +15,8 @@
 #include "claude/mention_picker.hpp"
 #include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
+#include "remote/host.hpp"
+#include "remote/target.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
 #include "core/raven.hpp"
@@ -689,6 +691,30 @@ void AgentView::accept_files(const std::vector<fs::path>& paths) {
 			else app_.toast().show(Toast::Kind::Error, error);
 			continue;
 		}
+		// a local file for a session on a remote: uploaded to a temporary folder there, mentioned by
+		// that path (Claude Code there cannot read this computer)
+		if (const std::optional<remote::Split> at = remote::split_path(session_->cwd()); at && !files::is_remote(path)) {
+			const std::shared_ptr<remote::Host> host = remote::host_by_key(at->target.key());
+			std::string data;
+			if (!host || !files::read(path, data)) {
+				app_.toast().show(Toast::Kind::Error, "Cannot send " + path.filename().string() + " to " + at->target.label());
+				continue;
+			}
+			const std::string dir = "/tmp/custom-editor-uploads/" + key_;
+			const std::string dest = dir + "/" + path.filename().string();
+			std::weak_ptr<bool> alive = alive_;
+			host->mkdir(dir, true, [this, alive, host, dest, data = std::move(data), name = path.filename().string()](remote::Result<bool>) mutable {
+				host->write(dest, std::move(data), std::nullopt, [this, alive, name](remote::Result<remote::FileStat> r) {
+					if (r.ok()) return;
+					post_ui([this, alive, name, why = r.error->message] {
+						const auto a = alive.lock();
+						if (a && *a) app_.toast().show(Toast::Kind::Error, "Upload of " + name + " failed: " + why);
+					});
+				});
+			});
+			mentions += (dest.find(' ') != std::string::npos ? "@\"" + dest + "\" " : "@" + dest + " ");
+			continue;
+		}
 		mentions += mention_for(path, session_->cwd());
 	}
 	if (!mentions.empty()) insert_mention(mentions);
@@ -999,6 +1025,16 @@ void AgentView::update_header() {
 		line += std::format("  ·  {} {}", mark, shorten(agent_status_, 60));
 	}
 	set_text(cwd_label_, line);
+	// the host it runs on, when that is a remote: a badge (and the full place in its tooltip)
+	if (const Rid host = find_widget(root_, "agent.host"); host != R_INVALID_ID) {
+		const std::optional<remote::Split> at = remote::split_path(cwd);
+		set_visible(host, at.has_value());
+		if (at) {
+			set_text(find_widget(root_, "agent.host.label"), "\xE2\x87\x84 " + at->target.label());
+			const std::string tip = "Claude Code runs on " + at->target.label() + " in " + at->path;
+			Rwidget_set_tooltip(host, tip.c_str());
+		}
+	}
 	const auto state = session_->state();
 	set_text(state_, state_text(state));
 	set_class(state_, "t-emerald", state == AgentSession::State::Working);

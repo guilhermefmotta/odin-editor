@@ -859,12 +859,16 @@ void Explorer::refresh_sessions() {
 				state = fit(claude::compact_step(r.folder + " \xC2\xB7 " + state), 10.0f);
 			}
 		}
+		// a session on a remote host: its badge (opening it connects there)
+		const std::string badge = r.host.empty() ? std::string()
+			: std::format(R"(<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="9" Wrap="false">{}</Label></Border>)",
+				escape_xml("\xE2\x87\x84 " + r.host));
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Name="session.dot" Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
-				<VBox Slot.Fill="1" Spacing="0"><Label FontSize="12">{}</Label><Label Class="dim" FontSize="10">{}</Label></VBox>
+				<VBox Slot.Fill="1" Spacing="0"><HBox Spacing="4"><Label FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim" FontSize="10">{}</Label></VBox>
 			</HBox></Button>)",
-			dot_class, "\xE2\x97\x8F", escape_xml(title), escape_xml(state));
+			dot_class, "\xE2\x97\x8F", escape_xml(title), badge, escape_xml(state));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(sessions_list_, row);
