@@ -13,6 +13,7 @@
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
+#include "remote/routing.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -91,8 +92,13 @@ std::string url_encoded(std::string_view s) {
 	return out;
 }
 
-fs::path temp_file(std::string_view ext) {
+fs::path temp_file(std::string_view ext, const fs::path& repo_dir = {}) {
 	static std::atomic<int> n{ 0 };
+	// a remote repository: its glab / gh read the file there
+	if (const std::optional<remote::Split> s = remote::split_path(repo_dir)) {
+		const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+		return fs::path(remote::join(s->target, std::format("/tmp/custom-editor-mr-{}-{}{}", ticks, n++, ext)));
+	}
 	std::error_code ec;
 	fs::path dir = fs::temp_directory_path(ec);
 	if (ec || dir.empty()) dir = files::config_dir() / "cache";
@@ -862,19 +868,21 @@ void NewMrSheet::create(bool push_first) {
 			fs::path tmp;
 			ProcessResult r;
 			if (gh) {
-				tmp = temp_file(".md");
+				tmp = temp_file(".md", repo.dir);
 				files::write(tmp, mr.description);
-				r = ci::forge_run(repo, ci::gh_create_args(mr, tmp.string(), ci::gh_repo_args(repo)));
-			} else if (ci::glab_inline_ok(mr.description, Process::which("glab"))) {
+				r = ci::forge_run(repo, ci::gh_create_args(mr, remote::host_path(tmp), ci::gh_repo_args(repo)));
+			} else if (ci::glab_inline_ok(mr.description, is_remote_cwd(repo.dir) ? std::string("glab") : Process::which("glab"))) {
 				r = ci::forge_run(repo, ci::glab_create_args(mr, true));
 				if (r.started && r.exit_code != 0 && ci::unknown_flag(r.err + r.out, "--no-editor")) r = ci::forge_run(repo, ci::glab_create_args(mr, false));
 			} else {
 				// too long for a command line / glab through cmd.exe: the REST API, the text from a file
-				tmp = temp_file(".md");
+				tmp = temp_file(".md", repo.dir);
 				files::write(tmp, mr.description);
-				r = ci::forge_run(repo, ci::glab_api_create_args(mr, repo.remote.encoded(), tmp.string(), reviewer_ids, assignee_ids));
+				r = ci::forge_run(repo, ci::glab_api_create_args(mr, repo.remote.encoded(), remote::host_path(tmp), reviewer_ids, assignee_ids));
 			}
-			if (!tmp.empty()) {
+			if (!tmp.empty() && is_remote_cwd(tmp)) {
+				Process::run({ "rm", "-f", tmp.generic_string() }, repo.dir);
+			} else if (!tmp.empty()) {
 				std::error_code ec;
 				fs::remove(tmp, ec);
 			}

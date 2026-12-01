@@ -25,6 +25,8 @@
 #include "editor/document_manager.hpp"
 #include "features/palette.hpp"
 #include "git/git.hpp"
+#include "remote/host.hpp"
+#include "remote/target.hpp"
 #include "team/team.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_roots.hpp"
@@ -35,6 +37,7 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <sstream>
 
@@ -178,8 +181,65 @@ std::string remote_url(const fs::path& common_dir) {
 
 // a folder's repository, read from the files git keeps (no git process: ~/dev with 80
 // repositories is 80 reads, not 300 processes). The folder or the nearest one above with .git
+// A repository on a remote (docs/remote.md, phase 2): git and the remote's glab / gh configs are
+// asked there (worker thread: Process and files route to the target's Host)
+std::optional<CiCenter::Repo> read_remote_repo(const fs::path& dir) {
+	const ProcessResult rp = Process::run({ "git", "rev-parse", "--show-toplevel", "--abbrev-ref", "HEAD", "--git-dir", "--git-common-dir" }, dir);
+	if (!rp.started || rp.exit_code != 0) return std::nullopt;
+	std::vector<std::string> lines;
+	std::istringstream in(rp.out);
+	for (std::string line; std::getline(in, line);) lines.push_back(blank_trimmed(line));
+	if (lines.size() < 4) return std::nullopt;
+	CiCenter::Repo r;
+	r.dir = fs::path(lines[0]);
+	r.branch = lines[1].empty() ? std::string("HEAD") : lines[1];
+	r.worktree = lines[2] != lines[3] && fs::path(lines[2]).filename() != ".git";
+	std::string url;
+	const ProcessResult urls = Process::run({ "git", "config", "--get-regexp", "^remote\\..*\\.url$" }, r.dir);
+	std::istringstream ul(urls.out);
+	for (std::string line; std::getline(ul, line);) {
+		const size_t sp = line.find(' ');
+		if (sp == std::string::npos) continue;
+		if (line.starts_with("remote.origin.url ") || url.empty()) url = blank_trimmed(line.substr(sp + 1));
+		if (line.starts_with("remote.origin.url ")) break;
+	}
+	// the remote's own self-hosted GitLab / GitHub hosts (its glab / gh are the ones that run)
+	std::vector<std::string> gitlab_hosts, github_hosts;
+	{
+		std::lock_guard lock(g_hosts_mutex);
+		gitlab_hosts = g_gitlab_hosts;
+		github_hosts = g_github_hosts;
+	}
+	if (const std::optional<remote::Split> s = remote::split_path(dir)) {
+		static std::mutex mutex;
+		static std::map<std::string, std::pair<std::vector<std::string>, std::vector<std::string>>> by_target;
+		std::unique_lock lock(mutex);
+		auto it = by_target.find(s->target.key());
+		if (it == by_target.end()) {
+			lock.unlock();
+			std::pair<std::vector<std::string>, std::vector<std::string>> hosts;
+			const std::shared_ptr<remote::Host> host = remote::host_by_key(s->target.key());
+			const std::string home = host ? host->home() : std::string();
+			if (!home.empty()) {
+				std::string text;
+				if (files::read(fs::path(remote::join(s->target, home + "/.config/glab-cli/config.yml")), text)) hosts.first = ci::config_hosts(text);
+				text.clear();
+				if (files::read(fs::path(remote::join(s->target, home + "/.config/gh/hosts.yml")), text)) hosts.second = ci::config_hosts(text);
+			}
+			lock.lock();
+			it = by_target.emplace(s->target.key(), std::move(hosts)).first;
+		}
+		gitlab_hosts.insert(gitlab_hosts.end(), it->second.first.begin(), it->second.first.end());
+		github_hosts.insert(github_hosts.end(), it->second.second.begin(), it->second.second.end());
+	}
+	r.remote = ci::parse_remote(url, gitlab_hosts, github_hosts);
+	r.name = r.dir.filename().string();
+	return r;
+}
+
 std::optional<CiCenter::Repo> read_repo(const fs::path& dir) {
 	read_hosts();
+	if (is_remote_cwd(dir)) return read_remote_repo(dir);
 	std::error_code error;
 	if (dir.empty() || !fs::is_directory(dir, error)) return std::nullopt;
 	fs::path top = fs::absolute(dir, error);
