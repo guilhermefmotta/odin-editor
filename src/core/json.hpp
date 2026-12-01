@@ -78,6 +78,9 @@ public:
 	std::string dump() const;
 	void dump_to(std::string& out) const;
 	static std::optional<Json> parse(std::string_view text);
+	// the same, the top-level members named in `skip` left out unread (checked only for their
+	// brackets and quotes): a transcript line's bulky fields nobody reads cost a scan, not a tree
+	static std::optional<Json> parse_skipping(std::string_view text, std::initializer_list<std::string_view> skip);
 	// "\"text\"" with the escapes JSON needs
 	static std::string quote(std::string_view text);
 

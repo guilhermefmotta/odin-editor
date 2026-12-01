@@ -186,6 +186,13 @@ private:
 	claude::SessionRecord* selected();
 	void save() const;
 	void scan_history();
+	// what the history scan found of a transcript (claude/session_index)
+	struct HistoryEntry {
+		std::string id, title, transcript, cwd, repo;
+		int64_t mtime = 0;
+	};
+	void apply_history(const std::vector<HistoryEntry>& found);
+	int history_generation_ = 0;
 	claude::AgentView* view_of(const std::string& key);
 public:
 	// session clips (src/claude/clips.*): the list of a session, one saved (who said it found from

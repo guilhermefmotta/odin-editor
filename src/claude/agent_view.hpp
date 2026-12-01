@@ -241,6 +241,7 @@ private:
 	int files_generation_ = 0;
 	bool refreshing_ = false, refresh_again_ = false;
 	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
+	bool transcript_part_ = false;    // the chat shows a long transcript's newest part, the whole is on its way
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	Rid tests_button_ = R_INVALID_ID, all_button_ = R_INVALID_ID;
 	// AI CHANGES

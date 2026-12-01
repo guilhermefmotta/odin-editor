@@ -284,7 +284,9 @@ bool Conversation::apply_line(std::string_view text) {
 	// the login shell may print before Claude starts: only objects count
 	while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
 	if (text.empty() || text.front() != '{') return false;
-	const auto value = Json::parse(text);
+	// the tool's whole result (a file read, the file before an edit) is not shown: a long
+	// transcript's bulk, skipped unread (AI CHANGES reads it, claude/ai_changes)
+	const auto value = Json::parse_skipping(text, { "toolUseResult", "tool_use_result" });
 	return value && value->is_object() && apply(*value);
 }
 

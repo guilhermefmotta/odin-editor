@@ -17,6 +17,7 @@
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
+#include "claude/session_index.hpp"
 #include "core/raven.hpp"
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
@@ -894,35 +895,75 @@ void AgentView::insert_mention(const std::string& text) {
 void AgentView::load_transcript(const fs::path& jsonl) {
 	transcript_pending_ = true;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, jsonl] {
-		std::string text;
-		if (!files::read(jsonl, text)) return;
-		// parsed off the UI thread: a long session is megabytes of JSON
-		auto conversation = std::make_shared<Conversation>();
-		size_t start = 0;
-		while (start < text.size()) {
-			size_t end = text.find('\n', start);
-			if (end == std::string::npos) end = text.size();
-			conversation->apply_line(std::string_view(text).substr(start, end - start));
-			start = end + 1;
-		}
-		conversation->take_turn_finished();
-		conversation->take_files_touched();
-		conversation->settle(); // a saved session: what it did, nothing running
-		post_ui([this, alive, conversation] {
+	profile::mark("transcript open");
+	// parsed off the UI thread (a long session is megabytes of JSON); shown when parsed. `part`:
+	// only its newest turns (a long transcript's tail, shown first), the whole follows
+	auto show = [this, alive](std::shared_ptr<Conversation> conversation, bool part) {
+		post_ui([this, alive, conversation, part] {
 			const auto a = alive.lock();
-			if (!a || !*a || session_->running() || session_->conversation().size() > 0) return;
+			if (!a || !*a || session_->running()) return;
+			// a part only on an empty chat; the whole over nothing or over its part
+			if (session_->conversation().size() > 0 && (part || !transcript_part_)) return;
+			const bool replacing = transcript_part_;
+			transcript_part_ = part;
 			session_->conversation() = std::move(*conversation);
-			session_->conversation().add_notice("Saved session · your next message resumes it");
+			session_->conversation().add_notice(part ? "Saved session · loading earlier messages\xE2\x80\xA6" : "Saved session · your next message resumes it");
 			if (chat_) {
-				chat_->set_conversation(&session_->conversation());
-				chat_->scroll_to_bottom();
+				if (replacing) chat_->replace_conversation(&session_->conversation());
+				else {
+					chat_->set_conversation(&session_->conversation());
+					chat_->scroll_to_bottom();
+				}
+				chat_->profile_next_paint = true;
 			}
+			profile::mark(part ? "transcript shown (newest part)" : "transcript shown");
 			update_header();
 			update_activity();
+			if (part) return;
 			transcript_pending_ = false;
 			refresh_changes();
 		});
+	};
+	run_async([this, alive, jsonl, show] {
+		auto parse = [](std::string_view text) {
+			auto conversation = std::make_shared<Conversation>();
+			size_t start = 0;
+			while (start < text.size()) {
+				size_t end = text.find('\n', start);
+				if (end == std::string::npos) end = text.size();
+				conversation->apply_line(text.substr(start, end - start));
+				start = end + 1;
+			}
+			conversation->take_turn_finished();
+			conversation->take_files_touched();
+			conversation->settle(); // a saved session: what it did, nothing running
+			return conversation;
+		};
+		std::error_code error;
+		const uintmax_t size = fs::file_size(jsonl, error);
+		// a long one: its newest turns first (the bottom of the chat, where it opens), at once
+		if (!error && size >= kTailFirstFrom) {
+			profile::Scope time("transcript.tail (worker)");
+			const std::string tail = read_range(jsonl, size - kTailFirstBytes, kTailFirstBytes);
+			if (const size_t at = tail_turn_start(tail); at != std::string::npos) show(parse(std::string_view(tail).substr(at)), true);
+		}
+		std::string text;
+		{
+			profile::Scope time("transcript.read (worker)");
+			if (!files::read(jsonl, text)) {
+				post_ui([this, alive] {
+					if (const auto a = alive.lock(); a && *a) transcript_part_ = transcript_pending_ = false;
+				});
+				return;
+			}
+		}
+		std::shared_ptr<Conversation> conversation;
+		{
+			profile::Scope time("transcript.parse (worker)");
+			conversation = parse(text);
+		}
+		if (profile::enabled()) std::fprintf(stderr, "[profile] transcript: %zu bytes, %zu blocks\n", text.size(), conversation->size());
+		show(std::move(conversation), false);
 	});
 }
 
@@ -935,6 +976,11 @@ void AgentView::send() {
 	const char* raw = Rtext_editor_get_text(composer_);
 	const std::string text = trim(raw ? raw : "");
 	if (text.empty() && attachments_.empty()) return;
+	if (transcript_part_) {
+		// the whole transcript is a moment away: the resumed turn goes after all of it
+		app_.status("Loading the session's earlier messages: send again in a moment.");
+		return;
+	}
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) {
 		// Claude Code queues a message sent mid-turn; say so
 		app_.status("Claude is busy: the message is queued for after this turn.");

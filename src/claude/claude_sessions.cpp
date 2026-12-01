@@ -3,6 +3,7 @@
 #include "team/team.hpp"
 #include "core/toast.hpp"
 
+#include "claude/session_index.hpp"
 #include "claude/session_workspace.hpp"
 
 #include "app/editor_app.hpp"
@@ -13,6 +14,7 @@
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
+#include "core/profile.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
@@ -58,25 +60,6 @@ std::string xml_escape(std::string_view text) {
 		}
 	}
 	return out;
-}
-
-int64_t file_seconds(const fs::path& path) {
-	std::error_code error;
-	const auto t = fs::last_write_time(path, error);
-	if (error) return 0;
-	// file_clock -> system_clock through "now" on both clocks (file_clock::to_sys is
-	// missing from MSVC, clock_cast from older libc++); a second of precision is enough
-	const auto sys = std::chrono::system_clock::now() +
-		std::chrono::duration_cast<std::chrono::system_clock::duration>(t - fs::file_time_type::clock::now());
-	return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
-}
-
-// reads at most `limit` bytes (the head of a long transcript is enough for its title)
-std::string read_head(const fs::path& path, size_t limit) {
-	std::string text;
-	if (!files::read(path, text)) return {};
-	if (text.size() > limit) text.resize(limit);
-	return text;
 }
 
 } // namespace
@@ -674,7 +657,9 @@ void ClaudeSessions::attention(const std::string& key) {
 	}
 }
 
-// Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl), off the UI thread.
+// Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl): at once from
+// the sidecar index (claude/session_index: no transcript read), then revalidated on a worker
+// (only new or changed transcripts are read, at their head and tail).
 void ClaudeSessions::scan_history() {
 	if (app_.workspace().roots().empty()) return;
 	// each root and its repository (a project of a monorepo) have folders of their own
@@ -687,52 +672,75 @@ void ClaudeSessions::scan_history() {
 		add(claude::find_repo_root(r.path));
 		add(r.path);
 	}
-	run_async([this, dirs] {
-		struct Found {
-			std::string id, title, transcript, cwd, repo;
-			int64_t mtime = 0;
-		};
-		auto found = std::make_shared<std::vector<Found>>();
+	auto collect = [dirs](bool revalidate) {
+		auto found = std::make_shared<std::vector<HistoryEntry>>();
 		for (const auto& [dir, cwd] : dirs) {
-			std::error_code error;
-			for (const auto& entry : fs::directory_iterator(dir, error)) {
-				if (entry.path().extension() != ".jsonl") continue;
-				Found f;
-				f.id = entry.path().stem().string();
-				f.transcript = files::generic(entry.path());
-				f.cwd = files::generic(cwd);
-				f.repo = files::generic(claude::find_repo_root(cwd));
-				f.mtime = file_seconds(entry.path());
-				f.title = claude::scan_transcript(read_head(entry.path(), 256 * 1024), 400).title;
+			claude::TranscriptIndex& index = claude::TranscriptIndex::shared();
+			const std::vector<claude::TranscriptMeta> metas = revalidate ? index.scan(dir) : index.cached(dir);
+			const std::string where = files::generic(cwd), repo = files::generic(claude::find_repo_root(cwd));
+			for (const claude::TranscriptMeta& m : metas) {
+				HistoryEntry f;
+				f.id = m.id;
+				f.transcript = m.path;
+				f.cwd = where;
+				f.repo = repo;
+				f.mtime = m.mtime;
+				f.title = m.title;
 				found->push_back(std::move(f));
 			}
 		}
-		std::sort(found->begin(), found->end(), [](const Found& a, const Found& b) { return a.mtime > b.mtime; });
+		std::sort(found->begin(), found->end(), [](const HistoryEntry& a, const HistoryEntry& b) { return a.mtime > b.mtime; });
 		if (found->size() > 60) found->resize(60);
-		post_ui([this, found] {
-			for (const Found& f : *found) {
-				auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
-				if (it != records_.end()) {
-					if (it->title.empty()) it->title = f.title;
-					if (it->transcript.empty()) it->transcript = f.transcript;
-					if (it->cwd.empty()) it->cwd = f.cwd;
-					it->updated = std::max(it->updated, f.mtime);
-					continue;
-				}
-				SessionRecord r;
-				r.key = "h-" + f.id;
-				r.repo = f.repo;
-				r.cwd = f.cwd;
-				r.claude_id = f.id;
-				r.title = f.title;
-				r.transcript = f.transcript;
-				r.started = r.updated = f.mtime;
-				r.history = true;
-				records_.push_back(std::move(r));
-			}
-			refresh_list();
+		return found;
+	};
+	{
+		// stage 1: what the index knows, now (the index files are small; no transcript is touched)
+		profile::Scope time("sessions.index (cached)");
+		apply_history(*collect(false));
+		profile::mark("ai sessions listed (index)");
+	}
+	const int generation = ++history_generation_;
+	run_async([this, alive = std::weak_ptr<bool>(alive_), collect, generation] {
+		auto found = collect(true);
+		post_ui([this, alive, found, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != history_generation_) return;
+			apply_history(*found);
+			profile::mark("ai sessions listed (revalidated)");
 		});
 	});
+}
+
+void ClaudeSessions::apply_history(const std::vector<HistoryEntry>& found) {
+	bool changed = false;
+	for (const HistoryEntry& f : found) {
+		auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
+		if (it != records_.end()) {
+			const int64_t updated = std::max(it->updated, f.mtime);
+			if ((it->title.empty() && !f.title.empty()) || (it->transcript.empty() && !f.transcript.empty()) || (it->cwd.empty() && !f.cwd.empty()) ||
+				updated != it->updated)
+				changed = true;
+			if (it->title.empty()) it->title = f.title;
+			if (it->transcript.empty()) it->transcript = f.transcript;
+			if (it->cwd.empty()) it->cwd = f.cwd;
+			it->updated = updated;
+			continue;
+		}
+		SessionRecord r;
+		r.key = "h-" + f.id;
+		r.repo = f.repo;
+		r.cwd = f.cwd;
+		r.claude_id = f.id;
+		r.title = f.title;
+		r.transcript = f.transcript;
+		r.started = r.updated = f.mtime;
+		r.history = true;
+		records_.push_back(std::move(r));
+		changed = true;
+	}
+	if (!changed) return;
+	refresh_list();
+	app_.explorer().refresh_session_rows();
 }
 
 // ---------------------------------------------------------------------------

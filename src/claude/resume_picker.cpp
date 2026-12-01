@@ -1,4 +1,5 @@
 #include "claude/resume_picker.hpp"
+#include "claude/session_index.hpp"
 #include "engine/engine.hpp"
 
 #include "app/editor_app.hpp"
@@ -11,7 +12,6 @@
 #include <cctype>
 #include <chrono>
 #include <format>
-#include <fstream>
 
 namespace ed::claude {
 
@@ -19,20 +19,6 @@ namespace {
 
 int64_t now_seconds() {
 	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
-
-int64_t seconds_of(fs::file_time_type t) {
-	const auto sys = std::chrono::system_clock::now() +
-		std::chrono::duration_cast<std::chrono::system_clock::duration>(t - fs::file_time_type::clock::now());
-	return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
-}
-
-std::string read_head(const fs::path& path, size_t limit) {
-	std::ifstream in(path, std::ios::binary);
-	std::string out(limit, '\0');
-	in.read(out.data(), static_cast<std::streamsize>(limit));
-	out.resize(static_cast<size_t>(in.gcount()));
-	return out;
 }
 
 // a query that is a piece of the id (case and dashes ignored, 4 characters at least)
@@ -138,9 +124,8 @@ void ResumePicker::scan() {
 	scanning_ = true;
 	if (sessions_.empty()) set_text(count_, "Reading sessions...");
 	const fs::path projects = engine::Registry::get().engine().history().root();
-	run_async([this, alive = alive_, projects, cache = cache_] {
+	run_async([this, alive = alive_, projects] {
 		auto found = std::make_shared<std::vector<PastSession>>();
-		std::map<std::string, PastSession> next;
 		std::map<std::string, std::string> decoded; // project folder name -> its path, once per folder
 		auto is_dir = [](const std::string& p) {
 			std::error_code error;
@@ -150,44 +135,29 @@ void ResumePicker::scan() {
 		for (const auto& project : fs::directory_iterator(projects, error)) {
 			if (!project.is_directory(error)) continue;
 			const std::string folder = project.path().filename().string();
-			std::error_code inner;
-			for (const auto& entry : fs::directory_iterator(project.path(), inner)) {
-				if (entry.path().extension() != ".jsonl") continue;
-				const std::string key = files::generic(entry.path());
-				std::error_code e;
-				const uintmax_t size = entry.file_size(e);
-				const int64_t updated = seconds_of(entry.last_write_time(e));
-				// unchanged since the last scan: nothing to read
-				if (const auto it = cache->find(key); it != cache->end() && it->second.size == size && it->second.updated == updated) {
-					next.emplace(key, it->second);
-					found->push_back(it->second);
-					continue;
-				}
+			// unchanged transcripts from the sidecar index, the others read at their head and tail
+			for (const TranscriptMeta& m : TranscriptIndex::shared().scan(project.path())) {
 				PastSession s;
-				s.id = entry.path().stem().string();
-				s.transcript = key;
-				s.size = size;
-				s.updated = updated;
-				const std::string head = read_head(entry.path(), 64 * 1024);
-				s.title = scan_transcript(head, 200).title;
-				s.cwd = transcript_cwd(head);
+				s.id = m.id;
+				s.transcript = m.path;
+				s.size = m.size;
+				s.updated = m.mtime;
+				s.title = m.title;
+				s.cwd = m.cwd;
 				if (s.cwd.empty()) {
 					auto it = decoded.find(folder);
 					if (it == decoded.end()) it = decoded.emplace(folder, decode_project_folder(folder, is_dir)).first;
 					s.cwd = it->second;
 				}
 				s.cwd = files::generic(fs::path(s.cwd));
-				if (s.title.empty() && size < 512) continue; // an empty transcript (a session that never started)
-				next.emplace(key, s);
+				if (s.title.empty() && s.size < 512) continue; // an empty transcript (a session that never started)
 				found->push_back(std::move(s));
 			}
 		}
 		std::sort(found->begin(), found->end(), [](const PastSession& a, const PastSession& b) { return a.updated > b.updated; });
-		auto fresh = std::make_shared<std::map<std::string, PastSession>>(std::move(next));
-		post_ui([this, alive, found, fresh] {
+		post_ui([this, alive, found] {
 			if (!*alive) return;
 			scanning_ = false;
-			cache_ = fresh;
 			sessions_ = std::move(*found);
 			fill();
 		});
