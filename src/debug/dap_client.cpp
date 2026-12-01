@@ -1,6 +1,7 @@
 #include "debug/dap_client.hpp"
 
 #include "core/process.hpp"
+#include "remote/host.hpp"
 #include "core/raven.hpp"
 
 #include <atomic>
@@ -38,6 +39,23 @@ public:
 };
 
 namespace {
+
+// a port of a remote target, carried over its connection (remote::Host::connect_tcp)
+class HostTransport final : public Transport {
+public:
+	explicit HostTransport(std::shared_ptr<remote::ProcessHandle> handle, std::shared_ptr<std::atomic<bool>> open)
+		: handle_(std::move(handle)), open_(std::move(open)) {}
+	~HostTransport() override { close(); }
+	bool write(std::string_view data) override { return *open_ && handle_->write(data); }
+	void close() override {
+		if (handle_) handle_->kill();
+	}
+	bool alive() const override { return *open_; }
+
+private:
+	std::shared_ptr<remote::ProcessHandle> handle_;
+	std::shared_ptr<std::atomic<bool>> open_;
+};
 
 class ProcessTransport final : public Transport {
 public:
@@ -223,6 +241,65 @@ bool DapClient::connect_tcp(const std::string& host, int port, std::string& erro
 	return true;
 }
 
+bool DapClient::connect_remote(const std::shared_ptr<remote::Host>& host, int port) {
+	if (!host) return false;
+	inbox_ = std::make_shared<Inbox>();
+	inbox_->owner = weak_from_this();
+	auto inbox = inbox_;
+	auto open = std::make_shared<std::atomic<bool>>(true);
+	auto handle_ref = std::make_shared<std::weak_ptr<remote::ProcessHandle>>();
+	remote::SpawnCallbacks cb;
+	cb.on_output = [inbox, handle_ref](std::string_view data) {
+		inbox->feed(data);
+		if (auto h = handle_ref->lock()) h->consumed(data.size());
+	};
+	cb.on_exit = [inbox, open](int) {
+		*open = false;
+		inbox->closed("the connection closed");
+	};
+	cb.on_error = [inbox, open](const remote::Error& e) {
+		*open = false;
+		inbox->closed("cannot connect: " + e.message);
+	};
+	auto handle = host->connect_tcp("127.0.0.1", port, std::move(cb));
+	if (!handle) return false;
+	*handle_ref = handle;
+	transport_ = std::make_unique<HostTransport>(std::move(handle), open);
+	return true;
+}
+
+namespace {
+std::string replace_quoted(std::string_view text, std::string_view from, std::string_view to) {
+	std::string out;
+	out.reserve(text.size());
+	size_t i = 0;
+	while (i < text.size()) {
+		const size_t at = text.find(from, i);
+		if (at == std::string_view::npos) break;
+		out.append(text.substr(i, at - i));
+		out.append(to);
+		i = at + from.size();
+	}
+	out.append(text.substr(std::min(i, text.size())));
+	return out;
+}
+} // namespace
+
+std::string to_host_paths(std::string_view json, std::string_view base) {
+	if (base.empty()) return std::string(json);
+	return replace_quoted(json, "\"" + std::string(base) + "/", "\"/");
+}
+
+std::string to_editor_paths(std::string_view json, std::string_view base) {
+	if (base.empty()) return std::string(json);
+	std::string out(json);
+	for (const char* key : { "path", "program", "cwd", "file" }) {
+		const std::string k = "\"" + std::string(key) + "\":\"/";
+		out = replace_quoted(out, k, "\"" + std::string(key) + "\":\"" + std::string(base) + "/");
+	}
+	return out;
+}
+
 bool DapClient::connected() const { return transport_ && transport_->alive(); }
 
 void DapClient::close() {
@@ -238,7 +315,7 @@ void DapClient::request(const std::string& command, Json arguments, ResponseFn o
 	message.set("type", "request");
 	message.set("command", command);
 	if (!arguments.is_null()) message.set("arguments", std::move(arguments));
-	const std::string body = message.dump();
+	const std::string body = to_host_paths(message.dump(), remote_base_);
 	if (on_response) pending_[seq] = { command, std::move(on_response) };
 	if (!transport_->write("Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body)) {
 		if (auto it = pending_.find(seq); it != pending_.end()) {
@@ -263,7 +340,7 @@ void DapClient::respond(int request_seq, const std::string& command, bool succes
 }
 
 void DapClient::deliver(const std::string& text) {
-	const Json message = Json::parse(text).value_or(Json());
+	const Json message = Json::parse(remote_base_.empty() ? text : to_editor_paths(text, remote_base_)).value_or(Json());
 	const std::string& type = message["type"].as_string();
 	if (type == "response") {
 		const auto it = pending_.find(message["request_seq"].as_int(-1));

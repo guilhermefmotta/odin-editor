@@ -1,6 +1,7 @@
 #include "editor/document.hpp"
 
 #include "core/files.hpp"
+#include "remote/target.hpp"
 
 #include <cstring>
 
@@ -15,6 +16,8 @@ Document::Document(int pane, int untitled_number)
 
 void Document::set_path(const fs::path& path) {
 	path_ = path;
+	remote_ = remote::is_remote_path(path);
+	if (!remote_) has_remote_stamp_ = false;
 	set_language(path.empty() ? nullptr : Rlanguage_for_file(files::generic(path).c_str()));
 }
 
@@ -25,13 +28,14 @@ std::string Document::name() const {
 std::string Document::title() const { return modified_ ? name() + "  ●" : name(); }
 
 void Document::remember_disk_state() {
+	if (remote_) return; // set_remote_stamp, from what the Host answered
 	std::error_code error;
 	disk_time_ = fs::last_write_time(path_, error);
 	disk_size_ = fs::file_size(path_, error);
 }
 
 bool Document::changed_on_disk() const {
-	if (path_.empty()) return false;
+	if (path_.empty() || remote_) return false;
 	std::error_code error;
 	const auto time = fs::last_write_time(path_, error);
 	if (error) return false;

@@ -138,6 +138,16 @@ private:
 	const Document& doc_;
 };
 
+// the lines of a file not read (a remote one): every column as the server counts it
+class UnknownLines final : public lsp::LineSource {
+public:
+	std::string_view line(int) const override {
+		static const std::string blank(1 << 16, ' ');
+		return blank;
+	}
+	int line_count() const override { return 1 << 30; }
+};
+
 std::string key_of(const std::string& id, const fs::path& root) { return id + "|" + files::generic(root); }
 
 } // namespace
@@ -213,6 +223,17 @@ const ServerSpec* LspManager::spec_for(const fs::path& path) const {
 	cache = specs();
 	const std::string ext = extension_of(path);
 	const ServerSpec* best = nullptr;
+	// a remote file: the servers its host has (probed once per connection; none until then)
+	if (is_remote_cwd(path)) {
+		const auto it = remote_servers_.find(files::remote_base(files::generic(path)));
+		if (it == remote_servers_.end() || !it->second.probed) return nullptr;
+		for (const ServerSpec& spec : cache) {
+			if (std::find(spec.extensions.begin(), spec.extensions.end(), ext) == spec.extensions.end()) continue;
+			if (!it->second.found.contains(spec.command.front())) continue;
+			if (!best || spec.priority > best->priority) best = &spec;
+		}
+		return best;
+	}
 	for (const ServerSpec& spec : cache) {
 		if (std::find(spec.extensions.begin(), spec.extensions.end(), ext) == spec.extensions.end()) continue;
 		auto it = which_cache_.find(spec.command.front());
@@ -229,6 +250,7 @@ fs::path LspManager::root_for(const fs::path& path) const {
 	const Workspace& ws = app_.workspace();
 	// the workspace root holding the file (with several roots, each is a project)
 	if (const int root = ws.roots().root_of(path); root >= 0) return ws.roots().list()[static_cast<size_t>(root)].path;
+	if (is_remote_cwd(path)) return path.parent_path(); // no look at a remote disk from the UI thread
 	static constexpr const char* markers[] = { "compile_commands.json", "ols.json", "Cargo.toml", "go.mod", "pom.xml",
 		"build.gradle", "package.json", "pyproject.toml", ".git" };
 	std::error_code error;
@@ -269,11 +291,104 @@ int major_version(const fs::path& package_dir) {
 }
 } // namespace
 
+// ---- servers on a remote target ----
+
+LspManager::RemoteServers* LspManager::remote_servers(const fs::path& path) {
+	const std::string key = files::remote_base(files::generic(path));
+	if (key.empty()) return nullptr;
+	return &remote_servers_[key];
+}
+
+// what the remote's login shell finds of every known server command, at once (one exec)
+void LspManager::probe_remote(const fs::path& path) {
+	RemoteServers* servers = remote_servers(path);
+	if (!servers || servers->probing || servers->probed) return;
+	servers->probing = true;
+	std::vector<std::string> argv = { "sh", "-c",
+		"for c in \"$@\"; do p=$(command -v \"$c\" 2>/dev/null) && printf '%s\\t%s\\n' \"$c\" \"$p\"; done", "probe" };
+	std::unordered_set<std::string> seen;
+	for (const ServerSpec& spec : specs()) {
+		if (!spec.command.empty() && seen.insert(spec.command.front()).second) argv.push_back(spec.command.front());
+	}
+	const std::string key = files::remote_base(files::generic(path));
+	const fs::path cwd = root_for(path);
+	run_async([this, alive = std::weak_ptr<bool>(alive_), argv, key, cwd] {
+		// routed to the target (remote/routing): sh runs through its login shell (~/.profile's PATH)
+		const ProcessResult r = Process::run(argv, cwd);
+		auto found = std::make_shared<std::unordered_map<std::string, std::string>>();
+		bool ok = r.started && r.exit_code >= 0;
+		size_t start = 0;
+		while (ok && start < r.out.size()) {
+			size_t end = r.out.find('\n', start);
+			if (end == std::string::npos) end = r.out.size();
+			const std::string line = r.out.substr(start, end - start);
+			if (const size_t tab = line.find('\t'); tab != std::string::npos && tab + 1 < line.size() && line[tab + 1] == '/')
+				(*found)[line.substr(0, tab)] = line.substr(tab + 1);
+			start = end + 1;
+		}
+		post_ui([this, alive, key, found, ok] {
+			if (alive.expired()) return;
+			RemoteServers& servers = remote_servers_[key];
+			servers.probing = false;
+			if (!ok) return; // not connected: asked again on the next file
+			servers.probed = true;
+			servers.found = std::move(*found);
+			// the documents of that target opened meanwhile get their server now
+			for (const auto& doc : app_.docs().all()) {
+				if (doc->untitled() || files::remote_base(files::generic(doc->path())) != key) continue;
+				if (!docs_.contains(doc->editor())) did_open(*doc);
+			}
+			refresh_status();
+		});
+	});
+}
+
+// a remote file whose language has a well-known server the host does not have: how to install it
+// there (once per server and host)
+void LspManager::hint_missing(const fs::path& path) {
+	RemoteServers* servers = remote_servers(path);
+	if (!servers || !servers->probed) return;
+	static const std::map<std::string, std::string> installs = {
+		{ "gopls", "go install golang.org/x/tools/gopls@latest" },
+		{ "clangd", "apt install clangd (or the LLVM release)" },
+		{ "rust-analyzer", "rustup component add rust-analyzer" },
+		{ "pyright", "npm install -g pyright" },
+		{ "pylsp", "pip install python-lsp-server" },
+		{ "typescript-language-server", "npm install -g typescript typescript-language-server" },
+		{ "zls", "see https://github.com/zigtools/zls" },
+		{ "ols", "see https://github.com/DanielGavin/ols" },
+	};
+	const std::string ext = extension_of(path);
+	for (const ServerSpec& spec : specs()) {
+		if (std::find(spec.extensions.begin(), spec.extensions.end(), ext) == spec.extensions.end()) continue;
+		if (!servers->hinted.insert(spec.id).second) return;
+		const std::string host = files::remote_base(files::generic(path));
+		const auto install = installs.find(spec.id);
+		app_.status("{} is not on the PATH of {} (its login shell). Install it there{}{}, then \"LSP: Restart\".", spec.name,
+			host.substr(host.find("://") + 3), install == installs.end() ? "" : ": ", install == installs.end() ? "" : install->second);
+		return;
+	}
+}
+
 std::shared_ptr<LspClient> LspManager::client_for(const fs::path& path) {
+	const bool remote = is_remote_cwd(path);
+	if (remote) {
+		// a remote file: its server runs on that host (docs/remote.md, phase 3)
+		RemoteServers* servers = remote_servers(path);
+		if (!servers) return nullptr;
+		if (!servers->probed) {
+			probe_remote(path); // the documents open again once it answered
+			return nullptr;
+		}
+	}
 	const ServerSpec* found = spec_for(path);
-	if (!found) return nullptr;
+	if (!found) {
+		if (remote) hint_missing(path);
+		return nullptr;
+	}
 	ServerSpec spec = *found;
-	spec.command.front() = which_cache_[spec.command.front()];
+	if (remote) spec.command.front() = remote_servers(path)->found[spec.command.front()];
+	else spec.command.front() = which_cache_[spec.command.front()];
 	const fs::path root = root_for(path);
 	for (auto& client : clients_) {
 		if (client->spec().id == spec.id && client->root() == root &&
@@ -285,7 +400,7 @@ std::shared_ptr<LspClient> LspManager::client_for(const fs::path& path) {
 	// up ("Could not find a valid TypeScript installation"): point it at a global one
 	// (TypeScript 7 has no tsserver.js: its own `tsc --lsp -stdio` is the server then)
 	Json init_options;
-	if (spec.id == "typescript-language-server") {
+	if (spec.id == "typescript-language-server" && !remote) {
 		const fs::path typescript = global_typescript(spec.command.front());
 		std::error_code ts_error;
 		if (!typescript.empty() && major_version(typescript) >= 7 && !Process::which("tsc").empty()) {
@@ -294,7 +409,15 @@ std::shared_ptr<LspClient> LspManager::client_for(const fs::path& path) {
 			init_options = Json::object({ { "tsserver", Json::object({ { "path", files::generic(typescript / "lib" / "tsserver.js") } }) } });
 		}
 	}
-	const fs::path log = files::config_dir() / "lsp-logs" / (spec.id + ".log");
+	std::string log_name = spec.id;
+	if (remote) { // one log per host
+		std::string host = files::remote_base(files::generic(path));
+		for (char& c : host) {
+			if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-' && c != '_') c = '-';
+		}
+		log_name += "-" + host;
+	}
+	const fs::path log = files::config_dir() / "lsp-logs" / (log_name + ".log");
 	auto client = std::make_shared<LspClient>(spec, root, log);
 	wire(*client);
 	// the first start of a server with a broken install should not repeat on every file
@@ -376,10 +499,30 @@ Json LspManager::on_server_request(LspClient& client, const std::string& method,
 	return Json(); // window/workDoneProgress/create, client/registerCapability, ...
 }
 
+void LspManager::remote_reconnected(const std::string& target_key) {
+	remote_servers_.erase(target_key);
+	auto of_target = [&](const fs::path& p) { return files::remote_base(files::generic(p)) == target_key; };
+	std::erase_if(failed_, [&](const std::string& key) { return of_target(fs::path(key.substr(key.find('|') + 1))); });
+	std::vector<Document*> reopen;
+	for (auto& [editor, state] : docs_) {
+		if (state.doc && of_target(state.doc->path())) reopen.push_back(state.doc);
+	}
+	for (auto& client : clients_) {
+		if (of_target(client->root())) client->stop();
+	}
+	std::erase_if(clients_, [&](const auto& c) { return of_target(c->root()); });
+	for (Document* d : reopen) docs_.erase(d->editor());
+	for (const auto& doc : app_.docs().all()) {
+		if (!doc->untitled() && of_target(doc->path()) && !docs_.contains(doc->editor())) did_open(*doc);
+	}
+	refresh_status();
+}
+
 void LspManager::restart_current() {
 	Document* doc = app_.docs().current();
 	failed_.clear();
 	which_cache_.clear();
+	remote_servers_.clear(); // a server installed on a remote meanwhile is found again
 	std::shared_ptr<LspClient> old;
 	if (doc) {
 		if (DocState* state = state_of(doc->editor())) old = state->client;
@@ -606,7 +749,10 @@ void LspManager::publish_diagnostics(LspClient& client, const Json& params) {
 	}
 	std::unique_ptr<lsp::LineSource> lines;
 	if (open) lines = std::make_unique<DocumentLines>(*open->doc);
-	else {
+	else if (client.remote()) {
+		// a remote file that is not open: not read from the UI thread (columns taken as they come)
+		lines = std::make_unique<UnknownLines>();
+	} else {
 		std::string text;
 		files::read(path, text);
 		lines = std::make_unique<lsp::TextLines>(std::move(text));
@@ -1087,6 +1233,14 @@ void LspManager::apply_workspace_edit(const Json& edit, const LspClient& client)
 		edits_count += static_cast<int>(edits->size());
 		if (Document* doc = app_.docs().find_path(path)) {
 			apply_edits_to_document(*doc, *edits, utf8);
+		} else if (is_remote_cwd(path)) {
+			// a remote file that is not open: read, edited and written there on a worker
+			run_async([path, edits = *edits, utf8] {
+				std::string text;
+				if (!files::read(path, text)) return;
+				const lsp::TextLines lines(std::move(text));
+				files::write(path, lsp::apply_edits(lines, lsp::edits_from_json(edits, lines, utf8)));
+			});
 		} else {
 			std::string text;
 			if (!files::read(path, text)) continue;

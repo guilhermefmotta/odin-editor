@@ -65,6 +65,22 @@ bool integration_outdated(const IntegrationState& state);
 // installed by this version, but its MCP server runs another copy of the program (moved, a new download)
 bool integration_moved(const IntegrationState& state);
 
+// ---- the plugin on a remote host (docs/remote.md, phase 2) ----
+// Installed by the remote's own `claude` into the remote's ~/.claude (the local one is never
+// touched), from a marketplace written in <remote home>/.custom-editor-server/claude-plugin; its
+// MCP server is the remote server's `--mcp`, its hooks log there. Same consent as the local one:
+// offered once per host, then updated quietly once per plugin version. The state of each host is
+// kept here: <config>/remote/claude-integration/<host>.json. Blocking (worker threads: the files
+// and the CLI go through the remote routing).
+fs::path remote_integration_file(const std::string& target_key);
+IntegrationState load_integration_state(const fs::path& file);
+void save_integration_state(const IntegrationState& state, const fs::path& file);
+// `home`: the remote home as an editor path ("ssh://acme-dev/home/alice"); `server_exe`: the remote
+// server's executable there
+bool install_remote_integration(const std::string& target_key, const fs::path& home, const std::string& server_exe, std::string& log);
+// the plugin of this version is on that host (its sessions then need no --mcp-config)
+bool remote_integration_current(const std::string& target_key);
+
 // one line in the log from the editor itself, for the sessions it runs (a turn ended: "Stop";
 // it waits for an answer: "Notification"): the panel works even when the plugin does not load
 void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message = {});

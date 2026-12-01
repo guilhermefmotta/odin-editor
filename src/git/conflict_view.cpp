@@ -5,6 +5,7 @@
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
@@ -461,7 +462,24 @@ void ConflictView::save_and_stage() {
 	const char* now = Rtext_editor_get_text(result_);
 	const std::string text = now ? now : "";
 	const fs::path file = git_.absolute(path_);
-	if (!files::write(file, doc_.crlf() ? with_crlf(text) : text)) {
+	std::string data = doc_.crlf() ? with_crlf(text) : text;
+	// a remote repository: written by its server off the UI thread, then the same steps
+	if (is_remote_cwd(file)) {
+		std::weak_ptr<bool> alive = alive_;
+		run_async([this, alive, file, data = std::move(data)] {
+			const bool ok = files::write(file, data);
+			post_ui([this, alive, file, ok] {
+				const auto a = alive.lock();
+				if (a && *a) after_save(file, ok);
+			});
+		});
+		return;
+	}
+	after_save(file, files::write(file, data));
+}
+
+void ConflictView::after_save(const fs::path& file, bool written) {
+	if (!written) {
 		app_.status("Cannot write {}", path_);
 		return;
 	}

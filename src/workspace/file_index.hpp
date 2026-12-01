@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ed {
@@ -38,6 +39,10 @@ struct ScanRoot {
 	std::string root_entry;  // several roots: the root's own folder row ("name"), else empty
 	int base_depth = 0;      // depth of the root's children
 };
+
+// folders never descended (.git, node_modules, build...): the index, search in files, the remote
+// server's index, search and watcher
+bool skipped_dir(std::string_view name);
 
 // a batch of new entries; returns false to stop the scan
 using Emit = std::function<bool(std::vector<IndexEntry>&& batch)>;

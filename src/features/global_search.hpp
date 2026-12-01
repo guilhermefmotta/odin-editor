@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -17,18 +18,6 @@
 
 namespace ed {
 
-// "*.c, src/**, !build" style lists: a pattern without '/' matches the file name,
-// one with '/' the relative path; "**" crosses folders, "*" and "?" do not.
-class GlobList {
-public:
-	explicit GlobList(std::string_view text = {});
-	bool empty() const { return patterns_.empty(); }
-	bool matches(std::string_view relative_path) const;
-	static bool match(std::string_view pattern, std::string_view text);
-
-private:
-	std::vector<std::string> patterns_;
-};
 
 class GlobalSearch : public Module {
 public:
@@ -52,6 +41,8 @@ public:
 private:
 	struct Job; // one search: cancelled by a newer one
 
+	void run_remote(const std::shared_ptr<Job>& job);
+	void replace_remote(const Matcher& matcher, const std::string& with, const std::vector<std::filesystem::path>& paths, int already);
 	void schedule(); // debounced live search
 	void cancel();
 	void add_results(std::vector<FileResult>&& batch);

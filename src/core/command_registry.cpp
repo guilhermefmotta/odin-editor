@@ -134,9 +134,36 @@ void CommandRegistry::changed() {
 	for (const auto& listener : listeners_) listener();
 }
 
+namespace {
+std::function<std::string(std::string_view)>& gate_fn() {
+	static std::function<std::string(std::string_view)> gate;
+	return gate;
+}
+std::function<void(const std::string&)>& blocked_fn() {
+	static std::function<void(const std::string&)> on_blocked;
+	return on_blocked;
+}
+// runs a command unless the gate holds it back
+void run_gated(const Command& command) {
+	if (const std::string reason = CommandRegistry::blocked(command.id); !reason.empty()) {
+		if (blocked_fn()) blocked_fn()(reason);
+		return;
+	}
+	if (command.run) command.run();
+}
+} // namespace
+
+void CommandRegistry::set_gate(std::function<std::string(std::string_view)> gate, std::function<void(const std::string&)> on_blocked) {
+	gate_fn() = std::move(gate);
+	blocked_fn() = std::move(on_blocked);
+}
+
+std::string CommandRegistry::blocked(std::string_view id) {
+	return gate_fn() ? gate_fn()(id) : std::string();
+}
+
 void CommandRegistry::on_action(Rid, const char*, void* user_data) {
-	const auto* command = static_cast<const Command*>(user_data);
-	if (command->run) command->run();
+	run_gated(*static_cast<const Command*>(user_data));
 }
 
 const Command* CommandRegistry::find(std::string_view id) const {
@@ -147,7 +174,7 @@ const Command* CommandRegistry::find(std::string_view id) const {
 }
 
 void CommandRegistry::run(std::string_view id) const {
-	if (const Command* command = find(id); command && command->run) command->run();
+	if (const Command* command = find(id)) run_gated(*command);
 }
 
 std::string CommandRegistry::display_all(const Command& command) {

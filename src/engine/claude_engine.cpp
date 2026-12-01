@@ -3,12 +3,15 @@
 #include "claude/agent_protocol.hpp"
 #include "claude/attachments.hpp"
 #include "claude/claude_model.hpp"
+#include "core/files.hpp"
 #include "core/process.hpp"
+#include "remote/host.hpp"
 #include "core/raven.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
 
+#include <cctype>
 #include <format>
 #include <mutex>
 
@@ -76,8 +79,25 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 			if (const auto a = alive.lock(); a && *a) impl->drain();
 		});
 	};
-	im.process = Process::spawn(
-		claude::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file, params.agent), params.cwd,
+	std::vector<std::string> argv = claude::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file, params.agent);
+	// on a remote (docs/remote.md, phase 2): the editor's MCP server is the remote server's own
+	// `--mcp` (its calls come back over the connection), the team file goes inline (it is this
+	// computer's), the process runs there through the routing of Process::spawn
+	if (const remote::Located at = is_remote_cwd(params.cwd) ? remote::host_for(params.cwd) : remote::Located{}; at.host) {
+		// (the editor's plugin installed there brings the same server: not twice)
+		if (const std::string exe = at.host->server_executable(); !exe.empty() && !panels::remote_integration_current(at.host->target().key())) {
+			argv.push_back("--mcp-config");
+			argv.push_back(Json::object({ { "mcpServers", Json::object({ { "custom-editor",
+				Json::object({ { "command", exe }, { "args", Json::array({ "--mcp" }) } }) } }) } }).dump());
+		}
+		if (!params.agents_file.empty()) {
+			std::string team;
+			for (size_t i = 0; i + 1 < argv.size(); ++i) {
+				if (argv[i] == "--agents" && argv[i + 1] == params.agents_file && files::read(params.agents_file, team)) argv[i + 1] = team;
+			}
+		}
+	}
+	im.process = Process::spawn(argv, params.cwd,
 		[inbox, schedule](std::string_view chunk) {
 			{
 				std::lock_guard lock(inbox->mutex);
@@ -254,8 +274,29 @@ void ClaudeEngineSession::answer_questions(const std::string& request_id, const 
 //  History, configuration, integration
 // ---------------------------------------------------------------------------
 
-fs::path ClaudeHistory::sessions_dir(const fs::path& cwd) const { return claude::projects_dir(cwd); }
-fs::path ClaudeHistory::transcript(const fs::path& cwd, const std::string& id) const { return claude::projects_dir(cwd) / (id + ".jsonl"); }
+namespace {
+// a session on a remote (docs/remote.md, phase 2): Claude Code there keeps its transcripts in that
+// host's ~/.claude/projects (read through the Host); empty while the target is not connected
+fs::path remote_projects_dir(const remote::Split& at) {
+	const std::shared_ptr<remote::Host> host = remote::host_by_key(at.target.key());
+	const std::string home = host ? host->home() : std::string();
+	if (home.empty()) return {};
+	std::string slug = at.path;
+	for (char& c : slug) {
+		if (!std::isalnum(static_cast<unsigned char>(c))) c = '-';
+	}
+	return fs::path(remote::join(at.target, home + "/.claude/projects/" + slug));
+}
+} // namespace
+
+fs::path ClaudeHistory::sessions_dir(const fs::path& cwd) const {
+	if (const std::optional<remote::Split> at = remote::split_path(cwd)) return remote_projects_dir(*at);
+	return claude::projects_dir(cwd);
+}
+fs::path ClaudeHistory::transcript(const fs::path& cwd, const std::string& id) const {
+	const fs::path dir = sessions_dir(cwd);
+	return dir.empty() ? fs::path() : dir / (id + ".jsonl");
+}
 fs::path ClaudeHistory::root() const { return claude::claude_home() / "projects"; }
 fs::path ClaudeHistory::subagents_dir(const fs::path& session_transcript) const {
 	return session_transcript.parent_path() / session_transcript.stem() / "subagents";

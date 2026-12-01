@@ -1,4 +1,5 @@
 #include "git/git.hpp"
+#include "core/process.hpp"
 #include "ci/ci_center.hpp"
 
 #include "app/editor_app.hpp"
@@ -17,6 +18,7 @@
 #include "git/git_blame.hpp"
 #include "git/git_history.hpp"
 #include "git/git_studio.hpp"
+#include "remote/host.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 
@@ -149,6 +151,7 @@ void Git::refresh() {
 		commits_.clear();
 		if (history_) history_->reset();
 	}
+	// a remote workspace: git runs there (Process routes it through the target's Host, docs/remote.md)
 	if (folder.empty()) {
 		apply_status({}, {}, {});
 		return;
@@ -194,8 +197,11 @@ void Git::refresh() {
 		// a merge / rebase / cherry-pick in progress: the files git keeps in its folder (a worktree has its own)
 		if (!result->git_dir.empty()) {
 			const fs::path dir = result->git_dir;
-			result->op = gitmodel::detect_operation([&dir](std::string_view name) -> std::optional<std::string> {
+			const bool remote_dir = is_remote_cwd(dir);
+			result->op = gitmodel::detect_operation([&dir, remote_dir](std::string_view name) -> std::optional<std::string> {
 				std::string text;
+				// a remote one: a read that fails is a file that is not there (one round trip, not two)
+				if (remote_dir) return files::read(dir / fs::path(std::string(name)), text) ? std::optional<std::string>(text) : std::nullopt;
 				std::error_code error;
 				if (!fs::exists(dir / fs::path(std::string(name)), error)) return std::nullopt;
 				files::read(dir / fs::path(std::string(name)), text);
@@ -616,7 +622,31 @@ void Git::update_operation_ui() {
 	}
 	// git changes its own folder (index, MERGE_HEAD, rebase-merge/) without touching the work tree:
 	// watched, so a merge started in a terminal shows at once
-	if (!git_dir_.empty() && !files::same_path(git_dir_ / "index", watched_)) {
+	if (!git_dir_.empty() && is_remote_cwd(git_dir_) && !files::same_path(git_dir_ / "index", watched_)) {
+		// on a remote: the server watches the git folder and pushes its changes (no polling)
+		watched_ = git_dir_ / "index";
+		if (watcher_) watcher_->stop();
+		stop_remote_watch();
+		const remote::Located at = remote::host_for(git_dir_);
+		if (at.host) {
+			std::weak_ptr<bool> alive = alive_;
+			remote_watch_host_ = at.host;
+			remote_watch_ = at.host->watch(at.path, false, [this, alive](std::vector<remote::Change>&& changes) {
+				bool relevant = false;
+				for (const remote::Change& c : changes) {
+					const std::string name = fs::path(c.path).filename().string();
+					// a lock comes and goes around every write: the write itself is the change
+					relevant = relevant || c.type == remote::Change::Type::Overflow || !name.ends_with(".lock");
+				}
+				if (!relevant) return;
+				post_ui([this, alive] {
+					if (alive.expired()) return;
+					watch_timer_.start(0.4, false, [this] { refresh(); });
+				});
+			});
+		}
+	} else if (!git_dir_.empty() && !is_remote_cwd(git_dir_) && !files::same_path(git_dir_ / "index", watched_)) {
+		stop_remote_watch();
 		watched_ = git_dir_ / "index";
 		if (!watcher_) watcher_ = std::make_unique<FileWatcher>();
 		watcher_->stop();
@@ -629,6 +659,12 @@ void Git::update_operation_ui() {
 			});
 		});
 	}
+}
+
+void Git::stop_remote_watch() {
+	if (remote_watch_host_ && remote_watch_) remote_watch_host_->unwatch(remote_watch_);
+	remote_watch_ = 0;
+	remote_watch_host_.reset();
 }
 
 void Git::load_branches(std::function<void(std::vector<gitmodel::Branch>)> done) {
@@ -764,6 +800,7 @@ void Git::init() {
 }
 
 void Git::shutdown() {
+	stop_remote_watch();
 	alive_.reset();
 	queue_.clear();
 	sweep_timer_.cancel();

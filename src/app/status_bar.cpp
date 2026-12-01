@@ -1,6 +1,7 @@
 #include "app/status_bar.hpp"
 
 #include "app/editor_app.hpp"
+#include "remote/remote_ui.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
 #include "core/power.hpp"
@@ -86,7 +87,10 @@ void StatusBar::refresh() {
 	set_text(tb_dirty_, doc && doc->modified() ? "●" : "");
 
 	// window title
-	const std::string title = doc ? doc->title() + " - " + EditorApp::kName : std::string(EditorApp::kName);
+	// the window's target in its title: several windows, each on its own host
+	const remote::Target& target = app_.remote().target();
+	const std::string where = target.local() ? std::string() : " [" + target.label() + "]";
+	const std::string title = (doc ? doc->title() + where + " - " : (where.empty() ? std::string() : where.substr(1) + " - ")) + EditorApp::kName;
 	Rwindow_set_title(app_.window(), title.c_str());
 
 	// status bar

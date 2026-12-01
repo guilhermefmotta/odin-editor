@@ -217,7 +217,8 @@ std::string key_of(const fs::path& root) {
 
 std::vector<RepoInfo> discover(const fs::path& root, int depth) {
 	std::vector<RepoInfo> found;
-	if (root.empty()) return found;
+	// a remote root (ssh://, wsl://): its repositories' status comes from git there (Git::refresh)
+	if (root.empty() || gitfiles::detail::is_remote(root)) return found;
 	if (auto r = gitfiles::repo_at(root)) found.push_back(*r);
 	// breadth first, folders only; a repository is not looked into (its own folders are its)
 	std::vector<std::pair<fs::path, int>> pending{ { root, 0 } };
@@ -351,6 +352,8 @@ std::optional<StatusResult> status_libgit2(const fs::path& root, bool recurse_un
 		if (why) *why = std::move(reason);
 		return std::nullopt;
 	};
+	// never a remote URI: libgit2 would look for it on this disk (status_cli runs git there)
+	if (gitfiles::detail::is_remote(root)) return fail("a remote repository");
 	Repo repo;
 	if (git_repository_open_ext(repo.out(), files::generic(root).c_str(), GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) != 0)
 		return fail(last_error("open"));

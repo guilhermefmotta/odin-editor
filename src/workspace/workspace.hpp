@@ -57,6 +57,16 @@ public:
 	bool save_workspace_as(const fs::path& file);
 	// asks for a folder / a workspace file (system dialogs) and opens it
 	void choose_folder();
+	// asks for a folder (the system dialog) and gives it to `done` (nothing when cancelled)
+	void choose_folder_then(std::function<void(const fs::path&)> done);
+
+	// the folder of a remote target (ssh://host/path, wsl://distro/path: docs/remote.md): files go
+	// through its Host, local tools (git, LSP, Claude, run) stay off
+	bool remote() const;
+	// no folder (a remote one closed when its connection is closed)
+	void close_folder();
+	// the target `key` (re)connected: a remote workspace there is watched and indexed again
+	void remote_connected(const std::string& key);
 
 	const WorkspaceRoots& roots() const { return roots_; }
 	// the first root (a single-folder workspace: its folder)
@@ -129,6 +139,13 @@ public:
 	void ask_path(Ask kind, const std::string& prompt, std::function<void(fs::path)> done);
 private:
 	void set_roots(WorkspaceRoots roots, fs::path file, bool switching);
+	void reindex_remote(int generation, const fs::path& cache, bool try_cache);
+	// the remote root's changes, pushed by its server (no polling)
+	void watch_remote();
+	void on_remote_changes(std::vector<std::pair<std::string, int>> changes);
+	uint64_t remote_watch_ = 0;
+	std::string remote_watch_key_;
+	std::shared_ptr<void> remote_op_; // the remote index in progress (cancelled by a newer one)
 	void load_recents();
 	void save_recents() const;
 	void switch_to_recent();

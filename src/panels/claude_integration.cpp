@@ -4,6 +4,8 @@
 #include "core/json.hpp"
 #include "core/process.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <format>
@@ -49,10 +51,10 @@ try {
 } catch { }
 exit 0
 )PS";
-#else
+#endif
 // POSIX sh with sed only (no jq, no node): the values are taken as they are escaped in
-// the hook's JSON, so the line written is JSON too
-constexpr const char* kScript = R"SH(#!/bin/sh
+// the hook's JSON, so the line written is JSON too (also the scripts of a remote's plugin)
+constexpr const char* kScriptSh = R"SH(#!/bin/sh
 # Custom Editor: one line per Claude Code hook call, for the editor's "Claude" panel.
 event="$1"
 input=$(cat 2>/dev/null)
@@ -71,6 +73,8 @@ printf '{"session":"%s","cwd":"%s","event":"%s","time":"%s","message":"%s"}\n' \
 	"$session" "$cwd" "$event" "$time" "$message" >> "${CUSTOM_EDITOR_EVENTS:-@LOG@}" 2>/dev/null
 exit 0
 )SH";
+#ifndef _WIN32
+constexpr const char* kScript = kScriptSh;
 #endif
 
 #ifdef _WIN32
@@ -84,14 +88,16 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::Out.Write([System.IO.File]::ReadAllText("@CONTEXT@", $utf8))
 exit 0
 )PS";
-#else
-constexpr const char* kSessionScript = R"SH(#!/bin/sh
+#endif
+constexpr const char* kSessionScriptSh = R"SH(#!/bin/sh
 # Custom Editor: tells Claude that the editor is attached (SessionStart).
 cat >/dev/null 2>&1
 [ -n "$CUSTOM_EDITOR_IPC" ] || [ -f "@CURRENT@" ] || exit 0
 cat "@CONTEXT@" 2>/dev/null
 exit 0
 )SH";
+#ifndef _WIN32
+constexpr const char* kSessionScript = kSessionScriptSh;
 #endif
 
 std::string replace_all(std::string text, std::string_view what, std::string_view with) {
@@ -373,6 +379,136 @@ void append_event(const std::string& session, const std::string& cwd, const std:
 		std::fwrite(line.data(), 1, line.size(), f);
 		std::fclose(f);
 	}
+}
+
+fs::path remote_integration_file(const std::string& target_key) {
+	std::string name;
+	for (char c : target_key) name += std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '.' ? c : '_';
+	return files::config_dir() / "remote" / "claude-integration" / (name + ".json");
+}
+
+IntegrationState load_integration_state(const fs::path& file) {
+	IntegrationState state;
+	std::string text;
+	if (!files::read(file, text)) return state;
+	if (const auto v = Json::parse(text); v && v->is_object()) {
+		state.installed = (*v)["installed"].as_bool();
+		state.offered = (*v)["offered"].as_bool();
+		state.marketplace_added = (*v)["marketplace_added"].as_bool();
+		state.version = (*v)["version"].as_string();
+		state.exe = (*v)["exe"].as_string();
+		state.attempted = (*v)["attempted"].as_string();
+		state.agents = (*v)["agents"].as_string();
+	}
+	return state;
+}
+
+void save_integration_state(const IntegrationState& state, const fs::path& file) {
+	std::error_code error;
+	fs::create_directories(file.parent_path(), error);
+	files::write(file, Json::object({ { "installed", state.installed }, { "offered", state.offered }, { "marketplace_added", state.marketplace_added },
+						   { "version", state.version }, { "exe", state.exe }, { "attempted", state.attempted }, { "agents", state.agents } })
+						   .dump() + "\n");
+}
+
+bool remote_integration_current(const std::string& target_key) {
+	const IntegrationState s = load_integration_state(remote_integration_file(target_key));
+	return s.installed && s.version == kPluginVersion;
+}
+
+bool install_remote_integration(const std::string& target_key, const fs::path& home, const std::string& server_exe, std::string& log) {
+	// the host's paths (what the scripts and Claude Code there read) and the editor's (URIs)
+	const std::string home_uri = files::generic(home);
+	const std::string base = files::remote_base(home_uri);
+	if (base.empty()) return false;
+	const std::string home_path = home_uri.substr(base.size());
+	const std::string root = home_path + "/.custom-editor-server/claude-plugin";
+	const std::string plugin = root + "/" + kPlugin;
+	const std::string events = home_path + "/.custom-editor-server/claude-events.jsonl";
+	const std::string context = plugin + "/hooks/session-context.json";
+	auto hook = [&](const char* event, const char* name = "event") { return std::format("sh \"{}/hooks/{}.sh\" {}", plugin, name, event); };
+	auto entry = [&](const char* event) {
+		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook(event)));
+	};
+	std::vector<std::pair<std::string, std::string>> out; // host path, text
+	out.emplace_back(root + "/.claude-plugin/marketplace.json",
+		std::format("{{\n  \"name\": \"{}\",\n  \"owner\": {{ \"name\": \"Custom Editor\" }},\n"
+					"  \"plugins\": [ {{ \"name\": \"{}\", \"source\": \"./{}\", \"description\": \"Tells Custom Editor when Claude Code sessions finish or wait for you\" }} ]\n}}\n",
+			kMarketplace, kPlugin, kPlugin));
+	out.emplace_back(plugin + "/.claude-plugin/plugin.json",
+		std::format("{{\n  \"name\": \"{}\",\n  \"version\": \"{}\",\n  \"description\": \"Custom Editor: its MCP tools for Claude (review, status, questions) and the events of the Claude panel\"\n}}\n",
+			kPlugin, plugin_agents_hash().empty() ? std::string(kPluginVersion) : std::string(kPluginVersion) + "+" + plugin_agents_hash()));
+	out.emplace_back(plugin + "/hooks/hooks.json",
+		std::format("{{\n  \"hooks\": {{\n{},\n{},\n{},\n    \"SessionStart\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]\n  }}\n}}\n",
+			entry("Stop"), entry("SubagentStop"), entry("Notification"), json_string(hook("SessionStart", "session-start"))));
+	{
+		Json args = Json::array();
+		args.push("--mcp");
+		out.emplace_back(plugin + "/.mcp.json", Json::object({ { "mcpServers", Json::object({ { "custom-editor",
+			Json::object({ { "command", server_exe }, { "args", std::move(args) } }) } }) } }).dump() + "\n");
+	}
+	out.emplace_back(context, Json::object({ { "hookSpecificOutput", Json::object({ { "hookEventName", "SessionStart" }, { "additionalContext", session_context() } }) } }).dump() + "\n");
+	out.emplace_back(plugin + "/hooks/event.sh", replace_all(kScriptSh, "@LOG@", events));
+	// the remote server's bridge is CUSTOM_EDITOR_IPC of what runs there: no current.json to look for
+	out.emplace_back(plugin + "/hooks/session-start.sh",
+		replace_all(replace_all(kSessionScriptSh, "@CURRENT@", home_path + "/.custom-editor-server/no-current"), "@CONTEXT@", context));
+	if (g_plugin_agents)
+		for (const auto& [name, text] : g_plugin_agents()) out.emplace_back(plugin + "/agents/" + name, text);
+	if (g_plugin_skills)
+		for (const auto& [name, text] : g_plugin_skills()) out.emplace_back(plugin + "/skills/" + name, text);
+
+	// fresh copies of the folders the editor owns there, then the files
+	const ProcessResult clean = Process::run({ "rm", "-rf", plugin + "/agents", plugin + "/skills" }, home);
+	if (!clean.started) {
+		log += "cannot reach " + target_key + "\n";
+		return false;
+	}
+	std::vector<std::string> mkdir = { "mkdir", "-p" };
+	for (const auto& [path, text] : out) {
+		const std::string dir = path.substr(0, path.rfind('/'));
+		if (std::find(mkdir.begin(), mkdir.end(), dir) == mkdir.end()) mkdir.push_back(dir);
+	}
+	Process::run(mkdir, home);
+	for (const auto& [path, text] : out) {
+		if (!files::write(fs::path(base + path), text)) {
+			log += "cannot write " + path + " on " + target_key + "\n";
+			return false;
+		}
+	}
+	Process::run({ "chmod", "+x", plugin + "/hooks/event.sh", plugin + "/hooks/session-start.sh" }, home);
+
+	// the remote's claude installs it in the remote's ~/.claude
+	IntegrationState state = load_integration_state(remote_integration_file(target_key));
+	auto claude = [&](std::vector<std::string> args) {
+		args.insert(args.begin(), "claude");
+		std::string line;
+		for (const auto& a : args) line += (line.empty() ? "" : " ") + a;
+		const ProcessResult r = Process::run(args, home);
+		log += std::format("[{}] $ {}\n{}{}(exit {})\n", target_key, line, r.out, r.err, r.started ? r.exit_code : -1);
+		return r;
+	};
+	const ProcessResult list = claude({ "plugin", "marketplace", "list" });
+	if (!list.started) {
+		log += "`claude` was not found on " + target_key + "\n";
+		return false;
+	}
+	if (list.out.find(kMarketplace) == std::string::npos) {
+		if (claude({ "plugin", "marketplace", "add", root }).exit_code != 0) return false;
+		state.marketplace_added = true;
+	} else {
+		claude({ "plugin", "marketplace", "update", kMarketplace });
+	}
+	const std::string id = std::format("{}@{}", kPlugin, kMarketplace);
+	state.installed = claude({ "plugin", "install", id, "--scope", "user" }).exit_code == 0;
+	if (state.installed) {
+		claude({ "plugin", "update", id, "--scope", "user" });
+		state.version = kPluginVersion;
+		state.exe = server_exe;
+		state.agents = plugin_agents_hash();
+	}
+	state.offered = true;
+	save_integration_state(state, remote_integration_file(target_key));
+	return state.installed;
 }
 
 void trim_events_log(size_t max_bytes) {

@@ -96,11 +96,19 @@ inline std::string config_value(const fs::path& config, std::string_view section
 	return {};
 }
 
+// a remote workspace's URI (ssh://, wsl://, ctr://, docs/remote.md): nothing of it is on this disk; git
+// runs there (through the routing of Process), never libgit2 / std::filesystem here
+inline bool is_remote(const fs::path& p) {
+	const std::string s = p.generic_string();
+	return s.rfind("ssh:/", 0) == 0 || s.rfind("wsl:/", 0) == 0 || s.rfind("ctr:/", 0) == 0;
+}
+
 } // namespace detail
 
 // `dir` itself is a work tree's top: it holds a .git folder (with a HEAD) or a .git file
 // ("gitdir: ..." of a worktree / submodule). std::nullopt when it is none (or an odd one).
 inline std::optional<RepoInfo> repo_at(const fs::path& dir) {
+	if (detail::is_remote(dir)) return std::nullopt;
 	const fs::path dot_git = dir / ".git";
 	RepoInfo out;
 	out.root = detail::normal(dir);
@@ -139,6 +147,7 @@ inline std::optional<RepoInfo> repo_at(const fs::path& dir) {
 // `git rev-parse --show-toplevel` finds it. std::nullopt: none (or one git must be asked about:
 // a work tree moved elsewhere by core.worktree).
 inline std::optional<RepoInfo> locate(const fs::path& dir) {
+	if (detail::is_remote(dir)) return std::nullopt;
 	std::error_code error;
 	fs::path d = dir.is_absolute() ? dir : fs::absolute(dir, error);
 	d = detail::normal(d);
@@ -155,8 +164,10 @@ inline std::optional<RepoInfo> locate(const fs::path& dir) {
 }
 
 // a .git (folder or file) in `dir` or a folder above it: git might see a repository where
-// locate() answered "unknown" (false: certainly no repository, no need to ask git)
+// locate() answered "unknown" (false: certainly no repository, no need to ask git); a remote
+// folder: always "ask git" (there)
 inline bool any_git_above(const fs::path& dir) {
+	if (detail::is_remote(dir)) return true;
 	std::error_code error;
 	fs::path d = detail::normal(dir.is_absolute() ? dir : fs::absolute(dir, error));
 	for (int up = 0; up < 64 && !d.empty(); ++up) {

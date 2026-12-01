@@ -6,6 +6,7 @@
 #include "core/raven.hpp"
 #include "engine/acp_protocol.hpp"
 #include "engine/kiro_model.hpp"
+#include "remote/host.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
 
@@ -164,22 +165,27 @@ bool AcpEngineSession::start(const StartParams& params) {
 	if (!im.process) return false;
 	// the editor's MCP server, for its tools (open_file, mark_for_review, pipelines...)
 	Json mcp_env = Json::array();
+	// on a remote: the remote server's own `--mcp`, its bridge's endpoint (inherited) instead of ours
+	std::string mcp_command = files::generic(files::executable_path());
+	const remote::Located at = is_remote_cwd(params.cwd) ? remote::host_for(params.cwd) : remote::Located{};
+	if (at.host && !at.host->server_executable().empty()) mcp_command = at.host->server_executable();
 	for (const std::string& kv : params.extra_env) {
+		if (at.host && (kv.starts_with("CUSTOM_EDITOR_IPC=") || kv.starts_with("CUSTOM_EDITOR_EVENTS="))) continue;
 		const size_t eq = kv.find('=');
 		if (eq != std::string::npos) mcp_env.push(Json::object({ { "name", Json(kv.substr(0, eq)) }, { "value", Json(kv.substr(eq + 1)) } }));
 	}
 	acp::Options options;
-	options.cwd = files::generic(params.cwd);
+	options.cwd = at.host ? at.path : files::generic(params.cwd);
 	options.resume_id = params.resume_id;
 	options.model = params.model;
 	// a session as one of the editor's teammates: Kiro's agent of that name (published by the editor)
 	if (im.profile.kiro && !params.agent.empty()) {
 		std::error_code ec;
-		if (fs::exists(kiro::kiro_dir(files::home()) / "agents" / kiro::agent_file_name(params.agent), ec))
+		if (!at.host && fs::exists(kiro::kiro_dir(files::home()) / "agents" / kiro::agent_file_name(params.agent), ec))
 			options.mode = std::string(kiro::kAgentPrefix) + params.agent;
 	}
-	options.client_fs = im.profile.client_fs;
-	options.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", Json(files::generic(files::executable_path())) },
+	options.client_fs = im.profile.client_fs && !at.host; // a remote agent reads its files itself
+	options.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", Json(mcp_command) },
 		{ "args", Json::array({ "--mcp" }) }, { "env", std::move(mcp_env) } }) });
 	acp::Out out;
 	im.client.begin(options, out);

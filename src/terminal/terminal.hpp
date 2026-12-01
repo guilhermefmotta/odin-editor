@@ -72,6 +72,8 @@ public:
 	void set_default_colors(const uint8_t fg[3], const uint8_t bg[3]);
 	// spawns on a PTY (empty argv: the user's shell) and starts the threads
 	bool start(std::vector<std::string> argv, const fs::path& cwd, const std::vector<std::string>& env);
+	// the same on a pty made elsewhere (a remote shell: remote/remote_pty), given the grid's size
+	bool start_with(const std::function<std::unique_ptr<Pty>(int rows, int cols)>& make);
 	// called on the reader thread after output (and once when the child exits)
 	void set_on_output(std::function<void()> callback) { on_output_ = std::move(callback); }
 

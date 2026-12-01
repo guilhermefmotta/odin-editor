@@ -1,4 +1,5 @@
 #include "workspace/explorer.hpp"
+#include "remote/host.hpp"
 #include "claude/activity.hpp"
 #include "claude/text_fit.hpp"
 
@@ -854,12 +855,16 @@ void Explorer::refresh_sessions() {
 				state = fit(claude::compact_step(r.folder + " \xC2\xB7 " + state), 10.0f);
 			}
 		}
+		// a session on a remote host: its badge (opening it connects there)
+		const std::string badge = r.host.empty() ? std::string()
+			: std::format(R"(<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="9" Wrap="false">{}</Label></Border>)",
+				escape_xml("\xE2\x87\x84 " + r.host));
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Name="session.dot" Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
-				<VBox Slot.Fill="1" Spacing="0"><Label FontSize="12">{}</Label><Label Class="dim" FontSize="10">{}</Label></VBox>
+				<VBox Slot.Fill="1" Spacing="0"><HBox Spacing="4"><Label FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim" FontSize="10">{}</Label></VBox>
 			</HBox></Button>)",
-			dot_class, "\xE2\x97\x8F", escape_xml(title), escape_xml(state));
+			dot_class, "\xE2\x97\x8F", escape_xml(title), badge, escape_xml(state));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(sessions_list_, row);
@@ -977,6 +982,10 @@ void Explorer::new_entry(bool folder) {
 	if (!name || name->empty()) return;
 	const std::string relative = where.empty() ? *name : where + "/" + *name;
 	const fs::path path = ws.absolute(relative);
+	if (ws.remote()) {
+		remote_new_entry(path, relative, folder);
+		return;
+	}
 	std::error_code error;
 	if (fs::exists(path, error)) {
 		app_.status("{} already exists.", relative);
@@ -989,6 +998,40 @@ void Explorer::new_entry(bool folder) {
 	}
 	ws.reindex();
 	if (!folder) app_.docs().open(path);
+}
+
+// a new file / folder on the remote: checked, made by its server, then the file opens
+void Explorer::remote_new_entry(const fs::path& path, const std::string& relative, bool folder) {
+	const remote::Located at = remote::host_for(path);
+	if (!at.host) return app_.status("Cannot create {}: not connected", relative);
+	auto host = at.host;
+	std::weak_ptr<bool> alive = alive_;
+	host->stat(at.path, [this, host, at, path, relative, folder, alive](remote::Result<remote::FileStat> st) {
+		if (st.ok() && st.value.exists) {
+			post_ui([this, relative, alive] {
+				if (!alive.expired()) app_.status("{} already exists.", relative);
+			});
+			return;
+		}
+		auto done = [this, path, relative, folder, alive](remote::Result<bool> r) {
+			post_ui([this, path, relative, folder, alive, r] {
+				if (alive.expired()) return;
+				if (!r.ok()) return app_.status("Cannot create {}: {}", relative, r.error->message);
+				app_.workspace().reindex();
+				if (!folder) app_.docs().open(path);
+			});
+		};
+		if (folder) {
+			host->mkdir(at.path, true, done);
+			return;
+		}
+		const std::string parent = remote::parent_posix(at.path);
+		host->mkdir(parent, true, [host, at, done](remote::Result<bool>) {
+			host->write(at.path, std::string(), std::nullopt, [done](remote::Result<remote::FileStat> w) {
+				done(w.ok() ? remote::Result<bool>{ true, std::nullopt } : remote::Result<bool>::failure(*w.error));
+			});
+		});
+	});
 }
 
 // a root of a multi-folder workspace (renaming or deleting it would touch the project itself)
@@ -1011,6 +1054,21 @@ void Explorer::rename_selected() {
 	const std::string parent = parent_of(row.key);
 	const fs::path from = app_.workspace().absolute(row.key);
 	const fs::path to = app_.workspace().absolute(parent.empty() ? *name : parent + "/" + *name);
+	if (app_.workspace().remote()) {
+		// on the remote: its server moves it (no language server runs there yet to update references)
+		const remote::Located a = remote::host_for(from), b = remote::host_for(to);
+		if (!a.host) return app_.status("Cannot rename: not connected");
+		a.host->rename(a.path, b.path, false, [this, from, to, alive = std::weak_ptr<bool>(alive_)](remote::Result<bool> r) {
+			post_ui([this, from, to, alive, r] {
+				if (alive.expired()) return;
+				if (!r.ok()) return app_.status("Cannot rename: {}", r.error->message);
+				app_.docs().path_renamed(from, &to);
+				app_.workspace().reindex();
+				app_.status("Renamed to {}", files::generic(to.filename()));
+			});
+		});
+		return;
+	}
 	std::error_code exists_error;
 	if (fs::exists(to, exists_error)) {
 		app_.status("Cannot rename: {} already exists", files::generic(to));
@@ -1051,6 +1109,19 @@ void Explorer::delete_selected() {
 	}
 	if (!confirm(app_.window(), "Delete", "Delete " + row.key + (row.is_dir ? " and everything in it?" : "?"))) return;
 	const fs::path path = app_.workspace().absolute(row.key);
+	if (app_.workspace().remote()) {
+		const remote::Located at = remote::host_for(path);
+		if (!at.host) return app_.status("Cannot delete: not connected");
+		at.host->remove(at.path, true, [this, path, alive = std::weak_ptr<bool>(alive_)](remote::Result<bool> r) {
+			post_ui([this, path, alive, r] {
+				if (alive.expired()) return;
+				if (!r.ok()) return app_.status("Cannot delete: {}", r.error->message);
+				app_.docs().path_renamed(path, nullptr);
+				app_.workspace().reindex();
+			});
+		});
+		return;
+	}
 	std::error_code error;
 	fs::remove_all(path, error);
 	if (error) {

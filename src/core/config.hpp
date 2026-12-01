@@ -53,6 +53,22 @@ struct Config {
 	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
 	// [ai] keep_awake: the computer does not go to sleep on its own while a session works (core/power)
 	bool ai_keep_awake = true;
+	// [remote] control_master: ssh shares one connection per host (ControlMaster=auto, its socket in
+	// <config>/remote/; not on Windows)
+	bool remote_control_master = false;
+	// [remote] the rest of Settings › Remote (docs/remote.md):
+	//   ssh = "ssh"                     the ssh program ("" the default: ssh, Windows' System32\OpenSSH\ssh.exe)
+	//   ssh_args = ["-o", "…"]           extra options given to every ssh
+	//   server_dir = "~/.custom-editor-server"   where the server is installed on a host
+	//   auto_forward = true             a new host's ports are forwarded as programs open them
+	//   keep_terminals_minutes = 30     a host keeps its terminals this long after the connection drops (0: off)
+	//   devcontainer_cli = true         `devcontainer up` creates Dev Containers when that CLI is installed
+	std::string remote_ssh;
+	std::vector<std::string> remote_ssh_args;
+	std::string remote_server_dir;
+	bool remote_auto_forward = true;
+	int remote_keep_terminals = 30;
+	bool remote_devcontainer_cli = true;
 	// [ai] stall_minutes: a session that works with no word from it for that long is said to be stalled (0: never)
 	int ai_stall_minutes = 10;
 	// [ai] auto_resume: a session stopped by a usage limit goes on by itself once the limit resets

@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "claude/claude_model.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
 #include "features/palette.hpp"
@@ -62,7 +63,8 @@ void FolderPicker::open(std::vector<fs::path> candidates, std::function<void(fs:
 	candidates_.clear();
 	std::error_code error;
 	for (const fs::path& c : candidates) {
-		if (c.empty() || !fs::is_directory(c, error)) continue;
+		// a remote folder (ssh://, wsl://) is not on this disk: kept as it is (its session runs there)
+		if (c.empty() || (!is_remote_cwd(c) && !fs::is_directory(c, error))) continue;
 		if (std::any_of(candidates_.begin(), candidates_.end(), [&](const fs::path& d) { return same_folder(files::generic(d), files::generic(c)); }))
 			continue;
 		candidates_.push_back(c);

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Open Remote Folder..." (src/remote/remote_ui.cpp): the remote file system, listed by its server
+  (fs/list). Type a path or pick a folder: Enter or a double click goes into it, Mod+Up goes up,
+  Open (Mod+Enter) makes the folder shown the workspace.
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<HBox Spacing="6">
+		<Button Name="rfolder.up" Style="Flat" Tooltip="The parent folder" Slot.VAlign="Center"><Image Source="../icons/up.svg" TintText="true" Width="15" Height="15"/></Button>
+		<TextInput Name="rfolder.path" Placeholder="/home/alice/acme" Slot.Fill="1"/>
+		<Button Name="rfolder.open" Style="Primary" Tooltip="Open this folder as the workspace">Open</Button>
+	</HBox>
+	<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="240"><ListView Name="rfolder.list" Slot.Fill="1"/></Border>
+	<Label Name="rfolder.status" Class="dim" FontSize="11" Wrap="true">—</Label>
+	<Label Class="dim" FontSize="11">↑↓ move · Enter go into · ⌘↑ up · ⌘Enter open it · Esc close</Label>
+</VBox>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Remote: Ports" (src/remote/ports_ui.cpp): the TCP ports of the remote host's programs and what
+  this computer forwards to them over the connection (no extra ssh). New ports are found while
+  programs run there (Run targets, terminals); with Auto-forward on, they are forwarded at once.
+  Type a port (8080, or 8080:18080 for another local one) and Forward to add one by hand.
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<HBox Spacing="6">
+		<TextInput Name="ports.add" Placeholder="Port on the remote: 8080, or 8080:18080 for another local port" Slot.Fill="1"/>
+		<Button Name="ports.forward" Style="Primary" Tooltip="Forward this port of the remote to this computer">Forward</Button>
+	</HBox>
+	<HBox Spacing="8">
+		<Checkbox Style="Switch" Name="ports.auto" Tooltip="Forward the ports the remote's programs open as they appear">Auto-forward new ports</Checkbox>
+		<Spacer Slot.Fill="1"/>
+		<Label Name="ports.state" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+	</HBox>
+	<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="200"><ListView Name="ports.list" Slot.Fill="1"/></Border>
+	<HBox Spacing="6">
+		<Button Name="ports.open" Style="Flat" Tooltip="Open the local URL in the browser (Enter)">Open in Browser</Button>
+		<Button Name="ports.copy" Style="Flat" Tooltip="Copy http://localhost:&lt;port&gt;">Copy Local URL</Button>
+		<Button Name="ports.toggle" Style="Flat" Tooltip="Forward this port, or stop forwarding it">Stop Forwarding</Button>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="ports.remove" Style="Flat" Tooltip="Stop forwarding and forget this port for this host">Remove</Button>
+	</HBox>
+	<Label Name="ports.hint" Class="dim" FontSize="11" Wrap="true">—</Label>
+	<Label Class="dim" FontSize="11">↑↓ move · Enter open in browser · ⌫ remove · Esc close</Label>
+</VBox>

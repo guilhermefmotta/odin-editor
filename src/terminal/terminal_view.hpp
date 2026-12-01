@@ -25,6 +25,8 @@ public:
 
 	// spawns the process; call once the view is owned by a shared_ptr
 	bool start(std::vector<std::string> argv, const fs::path& cwd, const std::vector<std::string>& env);
+	// a terminal on a pty made elsewhere (a remote shell)
+	bool start_with(const std::function<std::unique_ptr<Pty>(int rows, int cols)>& make);
 
 	Rid widget() const { return widget_; }
 	Terminal& terminal() { return *terminal_; }
@@ -40,6 +42,7 @@ public:
 	void paste_clipboard();
 
 private:
+	void listen();
 	static void on_paint(Rid widget, RPainter* painter, float width, float height, void* user_data);
 	static int on_event(Rid widget, const REvent* event, void* user_data);
 	static void on_destroy(Rid widget, void* user_data);

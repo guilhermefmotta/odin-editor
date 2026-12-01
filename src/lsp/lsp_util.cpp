@@ -37,7 +37,7 @@ std::string path_to_uri(const fs::path& path) {
 	std::string generic = files::generic(path);
 	std::string uri = "file://";
 #ifdef _WIN32
-	uri += '/'; // file:///C:/...
+	if (!files::is_remote(path)) uri += '/'; // file:///C:/... (a remote one: file://ssh://host/...)
 #endif
 	for (const char ch : generic) {
 		const auto c = static_cast<unsigned char>(ch);
@@ -68,6 +68,61 @@ fs::path uri_to_path(std::string_view uri) {
 	if (decoded.size() > 2 && decoded[0] == '/' && decoded[2] == ':') decoded.erase(0, 1);
 #endif
 	return fs::path(decoded);
+}
+
+std::string remote_uri_prefix(const fs::path& root) {
+	const std::string base = files::remote_base(files::generic(root));
+	return base.empty() ? std::string() : path_to_uri(fs::path(base));
+}
+
+std::string remote_host_path(const fs::path& path) {
+	const std::string generic = files::remote_canonical(files::generic(path));
+	const std::string base = files::remote_base(generic);
+	if (base.empty()) return generic;
+	const std::string rest = generic.substr(base.size());
+	return rest.empty() ? std::string("/") : rest;
+}
+
+namespace {
+std::string replace_all(std::string_view text, std::initializer_list<std::pair<std::string_view, std::string>> pairs) {
+	std::string out;
+	out.reserve(text.size() + 64);
+	size_t i = 0;
+	while (i < text.size()) {
+		const size_t quote = text.find('"', i);
+		if (quote == std::string_view::npos) break;
+		out.append(text.substr(i, quote - i));
+		bool replaced = false;
+		for (const auto& [from, to] : pairs) {
+			if (text.compare(quote, from.size(), from) == 0) {
+				out += to;
+				i = quote + from.size();
+				replaced = true;
+				break;
+			}
+		}
+		if (!replaced) {
+			out += '"';
+			i = quote + 1;
+		}
+	}
+	out.append(text.substr(std::min(i, text.size())));
+	return out;
+}
+} // namespace
+
+std::string to_host_uris(std::string_view json, std::string_view prefix) {
+	if (prefix.empty()) return std::string(json);
+	const std::string from = "\"" + std::string(prefix) + "/";
+	return replace_all(json, { { from, "\"file:///" } });
+}
+
+std::string to_editor_uris(std::string_view json, std::string_view prefix) {
+	if (prefix.empty()) return std::string(json);
+	const std::string to = "\"" + std::string(prefix) + "/";
+	// longest first: "file:///x" (the usual), escaped slashes, then "file:/x" (Java's URIs); an
+	// authority ("file://localhost/x") stays as it is
+	return replace_all(json, { { "\"file:///", to }, { "\"file:\\/\\/\\/", to }, { "\"file://", "\"file://" }, { "\"file:/", to } });
 }
 
 int utf16_to_byte(std::string_view line, int utf16_column) {

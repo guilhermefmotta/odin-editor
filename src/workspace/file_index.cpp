@@ -2,12 +2,24 @@
 
 #include "core/files.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <format>
 
 namespace ed::file_index {
+
+namespace {
+constexpr std::string_view kSkipped[] = {
+	".git", ".hg", ".svn", "node_modules", ".zig-cache", "zig-out", "target", "build", "dist",
+	".cache", ".idea", ".vscode", "__pycache__", ".venv", "venv", ".gradle", "DerivedData",
+};
+} // namespace
+
+bool skipped_dir(std::string_view name) {
+	return std::find(std::begin(kSkipped), std::end(kSkipped), name) != std::end(kSkipped);
+}
 
 namespace {
 

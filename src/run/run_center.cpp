@@ -1,5 +1,9 @@
 #include "run/run_center.hpp"
 
+#include "remote/net.hpp"
+#include "remote/ports_ui.hpp"
+#include "remote/remote_ui.hpp"
+
 #include "app/editor_app.hpp"
 #include "claude/builds.hpp"
 #include "core/config.hpp"
@@ -149,6 +153,13 @@ void RunCenter::shutdown() {
 //  Targets
 // ---------------------------------------------------------------------------
 
+bool RunCenter::docker_on(const fs::path& path) const {
+	const std::string key = files::remote_base(files::generic(path));
+	if (key.empty()) return docker_;
+	const auto it = docker_remote_.find(key);
+	return it != docker_remote_.end() && it->second;
+}
+
 void RunCenter::detect() {
 	if (detecting_) {
 		detect_again_ = true;
@@ -156,17 +167,36 @@ void RunCenter::detect() {
 	}
 	detecting_ = true;
 	std::vector<fs::path> places;
+	// a remote folder (docs/remote.md, phase 3): its targets are found and run on that host
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) places.push_back(r.path);
 	for (const fs::path& p : app_.workspace().claude_roots()) {
 		if (std::none_of(places.begin(), places.end(), [&](const fs::path& x) { return files::same_path(x, p); })) places.push_back(p);
 	}
 	const fs::path user_file = Config::user_file();
-	const bool docker = docker_;
+	const bool local_docker = docker_;
+	const std::map<std::string, bool> remote_docker = docker_remote_;
 	const int generation = ++detect_generation_;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, places, user_file, docker, generation] {
+	run_async([this, alive, places, user_file, local_docker, remote_docker, generation] {
+		// docker on each remote target, asked once (its login shell's PATH)
+		auto docker_there = std::make_shared<std::map<std::string, bool>>(remote_docker);
+		for (const fs::path& place : places) {
+			const std::string key = files::remote_base(files::generic(place));
+			if (key.empty() || docker_there->contains(key)) continue;
+			const ProcessResult r = Process::run({ "sh", "-c", "command -v docker" }, place);
+			if (r.started) (*docker_there)[key] = r.exit_code == 0 && !r.out.empty();
+		}
 		auto list = [](const fs::path& dir) {
 			std::vector<std::pair<std::string, bool>> out;
+			if (files::is_remote(dir)) { // listed by the remote's server
+				std::vector<files::RemoteEntry> entries;
+				files::remote_entries(dir, entries);
+				for (const files::RemoteEntry& e : entries) {
+					out.emplace_back(e.name, e.is_dir);
+					if (out.size() > 4000) break;
+				}
+				return out;
+			}
 			std::error_code error;
 			for (fs::directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
 				std::error_code e2;
@@ -178,13 +208,24 @@ void RunCenter::detect() {
 		auto read = [](const fs::path& file) -> std::optional<std::string> {
 			std::string text;
 			std::error_code error;
+			if (files::is_remote(file)) { // a remote file: read there (a missing one fails at once)
+				if (!files::read(file, text) || text.size() > (2u << 20)) return std::nullopt;
+				return text;
+			}
 			if (fs::file_size(file, error) > (2u << 20) || error) return std::nullopt;
 			if (!files::read(file, text)) return std::nullopt;
 			return text;
 		};
-		run::ComposeConfig config;
-		if (docker) {
-			config = [](const std::vector<fs::path>& compose_files) -> std::optional<Json> {
+		auto docker_for = [&](const fs::path& place) {
+			const std::string key = files::remote_base(files::generic(place));
+			if (key.empty()) return local_docker;
+			const auto it = docker_there->find(key);
+			return it != docker_there->end() && it->second;
+		};
+		auto found = std::make_shared<std::vector<run::Target>>();
+		for (const fs::path& place : places) {
+			run::ComposeConfig config;
+			if (docker_for(place)) config = [](const std::vector<fs::path>& compose_files) -> std::optional<Json> {
 				std::vector<std::string> argv = { "docker", "compose" };
 				for (const fs::path& f : compose_files) {
 					argv.push_back("-f");
@@ -197,23 +238,23 @@ void RunCenter::detect() {
 				if (!json || !json->is_object()) return std::nullopt;
 				return json;
 			};
-		}
-		auto found = std::make_shared<std::vector<run::Target>>();
-		for (const fs::path& place : places) {
-			for (run::Target& t : run::detect(place, list, read, config, kWindows)) found->push_back(std::move(t));
+			const bool remote = files::is_remote(place);
+			for (run::Target& t : run::detect(place, list, read, config, kWindows && !remote)) found->push_back(std::move(t));
 			if (auto text = read(place / "editor.toml")) {
 				for (run::Target& t : run::user_targets(*text, place)) found->push_back(std::move(t));
 			}
 		}
-		if (!places.empty()) {
+		// [[run]] of the user's own editor.toml: this computer's commands, not a remote's
+		if (!places.empty() && !files::is_remote(places.front())) {
 			if (auto text = read(user_file)) {
 				for (run::Target& t : run::user_targets(*text, places.front())) found->push_back(std::move(t));
 			}
 		}
-		post_ui([this, alive, found, generation] {
+		post_ui([this, alive, found, generation, docker_there] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			detecting_ = false;
+			for (const auto& [key, has] : *docker_there) docker_remote_[key] = has;
 			if (generation == detect_generation_) {
 				// what runs keeps running even when its target is gone from the places
 				std::vector<run::Target> next = std::move(*found);
@@ -340,12 +381,13 @@ std::string RunCenter::start(const run::Target& t, bool rebuild) {
 	st.user_stopped = false;
 	st.told = false;
 	if (t.docker()) {
-		if (!docker_) return "Docker is not installed (or not in the PATH): docker compose cannot run.";
+		if (!docker_on(t.cwd)) return "Docker is not installed (or not in the PATH): docker compose cannot run.";
 		std::vector<std::string> argv = compose_argv(t, { "up", "-d" });
 		if (rebuild) argv.push_back("--build");
 		if (!t.service.empty()) argv.push_back(t.service);
 		compose_action(t, std::move(argv), rebuild ? "rebuild" : "start");
 		watch_events();
+		if (files::is_remote(t.cwd)) app_.remote().ports().poke();
 		return std::format("Starting {} (docker compose up -d{}).", t.name, rebuild ? " --build" : "");
 	}
 	if (const auto it = processes_.find(t.id); it != processes_.end() && it->second && it->second->running()) return t.name + " already runs.";
@@ -376,6 +418,7 @@ std::string RunCenter::start(const run::Target& t, bool rebuild) {
 		return "Could not start " + t.name + ".";
 	}
 	processes_[id] = std::move(process);
+	if (files::is_remote(t.cwd)) app_.remote().ports().poke(); // its ports looked for while it runs
 	st.state = "running";
 	st.exit_code = 0;
 	update_status();
@@ -389,7 +432,7 @@ std::string RunCenter::stop(const run::Target& t) {
 	st.user_stopped = true;
 	st.restart_after_exit = false;
 	if (t.docker()) {
-		if (!docker_) return "Docker is not installed (or not in the PATH).";
+		if (!docker_on(t.cwd)) return "Docker is not installed (or not in the PATH).";
 		std::vector<std::string> argv = compose_argv(t, { "stop" });
 		if (!t.service.empty()) argv.push_back(t.service);
 		compose_action(t, std::move(argv), "stop");
@@ -404,7 +447,7 @@ std::string RunCenter::stop(const run::Target& t) {
 
 std::string RunCenter::restart(const run::Target& t, bool rebuild) {
 	if (t.docker()) {
-		if (!docker_) return "Docker is not installed (or not in the PATH).";
+		if (!docker_on(t.cwd)) return "Docker is not installed (or not in the PATH).";
 		states_[t.id].user_stopped = false;
 		if (rebuild) return start(t, true);
 		std::vector<std::string> argv = compose_argv(t, { "restart" });
@@ -467,6 +510,10 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 		std::string line = log.partial.substr(start, nl - start);
 		if (!line.empty() && line.back() == '\r') line.pop_back();
 		line = run::without_timestamp(claude::strip_ansi(line));
+		// a program on a remote saying which port it serves: the Ports sheet forwards it
+		if (const run::Target* t = find(id); t && files::is_remote(t->cwd)) {
+			for (const int port : net::ports_in_output(line)) app_.remote().ports().announce(port, "Run: " + t->name);
+		}
 		log.bytes += line.size() + 1;
 		log.lines.push_back({ t, std::move(line) });
 		start = nl + 1;
@@ -486,10 +533,24 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 	schedule_view();
 }
 
+size_t RunCenter::remote_running() const {
+	size_t n = 0;
+	for (const run::Target& t : targets_) {
+		if (!files::is_remote(t.cwd)) continue;
+		if (t.docker()) {
+			const auto it = states_.find(t.id);
+			if (it != states_.end() && live(it->second.state)) ++n;
+		} else if (const auto it = processes_.find(t.id); it != processes_.end() && it->second && it->second->running()) {
+			++n;
+		}
+	}
+	return n;
+}
+
 void RunCenter::note(const std::string& id, const std::string& line) { append(id, "\xE2\x80\xA2 " + line + "\n"); }
 
 void RunCenter::follow(const run::Target& t) {
-	if (!t.docker() || !docker_) return;
+	if (!t.docker() || !docker_on(t.cwd)) return;
 	if (const auto it = followers_.find(t.id); it != followers_.end() && it->second && it->second->running()) return;
 	std::vector<std::string> argv = compose_argv(t, { "logs", "-f", "--no-color", "--timestamps", "--tail", "300" });
 	if (!t.service.empty()) argv.push_back(t.service);
@@ -543,7 +604,7 @@ void RunCenter::logs(const run::Target& t, int tail, int since_seconds, const st
 		if (out.size() > 60000) out = "…\n" + out.substr(out.size() - 60000);
 		return out;
 	};
-	if (t.docker() && docker_) {
+	if (t.docker() && docker_on(t.cwd)) {
 		std::vector<std::string> argv = compose_argv(t, { "logs", "--no-color", "--timestamps", "--tail", std::to_string(needle.empty() ? tail : 5000) });
 		if (since_seconds > 0) {
 			argv.push_back("--since");
@@ -593,7 +654,7 @@ void RunCenter::schedule_ps(const fs::path& compose_file) {
 }
 
 void RunCenter::refresh_ps(const fs::path& compose_file) {
-	if (!docker_) return;
+	if (!docker_on(compose_file)) return;
 	const std::string key = files::generic(compose_file);
 	if (!ps_running_.insert(key).second) return;
 	const run::Target* any = nullptr;
@@ -648,11 +709,10 @@ void RunCenter::refresh_ps(const fs::path& compose_file) {
 
 // `docker compose events` while the modal shows or a project's service runs: states follow
 void RunCenter::watch_events() {
-	if (!docker_) return;
 	std::set<std::string> wanted;
 	const bool shown = modal_ && modal_->visible();
 	for (const run::Target& t : targets_) {
-		if (!t.docker()) continue;
+		if (!t.docker() || !docker_on(t.cwd)) continue;
 		const std::string key = files::generic(t.compose_files.front());
 		const auto it = states_.find(t.id);
 		if (shown || (it != states_.end() && live(it->second.state))) wanted.insert(key);
@@ -838,7 +898,7 @@ void RunCenter::show_selected(bool force) {
 	set_visible(stop_, running);
 	std::string hint;
 	if (t->docker()) {
-		hint = docker_ ? "docker compose: the services keep running after the editor closes. " : "Docker is not in the PATH: this cannot run here. ";
+		hint = docker_on(t->cwd) ? "docker compose: the services keep running after the editor closes. " : "Docker is not in the PATH: this cannot run here. ";
 		if (!t->volumes.empty()) hint += "Paths in the logs map to the host through the volumes.";
 	} else {
 		hint = command_line(t->argv) + "  \xC2\xB7  in " + files::generic(t->cwd) + "  \xC2\xB7  stops when the editor closes";
@@ -917,8 +977,16 @@ void RunCenter::open_location(size_t index) {
 	if (t && t->docker() && written.starts_with("/")) {
 		if (const std::string host = run::host_path(written, t->volumes); !host.empty()) path = host;
 	}
-	if (path.empty() && fs::path(written).is_absolute() && fs::exists(written, error)) path = written;
-	if (path.empty() && t && !fs::path(written).is_absolute() && loc.java_class.empty()) {
+	const std::string remote_base = t ? files::remote_base(files::generic(t->cwd)) : std::string();
+	if (!remote_base.empty() && !path.empty() && !files::is_remote(path)) path = fs::path(remote_base + files::generic(path)); // a volume of the remote
+	if (!remote_base.empty()) {
+		// a program on a remote: an absolute path it prints is that host's (no look from here)
+		// (a relative one is found in the workspace below)
+		if (path.empty() && written.starts_with("/")) path = fs::path(remote_base + written);
+	} else if (path.empty() && fs::path(written).is_absolute() && fs::exists(written, error)) {
+		path = written;
+	}
+	if (path.empty() && t && remote_base.empty() && !fs::path(written).is_absolute() && loc.java_class.empty()) {
 		const fs::path candidate = (t->cwd / written).lexically_normal();
 		if (fs::exists(candidate, error)) path = candidate;
 	}

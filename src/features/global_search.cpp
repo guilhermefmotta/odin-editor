@@ -8,6 +8,7 @@
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
 #include "workspace/workspace.hpp"
+#include "remote/host.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -22,103 +23,19 @@ namespace ed {
 namespace {
 
 constexpr size_t kMaxHits = 20000;        // stop there: more is noise, and costs memory
-constexpr size_t kMaxHitsPerFile = 1000;
-constexpr size_t kPreviewLength = 160;
+constexpr size_t kMaxHitsPerFile = text_search::kMaxHitsPerFile;
 constexpr size_t kBatchFiles = 32;
 constexpr auto kBatchDelay = std::chrono::milliseconds(60);
-
-std::string_view trim(std::string_view s) {
-	while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-	while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-	return s;
-}
 
 std::string input_text(Rid input) {
 	const char* text = Rtext_input_get_text(input);
 	return text ? text : "";
 }
 
-bool looks_binary(std::string_view data) {
-	return std::memchr(data.data(), '\0', std::min<size_t>(data.size(), 8192)) != nullptr;
-}
-
-// a preview of the line around the match, the leading indentation dropped
-std::string preview_of(std::string_view line, int column) {
-	size_t start = 0;
-	while (start < line.size() && (line[start] == ' ' || line[start] == '\t')) ++start;
-	// long lines: start a little before the match
-	if (static_cast<size_t>(column) > start + kPreviewLength / 2) start = static_cast<size_t>(column) - 40;
-	// never cut a UTF-8 character in two
-	while (start > 0 && start < line.size() && (static_cast<unsigned char>(line[start]) & 0xC0) == 0x80) --start;
-	std::string out(line.substr(start, kPreviewLength));
-	while (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0x80) out.pop_back();
-	if (!out.empty() && (static_cast<unsigned char>(out.back()) & 0xC0) == 0xC0) out.pop_back();
-	return out;
-}
+using text_search::looks_binary;
+using text_search::preview_of;
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-//  Globs
-// ---------------------------------------------------------------------------
-
-GlobList::GlobList(std::string_view text) {
-	size_t start = 0;
-	while (start <= text.size()) {
-		size_t end = text.find(',', start);
-		if (end == std::string_view::npos) end = text.size();
-		const std::string_view piece = trim(text.substr(start, end - start));
-		if (!piece.empty()) patterns_.emplace_back(piece);
-		start = end + 1;
-	}
-}
-
-bool GlobList::match(std::string_view p, std::string_view t) {
-	// "**" any characters (and "**/" any folders, none included), "*" any but '/', "?" one but '/'
-	if (p.empty()) return t.empty();
-	if (p.size() >= 2 && p[0] == '*' && p[1] == '*') {
-		std::string_view rest = p.substr(2);
-		const bool folders = !rest.empty() && rest.front() == '/';
-		if (folders) rest.remove_prefix(1);
-		for (size_t i = 0; i <= t.size(); ++i) {
-			if (folders && i > 0 && t[i - 1] != '/') continue;
-			if (match(rest, t.substr(i))) return true;
-		}
-		return false;
-	}
-	if (p[0] == '*') {
-		for (size_t i = 0; i <= t.size(); ++i) {
-			if (match(p.substr(1), t.substr(i))) return true;
-			if (i < t.size() && t[i] == '/') break;
-		}
-		return false;
-	}
-	if (t.empty()) return false;
-	if (p[0] == '?' ? t[0] == '/' : p[0] != t[0]) return false;
-	return match(p.substr(1), t.substr(1));
-}
-
-bool GlobList::matches(std::string_view path) const {
-	const size_t slash = path.rfind('/');
-	const std::string_view name = slash == std::string_view::npos ? path : path.substr(slash + 1);
-	for (const auto& pattern : patterns_) {
-		if (pattern.find('/') == std::string::npos) {
-			if (match(pattern, name)) return true;
-			// "build" excludes a folder anywhere
-			if (pattern.find_first_of("*?") == std::string::npos) {
-				const std::string inner = "/" + pattern + "/";
-				if (("/" + std::string(path)).find(inner) != std::string::npos) return true;
-			}
-		} else {
-			std::string_view pat = pattern;
-			if (!pat.empty() && pat.front() == '/') pat.remove_prefix(1);
-			if (match(pat, path)) return true;
-			// "src/" or "src" with a slash: everything below
-			if (!pat.empty() && pat.back() == '/' && path.substr(0, pat.size()) == pat) return true;
-		}
-	}
-	return false;
-}
 
 // ---------------------------------------------------------------------------
 //  The search job
@@ -136,11 +53,60 @@ struct GlobalSearch::Job {
 	std::vector<std::string> files;
 	// the text of modified open documents: what the user sees, not the disk
 	std::unordered_map<std::string, std::string> overrides;
+	std::shared_ptr<remote::Op> remote_op; // a remote workspace: its server searches
 };
 
 void GlobalSearch::cancel() {
-	if (job_) job_->cancelled = true;
+	if (job_) {
+		job_->cancelled = true;
+		if (job_->remote_op) job_->remote_op->cancel();
+	}
 	job_.reset();
+}
+
+// A remote workspace: the search runs on its server, next to the files (docs/remote.md), with the
+// same matcher and globs; the results stream back in batches.
+void GlobalSearch::run_remote(const std::shared_ptr<Job>& job) {
+	Workspace& ws = app_.workspace();
+	const remote::Located at = remote::host_for(ws.folder());
+	if (!at.host || !at.host->connected()) {
+		set_text(summary_, "Not connected: connect from the target selector in the header");
+		return;
+	}
+	remote::SearchQuery q;
+	q.root = at.path;
+	q.query = searched_query_;
+	q.options = options_;
+	q.include = input_text(include_);
+	q.exclude = input_text(exclude_);
+	q.max_hits = kMaxHits;
+	q.max_file_size = static_cast<uint64_t>(job->max_size);
+	q.overrides = job->overrides;
+	job_ = job;
+	update_summary(true);
+	job->remote_op = at.host->search(std::move(q),
+		[this, job](std::vector<text_search::FileHits>&& batch) {
+			std::vector<FileResult> results;
+			for (auto& f : batch) {
+				FileResult r;
+				r.path = std::move(f.path);
+				for (auto& h : f.hits) r.hits.push_back({ h.line, h.column, h.length, std::move(h.preview) });
+				results.push_back(std::move(r));
+			}
+			post_ui([this, job, results = std::move(results)]() mutable {
+				if (job_ == job) add_results(std::move(results));
+			});
+		},
+		[this, job](remote::Result<remote::SearchSummary> result) {
+			post_ui([this, job, result] {
+				if (job_ != job) return;
+				if (!result.ok() && result.error->code != "CANCELLED") {
+					set_text(summary_, result.error->code == "BADREQ" ? "Bad regular expression" : "Search failed: " + result.error->message);
+					return;
+				}
+				finish(job->generation);
+			});
+		});
 }
 
 void GlobalSearch::run() {
@@ -179,6 +145,10 @@ void GlobalSearch::run() {
 	}
 	for (const auto& doc : app_.docs().all()) {
 		if (doc->modified() && !doc->untitled()) job->overrides.emplace(ws.relative(doc->path()), std::string(doc->text()));
+	}
+	if (ws.remote()) {
+		run_remote(job);
+		return;
 	}
 	job_ = job;
 	update_summary(true);
@@ -331,6 +301,10 @@ void GlobalSearch::replace_all() {
 	}
 	cancel();
 	set_text(summary_, "Replacing…");
+	if (ws.remote()) {
+		replace_remote(matcher, with, on_disk, total);
+		return;
+	}
 	run_async([this, matcher, with, on_disk, total] {
 		int replaced = total, files_written = 0;
 		std::string data;
@@ -351,6 +325,53 @@ void GlobalSearch::replace_all() {
 			run();
 		});
 	});
+}
+
+// files of a remote workspace that are not open: read, replaced and written back by its Host (a file
+// changed since it was read is left alone: CONFLICT)
+void GlobalSearch::replace_remote(const Matcher& matcher, const std::string& with, const std::vector<fs::path>& paths, int already) {
+	struct State {
+		std::atomic<int> left{ 0 }, replaced{ 0 }, written{ 0 };
+	};
+	auto state = std::make_shared<State>();
+	state->replaced = already;
+	auto finish = [this, state] {
+		post_ui([this, state] {
+			const int replaced = state->replaced, written = state->written;
+			app_.status("Replaced {} occurrence{} ({} file{} written).", replaced, replaced == 1 ? "" : "s", written, written == 1 ? "" : "s");
+			app_.workspace().reindex();
+			run();
+		});
+	};
+	if (paths.empty()) {
+		finish();
+		return;
+	}
+	state->left = static_cast<int>(paths.size());
+	for (const fs::path& path : paths) {
+		const remote::Located at = remote::host_for(path);
+		if (!at.host) {
+			if (--state->left == 0) finish();
+			continue;
+		}
+		auto host = at.host;
+		host->read(at.path, [host, at, matcher, with, state, finish](remote::Result<remote::FileData> r) {
+			int count = 0;
+			std::string result;
+			if (r.ok() && !looks_binary(r.value.data)) result = matcher.replace_all(r.value.data, with, count);
+			if (count == 0) {
+				if (--state->left == 0) finish();
+				return;
+			}
+			host->write(at.path, std::move(result), r.value.stat, [state, count, finish](remote::Result<remote::FileStat> w) {
+				if (w.ok()) {
+					state->replaced += count;
+					++state->written;
+				}
+				if (--state->left == 0) finish();
+			});
+		});
+	}
 }
 
 void GlobalSearch::toggle(bool SearchOptions::*flag) {

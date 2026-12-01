@@ -39,11 +39,12 @@ idle CPU is zero, and a 170k-file repository opens from a cached index.
 - [Install and build](#install-and-build)
 - [Configuration](#configuration)
 - [Engines](#engines)
+- [Remote development](#remote-development)
 - [Privacy and security](#privacy-and-security)
 - [Contributing](#contributing) · [Roadmap](ROADMAP.md) · [License](#license)
 
 More: [features in depth](docs/features.md) · [reference: keys, configuration, panels,
-architecture, tests](docs/reference.md) · [AI engines](docs/engines.md).
+architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [remote development](docs/remote.md).
 
 ## Features
 
@@ -241,6 +242,8 @@ The most used keys:
 | `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
 | `[routines] background` | true | routines run in the background service |
 | `[builds] patterns` | built-in list | the commands Builds tracks |
+| `[remote] ssh`, `ssh_args`, `server_dir` | "", [], "" | the ssh program and extra options; where the server goes on a host (`~/.custom-editor-server`) |
+| `[remote] keep_terminals_minutes`, `auto_forward`, `control_master`, `devcontainer_cli` | 30, true, false, true | terminals kept across a drop; ports forwarded; one ssh connection per host; `devcontainer up` when installed |
 | `[[run]]`, `[[lsp.servers]]`, `[[panels]]` | none | your own Run targets, language servers, external panels |
 
 The full example, every key and the external panels format are in
@@ -266,6 +269,30 @@ The chat, the plan, AI CHANGES (from the diffs the agent reports), permissions w
 rules and the inbox, stall detection and notifications work the same on every engine. The
 editor's MCP server is passed to every ACP session. How engines plug in, and how to add one:
 [docs/engines.md](docs/engines.md).
+
+## Remote development
+
+Work on files of another machine as if they were local: the editor stays here, a small server
+(`custom_editor --remote-server`) runs next to the files. Targets: **SSH** hosts (your keys and
+`~/.ssh/config`; no password is ever stored), **WSL** distributions on Windows, and **Dev
+Containers** (`.devcontainer/devcontainer.json`: image, Dockerfile or Docker Compose) on this
+computer's docker or an SSH host's. The explorer, editor, search, terminals, git, Claude sessions,
+language servers, Run targets, the debugger, Docker and port forwarding all work there.
+
+- **Connect**: the target pill in the header (`Local ▾`), *Connect to Host…*, *Open Remote
+  Folder…*, `custom_editor ssh://host/path`, *Dev Containers: Reopen in Container*.
+- **One target per window**: *New Window* / *New Window with Target…*; *Open Recent…* lists the
+  folders of every target with its badge (SSH / WSL / Container / Local).
+- **Terminals survive a dropped connection** (30 min by default): the host keeps them, the editor
+  attaches them again with what they printed meanwhile.
+- **Routines on the host** (*Remote: Run Routines on This Host*): they go on with your computer
+  off; their results come back to the inbox when you connect.
+- The latency in the pill's tooltip, a reconnect banner, *Update Server* when the host's server is
+  another build, *Settings › Remote*.
+
+The server binaries for Linux hosts come from `scripts/package_remote_server.sh` (linux-x86_64 and
+linux-arm64 with zig or docker buildx; `dist/remote/<os>-<arch>/custom_editor`, found next to the
+editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
 
 ## Privacy and security
 

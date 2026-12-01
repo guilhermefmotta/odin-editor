@@ -9,6 +9,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_look.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
@@ -244,6 +245,101 @@ if(MSVC)
 	target_compile_options(editor_mr_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_mr COMMAND editor_mr_tests)
+
+# Remote development (src/remote, docs/remote.md): frames, the channel and the server in one process,
+# URIs and path mapping, ssh config / WSL parsing, the Hosts, and the whole connection path through a
+# local "sh -c" transport with another HOME (the slim server is installed by the bootstrap)
+add_executable(editor_remote_tests
+	unit_remote.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp)
+target_include_directories(editor_remote_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_tests)
+add_dependencies(editor_remote_tests custom_editor_server)
+# the same version as the server it installs (set on protocol.cpp at the top level, not seen here)
+target_compile_definitions(editor_remote_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>" EDITOR_VERSION="${EDITOR_VERSION}")
+if(MSVC)
+	target_compile_options(editor_remote_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote COMMAND editor_remote_tests)
+set_tests_properties(unit_remote PROPERTIES TIMEOUT 180)
+
+# Remote development, phase 2 (docs/remote.md): git, glab, Claude Code (stream-json, the editor's MCP
+# tools forwarded back over the connection) and AI CHANGES on a remote, through the same local
+# transport as unit_remote, with fake claude / glab (tests/fakes) on the remote's PATH
+add_executable(editor_remote_tools_tests
+	unit_remote_tools.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp)
+target_include_directories(editor_remote_tools_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_tools_tests)
+target_link_libraries(editor_remote_tools_tests PRIVATE raven::raven)
+add_dependencies(editor_remote_tools_tests custom_editor_server)
+target_compile_definitions(editor_remote_tools_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_tools_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_tools COMMAND editor_remote_tools_tests)
+set_tests_properties(unit_remote_tools PROPERTIES TIMEOUT 180)
+
+# Remote development, phase 3 (docs/remote.md): which ports listen (/proc/net/tcp, lsof, netstat),
+# the ports a program's output announces, a fake language server on the remote with its URIs
+# mapped both ways, an HTTP server on the remote found by net/ports and fetched through a forwarded
+# local port (several connections, a body over the credit window), the forwarding's lifecycle
+add_executable(editor_remote_dev_tests
+	unit_remote_dev.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/lsp/lsp_util.cpp
+	${PROJECT_SOURCE_DIR}/src/debug/dap_client.cpp)
+target_include_directories(editor_remote_dev_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_dev_tests)
+target_link_libraries(editor_remote_dev_tests PRIVATE raven::raven)
+add_dependencies(editor_remote_dev_tests custom_editor_server)
+target_compile_definitions(editor_remote_dev_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_dev_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_dev COMMAND editor_remote_dev_tests)
+set_tests_properties(unit_remote_dev PROPERTIES TIMEOUT 180)
+
+# Remote development, phase 4 (docs/remote.md): the persistent server (terminals kept across a
+# dropped transport and attached again, the scrollback replayed to another client), ping and the
+# latency meter, a stale server kept instead of a silent reinstall, the routines service on the host
+add_executable(editor_remote_mux_tests
+	unit_remote_mux.cpp
+	${EDITOR_REMOTE_SOURCES})
+target_include_directories(editor_remote_mux_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_mux_tests)
+add_dependencies(editor_remote_mux_tests custom_editor_server)
+target_compile_definitions(editor_remote_mux_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_mux_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_mux COMMAND editor_remote_mux_tests)
+set_tests_properties(unit_remote_mux PROPERTIES TIMEOUT 180)
+
+# Dev Containers (docs/remote.md): devcontainer.json (JSONC, image / Dockerfile / compose), its
+# variables, the docker command lines, the exec transport, and the whole path with a fake docker
+# (tests/fakes/fake_docker.py) whose `exec -i` runs the bootstrap in a local "container" folder
+add_executable(editor_remote_containers_tests
+	unit_remote_containers.cpp
+	${EDITOR_REMOTE_SOURCES})
+target_include_directories(editor_remote_containers_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_containers_tests)
+add_dependencies(editor_remote_containers_tests custom_editor_server)
+target_compile_definitions(editor_remote_containers_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_containers_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_containers COMMAND editor_remote_containers_tests)
+set_tests_properties(unit_remote_containers PROPERTIES TIMEOUT 180)
 
 # Auto-resume after a usage limit: the reset read from Claude Code's words and events, when to
 # resume, and a fake `claude` that hits the limit (tests/fakes/fake_claude_limit.py) (claude/usage_limit)

@@ -1,7 +1,9 @@
 // File system helpers on std::filesystem (portable: Windows, macOS, Linux).
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -14,8 +16,38 @@ namespace files {
 
 // Entries of a folder: folders first, then by name (case-insensitive). Errors give an empty list.
 std::vector<fs::directory_entry> list(const fs::path& folder);
+// A remote path (ssh://, wsl://) goes through the remote routing (remote/routing: worker threads
+// only, blocking on the target's server); without it, or on the UI thread, read / write fail.
 bool read(const fs::path& path, std::string& out);
 bool write(const fs::path& path, std::string_view data);
+// the names of a folder's entries ("name" or "name/" for a folder), a remote one too (as read)
+std::vector<std::string> names(const fs::path& folder);
+// a ssh:// / wsl:// path (docs/remote.md)
+bool is_remote(const fs::path& path);
+// "ssh://acme-dev" of a remote path (any of its spellings: "ssh:/acme-dev/x" too); "" for others
+std::string remote_base(std::string_view path);
+// one spelling of a remote path: "ssh://acme-dev/a/b" (".", "..", "//" resolved); others unchanged
+std::string remote_canonical(std::string_view path);
+struct RemoteFileRouting {
+	std::function<bool(const fs::path& path, std::string& out)> read;
+	std::function<bool(const fs::path& path, std::string_view data)> write;
+	std::function<std::vector<std::string>(const fs::path& folder)> names;
+	// a folder's entries with their size and time (Unix seconds); false: it cannot be listed
+	std::function<bool(const fs::path& folder, std::vector<struct RemoteEntry>& out)> entries;
+	// at most `length` bytes from `offset` (one request: a transcript's head or tail)
+	std::function<bool(const fs::path& path, uint64_t offset, size_t length, std::string& out)> read_range;
+};
+struct RemoteEntry {
+	std::string name;
+	bool is_dir = false;
+	uint64_t size = 0;
+	int64_t mtime_ns = 0;
+};
+// a remote folder's entries (worker threads; false without routing / not connected / the UI thread)
+bool remote_entries(const fs::path& folder, std::vector<RemoteEntry>& out);
+// a part of a remote file (worker threads)
+bool remote_read_range(const fs::path& path, uint64_t offset, size_t length, std::string& out);
+void set_remote_routing(RemoteFileRouting routing);
 fs::path home();
 fs::path executable_dir();
 // this program's own file (symlinks resolved)

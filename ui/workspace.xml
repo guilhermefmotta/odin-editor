@@ -29,6 +29,15 @@
 			<HBox Slot.Fill="1" Slot.VAlign="Center">
 				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0">
 					<Button Name="header.explorer" Style="Flat" Class="active" OnClicked="view.sidebar" Tooltip="Show / hide the explorer (Mod+B)" Slot.VAlign="Center"><Image Source="icons/sidebar_left.svg" TintText="true" Width="16" Height="16"/></Button>
+					<!-- where the workspace runs (src/remote/remote_ui.cpp): Local, SSH: host, WSL: distro; its state as a dot -->
+					<Button Name="header.target" Style="Flat" OnClicked="remote.menu" Tooltip="Where the workspace runs: this computer, a host over SSH, WSL" Slot.VAlign="Center">
+						<HBox Spacing="5">
+							<Image Source="icons/remote.svg" TintText="true" Width="14" Height="14" Slot.VAlign="Center"/>
+							<Label Name="header.target.dot" Class="t-emerald" FontSize="9" Visibility="Collapsed" Slot.VAlign="Center">●</Label>
+							<Label Name="header.target.label" Class="muted" FontSize="12" Slot.VAlign="Center">Local</Label>
+							<Label Class="dim" FontSize="9" Slot.VAlign="Center">▾</Label>
+						</HBox>
+					</Button>
 					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Custom Editor</Label>
 					<Label Name="header.file" Slot.VAlign="Center" Class="muted"/>
 					<Border Name="header.branch.box" Class="chip" Padding="7,1" Visibility="Collapsed" Slot.VAlign="Center">
@@ -61,6 +70,15 @@
 				</HBox>
 			</HBox>
 		</HeaderBar>
+		<!-- the connection of a remote workspace dropped (src/remote/remote_ui.cpp refresh_banner) -->
+		<Border Name="remote.banner" Class="chip-amber" Padding="12,5" Visibility="Collapsed">
+			<HBox Spacing="10">
+				<Image Source="icons/remote.svg" TintText="true" Width="14" Height="14" Slot.VAlign="Center"/>
+				<Label Name="remote.banner.text" FontSize="12" Slot.Fill="1" Slot.VAlign="Center">Reconnecting…</Label>
+				<Button Name="remote.banner.retry" Style="Flat" OnClicked="remote.reconnect">Retry Now</Button>
+				<Button Style="Flat" OnClicked="remote.details">Details</Button>
+			</HBox>
+		</Border>
 
 		<HBox Slot.Fill="1">
 			<Splitter Name="main.split" Slot.Fill="1" MinPaneSize="160">
@@ -275,6 +293,7 @@
 				<Label Name="status.position" Class="muted" FontSize="11.5" Slot.VAlign="Center">Ln 1, Col 1 (UTF-8)</Label>
 				<Label Class="dim" FontSize="11" Slot.VAlign="Center">|</Label>
 				<Label Name="status.lsp" Class="t-emerald" FontSize="11.5" Slot.VAlign="Center"/>
+				<Button Name="status.remote" Style="Flat" OnClicked="remote.menu" Visibility="Collapsed" Tooltip="The remote target of the workspace"/>
 				<Label Name="status.message" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center"/>
 				<Button Name="status.panels" Style="Flat" Class="t-amber" OnClicked="panels.next_attention" Visibility="Collapsed" Tooltip="Items waiting for you in the panels (next one)"/>
 				<Button Name="status.gitop" Style="Flat" Class="t-amber" OnClicked="git.resolve" Visibility="Collapsed" Tooltip="A merge / rebase / cherry-pick in progress: resolve its conflicts"/>

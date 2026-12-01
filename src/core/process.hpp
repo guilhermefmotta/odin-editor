@@ -18,8 +18,26 @@ struct ProcessResult {
 	std::string out, err;
 };
 
+// A remote path (ssh://host/..., wsl://distro/...: docs/remote.md) is never a local folder: no local
+// program runs in one (run / spawn refuse it), whatever module asks.
+bool is_remote_cwd(const fs::path& cwd);
+
+class Process;
+
+// Remote development, phase 2 (docs/remote.md, "Processes on a remote"): a command whose cwd is a
+// remote path runs on that target through its Host when routing is installed (remote/routing);
+// without it (the remote server itself, tests) such a command does not start, as before.
+struct RemoteProcessRouting {
+	std::function<ProcessResult(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input)> run;
+	std::function<std::unique_ptr<Process>(const std::vector<std::string>& argv, const fs::path& cwd, std::function<void(std::string_view)> on_output,
+		std::function<void(int)> on_exit, const std::vector<std::string>& extra_env, std::function<void(std::string_view)> on_stderr)>
+		spawn;
+};
+
 class Process {
 public:
+	static void set_remote_routing(RemoteProcessRouting routing);
+
 	// Runs to completion and collects stdout / stderr. Blocks: call it from a
 	// worker thread (run_async). argv[0] is looked up in PATH.
 	static ProcessResult run(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input = {});

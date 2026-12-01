@@ -57,6 +57,20 @@ public:
 	void remember_disk_state();
 	bool changed_on_disk() const;
 
+	// a file of a remote target (ssh://, wsl://: docs/remote.md), read and written through its
+	// Host; its changes are pushed by the server's watcher, never looked for on this disk
+	bool remote() const { return remote_; }
+	// a remote file as it was read or saved last: what a save expects to find there (else CONFLICT)
+	void set_remote_stamp(uint64_t size, int64_t mtime_ns) {
+		has_remote_stamp_ = true;
+		remote_size_ = size;
+		remote_mtime_ = mtime_ns;
+	}
+	void clear_remote_stamp() { has_remote_stamp_ = false; }
+	bool has_remote_stamp() const { return has_remote_stamp_; }
+	uint64_t remote_size() const { return remote_size_; }
+	int64_t remote_mtime() const { return remote_mtime_; }
+
 	char git_status() const { return git_status_; }
 	void set_git_status(char status) { git_status_ = status; }
 
@@ -95,6 +109,9 @@ private:
 	fs::file_time_type disk_time_{};
 	std::uintmax_t disk_size_ = 0;
 	char git_status_ = 0;
+	bool remote_ = false, has_remote_stamp_ = false;
+	uint64_t remote_size_ = 0;
+	int64_t remote_mtime_ = 0;
 	std::vector<std::pair<std::string, std::vector<Marker>>> markers_;
 };
 

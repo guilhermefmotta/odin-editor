@@ -15,6 +15,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
+# EDITOR_SERVER_ONLY: the remote server alone (scripts/package_remote_server.sh cross-builds it for
+# Linux hosts): no Raven, no libvterm, no libgit2, no editor
+option(EDITOR_SERVER_ONLY "Build only custom_editor_server (the remote development server)" OFF)
+if(NOT EDITOR_SERVER_ONLY)
 # Raven as a subproject: the library only, none of its programs.
 set(RAVEN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(RAVEN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -48,11 +52,31 @@ add_subdirectory(third_party/raven EXCLUDE_FROM_ALL)
 add_subdirectory(third_party/libvterm EXCLUDE_FROM_ALL)
 # the repositories' status in process (src/git/status_engine)
 include(cmake/libgit2.cmake)
+endif()
 
 file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
+# the slim remote server's own main (custom_editor_server, below)
+list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/(server_main|headless)\\.cpp$")
 
+# The version the remote server folder is named after (~/.custom-editor-server/<version>/) and the
+# handshake compares (docs/remote.md, "Versions")
+find_package(Git QUIET)
+set(EDITOR_VERSION "dev")
+if(GIT_FOUND)
+	execute_process(COMMAND "${GIT_EXECUTABLE}" describe --tags --always --dirty
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE EDITOR_GIT_VERSION
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE EDITOR_GIT_RESULT)
+	if(EDITOR_GIT_RESULT EQUAL 0 AND EDITOR_GIT_VERSION)
+		set(EDITOR_VERSION "${EDITOR_GIT_VERSION}")
+	endif()
+endif()
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp PROPERTIES
+	COMPILE_DEFINITIONS "EDITOR_VERSION=\"${EDITOR_VERSION}\"")
+message(STATUS "Custom Editor version ${EDITOR_VERSION}")
+
+if(NOT EDITOR_SERVER_ONLY)
 # ui/ compiled into the executable (src/core/assets.hpp): a release is one file
 file(GLOB_RECURSE EDITOR_UI_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ui/*)
 set(EDITOR_EMBEDDED_UI ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_ui.cpp)
@@ -89,7 +113,8 @@ if(WIN32)
 	endif()
 elseif(APPLE)
 	# core/power: the sleep assertion while a session works
-	target_link_libraries(editor PRIVATE "-framework IOKit" "-framework CoreFoundation")
+	# remote/tree_watcher: FSEvents
+	target_link_libraries(editor PRIVATE "-framework IOKit" "-framework CoreFoundation" "-framework CoreServices")
 elseif(UNIX AND NOT APPLE)
 	# runs on other distributions than the one it was built on
 	target_link_options(editor PRIVATE -static-libstdc++ -static-libgcc)
@@ -109,10 +134,98 @@ else()
 endif()
 
 install(TARGETS editor RUNTIME DESTINATION .)
+endif()
+
+# The remote server alone (docs/remote.md): the editor's pure sources without the interface, so it
+# runs on a headless machine (no X11, no Vulkan). Packaged as dist/remote/<os>-<arch>/custom_editor
+# by scripts/package_remote_server.sh; `custom_editor --remote-server` is the same server.
+set(EDITOR_REMOTE_SOURCES
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/channel.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/connection.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/devcontainer.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/latency.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/fs_ops.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/tree_watcher.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/target.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/local_host.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/remote_host.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/remote_pty.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/features/text_search.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/workspace/file_index.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/terminal/pty.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/process.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/files.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/ipc.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/routing.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/net.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/port_forward.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/json.cpp)
+# the platform libraries of the remote sources (FSEvents, forkpty, threads)
+function(editor_link_remote target)
+	find_package(Threads REQUIRED)
+	target_link_libraries(${target} PRIVATE Threads::Threads)
+	if(APPLE)
+		target_link_libraries(${target} PRIVATE "-framework CoreFoundation" "-framework CoreServices")
+	elseif(UNIX)
+		target_link_libraries(${target} PRIVATE util)
+	endif()
+	if(WIN32)
+		target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+		target_link_libraries(${target} PRIVATE ws2_32) # port forwarding (src/remote/net)
+	endif()
+endfunction()
+# the routines' background service on a host (docs/remote.md, "Routines on the host"):
+# `custom_editor --daemon` of the slim server, without the faces of the teammates (EDITOR_HEADLESS)
+set(EDITOR_DAEMON_SOURCES
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon_client.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/autostart.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/inbox/inbox_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/routines/routine_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/config.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/environment.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/power.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/png_encode.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/builds.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/activity.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/attachments.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/run/docker_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/team/teammate.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/hub/hub_model.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/host_routines.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/headless.cpp)
+add_executable(custom_editor_server ${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server_main.cpp ${EDITOR_REMOTE_SOURCES} ${EDITOR_DAEMON_SOURCES})
+target_include_directories(custom_editor_server PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raven/include)
+target_compile_definitions(custom_editor_server PRIVATE EDITOR_HEADLESS=1)
+if(APPLE)
+	target_link_libraries(custom_editor_server PRIVATE "-framework IOKit")
+endif()
+editor_link_remote(custom_editor_server)
+if(MSVC)
+	target_compile_options(custom_editor_server PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+else()
+	target_compile_options(custom_editor_server PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+endif()
+if(UNIX AND NOT APPLE)
+	target_link_options(custom_editor_server PRIVATE -static-libstdc++ -static-libgcc)
+elseif(MINGW)
+	target_link_options(custom_editor_server PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
 
 # Tests: unit tests of the core (no GPU) and the paste stress test (needs a Vulkan driver).
 option(EDITOR_BUILD_TESTS "Build the editor's tests" OFF)
-if(EDITOR_BUILD_TESTS)
+if(EDITOR_BUILD_TESTS AND NOT EDITOR_SERVER_ONLY)
 	enable_testing()
 	add_subdirectory(tests)
 endif()

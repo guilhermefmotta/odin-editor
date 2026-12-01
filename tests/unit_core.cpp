@@ -786,6 +786,34 @@ void test_definition_is_here() {
 	CHECK(ed::lsp::locations_title("implementations", 2) == "Implementations");
 }
 
+// language servers on a remote (docs/remote.md, phase 3): URIs mapped both ways at the wire
+void test_remote_lsp_uris() {
+	using namespace ed::lsp;
+	const ed::fs::path file("ssh://acme-dev/srv/acme/main.go");
+	const std::string prefix = remote_uri_prefix(file);
+	CHECK(prefix == "file://ssh://acme-dev");
+	CHECK(path_to_uri(file) == "file://ssh://acme-dev/srv/acme/main.go");
+	CHECK(uri_to_path(path_to_uri(file)) == file);
+	CHECK(remote_uri_prefix(ed::fs::path("/srv/acme")).empty());
+	CHECK(remote_uri_prefix(ed::fs::path("ssh://alice@example.com:2222/x")) == "file://ssh://alice%40example.com:2222");
+	CHECK(remote_host_path(ed::fs::path("ssh://acme-dev/srv/acme")) == "/srv/acme");
+	CHECK(remote_host_path(ed::fs::path("ssh:/acme-dev/srv/acme")) == "/srv/acme"); // lexically_normal's spelling
+	CHECK(remote_host_path(ed::fs::path("wsl://Ubuntu")) == "/");
+	// editor -> server: every URI of the target, nothing else
+	const std::string out = to_host_uris(
+		R"({"textDocument":{"uri":"file://ssh://acme-dev/srv/acme/main.go"},"rootUri":"file://ssh://acme-dev/srv/acme","text":"x \"file://ssh://acme-dev/a\" y","other":"file://ssh://other/srv"})",
+		prefix);
+	CHECK(out == R"({"textDocument":{"uri":"file:///srv/acme/main.go"},"rootUri":"file:///srv/acme","text":"x \"file:///a\" y","other":"file://ssh://other/srv"})");
+	// server -> editor: file:///, escaped slashes, Java's file:/; an authority stays
+	const std::string in = to_editor_uris(
+		R"({"uri":"file:///srv/acme/util.go","a":"file:\/\/\/srv\/b.go","j":"file:/srv/C.java","h":"file://localhost/x","t":"see file:///srv"})", prefix);
+	CHECK(in == R"({"uri":"file://ssh://acme-dev/srv/acme/util.go","a":"file://ssh://acme-dev/srv\/b.go","j":"file://ssh://acme-dev/srv/C.java","h":"file://localhost/x","t":"see file:///srv"})");
+	const auto parsed = ed::Json::parse(in);
+	CHECK(parsed && uri_to_path((*parsed)["uri"].as_string()) == ed::fs::path("ssh://acme-dev/srv/acme/util.go"));
+	CHECK(parsed && uri_to_path((*parsed)["a"].as_string()) == ed::fs::path("ssh://acme-dev/srv/b.go"));
+	CHECK(to_host_uris("{}", "") == "{}" && to_editor_uris(R"("file:///x")", "") == R"("file:///x")");
+}
+
 void test_claude_history() {
 	using namespace ed::claude;
 	// a fake disk for the decoder
@@ -3361,6 +3389,7 @@ int main() {
 	test_claude_layout();
 	test_semantic_tokens();
 	test_definition_is_here();
+	test_remote_lsp_uris();
 	test_claude_history();
 	test_syntax_tokenize();
 	test_file_index(dir);

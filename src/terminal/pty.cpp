@@ -193,6 +193,7 @@ std::vector<std::string> Pty::default_shell() {
 
 std::unique_ptr<Pty> Pty::spawn(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
 	int rows, int cols) {
+	if (is_remote_cwd(cwd)) return nullptr; // a remote folder: the terminal goes through its Host
 	auto pty = std::make_unique<ConPty>();
 	if (argv.empty() || !pty->start(argv, cwd, env, rows, cols)) return nullptr;
 	return pty;
@@ -359,6 +360,7 @@ std::vector<std::string> Pty::default_shell() {
 
 std::unique_ptr<Pty> Pty::spawn(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
 	int rows, int cols) {
+	if (is_remote_cwd(cwd)) return nullptr; // a remote folder: the terminal goes through its Host
 	auto pty = std::make_unique<PosixPty>();
 	if (argv.empty() || !pty->start(argv, cwd, env, rows, cols)) return nullptr;
 	return pty;

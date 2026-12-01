@@ -14,6 +14,7 @@
 #include "core/raven.hpp"
 #include "git/merge3.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -50,6 +51,7 @@ private:
 	void apply_non_conflicting(bool all, Side side);
 	void accept_file(Side side);
 	void save_and_stage();
+	void after_save(const std::filesystem::path& file, bool written);
 	void close();
 	// the three panes follow the one that scrolled, block by block
 	void sync_from(int pane); // 0 ours, 1 result, 2 theirs

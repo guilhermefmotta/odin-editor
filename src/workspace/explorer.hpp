@@ -17,6 +17,7 @@
 
 #include <array>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -89,6 +90,8 @@ private:
 
 	std::string target_folder() const; // where "new file" goes
 	void new_entry(bool folder);
+	void remote_new_entry(const std::filesystem::path& path, const std::string& relative, bool folder);
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true); // async remote answers check it
 	bool is_root(const TreeRow& row) const;
 	void rename_selected();
 	void delete_selected();

@@ -2,6 +2,7 @@
 
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "remote/target.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -30,7 +31,8 @@ bool inside(const std::string& path, const std::string& root) {
 
 WorkspaceRoots::WorkspaceRoots(const std::vector<fs::path>& folders, const std::vector<std::string>& names) {
 	for (size_t i = 0; i < folders.size(); ++i) {
-		const fs::path path = folders[i].lexically_normal();
+		// a remote folder (ssh://host/path) keeps its URI spelling: lexically_normal would fold its "//"
+		const fs::path path = remote::is_remote_path(folders[i]) ? fs::path(remote::canonical(files::generic(folders[i]))) : folders[i].lexically_normal();
 		const std::string g = files::generic(path);
 		if (std::any_of(roots_.begin(), roots_.end(), [&](const WorkspaceRoot& r) { return files::same_path(r.path, path); })) continue;
 		std::string base = i < names.size() && !names[i].empty() ? names[i] : path.filename().string();

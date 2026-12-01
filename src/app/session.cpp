@@ -4,6 +4,8 @@
 //   file=0|12|4|/path/to/file.c      (pane | line | column | path)
 //   active=/path/to/file.c
 #include "app/session.hpp"
+#include "remote/remote_ui.hpp"
+#include "remote/target.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
@@ -50,7 +52,12 @@ bool open_tabs(EditorApp& app, const std::string& text) {
 		if (key == "file") {
 			int pane = 0, l = 0, c = 0;
 			char path[4096] = {};
-			if (std::sscanf(value.c_str(), "%d|%d|%d|%4095[^\n]", &pane, &l, &c, path) == 4 && fs::exists(path, error)) {
+			if (std::sscanf(value.c_str(), "%d|%d|%d|%4095[^\n]", &pane, &l, &c, path) == 4 && (remote::is_uri(path) || fs::exists(path, error))) {
+				if (remote::is_uri(path)) { // read through its Host: the tab opens when the text arrives
+					app.docs().open_at(path, { l, c });
+					any = true;
+					continue;
+				}
 				// the second pane is not restored yet: everything opens in the first
 				if (Document* doc = app.docs().open(path)) {
 					doc->set_cursor({ l, c });
@@ -62,7 +69,7 @@ bool open_tabs(EditorApp& app, const std::string& text) {
 			active = value;
 		}
 	}
-	if (!active.empty() && fs::exists(active, error)) app.docs().open(active);
+	if (!active.empty() && !remote::is_uri(active) && fs::exists(active, error)) app.docs().open(active);
 	return any;
 }
 } // namespace
@@ -159,6 +166,10 @@ void Session::restore(bool reopen) {
 		if (key == "workspace" && fs::exists(value, error)) {
 			app_.workspace().open_workspace_file(value); // reopens that workspace's tabs
 			folder = app_.workspace().has_folder();
+		} else if (key == "folder" && remote::is_uri(value) && !folder) {
+			// a remote folder: connected again, then opened (its tabs come back with it)
+			app_.remote().open_folder(value);
+			folder = true;
 		} else if (key == "folder" && fs::is_directory(value, error)) {
 			// the first one opens the workspace, the next ones are added to it
 			if (!folder) app_.workspace().open_folder(value);

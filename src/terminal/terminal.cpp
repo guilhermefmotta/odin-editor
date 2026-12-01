@@ -168,6 +168,14 @@ bool Terminal::start(std::vector<std::string> argv, const fs::path& cwd, const s
 	return true;
 }
 
+bool Terminal::start_with(const std::function<std::unique_ptr<Pty>(int rows, int cols)>& make) {
+	pty_ = make(rows_, cols_);
+	if (!pty_) return false;
+	reader_ = std::thread([this] { reader_loop(); });
+	writer_ = std::thread([this] { writer_loop(); });
+	return true;
+}
+
 void Terminal::reader_loop() {
 	std::vector<char> buffer(64 * 1024);
 	while (!quit_) {

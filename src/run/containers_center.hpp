@@ -123,6 +123,10 @@ private:
 	static void on_filter(Rid input, const char* text, void* user_data);
 	static void on_log_filter(Rid input, const char* text, void* user_data);
 
+	// docker of the remote workspace's host (docs/remote.md, phase 3) or this computer's ("")
+	fs::path docker_cwd() const;
+	void follow_target();
+	std::string target_key_;
 	Docker docker_ = Docker::Unknown;
 	std::string docker_error_;
 	std::vector<run::Container> containers_;

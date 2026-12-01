@@ -15,6 +15,10 @@
 #include "claude/mention_picker.hpp"
 #include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
+#include "remote/host.hpp"
+#include "remote/remote_ui.hpp"
+#include "remote/routing.hpp"
+#include "remote/target.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
 #include "claude/session_index.hpp"
@@ -705,6 +709,30 @@ void AgentView::accept_files(const std::vector<fs::path>& paths) {
 			else app_.toast().show(Toast::Kind::Error, error);
 			continue;
 		}
+		// a local file for a session on a remote: uploaded to a temporary folder there, mentioned by
+		// that path (Claude Code there cannot read this computer)
+		if (const std::optional<remote::Split> at = remote::split_path(session_->cwd()); at && !files::is_remote(path)) {
+			const std::shared_ptr<remote::Host> host = remote::host_by_key(at->target.key());
+			std::string data;
+			if (!host || !files::read(path, data)) {
+				app_.toast().show(Toast::Kind::Error, "Cannot send " + path.filename().string() + " to " + at->target.label());
+				continue;
+			}
+			const std::string dir = "/tmp/custom-editor-uploads/" + key_;
+			const std::string dest = dir + "/" + path.filename().string();
+			std::weak_ptr<bool> alive = alive_;
+			host->mkdir(dir, true, [this, alive, host, dest, data = std::move(data), name = path.filename().string()](remote::Result<bool>) mutable {
+				host->write(dest, std::move(data), std::nullopt, [this, alive, name](remote::Result<remote::FileStat> r) {
+					if (r.ok()) return;
+					post_ui([this, alive, name, why = r.error->message] {
+						const auto a = alive.lock();
+						if (a && *a) app_.toast().show(Toast::Kind::Error, "Upload of " + name + " failed: " + why);
+					});
+				});
+			});
+			mentions += (dest.find(' ') != std::string::npos ? "@\"" + dest + "\" " : "@" + dest + " ");
+			continue;
+		}
 		mentions += mention_for(path, session_->cwd());
 	}
 	if (!mentions.empty()) insert_mention(mentions);
@@ -940,7 +968,13 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 			return conversation;
 		};
 		std::error_code error;
-		const uintmax_t size = fs::file_size(jsonl, error);
+		uintmax_t size = 0;
+		if (files::is_remote(jsonl)) { // a remote host's transcript: its size from there (a ranged read below)
+			if (const auto st = remote::stat_blocking(jsonl)) size = st->size;
+			else error = std::make_error_code(std::errc::no_such_file_or_directory);
+		} else {
+			size = fs::file_size(jsonl, error);
+		}
 		// a long one: its newest turns first (the bottom of the chat, where it opens), at once
 		if (!error && size >= kTailFirstFrom) {
 			profile::Scope time("transcript.tail (worker)");
@@ -1062,6 +1096,16 @@ void AgentView::update_header() {
 		line += std::format("  ·  {} {}", mark, shorten(agent_status_, 60));
 	}
 	set_text(cwd_label_, line);
+	// the host it runs on, when that is a remote: a badge (and the full place in its tooltip)
+	if (const Rid host = find_widget(root_, "agent.host"); host != R_INVALID_ID) {
+		const std::optional<remote::Split> at = remote::split_path(cwd);
+		set_visible(host, at.has_value());
+		if (at) {
+			set_text(find_widget(root_, "agent.host.label"), "\xE2\x87\x84 " + at->target.label());
+			const std::string tip = "Claude Code runs on " + at->target.label() + " in " + at->path;
+			Rwidget_set_tooltip(host, tip.c_str());
+		}
+	}
 	const auto state = session_->state();
 	set_text(state_, state_text(state));
 	set_class(state_, "t-emerald", state == AgentSession::State::Working);
@@ -2580,7 +2624,8 @@ namespace {
 
 std::optional<std::string> read_disk(const fs::path& path) {
 	std::error_code error;
-	if (!fs::is_regular_file(files::os_path(path), error)) return std::nullopt; // long Windows paths too
+	// a remote file: read there (worker threads; a read that fails is a file that is not there)
+	if (!files::is_remote(path) && !fs::is_regular_file(files::os_path(path), error)) return std::nullopt; // long Windows paths too
 	std::string text;
 	if (!files::read(path, text)) return std::nullopt;
 	return text;
@@ -2604,14 +2649,26 @@ std::string baseline_diff(const std::string& key, const std::string& path, const
 	bool numstat_only, int* added = nullptr, int* removed = nullptr) {
 	const fs::path before = ai_temp_file(key, path);
 	if (!base.absent) files::write(before, base.text);
+	// a remote file: its content now in a local copy, both sides compared here
+	fs::path now_copy;
+	std::string after = path;
+	if (exists && files::is_remote(fs::path(path))) {
+		std::string now;
+		if (files::read(fs::path(path), now)) {
+			now_copy = ai_temp_file(key, path + "\nnow");
+			files::write(now_copy, now);
+			after = files::generic(now_copy);
+		}
+	}
 	std::vector<std::string> argv = { "git", "diff", "--no-index", "--no-color" };
 	if (numstat_only) argv.push_back("--numstat");
 	argv.push_back("--");
 	argv.push_back(base.absent ? std::string("/dev/null") : files::generic(before));
-	argv.push_back(exists ? path : std::string("/dev/null"));
+	argv.push_back(exists ? after : std::string("/dev/null"));
 	const ProcessResult r = Process::run(argv, fs::temp_directory_path());
 	std::error_code error;
 	fs::remove(before, error);
+	if (!now_copy.empty()) fs::remove(now_copy, error);
 	if (numstat_only) {
 		if (added) *added = std::atoi(r.out.c_str());
 		if (removed) {
@@ -3939,6 +3996,23 @@ void AgentView::resume_after_limit(bool automatic) {
 		limit_timer_.cancel();
 		update_activity();
 		return;
+	}
+	// a session on a remote whose connection went away while it waited (hours: a laptop slept):
+	// connect again first, then resume there (the process is spawned on that host again)
+	if (const std::optional<remote::Split> at = remote::split_path(session_->cwd())) {
+		const std::shared_ptr<remote::Host> host = remote::host_by_key(at->target.key());
+		if (!host || !host->connected()) {
+			if (reconnecting_for_resume_ && automatic) return; // already connecting (a manual resume tries again)
+			reconnecting_for_resume_ = true;
+			app_.status("Claude: connecting to {} to resume the session\xE2\x80\xA6", at->target.label());
+			app_.remote().connect(at->target, [this, alive = std::weak_ptr<bool>(alive_), automatic] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				reconnecting_for_resume_ = false;
+				resume_after_limit(automatic);
+			});
+			return;
+		}
 	}
 	const std::string message = resume_text();
 	pause_.reset();

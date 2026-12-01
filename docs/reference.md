@@ -12,6 +12,13 @@ Without arguments the editor starts on its session picker: start a new Claude se
 folder), resume one, or open a folder without Claude. A folder argument opens it as the
 workspace; files open as tabs. Folders and files can also be dropped on the window.
 
+### Remote folders
+
+`custom_editor ssh://host/abs/path` (or the header's target selector, *Connect to Host…*, *Open
+Remote Folder…*) opens a folder of another machine over SSH (or WSL on Windows): a small server is
+installed there on first use and the explorer, editor, search and terminal work on it. See
+[remote development](remote.md).
+
 ## Keys
 
 The command palette (`Mod+Shift+P`) lists every command with its keys.

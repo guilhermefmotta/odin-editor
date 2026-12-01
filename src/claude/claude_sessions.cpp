@@ -20,6 +20,8 @@
 #include "git/git.hpp"
 #include "panels/claude_integration.hpp"
 #include "terminal/terminal_panel.hpp"
+#include "remote/host.hpp"
+#include "remote/remote_ui.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/explorer.hpp"
 
@@ -376,6 +378,21 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start, bool 
 		refresh_list();
 		return v;
 	}
+	// a session on a remote whose host is not connected: connect (reconnect) first, then open it
+	// there (its folder becomes the workspace: one remote target per window)
+	if (const std::optional<remote::Split> at = remote::split_path(fs::path(r.cwd.empty() ? r.repo : r.cwd))) {
+		const std::shared_ptr<remote::Host> host = remote::host_by_key(at->target.key());
+		if (!host || !host->connected()) {
+			const std::string key = r.key;
+			const fs::path folder(r.repo.empty() ? r.cwd : r.repo);
+			app_.status("Claude: connecting to {} to resume the session\xE2\x80\xA6", at->target.label());
+			app_.remote().connect(at->target, [this, key, folder, start, shown] {
+				if (!files::same_path(app_.workspace().current_root(), folder)) app_.remote().open_folder(folder);
+				if (SessionRecord* again = record(key)) open_view(*again, start, shown);
+			});
+			return nullptr;
+		}
+	}
 	close_view(r.key);
 	if (Live* l = live_of(r.key); l && app_.terminal().alive(l->terminal)) {
 		// the TUI holds it: two processes on one session would fight
@@ -538,7 +555,7 @@ void ClaudeSessions::resume_claude_session(const std::string& claude_id, const s
 
 void ClaudeSessions::resume_past(const claude::PastSession& session, bool terminal) {
 	std::error_code error;
-	if (!fs::is_directory(fs::path(session.cwd), error)) {
+	if (!files::is_remote(fs::path(session.cwd)) && !fs::is_directory(fs::path(session.cwd), error)) {
 		// the folder moved or was deleted: Claude Code resumes in the folder it is started in
 		if (!confirm(app_.window(), "Resume Claude session",
 			std::format("The folder of this session no longer exists:\n{}\n\nPick another folder to resume it in?", session.cwd)))
@@ -564,7 +581,9 @@ void ClaudeSessions::resume_past(const claude::PastSession& session, bool termin
 		r = &records_.back();
 	}
 	r->cwd = session.cwd;
-	r->repo = files::generic(claude::find_repo_root(fs::path(session.cwd)));
+	// a remote one keeps the repository it was given (no local look at that host's folders)
+	if (!files::is_remote(fs::path(session.cwd))) r->repo = files::generic(claude::find_repo_root(fs::path(session.cwd)));
+	else if (r->repo.empty()) r->repo = session.cwd;
 	if (r->title.empty()) r->title = session.title;
 	if (!session.transcript.empty()) r->transcript = session.transcript;
 	r->updated = std::max(r->updated, session.updated);
@@ -940,12 +959,18 @@ void ClaudeSessions::refresh_list() {
 		std::string where;
 		if (!r->cwd.empty() && r->cwd != r->repo) where = files::relative_to(fs::path(r->cwd), fs::path(r->repo)) + " · ";
 		const std::string detail = std::format("{}{} · {}", where, state, ago(r->updated));
+		// a session on a remote: its host, as a badge (resuming it connects there)
+		std::string badge;
+		if (const std::optional<remote::Split> at = remote::split_path(fs::path(r->cwd.empty() ? r->repo : r->cwd))) {
+			badge = std::format(R"(<Border Class="chip-cyan" Padding="6,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="10" Wrap="false">{}</Label></Border>)",
+				xml_escape(at->target.label()));
+		}
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Class="{}"><HBox Spacing="8" Slot.Padding="2,2">
 				<Label Class="{}" Slot.VAlign="Center" FontSize="14">●</Label>
-				<VBox Slot.Fill="1"><Label FontSize="12">{}</Label><Label Class="dim">{}</Label></VBox>
+				<VBox Slot.Fill="1"><HBox Spacing="6"><Label FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim">{}</Label></VBox>
 			</HBox></Button>)",
-			r->key == selected_key_ ? "active" : "", dot_class, xml_escape(title), xml_escape(detail));
+			r->key == selected_key_ ? "active" : "", dot_class, xml_escape(title), badge, xml_escape(detail));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(list_, row);
@@ -1331,6 +1356,7 @@ std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t
 		row.title = r->title.empty() ? (r->claude_id.empty() ? std::string("New session") : "Session " + r->claude_id.substr(0, 8)) : r->title;
 		const fs::path where = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
 		row.folder = where.filename().string();
+		if (const std::optional<remote::Split> at = remote::split_path(where)) row.host = at->target.label(); // a remote session's host
 		row.status = r->status;
 		row.open = open;
 		for (const auto& view : views_) {

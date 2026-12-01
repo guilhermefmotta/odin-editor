@@ -486,6 +486,8 @@ void Palette::update_commands(const std::string& query) {
 		item.matched = std::move(hits[i].positions);
 		item.detail = hits[i].command->id;
 		item.meta = CommandRegistry::display_all(*hits[i].command);
+		// held back on a remote workspace: says why (running it says so too)
+		if (const std::string reason = CommandRegistry::blocked(hits[i].command->id); !reason.empty()) item.detail = reason;
 		item.icon = "command";
 		item.target = hits[i].command->id;
 		items_.push_back(std::move(item));

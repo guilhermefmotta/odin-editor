@@ -82,6 +82,7 @@ struct LspClient::Inbox {
 	LspClient* client = nullptr;
 	std::shared_ptr<bool> alive;
 	std::string buffer;
+	std::string uri_prefix; // a server on a remote: its file:// URIs become the editor's
 
 	void feed(std::string_view chunk) {
 		buffer.append(chunk);
@@ -102,7 +103,8 @@ struct LspClient::Inbox {
 				continue;
 			}
 			if (buffer.size() < body + length) return;
-			auto message = Json::parse(std::string_view(buffer).substr(body, length));
+			auto message = uri_prefix.empty() ? Json::parse(std::string_view(buffer).substr(body, length))
+											  : Json::parse(to_editor_uris(std::string_view(buffer).substr(body, length), uri_prefix));
 			buffer.erase(0, body + length);
 			if (!message) continue;
 			auto shared = std::make_shared<Json>(std::move(*message));
@@ -114,7 +116,8 @@ struct LspClient::Inbox {
 };
 
 LspClient::LspClient(ServerSpec spec, fs::path root, fs::path stderr_log)
-	: spec_(std::move(spec)), root_(std::move(root)), stderr_log_(std::move(stderr_log)), alive_(std::make_shared<bool>(true)) {}
+	: spec_(std::move(spec)), root_(std::move(root)), stderr_log_(std::move(stderr_log)), uri_prefix_(remote_uri_prefix(root_)),
+	  alive_(std::make_shared<bool>(true)) {}
 
 LspClient::~LspClient() {
 	*alive_ = false;
@@ -144,6 +147,7 @@ bool LspClient::start(const Json& initialization_options) {
 	auto inbox = std::make_shared<Inbox>();
 	inbox->client = this;
 	inbox->alive = alive_;
+	inbox->uri_prefix = uri_prefix_;
 	auto alive = alive_;
 	process_ = Process::spawn(
 		spec_.command, root_, [inbox](std::string_view chunk) { inbox->feed(chunk); },
@@ -170,7 +174,7 @@ bool LspClient::start(const Json& initialization_options) {
 		{ "processId", Json() },
 		{ "clientInfo", Json::object({ { "name", "custom_editor" }, { "version", "0.1" } }) },
 		{ "rootUri", root_uri },
-		{ "rootPath", files::generic(root_) },
+		{ "rootPath", uri_prefix_.empty() ? files::generic(root_) : remote_host_path(root_) },
 		{ "capabilities", client_capabilities() },
 		{ "workspaceFolders", Json::array({ Json::object({ { "uri", root_uri }, { "name", root_.filename().string() } }) }) },
 	});
@@ -235,7 +239,7 @@ void LspClient::flush_queue() {
 
 void LspClient::send(const Json& message) {
 	if (!process_ || !process_->running()) return;
-	std::string body = message.dump();
+	std::string body = uri_prefix_.empty() ? message.dump() : to_host_uris(message.dump(), uri_prefix_);
 	std::string frame = std::format("Content-Length: {}\r\n\r\n", body.size());
 	frame += body;
 	process_->write(frame);

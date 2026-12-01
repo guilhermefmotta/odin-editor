@@ -64,6 +64,16 @@ TerminalView::~TerminalView() {
 }
 
 bool TerminalView::start(std::vector<std::string> argv, const fs::path& cwd, const std::vector<std::string>& env) {
+	listen();
+	return terminal_->start(std::move(argv), cwd, env);
+}
+
+bool TerminalView::start_with(const std::function<std::unique_ptr<Pty>(int rows, int cols)>& make) {
+	listen();
+	return terminal_->start_with(make);
+}
+
+void TerminalView::listen() {
 	// output arrives on the reader thread: one hand-off to the UI thread at a time
 	std::weak_ptr<TerminalView> weak = weak_from_this();
 	terminal_->set_on_output([this, weak] {
@@ -72,7 +82,6 @@ bool TerminalView::start(std::vector<std::string> argv, const fs::path& cwd, con
 			if (auto self = weak.lock()) self->output_arrived();
 		});
 	});
-	return terminal_->start(std::move(argv), cwd, env);
 }
 
 void TerminalView::output_arrived() {

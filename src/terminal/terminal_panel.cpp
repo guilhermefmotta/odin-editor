@@ -6,6 +6,10 @@
 #include "core/raven.hpp"
 #include "terminal/terminal_view.hpp"
 #include "workspace/workspace.hpp"
+#include "remote/host.hpp"
+#include "remote/remote_pty.hpp"
+#include "remote/ports_ui.hpp"
+#include "remote/remote_ui.hpp"
 
 #include <algorithm>
 
@@ -46,6 +50,12 @@ TerminalView* TerminalPanel::find(Rid terminal) const {
 
 bool TerminalPanel::exists(Rid terminal) const { return terminal != R_INVALID_ID && find(terminal) != nullptr; }
 
+size_t TerminalPanel::remote_open() const {
+	size_t n = 0;
+	for (const Entry& e : views_) n += e.remote && e.view && e.view->widget() != R_INVALID_ID ? 1 : 0;
+	return n;
+}
+
 bool TerminalPanel::alive(Rid terminal) const {
 	const TerminalView* view = find(terminal);
 	return view && view->alive();
@@ -69,14 +79,40 @@ void TerminalPanel::toggle() {
 Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>& command, const fs::path& cwd,
 	const std::vector<std::string>& env) {
 	auto view = std::make_shared<TerminalView>(app_.code_font(), std::max(11.0f, app_.config().font_size - 1.0f));
-	if (!view->start(command, cwd, env)) {
+	std::string name = title;
+	if (remote::is_remote_path(cwd)) {
+		// a folder of a remote target: the shell runs there, through its server's pty (docs/remote.md)
+		const remote::Located at = remote::host_for(cwd);
+		if (!at.host || !at.host->connected()) {
+			app_.status("Cannot open a terminal on {}: not connected", remote::key_of(files::generic(cwd)));
+			return R_INVALID_ID;
+		}
+		auto host = at.host;
+		const std::string path = at.path;
+		const bool ok = view->start_with([host, path, command, env](int rows, int cols) {
+			remote::SpawnSpec spec;
+			spec.argv = command;
+			spec.cwd = path;
+			spec.env = env;
+			spec.env.push_back("TERM_PROGRAM=custom_editor");
+			spec.rows = rows;
+			spec.cols = cols;
+			spec.persist = true; // kept on the host across a dropped connection (a persistent server)
+			return remote::spawn_pty(host, std::move(spec));
+		});
+		if (!ok) {
+			app_.status("Cannot start a shell on {}", host->target().label());
+			return R_INVALID_ID;
+		}
+		if (name.empty()) name = command.empty() ? host->target().label().substr(host->target().label().find(' ') + 1) : files::name_of(command.front());
+	} else if (!view->start(command, cwd, env)) {
 		app_.status("Cannot start {}", command.empty() ? std::string("the shell") : command.front());
 		return R_INVALID_ID;
 	}
 	const Rid widget = view->widget();
-	std::string name = title;
 	if (name.empty()) name = files::name_of(command.empty() ? Pty::default_shell().front() : command.front());
-	views_.push_back({ view, name });
+	views_.push_back({ view, name, remote::is_remote_path(cwd) });
+	if (remote::is_remote_path(cwd)) app_.remote().ports().poke(); // a shell there may start servers
 	view->set_on_change([this, widget] {
 		if (TerminalView* v = find(widget)) update_title(*v);
 	});
@@ -89,6 +125,27 @@ Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>
 	app_.layout().show_bottom(true);
 	Rtab_view_show_tab(tabs, widget);
 	Rwidget_focus(widget);
+	return widget;
+}
+
+Rid TerminalPanel::attach(const std::shared_ptr<remote::Host>& host, const std::string& session, const std::string& title) {
+	if (!host) return R_INVALID_ID;
+	auto view = std::make_shared<TerminalView>(app_.code_font(), std::max(11.0f, app_.config().font_size - 1.0f));
+	if (!view->start_with([host, session](int rows, int cols) { return remote::attach_pty(host, session, rows, cols); })) return R_INVALID_ID;
+	const Rid widget = view->widget();
+	const std::string name = title + " ⟲";
+	views_.push_back({ view, name, true });
+	view->set_on_change([this, widget] {
+		if (TerminalView* v = find(widget)) update_title(*v);
+	});
+	view->set_on_destroyed([this, widget] {
+		std::erase_if(views_, [&](const Entry& e) { return e.view->widget() == widget || e.view->widget() == R_INVALID_ID; });
+		if (views_.empty()) app_.layout().show_bottom(false);
+	});
+	const Rid tabs = app_.layout().bottom_tabs();
+	Rtab_view_add_tab(tabs, name.c_str(), widget);
+	app_.layout().show_bottom(true);
+	Rtab_view_show_tab(tabs, widget);
 	return widget;
 }
 

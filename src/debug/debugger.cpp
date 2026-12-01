@@ -5,6 +5,8 @@
 #include "core/files.hpp"
 #include "core/ui_kit.hpp"
 #include "debug/dap_client.hpp"
+#include "core/process.hpp"
+#include "remote/host.hpp"
 #include "editor/document_manager.hpp"
 #include "workspace/workspace.hpp"
 
@@ -200,7 +202,26 @@ void Debugger::ensure_breakpoints_loaded() {
 }
 
 void Debugger::reload_configs() {
-	configs_ = dap::DebugConfigs::load(app_.workspace().folder(), Config::user_file());
+	const fs::path folder = app_.workspace().folder();
+	if (files::is_remote(folder)) {
+		// a remote workspace (docs/remote.md, phase 3): its launch.toml / editor.toml read there, on
+		// a worker; the user's own editor.toml adds its adapters
+		const int generation = ++configs_generation_;
+		run_async([this, folder, generation, user = Config::user_file()] {
+			auto loaded = std::make_shared<dap::DebugConfigs>(dap::DebugConfigs::load(folder, user));
+			post_ui([this, loaded, generation] {
+				if (generation != configs_generation_) return;
+				configs_ = std::move(*loaded);
+				fill_configs();
+			});
+		});
+		return;
+	}
+	configs_ = dap::DebugConfigs::load(folder, Config::user_file());
+	fill_configs();
+}
+
+void Debugger::fill_configs() {
 	if (config_combo_ == R_INVALID_ID) return;
 	const int selected = Rcombo_box_get_selected(config_combo_);
 	Rcombo_box_clear_items(config_combo_);
@@ -309,12 +330,35 @@ void Debugger::start(const dap::LaunchConfig& chosen) {
 	app_.status("Starting the debug adapter...");
 	set_state(State::Starting);
 	// finding the adapter runs programs (`command -v`, xcrun): off the UI thread
-	run_async([this, launch = *launch, configs = configs_] {
+	const fs::path remote_folder = files::is_remote(app_.workspace().folder()) ? app_.workspace().folder() : fs::path();
+	run_async([this, launch = *launch, configs = configs_, remote_folder] {
 		std::optional<dap::AdapterConfig> adapter;
 		if (!launch.adapter.empty()) {
 			if (const auto* a = configs.adapter(launch.adapter)) adapter = *a;
 		}
 		if (!adapter && !configs.adapters.empty() && launch.adapter.empty()) adapter = configs.adapters.front();
+		if (!remote_folder.empty()) {
+			// a remote workspace: the adapter runs there (or listens there: port = ...); lldb-dap
+			// when its login shell has one and nothing is configured
+			if (!adapter && launch.port <= 0) {
+				const ProcessResult r = Process::run({ "sh", "-c", "command -v lldb-dap || command -v lldb-vscode" }, remote_folder);
+				std::string found = r.started && r.exit_code == 0 ? r.out.substr(0, r.out.find('\n')) : std::string();
+				if (!found.empty()) adapter = dap::AdapterConfig{ "lldb", { found }, { "c", "cpp" } };
+			}
+			if (!adapter && launch.port > 0) adapter = dap::AdapterConfig{ "tcp", { "tcp" }, {} };
+			post_ui([this, launch, adapter, remote_folder] {
+				if (state_ != State::Starting) return;
+				if (!adapter || adapter->command.empty()) {
+					set_state(State::Idle);
+					app_.status("No debug adapter on {}: add [[dap.adapters]] (e.g. command = [\"python3\", \"-m\", \"debugpy.adapter\"]) or attach "
+								"to `dlv dap --listen=127.0.0.1:2345` there with port = 2345 in [[launch]].",
+						files::remote_base(files::generic(remote_folder)));
+					return;
+				}
+				begin(launch, *adapter);
+			});
+			return;
+		}
 		if (!adapter || (adapter->id == "lldb" && adapter->command == std::vector<std::string>{ "lldb-dap" })) {
 			// the configured lldb-dap may only exist through xcrun
 			if (auto found = dap::detect_default_adapter()) {
@@ -351,7 +395,19 @@ void Debugger::begin(dap::LaunchConfig launch, dap::AdapterConfig adapter) {
 		[this](const std::string& reason) { on_session_ended(reason); });
 
 	const bool tcp = launch.port > 0;
-	if (tcp) {
+	// a remote workspace (docs/remote.md, phase 3): the adapter runs on its host (spawned there
+	// through the routing, or reached on a port of that host over the connection); paths mapped
+	const std::string remote_base = files::remote_base(files::generic(workspace));
+	if (!remote_base.empty()) client_->set_remote_base(remote_base);
+	if (tcp && !remote_base.empty()) {
+		const remote::Located at = remote::host_for(workspace);
+		if (!at.host || !client_->connect_remote(at.host, launch.port)) {
+			client_.reset();
+			set_state(State::Idle);
+			app_.status("Cannot attach: {} is not connected", remote_base);
+			return;
+		}
+	} else if (tcp) {
 		std::string error;
 		// a local connect is quick; a remote one would deserve a worker thread
 		if (!client_->connect_tcp(launch.host, launch.port, error)) {
@@ -655,7 +711,8 @@ void Debugger::select_frame(int index) {
 		paused_path_ = frame.path;
 		paused_line_ = frame.line;
 		std::error_code error;
-		if (fs::exists(frame.path, error)) {
+		// a remote frame (docs/remote.md): its path is a URI of the workspace's host, opened there
+		if (files::is_remote(fs::path(frame.path)) || fs::exists(frame.path, error)) {
 			Document* doc = app_.docs().open_at(frame.path, { frame.line - 1, 0 });
 			if (doc) doc->select({ frame.line - 1, 0 }, { frame.line - 1, static_cast<int>(doc->line(frame.line - 1).size()) });
 		}

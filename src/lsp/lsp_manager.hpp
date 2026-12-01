@@ -74,6 +74,9 @@ public:
 	void rename_symbol();
 	// the status bar and pane labels for the documents in front
 	void refresh_status();
+	// a remote target connected again (docs/remote.md): its servers (gone with the connection)
+	// start again for the documents of that target
+	void remote_reconnected(const std::string& target_key);
 
 private:
 	struct DocState {
@@ -140,6 +143,19 @@ private:
 	void apply_edits_to_document(Document& doc, const Json& edits, bool utf8);
 	void show_log();
 	bool supports(const std::function<bool(const lsp::LspClient&)>& test) const;
+
+	// servers on a remote target (docs/remote.md, phase 3): which of the known commands its login
+	// shell finds (`command -v`, asked once per connection), the hints already given
+	struct RemoteServers {
+		bool probing = false, probed = false;
+		std::unordered_map<std::string, std::string> found; // command -> its path there
+		std::unordered_set<std::string> hinted;             // server ids told missing
+	};
+	RemoteServers* remote_servers(const fs::path& path);
+	void probe_remote(const fs::path& path);
+	void hint_missing(const fs::path& path);
+	std::unordered_map<std::string, RemoteServers> remote_servers_; // by target key ("ssh://acme-dev")
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 
 	std::vector<std::shared_ptr<lsp::LspClient>> clients_;
 	std::unordered_set<std::string> failed_; // "id|root" that could not start: not retried until a restart

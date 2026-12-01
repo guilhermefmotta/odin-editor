@@ -325,6 +325,7 @@ private:
 	Timer limit_timer_, limit_tick_;
 	int wake_listener_ = 0;
 	int limit_attempt_ = 0;
+	bool reconnecting_for_resume_ = false; // a remote session's host being connected again to resume
 	size_t resume_block_ = static_cast<size_t>(-1); // the user block of the last automatic / manual resume
 	std::string last_request_; // carried across resumes (the resume message is no request)
 	void on_usage_limit(const UsageLimit& limit);

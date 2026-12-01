@@ -7,6 +7,7 @@
 #include "core/raven.hpp"
 #include "editor/document.hpp"
 #include "features/find_target.hpp"
+#include "features/text_search.hpp"
 
 #include <Raven.h>
 
@@ -19,45 +20,6 @@
 
 namespace ed {
 
-
-struct SearchOptions {
-	bool match_case = false;
-	bool whole_word = false;
-	bool regex = false;
-};
-
-// One query compiled once, matched line by line (no match spans a line break).
-// Shared by the Ctrl+F overlay and search in files.
-class Matcher {
-public:
-	struct Hit {
-		int column = 0; // bytes
-		int length = 0;
-	};
-
-	Matcher() = default;
-	Matcher(std::string_view query, SearchOptions options);
-
-	bool valid() const { return valid_; } // false: empty query or a bad regex
-	bool bad_regex() const { return bad_regex_; }
-	// every match of one line, left to right, not overlapping
-	void find(std::string_view line, std::vector<Hit>& hits) const;
-	bool contains(std::string_view line) const;
-	// the replacement of one match ("$1" works in regex mode)
-	std::string replacement(std::string_view matched, std::string_view replace) const;
-	// the whole text with every match replaced; `count` gets the number of replacements
-	std::string replace_all(std::string_view text, std::string_view replace, int& count) const;
-
-private:
-	static bool is_word(char c);
-	bool word_ok(std::string_view line, size_t at, size_t length) const;
-
-	std::string needle_; // lowercased when case-insensitive
-	SearchOptions options_{};
-	std::optional<std::regex> regex_;
-	bool valid_ = false;
-	bool bad_regex_ = false;
-};
 
 class FindWidget : public Module {
 public:

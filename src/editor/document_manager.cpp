@@ -14,6 +14,9 @@
 #include "git/git.hpp"
 #include "hub/hub.hpp"
 #include "lsp/lsp_manager.hpp"
+#include "core/toast.hpp"
+#include "remote/host.hpp"
+#include "remote/target.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 
@@ -199,6 +202,15 @@ Document* DocumentManager::create_untitled() {
 }
 
 Document* DocumentManager::open(const fs::path& requested) {
+	if (remote::is_remote_path(requested)) {
+		const fs::path path(remote::canonical(files::generic(requested)));
+		if (Document* doc = find_path(path)) {
+			show(*doc);
+			return doc;
+		}
+		open_remote(path);
+		return nullptr;
+	}
 	std::error_code error;
 	fs::path path = fs::weakly_canonical(requested, error);
 	if (error) path = requested;
@@ -254,6 +266,10 @@ Document* DocumentManager::open(const fs::path& requested) {
 
 Document* DocumentManager::open_at(const fs::path& path, TextPos pos, int length) {
 	app_.outline().jump_push();
+	if (remote::is_remote_path(path) && !find_path(fs::path(remote::canonical(files::generic(path))))) {
+		open_remote(path, pos, length); // the cursor goes there when the text arrives
+		return nullptr;
+	}
 	Document* doc = open(path);
 	if (!doc) return nullptr;
 	if (length > 0) doc->select(pos, { pos.line, pos.column + length });
@@ -264,6 +280,10 @@ Document* DocumentManager::open_at(const fs::path& path, TextPos pos, int length
 }
 
 void DocumentManager::reload_from_disk(Document& doc) {
+	if (doc.remote()) {
+		reload_remote(doc);
+		return;
+	}
 	std::string text;
 	if (doc.untitled() || !files::read(doc.path(), text)) return;
 	const TextPos pos = doc.cursor();
@@ -304,6 +324,7 @@ void DocumentManager::reload_changed() {
 bool DocumentManager::save(Document* doc, bool ask) {
 	if (!doc) return false;
 	fs::path target = doc->path();
+	if (!ask && doc->remote()) return save_remote(doc, target);
 	if (ask || target.empty()) {
 		RFileDialogDesc desc{};
 		const std::string name = doc->untitled() ? doc->name() + ".txt" : doc->name();
@@ -789,6 +810,209 @@ void DocumentManager::init() {
 	c.add("edit.redo", "Redo", "", with_doc([](Document& d) { Rtext_editor_redo(d.editor()); }));
 	c.add("edit.select_all", "Select All", "", with_doc([](Document& d) { Rtext_editor_select_all(d.editor()); }));
 	c.add("edit.complete", "Trigger Completion", "Ctrl+Space", with_doc([](Document& d) { Rtext_editor_show_completions(d.editor()); }));
+}
+
+// ---------------------------------------------------------------------------
+//  Remote files (docs/remote.md): through the Host of their target, never on the UI thread
+// ---------------------------------------------------------------------------
+
+void DocumentManager::open_remote(const fs::path& requested, std::optional<TextPos> pos, int length) {
+	const fs::path path(remote::canonical(files::generic(requested)));
+	const std::string key = files::generic(path);
+	if (Document* doc = find_path(path)) {
+		show(*doc);
+		if (pos) {
+			if (length > 0) doc->select(*pos, { pos->line, pos->column + length });
+			else doc->set_cursor(*pos);
+			doc->scroll_to_line(pos->line);
+		}
+		return;
+	}
+	const remote::Located located = remote::host_for(path);
+	if (!located.host || !located.host->connected()) {
+		app_.status("{}: not connected to {} (connect from the target selector in the header)", path.filename().string(), remote::key_of(key));
+		return;
+	}
+	if (std::find(remote_opening_.begin(), remote_opening_.end(), key) != remote_opening_.end()) return;
+	remote_opening_.push_back(key);
+	app_.status("Opening {}…", app_.workspace().relative(path));
+	std::weak_ptr<bool> alive = alive_;
+	located.host->read(located.path, [this, alive, path, key, pos, length](remote::Result<remote::FileData> result) {
+		auto shared = std::make_shared<remote::Result<remote::FileData>>(std::move(result));
+		post_ui([this, alive, path, key, pos, length, shared] {
+			if (alive.expired()) return;
+			std::erase(remote_opening_, key);
+			if (!shared->ok()) {
+				if (shared->error->code == "EISDIR") app_.workspace().open_folder(path);
+				else app_.status("Cannot open {}: {}", app_.workspace().relative(path), shared->error->message);
+				return;
+			}
+			const int limit = app_.config().max_file_size_kb;
+			if (limit > 0 && shared->value.data.size() > static_cast<size_t>(limit) * 1024u) {
+				app_.status("{} is larger than max_file_size_kb ({} KB).", path.filename().string(), limit);
+				return;
+			}
+			if (Document* open = find_path(path)) { // opened meanwhile
+				show(*open);
+				return;
+			}
+			Document* doc = create(active_pane_, shared->value.data);
+			doc->set_path(path);
+			doc->set_remote_stamp(shared->value.stat.size, shared->value.stat.mtime_ns);
+			update_title(*doc);
+			show(*doc);
+			app_.workspace().touch_recent(path);
+			notify_opened(*doc);
+			if (pos) {
+				if (length > 0) doc->select(*pos, { pos->line, pos->column + length });
+				else doc->set_cursor(*pos);
+				doc->scroll_to_line(pos->line);
+				doc->focus();
+			}
+			app_.status("Opened {}", app_.workspace().relative(path));
+		});
+	});
+}
+
+void DocumentManager::reload_remote(Document& doc) {
+	const remote::Located located = remote::host_for(doc.path());
+	if (!located.host || !located.host->connected()) {
+		app_.status("Cannot reload {}: not connected", doc.name());
+		return;
+	}
+	const Rid editor = doc.editor();
+	std::weak_ptr<bool> alive = alive_;
+	located.host->read(located.path, [this, alive, editor](remote::Result<remote::FileData> result) {
+		auto shared = std::make_shared<remote::Result<remote::FileData>>(std::move(result));
+		post_ui([this, alive, editor, shared] {
+			if (alive.expired()) return;
+			Document* doc = find_editor(editor);
+			if (!doc) return;
+			if (!shared->ok()) {
+				app_.status("Cannot reload {}: {}", doc->name(), shared->error->message);
+				return;
+			}
+			const TextPos pos = doc->cursor();
+			++loading_;
+			doc->set_text(shared->value.data);
+			--loading_;
+			doc->set_cursor(pos);
+			doc->set_remote_stamp(shared->value.stat.size, shared->value.stat.mtime_ns);
+			doc->set_modified(false);
+			update_title(*doc);
+			app_.outline().refresh();
+		});
+	});
+}
+
+void DocumentManager::remote_file_changed(const fs::path& path, bool deleted) {
+	Document* doc = find_path(path);
+	if (!doc) return;
+	if (deleted) {
+		doc->clear_remote_stamp();
+		app_.status("{} was deleted on the remote{}", doc->name(), doc->modified() ? ": saving writes it again" : "");
+		return;
+	}
+	// our own save comes back as a change too: only a file that is no longer the one we know counts
+	const remote::Located located = remote::host_for(path);
+	if (!located.host) return;
+	const Rid editor = doc->editor();
+	std::weak_ptr<bool> alive = alive_;
+	located.host->stat(located.path, [this, alive, editor](remote::Result<remote::FileStat> st) {
+		if (!st.ok() || !st.value.exists) return;
+		post_ui([this, alive, editor, st] {
+			if (alive.expired()) return;
+			Document* doc = find_editor(editor);
+			if (!doc || (doc->has_remote_stamp() && doc->remote_size() == st.value.size && doc->remote_mtime() == st.value.mtime_ns)) return;
+			if (doc->modified()) {
+				app_.status("{} changed on the remote and has unsaved edits (File: Reload to take the remote version)", doc->name());
+				return;
+			}
+			reload_remote(*doc);
+			app_.status("Reloaded {} (changed on the remote)", doc->name());
+		});
+	});
+}
+
+bool DocumentManager::save_remote(Document* doc, const fs::path& target) {
+	const remote::Located located = remote::host_for(target);
+	if (!located.host || !located.host->connected()) {
+		app_.toast().show(Toast::Kind::Error, std::format("Not connected: {} is not saved (your edits stay here)", doc->name()));
+		return false;
+	}
+	clean_before_save(*doc);
+	struct Save {
+		std::string text, name, path;
+		size_t hash = 0;
+		Rid editor = R_INVALID_ID;
+	};
+	auto save = std::make_shared<Save>();
+	save->text = std::string(doc->text());
+	save->hash = std::hash<std::string_view>{}(save->text);
+	save->editor = doc->editor();
+	save->name = doc->name();
+	save->path = files::generic(target);
+	std::optional<remote::FileStat> expect;
+	if (doc->has_remote_stamp()) {
+		remote::FileStat st;
+		st.exists = true;
+		st.size = doc->remote_size();
+		st.mtime_ns = doc->remote_mtime();
+		expect = st;
+	}
+	std::weak_ptr<bool> alive = alive_;
+	auto host = located.host;
+	auto finish = std::make_shared<std::function<void(remote::Result<remote::FileStat>)>>();
+	*finish = [this, alive, save, host, located, finish](remote::Result<remote::FileStat> result) {
+		post_ui([this, alive, save, host, located, finish, result] {
+			// the callback refers to itself for the overwrite after a conflict: let go of it at the end
+			bool retried = false;
+			struct Release {
+				std::shared_ptr<std::function<void(remote::Result<remote::FileStat>)>> f;
+				bool& retried;
+				~Release() {
+					if (!retried) *f = nullptr;
+				}
+			} release{ finish, retried };
+			if (alive.expired()) return;
+			Document* doc = find_editor(save->editor);
+			if (result.ok()) {
+				if (doc) {
+					doc->set_remote_stamp(result.value.size, result.value.mtime_ns);
+					// edits made while it was being written keep the tab modified
+					if (std::hash<std::string_view>{}(doc->text()) == save->hash) doc->set_modified(false);
+					update_title(*doc);
+					app_.refresh_chrome();
+				}
+				app_.status("Saved {}", app_.workspace().relative(fs::path(save->path)));
+				return;
+			}
+			if (result.error->code == "CONFLICT" && doc) {
+				const RMessageResult choice = Rmessage_box(app_.window(), "File changed on the remote",
+					(save->name + " changed on the remote since it was opened here.\n\nYes: overwrite it with your version\nNo: reload the remote version (your edits are dropped)\nCancel: keep editing").c_str(),
+					R_MESSAGE_YES_NO_CANCEL);
+				if (choice == R_MESSAGE_RESULT_YES) {
+					retried = true;
+					host->write(located.path, save->text, std::nullopt, *finish);
+				}
+				else if (choice == R_MESSAGE_RESULT_NO) reload_remote(*doc);
+				return;
+			}
+			if (!doc) {
+				// the tab was closed while it was being saved: the text is kept on this computer
+				const fs::path backup = files::config_dir() / "remote-unsaved" / save->name;
+				std::error_code error;
+				fs::create_directories(backup.parent_path(), error);
+				files::write(backup, save->text);
+				app_.toast().show(Toast::Kind::Error, std::format("{} could not be saved ({}); a copy is in {}", save->name, result.error->message, files::generic(backup)));
+				return;
+			}
+			app_.toast().show(Toast::Kind::Error, std::format("Cannot save {}: {}", save->name, result.error->message));
+		});
+	};
+	app_.status("Saving {}…", doc->name());
+	host->write(located.path, save->text, expect, *finish);
+	return true;
 }
 
 void DocumentManager::notify_opened(Document& doc) {

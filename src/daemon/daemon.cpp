@@ -18,7 +18,9 @@
 #include "daemon/daemon_model.hpp"
 #include "inbox/inbox_model.hpp"
 #include "routines/routine_model.hpp"
+#ifndef EDITOR_HEADLESS
 #include "team/mascot_png.hpp"
+#endif
 #include "team/teammate.hpp"
 
 #include <algorithm>
@@ -326,6 +328,12 @@ std::vector<team::Teammate> load_team() {
 }
 
 fs::path mascot_png(const team::Teammate& t) {
+#ifdef EDITOR_HEADLESS
+	// the remote server's routines service (docs/remote.md, "Routines on the host"): no faces
+	// (the editor shows its own when the items come back), no embedded assets in the slim binary
+	(void)t;
+	return {};
+#else
 	const std::string color = t.color.starts_with("#") ? t.color.substr(1) : t.color;
 	const fs::path file = files::config_dir() / "cache" / "mascots" / std::format("{}-{}.png", t.mascot, color);
 	std::error_code ec;
@@ -341,6 +349,7 @@ fs::path mascot_png(const team::Teammate& t) {
 		return files::write(file, png) ? file : fs::path();
 	}
 	return {};
+#endif
 }
 
 Face face_of(const std::string& id) {
