@@ -263,3 +263,32 @@ if(MSVC)
 endif()
 add_test(NAME unit_usage_limit COMMAND editor_usage_limit_tests)
 set_tests_properties(unit_usage_limit PROPERTIES TIMEOUT 120)
+
+# The repositories' status engine (git/status_engine): discovery and its cache, the mtime gate,
+# libgit2 against `git status --porcelain=v2` on real repositories, the workers under load
+# (scratch repositories in $SCANX_DIR, default <temp>/scanx/unit). bench_git_status: the
+# benchmark of 80 generated repositories (not a test: run it by hand).
+set(EDITOR_GIT_STATUS_SOURCES
+	${PROJECT_SOURCE_DIR}/src/git/status_engine.cpp
+	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp)
+foreach(target editor_git_status_tests bench_git_status)
+	if(target STREQUAL "editor_git_status_tests")
+		add_executable(${target} unit_git_status.cpp ${EDITOR_GIT_STATUS_SOURCES})
+	else()
+		add_executable(${target} bench_git_status.cpp ${EDITOR_GIT_STATUS_SOURCES})
+	endif()
+	target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR})
+	find_package(Threads REQUIRED)
+	target_link_libraries(${target} PRIVATE editor_libgit2 Threads::Threads)
+	if(WIN32)
+		target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+	endif()
+	if(MSVC)
+		target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
+	endif()
+endforeach()
+add_test(NAME unit_git_status COMMAND editor_git_status_tests)
+set_tests_properties(unit_git_status PROPERTIES TIMEOUT 300)

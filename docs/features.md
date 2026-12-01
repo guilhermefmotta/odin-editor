@@ -59,7 +59,11 @@ message box and are previewed.
 an IntelliJ-style 3-way merge (yours · result · theirs, with per-change apply / ignore and
 "resolve simple conflicts"). A conflict in progress shows in the status bar, Git Studio and
 the session's changes. `scripts/make_conflict_demo.sh` (`.ps1` on Windows) builds a demo
-repository to try it.
+repository to try it. A folder of many repositories (`~/dev` with 80 microservices) gets every
+repository's status in the explorer: found 1-2 levels down and cached per folder
+(`<config>/repo-index/`), read in process with libgit2 (no `git` process; `git status` only
+for what libgit2 cannot read: sparse checkout, split index, fsmonitor, partial clones), and
+computed again only when its git files or top-level entries moved (`tests/bench_git_status`).
 
 **A real editor underneath.** Tabs in up to two panes, quick open (`Mod+P`), command palette
 (`Mod+Shift+P`), find / replace, search in files, outline, LSP (`gopls`, `clangd`,

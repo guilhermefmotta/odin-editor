@@ -1406,7 +1406,9 @@ void AgentView::refresh_changes() {
 	auto cache = toplevels_;
 	const std::vector<std::string> candidates = app_.config().review_base_branches;
 	const bool recorded_base = record && !record->base_rev.empty() && record->base_rev != "HEAD";
-	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache, candidates, recorded_base] {
+	// branch, HEAD, worktree and conflicts of each place: the status engine, no git process
+	std::shared_ptr<gitstatus::Engine> engine = app_.git().engine();
+	run_async([this, alive, own_root, cwd, own_base, started, generation, touched, edits, cache, candidates, recorded_base, engine] {
 		profile::Scope total_time("changes.refresh (worker)");
 		auto groups = std::make_shared<std::vector<ChangeGroup>>();
 		// a base that exists: the recorded one, else where HEAD was when the session started,
@@ -1462,24 +1464,34 @@ void AgentView::refresh_changes() {
 			own.name = own_top.filename().string();
 			own.repo = own.name;
 			own.files = changes_since(cwd, own_top, own.base, own.error);
-			{
-				const std::string heads = Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD", "HEAD" }, own_top).out;
-				const size_t nl = heads.find('\n');
-				own.branch = trimmed(heads.substr(0, nl));
-				own.head = nl == std::string::npos ? std::string() : trimmed(heads.substr(nl + 1)).substr(0, 7);
-			}
-			{
-				// a worktree (its git folder is not the common one): "api ⎇ ISSUE-123-checkout"
-				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, own_top).out;
-				const size_t nl = dirs.find('\n');
-				const std::string git_dir = trimmed(dirs.substr(0, nl));
-				const std::string common = nl == std::string::npos ? std::string() : trimmed(dirs.substr(nl + 1));
-				std::error_code error;
-				const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? own_top / common : fs::path(common), error);
-				own.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
+			if (const auto info = gitstatus::head_info(engine.get(), own_top)) {
+				own.branch = info->branch;
+				own.head = info->head;
+				own.worktree = info->worktree;
 				if (own.worktree) {
-					own.repo = common_abs.parent_path().filename().string();
+					own.repo = info->repo_name;
 					own.name = own.repo + " \xE2\x8E\x87 " + own_top.filename().string();
+				}
+			} else {
+				{
+					const std::string heads = Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD", "HEAD" }, own_top).out;
+					const size_t nl = heads.find('\n');
+					own.branch = trimmed(heads.substr(0, nl));
+					own.head = nl == std::string::npos ? std::string() : trimmed(heads.substr(nl + 1)).substr(0, 7);
+				}
+				{
+					// a worktree (its git folder is not the common one): "api ⎇ ISSUE-123-checkout"
+					const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, own_top).out;
+					const size_t nl = dirs.find('\n');
+					const std::string git_dir = trimmed(dirs.substr(0, nl));
+					const std::string common = nl == std::string::npos ? std::string() : trimmed(dirs.substr(nl + 1));
+					std::error_code error;
+					const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? own_top / common : fs::path(common), error);
+					own.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
+					if (own.worktree) {
+						own.repo = common_abs.parent_path().filename().string();
+						own.name = own.repo + " \xE2\x8E\x87 " + own_top.filename().string();
+					}
 				}
 			}
 			for (ReviewFile& f : own.files) {
@@ -1542,21 +1554,26 @@ void AgentView::refresh_changes() {
 				const ReviewBase rb = choose_review_base(t.root, candidates);
 				g.base = rb.commit.empty() ? usable_base(t.root, std::string()) : rb.commit;
 				g.base_label = rb.label;
-				{
+				if (const auto info = gitstatus::head_info(engine.get(), t.root)) {
+					g.branch = info->branch;
+					g.head = info->head;
+					g.worktree = info->worktree;
+					g.repo = g.worktree ? info->repo_name : t.root.filename().string();
+				} else {
 					const std::string heads = Process::run({ "git", "rev-parse", "--abbrev-ref", "HEAD", "HEAD" }, t.root).out;
 					const size_t hl = heads.find('\n');
 					g.branch = trimmed(heads.substr(0, hl));
 					g.head = hl == std::string::npos ? std::string() : trimmed(heads.substr(hl + 1)).substr(0, 7);
+					// a worktree: its git folder is not the repository's common one
+					const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, t.root).out;
+					const size_t nl = dirs.find('\n');
+					const std::string git_dir = trimmed(dirs.substr(0, nl));
+					const std::string common = nl == std::string::npos ? std::string() : trimmed(dirs.substr(nl + 1));
+					std::error_code error;
+					const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
+					g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
+					g.repo = g.worktree ? common_abs.parent_path().filename().string() : t.root.filename().string();
 				}
-				// a worktree: its git folder is not the repository's common one
-				const std::string dirs = Process::run({ "git", "rev-parse", "--absolute-git-dir", "--git-common-dir" }, t.root).out;
-				const size_t nl = dirs.find('\n');
-				const std::string git_dir = trimmed(dirs.substr(0, nl));
-				const std::string common = nl == std::string::npos ? std::string() : trimmed(dirs.substr(nl + 1));
-				std::error_code error;
-				const fs::path common_abs = fs::weakly_canonical(fs::path(common).is_relative() ? t.root / common : fs::path(common), error);
-				g.worktree = !git_dir.empty() && !common.empty() && !files::same_path(fs::weakly_canonical(git_dir, error), common_abs);
-				g.repo = g.worktree ? common_abs.parent_path().filename().string() : t.root.filename().string();
 				g.name = g.worktree ? g.repo + " \xE2\x8E\x87 " + t.root.filename().string() : g.repo; // "git-crab ⎇ main-logs"
 				g.files = changes_since(t.root, t.root, g.base, g.error);
 				for (ReviewFile& f : g.files) {
@@ -1570,6 +1587,11 @@ void AgentView::refresh_changes() {
 		// files with merge conflicts in each place (a merge / rebase left half done)
 		for (ChangeGroup& g : *groups) {
 			if (g.root.empty()) continue;
+			// the status engine just computed it (head_info above)
+			if (const gitstatus::SnapshotPtr snap = engine ? engine->get(g.root) : nullptr; snap && snap->ok) {
+				g.conflicts = snap->status.count_conflicts();
+				continue;
+			}
 			const ProcessResult u = Process::run({ "git", "diff", "--name-only", "--diff-filter=U" }, g.root);
 			if (u.exit_code != 0) continue;
 			for (char c : u.out) g.conflicts += c == '\n' ? 1 : 0;

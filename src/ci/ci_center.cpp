@@ -634,8 +634,13 @@ void CiCenter::discover(std::function<void()> then) {
 	for (const WorkspaceRoot& r : ws.roots().list()) dirs.push_back(r.path);
 	for (const fs::path& p : ws.claude_roots()) dirs.push_back(p);
 	for (const Watch& w : watches_) dirs.push_back(w.repo.dir);
+	// the repositories the status engine found below the workspace's folders (cached per folder)
+	std::vector<fs::path> known;
+	if (const auto engine = app_.git().engine()) {
+		for (const auto& r : engine->repos()) known.push_back(r.root);
+	}
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, dirs] {
+	run_async([this, alive, dirs, known] {
 		auto found = std::make_shared<std::vector<Repo>>();
 		std::set<std::string> seen;
 		auto add = [&](const fs::path& d) {
@@ -646,7 +651,13 @@ void CiCenter::discover(std::function<void()> then) {
 			const size_t before = found->size();
 			add(d);
 			if (found->size() != before || !fs::is_directory(d, error)) continue;
-			// a folder above the repositories (~/dev with the microservices): its repositories
+			// a folder above the repositories (~/dev with the microservices): its repositories,
+			// as the status engine knows them, else looked for here
+			const std::string under = generic(d) + "/";
+			for (const fs::path& k : known) {
+				if (generic(k).starts_with(under)) add(k);
+			}
+			if (found->size() != before) continue;
 			size_t n = 0;
 			for (const auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, error)) {
 				if (++n > 200) break;
@@ -4485,6 +4496,12 @@ void CiCenter::fill_repo_list() {
 		const Repo& r = repos_[h.index];
 		std::string text = r.name;
 		if (!r.branch.empty()) text += "  \xE2\x8E\x87 " + r.branch;
+		// its status (git/status_engine): ahead / behind its upstream, changed files
+		if (const gitstatus::SnapshotPtr snap = app_.git().repo_status(r.dir); snap && snap->ok) {
+			if (snap->status.ahead > 0) text += " \xE2\x86\x91" + std::to_string(snap->status.ahead);
+			if (snap->status.behind > 0) text += " \xE2\x86\x93" + std::to_string(snap->status.behind);
+			if (const size_t n = snap->status.entries.size(); n > 0) text += std::format("  \xC2\xB7 {} change{}", n, n == 1 ? "" : "s");
+		}
 		if (r.remote.forge == Forge::GitLab) text += "  \xC2\xB7 GitLab";
 		else if (r.remote.forge == Forge::GitHub) text += "  \xC2\xB7 GitHub";
 		if (const char* pin = kPins[std::clamp(r.pin, 0, 3)]; *pin) text += std::string("  \xC2\xB7 ") + pin;
