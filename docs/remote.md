@@ -101,7 +101,11 @@ machine it runs on; cross builds go through the platform's CI job).
 folder, a corrupt file) makes the client restart the transport with `force=1`, which reinstalls.
 A protocol version the client does not speak is an error after one reinstall attempt.
 
-## Wire protocol (version 1)
+## Wire protocol (version 2)
+
+Version 2 (phase 2) streams `proc/exec`'s output in progress frames, adds `proc/stderr`, the editor
+bridge (`ipc/call` / `ipc/reply`) and `exe` / `ipc` in `initialize`; a version-1 server is
+reinstalled by the handshake.
 
 ### Framing
 
@@ -149,7 +153,7 @@ blocks other requests. Client→server writes (`proc/write`) are small and go in
 
 | Method | Params → Result |
 |---|---|
-| `initialize` | `{protocol, client_version}` → `{protocol, version, os, arch, home, user, hostname, pid}` |
+| `initialize` | `{protocol, client_version}` → `{protocol, version, os, arch, home, user, hostname, pid, exe, ipc}` (`exe`: the server's executable, also `--mcp`; `ipc`: its editor bridge endpoint) |
 | `fs/stat` | `{path}` → `{exists, type: "file"\|"dir"\|"link"\|"other", size, mtime_ns, mode}` |
 | `fs/list` | `{path}` → `{entries: [[name, type, size, mtime_ns], …]}` (folders first, by name) |
 | `fs/read` | `{path, offset?, length?}` → `{size, mtime_ns, eof}` + body (≤ 1 MiB a call) |
@@ -161,13 +165,15 @@ blocks other requests. Client→server writes (`proc/write`) are small and go in
 | `fs/unwatch` | `{watch}` → `{}` |
 | `fs/index` | `{roots: [{path, prefix, root, root_entry, base_depth}], max}` → progress `fs/index.batch {request, entries: [[path, is_dir, depth, root]]}`, then `{count}` |
 | `search/text` | `{root, query, match_case, whole_word, regex, include, exclude, max_hits, max_file_size, overrides?}` → progress `search/result {request, files: [{path, hits: [[line, column, length, preview]]}]}`, then `{files, hits, limited}` |
-| `proc/exec` | `{argv, cwd, env?}` + stdin body → `{code, out, err}` (runs to completion) |
-| `proc/spawn` | `{argv (empty: login shell), cwd, env?, pty?: {rows, cols}}` → `{stream, pid}`; output on the stream, then `proc/exit {stream, code}` |
+| `proc/exec` | `{argv, cwd, env?}` + stdin body → progress `proc/exec.out {request, fd: 1\|2}` + body (≤ 1 MiB each), then `{code}` (runs to completion) |
+| `proc/spawn` | `{argv (empty: login shell), cwd, env?, pty?: {rows, cols}, stderr?}` → `{stream, pid}`; output on the stream, then `proc/exit {stream, code}`; with `stderr: true` (no pty) stderr comes apart as `proc/stderr {stream}` + body |
 | `proc/write` | `{stream}` + body (notification) |
 | `proc/resize` | `{stream, rows, cols}` (notification) |
 | `proc/kill` | `{stream}` (notification): hang up the pty / terminate the process tree |
 | `stream/ack` | `{stream, bytes}` (notification) |
 | `$/cancel` | `{id}` (notification) |
+| `ipc/call` | server → client notification `{call, message}`: an IPC request of a helper on the remote (below) |
+| `ipc/reply` | client → server notification `{call, response}`: its answer |
 | `shutdown` | `{}` → `{}`, then the server exits |
 
 `fs/write` is atomic: chunks go to `<path>.ced-<token>.tmp` beside the file; the `final` chunk
@@ -180,9 +186,49 @@ on Linux; FSEvents on macOS; ReadDirectoryChangesW on Windows), coalesces change
 pushes them. The editor never polls: an idle remote workspace costs no traffic but SSH's
 keep-alive.
 
+`fs/watch` of a repository's `.git` (the path ends in `/.git` or is inside it) is not filtered by
+the skipped folders: git's own changes (index, HEAD, refs, MERGE_HEAD) are pushed like the others.
+
 `search/text` walks the root on the server (the same skipped folders as the local index: `.git`,
 `node_modules`, `build`…), with the same matcher as the local search (src/features/text_search),
 skipping binary and too-big files; `overrides` gives the text of open modified documents.
+
+## Processes on a remote (phase 2)
+
+The modules that run tools (git, glab / gh, claude, ACP agents) did not change their calls: they
+keep calling `Process::run` / `Process::spawn` and `files::read` / `write` / `names` with the
+workspace's paths. `remote::install_routing()` (src/remote/routing, installed by RemoteUi on the
+UI thread) sends those whose cwd / path is a `ssh://` / `wsl://` URI to the target's Host:
+
+- `Process::run` → `Host::exec`, waited for (worker threads only); `Process::spawn` → `Host::spawn`
+  (stdout on the stream and acknowledged as it is read, stderr apart when asked).
+- `files::read / write / names` → `Host::read / write / list` (worker threads only).
+- argv elements that are URIs of the same target become its paths; a program named without a
+  folder (except git) runs as `sh -lc 'exec "$0" "$@"' prog args…`, so the remote login shell's
+  PATH (~/.profile: claude in ~/.local/bin, brew's glab…) finds it; its 127 is "not started", as a
+  missing program is locally.
+- what `git rev-parse` and `git worktree list --porcelain` print as absolute paths comes back as
+  URIs, so `rev-parse --show-toplevel` gives the editor's path of the repository.
+- `CUSTOM_EDITOR_IPC` / `CUSTOM_EDITOR_EVENTS` of the editor are dropped from a remote process's
+  environment (they are this computer's): the server gives its own bridge.
+- The UI thread never waits: a blocking call made on it fails at once (`CUSTOM_EDITOR_REMOTE_TRACE=1`
+  prints them).
+- `files::generic()` writes a URI one way (`ssh://`), `files::same_path` compares remote paths by
+  that spelling, `files::remote_base / remote_canonical` take them apart without the remote module.
+
+## Editor bridge (phase 2)
+
+Claude Code on the remote starts the editor's MCP server there: `<server exe> --mcp` (the slim
+server has the mode too), given to each session by `--mcp-config` (or by the remote plugin's
+`.mcp.json`, below). That MCP server speaks the local IPC protocol (src/core/ipc) to
+`CUSTOM_EDITOR_IPC`, which the remote server sets for everything it starts to its own endpoint
+(`<config>/ipc/<pid>.sock` there). The server forwards each request as `ipc/call`; RemoteHost
+hands it to the handler EditorBridge registers (`remote::set_ipc_handler`), which maps the paths
+of the call (`cwd`, `path`, `place`, `files[].path`, `~/`) to the target's URIs and runs the tool
+on the UI thread; the answer goes back as `ipc/reply`. Only the MCP tools are allowed from a
+remote (not the local daemon's inbox / routine methods). `CUSTOM_EDITOR_SESSION` (the session's key)
+travels in the spawned process's environment, so `ask_user`, `request_approval`, `mark_for_review`…
+land on the right chat.
 
 ## Connection states
 
@@ -211,7 +257,8 @@ class Host {
   index(roots, max, on_batch, on_done) -> Op      (Op::cancel())
   search(query, on_batch, on_done) -> Op
   exec(argv, cwd, env, stdin, on_done)             (run to completion)
-  spawn(argv, cwd, env, pty?, on_output, on_exit) -> ProcessHandle (write, resize, kill)
+  spawn(argv, cwd, env, pty?, stderr_apart?, on_output, on_stderr, on_exit) -> ProcessHandle (write, resize, kill, consumed)
+  server_executable()                              (the remote server's exe: its --mcp)
 };
 ```
 
@@ -337,3 +384,104 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt/home XDG_CONFIG_
   not have it yet) needs the editor bridge forwarded over the connection (a new protocol stream).
 - Paths in the UI stay `ssh://host/abs/path`; `remote::split / join / canonical` convert, and
   `WorkspaceRoots` keeps remote roots in that spelling.
+
+## Phase 2 status
+
+### Done
+
+- **Protocol 2.** `proc/exec` output streamed in 1 MiB progress frames (a 3 MiB `git show` is
+  tested), `proc/stderr` (stdout stays the protocol of stream-json / ACP), the editor bridge
+  (`ipc/call` / `ipc/reply`), `exe` / `ipc` in `initialize`, `.git` watched unfiltered.
+- **Routing** (src/remote/routing): `Process::run / spawn` and `files::read / write / names` with a
+  remote path run on the target (above). Every module that runs tools works on a remote folder
+  without its own remote code path.
+- **Git.** Status / badges / branch, Git Studio (changes, stage / unstage / discard, commit with
+  amend / sign-off, push / pull / fetch, branches, stashes, tags, history graph), diffs, the
+  change gutter, blame, merge / rebase / cherry-pick state (its files read through the Host), the
+  3-way resolver (its save written by the server), worktrees; the git folder is watched by the
+  server (`fs/watch` of `.git`: no polling).
+- **Claude Code on the remote.** `claude -p --input-format stream-json …` runs there through the
+  login shell, cwd the remote folder, stderr apart; the editor's MCP tools come back over the
+  connection (mark_for_review, open_file, ask_user, request_approval, pipeline_status…), with the
+  session's key; AI CHANGES read the transcripts of the remote's `~/.claude/projects` (files and
+  baselines read there, diffs made locally); GIT CHANGES / PLACES of the changes drawer run git
+  there; the team file goes inline (`--agents <json>`); permissions, approval rules, inbox, stall
+  detection work as they do locally (the same events). Images pasted or dropped travel inline in
+  the stream (base64, as locally); other local files dropped on a remote session are uploaded to
+  `/tmp/custom-editor-uploads/<session>/` there and mentioned by that path.
+- **ACP engines** (Kiro…) spawn on the remote the same way; their MCP server is the remote server's
+  `--mcp`; `fs/read_text_file` from the client is off there (the agent reads its files itself).
+- **The plugin on the remote.** `claude plugin marketplace add / install / update` run by the
+  remote's own claude into the remote's `~/.claude` (the local one is never touched), from
+  `<remote home>/.custom-editor-server/claude-plugin` written through the server: hooks (logging to
+  `.custom-editor-server/claude-events.jsonl` there), teammates, skills, `.mcp.json` with the
+  server's `--mcp` (sessions then get no `--mcp-config`). Offered once per host on its first
+  connection (only where `claude` runs), updated quietly once per plugin version / team change, as
+  locally; *Claude: Install Integration on the Remote Host* in the palette. State per host:
+  `<config>/remote/claude-integration/<host>.json`.
+- **glab / gh.** Pipelines & MRs, a job's log, CI watches, the New MR sheet (its body file written
+  on the remote, `git push` there) use the remote's git / glab / gh and its auth; self-hosted
+  hosts are read from the remote's glab / gh configs. The AI draft of an MR stays a local
+  `claude -p` (no tools, no files).
+- **Sessions.** A host badge in AI SESSIONS, the session header and the session switcher (which
+  lists the editor's remote sessions with their host); opening one whose host is not connected
+  connects (reconnects) and opens its folder first.
+- **Gates.** Only `lsp.`, `debug.`, `run.`, `containers.`, `builds.`, `routines.`, `session.`, `hub.`
+  and multi-root stay "Available in a later phase" on a remote workspace.
+- **Tests.** `unit_remote_tools` (ctest): the routing's argv / output mapping, git init / commit /
+  status / rev-parse / a 3 MiB output over the local transport, the server's push watch of `.git`,
+  a missing program, the UI thread refused, glab on the remote's PATH, a Claude Code session in
+  stream-json (fake `claude`, tests/fakes/fake_claude.py) whose MCP call `mark_for_review` reaches
+  the editor's handler with the session's key, AI CHANGES from its remote transcript (paths as
+  URIs, baseline), `claude plugin` on the remote. Screenshots: `docs/images/remote-git-*.png`,
+  `remote-claude-*.png`, `remote-pipelines-*.png`.
+
+### How to try it without a remote
+
+As in phase 1, plus fakes on the "remote" login shell's PATH (never the real Claude / GitLab):
+
+```sh
+mkdir -p /tmp/rmt2/remote-home /tmp/rmt2/remote-bin
+cp tests/fakes/fake_claude.py /tmp/rmt2/remote-bin/claude; cp tests/fakes/fake_glab.py /tmp/rmt2/remote-bin/glab
+chmod +x /tmp/rmt2/remote-bin/*; echo 'export PATH=/tmp/rmt2/remote-bin:$PATH' > /tmp/rmt2/remote-home/.profile
+# a repository in /tmp/rmt2/remote-home/acme (origin git@gitlab.example.com:acme/acme.git) and
+# remote-home/.config/glab-cli/config.yml naming gitlab.example.com, then:
+env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt2/home XDG_CONFIG_HOME=/tmp/rmt2/home/.config \
+  CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt2/remote-home sh -c" \
+  build/custom_editor ssh://acme-dev/private/tmp/rmt2/remote-home/acme
+```
+
+(`/private/tmp` on macOS: the fake reports its folder as the system resolves it, as Claude Code does.)
+
+### Limitations
+
+- Exercised only against the local transport on macOS (no real SSH host, no Linux remote, no WSL);
+  the MinGW build compiles.
+- The remote plugin's hooks log on the remote: the editor's "Claude" panel shows the sessions it
+  runs (it writes their events itself) but not a Claude started by hand in a remote terminal.
+- A remote session's teammate notes are this computer's files (the team JSON goes inline, the
+  notes it names are not uploaded); Kiro's per-teammate agents are not published on the remote.
+- Git calls that the UI made synchronously on local paths were moved off the UI thread where
+  needed; any left (none seen with `CUSTOM_EDITOR_REMOTE_TRACE=1` in Git Studio, the changes
+  drawer, a session, Pipelines) fail instead of blocking.
+- One remote target per window: resuming a session of another host switches the window to it.
+- The session switcher lists the editor's own remote sessions, not every transcript of the remote's
+  `~/.claude/projects` (a scan of each host's history is a later step).
+- `rev-parse` / `worktree list` are the only git outputs mapped to URIs; other absolute paths git
+  prints stay host paths (shown, not opened).
+
+### Notes for phase 3
+
+- **LSP**: language servers need `Process::spawn` with stderr apart (already in the routing) and
+  their `file://` URIs mapped both ways (host path ↔ `ssh://` URI) in lsp_client; the server's
+  `proc/spawn` with `stderr: true` uses `Process::spawn` (no process group: add `spawn_tree` with
+  stderr for servers that start children).
+- **Run / Builds / debugger**: run targets read `.custom_editor/launch.toml` and `editor.toml` on
+  the UI thread today (refused on a remote): read them on a worker / through the Host; ports and
+  URLs they print need forwarding.
+- **Docker**: `docker` through the routing works like glab (login shell PATH); the containers
+  center's socket access and `docker exec` terminals go through `Host::spawn` with a pty.
+- **Port forwarding**: a `net/connect {host, port}` stream on the server (both directions, with the
+  same credit window as process output) plus a local listener per forwarded port; the editor
+  bridge's `ipc/call` shows the pattern for requests that start on the remote.
+- `kGatedPrefixes` in src/remote/remote_ui.cpp lists what is still gated.
