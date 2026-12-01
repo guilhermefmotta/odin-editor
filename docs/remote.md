@@ -1,6 +1,6 @@
 # Remote development
 
-Work on files that live on another machine (a server over SSH, a WSL distribution, later a Dev
+Work on files that live on another machine (a server over SSH, a WSL distribution, a Dev
 Container) as if they were local: the editor stays on your computer, a small server runs next to
 the files. Same idea as VS Code Remote-SSH.
 
@@ -15,7 +15,7 @@ Every window / workspace has one **target**:
 | Local | default | none: the editor's own code paths |
 | SSH | `~/.ssh/config` hosts, recent hosts, or typed `user@host[:port]` | `ssh -T` (system OpenSSH) |
 | WSL | `wsl.exe -l -q` (Windows only) | `wsl.exe -d <distro> -e sh -c …` |
-| Dev Container | later phase | `docker exec -i` |
+| Dev Container | *Dev Containers: Reopen in Container* / *Open Folder in Container…* on a folder with `.devcontainer/devcontainer.json` (this computer's docker or an SSH host's) | `docker exec -i <container> sh -c …` (through `ssh` when the docker is a host's) |
 
 A remote target's paths are the remote machine's absolute POSIX paths. The editor shows and
 stores them as URIs:
@@ -24,6 +24,8 @@ stores them as URIs:
 ssh://alice@example.com:2222/home/alice/acme/src/main.c
 ssh://acme-dev/srv/acme                     (an alias of ~/.ssh/config)
 wsl://Ubuntu-24.04/home/alice/acme
+ctr://ced-acme-1a2b3c/workspaces/acme          (a container of this computer's docker)
+ctr://ced-acme-1a2b3c@acme-dev/workspaces/acme (a container of the docker of SSH host acme-dev)
 ```
 
 `scheme://authority` is the **target key** (one connection per key); what follows is the remote
@@ -74,8 +76,11 @@ if [ <force> = 1 ] || [ ! -x "$b" ]; then
   read n || exit 3
   mkdir -p "$d" && head -c "$n" > "$b.part" && [ size ok ] && chmod 755 "$b.part" && mv -f "$b.part" "$b" || { echo "#CUSTOM-EDITOR-INSTALL-FAILED"; exit 5; }
 fi
-exec "$b" --remote-server
+exec "$b" --remote-server [--persist=<minutes>]
 ```
+
+(`$HOME/.custom-editor-server` is `[remote] server_dir`; `--persist` starts or joins the persistent
+server: "Persistent terminals" below.)
 
 1. The editor reads the transport's stdout. Anything before a marker line is ignored (motd,
    rc-file noise).
@@ -97,13 +102,18 @@ machine it runs on; cross builds go through the platform's CI job).
 ### Versions
 
 `<version>` is `git describe --tags --always --dirty` at configure time (`EDITOR_VERSION`).
-`initialize` returns the server's version and protocol; a mismatch (another build in the same
-folder, a corrupt file) makes the client restart the transport with `force=1`, which reinstalls.
-A protocol version the client does not speak is an error after one reinstall attempt.
+`initialize` returns the server's version, protocol and binary size. A protocol the client does not
+speak makes it restart the transport with `force=1`, which reinstalls (an error after one attempt).
+The same protocol from another version, or another binary of the same version name (a development
+build: its size differs from the binary the editor would install), connects and is flagged
+**stale**: a toast offers *Update Server* (*Remote: Update the Server on the Host*, a forced
+reinstall) instead of a silent reinstall that would end the terminals a persistent server keeps.
 
-## Wire protocol (version 3)
+## Wire protocol (version 4)
 
-Version 2 (phase 2) streams `proc/exec`'s output in progress frames, adds `proc/stderr`, the editor
+Version 4 (phase 4) adds `ping`, persistent terminals (`proc/spawn` with `persist`, `proc/attach`,
+`proc/sessions`), the routines service of the host (`daemon/*`) and `persist` / `keep_minutes` /
+`exe_size` in `initialize`. Version 2 (phase 2) streams `proc/exec`'s output in progress frames, adds `proc/stderr`, the editor
 bridge (`ipc/call` / `ipc/reply`) and `exe` / `ipc` in `initialize`. Version 3 (phase 3) adds TCP
 streams for port forwarding (`net/connect`, `net/write`, `net/close`) and `net/ports`. An older
 server is reinstalled by the handshake.
@@ -179,7 +189,15 @@ blocks other requests. Client→server writes (`proc/write`) are small and go in
 | `net/ports` | `{}` → `{ports: [{port, address, pid, process}]}`: listening TCP ports (Linux `/proc/net/tcp{,6}` + `/proc/<pid>/fd`, macOS `lsof`, Windows `netstat -ano`); `pid` 0 for another user's |
 | `ipc/call` | server → client notification `{call, message}`: an IPC request of a helper on the remote (below) |
 | `ipc/reply` | client → server notification `{call, response}`: its answer |
-| `shutdown` | `{}` → `{}`, then the server exits |
+| `ping` | `{}` → `{}` (answered at once: the latency) |
+| `proc/spawn` + `persist: true` | (pty only, a persistent server) → `{stream, session}`: the terminal outlives the transport |
+| `proc/attach` | `{session, since?, rows?, cols?}` → `{stream, session, produced}`: a kept terminal on a new stream; what it printed after byte `since` (from its 256 KiB ring) comes first; `ENOENT` when it ended / expired |
+| `proc/sessions` | `{}` → `{sessions: [{session, command, cwd, attached, exited, started, idle}], keep_minutes}` |
+| `daemon/status`, `daemon/start`, `daemon/stop` | the host's routines service (below): `{running, state?}` |
+| `daemon/call` | `{method, params}` → its answer (`state`, `ping`, `signal`, `run_now`, `reload`, `pause`, `resume`, `answer` only) |
+| `daemon/projects` | `{roots}` → `{}`: the folders whose `.claude/editor-routines.toml` it runs |
+| `daemon/inbox.take` | `{}` → `{items}`: what it kept while no editor was connected (removed there) |
+| `shutdown` | `{server?}` → `{}`, then the server exits (`server: true`: a persistent server too, with its terminals) |
 
 `fs/write` is atomic: chunks go to `<path>.ced-<token>.tmp` beside the file; the `final` chunk
 fsyncs, keeps the old file's permissions and renames over it. `expect` makes it a conditional
@@ -246,8 +264,11 @@ Disconnected ─connect→ Connecting ─(need install)→ Installing ─→ Con
 ```
 
 - Requests in flight when the transport dies fail at once with `DISCONNECTED` (a save says so;
-  nothing hangs). Watches are registered again after a reconnect; terminals end with
-  "[connection lost]".
+  nothing hangs). Watches are registered again after a reconnect; terminals of a persistent server
+  wait ("[connection lost: reconnecting; the shell keeps running on the host]") and are attached
+  again; without one they end with "[connection lost]".
+- A **banner** under the header says it while reconnecting or after giving up (*Retry Now* skips
+  the backoff, *Reconnect*, *Details*).
 - The UI thread never waits on the network: every Host call takes a callback that runs on a
   worker thread (callers `post_ui`). Blocking `call()` variants exist for worker threads only.
 - The header's target selector shows the state (a dot: green connected, amber connecting /
@@ -297,9 +318,9 @@ Files, the file watcher, the terminal (`RemotePty` adapts a spawned pty process 
    watch / terminal remote; everything else disabled on a remote workspace.
 2. **Phase 2** — git (Git Studio, gutter, blame), Claude sessions and glab / gh on the remote.
 3. **Phase 3** — LSP, Run targets, debugger, Docker on the remote; port forwarding.
-4. **Phase 4** — WSL polish, Dev Containers, packaging the server binaries in CI for every
-   platform, a server that outlives its transport (terminals resumed after a reconnect),
-   multiple targets in separate windows, polish.
+4. **Phase 4** — Dev Containers, a server that outlives its transport (terminals resumed after a
+   reconnect), routines on the host, multiple targets in separate windows, packaging the Linux
+   server binaries, polish (latency, stale server, reconnect banner, Settings › Remote).
 
 ## Phase 1 status
 
@@ -596,3 +617,226 @@ here by the server itself).
   a periodic `$/ping` while connected; amber above 300 ms), a warning when the installed server's
   version is older than the editor's (instead of a silent reinstall), the Ports count in the
   status bar, `wsl.exe` paths tested on Windows.
+
+## Persistent terminals (phase 4)
+
+The bootstrap runs `custom_editor --remote-server --persist=<N>` (`[remote] keep_terminals_minutes`,
+30 by default; 0 is the old one-process server). That process is a relay: it connects to the
+user's **persistent server** on the host (`--remote-server --mux=<socket> --persist=N`), starting it
+detached (double fork, `setsid`) when none answers, and copies its stdin / stdout to it. The
+socket is beside the installed binary (`mux-<hash of the binary's path, size, mtime>.sock`, in
+`/tmp/custom-editor-<uid>/` when that path is too long for a socket), created under umask 077: one
+per user and per installed binary, so a reinstalled server starts a new one.
+
+The persistent server serves each relay as a client (its own streams, watches and requests).
+Terminals spawned with `persist` live in the process: while a client is attached their output goes
+to it under the usual credit window and into a 256 KiB ring; when the client goes away they are
+detached and keep running, their output read into the ring (the program never blocks), for N
+minutes. `proc/attach {session, since}` binds one to the new client's stream and replays the ring
+from `since`. The editor counts what each terminal received: after a reconnect it attaches its
+terminals again with only what they printed meanwhile; a new editor (another window, a restart)
+lists them (`proc/sessions`) and offers *Reattach* (*Remote: Reattach Terminals Kept on the Host*),
+whose replay starts at the beginning of the ring. A terminal closed by the user is ended, not
+kept. With no client and no terminal for a minute the persistent server ends. The editor bridge
+is one per process: the client attached last answers.
+
+Not on Windows hosts (no Unix socket server there): the relay falls back to the plain server.
+
+## Dev Containers (phase 4)
+
+`src/remote/devcontainer` (pure) and `devcontainer_ui` (the commands):
+
+- **Configuration**: `.devcontainer/devcontainer.json`, `.devcontainer.json`, or the first
+  `.devcontainer/<name>/devcontainer.json`; JSONC (comments, trailing commas). Supported: `image`,
+  `build` (`dockerfile`, `context`, `args`, `target`) / `dockerFile`, `dockerComposeFile` +
+  `service` + `runServices`, `workspaceFolder`, `workspaceMount`, `mounts` (strings or objects),
+  `runArgs`, `containerUser` / `remoteUser`, `containerEnv` / `remoteEnv`, `forwardPorts`
+  (numbers, `"service:port"`), `postCreateCommand` / `postStartCommand` (string, array or named
+  object), `overrideCommand`, `shutdownAction`; variables `${localWorkspaceFolder}`,
+  `${localWorkspaceFolderBasename}`, `${containerWorkspaceFolder}`, `${localEnv:NAME[:default]}`,
+  `${devcontainerId}`. Ignored: `features`, `customizations`, `initializeCommand`,
+  `onCreateCommand`, `updateContentCommand`, `hostRequirements` (with the `devcontainer` CLI
+  installed, `devcontainer up` does the creation and knows features: `[remote] devcontainer_cli`).
+- **Commands** (run on the docker's host: this computer, or the SSH host through the connection's
+  routing): find the folder's container by its labels (`devcontainer.local_folder`,
+  `devcontainer.config_file`) or the compose service's (`com.docker.compose.project` =
+  `<folder>_devcontainer`, `…service`); otherwise `docker build` (a Dockerfile) and `docker run -d
+  --name ced-<folder>-<id> --mount <workspace> … --entrypoint /bin/sh <image> -c <wait loop>` or
+  `docker compose -p <project> -f … up -d`; a stopped one is started; `postCreateCommand` runs once
+  after creation, `postStartCommand` after every start (`docker exec -u <remoteUser> -w
+  <workspaceFolder> -e <remoteEnv>`). *Rebuild Container* removes it first (`compose down`) and
+  builds again with `--no-cache` / `--build`.
+- **Target**: `ctr://<container>[@<ssh host>]/<workspaceFolder>`, labelled `Container: <name>`
+  (`… on <host>`). Its transport is `docker exec -i [-u remoteUser] [-e remoteEnv] <container> sh -c
+  '<bootstrap>'` (through `ssh … -- host "<that command>"` for a host's docker): the server binary
+  (linux-<arch>) is installed through the exec's stdin as over ssh, into the container user's
+  `~/.custom-editor-server/`. `forwardPorts` are forwarded once connected. What the target needs
+  is kept in `<config>/remote/containers/<name>.json`.
+- **Commands of the window**: *Reopen in Container* (also offered once when a folder with a
+  configuration opens), *Open Folder in Container…* (a system dialog here; the remote picker on an
+  SSH host), *Rebuild Container*, *Reopen Folder Locally*, *Close Container* (back, and `docker
+  stop` / `compose stop` unless `shutdownAction` is `none`). A container that was removed says so
+  with what to do ("Reopen in Container").
+
+## Routines on the host (phase 4)
+
+The slim server has the routines service (`custom_editor --daemon`, built with `EDITOR_HEADLESS`:
+no teammate faces, no glab / gh polling of its own). *Remote: Run Routines on This Host* (per host,
+`<config>/remote/routines/<host>.json`) tells it the workspace's folders (`daemon/projects`: their
+`.claude/editor-routines.toml`) and starts it detached on the host (`daemon/start`,
+`CUSTOM_EDITOR_NO_NOTIFY=1`): routines go on with the laptop off. The editor drives it over the
+connection (`daemon/call`: state, run now, pause / resume, reload, answers; *Remote: Routines on
+This Host: Status*, *Pause / Resume*, *Run a Routine on This Host Now…*, *Edit This Folder's
+Routines*) and forwards the signals only it sees (pipelines it watches, failed builds, saves). What
+the service produces reaches "the editor" through `<host config>/ipc/current.json`, which the
+server writes for its bridge while a client is attached: inbox items come back over the
+connection, tagged with the host (`…  ·  SSH: acme-dev`), and an approval answered here goes back to
+the host's service. While no editor is connected the items wait in the host's `inbox.json`; the
+next connection takes them (`daemon/inbox.take`). **Notifications show only while connected** (the
+editor's own, for what comes back); the host never shows desktop notifications. The service's rules
+hold there as here: never bypass permissions, a prompt it cannot decide is an approval card, the
+routines' limits and the daily cap. On a remote workspace `routines.*` (this computer's service)
+say where the routines run instead.
+
+## Windows and targets (phase 4)
+
+One window is one process with one target. *New Window* (Mod+Shift+N), *New Window with Target…*
+(the connect sheet; the chosen host opens in a new process: `custom_editor --target=<key>`), *Open
+Recent…* (Mod+Alt+R: the recent folders of every target with its badge — SSH, WSL, Container,
+Local; Enter here, Mod+Enter in a new window). The window title names the target
+(`main.go [SSH: acme-dev] - Custom Editor`). The session file keeps each window's folder URI,
+hence its target.
+
+## Latency, settings (phase 4)
+
+- **Latency**: a `ping` right after connecting, then every 30 s, backing off to 2 min while the
+  level stays the same; the median of the last five in the target pill's tooltip ("Latency: 42
+  ms"), its dot amber at 300 ms or more, or with no answer. Nothing while disconnected.
+- **Settings › Remote** (`[remote]` of editor.toml): `ssh` (the program; Windows uses
+  `%SystemRoot%\System32\OpenSSH\ssh.exe` when it is there), `ssh_args` (options only: words that
+  are neither options nor their values are dropped), `server_dir` (`~/…`, absolute, or relative to
+  the home; anything with shell syntax falls back to the default), `keep_terminals_minutes`,
+  `auto_forward` (a new host's default), `control_master`, `devcontainer_cli`; the recent hosts
+  with *Forget host* / *Forget all*.
+- Errors: an unsupported host system names it ("…runs SunOS sparc, which remote development does
+  not support: the server runs on Linux (x86_64, arm64) and macOS (arm64, x86_64) hosts"); a
+  missing binary lists where it looked and how to build it; a missing ssh / docker says so.
+
+## Packaging (phase 4)
+
+`scripts/package_remote_server.sh [native|linux-x86_64|linux-arm64|all] [--out DIR]` builds the slim
+server (`-DEDITOR_SERVER_ONLY=ON`: no Raven, libvterm, libgit2 or editor target) into
+`dist/remote/<os>-<arch>/custom_editor`:
+
+- `native`: this machine's platform;
+- Linux from any machine with **zig** (`zig c++ -target <arch>-linux-gnu.2.17`, wrappers given to
+  CMake as a toolchain), else **docker buildx** (a `debian:bullseye` build of that platform, QEMU for
+  arm64 on x86), else the script prints the manual steps: run `scripts/package_remote_server.sh
+  native` on a machine (or container) of that platform and copy its `dist/remote/<platform>/`.
+
+The editor looks for them (in order) in `$CUSTOM_EDITOR_REMOTE_BINARIES/<platform>/`,
+`<exe dir>/remote/<platform>/`, `<exe dir>/../Resources/remote/<platform>/` (macOS .app),
+`<exe dir>/../dist/remote/<platform>/` (a build tree), then its own executable for its own platform.
+Release packages should ship `remote/linux-x86_64/` and `remote/linux-arm64/` beside the editor.
+
+## Phase 4 status
+
+### Done
+
+- **Merge of main** (the MinGW cross-build bound to half the cores; `JOBS=n`).
+- **Dev Containers**: configuration, commands, target, transport, UI (above); `unit_remote_containers`:
+  JSONC, image / Dockerfile / compose configurations, variables, the exact docker command lines,
+  `devcontainer up`'s answer, `ctr://` targets and URIs, the transport locally and through ssh,
+  Settings › Remote's ssh program / options / server folder, and the whole path with the fake
+  docker: created, found, stopped, started, `postCreateCommand` in the workspace folder, the server
+  installed through `exec -i`'s stdin into the container's home and spoken to with `remoteUser` /
+  `remoteEnv`, a removed container's error, a compose service up / found / down.
+- **Persistent terminals**: relay + persistent server, `proc/attach` / `proc/sessions`, suspend /
+  reattach in the client, *Reattach* for another editor; `unit_remote_mux`: a shell kept across a
+  dropped transport, what it printed meanwhile shown once, its variables still set, no reinstall,
+  the same terminal taken by a second client with its scrollback, an unknown session's error, a
+  closed terminal not kept, the persistent server stopped.
+- **Routines on the host**: `daemon/*`, the slim server's `--daemon`, the window's commands, items
+  back through the bridge, offline items taken, answers routed back; `unit_remote_mux`: started over
+  the connection, a remote folder's routine listed and run by the fake claude, its inbox item
+  reaching the connected client through the bridge, `stop` refused through `daemon/call`, items
+  kept offline taken once, stopped.
+- **Windows per target**, *Open Recent…*, the title; **latency** (`LatencyMeter`, unit-tested),
+  **stale server** → *Update Server* (unit-tested: no reinstall loop), **reconnect banner**,
+  **Settings › Remote**, recent hosts management, `ssh.exe` of System32 on Windows, clear errors
+  for unsupported systems. WSL distributions keep coming from `wsl.exe -l -q` (Windows).
+- **Packaging**: `scripts/package_remote_server.sh` with `EDITOR_SERVER_ONLY` (native verified here;
+  the zig / buildx paths are written but were not run: neither is installed on this machine).
+- **Fix**: a reconnect / reinstall released the previous attempt under the connection's lock (a
+  deadlock with its exit callback, seen with *Reinstall the Server*).
+- Screenshots (fake docker, local transport), light and dark: `docs/images/remote-container-*.png`
+  (a container target: `remoteEnv`, `remoteUser`, `postCreateCommand`'s file, its menu with a
+  forwarded port), `remote-banner-*.png` (the reconnect banner), `remote-terminal-reattached-*.png`
+  (a terminal after a dropped connection: what it printed meanwhile), `remote-recent-*.png`,
+  `remote-settings-remote-*.png`.
+
+### How to try it without a remote
+
+As in phase 1 (`CUSTOM_EDITOR_REMOTE_TRANSPORT`); terminals are kept by default, and a killed
+transport shows the banner and the reattach. For Dev Containers, the fake docker on PATH (it keeps
+its containers as folders):
+
+```sh
+mkdir -p /tmp/rmt4/bin /tmp/rmt4/docker /tmp/rmt4/acme/.devcontainer
+cp tests/fakes/fake_docker.py /tmp/rmt4/bin/docker && chmod +x /tmp/rmt4/bin/docker
+printf '{ "image": "acme/dev", "workspaceFolder": "${localWorkspaceFolder}", "remoteUser": "alice", }\n' \
+  > /tmp/rmt4/acme/.devcontainer/devcontainer.json
+env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt4/home XDG_CONFIG_HOME=/tmp/rmt4/home/.config \
+  PATH=/tmp/rmt4/bin:$PATH FAKE_DOCKER_ROOT=/tmp/rmt4/docker build/custom_editor /tmp/rmt4/acme
+# then "Dev Containers: Reopen in Container"
+```
+
+### Limitations
+
+- Exercised only on macOS against the local transport and a fake docker: no real SSH host, Linux
+  remote, docker daemon, WSL or container. The Linux server binaries were not built here (no zig /
+  docker); the MinGW build of the editor compiles.
+- Dev Containers: no `features` without the `devcontainer` CLI, no `initializeCommand` /
+  `onCreateCommand` / `updateContentCommand`, the first `.devcontainer/<name>/` only; a container
+  of a WSL distribution's docker is not a target (Docker Desktop's is this computer's).
+- Persistent terminals: not on Windows hosts; the ring is 256 KiB (older output is not replayed).
+- Routines on the host: pipeline and merge-request triggers come from the editor while it is
+  connected (the host's service does not poll glab / gh); this computer's user routines stay here
+  (the host runs the folder's `.claude/editor-routines.toml`).
+- One target per window (a window is a process); *New Window with Target…* opens the folder picker
+  in the new window.
+
+## What to verify on real machines
+
+**SSH, Linux host (x86_64 and arm64)**
+- [ ] `scripts/package_remote_server.sh all` with zig (or on Linux) makes both binaries; `file` /
+      `ldd` show static libstdc++ and glibc ≥ 2.17; the editor installs the right one.
+- [ ] Connect with a key in the agent, through a ProxyJump, with ControlMaster on; a host that asks
+      for a password says so; a host key not yet accepted says so.
+- [ ] Explorer, save with a conflict, search, git, a Claude session with its MCP tools, an LSP
+      (gopls / clangd), Run + port forwarding, the debugger (dlv dap) on the host.
+- [ ] Terminals survive pulling the network / sleeping the laptop (< 30 min): inotify, the
+      persistent server's socket; a second window to the same host offers *Reattach*; the server
+      ends after the keep time.
+- [ ] *Remote: Run Routines on This Host*: a schedule routine runs with the laptop off; its result is
+      in the inbox on the next connection; an approval card answered here unblocks it there.
+- [ ] *Update Server* after installing a newer editor build; the latency in the tooltip on a slow link.
+
+**WSL on Windows**
+- [ ] The distributions in the target menu (`wsl.exe -l -q`, UTF-16), Docker Desktop's hidden.
+- [ ] Connect, the linux-x86_64 server installed, explorer / terminal / git; terminals kept across
+      *Remote: Reconnect*.
+- [ ] `ssh.exe` from `System32\OpenSSH` with no OpenSSH on PATH; Settings › Remote's ssh program.
+
+**Dev Container**
+- [ ] An image configuration, a Dockerfile one (`build.args`, `target`), a compose one
+      (`runServices`, `workspaceFolder`), with comments and trailing commas: created, reused,
+      started when stopped, *Rebuild* (no cache), *Close* stops it, *Reopen Folder Locally*.
+- [ ] `remoteUser`, `remoteEnv`, `postCreateCommand` once, `postStartCommand` on each start,
+      `forwardPorts` reachable on 127.0.0.1 here.
+- [ ] Docker Desktop on macOS (linux-arm64 server) and on Windows; a container of an SSH host's
+      docker (`ctr://<name>@<host>`); with the `devcontainer` CLI installed (features).
+
+**macOS remote**
+- [ ] A macOS host over SSH (darwin-arm64 / darwin-x86_64 server: FSEvents, `lsof` ports,
+      persistent terminals), the routines service there (the slim server's `--daemon`).

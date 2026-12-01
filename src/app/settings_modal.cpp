@@ -627,6 +627,9 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		c.ai_auto_resume = checked != 0;
 		write("ai", "auto_resume", toml_edit::boolean(c.ai_auto_resume));
 		break;
+	case kRemoteSsh:
+	case kRemoteArgs:
+	case kRemoteDir: break; // text fields: on_text_committed
 	case kRemoteKeep:
 		c.remote_keep_terminals = static_cast<int>(number);
 		write("remote", "keep_terminals_minutes", toml_edit::number(c.remote_keep_terminals));
