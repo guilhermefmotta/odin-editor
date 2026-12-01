@@ -104,6 +104,8 @@ private:
 	void refresh_breakpoint_list();
 	void refresh_markers();
 	void append_console(const std::string& text);
+	// the Debug Console's tab in the bottom panel (put back when it was closed)
+	void show_console();
 	void evaluate(const std::string& expression, const char* context);
 
 	static void on_stack_selected(Rid tree, Rid item, void* user_data);

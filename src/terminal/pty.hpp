@@ -33,6 +33,8 @@ public:
 	virtual void resize(int rows, int cols) = 0;
 	// asks the child to hang up; non-blocking, unblocks a pending read
 	virtual void hang_up() = 0;
+	// a program other than the first process holds the terminal (a job in the shell's foreground)
+	virtual bool busy() const { return false; }
 };
 
 } // namespace ed

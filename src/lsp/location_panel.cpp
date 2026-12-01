@@ -37,9 +37,11 @@ void LocationPanel::ensure_tab() {
 	if (tree_ != R_INVALID_ID) return;
 	tree_ = Rwidget_create(R_WIDGET_TREE_VIEW);
 	Rtree_view_set_activated_callback(tree_, &LocationPanel::on_activated, this);
-	// the tab can be closed: forget the widget then
+	// gone with the window: forget the widget then
 	Rwidget_set_destroy_callback(tree_, &LocationPanel::on_destroyed, this);
-	Rtab_view_add_tab(app_.layout().bottom_tabs(), title_.c_str(), tree_);
+	// its ✕ hides the tab (the tree stays here); the next reveal puts it back
+	app_.layout().bottom().keep(tree_, title_);
+	app_.layout().bottom().add(tree_, title_);
 }
 
 void LocationPanel::on_destroyed(Rid, void* user_data) {
@@ -49,7 +51,8 @@ void LocationPanel::on_destroyed(Rid, void* user_data) {
 }
 
 void LocationPanel::set(std::vector<Location> locations, bool reveal) {
-	if (!reveal && tree_ == R_INVALID_ID) return; // nothing shown, nothing to update
+	// nothing shown (never made, or its tab closed), nothing to update
+	if (!reveal && (tree_ == R_INVALID_ID || !app_.layout().bottom().shown(tree_))) return;
 	ensure_tab();
 	Rtree_view_clear_items(tree_);
 	rows_.clear();
@@ -88,12 +91,9 @@ void LocationPanel::set(std::vector<Location> locations, bool reveal) {
 			if (a > 0.0f) Rtree_item_set_text_color(item, r, g, b, a);
 		}
 	}
-	if (reveal) {
-		app_.layout().show_bottom(true);
-		Rtab_view_show_tab(app_.layout().bottom_tabs(), tree_);
-	}
 	const std::string title = rows_.empty() ? title_ : std::format("{} ({})", title_, rows_.size());
-	Rtab_view_set_tab_title(app_.layout().bottom_tabs(), tree_, title.c_str());
+	app_.layout().bottom().set_title(tree_, title);
+	if (reveal) app_.layout().bottom().show(tree_);
 }
 
 void LocationPanel::on_activated(Rid, Rid item, void* user_data) {

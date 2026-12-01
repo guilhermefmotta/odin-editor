@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "core/files.hpp"
+#include "core/ui_kit.hpp"
 #include "core/raven.hpp"
 #include "terminal/terminal_view.hpp"
 #include "workspace/workspace.hpp"
@@ -12,6 +13,7 @@
 #include "remote/remote_ui.hpp"
 
 #include <algorithm>
+#include <format>
 
 namespace ed {
 
@@ -111,16 +113,18 @@ Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>
 	}
 	const Rid widget = view->widget();
 	if (name.empty()) name = files::name_of(command.empty() ? Pty::default_shell().front() : command.front());
-	views_.push_back({ view, name, remote::is_remote_path(cwd) });
+	views_.push_back({ view, name, remote::is_remote_path(cwd), command.empty() });
 	if (remote::is_remote_path(cwd)) app_.remote().ports().poke(); // a shell there may start servers
 	view->set_on_change([this, widget] {
 		if (TerminalView* v = find(widget)) update_title(*v);
 	});
 	view->set_on_destroyed([this, widget] {
 		std::erase_if(views_, [&](const Entry& e) { return e.view->widget() == widget || e.view->widget() == R_INVALID_ID; });
-		if (views_.empty()) app_.layout().show_bottom(false);
+		app_.layout().bottom().forget(widget);
+		app_.layout().bottom().collapse_if_empty(); // the panel folds with its last tab
 	});
 	const Rid tabs = app_.layout().bottom_tabs();
+	app_.layout().bottom().on_close(widget, [this](Rid page) { return confirm_close(page); });
 	Rtab_view_add_tab(tabs, name.c_str(), widget);
 	app_.layout().show_bottom(true);
 	Rtab_view_show_tab(tabs, widget);
@@ -134,15 +138,17 @@ Rid TerminalPanel::attach(const std::shared_ptr<remote::Host>& host, const std::
 	if (!view->start_with([host, session](int rows, int cols) { return remote::attach_pty(host, session, rows, cols); })) return R_INVALID_ID;
 	const Rid widget = view->widget();
 	const std::string name = title + " ⟲";
-	views_.push_back({ view, name, true });
+	views_.push_back({ view, name, true, true });
 	view->set_on_change([this, widget] {
 		if (TerminalView* v = find(widget)) update_title(*v);
 	});
 	view->set_on_destroyed([this, widget] {
 		std::erase_if(views_, [&](const Entry& e) { return e.view->widget() == widget || e.view->widget() == R_INVALID_ID; });
-		if (views_.empty()) app_.layout().show_bottom(false);
+		app_.layout().bottom().forget(widget);
+		app_.layout().bottom().collapse_if_empty(); // the panel folds with its last tab
 	});
 	const Rid tabs = app_.layout().bottom_tabs();
+	app_.layout().bottom().on_close(widget, [this](Rid page) { return confirm_close(page); });
 	Rtab_view_add_tab(tabs, name.c_str(), widget);
 	app_.layout().show_bottom(true);
 	Rtab_view_show_tab(tabs, widget);
@@ -169,6 +175,21 @@ bool TerminalPanel::showing(Rid terminal) const {
 	if (!exists(terminal) || !app_.layout().bottom_visible()) return false;
 	const Rid tabs = app_.layout().bottom_tabs();
 	return Rtab_view_get_tab(tabs, Rtab_view_get_active(tabs)) == terminal;
+}
+
+bool TerminalPanel::busy(Rid terminal) const {
+	const auto it = std::find_if(views_.begin(), views_.end(), [&](const Entry& e) { return e.view->widget() == terminal; });
+	if (it == views_.end() || !it->view->alive()) return false;
+	// a shell: busy while a job holds its foreground; a program started in the tab: while it runs
+	return !it->shell || it->view->terminal().busy();
+}
+
+// the ✕ of a terminal's tab: it ends the terminal, after asking when a program still runs in it
+bool TerminalPanel::confirm_close(Rid terminal) {
+	if (!busy(terminal)) return true;
+	const char* title = Rtab_view_get_tab_title(app_.layout().bottom_tabs(), terminal);
+	return confirm(app_.window(), "Close Terminal",
+		std::format("A program is still running in \"{}\".\n\nClose the terminal and end it?", title ? title : "the terminal"));
 }
 
 void TerminalPanel::close(Rid terminal) {

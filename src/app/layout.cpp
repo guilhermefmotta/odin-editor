@@ -2,6 +2,7 @@
 #include "claude/claude_sessions.hpp"
 
 #include "app/editor_app.hpp"
+#include "terminal/terminal_panel.hpp"
 #include "core/draggable.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
@@ -18,6 +19,11 @@ void Layout::init() {
 	outline_panel_ = app_.widget("outline.panel");
 	bottom_ = app_.widget("bottom");
 	bottom_tabs_ = app_.widget("bottom.tabs");
+	bottom_panel_.attach(bottom_tabs_, [this](bool visible) { show_bottom(visible); });
+	if (bottom_tabs_ != R_INVALID_ID) {
+		Rtab_view_set_trailing_space(bottom_tabs_, 76.0f); // the Maximize / Hide buttons
+		Rwidget_set_event_callback(bottom_tabs_, &Layout::on_bottom_event, this);
+	}
 	Rwindow_set_resize_callback(app_.window(), &Layout::on_resize, this);
 
 	// the tool views float over the editor panes, in the overlay of the find widget.
@@ -52,7 +58,24 @@ void Layout::init() {
 	c.add("view.sidebar", "Toggle Explorer", "Mod+B", [this] { toggle_explorer(); });
 	c.add("explorer.show", "Show Explorer", "Mod+;", [this] { show_explorer(true); });
 	c.add("view.outline", "Toggle Outline Panel", "Mod+Alt+O", [this] { show_outline(!outline_wanted_); });
-	c.add("view.bottom", "Toggle Bottom Panel", "Mod+J", [this] { show_bottom(!bottom_visible_); });
+	c.add("view.bottom", "Toggle Bottom Panel", "Mod+J", [this] { toggle_bottom(); });
+	c.add("view.bottom_hide", "Hide Bottom Panel", "", [this] { show_bottom(false); });
+	c.add("view.bottom_maximize", "Maximize Bottom Panel", "", [this] { toggle_bottom_maximized(); });
+	// the tabs of the bottom panel (also its tab menu)
+	c.add("bottom.close", "Panel: Close Tab", "", [this] {
+		const Rid page = bottom_menu_page_ != R_INVALID_ID && bottom_panel_.shown(bottom_menu_page_) ? bottom_menu_page_ : bottom_panel_.active();
+		bottom_menu_page_ = R_INVALID_ID;
+		bottom_panel_.close(page);
+	});
+	c.add("bottom.close_others", "Panel: Close Other Tabs", "", [this] {
+		const Rid page = bottom_menu_page_ != R_INVALID_ID && bottom_panel_.shown(bottom_menu_page_) ? bottom_menu_page_ : bottom_panel_.active();
+		bottom_menu_page_ = R_INVALID_ID;
+		if (page != R_INVALID_ID) bottom_panel_.close_others(page);
+	});
+	c.add("bottom.close_all", "Panel: Close All Tabs", "", [this] {
+		bottom_menu_page_ = R_INVALID_ID;
+		bottom_panel_.close_all();
+	});
 	c.add("view.zen", "Toggle Zen Mode", "Mod+Alt+Z", [this] { toggle_zen(); });
 	c.add("view.theme", "Choose Theme...", "", [this] { open_settings(); });
 	c.add("settings.shortcuts", "Keyboard Shortcuts...", "", [this] { open_settings(SettingsModal::kShortcutsSection); });
@@ -91,8 +114,61 @@ void Layout::show_outline(bool visible) {
 }
 
 void Layout::show_bottom(bool visible) {
+	if (!visible && bottom_maximized_) set_bottom_maximized(false);
 	bottom_visible_ = visible;
 	set_visible(bottom_, visible);
+}
+
+void Layout::toggle_bottom() {
+	if (bottom_visible_) {
+		show_bottom(false);
+		return;
+	}
+	// nothing to show: a terminal, as Ctrl+` does
+	if (bottom_panel_.count() == 0) {
+		app_.terminal().toggle();
+		return;
+	}
+	show_bottom(true);
+	if (const Rid page = bottom_panel_.active(); page != R_INVALID_ID) Rwidget_focus(page);
+}
+
+void Layout::toggle_bottom_maximized() {
+	if (!bottom_visible_) {
+		if (bottom_panel_.count() == 0) return;
+		show_bottom(true);
+	}
+	set_bottom_maximized(!bottom_maximized_);
+}
+
+// maximized: the editor area folds in the vertical splitter, the panel takes its height
+void Layout::set_bottom_maximized(bool maximized) {
+	bottom_maximized_ = maximized;
+	const Rid panes = app_.widget("panes");
+	if (const Rid editor = panes != R_INVALID_ID ? Rwidget_get_parent(panes) : R_INVALID_ID; editor != R_INVALID_ID) set_visible(editor, !maximized);
+	if (const Rid icon = app_.widget("bottom.max.icon"); icon != R_INVALID_ID) {
+		if (const Rid texture = app_.icons().get(maximized ? "down" : "up"); texture != R_INVALID_ID) Rimage_set_texture(icon, texture);
+	}
+	if (const Rid button = app_.widget("bottom.max"); button != R_INVALID_ID) Rwidget_set_tooltip(button, maximized ? "Restore Panel Size" : "Maximize Panel");
+}
+
+// a right click on a tab of the bottom panel: Close, Close Others, Close All
+int Layout::on_bottom_event(Rid widget, const REvent* event, void* user_data) {
+	auto* self = static_cast<Layout*>(user_data);
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_RIGHT) return R_FALSE;
+	const int index = Rtab_view_tab_at(widget, event->local_x, event->local_y);
+	if (index < 0) return R_FALSE;
+	self->bottom_menu_page_ = Rtab_view_get_tab(widget, index);
+	if (self->bottom_menu_ == R_INVALID_ID) {
+		self->bottom_menu_ = Rwidget_create(R_WIDGET_MENU);
+		auto add = [self](const char* text, const char* action) { Rwidget_set_action(Rmenu_add_item(self->bottom_menu_, text), action); };
+		add("Close", "bottom.close");
+		add("Close Others", "bottom.close_others");
+		Rmenu_add_separator(self->bottom_menu_);
+		add("Close All", "bottom.close_all");
+	}
+	Rmenu_open(self->bottom_menu_, self->app_.window(), event->x, event->y);
+	return R_TRUE;
 }
 
 void Layout::apply_responsive() {

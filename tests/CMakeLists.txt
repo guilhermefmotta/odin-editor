@@ -391,3 +391,18 @@ foreach(target editor_git_status_tests bench_git_status)
 endforeach()
 add_test(NAME unit_git_status COMMAND editor_git_status_tests)
 set_tests_properties(unit_git_status PROPERTIES TIMEOUT 300)
+
+# The bottom panel's tabs: what closing one does (kept pages hidden, handlers asked, the panel
+# folding with its last tab), on Raven's headless backend (src/app/bottom_panel)
+add_executable(editor_bottom_panel_tests
+	unit_bottom_panel.cpp
+	${PROJECT_SOURCE_DIR}/src/app/bottom_panel.cpp)
+target_include_directories(editor_bottom_panel_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_bottom_panel_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_bottom_panel_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_bottom_panel_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_bottom_panel COMMAND editor_bottom_panel_tests)

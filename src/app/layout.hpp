@@ -5,6 +5,7 @@
 // (what the user turned off stays off).
 #pragma once
 
+#include "app/bottom_panel.hpp"
 #include "app/module.hpp"
 #include "core/modal_panel.hpp"
 #include "app/settings_modal.hpp"
@@ -45,6 +46,13 @@ public:
 	void show_bottom(bool visible);
 	bool bottom_visible() const { return bottom_visible_; }
 	Rid bottom_tabs() const { return bottom_tabs_; }
+	// who closes what in the bottom panel (app/bottom_panel.hpp)
+	BottomPanel& bottom() { return bottom_panel_; }
+	// Mod+J: hides the panel, or shows it (a terminal when it has no tab)
+	void toggle_bottom();
+	// the bottom panel takes the editor's height too (and gives it back)
+	void toggle_bottom_maximized();
+	bool bottom_maximized() const { return bottom_maximized_; }
 
 	// the widths at which panels fold
 	static constexpr int kOutlineMinWidth = 1180;
@@ -56,9 +64,15 @@ public:
 
 private:
 	static void on_resize(Rid window, int width, int height, void* user_data);
+	static int on_bottom_event(Rid widget, const REvent* event, void* user_data);
+	void set_bottom_maximized(bool maximized);
 
 	Rid sidebar_box_ = R_INVALID_ID, outline_panel_ = R_INVALID_ID;
 	Rid bottom_ = R_INVALID_ID, bottom_tabs_ = R_INVALID_ID;
+	BottomPanel bottom_panel_;
+	Rid bottom_menu_ = R_INVALID_ID; // Close / Close Others / Close All
+	Rid bottom_menu_page_ = R_INVALID_ID;
+	bool bottom_maximized_ = false;
 	std::array<std::unique_ptr<ModalPanel>, 4> panels_;
 	std::unique_ptr<SettingsModal> settings_;
 	std::unique_ptr<OpenTabs> open_tabs_;

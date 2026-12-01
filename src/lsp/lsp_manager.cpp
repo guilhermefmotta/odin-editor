@@ -1506,11 +1506,11 @@ void LspManager::show_log() {
 		Rtext_editor_set_read_only(log_editor_, R_TRUE);
 		Rwidget_set_destroy_callback(log_editor_, [](Rid, void* user_data) { static_cast<LspManager*>(user_data)->log_editor_ = R_INVALID_ID; }, this);
 		if (app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(log_editor_, app_.code_font(), app_.config().font_size);
-		Rtab_view_add_tab(app_.layout().bottom_tabs(), "LSP Log", log_editor_);
+		// its ✕ hides the tab; the next "LSP: Show Log" puts it back
+		app_.layout().bottom().keep(log_editor_, "LSP Log");
 	}
 	Rtext_editor_set_text(log_editor_, text.c_str());
-	app_.layout().show_bottom(true);
-	Rtab_view_show_tab(app_.layout().bottom_tabs(), log_editor_);
+	app_.layout().bottom().show(log_editor_);
 }
 
 bool LspManager::supports(const std::function<bool(const LspClient&)>& test) const {

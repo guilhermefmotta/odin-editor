@@ -255,7 +255,15 @@
 
 							<!-- bottom panel: terminal, problems, output -->
 							<Border Name="bottom" Class="plate" Slot.Fill="1" Visibility="Collapsed">
-								<TabView Name="bottom.tabs" Documents="true"/>
+								<Overlay>
+									<!-- every tab closes (src/app/bottom_panel.hpp): terminals end, the other panels hide -->
+									<TabView Name="bottom.tabs" Documents="true"/>
+									<!-- the panel's own controls at the right end of the bar (room kept: Rtab_view_set_trailing_space) -->
+									<HBox Name="bottom.actions" Spacing="2" Slot.HAlign="Right" Slot.VAlign="Top" Slot.Padding="0,7,8,0">
+										<Button Name="bottom.max" Style="Flat" OnClicked="view.bottom_maximize" Tooltip="Maximize Panel"><Image Name="bottom.max.icon" Source="icons/up.svg" TintText="true" Width="15" Height="15"/></Button>
+										<Button Name="bottom.hide" Style="Flat" OnClicked="view.bottom_hide" Tooltip="Hide Panel (Mod+J)"><Image Source="icons/close.svg" TintText="true" Width="15" Height="15"/></Button>
+									</HBox>
+								</Overlay>
 							</Border>
 						</Splitter>
 

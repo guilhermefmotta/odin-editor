@@ -69,11 +69,8 @@ void Debugger::init() {
 	}
 	const std::string console_path = files::generic(app_.ui_dir() / "panels" / "debug_console.xml");
 	console_ = Rwidget_create_from_xml_file(console_path.c_str());
-	if (console_ != R_INVALID_ID) {
-		const Rid tabs = app_.layout().bottom_tabs();
-		Rtab_view_add_tab(tabs, "Debug Console", console_);
-		Rtab_view_set_tab_closable(tabs, console_, R_FALSE);
-	}
+	// a tab of the bottom panel only once a session starts (show_console); its ✕ hides it, the console stays
+	app_.layout().bottom().keep(console_, "Debug Console");
 	// another workspace: its breakpoints and launch configurations
 	app_.workspace().on_changed([this](bool switched) {
 		if (!switched) return;
@@ -144,6 +141,7 @@ void Debugger::init() {
 		Rtext_input_set_text(console_in_, "");
 		evaluate(expression, "repl");
 	});
+	c.add("debug.console", "Debug: Show Console", "", [this] { show_console(); });
 	c.add("debug.console_clear", "Debug: Clear Console", "", [this] {
 		console_text_.clear();
 		if (console_out_ != R_INVALID_ID) Rtext_editor_set_text(console_out_, "");
@@ -423,8 +421,7 @@ void Debugger::begin(dap::LaunchConfig launch, dap::AdapterConfig adapter) {
 		return;
 	}
 	append_console(std::format("── {} ({})\n", launch.name, adapter.id));
-	app_.layout().show_bottom(true);
-	if (console_ != R_INVALID_ID) Rtab_view_show_tab(app_.layout().bottom_tabs(), console_);
+	show_console();
 
 	Json args = Json::object();
 	args.set("clientID", "custom_editor");
@@ -844,8 +841,7 @@ void Debugger::evaluate(const std::string& expression, const char* context) {
 		append_console("  " + result + "\n");
 		app_.status("{}", one_line(result));
 	});
-	app_.layout().show_bottom(true);
-	if (console_ != R_INVALID_ID) Rtab_view_show_tab(app_.layout().bottom_tabs(), console_);
+	show_console();
 }
 
 // ---------------------------------------------------------------------------
@@ -879,6 +875,10 @@ void Debugger::refresh_markers() {
 		if (paused_here) markers.push_back({ paused_line_ - 1, 0, -1, R_MARKER_EXECUTION, "paused here" });
 		doc->set_markers("debug", std::move(markers));
 	}
+}
+
+void Debugger::show_console() {
+	if (console_ != R_INVALID_ID) app_.layout().bottom().show(console_);
 }
 
 void Debugger::append_console(const std::string& text) {

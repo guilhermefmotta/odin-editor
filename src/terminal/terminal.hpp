@@ -85,6 +85,8 @@ public:
 	void feed(std::string_view data);
 
 	bool exited() const { return exited_; }
+	// a program runs in the foreground, other than the process started (the shell's job)
+	bool busy() const { return pty_ && !exited_ && pty_->busy(); }
 	bool dirty() const { return dirty_; }
 	int rows() const { return rows_; }
 	int cols() const { return cols_; }

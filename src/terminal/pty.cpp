@@ -332,6 +332,12 @@ public:
 		kill(pid_, SIGHUP);
 	}
 
+	bool busy() const override {
+		if (fd_ < 0 || pid_ <= 0 || reaped_) return false;
+		const pid_t group = tcgetpgrp(fd_);
+		return group > 0 && group != pid_;
+	}
+
 private:
 	bool reap() {
 		int status = 0;

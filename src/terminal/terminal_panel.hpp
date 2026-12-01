@@ -48,16 +48,20 @@ public:
 	void close(Rid terminal);
 	// whether the bottom panel shows this terminal now
 	bool showing(Rid terminal) const;
+	// a program runs in it (other than the shell)
+	bool busy(Rid terminal) const;
 
 private:
 	TerminalView* find(Rid terminal) const;
 	void update_title(TerminalView& view);
 	fs::path default_cwd() const;
+	bool confirm_close(Rid terminal);
 
 	struct Entry {
 		std::shared_ptr<TerminalView> view;
 		std::string title;
 		bool remote = false;
+		bool shell = true; // the user's shell (not a program started in the tab)
 	};
 	std::vector<Entry> views_;
 };
