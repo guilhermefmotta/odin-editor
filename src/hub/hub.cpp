@@ -1,4 +1,5 @@
 #include "hub/hub.hpp"
+#include "claude/skill_use.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_protocol.hpp"
@@ -226,6 +227,26 @@ void Hub::open(Tab tab) {
 	drafting_ = importing_ = exporting_ = false;
 	show_tab(tab);
 	modal_->open();
+}
+
+bool Hub::open_skill(const std::string& name, const fs::path& dir) {
+	open(Tab::Skills);
+	if (!list_) return false;
+	const hub::SkillFile* s = claude::find_skill(skills_, name, dir.empty() ? std::string() : files::generic(dir));
+	if (!s) {
+		// not listed (a remote session's, a built-in one): the filter says which
+		Rtext_input_set_text(filter_, name.substr(name.find(':') == std::string::npos ? 0 : name.find(':') + 1).c_str());
+		fill();
+		return false;
+	}
+	const size_t at = static_cast<size_t>(s - skills_.data());
+	for (size_t r = 0; r < shown_.size(); ++r) {
+		if (shown_[r] != at) continue;
+		list_->select(static_cast<int>(r), true);
+		list_->scroll_to(static_cast<int>(r));
+		return true;
+	}
+	return false;
 }
 
 void Hub::show_tab(Tab tab) {

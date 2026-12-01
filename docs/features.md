@@ -165,6 +165,17 @@ started by the editor ends with the session; "Start at Login" brings it back at 
 `CLAUDE.md`, permissions and plugins. Sessions started elsewhere can be resumed in the editor
 and the other way round.
 
+**Skills in the chat.** A skill Claude loads (the `Skill` tool, a subagent's too, or your own
+`/name`) is a compact card in the speaker's flow, not a tool row nor the injected text: 🧩
+"Using skill *name*", its source as a badge (user, project, plugin *x*, editor, built-in), its
+description, its arguments, loading → loaded / failed, a subagent's in its teammate's color. The
+skill's body stays in the session (Mod+F finds it and opens it under the card); a click opens
+its sheet: folder, SKILL.md rendered, the files beside it, allowed tools, Open SKILL.md, Copy
+name, Open in Skills browser. A skill not on this machine shows what the stream said. The turn's
+footer counts them ("🧩 2 skills").
+
+![A skill's card](images/skill-bubble-light.png) ![Its sheet](images/skill-sheet-dark.png)
+
 **The editor's plugin.** "Claude: Install Integration" (offered once when `claude` is on
 PATH) writes a local marketplace in `<config>/claude-plugin/` and runs
 `claude plugin marketplace add` / `claude plugin install custom-editor-events@custom-editor`;

@@ -7,6 +7,7 @@
 #include "claude/image_preview.hpp"
 
 #include "claude/link_parse.hpp"
+#include "claude/skill_use.hpp"
 #include "claude/text_fit.hpp"
 
 #include "core/appearance.hpp"
@@ -1123,6 +1124,28 @@ void ChatView::layout_block(size_t index, float width) {
 			y += 8.0f;
 		}
 		break;
+	case Block::Kind::Skill: {
+		// a compact card in the speaker's column (a subagent's: in its own color): "🧩 Using skill
+		// name [scope]", its description, its arguments; the body only when opened (find opens it)
+		l.own_who = !b.agent.empty() && agent_speaker != nullptr;
+		if (l.own_who) l.who = agent_speaker(b.agent, b.agent_task);
+		const SkillCard card = skill_card ? skill_card(b) : SkillCard{ skill_scope(b.tool_arg, b.skill_dir, {}, {}).label(), std::string() };
+		l.skill_scope = card.scope;
+		l.skill_desc = card.description;
+		l.box_x = col;
+		l.box_w = std::min(colw, std::max(std::min(bmax, 600.0f), std::min(colw, 380.0f)));
+		y = kCardPad + line_height(Style::Normal);
+		if (!l.skill_desc.empty() || (b.state == Block::State::Failed && !b.result.empty())) y += line_height(Style::Dim);
+		if (!b.skill_args.empty()) y += line_height(Style::Mono);
+		y += kCardPad - 2.0f;
+		l.head_h = y;
+		if (!b.collapsed && !b.text.empty()) {
+			y += 8.0f;
+			wrap_markdown(b.text, col + kCardPad + 4.0f, l.box_w - 2.0f * kCardPad - 4.0f, Style::Normal, l.lines, y);
+			y += kCardPad;
+		}
+		break;
+	}
 	case Block::Kind::Approval: {
 		// a bubble of the speaker: what it asks, the answers as buttons in it
 		const float w = std::min(colw, std::max(bmax, 440.0f));
@@ -1274,7 +1297,7 @@ void ChatView::relayout(float width) {
 			const TurnInfo& turn = turns_[t];
 			for (size_t i = turn.first; i < turn.end && i < n; ++i) turn_at_[i] = static_cast<int>(t);
 			// a footer only when it has something to tell (steps, thoughts, hand-offs, a turn's time and cost)
-			turn_folds_[t] = turn.steps || turn.thoughts || turn.handoffs || turn.background ||
+			turn_folds_[t] = turn.steps || turn.skills || turn.thoughts || turn.handoffs || turn.background ||
 				(turn.result != TurnInfo::kNone && !turn_footer(turn, all).empty());
 		}
 		waits_.clear(); // the tool calls a pipeline may wait on
@@ -1397,6 +1420,9 @@ void ChatView::estimate(size_t index, float width) {
 	case Block::Kind::Thinking:
 	case Block::Kind::Tool:
 		l.height = b.collapsed ? kToolHeader : kToolHeader + std::min(static_cast<float>(l.est_lines), 40.0f) * line;
+		break;
+	case Block::Kind::Skill:
+		l.height = 2.0f * kCardPad + 2.0f * line + (b.collapsed ? 0.0f : static_cast<float>(l.est_lines) * line);
 		break;
 	default:
 		l.height = line + 2.0f * kCardPad;
@@ -1886,6 +1912,97 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			}
 			break;
 		}
+		case Block::Kind::Skill: {
+			// a compact card of the speaker (a subagent's: its own color): 🧩, who, "Using skill
+			// name", its scope as a badge, its state at the right; its description and arguments
+			const Rgba keep_tint = tint;
+			if (l.own_who) tint = readable(l.who.r >= 0.0f ? Rgba{ l.who.r, l.who.g, l.who.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f });
+			const bool hot = hover_ == static_cast<int>(i);
+			const float bx = l.box_x, bw = l.box_w, bh = l.height;
+			if (!g_dark) {
+				rect(bx, top + 1.0f, bw, bh + 1.0f, 10.0f, Rgba{ 0, 0, 0, 0.035f });
+				rect(bx, top, bw, bh, 10.0f, Rgba{ 1, 1, 1, 1 });
+				rect(bx, top, bw, bh, 10.0f, fade(tint, hot ? 0.07f : 0.03f));
+				outline(bx, top, bw, bh, 10.0f, fade(tint, 0.26f));
+			} else {
+				rect(bx, top, bw, bh, 10.0f, fade(tint, hot ? 0.12f : 0.07f));
+				outline(bx, top, bw, bh, 10.0f, fade(tint, 0.28f));
+			}
+			rect(bx + 1.0f, top + 8.0f, 2.5f, std::max(0.0f, std::min(bh, l.head_h) - 16.0f), 1.25f, fade(tint, 0.85f));
+			const float fs = font_size_, ds = size_of(Style::Dim);
+			const float lh = line_height(Style::Normal);
+			float x = bx + kCardPad + 4.0f;
+			float y = top + kCardPad;
+			const float ty = y + std::floor((lh - fs * 1.2f) * 0.5f);
+			// the state, at the right: loading (amber), loaded (green), failed (red); the chevron when it has a body
+			const bool has_body = !b.text.empty();
+			const float chevron_w = has_body ? 18.0f : 0.0f;
+			const char* state_word = b.state == Block::State::Running ? "loading\xE2\x80\xA6" : b.state == Block::State::Failed ? "failed" : "loaded";
+			const Rgba state_color = b.state == Block::State::Running ? kAmber : b.state == Block::State::Failed ? kRed : kGreen;
+			const std::string state_text = std::string(tool_glyph(b.state)) + " " + state_word;
+			const float state_w = advance(ui_font_, ds, state_text);
+			const float right = bx + bw - kCardPad - chevron_w;
+			draw(ui_font_, ds, right - state_w, ty + 1.0f, state_text, state_color);
+			if (has_body) draw(ui_font_, fs, bx + bw - kCardPad - 10.0f, ty, b.collapsed ? "\xE2\x96\xB8" : "\xE2\x96\xBE", dim);
+			const float title_right = right - state_w - 10.0f;
+			Rdraw_push_clip_rect(painter, x, top, std::max(0.0f, title_right - x), l.head_h);
+			draw(ui_font_, fs, x, ty, "\xF0\x9F\xA7\xA9", ink(0.95f)); // 🧩
+			x += advance(ui_font_, fs, "\xF0\x9F\xA7\xA9") + 7.0f;
+			// who: the teammate it is, else its subagent_type (an agent outside the team)
+			const std::string who_name = l.own_who ? (l.who.via.starts_with("via ") && !l.who.name.empty() ? l.who.name : b.agent) : std::string();
+			if (!who_name.empty()) {
+				draw(ui_font_, fs, x, ty, who_name, tint);
+				x += advance(ui_font_, fs, who_name);
+				draw(ui_font_, fs, x, ty, " \xC2\xB7 ", dim);
+				x += advance(ui_font_, fs, " \xC2\xB7 ");
+			}
+			const std::string verb = b.state == Block::State::Running ? "Loading skill " : "Using skill ";
+			draw(ui_font_, fs, x, ty, verb, fade(text, 0.85f));
+			x += advance(ui_font_, fs, verb);
+			const std::string name = (b.skill_slash ? "/" : "") + (b.tool_arg.empty() ? std::string("skill") : b.tool_arg);
+			// the name, a touch bolder (drawn twice, a hair apart: the UI font has one weight)
+			draw(ui_font_, fs, x, ty, name, ink(0.98f));
+			draw(ui_font_, fs, x + 0.45f, ty, name, ink(0.98f));
+			x += advance(ui_font_, fs, name) + 8.0f;
+			if (!l.skill_scope.empty()) {
+				const float pw = advance(ui_font_, ds - 1.0f, l.skill_scope) + 12.0f, ph = ds + 6.0f;
+				const float py = y + std::floor((lh - ph) * 0.5f);
+				rect(x, py, pw, ph, ph * 0.5f, fade(tint, g_dark ? 0.20f : 0.12f));
+				draw(ui_font_, ds - 1.0f, x + 6.0f, py + std::floor((ph - (ds - 1.0f) * 1.2f) * 0.5f), l.skill_scope, g_dark ? fade(tint, 0.95f) : fade(text, 0.75f));
+			}
+			Rdraw_pop_clip_rect(painter);
+			y += lh;
+			const Measure dim_measure = [&](std::string_view piece) { return advance(ui_font_, ds, piece); };
+			const float tx = bx + kCardPad + 4.0f, tw = bw - 2.0f * kCardPad - 4.0f;
+			if (b.state == Block::State::Failed && !b.result.empty()) {
+				draw(ui_font_, ds, tx, y + 1.0f, ellipsize_end(b.result.substr(0, b.result.find('\n')), tw, dim_measure), kRed);
+				y += line_height(Style::Dim);
+			} else if (!l.skill_desc.empty()) {
+				draw(ui_font_, ds, tx, y + 1.0f, ellipsize_end(l.skill_desc, tw, dim_measure), dim);
+				y += line_height(Style::Dim);
+			}
+			if (!b.skill_args.empty()) {
+				const float ms = size_of(Style::Mono);
+				draw(ui_font_, ds, tx, y + 1.0f, "args", fade(dim, 0.8f));
+				const float ax = tx + advance(ui_font_, ds, "args") + 8.0f;
+				const Measure mono = [&](std::string_view piece) { return advance(code_font_, ms, piece); };
+				std::string one = b.skill_args;
+				std::replace(one.begin(), one.end(), '\n', ' ');
+				draw(code_font_, ms, ax, y + 1.0f, ellipsize_end(one, tx + tw - ax, mono), fade(text, 0.80f));
+			}
+			// a click: its sheet; the chevron opens the body in place
+			hits_.push_back({ bx, top, bw, l.head_h, i, on_open_skill ? Action::OpenSkill : Action::Toggle });
+			if (has_body) hits_.push_back({ bx + bw - kCardPad - 22.0f, top, kCardPad + 22.0f, l.head_h, i, Action::Toggle });
+			if (!b.collapsed && !l.lines.empty()) {
+				rect(bx + 1.0f, top + l.head_h, bw - 2.0f, 1.0f, 0.0f, ink(0.06f));
+				Rdraw_push_clip_rect(painter, bx, top, bw, l.height);
+				draw_lines(l, top, i);
+				Rdraw_pop_clip_rect(painter);
+				hits_.push_back({ bx, top + l.head_h, bw, l.height - l.head_h, i, Action::Select });
+			}
+			tint = keep_tint;
+			break;
+		}
 		case Block::Kind::Approval: {
 			// a bubble of the speaker who asks, in its color (a subagent's: its own); the answers as buttons in it
 			const bool pending = b.answer == Block::Answer::Pending;
@@ -2269,6 +2386,9 @@ bool ChatView::handle(const REvent& event) {
 				stick_bottom_ = false;
 				break;
 			}
+			case Action::OpenSkill:
+				if (on_open_skill) on_open_skill(h->block);
+				break;
 			case Action::Toggle:
 				if (!(b.kind == Block::Kind::Tool && b.result.empty() && !raw_hidden(b))) {
 					b.collapsed = !b.collapsed;
@@ -2394,7 +2514,8 @@ bool ChatView::handle(const REvent& event) {
 		const bool clickable = h && h->action != Action::Select;
 		Rwidget_set_cursor(widget_, clickable ? R_CURSOR_HAND : (h ? R_CURSOR_IBEAM : R_CURSOR_ARROW));
 		const int group = h && h->action == Action::ToggleGroup ? static_cast<int>(h->block) : -1;
-		const int over = h && group < 0 && conversation_->blocks()[h->block].kind == Block::Kind::Tool ? static_cast<int>(h->block) : -1;
+		const int over = h && group < 0 && (conversation_->blocks()[h->block].kind == Block::Kind::Tool || conversation_->blocks()[h->block].kind == Block::Kind::Skill)
+			? static_cast<int>(h->block) : -1;
 		if (group != hover_group_) {
 			hover_group_ = group;
 			refresh();
@@ -2741,6 +2862,7 @@ void ChatView::on_menu_item(Rid item, void* user_data) {
 std::string ChatView::block_text(size_t block) const {
 	if (!conversation_ || block >= conversation_->size()) return {};
 	const Block& b = conversation_->blocks()[block];
+	if (b.kind == Block::Kind::Skill) return "Skill " + b.tool_arg + (b.skill_args.empty() ? "" : " " + b.skill_args) + (b.text.empty() ? "" : "\n\n" + b.text);
 	return b.kind == Block::Kind::Tool ? b.tool_name + " " + b.tool_arg + "\n" + b.result : source_of(b);
 }
 

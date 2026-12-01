@@ -51,6 +51,8 @@ public:
 	void init() override;
 
 	void open(Tab tab);
+	// the Skills tab on one skill (its folder, else its name: "plugin:name" too); false: not listed
+	bool open_skill(const std::string& name, const fs::path& dir);
 	// a skill drafted from the last finished turn of the session in front, opened for review
 	void save_turn_as_skill();
 	// a deliverable (HTML, CSV / TSV, PDF, Office) shown in its preview; false: not one

@@ -13,6 +13,7 @@
 #include "claude/claude_model.hpp"
 #include "claude/image_preview.hpp"
 #include "claude/question_dialog.hpp"
+#include "hub/hub_model.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
 
@@ -34,6 +35,7 @@ class MentionPicker;
 
 namespace claude {
 class SubagentViewer;
+class SkillSheet;
 }
 
 class EditorApp;
@@ -161,6 +163,11 @@ public:
 	void set_zen(bool on);
 	// the first agent this session started, in its viewer (EDITOR_RUN subagent, tests)
 	void open_first_agent();
+	// the sheet of a skill card (its block); tests: the first skill the session used
+	void open_skill(size_t block);
+	void open_first_skill();
+	// tests: the chat's first match of `text` selected, as Mod+F does it
+	void test_find(const std::string& text);
 	// AI CHANGES again (Claude asked for a review, one was reviewed)
 	void update_ai();
 
@@ -216,6 +223,11 @@ private:
 	std::vector<BlockImageRef> attachment_refs_; // their pictures (thumbnails), in the same order
 	std::vector<Rid> attachment_thumbs_;         // the thumbnail buttons, in the same order
 	std::unique_ptr<ImagePreview> preview_;
+	std::unique_ptr<SkillSheet> skill_sheet_;
+	// the skills of this machine (claude/skill_use, hub/hub_model), read again after a while
+	const std::vector<hub::SkillFile>& skill_index();
+	std::vector<hub::SkillFile> skill_index_;
+	double skill_index_at_ = -1.0;
 	Rid attachments_box_ = R_INVALID_ID;
 	Rid root_ = R_INVALID_ID, composer_ = R_INVALID_ID;
 	Rid title_ = R_INVALID_ID, cwd_label_ = R_INVALID_ID, state_ = R_INVALID_ID, state_box_ = R_INVALID_ID;

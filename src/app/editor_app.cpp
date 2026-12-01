@@ -403,6 +403,12 @@ int EditorApp::run_automated(int frames) {
 				}
 			}
 			else if (command.starts_with("session:")) claude_->focus_session(std::string(command.substr(8)), workspace_->current_root()); // a session of Claude Code's history, opened (benchmarks)
+			else if (command == "skillsheet") { // the focused session's first skill, in its sheet (tests, screenshots)
+				if (claude::AgentView* v = claude_->focus_view()) v->open_first_skill();
+			}
+			else if (command.starts_with("chatfind:")) { // chatfind:text, the focused chat's first match selected (tests)
+				if (claude::AgentView* v = claude_->focus_view()) v->test_find(std::string(command.substr(9)));
+			}
 			else if (command == "subagent") { // the focused session's first agent, in its viewer (tests)
 				if (claude::AgentView* v = claude_->focus_view()) v->open_first_agent();
 			}

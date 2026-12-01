@@ -20,6 +20,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/claude/clips.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/chat_search.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/skill_use.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
@@ -39,6 +40,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
 target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_unit_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
 target_link_libraries(editor_unit_tests PRIVATE raven::raven)
 if(WIN32)
 	target_compile_definitions(editor_unit_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)

@@ -49,7 +49,9 @@ using BlockImageRef = std::shared_ptr<const BlockImage>;
 std::string without_image_lines(std::string_view text);
 
 struct Block {
-	enum class Kind : uint8_t { User, Text, Thinking, Tool, Approval, Result, Notice, Error };
+	// Skill: a skill Claude (or a subagent, or the user's /name) loaded: tool_name "Skill", tool_arg
+	// its name, text the body Claude Code injected (the SKILL.md without its frontmatter)
+	enum class Kind : uint8_t { User, Text, Thinking, Tool, Approval, Result, Notice, Error, Skill };
 	enum class State : uint8_t { Running, Done, Failed };
 	enum class Answer : uint8_t { Pending, Allowed, AlwaysAllowed, Denied, Expired };
 
@@ -83,6 +85,12 @@ struct Block {
 	// a teammate's report (Text): the subagent_type of the agent that wrote it ("" the session's
 	// own speaker) and the task it was given; tool_id "report-<tool_use_id>"; state Failed: it failed
 	std::string agent, agent_task;
+	// a skill (Kind::Skill): the folder Claude Code loaded it from ("Base directory for this
+	// skill: ..."; empty when it did not say), its arguments, the tools it allows (when the line
+	// said), and whether the user typed it (/name) rather than Claude calling the Skill tool
+	std::string skill_dir, skill_args;
+	std::vector<std::string> skill_tools;
+	bool skill_slash = false;
 	// bumped on every change: the view re-lays the block out
 	uint32_t revision = 0;
 };
@@ -156,6 +164,12 @@ private:
 	void apply_result(const Json& line);
 	void apply_control_request(const Json& line);
 	void apply_control_cancel(const Json& line);
+	// skills: a Skill call (the main agent's or a subagent's: `parent`), its body after its result,
+	// a /name the user typed; true when blocks changed
+	Block& push_skill(const Json& tool_use, const std::string& parent);
+	bool apply_skill_body(const Json& line, std::string_view text, const std::string& parent);
+	bool apply_sub_skill(const std::string& parent, const Json& line);
+	void note_slash(std::string_view text);
 	// a pending approval asked by a background agent (or a teammate) that still runs: it outlives
 	// the main agent's turn
 	bool outlives_turn(const Block& approval) const;
@@ -177,6 +191,10 @@ private:
 	Activity activity_;
 	BuildLog builds_;
 	uint32_t synced_tasks_ = UINT32_MAX;
+	// skills: the Skill call whose body comes next, per agent ("" the main one), and the /name
+	// the user typed last (its body may follow without a Skill call)
+	std::unordered_map<std::string, size_t> skill_waiting_;
+	std::string slash_name_, slash_args_;
 	// partial messages: the message being streamed and its blocks by content index
 	std::string stream_message_;
 	std::unordered_map<int, size_t> stream_blocks_;
@@ -252,13 +270,30 @@ struct TurnInfo {
 	size_t answer = kNone;      // its last answer (Text): the footer goes under it
 	size_t result = kNone;      // its "Done" line (Result), folded into the footer
 	size_t steps = 0, failed = 0, running = 0, thoughts = 0, handoffs = 0, background = 0, plans = 0; // background: tasks that ended; plans: plan updates
+	size_t skills = 0; // skills loaded (Kind::Skill)
 	bool finished() const { return result != kNone; }
 };
 // a block folded into its turn's footer (shown only when the turn is opened)
 bool folded_step(const Block& block);
 std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks);
-// the footer: "🛠 9 steps · 💭 thought · 📣 2 hand-offs · 16.5 s · $0.41"
+// the footer: "🛠 9 steps · 🧩 1 skill · 💭 thought · 📣 2 hand-offs · 16.5 s · $0.41"
 std::string turn_footer(const TurnInfo& turn, const std::vector<Block>& blocks);
+
+// ---- skills, as Claude Code 2.1 writes them ----
+// The Skill tool: tool_use {"name":"Skill","input":{"skill":"name" | "plugin:name","args":"..."}},
+// its tool_result "Launching skill: name" (an error: "Unknown skill: x"), then a user message
+// with the body: "Base directory for this skill: <dir>\n\n<SKILL.md without frontmatter>"
+// (a transcript: isMeta, sourceToolUseID = the call; stream-json: isSynthetic, nothing else
+// ties it to the call, it comes right after the result). A subagent's: the same lines with its
+// parent_tool_use_id. The user's /name: "<command-message>name</command-message>
+// <command-name>/name</command-name><command-args>..</command-args>", then the body.
+inline constexpr std::string_view kSkillTool = "Skill";
+inline constexpr std::string_view kSkillBaseDir = "Base directory for this skill:";
+bool is_skill_body(std::string_view text);
+// the injected text -> the folder it names ("" none) and the body after it
+std::pair<std::string, std::string> split_skill_body(std::string_view text);
+// a slash command's tags -> its name (without "/") and arguments; false when it is not one
+bool parse_command_tags(std::string_view text, std::string& name, std::string& args);
 
 // "✓ 3 turns · 12.4 s · $0.0123 · 12.3k in / 845 out"
 std::string format_turn(const TurnStats& stats);

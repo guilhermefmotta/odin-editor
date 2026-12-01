@@ -22,6 +22,7 @@
 #include "claude/text_fit.hpp"
 #include "claude/markdown.hpp"
 #include "claude/agent_summary.hpp"
+#include "claude/skill_use.hpp"
 #include "lsp/lsp_util.hpp"
 #include <format>
 #include "panels/panel_model.hpp"
@@ -2189,6 +2190,231 @@ void test_activity_launch_order() {
 	CHECK(a.running_agents() == 1);
 }
 
+
+// Skills in the stream (Claude Code 2.1 shapes): the main agent's Skill call and its body, a
+// transcript's (isMeta, sourceToolUseID, the tools it allows), a subagent's plugin skill, the
+// user's /name (a transcript's tags, the composer's words), a skill that fails
+void test_skill_detection() {
+	using namespace ed::claude;
+	auto skills_of = [](const Conversation& c) {
+		std::vector<const Block*> out;
+		for (const Block& b : c.blocks()) {
+			if (b.kind == Block::Kind::Skill) out.push_back(&b);
+		}
+		return out;
+	};
+	auto users_of = [](const Conversation& c) {
+		size_t n = 0;
+		for (const Block& b : c.blocks()) n += b.kind == Block::Kind::User ? 1 : 0;
+		return n;
+	};
+	{
+		// stream-json, the main agent: streamed call (loading), whole message, result, synthetic body
+		Conversation c;
+		c.apply_line(R"({"type":"system","subtype":"init","session_id":"s1","cwd":"/w/app","model":"m","permissionMode":"default"})");
+		c.add_user("write the notes");
+		c.apply_line(R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}})");
+		c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Skill","input":{}}}})");
+		c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"skill\":\"release-notes\",\"args\":\"v2.1\"}"}}})");
+		CHECK(skills_of(c).size() == 1 && skills_of(c)[0]->state == Block::State::Running && skills_of(c)[0]->tool_arg == "release-notes");
+		CHECK(c.activity().label(ed::claude::Activity::now()).starts_with("Loading a skill\xE2\x80\xA6"));
+		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_1","name":"Skill","input":{"skill":"release-notes","args":"v2.1"},"caller":{"type":"direct"}}]},"parent_tool_use_id":null})");
+		CHECK(skills_of(c).size() == 1 && skills_of(c)[0]->skill_args == "v2.1");
+		CHECK(c.activity().label(ed::claude::Activity::now()).starts_with("Loading skill release-notes\xE2\x80\xA6"));
+		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Launching skill: release-notes"}]},"parent_tool_use_id":null,"isSynthetic":false,"tool_use_result":{"success":true,"commandName":"release-notes"}})");
+		CHECK(skills_of(c)[0]->state == Block::State::Done && skills_of(c)[0]->text.empty());
+		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /home/dev/.claude/skills/release-notes\n\n# Release notes\n\nGroup the merged changes."}]},"parent_tool_use_id":null,"isSynthetic":true})");
+		const auto s = skills_of(c);
+		CHECK(s.size() == 1 && s[0]->skill_dir == "/home/dev/.claude/skills/release-notes");
+		CHECK(s[0]->text == "# Release notes\n\nGroup the merged changes.");
+		CHECK(users_of(c) == 1); // the body is no message of the user
+		// Mod+F finds the body; the footer counts the skill
+		bool found = false;
+		for (const SearchLine& l : search_lines(c.blocks())) found = found || l.text.find("Group the merged") != std::string::npos;
+		CHECK(found);
+		c.apply_line(R"({"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Done."}]}})");
+		c.apply_line(R"({"type":"result","subtype":"success","num_turns":1,"duration_ms":1000,"total_cost_usd":0.01,"usage":{}})");
+		const auto turns = turns_of(c.blocks());
+		CHECK(!turns.empty() && turns.back().skills == 1);
+		CHECK(turn_footer(turns.back(), c.blocks()).find("\xF0\x9F\xA7\xA9 1 skill") != std::string::npos);
+		CHECK(!folded_step(*s[0]) && !groupable_tool(*s[0]));
+	}
+	{
+		// a transcript: isMeta + sourceToolUseID, then the tools it allows
+		Conversation t;
+		t.apply_line(R"({"type":"user","message":{"role":"user","content":"deploy it"}})");
+		t.apply_line(R"({"type":"assistant","message":{"id":"x1","content":[{"type":"tool_use","id":"toolu_9","name":"Skill","input":{"skill":"ship-it","args":"staging"}}]}})");
+		t.apply_line(R"j({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_9","content":"Launching skill: ship-it"}]},"toolUseResult":{"success":true,"commandName":"ship-it","allowedTools":["Bash(make:*)"]},"sourceToolAssistantUUID":"a"})j");
+		// an unrelated meta line between them is not the body
+		t.apply_line(R"({"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"}]}})");
+		t.apply_line(R"({"type":"user","isMeta":true,"turnCompanion":true,"sourceToolUseID":"toolu_9","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /w/app/.claude/skills/ship-it\n\nShip it."}]}})");
+		t.apply_line(R"j({"type":"attachment","attachment":{"type":"command_permissions","allowedTools":["Bash(make:*)","Read"]}})j");
+		const auto s = skills_of(t);
+		CHECK(s.size() == 1 && s[0]->text == "Ship it." && s[0]->skill_args == "staging");
+		CHECK(s[0]->skill_tools.size() == 2 && s[0]->skill_tools[0] == "Bash(make:*)");
+		CHECK(users_of(t) == 1);
+	}
+	{
+		// a subagent's plugin skill: its card in the main chat, as that teammate
+		Conversation c;
+		c.add_user("review");
+		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"ag_1","name":"Agent","input":{"description":"Check the style","subagent_type":"reviewer","prompt":"..."}}]},"parent_tool_use_id":null})");
+		c.apply_line(R"({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_s","name":"Skill","input":{"skill":"lint-kit:check-style"}}]},"parent_tool_use_id":"ag_1"})");
+		auto s = skills_of(c);
+		CHECK(s.size() == 1 && s[0]->agent == "reviewer" && s[0]->agent_task == "Check the style" && s[0]->state == Block::State::Running);
+		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_s","content":"Launching skill: lint-kit:check-style"}]},"parent_tool_use_id":"ag_1","isSynthetic":false})");
+		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /home/dev/.claude/plugins/cache/tools/lint-kit/1.2.0/skills/check-style\n\nRun the formatter."}]},"parent_tool_use_id":"ag_1","isSynthetic":true})");
+		s = skills_of(c);
+		CHECK(s.size() == 1 && s[0]->state == Block::State::Done && s[0]->text == "Run the formatter.");
+		const SkillScope scope = skill_scope(s[0]->tool_arg, s[0]->skill_dir, "/home/dev/.claude", "/home/dev/.config/custom_editor/skills");
+		CHECK(scope.kind == "plugin" && scope.plugin == "lint-kit" && scope.label() == "plugin lint-kit");
+		CHECK(users_of(c) == 1);
+	}
+	{
+		// the user's /name: a transcript's tags, then the body without a Skill call
+		Conversation t;
+		t.apply_line(R"({"type":"user","message":{"role":"user","content":"<command-message>tidy</command-message>\n<command-name>/tidy</command-name>\n<command-args>src</command-args>"}})");
+		t.apply_line(R"({"type":"user","isMeta":true,"message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /w/app/.claude/skills/tidy\n\nTidy the folder."}]}})");
+		auto s = skills_of(t);
+		CHECK(s.size() == 1 && s[0]->skill_slash && s[0]->tool_arg == "tidy" && s[0]->skill_args == "src" && s[0]->state == Block::State::Done);
+		CHECK(users_of(t) == 0);
+		// live: the composer's "/tidy lib", then Claude Code's synthetic body
+		Conversation c;
+		c.add_user("/tidy lib");
+		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /w/app/.claude/skills/tidy\n\nTidy the folder.\n\nARGUMENTS: lib"}]},"parent_tool_use_id":null,"isSynthetic":true})");
+		s = skills_of(c);
+		CHECK(s.size() == 1 && s[0]->skill_slash && s[0]->tool_arg == "tidy" && s[0]->skill_args == "lib");
+		CHECK(users_of(c) == 1);
+		// /compact's summary is synthetic too, without the folder line: a message as before
+		Conversation k;
+		k.add_user("/compact");
+		k.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation."}]},"isSynthetic":true})");
+		CHECK(skills_of(k).empty());
+	}
+	{
+		// a skill that fails: no body expected, the error kept without its tags
+		Conversation c;
+		c.add_user("go");
+		c.apply_line(R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_f","name":"Skill","input":{"skill":"/nope"}}]}})");
+		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_f","content":"<tool_use_error>Unknown skill: nope</tool_use_error>","is_error":true}]}})");
+		const auto s = skills_of(c);
+		CHECK(s.size() == 1 && s[0]->tool_arg == "nope" && s[0]->state == Block::State::Failed && s[0]->result == "Unknown skill: nope");
+		c.apply_line(R"({"type":"result","subtype":"success","num_turns":1,"duration_ms":1,"usage":{}})");
+		CHECK(turns_of(c.blocks()).back().failed == 1);
+	}
+	{
+		std::string name, args;
+		CHECK(parse_command_tags("<command-message>x</command-message>\n<command-name>/plug:x</command-name>", name, args) && name == "plug:x" && args.empty());
+		CHECK(!parse_command_tags("hello", name, args));
+		const auto [dir, body] = split_skill_body("Base directory for this skill: C:\\Users\\a\\.claude\\skills\\x\r\n\r\nBody");
+		CHECK(dir == "C:\\Users\\a\\.claude\\skills\\x" && body == "Body");
+	}
+}
+
+void test_skill_details(const ed::fs::path& root) {
+	using namespace ed::claude;
+	// where a skill comes from, by its folder
+	const ed::fs::path claude = root / "home" / ".claude", editor = root / "config" / "skills";
+	CHECK(skill_scope("x", (claude / "skills" / "x").generic_string(), claude, editor).kind == "user");
+	CHECK(skill_scope("x", (editor / "x").generic_string(), claude, editor).kind == "editor");
+	CHECK(skill_scope("x", "/srv/app/.claude/skills/x", claude, editor).kind == "project");
+	CHECK(skill_scope("x", "/home/other/.claude/skills/x", claude, editor).kind == "user"); // a remote home
+	CHECK(skill_scope("run", "/private/tmp/claude-501/bundled-skills/2.1.296/abc/run", claude, editor).label() == "built-in");
+	CHECK(skill_scope("plug:x", "", claude, editor).label() == "plugin plug");
+	CHECK(skill_scope("x", "", claude, editor).kind.empty());
+	// a SKILL.md: frontmatter (a folded description, allowed-tools as a list and as a line)
+	const SkillDoc d = parse_skill_md("---\nname: release-notes\ndescription: >\n  Write the notes\n  of a release\nallowed-tools: Bash(git log:*), Read\n---\n\n# Notes\nBody\n");
+	CHECK(d.has_frontmatter && d.name == "release-notes" && d.description == "Write the notes of a release");
+	CHECK(d.allowed_tools.size() == 2 && d.allowed_tools[0] == "Bash(git log:*)" && d.allowed_tools[1] == "Read");
+	CHECK(d.body == "# Notes\nBody\n");
+	const SkillDoc l = parse_skill_md("---\nname: a\nallowed-tools:\n  - Grep\n  - \"Bash(npm test)\"\n---\nx");
+	CHECK(l.allowed_tools.size() == 2 && l.allowed_tools[1] == "Bash(npm test)" && l.body == "x");
+	CHECK(parse_skill_md("# no frontmatter").body == "# no frontmatter");
+	// a skill on this machine: its files, its frontmatter; the index finds it by name or folder
+	const ed::fs::path dir = claude / "skills" / "release-notes";
+	ed::fs::create_directories(dir / "templates");
+	ed::files::write(dir / "SKILL.md", "---\nname: release-notes\ndescription: Write the notes of a release\nallowed-tools: Bash(git log:*)\n---\n# Notes\n");
+	ed::files::write(dir / "templates" / "notes.md", "x");
+	ed::files::write(dir / ".hidden", "x");
+	const auto index = ed::hub::all_skills(claude, {}, editor);
+	CHECK(index.size() == 1 && find_skill(index, "release-notes", "") == &index[0]);
+	CHECK(find_skill(index, "", dir.generic_string()) == &index[0] && !find_skill(index, "other", ""));
+	CHECK(skill_files(dir) == std::vector<std::string>{ "templates/notes.md" });
+	Block b;
+	b.kind = Block::Kind::Skill;
+	b.tool_arg = "release-notes";
+	b.skill_dir = dir.string();
+	b.text = "# Notes (as the stream gave it)";
+	b.state = Block::State::Done;
+	SkillDetails sd = skill_details(b, index, claude, editor);
+	CHECK(sd.local && sd.scope.label() == "user" && sd.description == "Write the notes of a release");
+	CHECK(sd.markdown == "# Notes\n" && !sd.from_stream && sd.files.size() == 1 && sd.allowed_tools.size() == 1 && sd.state == "loaded");
+	// not here (a remote session's): what the stream said
+	b.tool_arg = "remote-only";
+	b.skill_dir = "/home/far/.claude/skills/remote-only";
+	sd = skill_details(b, index, claude, editor);
+	CHECK(!sd.local && sd.from_stream && sd.markdown == b.text && sd.scope.label() == "user" && sd.files.empty());
+}
+
+// a fake `claude` that uses skills (tests/fakes/fake_claude_skill.py): its lines, as the session reads them
+void test_fake_claude_skill(const ed::fs::path& root) {
+	using namespace ed::claude;
+	std::string python = ed::Process::which("python3");
+	if (python.empty()) python = ed::Process::which("python");
+	if (!python.empty() && ed::Process::run({ python, "-c", "print(42)" }, root).out.find("42") == std::string::npos) python.clear();
+	if (python.empty()) {
+		std::printf("(no python: the fake claude is not run)\n");
+		return;
+	}
+	const ed::fs::path home = root / "fakehome";
+	ed::fs::create_directories(home);
+	auto run = [&](const std::string& prompt) {
+		const std::string script = (ed::fs::path(FAKES_DIR) / "fake_claude_skill.py").string();
+		const std::string input = user_message_line(prompt);
+		// HOME: where it would keep its transcript (FAKE_NO_TRANSCRIPT: it keeps none)
+		const auto r = ed::Process::run({ python, script, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose" }, root,
+			input);
+		Conversation c;
+		c.add_user(prompt);
+		size_t at = 0;
+		while (at < r.out.size()) {
+			const size_t eol = r.out.find('\n', at);
+			c.apply_line(std::string_view(r.out).substr(at, eol == std::string::npos ? std::string::npos : eol - at));
+			if (eol == std::string::npos) break;
+			at = eol + 1;
+		}
+		return c;
+	};
+#ifdef _WIN32
+	_putenv_s("FAKE_NO_TRANSCRIPT", "1");
+	_putenv_s("FAKE_SKILLS_HOME", home.string().c_str());
+#else
+	setenv("FAKE_NO_TRANSCRIPT", "1", 1);
+	setenv("FAKE_SKILLS_HOME", home.string().c_str(), 1);
+#endif
+	const Conversation c = run("write the release notes");
+	std::vector<const Block*> s;
+	for (const Block& b : c.blocks()) {
+		if (b.kind == Block::Kind::Skill) s.push_back(&b);
+	}
+	CHECK(s.size() == 3);
+	if (s.size() == 3) {
+		CHECK(s[0]->tool_arg == "release-notes" && s[0]->skill_args == "v2.1" && s[0]->state == Block::State::Done && s[0]->agent.empty());
+		CHECK(s[0]->text.starts_with("# Release notes") && s[0]->skill_dir.ends_with("release-notes"));
+		CHECK(s[1]->tool_arg == "lint-kit:check-style" && s[1]->agent == "reviewer" && s[1]->text.starts_with("# Check style"));
+		CHECK(s[2]->tool_arg == "does-not-exist" && s[2]->state == Block::State::Failed && s[2]->result == "Unknown skill: does-not-exist");
+	}
+	size_t users = 0;
+	for (const Block& b : c.blocks()) users += b.kind == Block::Kind::User ? 1 : 0;
+	CHECK(users == 1);
+	const auto turns = turns_of(c.blocks());
+	CHECK(!turns.empty() && turns.back().skills == 3 && turns.back().finished());
+	const Conversation slash = run("/tidy src");
+	size_t slashed = 0;
+	for (const Block& b : slash.blocks()) slashed += b.kind == Block::Kind::Skill && b.skill_slash && b.tool_arg == "tidy" && b.skill_args == "src" ? 1 : 0;
+	CHECK(slashed == 1);
+}
+
 void test_agent_summary() {
 	using namespace ed::claude;
 	CHECK(prompt_of_line(R"({"type":"user","message":{"role":"user","content":"Execute a Milestone 1"}})") == "Execute a Milestone 1");
@@ -3384,6 +3610,9 @@ int main() {
 	test_git_conflicts();
 	test_merge3();
 	test_agent_protocol();
+	test_skill_detection();
+	test_skill_details(dir);
+	test_fake_claude_skill(dir);
 	test_attachments(dir);
 	test_workspace(dir);
 	test_claude_layout();

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A skill a session used (src/claude/skill_sheet.cpp), as a sheet: its name, where it comes from
+  (a badge and its folder), its description, its SKILL.md rendered, the files beside it (a click
+  opens one), the tools it allows; Copy name, Open in Skills browser, Open SKILL.md.
+-->
+<VBox Spacing="10" Slot.Padding="16,8,16,12">
+	<HBox Spacing="12">
+		<Border Class="chip-violet" Padding="9,5" Slot.VAlign="Top"><Label FontSize="22">🧩</Label></Border>
+		<VBox Spacing="4" Slot.Fill="1">
+			<HBox Spacing="8">
+				<Label Name="skill.name" Class="sheet-title" FontSize="18" Slot.VAlign="Center" Wrap="false"/>
+				<Border Name="skill.scope.box" Class="chip-cyan" Padding="7,1" Slot.VAlign="Center"><Label Name="skill.scope" Class="t-cyan" FontSize="11"/></Border>
+				<Border Name="skill.state.box" Class="chip-emerald" Padding="7,1" Slot.VAlign="Center"><Label Name="skill.state" Class="t-emerald" FontSize="11"/></Border>
+				<Spacer Slot.Fill="1"/>
+			</HBox>
+			<Label Name="skill.desc" Class="muted" Wrap="true"/>
+			<HBox Spacing="6">
+				<Label Class="dim" FontSize="12" Slot.VAlign="Center">Source</Label>
+				<Button Name="skill.path" Style="Flat" Tooltip="Open the SKILL.md in a tab"/>
+			</HBox>
+			<Label Name="skill.meta" Class="dim" FontSize="12" Wrap="true"/>
+		</VBox>
+	</HBox>
+	<HBox Spacing="12" Slot.Fill="1">
+		<Border Class="card" Padding="4" Slot.Fill="1">
+			<VBox Name="skill.doc" Slot.Fill="1" MinHeight="200"/>
+		</Border>
+		<VBox Spacing="6" Width="270">
+			<Label Name="skill.files.caption" Class="caption">FILES</Label>
+			<VBox Name="skill.files" Slot.Fill="1" MinHeight="80"/>
+			<Label Name="skill.tools.caption" Class="caption">ALLOWED TOOLS</Label>
+			<Label Name="skill.tools" Class="muted" FontSize="12" Wrap="true"/>
+		</VBox>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Name="skill.note" Class="dim" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+		<Button Name="skill.copy" Style="Flat" Tooltip="Copy the skill's name (as Claude Code calls it)">Copy name</Button>
+		<Button Name="skill.hub" Style="Flat" Tooltip="The skill in the Claude hub's Skills tab">Open in Skills browser</Button>
+		<Button Name="skill.open" Style="Primary" Tooltip="Edit the SKILL.md in a tab">Open SKILL.md</Button>
+	</HBox>
+</VBox>

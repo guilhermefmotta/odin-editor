@@ -11,6 +11,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <format>
+#include <optional>
 
 namespace ed::claude {
 
@@ -47,6 +48,14 @@ std::string preview(std::string_view text) {
 	while (!out.empty() && (out.back() == '\n' || out.back() == ' ')) out.pop_back();
 	if (end < text.size()) out += "\n…";
 	return out;
+}
+
+// "<tool_use_error>Unknown skill: x</tool_use_error>" -> "Unknown skill: x"
+std::string without_error_tags(std::string text) {
+	for (const std::string_view tag : { std::string_view("<tool_use_error>"), std::string_view("</tool_use_error>") }) {
+		for (size_t at = text.find(tag); at != std::string::npos; at = text.find(tag)) text.erase(at, tag.size());
+	}
+	return text;
 }
 
 std::string text_of(const Json& content) {
@@ -130,7 +139,7 @@ Block& Conversation::push(Block::Kind kind) {
 	Block& b = blocks_.emplace_back();
 	b.kind = kind;
 	b.when = line_time_ > 0 ? line_time_ : static_cast<int64_t>(std::time(nullptr));
-	b.collapsed = kind == Block::Kind::Tool || kind == Block::Kind::Thinking;
+	b.collapsed = kind == Block::Kind::Tool || kind == Block::Kind::Thinking || kind == Block::Kind::Skill;
 	return b;
 }
 
@@ -148,6 +157,9 @@ void Conversation::clear() {
 	stream_message_.clear();
 	stream_blocks_.clear();
 	stream_tool_input_.clear();
+	skill_waiting_.clear();
+	slash_name_.clear();
+	slash_args_.clear();
 }
 
 // "[image: shot.png]" lines the composer used to add under the text
@@ -193,6 +205,7 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images)
 		return;
 	}
 	if (title_.empty() && !text.empty()) title_ = one_line(text, 80);
+	note_slash(text);
 	Block& b = push(Block::Kind::User);
 	b.text = std::move(text);
 	b.images = std::move(images);
@@ -240,7 +253,7 @@ bool Conversation::take_files_touched() { return std::exchange(files_touched_, f
 int Conversation::find_tool(std::string_view id) const {
 	if (id.empty()) return -1;
 	for (size_t i = blocks_.size(); i-- > 0;) {
-		if (blocks_[i].kind == Block::Kind::Tool && blocks_[i].tool_id == id) return static_cast<int>(i);
+		if ((blocks_[i].kind == Block::Kind::Tool || blocks_[i].kind == Block::Kind::Skill) && blocks_[i].tool_id == id) return static_cast<int>(i);
 	}
 	return -1;
 }
@@ -306,7 +319,8 @@ bool Conversation::apply(const Json& line) {
 	// a subagent's own messages (Agent / Task tool): its step in the activity, not the main chat
 	if (const Json& parent = line["parent_tool_use_id"]; parent.is_string() && !parent.as_string().empty() &&
 		(type == "assistant" || type == "user" || type == "stream_event")) {
-		return activity_.apply(line);
+		const bool skill = apply_sub_skill(parent.as_string(), line);
+		return activity_.apply(line) || skill;
 	}
 	const bool active = activity_.apply(line);
 	if (type == "system") {
@@ -335,6 +349,15 @@ bool Conversation::apply(const Json& line) {
 	else if (type == "result") apply_result(line);
 	else if (type == "control_request") apply_control_request(line);
 	else if (type == "control_cancel_request") apply_control_cancel(line);
+	else if (type == "attachment") {
+		// a transcript: the tools a skill allows, right after its body
+		const Json& a = line["attachment"];
+		if (a["type"].as_string() != "command_permissions" || blocks_.empty() || blocks_.back().kind != Block::Kind::Skill) return active;
+		Block& b = blocks_.back();
+		b.skill_tools.clear();
+		for (const Json& t : a["allowedTools"].items()) b.skill_tools.push_back(t.as_string());
+		++b.revision;
+	}
 	else if (type == "summary") {
 		Block& b = push(Block::Kind::Notice);
 		b.text = "Summary: " + line["summary"].as_string();
@@ -355,7 +378,14 @@ void Conversation::settle() {
 			b.answer = Block::Answer::Expired;
 			++b.revision;
 		}
+		// a skill whose result never came (the process ended)
+		if (b.kind == Block::Kind::Skill && b.state == Block::State::Running) {
+			b.state = Block::State::Failed;
+			if (b.result.empty()) b.result = "(interrupted)";
+			++b.revision;
+		}
 	}
+	skill_waiting_.clear();
 	activity_.settle();
 	builds_.settle();
 	sync_side_cards();
@@ -407,7 +437,7 @@ void Conversation::apply_stream_event(const Json& event) {
 		if (kind == "text") b = &push(Block::Kind::Text);
 		else if (kind == "thinking") b = &push(Block::Kind::Thinking);
 		else if (kind == "tool_use") {
-			b = &push(Block::Kind::Tool);
+			b = &push(cb["name"].as_string() == kSkillTool ? Block::Kind::Skill : Block::Kind::Tool);
 			b->tool_name = cb["name"].as_string();
 			b->tool_id = cb["id"].as_string();
 		}
@@ -443,16 +473,21 @@ void Conversation::apply_stream_event(const Json& event) {
 
 void Conversation::apply_assistant(const Json& message) {
 	const std::string& id = message["id"].as_string();
+	// Claude answers: a /name typed before is over (its body, if any, came already)
+	slash_name_.clear();
+	slash_args_.clear();
+	skill_waiting_.erase(std::string());
 	for (const Json& item : message["content"].items()) {
 		const std::string& kind = item["type"].as_string();
 		if (kind == "tool_use") {
 			const std::string& tool_id = item["id"].as_string();
 			int at = find_tool(tool_id);
 			if (at < 0) {
-				push(Block::Kind::Tool);
+				push(item["name"].as_string() == kSkillTool ? Block::Kind::Skill : Block::Kind::Tool);
 				at = static_cast<int>(blocks_.size() - 1);
 			}
 			Block& b = blocks_[static_cast<size_t>(at)];
+			if (b.kind == Block::Kind::Skill) b.skill_args = item["input"]["args"].as_string();
 			b.tool_name = item["name"].as_string();
 			b.tool_id = tool_id;
 			b.tool_arg = argument(b.tool_name, item["input"]);
@@ -491,7 +526,10 @@ void Conversation::apply_assistant(const Json& message) {
 void Conversation::apply_user(const Json& line) {
 	const Json& content = line["message"]["content"];
 	if (content.is_string()) {
+		// a skill's body (after a Skill call or a /name), a card's, not a message
+		if (apply_skill_body(line, content.as_string(), {})) return;
 		// a transcript's prompt (the live stream does not echo the user's turn)
+		if (hidden_user_text(content.as_string())) note_slash(content.as_string());
 		if (line["isMeta"].as_bool() || hidden_user_text(content.as_string())) return;
 		add_user(content.as_string());
 		return;
@@ -517,6 +555,8 @@ void Conversation::apply_user(const Json& line) {
 		const std::string& kind = item["type"].as_string();
 		if (kind == "text") {
 			const std::string& text = item["text"].as_string();
+			if (apply_skill_body(line, text, {})) continue;
+			if (hidden_user_text(text)) note_slash(text);
 			if (!line["isMeta"].as_bool() && !hidden_user_text(text)) {
 				// the composer's own "[image: name]" lines (older editors): the pictures stand for them
 				add_user(images.empty() ? text : without_image_lines(text), std::exchange(images, {}));
@@ -527,9 +567,14 @@ void Conversation::apply_user(const Json& line) {
 			Block& b = blocks_[static_cast<size_t>(at)];
 			const bool failed = item["is_error"].as_bool();
 			b.state = failed ? Block::State::Failed : Block::State::Done;
-			b.result = preview(text_of(item["content"]));
-			if (failed) b.collapsed = false; // errors are worth seeing
+			b.result = preview(without_error_tags(text_of(item["content"])));
+			if (failed && b.kind != Block::Kind::Skill) b.collapsed = false; // errors are worth seeing
 			++b.revision;
+			// a skill loaded: its body is the next user message (a forked one ran in a subagent: none)
+			if (b.kind == Block::Kind::Skill) {
+				if (!failed && b.text.empty() && b.result.find("(forked execution") == std::string::npos) skill_waiting_[""] = static_cast<size_t>(at);
+				continue;
+			}
 			// (copies: add_report below grows blocks_, which moves `b`)
 			const std::string tool_name = b.tool_name, tool_id = b.tool_id;
 			if (!failed && is_edit_tool(tool_name)) files_touched_ = true;
@@ -574,7 +619,10 @@ void Conversation::apply_result(const Json& line) {
 		return false;
 	};
 	for (Block& b : blocks_) {
-		if (b.kind == Block::Kind::Tool && b.state == Block::State::Running && !in_background(b.tool_id)) {
+		// a skill a background agent loads goes on after the main turn
+		const bool skill_runs_on = b.kind == Block::Kind::Skill && !b.agent.empty();
+		if ((b.kind == Block::Kind::Tool || (b.kind == Block::Kind::Skill && !skill_runs_on)) && b.state == Block::State::Running &&
+			!in_background(b.tool_id)) {
 			b.state = Block::State::Failed;
 			if (b.result.empty()) b.result = "(interrupted)";
 			++b.revision;
@@ -793,6 +841,12 @@ bool is_edit_tool(std::string_view name) {
 }
 
 std::string tool_argument(std::string_view name, const Json& input) {
+	// a skill: its name ("/name" as the model may write it: without the slash)
+	if (name == kSkillTool) {
+		std::string_view skill = input["skill"].as_string();
+		while (!skill.empty() && (skill.front() == '/' || skill.front() == ' ')) skill.remove_prefix(1);
+		return std::string(skill);
+	}
 	// the plan tools: what changed, in one line ("3/7 · Reviewing M4", "#4 → completed")
 	if (name == "TodoWrite") {
 		size_t done = 0, total = 0;
@@ -1006,6 +1060,7 @@ std::string command_label(std::string_view command, std::string_view cwd) {
 }
 
 std::string tool_label(std::string_view name, const Json& input, std::string_view cwd) {
+	if (name == kSkillTool) return "Using skill " + tool_argument(name, input);
 	if (name == "Bash" || name == "PowerShell") {
 		if (const std::string& d = input["description"].as_string(); !d.empty()) return one_line(d, 120);
 		return command_label(input["command"].as_string(), cwd);
@@ -1069,6 +1124,180 @@ std::string tool_label(std::string_view name, const Json& input, std::string_vie
 		std::replace(shown.begin(), shown.end(), '_', ' ');
 	}
 	return arg.empty() ? shown : shown + " " + below(arg, cwd);
+}
+
+// ---------------------------------------------------------------------------
+//  Skills
+// ---------------------------------------------------------------------------
+
+bool is_skill_body(std::string_view text) { return text.starts_with(kSkillBaseDir); }
+
+std::pair<std::string, std::string> split_skill_body(std::string_view text) {
+	if (!is_skill_body(text)) return { std::string(), std::string(text) };
+	text.remove_prefix(kSkillBaseDir.size());
+	const size_t eol = text.find('\n');
+	std::string_view dir = text.substr(0, eol);
+	while (!dir.empty() && (dir.front() == ' ' || dir.front() == '\t')) dir.remove_prefix(1);
+	while (!dir.empty() && (dir.back() == ' ' || dir.back() == '\r')) dir.remove_suffix(1);
+	std::string_view body = eol == std::string_view::npos ? std::string_view() : text.substr(eol + 1);
+	while (!body.empty() && (body.front() == '\n' || body.front() == '\r')) body.remove_prefix(1);
+	return { std::string(dir), std::string(body) };
+}
+
+bool parse_command_tags(std::string_view text, std::string& name, std::string& args) {
+	auto inner = [&](std::string_view tag) -> std::optional<std::string_view> {
+		const std::string open = "<" + std::string(tag) + ">", close = "</" + std::string(tag) + ">";
+		const size_t a = text.find(open);
+		if (a == std::string_view::npos) return std::nullopt;
+		const size_t from = a + open.size(), z = text.find(close, from);
+		if (z == std::string_view::npos) return std::nullopt;
+		return text.substr(from, z - from);
+	};
+	const auto command = inner("command-name");
+	if (!command) return false;
+	std::string_view n = *command;
+	while (!n.empty() && (n.front() == '/' || n.front() == ' ')) n.remove_prefix(1);
+	while (!n.empty() && n.back() == ' ') n.remove_suffix(1);
+	if (n.empty()) return false;
+	name = std::string(n);
+	const auto a = inner("command-args");
+	args = a ? std::string(*a) : std::string();
+	return true;
+}
+
+// a /name the user typed (the composer's own words, or the tags a transcript keeps): its body
+// may come without a Skill call
+void Conversation::note_slash(std::string_view text) {
+	std::string name, args;
+	if (parse_command_tags(text, name, args)) {
+		slash_name_ = std::move(name);
+		slash_args_ = std::move(args);
+		return;
+	}
+	slash_name_.clear();
+	slash_args_.clear();
+	if (text.size() < 2 || text.front() != '/' || text[1] == '/' || text[1] == ' ') return;
+	const size_t end = text.find_first_of(" \t\n");
+	const std::string_view word = text.substr(1, end == std::string_view::npos ? std::string_view::npos : end - 1);
+	// "/name", "/plugin:name": no path ("/usr/bin")
+	if (word.empty() || word.find('/') != std::string_view::npos) return;
+	slash_name_ = std::string(word);
+	if (end != std::string_view::npos) {
+		std::string_view rest = text.substr(end);
+		while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.front()))) rest.remove_prefix(1);
+		slash_args_ = std::string(rest);
+	}
+}
+
+Block& Conversation::push_skill(const Json& tool_use, const std::string& parent) {
+	Block& b = push(Block::Kind::Skill);
+	b.tool_name = std::string(kSkillTool);
+	b.tool_id = tool_use["id"].as_string();
+	b.tool_arg = tool_argument(kSkillTool, tool_use["input"]);
+	b.label = tool_label(kSkillTool, tool_use["input"]);
+	b.skill_args = tool_use["input"]["args"].as_string();
+	b.input_json = tool_use["input"].dump();
+	if (!parent.empty()) {
+		// a subagent's: who it is (its subagent_type) and the task it was given
+		for (const SideTask& t : activity_.tasks()) {
+			if (t.tool_use_id != parent) continue;
+			b.agent = t.agent_type;
+			b.agent_task = t.description;
+		}
+		if (const int at = find_tool(parent); at >= 0 && b.agent.empty()) {
+			if (const auto input = Json::parse(blocks_[static_cast<size_t>(at)].input_json); input && input->is_object()) {
+				b.agent = (*input)["subagent_type"].as_string();
+				if (b.agent_task.empty()) b.agent_task = (*input)["description"].as_string();
+			}
+		}
+		if (b.agent.empty()) b.agent = "subagent";
+	}
+	return b;
+}
+
+// A user message that is a skill's body: it fills the Skill call it belongs to (the transcript's
+// sourceToolUseID, else the call whose result just came), or a /name the user typed; true when
+// it was one (it is not shown as a message then).
+bool Conversation::apply_skill_body(const Json& line, std::string_view text, const std::string& parent) {
+	const bool meta = line["isMeta"].as_bool() || line["isSynthetic"].as_bool() || !line["sourceToolUseID"].as_string().empty();
+	const bool marked = is_skill_body(text);
+	if (!marked && (!meta || hidden_user_text(text) || text.empty())) return false;
+	int at = -1;
+	if (const std::string& source = line["sourceToolUseID"].as_string(); !source.empty()) {
+		at = find_tool(source);
+		if (at >= 0 && blocks_[static_cast<size_t>(at)].kind != Block::Kind::Skill) return false; // another tool's companion
+	}
+	if (at < 0) {
+		if (const auto it = skill_waiting_.find(parent); it != skill_waiting_.end() && it->second < blocks_.size() &&
+			blocks_[it->second].kind == Block::Kind::Skill && blocks_[it->second].text.empty())
+			at = static_cast<int>(it->second);
+	}
+	auto [dir, body] = split_skill_body(text);
+	if (at < 0) {
+		// the user's /name (main agent only), or a body nothing announced: only with the folder
+		// line, which only a skill's body starts with (a /compact's summary is synthetic too)
+		if (!parent.empty() || !marked) return false;
+		Block& b = push(Block::Kind::Skill);
+		b.tool_name = std::string(kSkillTool);
+		b.tool_arg = slash_name_;
+		if (b.tool_arg.empty()) {
+			const size_t slash = dir.find_last_of("/\\");
+			b.tool_arg = slash == std::string::npos ? dir : dir.substr(slash + 1);
+		}
+		b.label = "Using skill " + b.tool_arg;
+		b.skill_args = slash_args_;
+		b.skill_slash = !slash_name_.empty();
+		b.state = Block::State::Done;
+		b.result = "Loaded by /" + b.tool_arg;
+		slash_name_.clear();
+		slash_args_.clear();
+		at = static_cast<int>(blocks_.size() - 1);
+	}
+	Block& b = blocks_[static_cast<size_t>(at)];
+	b.skill_dir = std::move(dir);
+	b.text = std::move(body);
+	if (b.state == Block::State::Running) b.state = Block::State::Done;
+	++b.revision;
+	skill_waiting_.erase(parent);
+	return true;
+}
+
+// a subagent's line: its Skill calls, their results and bodies, as cards of the main chat (the
+// rest of what it does is its activity)
+bool Conversation::apply_sub_skill(const std::string& parent, const Json& line) {
+	const std::string& type = line["type"].as_string();
+	bool changed = false;
+	if (type == "assistant") {
+		skill_waiting_.erase(parent);
+		for (const Json& item : line["message"]["content"].items()) {
+			if (item["type"].as_string() != "tool_use" || item["name"].as_string() != kSkillTool) continue;
+			if (find_tool(item["id"].as_string()) >= 0) continue;
+			push_skill(item, parent);
+			changed = true;
+		}
+		return changed;
+	}
+	if (type != "user") return false;
+	const Json& content = line["message"]["content"];
+	if (content.is_string()) return apply_skill_body(line, content.as_string(), parent);
+	for (const Json& item : content.items()) {
+		const std::string& kind = item["type"].as_string();
+		if (kind == "text") {
+			changed = apply_skill_body(line, item["text"].as_string(), parent) || changed;
+			continue;
+		}
+		if (kind != "tool_result") continue;
+		const int at = find_tool(item["tool_use_id"].as_string());
+		if (at < 0 || blocks_[static_cast<size_t>(at)].kind != Block::Kind::Skill) continue;
+		Block& b = blocks_[static_cast<size_t>(at)];
+		const bool failed = item["is_error"].as_bool();
+		b.state = failed ? Block::State::Failed : Block::State::Done;
+		b.result = preview(without_error_tags(text_of(item["content"])));
+		++b.revision;
+		if (!failed && b.text.empty() && b.result.find("(forked execution") == std::string::npos) skill_waiting_[parent] = static_cast<size_t>(at);
+		changed = true;
+	}
+	return changed;
 }
 
 bool groupable_tool(const Block& b) {
@@ -1168,6 +1397,10 @@ std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
 			t.first = i + 1;
 			continue;
 		case Block::Kind::Thinking: ++t.thoughts; break;
+		case Block::Kind::Skill:
+			++t.skills;
+			if (b.state == Block::State::Failed) ++t.failed;
+			break;
 		case Block::Kind::Tool:
 			if (!folded_step(b)) break;
 			if (b.tool_id.starts_with("task-")) {
@@ -1191,6 +1424,7 @@ std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
 std::string turn_footer(const TurnInfo& t, const std::vector<Block>& blocks) {
 	std::vector<std::string> parts;
 	if (t.steps) parts.push_back(std::format("\xF0\x9F\x9B\xA0 {} step{}", t.steps, t.steps == 1 ? "" : "s")); // 🛠
+	if (t.skills) parts.push_back(std::format("\xF0\x9F\xA7\xA9 {} skill{}", t.skills, t.skills == 1 ? "" : "s")); // 🧩
 	if (t.failed) parts.push_back(std::format("{} failed", t.failed));
 	if (t.thoughts) parts.push_back("\xF0\x9F\x92\xAD thought"); // 💭
 	if (t.handoffs) parts.push_back(std::format("\xF0\x9F\x93\xA3 {} hand-off{}", t.handoffs, t.handoffs == 1 ? "" : "s")); // 📣

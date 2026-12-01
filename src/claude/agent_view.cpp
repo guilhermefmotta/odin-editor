@@ -14,6 +14,9 @@
 #include "claude/image_preview.hpp"
 #include "claude/mention_picker.hpp"
 #include "claude/subagent_viewer.hpp"
+#include "claude/skill_sheet.hpp"
+#include "claude/skill_use.hpp"
+#include "team/claude_config.hpp"
 #include "core/files.hpp"
 #include "remote/host.hpp"
 #include "remote/remote_ui.hpp"
@@ -344,6 +347,18 @@ void AgentView::build() {
 		if (p.is_relative()) p = session_->cwd() / p;
 		app_.docs().open(p);
 	};
+	// a skill's card: its badge and description (the skills of this machine), its sheet on a click
+	chat_->skill_card = [this](const Block& b) {
+		ChatView::SkillCard card;
+		SkillScope scope = skill_scope(b.tool_arg, b.skill_dir, team::claude_dir(files::home()), Hub::editor_skills_dir());
+		if (const hub::SkillFile* known = find_skill(skill_index(), b.tool_arg, b.skill_dir)) {
+			if (scope.kind.empty() || b.skill_dir.empty()) scope = scope_of(*known);
+			card.description = known->description;
+		}
+		card.scope = scope.label();
+		return card;
+	};
+	chat_->on_open_skill = [this](size_t block) { open_skill(block); };
 	// file names in Claude's text: clickable (claude/chat_view links)
 	update_link_roots();
 	// who answers: the session's teammate (Maestro also for plain Claude)
@@ -3701,6 +3716,53 @@ void AgentView::set_clip_count(size_t n) {
 } // namespace ed::claude
 
 namespace ed::claude {
+
+const std::vector<hub::SkillFile>& AgentView::skill_index() {
+	const double now = Activity::now();
+	if (skill_index_at_ >= 0.0 && now - skill_index_at_ < 15.0) return skill_index_;
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
+	if (!session_->cwd().empty() && std::find(roots.begin(), roots.end(), session_->cwd()) == roots.end()) roots.push_back(session_->cwd());
+	skill_index_ = hub::all_skills(team::claude_dir(files::home()), roots, Hub::editor_skills_dir());
+	skill_index_at_ = now;
+	return skill_index_;
+}
+
+void AgentView::open_skill(size_t block) {
+	const Conversation& c = session_->conversation();
+	if (block >= c.size() || c.blocks()[block].kind != Block::Kind::Skill) return;
+	const Block& b = c.blocks()[block];
+	skill_index_at_ = -1.0; // read again: the sheet shows the files as they are now
+	SkillDetails d = skill_details(b, skill_index(), team::claude_dir(files::home()), Hub::editor_skills_dir());
+	if (!b.agent.empty()) {
+		const team::Teammate* who = app_.team().find(b.agent);
+		d.agent = who ? who->name + " (" + b.agent + ")" : b.agent;
+	}
+	if (!skill_sheet_) skill_sheet_ = std::make_unique<SkillSheet>(app_);
+	skill_sheet_->open(std::move(d));
+}
+
+void AgentView::open_first_skill() {
+	const Conversation& c = session_->conversation();
+	for (size_t i = 0; i < c.size(); ++i) {
+		if (c.blocks()[i].kind != Block::Kind::Skill) continue;
+		open_skill(i);
+		if (skill_sheet_) std::fprintf(stderr, "%s", skill_sheet_->test_dump().c_str());
+		return;
+	}
+}
+
+void AgentView::test_find(const std::string& text) {
+	for (int i = 0; i < chat_->find_line_count(); ++i) {
+		const size_t at = chat_->find_line(i).find(text);
+		if (at == std::string_view::npos) continue;
+		chat_->find_select({ i, static_cast<int>(at) }, { i, static_cast<int>(at + text.size()) });
+		chat_->set_find_highlights({ FindMatch{ i, static_cast<int>(at), static_cast<int>(text.size()) } });
+		std::fprintf(stderr, "chatfind: \"%s\" at line %d\n", text.c_str(), i);
+		return;
+	}
+	std::fprintf(stderr, "chatfind: \"%s\" not found\n", text.c_str());
+}
 
 void AgentView::open_first_agent() {
 	for (const SideTask& t : session_->conversation().activity().tasks()) {

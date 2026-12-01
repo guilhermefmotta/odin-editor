@@ -107,6 +107,8 @@ std::string step_of(std::string_view tool, std::string_view arg) {
 	if (tool == "WebSearch") return with("Searching the web:");
 	if (tool == "TodoWrite") return "Updating the plan";
 	if (is_agent_tool(tool)) return with("Starting an agent:");
+	// a skill (claude/agent_protocol: kSkillTool): its name, while Claude Code loads it
+	if (tool == "Skill") return a.empty() ? std::string("Loading a skill\xE2\x80\xA6") : std::format("Loading skill {}\xE2\x80\xA6", a);
 	if (tool.starts_with("mcp__")) {
 		const size_t at = tool.rfind("__");
 		return with(std::format("Using {}", tool.substr(at + 2)));

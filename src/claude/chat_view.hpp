@@ -79,6 +79,14 @@ public:
 	std::function<void(size_t block, std::vector<std::pair<std::string, std::string>> answers)> on_answer_questions;
 	// a file path in a tool card was clicked
 	std::function<void(const std::string& path)> on_open_path;
+	// a skill's card (Block::Kind::Skill): where it comes from (its badge: "user", "plugin x"...)
+	// and its one-line description; unset: the badge from its name and folder only
+	struct SkillCard {
+		std::string scope, description;
+	};
+	std::function<SkillCard(const Block& block)> skill_card;
+	// a skill's card clicked: its sheet (unset: the card opens in place)
+	std::function<void(size_t block)> on_open_skill;
 	// a picture of a user message clicked: shown whole
 	std::function<void(const BlockImageRef& image)> on_open_image;
 	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;
@@ -220,6 +228,8 @@ private:
 		std::vector<Choice> choices;
 		bool avatar = false;              // the first answer of a turn: the speaker's mascot and name
 		bool own_who = false;             // a teammate's report: its own speaker below
+		std::string skill_scope, skill_desc; // a skill's card: its badge and description
+		float head_h = 0.0f;                 // a skill's card: its header (the body opens under it)
 		Speaker who;
 		std::vector<Line> lines;
 		// file references found in the source (kept across re-layouts of the same revision)
@@ -237,7 +247,7 @@ private:
 		float est_width = -1.0f;
 		bool est_collapsed = false;
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask, OpenSkill };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
