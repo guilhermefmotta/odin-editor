@@ -30,10 +30,143 @@ CONTAINERS = [
      "Status": "Up 2 hours", "RunningFor": "2 hours ago", "Ports": "6379/tcp", "Labels": ""},
 ]
 
+# Dev Containers (phase 4): with FAKE_DOCKER_ROOT set, `run` / `build` / `start` / `stop` / `rm` /
+# `ps --filter label=…` / `compose … up / down / stop` / `exec` keep their containers in
+# $FAKE_DOCKER_ROOT/containers.json. A "container" is a folder, $FAKE_DOCKER_ROOT/<name>/home its
+# HOME: `exec -i <c> sh -c <script>` runs the script there (the editor's bootstrap installs and
+# starts its server as in a real one); the workspace bind mount is the same path (the tests name
+# the folder itself as workspaceFolder). No daemon, no image, no isolation.
+ROOT = os.environ.get("FAKE_DOCKER_ROOT")
+STATE = os.path.join(ROOT, "containers.json") if ROOT else None
+
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save(state):
+    with open(STATE, "w") as f:
+        json.dump(state, f)
+
+
+def option_values(argv, names):
+    out, i = [], 0
+    while i < len(argv):
+        if argv[i] in names and i + 1 < len(argv):
+            out.append(argv[i + 1])
+            i += 2
+        else:
+            i += 1
+    return out
+
+
+def labels_match(c, filters):
+    for f in filters:
+        if f.startswith("label="):
+            k, _, v = f[6:].partition("=")
+            if c["labels"].get(k) != v:
+                return False
+    return True
+
+
+def exec_in(state, argv):
+    # exec [-i] [-t] [-u user] [-w dir] [-e K=V]... <container> argv...
+    i, env, workdir, user = 1, {}, None, None
+    while i < len(argv) and argv[i].startswith("-"):
+        if argv[i] in ("-u", "--user"):
+            user = argv[i + 1]; i += 2
+        elif argv[i] in ("-w", "--workdir"):
+            workdir = argv[i + 1]; i += 2
+        elif argv[i] in ("-e", "--env"):
+            k, _, v = argv[i + 1].partition("="); env[k] = v; i += 2
+        else:
+            i += 1
+    name, command = argv[i], argv[i + 1:]
+    c = state.get(name) or next((c for c in state.values() if c["id"] == name), None)
+    if not c:
+        print("Error response from daemon: No such container: " + name, file=sys.stderr)
+        sys.exit(1)
+    if c["state"] != "running":
+        print("Error response from daemon: container %s is not running" % name, file=sys.stderr)
+        sys.exit(1)
+    home = os.path.join(ROOT, c["name"], "home")
+    os.makedirs(home, exist_ok=True)
+    full = dict(os.environ)
+    full.update(c.get("env", {}))
+    full.update(env)
+    full["HOME"] = home
+    full["FAKE_CONTAINER"] = c["name"]
+    if user:
+        full["USER"] = user
+    for k in ("CUSTOM_EDITOR_IPC", "CUSTOM_EDITOR_SESSION"):
+        full.pop(k, None)
+    os.chdir(workdir if workdir and os.path.isdir(workdir) else home)
+    if not command:
+        sys.exit(0)
+    os.execvpe(command[0], command, full)
+
+
 args = sys.argv[1:]
 if not args:
     sys.exit(0)
 cmd = args[0]
+if ROOT and cmd in ("run", "build", "start", "stop", "rm", "exec") or (ROOT and cmd == "ps" and "--filter" in args) or (ROOT and cmd == "compose"):
+    state = load()
+    if cmd == "build":
+        print("Successfully tagged " + option_values(args, ("-t",))[0])
+    elif cmd == "run":
+        name = option_values(args, ("--name",))[0]
+        labels = dict(l.partition("=")[::2] for l in option_values(args, ("--label",)))
+        env = dict(e.partition("=")[::2] for e in option_values(args, ("-e",)))
+        cid = ("%012x" % (abs(hash(name)) % (16 ** 12)))
+        state[name] = {"id": cid, "name": name, "state": "running", "labels": labels, "env": env,
+                       "mounts": option_values(args, ("--mount",))}
+        save(state)
+        print(cid + "0" * 52)
+    elif cmd in ("start", "stop", "rm"):
+        name = args[-1]
+        if name in state:
+            if cmd == "rm":
+                del state[name]
+            else:
+                state[name]["state"] = "running" if cmd == "start" else "exited"
+            save(state)
+        print(name)
+    elif cmd == "ps":
+        filters = option_values(args, ("--filter",))
+        for c in state.values():
+            if labels_match(c, filters):
+                print("%s\t%s\t%s" % (c["id"], c["name"], c["state"]))
+    elif cmd == "compose":
+        project = option_values(args, ("-p",))[0]
+        verb = next((a for a in args[1:] if a in ("up", "down", "stop")), "")
+        services = []
+        for f in option_values(args, ("-f",)):
+            in_services = False
+            for line in open(f):
+                if line.startswith("services:"):
+                    in_services = True
+                elif in_services and line[:2] == "  " and line[2:3] not in (" ", "#") and line.strip().endswith(":"):
+                    services.append(line.strip()[:-1])
+                elif line.strip() and not line.startswith(" "):
+                    in_services = False
+        for svc in services:
+            name = "%s-%s-1" % (project, svc)
+            if verb == "up":
+                state[name] = {"id": "%012x" % (abs(hash(name)) % (16 ** 12)), "name": name, "state": "running",
+                               "labels": {"com.docker.compose.project": project, "com.docker.compose.service": svc}, "env": {}}
+            elif verb == "down":
+                state.pop(name, None)
+            elif verb == "stop" and name in state:
+                state[name]["state"] = "exited"
+        save(state)
+    elif cmd == "exec":
+        exec_in(state, args)
+    sys.exit(0)
 if cmd == "ps":
     for c in CONTAINERS:
         print(json.dumps(c))

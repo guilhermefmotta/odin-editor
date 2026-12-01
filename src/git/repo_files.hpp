@@ -96,11 +96,11 @@ inline std::string config_value(const fs::path& config, std::string_view section
 	return {};
 }
 
-// a remote workspace's URI (ssh://, wsl://, docs/remote.md): nothing of it is on this disk; git
+// a remote workspace's URI (ssh://, wsl://, ctr://, docs/remote.md): nothing of it is on this disk; git
 // runs there (through the routing of Process), never libgit2 / std::filesystem here
 inline bool is_remote(const fs::path& p) {
 	const std::string s = p.generic_string();
-	return s.rfind("ssh:/", 0) == 0 || s.rfind("wsl:/", 0) == 0;
+	return s.rfind("ssh:/", 0) == 0 || s.rfind("wsl:/", 0) == 0 || s.rfind("ctr:/", 0) == 0;
 }
 
 } // namespace detail

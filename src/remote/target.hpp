@@ -1,7 +1,9 @@
 // Where a workspace's files live (docs/remote.md, "Targets"): this computer, a host over SSH, a
-// WSL distribution. Remote paths travel through the editor as URIs, "ssh://alice@example.com:2222/
-// home/alice/acme/main.c", "wsl://Ubuntu/home/alice/acme"; these functions are the only ones
-// that take them apart. Pure code: no Raven, no I/O but the files they are asked to read.
+// WSL distribution, a Dev Container (of this computer's docker or a host's). Remote paths travel
+// through the editor as URIs, "ssh://alice@example.com:2222/home/alice/acme/main.c",
+// "wsl://Ubuntu/home/alice/acme", "ctr://acme-dev-app/workspaces/acme",
+// "ctr://acme-dev-app@acme-dev/workspaces/acme" (a container of the docker of SSH host acme-dev);
+// these functions are the only ones that take them apart. Pure code: no Raven, no I/O but the files they are asked to read.
 #pragma once
 
 #include "core/json.hpp"
@@ -18,29 +20,35 @@ namespace ed::remote {
 namespace fs = std::filesystem;
 
 struct Target {
-	enum class Kind { Local, Ssh, Wsl };
+	enum class Kind { Local, Ssh, Wsl, Container };
 	Kind kind = Kind::Local;
-	std::string host;   // ssh: a ~/.ssh/config alias or a host name
+	std::string host;   // ssh: a ~/.ssh/config alias or a host name; container: the docker's SSH host ("" this computer)
 	std::string user;   // ssh: optional
 	int port = 0;       // ssh: 0 = the default (or the config's)
 	std::string distro; // wsl
+	std::string container; // container: its name (or id)
 
 	bool local() const { return kind == Kind::Local; }
-	// "ssh://alice@example.com:2222", "wsl://Ubuntu"; "" for Local
+	// "ssh://alice@example.com:2222", "wsl://Ubuntu", "ctr://acme-app", "ctr://acme-app@acme-dev"; "" for Local
 	std::string key() const;
-	// "SSH: acme-dev", "WSL: Ubuntu", "Local"
+	// "SSH: acme-dev", "WSL: Ubuntu", "Container: acme-app", "Container: acme-app on acme-dev", "Local"
 	std::string label() const;
+	// a short badge of the kind: "SSH", "WSL", "Container", "Local"
+	std::string badge() const;
 	// what ssh connects to: "alice@example.com" (the port goes in -p)
 	std::string ssh_destination() const;
+	// a container's docker host: the SSH target it runs on, or Local
+	Target docker_host() const;
 	bool operator==(const Target& other) const { return key() == other.key(); }
 
-	// "alice@example.com:2222", "acme-dev", "ssh://acme-dev", "wsl://Ubuntu"; nullopt when unreadable
+	// "alice@example.com:2222", "acme-dev", "ssh://acme-dev", "wsl://Ubuntu", "ctr://acme-app[@acme-dev]";
+	// nullopt when unreadable
 	static std::optional<Target> parse(std::string_view text);
 };
 
 // ---- URIs -------------------------------------------------------------------------------------
 
-// "ssh://..." or "wsl://..." (also the "ssh:/host/..." lexically_normal() makes of one)
+// "ssh://...", "wsl://..." or "ctr://..." (also the "ssh:/host/..." lexically_normal() makes of one)
 bool is_uri(std::string_view path);
 // a path of the editor (fs::path) that is a URI
 bool is_remote_path(const fs::path& path);

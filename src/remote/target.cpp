@@ -33,7 +33,16 @@ bool safe_word(std::string_view s) {
 	});
 }
 
-constexpr std::string_view kSsh = "ssh:", kWsl = "wsl:";
+constexpr std::string_view kSsh = "ssh:", kWsl = "wsl:", kCtr = "ctr:";
+
+// the authority of an SSH target, as in its key ("alice@example.com:2222", "[::1]:22")
+std::string ssh_authority(const Target& t) {
+	std::string k;
+	if (!t.user.empty()) k += t.user + "@";
+	k += t.host.find(':') != std::string::npos ? "[" + t.host + "]" : t.host;
+	if (t.port > 0) k += ":" + std::to_string(t.port);
+	return k;
+}
 
 } // namespace
 
@@ -41,15 +50,30 @@ std::string Target::key() const {
 	switch (kind) {
 	case Kind::Local: return {};
 	case Kind::Wsl: return "wsl://" + distro;
-	case Kind::Ssh: {
-		std::string k = "ssh://";
-		if (!user.empty()) k += user + "@";
-		k += host.find(':') != std::string::npos ? "[" + host + "]" : host;
-		if (port > 0) k += ":" + std::to_string(port);
-		return k;
-	}
+	case Kind::Ssh: return "ssh://" + ssh_authority(*this);
+	case Kind::Container: return "ctr://" + container + (host.empty() ? std::string() : "@" + ssh_authority(*this));
 	}
 	return {};
+}
+
+std::string Target::badge() const {
+	switch (kind) {
+	case Kind::Local: return "Local";
+	case Kind::Ssh: return "SSH";
+	case Kind::Wsl: return "WSL";
+	case Kind::Container: return "Container";
+	}
+	return {};
+}
+
+Target Target::docker_host() const {
+	Target t;
+	if (kind != Kind::Container || host.empty()) return t;
+	t.kind = Kind::Ssh;
+	t.host = host;
+	t.user = user;
+	t.port = port;
+	return t;
 }
 
 std::string Target::label() const {
@@ -63,6 +87,7 @@ std::string Target::label() const {
 		if (port > 0) l += ":" + std::to_string(port);
 		return l;
 	}
+	case Kind::Container: return "Container: " + container + (host.empty() ? std::string() : " on " + host);
 	}
 	return {};
 }
@@ -81,6 +106,23 @@ std::optional<Target> Target::parse(std::string_view text) {
 		if (!safe_word(d)) return std::nullopt;
 		t.kind = Kind::Wsl;
 		t.distro = std::string(d);
+		return t;
+	}
+	if (text.size() > 4 && iequals(text.substr(0, 4), kCtr)) {
+		// ctr://<container>[@<ssh authority>]
+		std::string_view a = text.substr(4);
+		while (!a.empty() && a.front() == '/') a.remove_prefix(1);
+		a = a.substr(0, a.find('/'));
+		const size_t at = a.find('@');
+		const std::string_view name = a.substr(0, at);
+		if (!safe_word(name) || name.find(':') != std::string_view::npos) return std::nullopt;
+		if (at != std::string_view::npos) {
+			std::optional<Target> via = parse(a.substr(at + 1));
+			if (!via || via->kind != Kind::Ssh) return std::nullopt;
+			t = *via;
+		}
+		t.kind = Kind::Container;
+		t.container = std::string(name);
 		return t;
 	}
 	if (text.size() > 4 && iequals(text.substr(0, 4), kSsh)) {
@@ -134,7 +176,7 @@ std::optional<Target> Target::parse(std::string_view text) {
 bool is_uri(std::string_view path) {
 	if (path.size() < 5) return false;
 	const std::string_view scheme = path.substr(0, 4);
-	return (iequals(scheme, kSsh) || iequals(scheme, kWsl)) && (path[4] == '/' || path[4] == '\\');
+	return (iequals(scheme, kSsh) || iequals(scheme, kWsl) || iequals(scheme, kCtr)) && (path[4] == '/' || path[4] == '\\');
 }
 
 bool is_remote_path(const fs::path& path) {

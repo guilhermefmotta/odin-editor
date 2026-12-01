@@ -19,8 +19,10 @@ namespace {
 bool remote_uri(const fs::path& path) {
 	const std::string p = path.generic_string();
 	if (p.size() < 5 || p[4] != '/') return false;
-	return (p[0] == 's' || p[0] == 'S') && (p[1] == 's' || p[1] == 'S') && (p[2] == 'h' || p[2] == 'H') && p[3] == ':' ? true
-		: (p[0] == 'w' || p[0] == 'W') && (p[1] == 's' || p[1] == 'S') && (p[2] == 'l' || p[2] == 'L') && p[3] == ':';
+	if (p[3] != ':') return false;
+	std::string scheme = p.substr(0, 3);
+	for (char& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return scheme == "ssh" || scheme == "wsl" || scheme == "ctr"; // remote targets (docs/remote.md)
 }
 } // namespace
 
@@ -78,7 +80,7 @@ std::string remote_base(std::string_view path) {
 	if (!remote_uri(fs::path(std::string(path)))) return {};
 	std::string p(path);
 	std::replace(p.begin(), p.end(), '\\', '/');
-	size_t authority = 4; // after "ssh:" / "wsl:"
+	size_t authority = 4; // after "ssh:" / "wsl:" / "ctr:"
 	while (authority < p.size() && p[authority] == '/') ++authority;
 	const size_t slash = p.find('/', authority);
 	return p.substr(0, 4) + "//" + p.substr(authority, slash == std::string::npos ? std::string::npos : slash - authority);

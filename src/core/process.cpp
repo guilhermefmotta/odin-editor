@@ -65,7 +65,7 @@ bool is_remote_cwd(const fs::path& cwd) {
 	if (p.size() < 5 || (p[4] != '/' && p[4] != '\\')) return false;
 	std::string scheme = p.substr(0, 4);
 	for (char& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	return scheme == "ssh:" || scheme == "wsl:";
+	return scheme == "ssh:" || scheme == "wsl:" || scheme == "ctr:";
 }
 
 #ifdef _WIN32
