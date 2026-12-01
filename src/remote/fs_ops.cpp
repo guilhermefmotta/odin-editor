@@ -3,6 +3,8 @@
 #include "core/files.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cctype>
 #include <chrono>
 #include <filesystem>

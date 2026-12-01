@@ -55,7 +55,7 @@ private:
 };
 
 // a path below root whose folders include a skipped one (the root's own parts do not count)
-bool in_skipped(std::string_view root, std::string_view path, const std::function<bool(std::string_view)>& skip) {
+[[maybe_unused]] bool in_skipped(std::string_view root, std::string_view path, const std::function<bool(std::string_view)>& skip) {
 	if (!skip || path.size() <= root.size()) return false;
 	std::string_view rel = path.substr(root.size());
 	while (!rel.empty() && rel.front() == '/') rel.remove_prefix(1);
@@ -69,7 +69,7 @@ bool in_skipped(std::string_view root, std::string_view path, const std::functio
 	return false;
 }
 
-bool direct_child(std::string_view root, std::string_view path) {
+[[maybe_unused]] bool direct_child(std::string_view root, std::string_view path) {
 	if (path.size() <= root.size() + 1) return path.size() == root.size();
 	std::string_view rel = path.substr(root.size() + 1);
 	return rel.find('/') == std::string_view::npos;
