@@ -78,7 +78,21 @@ std::vector<AiHunk> read_hunks(const Json& patch) {
 
 } // namespace
 
-AiFile& AiChangeLog::file(const std::string& path) {
+namespace {
+// "ssh://acme-dev" of a remote transcript's path (also its "ssh:/acme-dev/..." spelling); "" locally
+std::string uri_base(const std::string& generic) {
+	const size_t colon = generic.find(":/");
+	if (colon == std::string::npos || colon < 3 || generic.find('/') < colon) return {};
+	size_t authority = colon + 2;
+	if (authority < generic.size() && generic[authority] == '/') ++authority;
+	const size_t slash = generic.find('/', authority);
+	return generic.substr(0, colon) + "://" + generic.substr(authority, slash == std::string::npos ? std::string::npos : slash - authority);
+}
+} // namespace
+
+AiFile& AiChangeLog::file(const std::string& host_path) {
+	// a remote session's paths are its host's: the editor's are URIs of the target
+	const std::string path = !uri_base_.empty() && host_path.starts_with("/") ? uri_base_ + host_path : host_path;
 	if (const auto it = index_.find(path); it != index_.end()) return files_[it->second];
 	index_.emplace(path, files_.size());
 	files_.push_back(AiFile{});
@@ -199,18 +213,29 @@ void AiChangeLog::apply_result(const Json& line, const Json& result, const std::
 
 bool AiChangeLog::read_file(const fs::path& jsonl) {
 	const std::string key = files::generic(jsonl);
-	std::error_code error;
-	const uintmax_t size = fs::file_size(jsonl, error);
-	if (error) return false;
+	std::string text;
 	uintmax_t& offset = offsets_[key];
-	if (size < offset) offset = 0; // rewritten: read again (steps already seen are kept)
-	if (size == offset) return false;
-	std::ifstream in(jsonl, std::ios::binary);
-	if (!in) return false;
-	in.seekg(static_cast<std::streamoff>(offset));
-	std::string text(static_cast<size_t>(size - offset), '\0');
-	in.read(text.data(), static_cast<std::streamsize>(text.size()));
-	text.resize(static_cast<size_t>(in.gcount()));
+	if (files::is_remote(jsonl)) {
+		// a session on a remote (docs/remote.md): its transcript read there (worker thread)
+		uri_base_ = uri_base(key);
+		std::string all;
+		if (!files::read(jsonl, all)) return false;
+		if (all.size() < offset) offset = 0;
+		if (all.size() == offset) return false;
+		text = all.substr(static_cast<size_t>(offset));
+	} else {
+		std::error_code error;
+		const uintmax_t size = fs::file_size(jsonl, error);
+		if (error) return false;
+		if (size < offset) offset = 0; // rewritten: read again (steps already seen are kept)
+		if (size == offset) return false;
+		std::ifstream in(jsonl, std::ios::binary);
+		if (!in) return false;
+		in.seekg(static_cast<std::streamoff>(offset));
+		text.assign(static_cast<size_t>(size - offset), '\0');
+		in.read(text.data(), static_cast<std::streamsize>(text.size()));
+		text.resize(static_cast<size_t>(in.gcount()));
+	}
 	offset += text.size();
 	std::string& partial = partial_[key];
 	text.insert(0, partial);
@@ -233,7 +258,13 @@ bool AiChangeLog::read_session(const fs::path& jsonl) {
 	// subagents (Task, forks) edit files too: <id>/subagents/agent-*.jsonl
 	const fs::path dir = jsonl.parent_path() / jsonl.stem() / "subagents";
 	std::error_code error;
-	if (fs::is_directory(dir, error)) {
+	if (files::is_remote(dir)) {
+		std::vector<std::string> names = files::names(dir);
+		std::sort(names.begin(), names.end());
+		for (const std::string& n : names) {
+			if (n.ends_with(".jsonl")) changed = read_file(dir / n) || changed;
+		}
+	} else if (fs::is_directory(dir, error)) {
 		std::vector<fs::path> list;
 		for (const auto& entry : fs::directory_iterator(dir, error)) {
 			if (entry.path().extension() == ".jsonl") list.push_back(entry.path());

@@ -70,7 +70,7 @@ public:
 
 private:
 	void apply_result(const Json& line, const Json& result, const std::string& tool_id);
-	AiFile& file(const std::string& path);
+	AiFile& file(const std::string& host_path);
 
 	struct Pending {
 		std::string name, path;
@@ -84,6 +84,7 @@ private:
 	std::vector<std::string> command_dirs_;
 	std::vector<std::string> printed_paths_;
 	uint64_t sequence_ = 0; // lines without a timestamp (the live stream) keep their order
+	std::string uri_base_;  // a remote transcript's "ssh://host": its paths become URIs
 };
 
 struct AiBaseline {

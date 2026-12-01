@@ -2490,7 +2490,8 @@ namespace {
 
 std::optional<std::string> read_disk(const fs::path& path) {
 	std::error_code error;
-	if (!fs::is_regular_file(files::os_path(path), error)) return std::nullopt; // long Windows paths too
+	// a remote file: read there (worker threads; a read that fails is a file that is not there)
+	if (!files::is_remote(path) && !fs::is_regular_file(files::os_path(path), error)) return std::nullopt; // long Windows paths too
 	std::string text;
 	if (!files::read(path, text)) return std::nullopt;
 	return text;
@@ -2514,14 +2515,26 @@ std::string baseline_diff(const std::string& key, const std::string& path, const
 	bool numstat_only, int* added = nullptr, int* removed = nullptr) {
 	const fs::path before = ai_temp_file(key, path);
 	if (!base.absent) files::write(before, base.text);
+	// a remote file: its content now in a local copy, both sides compared here
+	fs::path now_copy;
+	std::string after = path;
+	if (exists && files::is_remote(fs::path(path))) {
+		std::string now;
+		if (files::read(fs::path(path), now)) {
+			now_copy = ai_temp_file(key, path + "\nnow");
+			files::write(now_copy, now);
+			after = files::generic(now_copy);
+		}
+	}
 	std::vector<std::string> argv = { "git", "diff", "--no-index", "--no-color" };
 	if (numstat_only) argv.push_back("--numstat");
 	argv.push_back("--");
 	argv.push_back(base.absent ? std::string("/dev/null") : files::generic(before));
-	argv.push_back(exists ? path : std::string("/dev/null"));
+	argv.push_back(exists ? after : std::string("/dev/null"));
 	const ProcessResult r = Process::run(argv, fs::temp_directory_path());
 	std::error_code error;
 	fs::remove(before, error);
+	if (!now_copy.empty()) fs::remove(now_copy, error);
 	if (numstat_only) {
 		if (added) *added = std::atoi(r.out.c_str());
 		if (removed) {

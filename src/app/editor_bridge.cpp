@@ -11,6 +11,7 @@
 #include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
+#include "remote/host.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -55,13 +56,75 @@ fs::path tool_path(const Json& params, const char* key) {
 	if (p.empty()) return {};
 	if (p.size() > 1 && p[0] == '~' && (p[1] == '/' || p[1] == '\\')) p = files::generic(files::home()) + p.substr(1);
 	fs::path path(p);
+	if (files::is_remote(path)) return fs::path(files::remote_canonical(files::generic(path))); // a remote session's file: one spelling
 	if (path.is_relative() && params["cwd"].is_string()) path = fs::path(params["cwd"].as_string()) / path;
+	if (files::is_remote(path)) return fs::path(files::remote_canonical(files::generic(path)));
 	return path.lexically_normal();
+}
+
+// A tool call from a remote (its MCP server, through the remote server's bridge): its paths are that
+// host's; the editor's are URIs of the target
+Json remote_params(const remote::Target& target, const std::string& home, Json params) {
+	auto map = [&](const Json& v) -> Json {
+		if (!v.is_string()) return v;
+		std::string p = v.as_string();
+		if (p.size() > 1 && p[0] == '~' && p[1] == '/' && !home.empty()) p = home + p.substr(1);
+		if (p.starts_with("/")) return Json(remote::join(target, p));
+		return v;
+	};
+	for (const char* key : { "cwd", "path", "place" }) {
+		if (params.has(key)) params.set(key, map(params[key]));
+	}
+	if (params["files"].is_array()) {
+		Json files_json = Json::array();
+		for (const Json& f : params["files"].items()) {
+			if (f.is_object() && f.has("path")) {
+				Json copy = f;
+				copy.set("path", map(f["path"]));
+				files_json.push(std::move(copy));
+			} else {
+				files_json.push(map(f));
+			}
+		}
+		params.set("files", std::move(files_json));
+	}
+	return params;
+}
+
+// what a remote may ask: the MCP tools (not the local daemon's inbox / routine methods)
+bool remote_allowed(const std::string& method) {
+	static const char* const tools[] = { "ping", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place",
+		"set_status", "ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads",
+		"run_start", "run_stop", "run_restart", "remember", "save_clip" };
+	for (const char* t : tools)
+		if (method == t) return true;
+	return false;
 }
 
 } // namespace
 
 void EditorBridge::init() {
+	// the MCP server of a Claude running on a remote reaches this editor over the connection
+	{
+		std::weak_ptr<bool> alive = alive_;
+		remote::set_ipc_handler([this, alive](const remote::Target& target, const Json& request, std::function<void(Json)> reply) {
+			const std::string method = request["method"].as_string();
+			if (!remote_allowed(method)) {
+				reply(Json::object({ { "error", "not available from a remote: " + method } }));
+				return;
+			}
+			const std::shared_ptr<remote::Host> host = remote::host_by_key(target.key());
+			const Json params = remote_params(target, host ? host->home() : std::string(), request["params"].is_object() ? request["params"] : Json::object());
+			post_ui([this, alive, method, params, reply = std::move(reply)] {
+				const auto a = alive.lock();
+				if (!a || !*a) {
+					reply(Json::object({ { "error", "the editor is closing" } }));
+					return;
+				}
+				dispatch(method, params, reply);
+			});
+		});
+	}
 	endpoint_ = ipc::endpoint_for_this_process();
 	std::weak_ptr<bool> alive = alive_;
 	std::string error;
@@ -94,6 +157,7 @@ void EditorBridge::init() {
 
 void EditorBridge::shutdown() {
 	*alive_ = false;
+	remote::set_ipc_handler({});
 	// questions still open: Claude gets an answer rather than waiting forever
 	for (Question& q : questions_) q.reply(Json::object({ { "result", text("The editor closed before an answer.", true) } }));
 	questions_.clear();
