@@ -659,6 +659,12 @@ fs::path normalize_tool_path(std::string_view path, const fs::path& cwd, const f
 #else
 	// a Windows path written by a session on another machine keeps its letters; '\' is no separator here
 #endif
+	// a session on a remote (docs/remote.md): its tools print that host's paths; the editor's are URIs
+	if (files::is_remote(fs::path(p))) return fs::path(files::remote_canonical(p));
+	if (const std::string base = files::remote_base(files::generic(cwd)); !base.empty()) {
+		if (p.starts_with("/")) return fs::path(files::remote_canonical(base + p));
+		if (!p.starts_with("~")) return fs::path(files::remote_canonical(files::generic(cwd) + "/" + p));
+	}
 	fs::path out;
 	if (p == "~") out = home;
 	else if (p.starts_with("~/") || p.starts_with("~\\")) out = home / fs::path(p.substr(2));
@@ -988,6 +994,23 @@ bool place_rule(const std::string& dir, const std::string& home, const PlaceFact
 fs::path place_of_dir(const fs::path& dir, const fs::path& home) {
 	std::error_code error;
 	fs::path d = dir;
+	// a remote folder (docs/remote.md): no local look; git there (a file's folder when it is a file)
+	if (files::is_remote(dir)) {
+		ProcessResult top = Process::run({ "git", "rev-parse", "--show-toplevel" }, dir);
+		if (!top.started) top = Process::run({ "git", "rev-parse", "--show-toplevel" }, dir.parent_path());
+		if (!top.started || top.exit_code != 0) return {};
+		std::string toplevel = top.out;
+		while (!toplevel.empty() && (toplevel.back() == '\n' || toplevel.back() == '\r')) toplevel.pop_back();
+		if (toplevel.empty()) return {};
+		const fs::path root(toplevel);
+		PlaceFacts facts;
+		facts.toplevel = toplevel;
+		for (const std::string& n : files::names(root)) facts.has_git_entry = facts.has_git_entry || n == ".git" || n == ".git/";
+		facts.work_tree = true;
+		const ProcessResult head = Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD^{commit}" }, root);
+		facts.has_commits = head.started && head.exit_code == 0;
+		return place_rule(files::generic(root), files::generic(home), facts) ? root : fs::path();
+	}
 	while (!d.empty() && !fs::is_directory(d, error)) {
 		if (d == d.parent_path()) return {};
 		d = d.parent_path();
@@ -1031,6 +1054,11 @@ fs::path place_of_dir(const fs::path& dir, const fs::path& home) {
 
 bool has_own_git(const fs::path& dir) {
 	std::error_code error;
+	if (files::is_remote(dir)) { // its host's listing (worker threads)
+		for (const std::string& n : files::names(dir))
+			if (n == ".git" || n == ".git/") return true;
+		return false;
+	}
 	return !dir.empty() && fs::exists(dir / ".git", error);
 }
 

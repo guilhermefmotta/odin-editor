@@ -23,6 +23,10 @@ namespace ed {
 
 namespace fs = std::filesystem;
 
+namespace remote {
+class Host;
+}
+
 class GitStudio;
 class DiffView;
 class ConflictView;
@@ -118,6 +122,10 @@ private:
 	fs::path git_dir_;
 	std::unique_ptr<FileWatcher> watcher_;
 	fs::path watched_;
+	// a remote repository's git folder, watched by its server
+	std::shared_ptr<remote::Host> remote_watch_host_;
+	uint64_t remote_watch_ = 0;
+	void stop_remote_watch();
 	Timer watch_timer_;
 	std::string toasted_; // the operation a toast was shown for
 	bool resolve_after_refresh_ = false;

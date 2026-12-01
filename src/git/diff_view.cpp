@@ -6,6 +6,7 @@
 #include "core/command_registry.hpp"
 #include "app/layout.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -537,7 +538,7 @@ void DiffView::open_row(Tab& tab, int row, bool other_pane) {
 		return;
 	}
 	std::error_code error;
-	if (!fs::exists(file, error)) {
+	if (!is_remote_cwd(file) && !fs::exists(file, error)) { // a remote one: the editor opens it or says so
 		app_.status("{} is not there any more.", files::generic(file));
 		return;
 	}

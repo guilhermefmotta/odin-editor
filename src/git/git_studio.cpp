@@ -366,7 +366,13 @@ void GitStudio::update() {
 		std::vector<std::string> dirs;
 		for (const auto& e : st.entries) {
 			std::error_code ec;
-			if (e.untracked() && !e.path.empty() && fs::is_directory(git_.absolute(e.path), ec)) dirs.push_back(e.path + "/");
+			if (!e.untracked() || e.path.empty()) continue;
+			// a remote repository: git names an untracked folder with its '/' (no local look)
+			if (is_remote_cwd(git_.repo_root())) {
+				if (e.path.back() == '/') dirs.push_back(e.path);
+			} else if (fs::is_directory(git_.absolute(e.path), ec)) {
+				dirs.push_back(e.path + "/");
+			}
 		}
 		if (!dirs.empty() && untracked_for_ != sig) {
 			if (untracked_reading_) return;
