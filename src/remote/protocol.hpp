@@ -17,7 +17,9 @@
 
 namespace ed::remote {
 
-constexpr int kProtocolVersion = 2; // 2: proc/exec output in progress bodies, proc/stderr, ipc/call (phase 2)
+// 2: proc/exec output in progress bodies, proc/stderr, ipc/call (phase 2)
+// 3: net/connect, net/write, net/close, net/ports (port forwarding, phase 3)
+constexpr int kProtocolVersion = 3;
 constexpr uint32_t kMaxFrame = 16u << 20;      // a frame, header and body
 constexpr size_t kFileChunk = 1u << 20;         // fs/read and fs/write ranges
 constexpr size_t kStreamChunk = 64u << 10;      // process output per frame

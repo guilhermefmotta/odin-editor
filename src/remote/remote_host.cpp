@@ -256,6 +256,16 @@ public:
 	}
 
 	std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks cb) override;
+	std::shared_ptr<ProcessHandle> connect_tcp(std::string host, int port, SpawnCallbacks cb) override;
+	void ports(std::function<void(Result<std::vector<net::ListeningPort>>)> done) override {
+		connection_->request("net/ports", Json::object(), {}, [done = std::move(done)](Reply r) {
+			if (!r.ok()) return done(Result<std::vector<net::ListeningPort>>::failure(*r.error));
+			std::vector<net::ListeningPort> out;
+			for (const Json& p : r.result["ports"].items())
+				out.push_back({ p["port"].as_int(), p["address"].as_string(), static_cast<long>(p["pid"].as_number()), p["process"].as_string() });
+			done({ std::move(out), std::nullopt });
+		});
+	}
 
 	// a process's end (proc/exit, or the connection lost)
 	void process_exit(uint64_t stream, int code, bool lost = false);
@@ -363,7 +373,9 @@ private:
 
 class RemoteProcess final : public ProcessHandle, public std::enable_shared_from_this<RemoteProcess> {
 public:
-	RemoteProcess(std::shared_ptr<RemoteHost> host, SpawnCallbacks cb) : host_(std::move(host)), cb_(std::move(cb)) {}
+	// `socket`: a TCP connection of net/connect (its stream's eof is its end: no proc/exit)
+	RemoteProcess(std::shared_ptr<RemoteHost> host, SpawnCallbacks cb, bool socket = false)
+		: host_(std::move(host)), cb_(std::move(cb)), socket_(socket) {}
 	~RemoteProcess() override {
 		kill();
 		if (stream_) {
@@ -388,12 +400,15 @@ public:
 			host_->processes_[stream] = weak_from_this();
 		}
 		std::weak_ptr<RemoteProcess> weak = weak_from_this();
-		host_->connection().set_stream(stream, [weak](std::string_view data, bool) {
+		host_->connection().set_stream(stream, [weak](std::string_view data, bool eof) {
 			auto self = weak.lock();
-			if (self && !data.empty() && self->cb_.on_output) self->cb_.on_output(data);
+			if (!self) return;
+			if (!data.empty() && self->cb_.on_output) self->cb_.on_output(data);
+			if (eof && self->socket_) self->host_->process_exit(self->stream_, 0);
 		});
 		for (const std::string& d : queued) write(d);
 		if (size) resize(size->first, size->second);
+		if (close_queued_) close_input();
 		if (killed) kill();
 	}
 
@@ -421,7 +436,19 @@ public:
 			}
 			stream = stream_;
 		}
-		return host_->connection().notify("proc/write", Json::object({ { "stream", static_cast<double>(stream) } }), data);
+		return host_->connection().notify(socket_ ? "net/write" : "proc/write", Json::object({ { "stream", static_cast<double>(stream) } }), data);
+	}
+	void close_input() override {
+		uint64_t stream;
+		{
+			std::lock_guard lock(mutex_);
+			if (!stream_) {
+				close_queued_ = true;
+				return;
+			}
+			stream = stream_;
+		}
+		if (socket_ && !exited_) host_->connection().notify("net/close", Json::object({ { "stream", static_cast<double>(stream) } }));
 	}
 	void resize(int rows, int cols) override {
 		uint64_t stream;
@@ -466,6 +493,7 @@ private:
 	std::vector<std::string> queued_;
 	std::optional<std::pair<int, int>> size_;
 	bool killed_ = false;
+	bool socket_ = false, close_queued_ = false;
 	size_t unacked_ = 0;
 	std::atomic<bool> exited_{ false };
 };
@@ -536,6 +564,18 @@ std::shared_ptr<ProcessHandle> RemoteHost::spawn(SpawnSpec spec, SpawnCallbacks 
 		p->started(static_cast<uint64_t>(r.result["stream"].as_number()));
 	});
 	return process;
+}
+
+std::shared_ptr<ProcessHandle> RemoteHost::connect_tcp(std::string host, int port, SpawnCallbacks cb) {
+	auto connection = std::make_shared<RemoteProcess>(shared_from_this(), std::move(cb), true);
+	std::weak_ptr<RemoteProcess> weak = connection;
+	connection_->request("net/connect", Json::object({ { "host", host.empty() ? std::string("127.0.0.1") : host }, { "port", port } }), {}, [weak](Reply r) {
+		auto p = weak.lock();
+		if (!p) return;
+		if (!r.ok()) return p->failed(*r.error);
+		p->started(static_cast<uint64_t>(r.result["stream"].as_number()));
+	});
+	return connection;
 }
 
 } // namespace

@@ -5,6 +5,7 @@
 #include "core/process.hpp"
 #include "features/text_search.hpp"
 #include "remote/fs_ops.hpp"
+#include "remote/net.hpp"
 #include "remote/protocol.hpp"
 #include "remote/target.hpp"
 #include "remote/tree_watcher.hpp"
@@ -88,6 +89,7 @@ struct Stream {
 	uint64_t id = 0;
 	std::unique_ptr<Pty> pty;
 	std::unique_ptr<Process> process;
+	net::socket_t socket = net::invalid_socket(); // net/connect: a TCP connection of this machine
 	std::mutex mutex;
 	std::condition_variable cv;
 	int64_t credit = static_cast<int64_t>(kStreamWindow);
@@ -114,6 +116,7 @@ struct Stream {
 		cv.notify_all();
 		if (pty) pty->hang_up();
 		if (process) process->terminate();
+		if (socket != net::invalid_socket()) net::shutdown_both(socket);
 	}
 	~Stream() {
 		stop();
@@ -122,6 +125,7 @@ struct Stream {
 		pty.reset();
 		process.reset(); // joins its reader (which no longer waits: quit)
 		if (reader.joinable()) reader.detach();
+		net::close_socket(socket);
 	}
 };
 
@@ -311,7 +315,74 @@ private:
 		if (method == "search/text") return search(id, p, cancelled);
 		if (method == "proc/exec") return exec(id, p, body, cancelled);
 		if (method == "proc/spawn") return spawn(id, p);
+		if (method == "net/connect") return connect(id, p);
+		if (method == "net/ports") {
+			Json list = Json::array();
+			for (const net::ListeningPort& lp : net::listening_ports())
+				list.push(Json::object({ { "port", lp.port }, { "address", lp.address }, { "pid", static_cast<double>(lp.pid) }, { "process", lp.process } }));
+			return reply(id, Json::object({ { "ports", std::move(list) } }));
+		}
 		fail(id, { "UNSUPPORTED", "unknown method " + method });
+	}
+
+	// net/connect (port forwarding, docs/remote.md): a TCP connection to a port of this machine,
+	// carried on a stream like a process's output (the same credit window); net/write sends to it,
+	// net/close (or proc/kill) closes it, its end is the stream's eof
+	void connect(double id, const Json& p) {
+		std::string error;
+		const net::socket_t s = net::connect_tcp(p["host"].as_string_or("127.0.0.1"), p["port"].as_int(), error);
+		if (s == net::invalid_socket()) return fail(id, { "ECONNREFUSED", error });
+		auto stream = std::make_shared<Stream>();
+		stream->id = ++next_stream_;
+		stream->socket = s;
+		{
+			std::lock_guard lock(mutex_);
+			streams_[stream->id] = stream;
+		}
+		reply(id, Json::object({ { "stream", static_cast<double>(stream->id) } }));
+		Stream* raw = stream.get();
+		stream->reader = std::thread([this, raw] {
+			std::string buffer(kStreamChunk, '\0');
+			for (;;) {
+				if (!raw->wait_credit()) break;
+				const long n = net::recv_some(raw->socket, buffer.data(), buffer.size());
+				if (n <= 0) break;
+				raw->spend(static_cast<size_t>(n));
+				send(Json::object({ { "stream", static_cast<double>(raw->id) } }), std::string_view(buffer.data(), static_cast<size_t>(n)));
+			}
+			if (raw->ended.exchange(true)) return;
+			send(Json::object({ { "stream", static_cast<double>(raw->id) }, { "eof", true } }));
+			const uint64_t sid = raw->id;
+			pool_.post([this, sid] {
+				std::shared_ptr<Stream> gone;
+				std::lock_guard lock(mutex_);
+				if (auto it = streams_.find(sid); it != streams_.end()) {
+					gone = std::move(it->second);
+					streams_.erase(it);
+				}
+			});
+		});
+		stream->writer = std::thread([raw] {
+			for (;;) {
+				std::string data;
+				{
+					std::unique_lock lock(raw->mutex);
+					raw->cv.wait(lock, [raw] { return raw->quit || !raw->input.empty(); });
+					if (raw->input.empty()) return;
+					data = std::move(raw->input.front());
+					raw->input.pop_front();
+				}
+				// an empty write: the client's side closed (half close: what is in flight still comes back)
+				if (data.empty()) {
+					net::shutdown_write(raw->socket);
+					continue;
+				}
+				if (!net::send_all(raw->socket, data)) {
+					net::shutdown_both(raw->socket);
+					return;
+				}
+			}
+		});
 	}
 
 	void watch(double id, const std::string& path, bool recursive) {
@@ -531,7 +602,16 @@ private:
 				}
 				s->cv.notify_all();
 			}
-		} else if (method == "proc/write") {
+		} else if (method == "net/close") {
+			if (auto s = stream_of(p); s && s->socket != net::invalid_socket()) {
+				{
+					std::lock_guard lock(s->mutex);
+					s->input.push_back(std::string()); // after what was written before it
+				}
+				s->cv.notify_all();
+			}
+		} else if (method == "proc/write" || method == "net/write") {
+			if (method == "net/write" && body.empty()) return; // an empty one would be read as the close
 			if (auto s = stream_of(p)) {
 				{
 					std::lock_guard lock(s->mutex);
@@ -555,6 +635,7 @@ private:
 			if (auto s = stream_of(p)) {
 				if (s->pty) s->pty->hang_up();
 				if (s->process) s->process->terminate();
+				if (s->socket != net::invalid_socket()) net::shutdown_both(s->socket);
 			}
 		}
 	}

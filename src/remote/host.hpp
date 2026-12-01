@@ -12,6 +12,7 @@
 #include "core/json.hpp"
 #include "features/text_search.hpp"
 #include "remote/fs_ops.hpp"
+#include "remote/net.hpp"
 #include "remote/target.hpp"
 #include "workspace/file_index.hpp"
 
@@ -102,6 +103,8 @@ public:
 	virtual void kill() = 0;
 	// the output was consumed (drawn): lets more come (a RemoteHost's flow control)
 	virtual void consumed(size_t bytes) { (void)bytes; }
+	// a TCP connection of connect_tcp(): nothing more will be written (half close)
+	virtual void close_input() {}
 };
 
 class Host {
@@ -145,6 +148,13 @@ public:
 		std::function<void(Result<ExecResult>)> done) = 0;
 	// a long-running process, with a pseudo-terminal when spec.pty (terminals)
 	virtual std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks callbacks) = 0;
+
+	// port forwarding (phase 3): a TCP connection to `host`:`port` as that machine sees it, as a
+	// "process" whose output is what the peer sends (on_exit(0) when it closed, on_error when it
+	// cannot connect), write() what goes to it, close_input() its half close, kill() its close
+	virtual std::shared_ptr<ProcessHandle> connect_tcp(std::string host, int port, SpawnCallbacks callbacks) = 0;
+	// the TCP ports listening on that machine (with their process when it is the user's)
+	virtual void ports(std::function<void(Result<std::vector<net::ListeningPort>>)> done) = 0;
 };
 
 // this machine

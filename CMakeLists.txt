@@ -150,6 +150,8 @@ set(EDITOR_REMOTE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/ipc.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/mcp/mcp_server.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/routing.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/net.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/port_forward.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/json.cpp)
 # the platform libraries of the remote sources (FSEvents, forkpty, threads)
 function(editor_link_remote target)
@@ -162,6 +164,7 @@ function(editor_link_remote target)
 	endif()
 	if(WIN32)
 		target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+		target_link_libraries(${target} PRIVATE ws2_32) # port forwarding (src/remote/net)
 	endif()
 endfunction()
 add_executable(custom_editor_server ${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server_main.cpp ${EDITOR_REMOTE_SOURCES})

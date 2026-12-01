@@ -50,6 +50,25 @@ public:
 	}
 };
 
+// a TCP connection of this machine (LocalHost::connect_tcp): a reader thread
+class LocalSocket final : public ProcessHandle {
+public:
+	net::socket_t socket = net::invalid_socket();
+	std::thread reader;
+	~LocalSocket() override {
+		kill();
+		if (reader.joinable()) {
+			if (reader.get_id() == std::this_thread::get_id()) reader.detach();
+			else reader.join();
+		}
+		net::close_socket(socket);
+	}
+	bool write(std::string_view data) override { return net::send_all(socket, data); }
+	void resize(int, int) override {}
+	void kill() override { net::shutdown_both(socket); }
+	void close_input() override { net::shutdown_write(socket); }
+};
+
 class LocalHost final : public Host {
 public:
 	bool remote() const override { return false; }
@@ -219,6 +238,31 @@ public:
 			return nullptr;
 		}
 		return handle;
+	}
+
+	std::shared_ptr<ProcessHandle> connect_tcp(std::string host, int port, SpawnCallbacks cb) override {
+		std::string error;
+		const net::socket_t s = net::connect_tcp(host.empty() ? std::string("127.0.0.1") : host, port, error);
+		if (s == net::invalid_socket()) {
+			if (cb.on_error) cb.on_error({ "ECONNREFUSED", error });
+			return nullptr;
+		}
+		auto handle = std::make_shared<LocalSocket>();
+		handle->socket = s;
+		handle->reader = std::thread([s, cb] {
+			std::string buffer(64 * 1024, '\0');
+			for (;;) {
+				const long n = net::recv_some(s, buffer.data(), buffer.size());
+				if (n <= 0) break;
+				if (cb.on_output) cb.on_output(std::string_view(buffer.data(), static_cast<size_t>(n)));
+			}
+			if (cb.on_exit) cb.on_exit(0);
+		});
+		return handle;
+	}
+
+	void ports(std::function<void(Result<std::vector<net::ListeningPort>>)> done) override {
+		long_pool_.post([done = std::move(done)] { done({ net::listening_ports(), std::nullopt }); });
 	}
 
 private:
