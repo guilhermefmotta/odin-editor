@@ -77,6 +77,8 @@ public:
 	const ServerCaps& caps() const { return caps_; }
 	const ServerSpec& spec() const { return spec_; }
 	const fs::path& root() const { return root_; }
+	// the server runs on the root's remote target (spawned there through the Host)
+	bool remote() const { return !uri_prefix_.empty(); }
 	const std::string& server_version() const { return server_version_; }
 	const std::deque<std::string>& log() const { return log_; }
 	const fs::path& stderr_log() const { return stderr_log_; }
@@ -95,6 +97,7 @@ private:
 	ServerSpec spec_;
 	fs::path root_;
 	fs::path stderr_log_;
+	std::string uri_prefix_; // a root on a remote target (docs/remote.md): its URIs are mapped both ways
 	std::unique_ptr<Process> process_;
 	ClientState state_ = ClientState::Starting;
 	ServerCaps caps_;

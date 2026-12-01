@@ -17,6 +17,20 @@ namespace fs = std::filesystem;
 std::string path_to_uri(const fs::path& path);
 fs::path uri_to_path(std::string_view uri);
 
+// Language servers on a remote target (docs/remote.md, phase 3). The editor's URI of a remote
+// file is path_to_uri of its ssh:// / wsl:// path ("file://ssh://acme-dev/srv/acme/main.go");
+// the server, running there, knows "file:///srv/acme/main.go". Messages are mapped as text, both
+// ways, at the client's wire (every "uri", "targetUri", workspace edit, diagnostic...).
+// the editor's URI prefix of a remote root's target ("file://ssh://acme-dev"); "" for a local path
+std::string remote_uri_prefix(const fs::path& root);
+// the host's path of a remote path ("/srv/acme" of "ssh://acme-dev/srv/acme"); the path itself locally
+std::string remote_host_path(const fs::path& path);
+// a message for the server: the editor's URIs of `prefix` become the host's file:// URIs
+std::string to_host_uris(std::string_view json, std::string_view prefix);
+// a message from the server: its file:// URIs ("file:///x", "file:/x", "file:\/\/\/x") become
+// the editor's URIs of `prefix`
+std::string to_editor_uris(std::string_view json, std::string_view prefix);
+
 // column conversions on one line of UTF-8 text
 int utf16_to_byte(std::string_view line, int utf16_column);
 int byte_to_utf16(std::string_view line, int byte_column);

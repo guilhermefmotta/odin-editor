@@ -7,6 +7,7 @@
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
 #include "features/palette.hpp"
+#include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
 #include "remote/routing.hpp"
 #include "workspace/workspace.hpp"
@@ -34,7 +35,7 @@ std::string shown_remote(const std::string& path, const std::string& home) {
 // the commands that still run local tools on the workspace's paths (phase 3: LSP, debugger, Run,
 // Docker, builds; the local routines service, the MCP hub of ~/.claude.json, multi-root sessions).
 // Git, merge, Claude / AI / Kiro sessions, teammates and CI run on the remote since phase 2.
-constexpr std::string_view kGatedPrefixes[] = { "lsp.", "debug.", "run.", "containers.", "builds.", "routines.", "session.", "hub." };
+constexpr std::string_view kGatedPrefixes[] = { "debug.", "run.", "containers.", "builds.", "routines.", "session.", "hub." };
 constexpr std::string_view kGatedIds[] = { "workspace.add_folder", "workspace.save_as" };
 
 } // namespace
@@ -149,6 +150,8 @@ void RemoteUi::on_state(State state, const std::string& detail) {
 		app_.workspace().remote_connected(target_.key());
 		// the editor's Claude Code plugin on that host: offered once, kept up to date (as locally)
 		if (!again) app_.panels().offer_remote_integration(target_.key());
+		// what ran on the host with the connection (language servers...) starts again there
+		if (again) app_.lsp().remote_reconnected(target_.key());
 		auto then = std::move(then_);
 		then_.clear();
 		for (auto& f : then) f();
