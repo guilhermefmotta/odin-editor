@@ -13,6 +13,7 @@
 #include "core/modal_panel.hpp"
 #include "core/signals.hpp"
 #include "core/toast.hpp"
+#include "remote/routing.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
 #include "run/containers_center.hpp"
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <format>
 #include <fstream>
+#include <optional>
 
 namespace ed::claude {
 
@@ -83,7 +85,21 @@ std::string agent_type_of(const std::string& parent, const Conversation& c) {
 bool is_docker_build(const Build& b) { return run::docker_command_kind(b.label) == run::DockerCommand::Build; }
 
 // the end of a file (a background command's output), at most `max` bytes
+// a remote file's size (worker threads; nullopt: not there / not connected)
+std::optional<uintmax_t> remote_size(const fs::path& path) {
+	const auto st = remote::stat_blocking(path);
+	if (!st || !st->exists) return std::nullopt;
+	return st->size;
+}
+
 bool read_tail(const fs::path& path, std::string& out, size_t max) {
+	if (files::is_remote(path)) { // a remote session's background output: its end, read there
+		const auto size = remote_size(path);
+		if (!size) return false;
+		const uintmax_t from = *size > max ? *size - max : 0;
+		out.clear();
+		return *size == 0 || files::remote_read_range(path, from, static_cast<size_t>(*size - from), out);
+	}
 	std::ifstream in(path, std::ios::binary);
 	if (!in) return false;
 	in.seekg(0, std::ios::end);
@@ -99,6 +115,19 @@ bool read_tail(const fs::path& path, std::string& out, size_t max) {
 
 // a file's bytes after `offset` up to its last full line; `offset` moves past them
 bool read_new_lines(const fs::path& path, uintmax_t& offset, std::string& out) {
+	if (files::is_remote(path)) {
+		const auto size = remote_size(path);
+		if (!size || *size <= offset) return false;
+		if (!files::remote_read_range(path, offset, static_cast<size_t>(std::min<uintmax_t>(*size - offset, 1u << 20)), out)) return false;
+		const size_t last = out.rfind('\n');
+		if (last == std::string::npos) {
+			out.clear();
+			return false;
+		}
+		out.resize(last + 1);
+		offset += out.size();
+		return true;
+	}
 	std::ifstream in(path, std::ios::binary);
 	if (!in) return false;
 	in.seekg(0, std::ios::end);
@@ -521,7 +550,10 @@ void BuildCenter::open_error(size_t index) {
 	}
 	fs::path path = fs::path(resolve_build_path(e.path, selected_cwd_));
 	std::error_code error;
-	if (!fs::exists(path, error)) {
+	const std::string remote_base = files::remote_base(selected_cwd_);
+	if (!remote_base.empty() && e.path.starts_with("/")) {
+		path = fs::path(remote_base + e.path); // a build on a remote: an absolute path is that host's
+	} else if (!remote_base.empty() || !fs::exists(path, error)) {
 		// "parse_test.go" of go test (relative to its package), a path of another folder: the
 		// workspace's file that ends with it, the one under the build's folder first
 		std::string tail = e.path;
@@ -539,11 +571,11 @@ void BuildCenter::open_error(size_t index) {
 			if (best.empty() || files::generic(abs).starts_with(cwd)) best = abs;
 			if (files::generic(abs).starts_with(cwd)) break;
 		}
-		if (best.empty()) {
+		if (best.empty() && remote_base.empty()) {
 			app_.status("Not found: {}", e.path);
 			return;
 		}
-		path = best;
+		if (!best.empty()) path = best; // a remote one not in the index: as the build's folder gives it
 	}
 	TextPos pos;
 	pos.line = std::max(0, e.line - 1);
@@ -564,7 +596,10 @@ void BuildCenter::tail() {
 			if (ended && final_read_.count(b.tool_use_id)) continue;
 			if (reading_.count(b.output_file)) continue;
 			reading_.insert(b.output_file);
-			const std::string id = b.tool_use_id, file = b.output_file;
+			const std::string id = b.tool_use_id;
+			// a session on a remote: the file is that host's
+			std::string file = b.output_file;
+			if (const std::string base = files::remote_base(s.cwd); !base.empty() && !files::is_remote(fs::path(file)) && file.starts_with("/")) file = base + file;
 			run_async([this, alive, key, id, file, ended] {
 				std::string text;
 				const bool ok = read_tail(fs::path(file), text, BuildLog::kMaxOutput);

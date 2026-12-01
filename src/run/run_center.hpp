@@ -115,7 +115,11 @@ private:
 	std::map<std::string, std::unique_ptr<Process>> events_;    // `docker compose events`, by compose file
 	std::map<std::string, std::unique_ptr<Timer>> ps_timers_;   // by compose file
 	std::set<std::string> ps_running_;
-	bool docker_ = false;
+	bool docker_ = false; // on this computer
+	// docker on a remote target (docs/remote.md, phase 3): its login shell has it, by target key
+	std::map<std::string, bool> docker_remote_;
+	// docker where `path` (a target's cwd / compose file) is: this computer's or its remote's
+	bool docker_on(const fs::path& path) const;
 	int detect_generation_ = 0;
 	bool detecting_ = false, detect_again_ = false;
 	std::string last_id_; // the last target run / selected

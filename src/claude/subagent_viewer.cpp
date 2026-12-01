@@ -18,6 +18,24 @@ namespace ed::claude {
 // subagents/agent-<id>.jsonl, or the one whose .meta.json names the tool call
 fs::path find_transcript(const fs::path& dir, const std::string& agent_id, const std::string& tool_use_id) {
 	std::error_code error;
+	if (files::is_remote(dir)) {
+		// a remote session's subagents (docs/remote.md): listed by that host's server (worker threads)
+		std::vector<files::RemoteEntry> entries;
+		if (!files::remote_entries(dir, entries)) return {};
+		for (const files::RemoteEntry& e : entries) {
+			if (!agent_id.empty() && e.name == "agent-" + agent_id + ".jsonl") return dir / e.name;
+		}
+		if (tool_use_id.empty()) return {};
+		for (const files::RemoteEntry& e : entries) {
+			if (!e.name.ends_with(".meta.json")) continue;
+			std::string text;
+			if (!files::read(dir / e.name, text) || text.find(tool_use_id) == std::string::npos) continue;
+			const auto meta = Json::parse(text);
+			if (!meta || (*meta)["toolUseId"].as_string() != tool_use_id) continue;
+			return dir / (e.name.substr(0, e.name.size() - std::string_view(".meta.json").size()) + ".jsonl");
+		}
+		return {};
+	}
 	if (!agent_id.empty()) {
 		const fs::path p = dir / ("agent-" + agent_id + ".jsonl");
 		if (fs::exists(p, error)) return p;

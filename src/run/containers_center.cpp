@@ -158,10 +158,40 @@ void ContainersCenter::shutdown() {
 //  docker ps, events, stats
 // ---------------------------------------------------------------------------
 
+// where docker runs: the remote workspace's host (docs/remote.md, phase 3: its docker CLI and
+// daemon, through the routing), else this computer
+fs::path ContainersCenter::docker_cwd() const {
+	return app_.workspace().remote() ? app_.workspace().current_root() : fs::path();
+}
+
+// the workspace moved to another target (or back): what was known is another docker's
+void ContainersCenter::follow_target() {
+	const std::string key = files::remote_base(files::generic(docker_cwd()));
+	if (key == target_key_) return;
+	target_key_ = key;
+	docker_ = Docker::Unknown;
+	docker_error_.clear();
+	containers_.clear();
+	mounts_.clear();
+	loaded_ = false;
+	stop_following();
+	if (events_) {
+		events_->terminate();
+		std::shared_ptr<Process> gone(std::move(events_));
+		post_ui([gone] {});
+	}
+}
+
 void ContainersCenter::check_docker() {
+	follow_target();
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive] {
-		const bool found = !Process::which("docker").empty();
+	run_async([this, alive, where = docker_cwd()] {
+		// a remote: its login shell's PATH (as a terminal there)
+		const bool found = where.empty() ? !Process::which("docker").empty()
+										 : [&] {
+											   const ProcessResult r = Process::run({ "sh", "-c", "command -v docker" }, where);
+											   return r.started && r.exit_code == 0 && !r.out.empty();
+										   }();
 		post_ui([this, alive, found] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
@@ -186,6 +216,11 @@ void ContainersCenter::schedule_ps(double seconds) {
 }
 
 void ContainersCenter::refresh_ps() {
+	if (!files::remote_base(files::generic(docker_cwd())).empty() || !target_key_.empty()) {
+		const std::string before = target_key_;
+		follow_target();
+		if (before != target_key_) return check_docker();
+	}
 	if (docker_ == Docker::Missing) {
 		for (auto& f : after_ps_) f();
 		after_ps_.clear();
@@ -197,8 +232,8 @@ void ContainersCenter::refresh_ps() {
 	}
 	ps_running_ = true;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive] {
-		const ProcessResult r = Process::run(docker_argv({ "ps", "-a", "--format", "{{json .}}" }), {});
+	run_async([where = docker_cwd(), this, alive] {
+		const ProcessResult r = Process::run(docker_argv({ "ps", "-a", "--format", "{{json .}}" }), where);
 		auto list = std::make_shared<std::vector<run::Container>>(run::parse_docker_ps(r.out));
 		const bool ok = r.started && r.exit_code == 0;
 		std::string error = r.started ? r.err : std::string("docker could not be started");
@@ -299,7 +334,7 @@ void ContainersCenter::watch_events() {
 	auto partial = std::make_shared<std::string>();
 	auto pending = std::make_shared<std::atomic<bool>>(false);
 	events_ = Process::spawn_tree(
-		docker_argv({ "events", "--format", "{{json .}}", "--filter", "type=container" }), {},
+		docker_argv({ "events", "--format", "{{json .}}", "--filter", "type=container" }), docker_cwd(),
 		[this, alive, partial, pending](std::string_view chunk) {
 			// the reader's thread: lines parsed here, the UI told once per burst
 			partial->append(chunk);
@@ -362,9 +397,9 @@ void ContainersCenter::refresh_stats() {
 	stats_running_ = true;
 	std::weak_ptr<bool> alive = alive_;
 	const bool partial = stats_slow_;
-	run_async([this, alive, argv, partial] {
+	run_async([where = docker_cwd(), this, alive, argv, partial] {
 		const double t0 = now_seconds();
-		const ProcessResult r = Process::run(argv, {});
+		const ProcessResult r = Process::run(argv, where);
 		const double took = now_seconds() - t0;
 		auto stats = std::make_shared<std::vector<run::ContainerStats>>(run::parse_docker_stats(r.out));
 		post_ui([this, alive, stats, took, partial] {
@@ -565,8 +600,8 @@ void ContainersCenter::logs(const std::string& name, int tail, int since_seconds
 	}
 	argv.push_back(name);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([alive, argv, tail, needle, done = std::move(done)] {
-		const ProcessResult r = Process::run(argv, {});
+	run_async([where = docker_cwd(), alive, argv, tail, needle, done = std::move(done)] {
+		const ProcessResult r = Process::run(argv, where);
 		std::string out;
 		if (!r.started) out = "docker could not be started.\n";
 		else if (r.exit_code != 0 && r.out.empty()) out = r.err.empty() ? std::string("docker logs failed.\n") : r.err;
@@ -621,7 +656,7 @@ void ContainersCenter::follow(const run::Container& c) {
 	const std::string id = c.id;
 	std::weak_ptr<bool> alive = alive_;
 	follower_ = Process::spawn_tree(
-		docker_argv({ "logs", "-f", "--tail", "500", "--timestamps", c.id }), {},
+		docker_argv({ "logs", "-f", "--tail", "500", "--timestamps", c.id }), docker_cwd(),
 		[this, alive, id](std::string_view chunk) {
 			std::string text(chunk);
 			post_ui([this, alive, id, text = std::move(text)] {
@@ -664,8 +699,8 @@ void ContainersCenter::append(std::string_view chunk) {
 void ContainersCenter::inspect_mounts(const std::string& id) {
 	mounts_[id] = {}; // asked once
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, id] {
-		const ProcessResult r = Process::run(docker_argv({ "inspect", id }), {});
+	run_async([where = docker_cwd(), this, alive, id] {
+		const ProcessResult r = Process::run(docker_argv({ "inspect", id }), where);
 		auto mounts = std::make_shared<std::vector<run::Volume>>(run::parse_inspect_mounts(r.out));
 		post_ui([this, alive, id, mounts] {
 			const auto a = alive.lock();
@@ -1165,13 +1200,17 @@ void ContainersCenter::open_location(size_t index) {
 	fs::path path;
 	std::string written = loc.path;
 	std::replace(written.begin(), written.end(), '\\', '/');
+	// docker on a remote: the host's paths are that machine's (no look from here)
+	const std::string remote_base = files::remote_base(files::generic(docker_cwd()));
 	// the container's path: the host's, through its bind mounts
 	if (c && written.starts_with("/")) {
 		if (const auto it = mounts_.find(c->id); it != mounts_.end()) {
-			if (const std::string host = run::host_path(written, it->second); !host.empty() && fs::exists(host, error)) path = host;
+			const std::string host = run::host_path(written, it->second);
+			if (!host.empty() && !remote_base.empty()) path = fs::path(remote_base + host);
+			else if (!host.empty() && fs::exists(host, error)) path = host;
 		}
 	}
-	if (path.empty() && fs::path(written).is_absolute() && fs::exists(written, error)) path = written;
+	if (path.empty() && remote_base.empty() && fs::path(written).is_absolute() && fs::exists(written, error)) path = written;
 	if (path.empty()) {
 		// the workspace's file that ends with it (a Java frame's package path first, else its
 		// name); one under the container's compose folder wins
@@ -1247,8 +1286,8 @@ void ContainersCenter::action(const std::string& verb) {
 	std::vector<std::string> argv = verb == "rm" ? docker_argv({ "rm", "-f", id }) : docker_argv({ verb, id });
 	app_.status("docker {} {}\xE2\x80\xA6", verb, name);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, argv, verb, name] {
-		const ProcessResult r = Process::run(argv, {});
+	run_async([where = docker_cwd(), this, alive, argv, verb, name] {
+		const ProcessResult r = Process::run(argv, where);
 		const bool ok = r.started && r.exit_code == 0;
 		std::string error = r.err;
 		post_ui([this, alive, ok, verb, name, error] {
@@ -1301,14 +1340,21 @@ void ContainersCenter::on_button(Rid button, void* user_data) {
 			Rclipboard_set_text(c->id.c_str());
 			self->app_.status("Copied the id of {}: {}", c->name, c->id);
 		} else if (button == self->shell_) {
-			const fs::path cwd = c->project_dir.empty() || !fs::is_directory(c->project_dir) ? fs::path() : fs::path(c->project_dir);
-			self->app_.terminal().open(c->name, { "docker", "exec", "-it", c->id, "sh", "-c", "command -v bash >/dev/null && exec bash || exec sh" }, cwd);
+			const fs::path remote = self->docker_cwd();
+			if (!remote.empty()) {
+				// a container of the remote's docker: the terminal runs there (a pty of its server),
+				// docker through its login shell
+				self->app_.terminal().open(c->name, { "sh", "-lc", "exec docker exec -it \"$0\" sh -c 'command -v bash >/dev/null && exec bash || exec sh'", c->id }, remote);
+			} else {
+				const fs::path cwd = c->project_dir.empty() || !fs::is_directory(c->project_dir) ? fs::path() : fs::path(c->project_dir);
+				self->app_.terminal().open(c->name, { "docker", "exec", "-it", c->id, "sh", "-c", "command -v bash >/dev/null && exec bash || exec sh" }, cwd);
+			}
 			if (self->modal_ && !self->modal_->pinned()) self->modal_->close();
 		} else if (button == self->inspect_) {
 			const std::string id = c->id, name = c->name;
 			std::weak_ptr<bool> alive = self->alive_;
-			run_async([self, alive, id, name] {
-				const ProcessResult r = Process::run(docker_argv({ "inspect", id }), {});
+			run_async([where = self->docker_cwd(), self, alive, id, name] {
+				const ProcessResult r = Process::run(docker_argv({ "inspect", id }), where);
 				std::string text = r.out.empty() ? r.err : r.out;
 				post_ui([self, alive, name, text = std::move(text)] {
 					const auto a = alive.lock();
