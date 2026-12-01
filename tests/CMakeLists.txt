@@ -286,6 +286,27 @@ endif()
 add_test(NAME unit_remote_tools COMMAND editor_remote_tools_tests)
 set_tests_properties(unit_remote_tools PROPERTIES TIMEOUT 180)
 
+# Remote development, phase 3 (docs/remote.md): which ports listen (/proc/net/tcp, lsof, netstat),
+# the ports a program's output announces, a fake language server on the remote with its URIs
+# mapped both ways, an HTTP server on the remote found by net/ports and fetched through a forwarded
+# local port (several connections, a body over the credit window), the forwarding's lifecycle
+add_executable(editor_remote_dev_tests
+	unit_remote_dev.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/lsp/lsp_util.cpp
+	${PROJECT_SOURCE_DIR}/src/debug/dap_client.cpp)
+target_include_directories(editor_remote_dev_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_remote_dev_tests)
+target_link_libraries(editor_remote_dev_tests PRIVATE raven::raven)
+add_dependencies(editor_remote_dev_tests custom_editor_server)
+target_compile_definitions(editor_remote_dev_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
+if(MSVC)
+	target_compile_options(editor_remote_dev_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_remote_dev COMMAND editor_remote_dev_tests)
+set_tests_properties(unit_remote_dev PROPERTIES TIMEOUT 180)
+
 # Auto-resume after a usage limit: the reset read from Claude Code's words and events, when to
 # resume, and a fake `claude` that hits the limit (tests/fakes/fake_claude_limit.py) (claude/usage_limit)
 add_executable(editor_usage_limit_tests

@@ -81,6 +81,8 @@ private:
 	// session
 	void ensure_breakpoints_loaded();
 	void reload_configs();
+	void fill_configs(); // the combo box from configs_
+	int configs_generation_ = 0;
 	std::optional<dap::LaunchConfig> choose_launch();
 	void begin(dap::LaunchConfig launch, dap::AdapterConfig adapter);
 	void on_initialized_response(const Json& capabilities);

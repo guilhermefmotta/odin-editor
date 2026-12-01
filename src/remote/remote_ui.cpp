@@ -32,10 +32,11 @@ std::string shown_remote(const std::string& path, const std::string& home) {
 	return path == home && !home.empty() ? "~" : path;
 }
 
-// the commands that still run local tools on the workspace's paths (phase 3: LSP, debugger, Run,
-// Docker, builds; the local routines service, the MCP hub of ~/.claude.json, multi-root sessions).
-// Git, merge, Claude / AI / Kiro sessions, teammates and CI run on the remote since phase 2.
-constexpr std::string_view kGatedPrefixes[] = { "debug.", "run.", "containers.", "builds.", "routines.", "session.", "hub." };
+// the commands that still run local tools on the workspace's paths (the local routines service,
+// the MCP hub of ~/.claude.json, multi-root sessions). Git, merge, Claude / AI / Kiro sessions,
+// teammates and CI run on the remote since phase 2; LSP, Run, Builds, Docker and the debugger
+// since phase 3.
+constexpr std::string_view kGatedPrefixes[] = { "routines.", "session.", "hub." };
 constexpr std::string_view kGatedIds[] = { "workspace.add_folder", "workspace.save_as" };
 
 } // namespace
