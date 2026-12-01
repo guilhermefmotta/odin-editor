@@ -118,6 +118,13 @@ public:
 	virtual void stat(const std::string& path, std::function<void(Result<FileStat>)> done) = 0;
 	virtual void list(const std::string& path, std::function<void(Result<std::vector<DirEntry>>)> done) = 0;
 	virtual void read(const std::string& path, std::function<void(Result<FileData>)> done) = 0;
+	// at most `length` bytes from `offset` (one request; the stat is the whole file's)
+	virtual void read_range(const std::string& path, uint64_t offset, size_t length, std::function<void(Result<FileData>)> done) {
+		read(path, [offset, length, done = std::move(done)](Result<FileData> r) {
+			if (r.ok()) r.value.data = offset < r.value.data.size() ? r.value.data.substr(static_cast<size_t>(offset), length) : std::string();
+			done(std::move(r));
+		});
+	}
 	// atomic; `expect`: CONFLICT when the file is no longer the one that was read
 	virtual void write(const std::string& path, std::string data, std::optional<FileStat> expect, std::function<void(Result<FileStat>)> done) = 0;
 	virtual void rename(const std::string& from, const std::string& to, bool overwrite, std::function<void(Result<bool>)> done) = 0;

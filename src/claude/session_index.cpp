@@ -5,6 +5,7 @@
 #include "core/files.hpp"
 #include "core/json.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -20,6 +21,12 @@ int64_t unix_seconds(fs::file_time_type t) {
 }
 
 std::string read_range(const fs::path& path, uintmax_t offset, size_t limit) {
+	// a transcript of a remote host (docs/remote.md): one ranged read through its Host
+	if (files::is_remote(path)) {
+		std::string out;
+		files::remote_read_range(path, offset, limit, out);
+		return out;
+	}
 	std::ifstream in(path, std::ios::binary);
 	if (!in) return {};
 	if (offset) in.seekg(static_cast<std::streamoff>(offset));
@@ -50,13 +57,14 @@ int64_t last_line_time(std::string_view tail) {
 	return 0;
 }
 
-TranscriptMeta read_transcript_meta(const fs::path& jsonl, uintmax_t size, fs::file_time_type mtime) {
+namespace {
+TranscriptMeta read_meta(const fs::path& jsonl, uintmax_t size, int64_t mtime, int64_t stamp) {
 	TranscriptMeta m;
 	m.path = files::generic(jsonl);
 	m.id = jsonl.stem().string();
 	m.size = size;
-	m.mtime = unix_seconds(mtime);
-	m.stamp = static_cast<int64_t>(mtime.time_since_epoch().count());
+	m.mtime = mtime;
+	m.stamp = stamp;
 	// the head: the first prompt and the folder (a session may open with long lines: a
 	// snapshot, a summary; more is read when no prompt came in the first part)
 	std::string head = read_range(jsonl, 0, kMetaHead);
@@ -74,6 +82,11 @@ TranscriptMeta read_transcript_meta(const fs::path& jsonl, uintmax_t size, fs::f
 		m.last = last_line_time(head);
 	}
 	return m;
+}
+} // namespace
+
+TranscriptMeta read_transcript_meta(const fs::path& jsonl, uintmax_t size, fs::file_time_type mtime) {
+	return read_meta(jsonl, size, unix_seconds(mtime), static_cast<int64_t>(mtime.time_since_epoch().count()));
 }
 
 size_t tail_turn_start(std::string_view tail) {
@@ -103,6 +116,14 @@ TranscriptIndex& TranscriptIndex::shared() {
 fs::path TranscriptIndex::file_of(const fs::path& folder) const {
 	std::string name = folder.filename().string();
 	if (name.empty()) name = folder.parent_path().filename().string();
+	// a remote host's projects folder: its own file per host ("remote-acme-dev-<folder>.json")
+	if (const std::string base = files::remote_base(files::generic(folder)); !base.empty()) {
+		std::string host = base;
+		for (char& c : host) {
+			if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_') c = '-';
+		}
+		name = "remote-" + host + "-" + name;
+	}
 	return dir_ / (name + ".json");
 }
 
@@ -158,15 +179,30 @@ std::vector<TranscriptMeta> TranscriptIndex::scan(const fs::path& folder, size_t
 	struct Seen {
 		fs::path path;
 		uintmax_t size = 0;
-		fs::file_time_type time{};
+		int64_t mtime = 0, stamp = 0;
 	};
 	std::vector<Seen> seen;
-	std::error_code error;
-	for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
-		if (it->path().extension() != ".jsonl") continue;
-		std::error_code e;
-		Seen s{ it->path(), it->file_size(e), it->last_write_time(e) };
-		if (!e) seen.push_back(std::move(s));
+	if (files::is_remote(folder)) {
+		// a remote host's ~/.claude/projects (docs/remote.md): listed through its Host (worker
+		// threads); not connected / unreadable: the index as it was (nothing dropped)
+		std::vector<files::RemoteEntry> entries;
+		if (!files::remote_entries(folder, entries)) {
+			if (read) *read = 0;
+			return cached(folder);
+		}
+		for (const files::RemoteEntry& e : entries) {
+			if (e.is_dir || !e.name.ends_with(".jsonl")) continue;
+			seen.push_back({ folder / e.name, e.size, e.mtime_ns / 1000000000, e.mtime_ns });
+		}
+	} else {
+		std::error_code error;
+		for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+			if (it->path().extension() != ".jsonl") continue;
+			std::error_code e;
+			const uintmax_t size = it->file_size(e);
+			const fs::file_time_type time = it->last_write_time(e);
+			if (!e) seen.push_back({ it->path(), size, unix_seconds(time), static_cast<int64_t>(time.time_since_epoch().count()) });
+		}
 	}
 	std::map<std::string, TranscriptMeta> known;
 	{
@@ -178,12 +214,11 @@ std::vector<TranscriptMeta> TranscriptIndex::scan(const fs::path& folder, size_t
 	bool changed = false;
 	for (const Seen& s : seen) {
 		const std::string key = files::generic(s.path);
-		const int64_t stamp = static_cast<int64_t>(s.time.time_since_epoch().count());
-		if (const auto it = known.find(key); it != known.end() && it->second.size == s.size && it->second.stamp == stamp) {
+		if (const auto it = known.find(key); it != known.end() && it->second.size == s.size && it->second.stamp == s.stamp) {
 			next.emplace(key, it->second);
 			continue;
 		}
-		next.emplace(key, read_transcript_meta(s.path, s.size, s.time));
+		next.emplace(key, read_meta(s.path, s.size, s.mtime, s.stamp));
 		++reads;
 		changed = true;
 	}

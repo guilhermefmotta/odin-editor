@@ -198,7 +198,22 @@ void install_routing() {
 			for (const DirEntry& e : *entries) out.push_back(e.is_dir ? e.name + "/" : e.name);
 		}
 		return out;
-	} });
+	},
+		[](const fs::path& folder, std::vector<files::RemoteEntry>& out) {
+			const auto entries = list_blocking(folder);
+			if (!entries) return false;
+			for (const DirEntry& e : *entries) out.push_back({ e.name, e.is_dir, e.size, e.mtime_ns });
+			return true;
+		},
+		[](const fs::path& path, uint64_t offset, size_t length, std::string& out) {
+			if (refuse_here("reading", path)) return false;
+			const Where w = where(path);
+			if (!w.host) return false;
+			auto r = wait_for<FileData>([&](auto done) { w.host->read_range(w.path, offset, length, done); });
+			if (!r || !r->ok()) return false;
+			out = std::move(r->value.data);
+			return true;
+		} });
 }
 
 bool blocking_forbidden() { return g_installed && std::this_thread::get_id() == g_ui_thread; }

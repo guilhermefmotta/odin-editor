@@ -78,6 +78,15 @@ public:
 		});
 	}
 
+	void read_range(const std::string& path, uint64_t offset, size_t length, std::function<void(Result<FileData>)> done) override {
+		connection_->request("fs/read",
+			Json::object({ { "path", path }, { "offset", static_cast<double>(offset) }, { "length", static_cast<double>(std::min(length, kFileChunk)) } }), {},
+			[done = std::move(done)](Reply r) {
+				if (!r.ok()) return done(Result<FileData>::failure(*r.error));
+				done({ FileData{ std::move(r.body), stat_from(r.result) }, std::nullopt });
+			});
+	}
+
 	// in 1 MiB ranges, one after the other: other requests go between them
 	void read(const std::string& path, std::function<void(Result<FileData>)> done) override {
 		struct State {

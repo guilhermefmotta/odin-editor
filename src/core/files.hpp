@@ -1,6 +1,7 @@
 // File system helpers on std::filesystem (portable: Windows, macOS, Linux).
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -31,7 +32,21 @@ struct RemoteFileRouting {
 	std::function<bool(const fs::path& path, std::string& out)> read;
 	std::function<bool(const fs::path& path, std::string_view data)> write;
 	std::function<std::vector<std::string>(const fs::path& folder)> names;
+	// a folder's entries with their size and time (Unix seconds); false: it cannot be listed
+	std::function<bool(const fs::path& folder, std::vector<struct RemoteEntry>& out)> entries;
+	// at most `length` bytes from `offset` (one request: a transcript's head or tail)
+	std::function<bool(const fs::path& path, uint64_t offset, size_t length, std::string& out)> read_range;
 };
+struct RemoteEntry {
+	std::string name;
+	bool is_dir = false;
+	uint64_t size = 0;
+	int64_t mtime_ns = 0;
+};
+// a remote folder's entries (worker threads; false without routing / not connected / the UI thread)
+bool remote_entries(const fs::path& folder, std::vector<RemoteEntry>& out);
+// a part of a remote file (worker threads)
+bool remote_read_range(const fs::path& path, uint64_t offset, size_t length, std::string& out);
 void set_remote_routing(RemoteFileRouting routing);
 fs::path home();
 fs::path executable_dir();

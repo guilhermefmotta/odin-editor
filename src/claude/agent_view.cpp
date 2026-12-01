@@ -16,6 +16,8 @@
 #include "claude/subagent_viewer.hpp"
 #include "core/files.hpp"
 #include "remote/host.hpp"
+#include "remote/remote_ui.hpp"
+#include "remote/routing.hpp"
 #include "remote/target.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
@@ -966,7 +968,13 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 			return conversation;
 		};
 		std::error_code error;
-		const uintmax_t size = fs::file_size(jsonl, error);
+		uintmax_t size = 0;
+		if (files::is_remote(jsonl)) { // a remote host's transcript: its size from there (a ranged read below)
+			if (const auto st = remote::stat_blocking(jsonl)) size = st->size;
+			else error = std::make_error_code(std::errc::no_such_file_or_directory);
+		} else {
+			size = fs::file_size(jsonl, error);
+		}
 		// a long one: its newest turns first (the bottom of the chat, where it opens), at once
 		if (!error && size >= kTailFirstFrom) {
 			profile::Scope time("transcript.tail (worker)");
@@ -3988,6 +3996,23 @@ void AgentView::resume_after_limit(bool automatic) {
 		limit_timer_.cancel();
 		update_activity();
 		return;
+	}
+	// a session on a remote whose connection went away while it waited (hours: a laptop slept):
+	// connect again first, then resume there (the process is spawned on that host again)
+	if (const std::optional<remote::Split> at = remote::split_path(session_->cwd())) {
+		const std::shared_ptr<remote::Host> host = remote::host_by_key(at->target.key());
+		if (!host || !host->connected()) {
+			if (reconnecting_for_resume_ && automatic) return; // already connecting (a manual resume tries again)
+			reconnecting_for_resume_ = true;
+			app_.status("Claude: connecting to {} to resume the session\xE2\x80\xA6", at->target.label());
+			app_.remote().connect(at->target, [this, alive = std::weak_ptr<bool>(alive_), automatic] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				reconnecting_for_resume_ = false;
+				resume_after_limit(automatic);
+			});
+			return;
+		}
 	}
 	const std::string message = resume_text();
 	pause_.reset();

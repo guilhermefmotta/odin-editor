@@ -272,6 +272,7 @@ add_executable(editor_remote_tools_tests
 	${EDITOR_REMOTE_SOURCES}
 	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
 	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp)
 target_include_directories(editor_remote_tools_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_tools_tests)

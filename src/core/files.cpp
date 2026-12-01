@@ -66,6 +66,14 @@ void set_remote_routing(RemoteFileRouting routing) { file_routing() = std::move(
 
 bool is_remote(const fs::path& path) { return remote_uri(path); }
 
+bool remote_entries(const fs::path& folder, std::vector<RemoteEntry>& out) {
+	return remote_uri(folder) && file_routing().entries && file_routing().entries(folder, out);
+}
+
+bool remote_read_range(const fs::path& path, uint64_t offset, size_t length, std::string& out) {
+	return remote_uri(path) && file_routing().read_range && file_routing().read_range(path, offset, length, out);
+}
+
 std::string remote_base(std::string_view path) {
 	if (!remote_uri(fs::path(std::string(path)))) return {};
 	std::string p(path);

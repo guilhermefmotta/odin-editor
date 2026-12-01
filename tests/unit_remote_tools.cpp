@@ -8,6 +8,7 @@
 // called by that remote Claude and forwarded back to the editor (ipc/call), AI CHANGES read from
 // the remote transcript. No network, no real host, nothing outside a temporary folder.
 #include "claude/ai_changes.hpp"
+#include "claude/session_index.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
@@ -27,6 +28,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+// session_index's only use of agent_protocol (which pulls the hub and the chat): the time of a
+// transcript's last line, not checked here
+namespace ed::claude {
+int64_t parse_iso_time(std::string_view) { return 0; }
+} // namespace ed::claude
 
 namespace {
 
@@ -297,6 +304,27 @@ void test_tools(const fs::path& dir) {
 		CHECK(base.known && base.text == "# acme\n\nThe acme service.\n");
 	}
 	CHECK(!log.read_session(transcript)); // nothing new since
+
+	// the sessions list's index of the remote's ~/.claude/projects: listed and read (head / tail)
+	// through the Host, kept in a file of that host's own
+	{
+		claude::TranscriptIndex index(dir / "session-index");
+		size_t reads = 0;
+		const std::vector<claude::TranscriptMeta> metas = index.scan(transcript.parent_path(), &reads);
+		CHECK(metas.size() == 1 && reads == 1);
+		if (metas.size() == 1) {
+			CHECK(metas[0].id == session_id);
+			CHECK(metas[0].title.find("README") != std::string::npos);
+			CHECK(metas[0].size > 0 && metas[0].mtime > 1000000000);
+		}
+		CHECK(index.scan(transcript.parent_path(), &reads).size() == 1 && reads == 0); // unchanged: from the index
+		bool own_file = false;
+		std::error_code error;
+		for (const auto& e : fs::directory_iterator(dir / "session-index", error)) own_file = own_file || e.path().filename().string().starts_with("remote-ssh---acme-dev-");
+		CHECK(own_file);
+		std::string part;
+		CHECK(files::remote_read_range(transcript, 2, 8, part) && part.size() == 8);
+	}
 
 	// the plugin's commands run on the remote's claude, with the remote's ~/.claude
 	const ProcessResult plugin = Process::run({ "claude", "plugin", "marketplace", "list" }, fs::path("ssh://acme-dev" + files::generic(remote_home)));
