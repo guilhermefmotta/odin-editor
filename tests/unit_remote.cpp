@@ -490,7 +490,7 @@ void test_channel_server(const fs::path& dir) {
 			error = reply.error;
 			done = true;
 		},
-		[&](const Json&) { ++batches; });
+		[&](const Json&, std::string_view) { ++batches; });
 	channel->cancel(id);
 	CHECK(done && error && error->code == "CANCELLED");
 	// a full search afterwards still works (the channel is fine)

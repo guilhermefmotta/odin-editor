@@ -31,7 +31,7 @@ class Channel {
 public:
 	using Writer = std::function<bool(std::string frame)>;
 	using Done = std::function<void(Reply)>;
-	using Progress = std::function<void(const Json& params)>;
+	using Progress = std::function<void(const Json& params, std::string_view body)>; // body: a chunk of output (proc/exec)
 	using StreamFn = std::function<void(std::string_view data, bool eof)>;
 	using NotifyFn = std::function<void(const std::string& method, const Json& params, std::string_view body)>;
 

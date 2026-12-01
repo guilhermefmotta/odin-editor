@@ -177,7 +177,7 @@ void Channel::dispatch(Frame&& frame) {
 			if (it == pending_.end()) return;
 			progress = it->second.progress;
 		}
-		if (progress) progress(params);
+		if (progress) progress(params, frame.body);
 		return;
 	}
 	NotifyFn fn;

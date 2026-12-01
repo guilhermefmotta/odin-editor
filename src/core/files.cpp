@@ -54,8 +54,69 @@ std::vector<fs::directory_entry> list(const fs::path& folder) {
 	return entries;
 }
 
+namespace {
+RemoteFileRouting& file_routing() {
+	static auto* r = new RemoteFileRouting;
+	return *r;
+}
+} // namespace
+
+// set once at startup, before the threads that read files
+void set_remote_routing(RemoteFileRouting routing) { file_routing() = std::move(routing); }
+
+bool is_remote(const fs::path& path) { return remote_uri(path); }
+
+std::string remote_base(std::string_view path) {
+	if (!remote_uri(fs::path(std::string(path)))) return {};
+	std::string p(path);
+	std::replace(p.begin(), p.end(), '\\', '/');
+	size_t authority = 4; // after "ssh:" / "wsl:"
+	while (authority < p.size() && p[authority] == '/') ++authority;
+	const size_t slash = p.find('/', authority);
+	return p.substr(0, 4) + "//" + p.substr(authority, slash == std::string::npos ? std::string::npos : slash - authority);
+}
+
+std::string remote_canonical(std::string_view path) {
+	const std::string base = remote_base(path);
+	if (base.empty()) return std::string(path);
+	std::string p(path);
+	std::replace(p.begin(), p.end(), '\\', '/');
+	size_t authority = 4;
+	while (authority < p.size() && p[authority] == '/') ++authority;
+	const size_t slash = p.find('/', authority);
+	std::vector<std::string> parts;
+	if (slash != std::string::npos) {
+		size_t start = slash;
+		while (start < p.size()) {
+			size_t end = p.find('/', start + 1);
+			if (end == std::string::npos) end = p.size();
+			const std::string part = p.substr(start + 1, end - start - 1);
+			if (part == "..") {
+				if (!parts.empty()) parts.pop_back();
+			} else if (!part.empty() && part != ".") {
+				parts.push_back(part);
+			}
+			start = end;
+		}
+	}
+	std::string out = base;
+	for (const std::string& part : parts) out += "/" + part;
+	return parts.empty() ? out + "/" : out;
+}
+
+std::vector<std::string> names(const fs::path& folder) {
+	if (remote_uri(folder)) return file_routing().names ? file_routing().names(folder) : std::vector<std::string>();
+	std::vector<std::string> out;
+	for (const fs::directory_entry& e : list(folder)) {
+		std::error_code error;
+		out.push_back(e.path().filename().string() + (e.is_directory(error) ? "/" : ""));
+	}
+	return out;
+}
+
 bool read(const fs::path& path, std::string& out) {
-	if (remote_uri(path)) return false; // ssh://, wsl://: through its Host (docs/remote.md), never a local file
+	// ssh://, wsl://: through its Host (docs/remote.md), never a local file
+	if (remote_uri(path)) return file_routing().read && file_routing().read(path, out);
 	std::ifstream file(os_path(path), std::ios::binary);
 	if (!file) return false;
 	file.seekg(0, std::ios::end);
@@ -68,7 +129,7 @@ bool read(const fs::path& path, std::string& out) {
 }
 
 bool write(const fs::path& path, std::string_view data) {
-	if (remote_uri(path)) return false; // never "./ssh:/host/..." on this disk
+	if (remote_uri(path)) return file_routing().write && file_routing().write(path, data); // never "./ssh:/host/..." on this disk
 	// write a sibling then rename: a crash never leaves half a file
 	fs::path temporary = path;
 	temporary += ".custom_editor.tmp";
@@ -141,7 +202,12 @@ fs::path config_dir() {
 	return dir;
 }
 
-std::string generic(const fs::path& path) { return path.generic_string(); }
+std::string generic(const fs::path& path) {
+	std::string g = path.generic_string();
+	// a remote path that lexically_normal() made "ssh:/host/x": written "ssh://host/x" (one key)
+	if (g.size() > 5 && g[4] == '/' && g[5] != '/' && remote_uri(path)) g.insert(4, "/");
+	return g;
+}
 
 std::string windows_path(std::string_view path) {
 	std::string p(path);
@@ -197,6 +263,8 @@ std::string name_of(std::string_view path) {
 }
 
 bool same_path(const fs::path& a, const fs::path& b) {
+	// remote paths: one spelling ("ssh:/h/x" is "ssh://h/x"), compared as they are (POSIX)
+	if (remote_uri(a) || remote_uri(b)) return remote_canonical(generic(a)) == remote_canonical(generic(b));
 #if defined(_WIN32) || defined(__APPLE__)
 	// case-insensitive file systems by default
 	const std::string x = generic(a), y = generic(b);

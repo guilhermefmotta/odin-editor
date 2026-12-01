@@ -17,11 +17,12 @@
 
 namespace ed::remote {
 
-constexpr int kProtocolVersion = 1;
+constexpr int kProtocolVersion = 2; // 2: proc/exec output in progress bodies, proc/stderr, ipc/call (phase 2)
 constexpr uint32_t kMaxFrame = 16u << 20;      // a frame, header and body
 constexpr size_t kFileChunk = 1u << 20;         // fs/read and fs/write ranges
 constexpr size_t kStreamChunk = 64u << 10;      // process output per frame
 constexpr size_t kStreamWindow = 1u << 20;      // unacknowledged output a stream may have in flight
+constexpr size_t kExecChunk = 1u << 20;        // proc/exec output per progress frame
 
 // lines the bootstrap script and the server print before the frames start
 constexpr std::string_view kServerMarker = "#CUSTOM-EDITOR-REMOTE-SERVER";

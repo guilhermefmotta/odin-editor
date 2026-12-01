@@ -461,7 +461,8 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 					} else {
 						const Json& r = reply.result;
 						a->info = { r["protocol"].as_int(), r["version"].as_string(), r["os"].as_string(), r["arch"].as_string(), r["home"].as_string(),
-							r["user"].as_string(), r["hostname"].as_string(), static_cast<long>(r["pid"].as_number()) };
+							r["user"].as_string(), r["hostname"].as_string(), static_cast<long>(r["pid"].as_number()),
+							r["exe"].as_string(), r["ipc"].as_string() };
 						if (a->info.protocol != kProtocolVersion || a->info.version != options_.version) {
 							a->phase = Attempt::Phase::Failed;
 							a->reinstall = true;

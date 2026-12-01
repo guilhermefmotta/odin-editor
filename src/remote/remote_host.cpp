@@ -42,8 +42,8 @@ public:
 		listener_ = connection_->add_listener([weak](Connection::State state, const std::string&) {
 			if (auto self = weak.lock()) self->on_state(state);
 		});
-		connection_->on_notification([weak](const std::string& method, const Json& params, std::string_view) {
-			if (auto self = weak.lock()) self->on_notification(method, params);
+		connection_->on_notification([weak](const std::string& method, const Json& params, std::string_view body) {
+			if (auto self = weak.lock()) self->on_notification(method, params, body);
 		});
 		if (connection_->connected()) on_state(Connection::State::Connected);
 	}
@@ -52,6 +52,7 @@ public:
 	Target target() const override { return connection_->target(); }
 	bool connected() const override { return connection_->connected(); }
 	std::string home() const override { return connection_->info().home; }
+	std::string server_executable() const override { return connection_->info().exe; }
 
 	void stat(const std::string& path, std::function<void(Result<FileStat>)> done) override {
 		connection_->request("fs/stat", Json::object({ { "path", path } }), {}, [done = std::move(done)](Reply r) {
@@ -189,7 +190,7 @@ public:
 				if (!r.ok()) return done(Result<size_t>::failure(*r.error));
 				done({ static_cast<size_t>(r.result["count"].as_number()), std::nullopt });
 			},
-			[on_batch = std::move(on_batch), op](const Json& p) {
+			[on_batch = std::move(on_batch), op](const Json& p, std::string_view) {
 				if (op->cancelled) return;
 				std::vector<IndexEntry> batch;
 				batch.reserve(p["entries"].size());
@@ -214,7 +215,7 @@ public:
 				done({ { static_cast<size_t>(r.result["files"].as_number()), static_cast<size_t>(r.result["hits"].as_number()), r.result["limited"].as_bool() },
 					std::nullopt });
 			},
-			[on_batch = std::move(on_batch), op](const Json& p) {
+			[on_batch = std::move(on_batch), op](const Json& p, std::string_view) {
 				if (op->cancelled) return;
 				std::vector<text_search::FileHits> batch;
 				for (const Json& f : p["files"].items()) {
@@ -233,17 +234,24 @@ public:
 		Json a = Json::array(), e = Json::array();
 		for (const std::string& s : argv) a.push(Json(s));
 		for (const std::string& s : env) e.push(Json(s));
+		// the output comes in progress frames (proc/exec.out), the code in the answer
+		auto output = std::make_shared<ExecResult>();
 		connection_->request("proc/exec", Json::object({ { "argv", std::move(a) }, { "cwd", cwd.empty() ? std::string("~") : cwd }, { "env", std::move(e) } }),
-			std::move(input), [done = std::move(done)](Reply r) {
+			std::move(input),
+			[done = std::move(done), output](Reply r) {
 				if (!r.ok()) return done(Result<ExecResult>::failure(*r.error));
-				done({ { r.result["code"].as_int(-1), r.result["out"].as_string(), r.result["err"].as_string() }, std::nullopt });
-			});
+				output->code = r.result["code"].as_int(-1);
+				done({ std::move(*output), std::nullopt });
+			},
+			[output](const Json& p, std::string_view body) { (p["fd"].as_int(1) == 2 ? output->err : output->out).append(body); });
 	}
 
 	std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks cb) override;
 
 	// a process's end (proc/exit, or the connection lost)
 	void process_exit(uint64_t stream, int code, bool lost = false);
+	void process_stderr(uint64_t stream, std::string_view data);
+	void ipc_call(uint64_t call, const Json& request);
 	void forget_process(uint64_t stream) {
 		std::lock_guard lock(mutex_);
 		processes_.erase(stream);
@@ -310,7 +318,7 @@ private:
 		for (uint64_t sid : streams) process_exit(sid, -1, true);
 	}
 
-	void on_notification(const std::string& method, const Json& params) {
+	void on_notification(const std::string& method, const Json& params, std::string_view body) {
 		if (method == "fs/changed") {
 			const uint64_t server = static_cast<uint64_t>(params["watch"].as_number());
 			std::function<void(std::vector<Change>&&)> fn;
@@ -325,6 +333,11 @@ private:
 			fn(std::move(changes));
 		} else if (method == "proc/exit") {
 			process_exit(static_cast<uint64_t>(params["stream"].as_number()), params["code"].as_int(-1));
+		} else if (method == "proc/stderr") {
+			process_stderr(static_cast<uint64_t>(params["stream"].as_number()), body);
+		} else if (method == "ipc/call") {
+			// a helper on the remote (custom_editor --mcp started by Claude there) calls the editor
+			ipc_call(static_cast<uint64_t>(params["call"].as_number()), params["message"]);
 		}
 	}
 
@@ -378,6 +391,10 @@ public:
 	void failed(const Error& e) {
 		if (cb_.on_error) cb_.on_error(e);
 		exit(-1);
+	}
+
+	void stderr_data(std::string_view data) {
+		if (!data.empty() && cb_.on_stderr) cb_.on_stderr(data);
 	}
 
 	void exit(int code) {
@@ -444,6 +461,42 @@ private:
 	std::atomic<bool> exited_{ false };
 };
 
+void RemoteHost::process_stderr(uint64_t stream, std::string_view data) {
+	std::shared_ptr<RemoteProcess> p;
+	{
+		std::lock_guard lock(mutex_);
+		auto it = processes_.find(stream);
+		if (it == processes_.end()) return;
+		p = it->second.lock();
+	}
+	if (p) p->stderr_data(data);
+}
+
+namespace {
+std::mutex& ipc_mutex() {
+	static auto* m = new std::mutex;
+	return *m;
+}
+IpcHandler& ipc_handler() {
+	static auto* h = new IpcHandler;
+	return *h;
+}
+} // namespace
+
+void RemoteHost::ipc_call(uint64_t call, const Json& request) {
+	IpcHandler handler;
+	{
+		std::lock_guard lock(ipc_mutex());
+		handler = ipc_handler();
+	}
+	std::weak_ptr<Connection> weak = connection_;
+	auto reply = [weak, call](Json response) {
+		if (auto c = weak.lock()) c->notify("ipc/reply", Json::object({ { "call", static_cast<double>(call) }, { "response", std::move(response) } }));
+	};
+	if (!handler) return reply(Json::object({ { "error", "the editor does not answer remote requests" } }));
+	handler(connection_->target(), request, std::move(reply));
+}
+
 void RemoteHost::process_exit(uint64_t stream, int code, bool lost) {
 	std::shared_ptr<RemoteProcess> p;
 	{
@@ -465,6 +518,7 @@ std::shared_ptr<ProcessHandle> RemoteHost::spawn(SpawnSpec spec, SpawnCallbacks 
 	for (const std::string& e : spec.env) env.push(Json(e));
 	Json params = Json::object({ { "argv", std::move(argv) }, { "cwd", spec.cwd.empty() ? std::string("~") : spec.cwd }, { "env", std::move(env) } });
 	if (spec.pty) params.set("pty", Json::object({ { "rows", spec.rows }, { "cols", spec.cols } }));
+	else if (spec.stderr_apart) params.set("stderr", true);
 	std::weak_ptr<RemoteProcess> weak = process;
 	connection_->request("proc/spawn", std::move(params), {}, [weak](Reply r) {
 		auto p = weak.lock();
@@ -481,6 +535,11 @@ std::shared_ptr<Host> make_remote_host(std::shared_ptr<Connection> connection) {
 	auto host = std::make_shared<RemoteHost>(std::move(connection));
 	host->attach();
 	return host;
+}
+
+void set_ipc_handler(IpcHandler handler) {
+	std::lock_guard lock(ipc_mutex());
+	ipc_handler() = std::move(handler);
 }
 
 // ---- the registry ----

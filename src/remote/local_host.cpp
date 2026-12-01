@@ -212,7 +212,8 @@ public:
 			if (cb.on_error) cb.on_error({ "BADREQ", "nothing to run" });
 			return nullptr;
 		}
-		handle->process = Process::spawn_tree(spec.argv, cwd, cb.on_output, cb.on_exit, spec.env);
+		handle->process = spec.stderr_apart ? Process::spawn(spec.argv, cwd, cb.on_output, cb.on_exit, spec.env, cb.on_stderr ? cb.on_stderr : [](std::string_view) {})
+										   : Process::spawn_tree(spec.argv, cwd, cb.on_output, cb.on_exit, spec.env);
 		if (!handle->process) {
 			if (cb.on_error) cb.on_error({ "ENOENT", "cannot start " + spec.argv.front() });
 			return nullptr;

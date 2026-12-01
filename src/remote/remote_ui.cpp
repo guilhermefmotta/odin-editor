@@ -7,6 +7,7 @@
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
 #include "features/palette.hpp"
+#include "remote/routing.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -29,11 +30,11 @@ std::string shown_remote(const std::string& path, const std::string& home) {
 	return path == home && !home.empty() ? "~" : path;
 }
 
-// the commands that run local tools on the workspace's paths (or start Claude there)
-constexpr std::string_view kGatedPrefixes[] = { "git.", "merge.", "claude.", "ai.", "kiro.", "lsp.", "debug.", "run.", "containers.", "ci.",
-	"builds.", "team.", "routines.", "session.", "hub." };
-constexpr std::string_view kGatedIds[] = { "explorer.claude_here", "explorer.send_to_claude", "explorer.ai_terminal", "explorer.ai_reveal",
-	"explorer.ai_diff", "explorer.ai_keep", "explorer.ai_remove_worktree", "workspace.add_folder", "workspace.save_as" };
+// the commands that still run local tools on the workspace's paths (phase 3: LSP, debugger, Run,
+// Docker, builds; the local routines service, the MCP hub of ~/.claude.json, multi-root sessions).
+// Git, merge, Claude / AI / Kiro sessions, teammates and CI run on the remote since phase 2.
+constexpr std::string_view kGatedPrefixes[] = { "lsp.", "debug.", "run.", "containers.", "builds.", "routines.", "session.", "hub." };
+constexpr std::string_view kGatedIds[] = { "workspace.add_folder", "workspace.save_as" };
 
 } // namespace
 
@@ -42,6 +43,8 @@ RemoteUi::~RemoteUi() = default;
 std::filesystem::path RemoteUi::recents_file() const { return files::config_dir() / "remote-hosts.json"; }
 
 void RemoteUi::init() {
+	// git, glab / gh, claude... with a remote cwd run on its target (worker threads only)
+	remote::install_routing();
 	recents_.load(recents_file());
 	auto& c = app_.commands();
 	c.add("remote.menu", "Remote: Target...", "", [this] { show_menu(); });

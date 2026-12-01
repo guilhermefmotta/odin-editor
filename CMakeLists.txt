@@ -145,6 +145,9 @@ set(EDITOR_REMOTE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/terminal/pty.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/process.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/files.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/ipc.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/routing.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/json.cpp)
 # the platform libraries of the remote sources (FSEvents, forkpty, threads)
 function(editor_link_remote target)

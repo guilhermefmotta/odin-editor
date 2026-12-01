@@ -9,6 +9,7 @@
 // host_for() picks the Host of an editor path (a URI or a local path) and gives the path to use.
 #pragma once
 
+#include "core/json.hpp"
 #include "features/text_search.hpp"
 #include "remote/fs_ops.hpp"
 #include "remote/target.hpp"
@@ -75,12 +76,14 @@ struct SpawnSpec {
 	std::vector<std::string> env;  // "NAME=value"
 	bool pty = false;
 	int rows = 24, cols = 80;
+	bool stderr_apart = false; // not a pty: stderr to on_stderr instead of mixed into on_output
 };
 
 struct SpawnCallbacks {
 	std::function<void(std::string_view data)> on_output; // the process's output (stdout + stderr)
 	std::function<void(int code)> on_exit;                // once, after the last output (-1: unknown / failed to start)
 	std::function<void(const Error& error)> on_error;     // it could not start, or the connection went away
+	std::function<void(std::string_view data)> on_stderr; // with SpawnSpec::stderr_apart
 };
 
 // a long request that can be stopped (index, search)
@@ -109,6 +112,8 @@ public:
 	virtual bool connected() const = 0;
 	// the remote home ("/home/alice"); the local home for the LocalHost
 	virtual std::string home() const = 0;
+	// the editor's server executable on that host (a RemoteHost: `custom_editor --mcp` there); "" locally
+	virtual std::string server_executable() const { return {}; }
 
 	virtual void stat(const std::string& path, std::function<void(Result<FileStat>)> done) = 0;
 	virtual void list(const std::string& path, std::function<void(Result<std::vector<DirEntry>>)> done) = 0;
@@ -139,6 +144,12 @@ public:
 std::shared_ptr<Host> local_host();
 // the Host of a connection
 std::shared_ptr<Host> make_remote_host(std::shared_ptr<Connection> connection);
+
+// Requests of helpers that run on a remote and call the editor (the MCP server `custom_editor --mcp`
+// that a Claude on the remote starts): the server forwards them over the connection (ipc/call);
+// `handler` answers on any thread with the IPC response ({"result": ...} or {"error": ...}).
+using IpcHandler = std::function<void(const Target& target, const Json& request, std::function<void(Json response)> reply)>;
+void set_ipc_handler(IpcHandler handler);
 
 // ---- which Host a path belongs to ----
 void register_host(const std::shared_ptr<Host>& host);   // a remote one, by its target key

@@ -26,6 +26,8 @@ struct ServerInfo {
 	int protocol = 0;
 	std::string version, os, arch, home, user, hostname;
 	long pid = 0;
+	std::string exe; // the server's executable on the remote (it is also `--mcp`)
+	std::string ipc; // the editor bridge's endpoint there ("" when it could not listen)
 };
 
 struct ConnectOptions {

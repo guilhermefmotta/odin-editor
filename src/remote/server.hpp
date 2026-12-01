@@ -14,6 +14,7 @@ int run_server();
 
 // The same over any byte streams (the unit tests run it on pipes in one process): `read` fills
 // a buffer and returns its count (0: the end), `write` sends bytes (false: the other side is gone).
-int serve(const std::function<long(char* buffer, size_t size)>& read, const std::function<bool(std::string_view bytes)>& write);
+// `bridge`: listen for the editor bridge's IPC requests (the real server; not the in-process tests)
+int serve(const std::function<long(char* buffer, size_t size)>& read, const std::function<bool(std::string_view bytes)>& write, bool bridge = false);
 
 } // namespace ed::remote

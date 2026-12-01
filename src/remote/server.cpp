@@ -1,6 +1,7 @@
 #include "remote/server.hpp"
 
 #include "core/files.hpp"
+#include "core/ipc.hpp"
 #include "core/process.hpp"
 #include "features/text_search.hpp"
 #include "remote/fs_ops.hpp"
@@ -127,7 +128,38 @@ struct Stream {
 class Server {
 public:
 	explicit Server(WriteFn write) : write_(std::move(write)) {}
-	~Server() { stop_all(); }
+	~Server() {
+		bridge_.stop();
+		stop_all();
+	}
+
+	// The editor bridge (docs/remote.md, "Editor bridge"): an IPC endpoint on this machine whose
+	// requests go to the editor over the connection (ipc/call) and whose answers come back
+	// (ipc/reply). Its endpoint is CUSTOM_EDITOR_IPC of every process started here, so the MCP
+	// server a Claude on this machine starts reaches the editor the user looks at.
+	void start_bridge() {
+		std::string error;
+		const std::string endpoint = ipc::endpoint_for_this_process();
+		std::error_code ec;
+		fs::create_directories(fs::path(endpoint).parent_path(), ec);
+		if (!bridge_.start(endpoint, [this](const Json& request, ipc::Server::Reply reply) {
+				const uint64_t call = ++next_call_;
+				{
+					std::lock_guard lock(mutex_);
+					calls_[call] = std::move(reply);
+				}
+				notify("ipc/call", Json::object({ { "call", static_cast<double>(call) }, { "message", request } })); // not "request": that names a progress
+			}, error)) {
+			std::fprintf(stderr, "custom_editor --remote-server: no editor bridge (%s)\n", error.c_str());
+			return;
+		}
+		bridge_endpoint_ = endpoint;
+#ifdef _WIN32
+		_putenv_s(ipc::kEndpointEnv, endpoint.c_str());
+#else
+		::setenv(ipc::kEndpointEnv, endpoint.c_str(), 1);
+#endif
+	}
 
 	bool exiting() const { return exit_; }
 
@@ -204,7 +236,8 @@ private:
 		reply(id, Json::object({ { "protocol", kProtocolVersion }, { "version", version() }, { "os", platform.substr(0, dash) },
 					  { "arch", dash == std::string::npos ? std::string() : platform.substr(dash + 1) },
 					  { "home", files::generic(files::home()) }, { "user", user_name() }, { "hostname", host_name() },
-					  { "pid", static_cast<double>(current_pid()) } }));
+					  { "pid", static_cast<double>(current_pid()) }, { "exe", files::generic(files::executable_path()) },
+					  { "ipc", bridge_endpoint_ } }));
 	}
 
 	void dispatch(double id, const std::string& method, const Json& p, const std::string& body, const std::atomic<bool>& cancelled) {
@@ -276,7 +309,7 @@ private:
 		}
 		if (method == "fs/index") return index(id, p, cancelled);
 		if (method == "search/text") return search(id, p, cancelled);
-		if (method == "proc/exec") return exec(id, p, body);
+		if (method == "proc/exec") return exec(id, p, body, cancelled);
 		if (method == "proc/spawn") return spawn(id, p);
 		fail(id, { "UNSUPPORTED", "unknown method " + method });
 	}
@@ -284,7 +317,11 @@ private:
 	void watch(double id, const std::string& path, bool recursive) {
 		const uint64_t watch_id = ++next_watch_;
 		auto watcher = std::make_unique<TreeWatcher>();
-		const bool ok = watcher->start(path, recursive, &file_index::skipped_dir, [this, watch_id](std::vector<Change>&& changes) {
+		// a repository's .git (its index, HEAD, refs: git's own changes, phase 2) is watched for
+		// what it is; elsewhere the index's skipped folders stay out
+		const std::string g = files::generic(fs::path(path));
+		const bool in_git = g.ends_with("/.git") || g.find("/.git/") != std::string::npos;
+		const bool ok = watcher->start(path, recursive, in_git ? nullptr : &file_index::skipped_dir, [this, watch_id](std::vector<Change>&& changes) {
 			Json list = Json::array();
 			for (const Change& c : changes) list.push(Json::object({ { "path", c.path }, { "type", change_type_name(c.type) } }));
 			notify("fs/changed", Json::object({ { "watch", static_cast<double>(watch_id) }, { "changes", std::move(list) } }));
@@ -350,7 +387,7 @@ private:
 					  { "limited", summary.limited } }));
 	}
 
-	void exec(double id, const Json& p, const std::string& input) {
+	void exec(double id, const Json& p, const std::string& input, const std::atomic<bool>& cancelled) {
 		std::vector<std::string> argv = strings_of(p["argv"]);
 		if (argv.empty()) return fail(id, { "BADREQ", "proc/exec: no argv" });
 		const std::vector<std::string> env = env_of(p["env"]);
@@ -365,7 +402,18 @@ private:
 		const std::string cwd = fsops::expand(p["cwd"].as_string_or("~"));
 		const ProcessResult r = Process::run(argv, fs::path(cwd), input);
 		if (!r.started) return fail(id, { "ENOENT", "cannot run " + argv.front() });
-		reply(id, Json::object({ { "code", r.exit_code }, { "out", r.out }, { "err", r.err } }));
+		// the output as bodies of progress frames (no JSON escaping, no 16 MiB frame limit: a
+		// big `git log` / `git diff` streams), then the exit code
+		for (int fd : { 1, 2 }) {
+			std::string_view rest = fd == 1 ? std::string_view(r.out) : std::string_view(r.err);
+			while (!rest.empty()) {
+				if (cancelled) return fail(id, { "CANCELLED", "proc/exec cancelled" });
+				const size_t n = std::min(rest.size(), kExecChunk);
+				notify("proc/exec.out", Json::object({ { "request", id }, { "fd", fd } }), rest.substr(0, n));
+				rest.remove_prefix(n);
+			}
+		}
+		reply(id, Json::object({ { "code", r.exit_code } }));
 	}
 
 	void spawn(double id, const Json& p) {
@@ -424,7 +472,7 @@ private:
 			});
 		} else {
 			Stream* raw = stream.get();
-			stream->process = Process::spawn_tree(argv, fs::path(cwd), [this, raw](std::string_view chunk) {
+			auto out = [this, raw](std::string_view chunk) {
 				while (!chunk.empty()) {
 					if (!raw->wait_credit()) return;
 					const size_t n = std::min(chunk.size(), kStreamChunk);
@@ -432,7 +480,16 @@ private:
 					send(Json::object({ { "stream", static_cast<double>(raw->id) } }), chunk.substr(0, n));
 					chunk.remove_prefix(n);
 				}
-			}, finish, env);
+			};
+			// stderr apart (a protocol on stdout: Claude Code's stream-json): small, outside the window
+			if (p["stderr"].as_bool()) {
+				const double sid = static_cast<double>(raw->id);
+				stream->process = Process::spawn(argv, fs::path(cwd), out, finish, env, [this, sid](std::string_view chunk) {
+					notify("proc/stderr", Json::object({ { "stream", sid } }), chunk);
+				});
+			} else {
+				stream->process = Process::spawn_tree(argv, fs::path(cwd), out, finish, env);
+			}
 			if (!stream->process) {
 				finish(127);
 				return;
@@ -482,6 +539,16 @@ private:
 				}
 				s->cv.notify_all();
 			}
+		} else if (method == "ipc/reply") {
+			ipc::Server::Reply reply;
+			{
+				std::lock_guard lock(mutex_);
+				if (auto it = calls_.find(static_cast<uint64_t>(p["call"].as_number())); it != calls_.end()) {
+					reply = std::move(it->second);
+					calls_.erase(it);
+				}
+			}
+			if (reply) reply(p["response"]);
 		} else if (method == "proc/resize") {
 			if (auto s = stream_of(p); s && s->pty) s->pty->resize(std::max(2, p["rows"].as_int(24)), std::max(2, p["cols"].as_int(80)));
 		} else if (method == "proc/kill") {
@@ -493,6 +560,10 @@ private:
 	}
 
 	WriteFn write_;
+	ipc::Server bridge_;
+	std::string bridge_endpoint_;
+	std::atomic<uint64_t> next_call_{ 0 };
+	std::map<uint64_t, ipc::Server::Reply> calls_;
 	std::mutex write_mutex_;
 	bool broken_ = false;
 	std::atomic<bool> exit_{ false };
@@ -508,12 +579,13 @@ private:
 
 } // namespace
 
-int serve(const std::function<long(char*, size_t)>& read, const std::function<bool(std::string_view)>& write) {
+int serve(const std::function<long(char*, size_t)>& read, const std::function<bool(std::string_view)>& write, bool bridge) {
 	// a line the client looks for among whatever the login shell printed first
 	if (!write(std::string(kServerMarker) + " " + std::to_string(kProtocolVersion) + "\n")) return 1;
 	int code = 0;
 	{
 		Server server(write);
+		if (bridge) server.start_bridge();
 		FrameDecoder decoder;
 		std::string buffer(256 * 1024, '\0');
 		while (!server.exiting()) {
@@ -581,7 +653,7 @@ int run_server() {
 		return true;
 	};
 #endif
-	return serve(read, write);
+	return serve(read, write, true);
 }
 
 } // namespace ed::remote
