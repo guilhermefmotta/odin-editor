@@ -9,7 +9,9 @@
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
 #include "panels/claude_integration.hpp"
+#include "remote/host.hpp"
 #include "workspace/explorer.hpp"
+#include "workspace/workspace.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -70,6 +72,10 @@ void ExternalPanels::init() {
 	cmds.add("panels.next_attention", "Panels: Next Item Waiting for Me", "", [this] { next_attention(); });
 	cmds.add("claude.integration.install", "Claude: Install Integration (editor plugin for Claude Code)", "", [this] { install_integration(); });
 	cmds.add("claude.integration.uninstall", "Claude: Uninstall Integration", "", [this] { uninstall_integration(); });
+	// the workspace's remote host: its own ~/.claude gets the plugin (docs/remote.md)
+	cmds.add("claude.integration.install_remote", "Claude: Install Integration on the Remote Host", "", [this] {
+		install_remote_integration(files::remote_base(files::generic(app_.workspace().current_root())), false);
+	}, [this] { return files::is_remote(app_.workspace().current_root()); });
 	panels::trim_events_log();
 	update_counts();
 	offer_integration();
@@ -543,6 +549,73 @@ void ExternalPanels::uninstall_integration() {
 					read(i);
 				}
 			}
+		});
+	});
+}
+
+void ExternalPanels::offer_remote_integration(const std::string& key) {
+	if (!app_.config().claude_integration_panel) return;
+	const fs::path file = panels::remote_integration_file(key);
+	panels::IntegrationState state = panels::load_integration_state(file);
+	if (panels::integration_outdated(state) && state.attempted != panels::kPluginVersion) {
+		state.attempted = panels::kPluginVersion;
+		panels::save_integration_state(state, file);
+		install_remote_integration(key, true);
+		return;
+	}
+	if (state.installed && !panels::plugin_agents_hash().empty() && state.agents != panels::plugin_agents_hash() &&
+		state.attempted != "agents:" + panels::plugin_agents_hash()) {
+		state.attempted = "agents:" + panels::plugin_agents_hash();
+		panels::save_integration_state(state, file);
+		install_remote_integration(key, true);
+		return;
+	}
+	if (state.offered || state.installed) return;
+	// only where Claude Code is installed (asked there, off the UI thread)
+	const std::shared_ptr<remote::Host> host = remote::host_by_key(key);
+	if (!host || host->home().empty()) return;
+	const fs::path home(remote::join(host->target(), host->home()));
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, key, home] {
+		const ProcessResult r = Process::run({ "claude", "--version" }, home);
+		const bool has_claude = r.started && r.exit_code == 0;
+		post_ui([this, alive, key, has_claude] {
+			const auto a = alive.lock();
+			if (!a || !*a || !has_claude) return;
+			const fs::path f = panels::remote_integration_file(key);
+			panels::IntegrationState s = panels::load_integration_state(f);
+			if (s.offered) return;
+			s.offered = true;
+			panels::save_integration_state(s, f);
+			const std::shared_ptr<remote::Host> h = remote::host_by_key(key);
+			app_.toast().show(Toast::Kind::Info,
+				std::format("Claude Code on {}: install the editor's plugin there too (its hooks and teammates, in that host's ~/.claude)?",
+					h ? h->target().label() : key),
+				"Install", [this, key] { install_remote_integration(key, false); }, 15.0);
+		});
+	});
+}
+
+void ExternalPanels::install_remote_integration(const std::string& key, bool quiet) {
+	const std::shared_ptr<remote::Host> host = remote::host_by_key(key);
+	if (!host || !host->connected()) {
+		app_.status("Claude integration: {} is not connected.", key);
+		return;
+	}
+	const fs::path home(remote::join(host->target(), host->home()));
+	const std::string exe = host->server_executable();
+	const std::string label = host->target().label();
+	if (!quiet) app_.status("Claude: installing the integration on {}...", label);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, key, home, exe, label, quiet] {
+		std::string log;
+		const bool ok = panels::install_remote_integration(key, home, exe, log);
+		post_ui([this, alive, ok, log, label, quiet] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (ok && quiet) app_.status("Claude integration on {} updated (plugin {}).", label, panels::kPluginVersion);
+			else if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed on " + label + ".");
+			else app_.toast().show(Toast::Kind::Error, "Claude integration on " + label + ": install failed", "View output", [this, log] { show_output("claude plugin install", log); });
 		});
 	});
 }

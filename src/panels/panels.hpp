@@ -34,6 +34,10 @@ public:
 	// expands the next item waiting for the user, across the panels
 	void next_attention();
 	int attention_total() const;
+	// a remote target connected (docs/remote.md): the editor's Claude Code plugin there, with the
+	// local rules (offered once per host, updated quietly once per version)
+	void offer_remote_integration(const std::string& target_key);
+	void install_remote_integration(const std::string& target_key, bool quiet);
 
 private:
 	struct Binding {

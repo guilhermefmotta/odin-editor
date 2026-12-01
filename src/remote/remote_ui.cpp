@@ -7,6 +7,7 @@
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
 #include "features/palette.hpp"
+#include "panels/panels.hpp"
 #include "remote/routing.hpp"
 #include "workspace/workspace.hpp"
 
@@ -146,6 +147,8 @@ void RemoteUi::on_state(State state, const std::string& detail) {
 		recents_.save(recents_file());
 		app_.status("{} {}", again ? "Reconnected to" : "Connected to", detail);
 		app_.workspace().remote_connected(target_.key());
+		// the editor's Claude Code plugin on that host: offered once, kept up to date (as locally)
+		if (!again) app_.panels().offer_remote_integration(target_.key());
 		auto then = std::move(then_);
 		then_.clear();
 		for (auto& f : then) f();

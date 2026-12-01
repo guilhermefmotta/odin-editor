@@ -84,7 +84,8 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 	// `--mcp` (its calls come back over the connection), the team file goes inline (it is this
 	// computer's), the process runs there through the routing of Process::spawn
 	if (const remote::Located at = is_remote_cwd(params.cwd) ? remote::host_for(params.cwd) : remote::Located{}; at.host) {
-		if (const std::string exe = at.host->server_executable(); !exe.empty()) {
+		// (the editor's plugin installed there brings the same server: not twice)
+		if (const std::string exe = at.host->server_executable(); !exe.empty() && !panels::remote_integration_current(at.host->target().key())) {
 			argv.push_back("--mcp-config");
 			argv.push_back(Json::object({ { "mcpServers", Json::object({ { "custom-editor",
 				Json::object({ { "command", exe }, { "args", Json::array({ "--mcp" }) } }) } }) } }).dump());
