@@ -8,6 +8,8 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace ed::claude {
@@ -83,7 +85,18 @@ public:
 	// an image file: shown in a modal (false: not an image)
 	bool open_image(const fs::path& path);
 
+	// A file of a remote target (docs/remote.md): read through its Host off the UI thread; the tab
+	// opens when the text arrives, at `pos` (selecting `length`) when given. open() / open_at() of
+	// a ssh:// or wsl:// path come here (they return the tab only when it was open already).
+	void open_remote(const fs::path& path, std::optional<TextPos> pos = std::nullopt, int length = 0);
+	// another program changed or deleted an open remote file (the workspace's watch): unmodified
+	// tabs are reloaded, edited ones warned about
+	void remote_file_changed(const fs::path& path, bool deleted);
+
 private:
+	bool save_remote(Document* doc, const fs::path& target);
+	void reload_remote(Document& doc);
+	std::vector<std::string> remote_opening_; // reads in flight (one per path)
 	std::unique_ptr<claude::ImagePreview> image_preview_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	void notify_opened(Document& doc);

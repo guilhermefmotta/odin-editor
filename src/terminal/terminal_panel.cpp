@@ -6,6 +6,8 @@
 #include "core/raven.hpp"
 #include "terminal/terminal_view.hpp"
 #include "workspace/workspace.hpp"
+#include "remote/host.hpp"
+#include "remote/remote_pty.hpp"
 
 #include <algorithm>
 
@@ -69,12 +71,36 @@ void TerminalPanel::toggle() {
 Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>& command, const fs::path& cwd,
 	const std::vector<std::string>& env) {
 	auto view = std::make_shared<TerminalView>(app_.code_font(), std::max(11.0f, app_.config().font_size - 1.0f));
-	if (!view->start(command, cwd, env)) {
+	std::string name = title;
+	if (remote::is_remote_path(cwd)) {
+		// a folder of a remote target: the shell runs there, through its server's pty (docs/remote.md)
+		const remote::Located at = remote::host_for(cwd);
+		if (!at.host || !at.host->connected()) {
+			app_.status("Cannot open a terminal on {}: not connected", remote::key_of(files::generic(cwd)));
+			return R_INVALID_ID;
+		}
+		auto host = at.host;
+		const std::string path = at.path;
+		const bool ok = view->start_with([host, path, command, env](int rows, int cols) {
+			remote::SpawnSpec spec;
+			spec.argv = command;
+			spec.cwd = path;
+			spec.env = env;
+			spec.env.push_back("TERM_PROGRAM=custom_editor");
+			spec.rows = rows;
+			spec.cols = cols;
+			return remote::spawn_pty(host, std::move(spec));
+		});
+		if (!ok) {
+			app_.status("Cannot start a shell on {}", host->target().label());
+			return R_INVALID_ID;
+		}
+		if (name.empty()) name = command.empty() ? host->target().label().substr(host->target().label().find(' ') + 1) : files::name_of(command.front());
+	} else if (!view->start(command, cwd, env)) {
 		app_.status("Cannot start {}", command.empty() ? std::string("the shell") : command.front());
 		return R_INVALID_ID;
 	}
 	const Rid widget = view->widget();
-	std::string name = title;
 	if (name.empty()) name = files::name_of(command.empty() ? Pty::default_shell().front() : command.front());
 	views_.push_back({ view, name });
 	view->set_on_change([this, widget] {

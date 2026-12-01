@@ -16,6 +16,15 @@
 namespace ed::files {
 
 namespace {
+bool remote_uri(const fs::path& path) {
+	const std::string p = path.generic_string();
+	if (p.size() < 5 || p[4] != '/') return false;
+	return (p[0] == 's' || p[0] == 'S') && (p[1] == 's' || p[1] == 'S') && (p[2] == 'h' || p[2] == 'H') && p[3] == ':' ? true
+		: (p[0] == 'w' || p[0] == 'W') && (p[1] == 's' || p[1] == 'S') && (p[2] == 'l' || p[2] == 'L') && p[3] == ':';
+}
+} // namespace
+
+namespace {
 
 bool less_ci(const std::string& a, const std::string& b) {
 	const size_t n = std::min(a.size(), b.size());
@@ -46,6 +55,7 @@ std::vector<fs::directory_entry> list(const fs::path& folder) {
 }
 
 bool read(const fs::path& path, std::string& out) {
+	if (remote_uri(path)) return false; // ssh://, wsl://: through its Host (docs/remote.md), never a local file
 	std::ifstream file(os_path(path), std::ios::binary);
 	if (!file) return false;
 	file.seekg(0, std::ios::end);
@@ -58,6 +68,7 @@ bool read(const fs::path& path, std::string& out) {
 }
 
 bool write(const fs::path& path, std::string_view data) {
+	if (remote_uri(path)) return false; // never "./ssh:/host/..." on this disk
 	// write a sibling then rename: a crash never leaves half a file
 	fs::path temporary = path;
 	temporary += ".custom_editor.tmp";

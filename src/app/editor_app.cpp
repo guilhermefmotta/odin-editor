@@ -47,8 +47,10 @@
 #include "terminal/terminal_panel.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
+#include "remote/remote_ui.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <typeinfo>
 #include <cstdio>
 #include <cstdlib>
@@ -323,12 +325,22 @@ int EditorApp::run_automated(int frames) {
 	const char* run = std::getenv("EDITOR_RUN");
 	std::string_view list = run ? std::string_view(run) : std::string_view();
 	int next_run = frames / 2;
+	// "pause:ms" holds the list and the frame count for that long in real time (what other programs or
+	// the network do meanwhile: remote tests change files on the "remote" and wait for the push)
+	auto pause_until = std::chrono::steady_clock::now();
 	for (int i = 0; i < frames && Ris_running(); ++i) {
-		while (!list.empty() && i >= next_run) {
+		if (std::chrono::steady_clock::now() < pause_until) {
+			Rwindow_request_redraw(window_);
+			Rwait_frame(0.02);
+			--i;
+			continue;
+		}
+		while (!list.empty() && i >= next_run && std::chrono::steady_clock::now() >= pause_until) {
 			const size_t comma = list.find(',');
 			const std::string_view command = list.substr(0, comma);
 			list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
 			if (command == "wait") next_run = i + 30;
+			else if (command.starts_with("pause:")) pause_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::atoi(std::string(command.substr(6)).c_str()));
 			else if (command.starts_with("type:")) Rwindow_inject_text(window_, std::string(command.substr(5)).c_str()); // into the focused field
 			else if (command.starts_with("move:")) { // move:x:y, the pointer in window units
 				const std::string args(command.substr(5));
@@ -344,6 +356,7 @@ int EditorApp::run_automated(int frames) {
 				wheel_frames_ = times == std::string::npos ? 1 : std::atoi(args.c_str() + times + 1);
 			}
 			else if (command == "stats") frame_samples_.clear(); // the frame timings from here on
+			else if (command.starts_with("remote:")) remote_->test(std::string(command.substr(7))); // remote:connect:host, remote:open:ssh://host/path...
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
 			else if (command.starts_with("file:")) docs_->open(std::string(command.substr(5)));
@@ -630,11 +643,12 @@ int EditorApp::run(int argc, char** argv) {
 	session_ = std::make_unique<Session>(*this);
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
+	remote_ = std::make_unique<RemoteUi>(*this);
 	bridge_ = std::make_unique<EditorBridge>(*this);
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), routines_.get(), session_.get(), panels_.get() };
+		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), routines_.get(), session_.get(), panels_.get(), remote_.get() };
 
 	register_commands();
 	for (Module* module : modules_) {
@@ -663,7 +677,8 @@ int EditorApp::run(int argc, char** argv) {
 	if (claude::start_mode(args) == claude::StartMode::Project) {
 		for (const std::string& arg : args) {
 			if (arg.empty() || arg[0] == '-') continue;
-			if (fs::is_directory(arg, error) || WorkspaceFile::is_workspace_file(arg)) workspace_->open_folder(arg);
+			if (remote::is_uri(arg)) remote_->open_folder(arg); // custom_editor ssh://host/path
+			else if (fs::is_directory(arg, error) || WorkspaceFile::is_workspace_file(arg)) workspace_->open_folder(arg);
 			else docs_->open(arg);
 		}
 	} else {

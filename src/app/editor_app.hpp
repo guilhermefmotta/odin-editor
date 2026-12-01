@@ -46,6 +46,7 @@ class RoutineCenter;
 class Session;
 class ExternalPanels;
 class Toast;
+class RemoteUi;
 
 class EditorApp {
 public:
@@ -93,6 +94,7 @@ public:
 	ExternalPanels& panels() { return *panels_; }
 	EditorBridge& bridge() { return *bridge_; }
 	Toast& toast() { return *toast_; }
+	RemoteUi& remote() { return *remote_; }
 
 	// a widget of the window by name (reports a missing one)
 	Rid widget(const char* name) const;
@@ -167,6 +169,7 @@ private:
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;
+	std::unique_ptr<RemoteUi> remote_;
 	std::unique_ptr<EditorBridge> bridge_;
 
 	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)

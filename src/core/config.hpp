@@ -53,6 +53,9 @@ struct Config {
 	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
 	// [ai] keep_awake: the computer does not go to sleep on its own while a session works (core/power)
 	bool ai_keep_awake = true;
+	// [remote] control_master: ssh shares one connection per host (ControlMaster=auto, its socket in
+	// <config>/remote/; not on Windows)
+	bool remote_control_master = false;
 	// [ai] stall_minutes: a session that works with no word from it for that long is said to be stalled (0: never)
 	int ai_stall_minutes = 10;
 	// [ai.engines.<id>]: an agent that speaks the Agent Client Protocol (engine/acp_engine.hpp)

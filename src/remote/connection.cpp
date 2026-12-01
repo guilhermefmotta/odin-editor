@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <format>
@@ -231,6 +232,10 @@ void Connection::set_state(State state, std::string detail) {
 		detail_ = detail;
 		for (const auto& l : listeners_) listeners.push_back(l.second);
 	}
+	static const bool debug = std::getenv("CUSTOM_EDITOR_REMOTE_DEBUG") != nullptr;
+	if (debug)
+		std::fprintf(stderr, "[%.3f] remote %s: %s %s\n",
+			std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), target_.key().c_str(), state_name(state), detail.c_str());
 	for (const auto& l : listeners) l(state, detail);
 }
 
@@ -282,6 +287,15 @@ void Connection::disconnect() {
 	set_state(State::Disconnected, "");
 }
 
+void Connection::reinstall() {
+	disconnect();
+	{
+		std::lock_guard lock(mutex_);
+		force_next_ = true;
+	}
+	connect();
+}
+
 void Connection::drop_transport_for_test() {
 	std::shared_ptr<Attempt> live;
 	{
@@ -302,7 +316,12 @@ void Connection::run() {
 		}
 		if (reconnecting) set_state(State::Reconnecting, std::format("Reconnecting to {} (attempt {})…", target_.label(), failures + 1));
 		std::string error;
-		Outcome outcome = attempt(false, error);
+		bool force = false;
+		{
+			std::lock_guard lock(mutex_);
+			force = std::exchange(force_next_, false);
+		}
+		Outcome outcome = attempt(force, error);
 		if (outcome == Outcome::Reinstall) outcome = attempt(true, error);
 		if (outcome == Outcome::Reinstall) {
 			outcome = Outcome::Fatal;

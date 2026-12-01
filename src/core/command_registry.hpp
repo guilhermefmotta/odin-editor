@@ -42,6 +42,12 @@ public:
 	// the name the keys use for a key ("P", "Enter", "F5", "["); "" when it has none
 	static std::string key_name(RKey key);
 
+	// Why a command cannot run now ("" when it can): a remote workspace keeps the commands that run
+	// local tools on its paths (git, Claude, LSP...) off until a later phase. Checked before every run
+	// (keys, XML buttons, the palette, run()); a blocked one calls on_blocked instead of running.
+	static void set_gate(std::function<std::string(std::string_view id)> gate, std::function<void(const std::string& reason)> on_blocked);
+	static std::string blocked(std::string_view id);
+
 	// binds the keys of every command as shortcuts of the window; later changes rebind at once
 	void register_shortcuts(Rid window);
 

@@ -18,6 +18,10 @@ struct ProcessResult {
 	std::string out, err;
 };
 
+// A remote path (ssh://host/..., wsl://distro/...: docs/remote.md) is never a local folder: no local
+// program runs in one (run / spawn refuse it), whatever module asks.
+bool is_remote_cwd(const fs::path& cwd);
+
 class Process {
 public:
 	// Runs to completion and collects stdout / stderr. Blocks: call it from a

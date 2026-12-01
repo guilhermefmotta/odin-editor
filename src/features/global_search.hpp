@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <deque>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -40,6 +41,8 @@ public:
 private:
 	struct Job; // one search: cancelled by a newer one
 
+	void run_remote(const std::shared_ptr<Job>& job);
+	void replace_remote(const Matcher& matcher, const std::string& with, const std::vector<std::filesystem::path>& paths, int already);
 	void schedule(); // debounced live search
 	void cancel();
 	void add_results(std::vector<FileResult>&& batch);

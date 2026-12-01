@@ -8,6 +8,7 @@
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
 #include "workspace/workspace.hpp"
+#include "remote/host.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -52,11 +53,60 @@ struct GlobalSearch::Job {
 	std::vector<std::string> files;
 	// the text of modified open documents: what the user sees, not the disk
 	std::unordered_map<std::string, std::string> overrides;
+	std::shared_ptr<remote::Op> remote_op; // a remote workspace: its server searches
 };
 
 void GlobalSearch::cancel() {
-	if (job_) job_->cancelled = true;
+	if (job_) {
+		job_->cancelled = true;
+		if (job_->remote_op) job_->remote_op->cancel();
+	}
 	job_.reset();
+}
+
+// A remote workspace: the search runs on its server, next to the files (docs/remote.md), with the
+// same matcher and globs; the results stream back in batches.
+void GlobalSearch::run_remote(const std::shared_ptr<Job>& job) {
+	Workspace& ws = app_.workspace();
+	const remote::Located at = remote::host_for(ws.folder());
+	if (!at.host || !at.host->connected()) {
+		set_text(summary_, "Not connected: connect from the target selector in the header");
+		return;
+	}
+	remote::SearchQuery q;
+	q.root = at.path;
+	q.query = searched_query_;
+	q.options = options_;
+	q.include = input_text(include_);
+	q.exclude = input_text(exclude_);
+	q.max_hits = kMaxHits;
+	q.max_file_size = static_cast<uint64_t>(job->max_size);
+	q.overrides = job->overrides;
+	job_ = job;
+	update_summary(true);
+	job->remote_op = at.host->search(std::move(q),
+		[this, job](std::vector<text_search::FileHits>&& batch) {
+			std::vector<FileResult> results;
+			for (auto& f : batch) {
+				FileResult r;
+				r.path = std::move(f.path);
+				for (auto& h : f.hits) r.hits.push_back({ h.line, h.column, h.length, std::move(h.preview) });
+				results.push_back(std::move(r));
+			}
+			post_ui([this, job, results = std::move(results)]() mutable {
+				if (job_ == job) add_results(std::move(results));
+			});
+		},
+		[this, job](remote::Result<remote::SearchSummary> result) {
+			post_ui([this, job, result] {
+				if (job_ != job) return;
+				if (!result.ok() && result.error->code != "CANCELLED") {
+					set_text(summary_, result.error->code == "BADREQ" ? "Bad regular expression" : "Search failed: " + result.error->message);
+					return;
+				}
+				finish(job->generation);
+			});
+		});
 }
 
 void GlobalSearch::run() {
@@ -95,6 +145,10 @@ void GlobalSearch::run() {
 	}
 	for (const auto& doc : app_.docs().all()) {
 		if (doc->modified() && !doc->untitled()) job->overrides.emplace(ws.relative(doc->path()), std::string(doc->text()));
+	}
+	if (ws.remote()) {
+		run_remote(job);
+		return;
 	}
 	job_ = job;
 	update_summary(true);
@@ -247,6 +301,10 @@ void GlobalSearch::replace_all() {
 	}
 	cancel();
 	set_text(summary_, "Replacing…");
+	if (ws.remote()) {
+		replace_remote(matcher, with, on_disk, total);
+		return;
+	}
 	run_async([this, matcher, with, on_disk, total] {
 		int replaced = total, files_written = 0;
 		std::string data;
@@ -267,6 +325,53 @@ void GlobalSearch::replace_all() {
 			run();
 		});
 	});
+}
+
+// files of a remote workspace that are not open: read, replaced and written back by its Host (a file
+// changed since it was read is left alone: CONFLICT)
+void GlobalSearch::replace_remote(const Matcher& matcher, const std::string& with, const std::vector<fs::path>& paths, int already) {
+	struct State {
+		std::atomic<int> left{ 0 }, replaced{ 0 }, written{ 0 };
+	};
+	auto state = std::make_shared<State>();
+	state->replaced = already;
+	auto finish = [this, state] {
+		post_ui([this, state] {
+			const int replaced = state->replaced, written = state->written;
+			app_.status("Replaced {} occurrence{} ({} file{} written).", replaced, replaced == 1 ? "" : "s", written, written == 1 ? "" : "s");
+			app_.workspace().reindex();
+			run();
+		});
+	};
+	if (paths.empty()) {
+		finish();
+		return;
+	}
+	state->left = static_cast<int>(paths.size());
+	for (const fs::path& path : paths) {
+		const remote::Located at = remote::host_for(path);
+		if (!at.host) {
+			if (--state->left == 0) finish();
+			continue;
+		}
+		auto host = at.host;
+		host->read(at.path, [host, at, matcher, with, state, finish](remote::Result<remote::FileData> r) {
+			int count = 0;
+			std::string result;
+			if (r.ok() && !looks_binary(r.value.data)) result = matcher.replace_all(r.value.data, with, count);
+			if (count == 0) {
+				if (--state->left == 0) finish();
+				return;
+			}
+			host->write(at.path, std::move(result), r.value.stat, [state, count, finish](remote::Result<remote::FileStat> w) {
+				if (w.ok()) {
+					state->replaced += count;
+					++state->written;
+				}
+				if (--state->left == 0) finish();
+			});
+		});
+	}
 }
 
 void GlobalSearch::toggle(bool SearchOptions::*flag) {

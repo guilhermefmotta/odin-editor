@@ -156,7 +156,8 @@ void RunCenter::detect() {
 	}
 	detecting_ = true;
 	std::vector<fs::path> places;
-	for (const WorkspaceRoot& r : app_.workspace().roots().list()) places.push_back(r.path);
+	for (const WorkspaceRoot& r : app_.workspace().roots().list())
+		if (!is_remote_cwd(r.path)) places.push_back(r.path); // a remote folder: Run targets there come in a later phase
 	for (const fs::path& p : app_.workspace().claude_roots()) {
 		if (std::none_of(places.begin(), places.end(), [&](const fs::path& x) { return files::same_path(x, p); })) places.push_back(p);
 	}

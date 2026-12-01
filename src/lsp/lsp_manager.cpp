@@ -270,6 +270,7 @@ int major_version(const fs::path& package_dir) {
 } // namespace
 
 std::shared_ptr<LspClient> LspManager::client_for(const fs::path& path) {
+	if (is_remote_cwd(path)) return nullptr; // a remote file: its language server runs there in a later phase
 	const ServerSpec* found = spec_for(path);
 	if (!found) return nullptr;
 	ServerSpec spec = *found;

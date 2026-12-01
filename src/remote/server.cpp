@@ -549,6 +549,13 @@ int run_server() {
 		return true;
 	};
 #else
+	// what the parent blocked or ignored (an editor's threads) is not ours: SIGTERM / SIGHUP end the server
+	sigset_t none;
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK, &none, nullptr);
+	std::signal(SIGTERM, SIG_DFL);
+	std::signal(SIGHUP, SIG_DFL);
+	std::signal(SIGINT, SIG_DFL);
 	std::signal(SIGPIPE, SIG_IGN); // a client gone: writes fail instead of killing the server
 	// the protocol gets a descriptor of its own; fd 1 becomes stderr, so a stray printf (ours or a
 	// library's) never lands in the middle of a frame. Neither goes to the processes started here.

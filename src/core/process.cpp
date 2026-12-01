@@ -1,5 +1,7 @@
 #include "core/process.hpp"
 
+#include <cctype>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -23,6 +25,14 @@ extern char** environ;
 #endif
 
 namespace ed {
+
+bool is_remote_cwd(const fs::path& cwd) {
+	const std::string p = cwd.generic_string();
+	if (p.size() < 5 || (p[4] != '/' && p[4] != '\\')) return false;
+	std::string scheme = p.substr(0, 4);
+	for (char& c : scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	return scheme == "ssh:" || scheme == "wsl:";
+}
 
 #ifdef _WIN32
 
@@ -176,6 +186,7 @@ void drain(HANDLE handle, std::string& out) {
 } // namespace
 
 ProcessResult Process::run(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input) {
+	if (is_remote_cwd(cwd)) return {};
 	ProcessResult result;
 	Pipes pipes;
 	PROCESS_INFORMATION info{};
@@ -280,6 +291,7 @@ private:
 std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, const fs::path& cwd,
 	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env,
 	std::function<void(std::string_view)> on_stderr) {
+	if (is_remote_cwd(cwd)) return nullptr;
 	auto process = std::make_unique<Win32Process>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
 	return process;
@@ -287,6 +299,7 @@ std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, co
 
 std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
 	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env) {
+	if (is_remote_cwd(cwd)) return nullptr;
 	auto process = std::make_unique<Win32Process>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), {}, true)) return nullptr;
 	return process;
@@ -382,6 +395,7 @@ int wait_exit(pid_t pid) {
 } // namespace
 
 ProcessResult Process::run(const std::vector<std::string>& argv, const fs::path& cwd, std::string_view input) {
+	if (is_remote_cwd(cwd)) return {};
 	ProcessResult result;
 	int in[2], out[2], err[2];
 	if (argv.empty() || make_pipe(in) || make_pipe(out) || make_pipe(err)) return result;
@@ -533,6 +547,7 @@ private:
 std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, const fs::path& cwd,
 	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env,
 	std::function<void(std::string_view)> on_stderr) {
+	if (is_remote_cwd(cwd)) return nullptr;
 	auto process = std::make_unique<PosixProcess>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
 	return process;
@@ -540,6 +555,7 @@ std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, co
 
 std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
 	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env) {
+	if (is_remote_cwd(cwd)) return nullptr;
 	auto process = std::make_unique<PosixProcess>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), {}, true)) return nullptr;
 	return process;
@@ -550,6 +566,7 @@ std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& arg
 #ifdef _WIN32
 
 long long Process::spawn_detached(const std::vector<std::string>& argv, const fs::path& cwd, const fs::path& log, const std::vector<std::string>& unset_env) {
+	if (is_remote_cwd(cwd)) return 0;
 	(void)log; // nothing is inherited: the program writes its own log
 	if (argv.empty()) return 0;
 	std::wstring block;
@@ -609,6 +626,7 @@ std::string Process::which(const std::string& program) {
 #else
 
 long long Process::spawn_detached(const std::vector<std::string>& argv, const fs::path& cwd, const fs::path& log, const std::vector<std::string>& unset_env) {
+	if (is_remote_cwd(cwd)) return 0;
 	if (argv.empty()) return 0;
 	// everything is ready before fork: the child of a threaded process may only make
 	// async-signal-safe calls (no allocation, no locks) until exec

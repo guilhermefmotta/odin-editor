@@ -10,6 +10,8 @@
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
 #include "git/git.hpp"
+#include "remote/host.hpp"
+#include "remote/target.hpp"
 #include "workspace/explorer.hpp"
 
 #include <algorithm>
@@ -19,12 +21,20 @@
 #include <format>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <optional>
 
 namespace ed {
 
 
 bool Workspace::skipped_dir(std::string_view name) { return file_index::skipped_dir(name); }
+
+bool Workspace::remote() const { return !roots_.empty() && remote::is_remote_path(roots_.primary()); }
+
+void Workspace::close_folder() {
+	if (roots_.empty()) return;
+	set_roots(WorkspaceRoots(), {}, true);
+}
 
 const fs::path& Workspace::current_root() const {
 	if (const Document* doc = app_.docs().current(); doc && !doc->untitled()) {
@@ -62,6 +72,10 @@ void Workspace::reindex() {
 	generation_alive_->store(generation);
 	indexing_ = true;
 	const size_t max = max_entries();
+	if (remote()) {
+		reindex_remote(generation, file_index::cache_file(key()), entries_.empty());
+		return;
+	}
 	// what the scan covers: every root, then the projects Claude works in (absolute paths, root -1)
 	std::vector<file_index::ScanRoot> scan_roots;
 	for (size_t i = 0; i < roots_.size(); ++i) {
@@ -121,6 +135,113 @@ void Workspace::reindex() {
 			app_.status("Indexed {} files.", files_.size());
 		});
 	});
+}
+
+// A remote root: its server scans it (the same breadth-first scan) and streams the batches; the last
+// index of it is kept in the local cache like a local one's, shown at once when it opens again.
+void Workspace::reindex_remote(int generation, const fs::path& cache, bool try_cache) {
+	if (auto old = std::static_pointer_cast<remote::Op>(remote_op_)) old->cancel();
+	remote_op_.reset();
+	const remote::Located located = remote::host_for(roots_.primary());
+	if (!located.host || !located.host->connected()) {
+		indexing_ = false;
+		app_.status("{}: not connected (the target selector in the header connects it)", display_name());
+		if (try_cache) {
+			if (auto cached = file_index::load(cache); cached && !cached->empty()) apply_index(std::move(*cached), true, false);
+		}
+		return;
+	}
+	auto alive = generation_alive_;
+	struct Scan {
+		std::mutex mutex;
+		std::vector<IndexEntry> all;
+		bool from_cache = false;
+	};
+	auto scan = std::make_shared<Scan>();
+	if (try_cache) {
+		if (auto cached = file_index::load(cache); cached && !cached->empty()) {
+			scan->from_cache = true;
+			apply_index(std::move(*cached), true, false);
+		}
+	}
+	const bool stream = try_cache && !scan->from_cache;
+	std::shared_ptr<remote::Op> op = located.host->index({ { located.path, "", 0, "", 0 } }, max_entries(),
+		[this, alive, generation, scan, stream](std::vector<IndexEntry>&& batch) {
+			if (alive->load() != generation) return;
+			{
+				std::lock_guard lock(scan->mutex);
+				scan->all.insert(scan->all.end(), batch.begin(), batch.end());
+			}
+			if (!stream) return;
+			auto part = std::make_shared<std::vector<IndexEntry>>(std::move(batch));
+			post_ui([this, alive, generation, part] {
+				if (alive->load() == generation) apply_index(std::move(*part), false, true);
+			});
+		},
+		[this, alive, generation, scan, stream, cache](remote::Result<size_t> result) {
+			if (alive->load() != generation) return;
+			std::vector<IndexEntry> all;
+			{
+				std::lock_guard lock(scan->mutex);
+				all = std::move(scan->all);
+			}
+			if (result.ok()) file_index::save(cache, all);
+			auto shared = std::make_shared<std::vector<IndexEntry>>(std::move(all));
+			post_ui([this, alive, generation, shared, stream, result] {
+				if (alive->load() != generation) return;
+				if (!result.ok()) {
+					indexing_ = false;
+					if (result.error->code != "CANCELLED") app_.status("Indexing {} failed: {}", display_name(), result.error->message);
+					return;
+				}
+				if (!stream) apply_index(std::move(*shared), true, false);
+				indexing_ = false;
+				showing_cache_ = false;
+				for (auto& listener : listeners_) listener();
+				app_.status("Indexed {} files on {}.", files_.size(), remote::split_path(roots_.primary())->target.label());
+			});
+		});
+	remote_op_ = op;
+}
+
+void Workspace::watch_remote() {
+	if (remote_watch_) {
+		if (auto host = remote::host_by_key(remote_watch_key_)) host->unwatch(remote_watch_);
+		remote_watch_ = 0;
+		remote_watch_key_.clear();
+	}
+	if (!remote()) return;
+	const remote::Located located = remote::host_for(roots_.primary());
+	if (!located.host) return;
+	auto alive = generation_alive_;
+	const int generation = generation_;
+	remote_watch_key_ = remote::key_of(files::generic(roots_.primary()));
+	remote_watch_ = located.host->watch(located.path, true, [this, alive, generation](std::vector<remote::Change>&& changes) {
+		std::vector<std::pair<std::string, int>> list;
+		for (const remote::Change& c : changes) list.emplace_back(c.path, static_cast<int>(c.type));
+		post_ui([this, alive, generation, list = std::move(list)]() mutable {
+			if (alive->load() == generation) on_remote_changes(std::move(list));
+		});
+	});
+}
+
+void Workspace::remote_connected(const std::string& key) {
+	if (!remote() || remote::key_of(files::generic(roots_.primary())) != key) return;
+	if (!remote_watch_) watch_remote();
+	reindex(); // what changed while it was away
+}
+
+void Workspace::on_remote_changes(std::vector<std::pair<std::string, int>> changes) {
+	const std::optional<remote::Split> root = remote::split_path(roots_.primary());
+	if (!root) return;
+	bool tree_changed = false;
+	for (const auto& [path, type] : changes) {
+		const auto kind = static_cast<remote::Change::Type>(type);
+		if (kind != remote::Change::Type::Changed) tree_changed = true;
+		// an open file changed by another program on the remote: reloaded, or a warning when edited here
+		if (kind != remote::Change::Type::Overflow) app_.docs().remote_file_changed(fs::path(remote::join(root->target, path)), kind == remote::Change::Type::Deleted);
+	}
+	if (tree_changed) reindex_soon(0.4);
 }
 
 // replace: the whole index (from the cache or a finished scan); partial: a batch of a scan in progress
@@ -195,6 +316,11 @@ bool Workspace::searches_anything() const {
 }
 
 void Workspace::open_folder(const fs::path& path) {
+	if (remote::is_remote_path(path)) {
+		// checked by the remote folder picker (a folder on a connected host): no local look at it
+		set_roots(WorkspaceRoots({ fs::path(remote::canonical(files::generic(path))) }), {}, true);
+		return;
+	}
 	if (WorkspaceFile::is_workspace_file(path)) {
 		open_workspace_file(path);
 		return;
@@ -232,6 +358,11 @@ void Workspace::open_workspace_file(const fs::path& file) {
 }
 
 void Workspace::add_folder(const fs::path& path) {
+	if (remote() || remote::is_remote_path(path)) {
+		if (roots_.empty()) open_folder(path);
+		else app_.status("Workspaces with several folders on a remote host come in a later phase: open the folder on its own.");
+		return;
+	}
 	std::error_code error;
 	const fs::path absolute = fs::weakly_canonical(path, error);
 	if (error || !fs::is_directory(absolute, error)) {
@@ -261,7 +392,7 @@ void Workspace::add_folder(const fs::path& path) {
 }
 
 size_t Workspace::add_folders(const std::vector<fs::path>& paths) {
-	if (paths.empty()) return 0;
+	if (paths.empty() || remote()) return 0;
 	if (roots_.empty()) {
 		open_folder(paths.front());
 		return add_folders(std::vector<fs::path>(paths.begin() + 1, paths.end())) + 1;
@@ -376,7 +507,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	place_scope_key_ = ed::place_scope_key(roots_, place_scope_);
 	// the workspace's own editor.toml (of its first folder) goes over the user's
 	std::error_code error;
-	if (fs::exists(folder() / "editor.toml", error)) {
+	if (!remote() && !roots_.empty() && fs::exists(folder() / "editor.toml", error)) {
 		app_.config().load_file(folder() / "editor.toml");
 		app_.docs().apply_options();
 		app_.keymap().set_mode(app_.config().keymap);
@@ -388,10 +519,13 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	files_.clear();
 	app_.explorer().rebuild();
 	reindex();
+	watch_remote();
 	for (auto& listener : changed_listeners_) listener(project_change);
 	if (project_change) app_.session().restore_tabs(key());
 	app_.refresh_chrome();
-	app_.status("Opened {}", display_name());
+	if (roots_.empty()) app_.status("Closed the folder");
+	else if (remote()) app_.status("Opened {} on {}", display_name(), remote::split_path(roots_.primary())->target.label());
+	else app_.status("Opened {}", display_name());
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +561,7 @@ void Workspace::switch_to_recent() {
 	std::error_code error;
 	for (const auto& r : recents_) {
 		if (current && !current->untitled() && files::same_path(current->path(), r)) continue;
-		if (fs::exists(r, error)) {
+		if (remote::is_uri(r) ? remote::host_for(fs::path(r)).host != nullptr : fs::exists(r, error)) {
 			app_.docs().open(r);
 			return;
 		}
@@ -436,6 +570,10 @@ void Workspace::switch_to_recent() {
 
 void Workspace::shutdown() {
 	reindex_timer_.cancel();
+	if (remote_watch_)
+		if (auto host = remote::host_by_key(remote_watch_key_)) host->unwatch(remote_watch_);
+	remote_watch_ = 0;
+	if (auto op = std::static_pointer_cast<remote::Op>(remote_op_)) op->cancel();
 	++generation_;
 	generation_alive_->store(-1);
 }
@@ -483,7 +621,7 @@ void Workspace::choose_folder() {
 }
 
 void Workspace::ask_path(Ask kind, const std::string& prompt, std::function<void(fs::path)> done) {
-	const fs::path start = roots_.empty() ? files::home() : current_root();
+	const fs::path start = roots_.empty() || remote() ? files::home() : current_root();
 #ifdef __APPLE__
 	// Raven has no native file dialogs on macOS and its own browser only takes the
 	// folder it shows when nothing is selected: the system panels, through

@@ -1,4 +1,5 @@
 #include "git/git.hpp"
+#include "core/process.hpp"
 #include "ci/ci_center.hpp"
 
 #include "app/editor_app.hpp"
@@ -130,7 +131,8 @@ void Git::refresh() {
 		commits_.clear();
 		if (history_) history_->reset();
 	}
-	if (folder.empty()) {
+	// a remote workspace: git runs there in a later phase (docs/remote.md), never here on its paths
+	if (folder.empty() || is_remote_cwd(folder)) {
 		apply_status({}, {}, {});
 		return;
 	}
