@@ -57,6 +57,8 @@ public:
 	bool save_workspace_as(const fs::path& file);
 	// asks for a folder / a workspace file (system dialogs) and opens it
 	void choose_folder();
+	// asks for a folder (the system dialog) and gives it to `done` (nothing when cancelled)
+	void choose_folder_then(std::function<void(const fs::path&)> done);
 
 	// the folder of a remote target (ssh://host/path, wsl://distro/path: docs/remote.md): files go
 	// through its Host, local tools (git, LSP, Claude, run) stay off

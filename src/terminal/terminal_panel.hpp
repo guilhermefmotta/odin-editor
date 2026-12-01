@@ -14,6 +14,10 @@
 
 namespace ed {
 
+namespace remote {
+class Host;
+}
+
 namespace fs = std::filesystem;
 
 class TerminalView;
@@ -31,6 +35,9 @@ public:
 	Rid open(const std::string& title, const std::vector<std::string>& command, const fs::path& cwd,
 		const std::vector<std::string>& env = {});
 	bool alive(Rid terminal) const;
+	// a terminal a remote host kept (a persistent server's session): a tab attached to it, its
+	// scrollback replayed first
+	Rid attach(const std::shared_ptr<remote::Host>& host, const std::string& session, const std::string& title);
 	// terminals open on a remote target (the Ports sheet scans while > 0)
 	size_t remote_open() const;
 	// types text into a terminal as a paste (bracketed when the program asked), shows and focuses it

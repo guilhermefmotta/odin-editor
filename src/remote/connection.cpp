@@ -290,8 +290,17 @@ std::shared_ptr<Channel> Connection::channel() const {
 
 bool Connection::wait_or_stop(std::chrono::milliseconds delay) {
 	std::unique_lock lock(mutex_);
-	cv_.wait_for(lock, delay, [this] { return stop_; });
+	cv_.wait_for(lock, delay, [this] { return stop_ || retry_; });
+	retry_ = false;
 	return !stop_;
+}
+
+void Connection::retry_now() {
+	{
+		std::lock_guard lock(mutex_);
+		retry_ = true;
+	}
+	cv_.notify_all();
 }
 
 // ---------------------------------------------------------------------------

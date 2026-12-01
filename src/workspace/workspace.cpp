@@ -620,6 +620,12 @@ void Workspace::choose_folder() {
 	ask_path(Ask::Folder, "Open workspace folder", [this](fs::path p) { open_folder(p); });
 }
 
+void Workspace::choose_folder_then(std::function<void(const fs::path&)> done) {
+	ask_path(Ask::Folder, "Choose a folder", [done = std::move(done)](fs::path p) {
+		if (done && !p.empty()) done(p);
+	});
+}
+
 void Workspace::ask_path(Ask kind, const std::string& prompt, std::function<void(fs::path)> done) {
 	const fs::path start = roots_.empty() || remote() ? files::home() : current_root();
 #ifdef __APPLE__

@@ -9,7 +9,10 @@
 #include "features/palette.hpp"
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
+#include "remote/devcontainer_ui.hpp"
 #include "remote/ports_ui.hpp"
+#include "remote/remote_pty.hpp"
+#include "remote/remote_routines.hpp"
 #include "remote/routing.hpp"
 #include "run/run_center.hpp"
 #include "terminal/terminal_panel.hpp"
@@ -35,10 +38,10 @@ std::string shown_remote(const std::string& path, const std::string& home) {
 	return path == home && !home.empty() ? "~" : path;
 }
 
-// the commands that still run local tools on the workspace's paths (the local routines service,
-// the MCP hub of ~/.claude.json, multi-root sessions). Git, merge, Claude / AI / Kiro sessions,
-// teammates and CI run on the remote since phase 2; LSP, Run, Builds, Docker and the debugger
-// since phase 3.
+// the commands that still run local tools on the workspace's paths (this computer's routines
+// service: the host's own runs them, remote/remote_routines; the MCP hub of ~/.claude.json,
+// multi-root sessions). Git, merge, Claude / AI / Kiro sessions, teammates and CI run on the
+// remote since phase 2; LSP, Run, Builds, Docker and the debugger since phase 3.
 constexpr std::string_view kGatedPrefixes[] = { "routines.", "session.", "hub." };
 constexpr std::string_view kGatedIds[] = { "workspace.add_folder", "workspace.save_as" };
 
@@ -73,19 +76,48 @@ void RemoteUi::init() {
 		connection_->reinstall();
 	}, [this] { return connection_ != nullptr; });
 	c.add("remote.reconnect", "Remote: Reconnect", "", [this] {
-		if (!target_.local()) connect(target_);
-	}, [this] { return !target_.local() && state_ == State::Error; });
+		if (target_.local()) return;
+		if (state_ == State::Reconnecting && connection_) connection_->retry_now();
+		else connect(target_);
+	}, [this] { return !target_.local() && (state_ == State::Error || state_ == State::Reconnecting); });
+	c.add("remote.update_server", "Remote: Update the Server on the Host (reinstall this editor's build)", "", [this] {
+		if (!connection_) return;
+		state_ = State::Connecting;
+		refresh_selector();
+		connection_->reinstall();
+	}, [this] { return connection_ != nullptr; });
+	c.add("remote.recent", "Open Recent... (folders of this computer, hosts, WSL and containers)", "Mod+Alt+R", [this] { show_recent(); });
+	c.add("window.new", "New Window", "Mod+Shift+N", [this] { new_window(); });
+	c.add("window.new_target", "New Window with Target... (a host, WSL or a container in its own window)", "", [this] {
+		show_connect();
+		connect_new_window_ = true;
+	});
+	c.add("remote.reattach", "Remote: Reattach Terminals Kept on the Host", "", [this] {
+		reattach_offered_ = false;
+		offer_reattach();
+	}, [this] { return state_ == State::Connected; });
+	containers_ = std::make_unique<DevContainers>(app_, *this);
+	containers_->init();
+	routines_ = std::make_unique<RemoteRoutines>(app_, *this);
+	routines_->init();
 
 	// local tools stay off a remote workspace; a blocked command says why
 	CommandRegistry::set_gate([this](std::string_view id) { return blocked(id); }, [this](const std::string& reason) {
 		app_.toast().show(Toast::Kind::Info, reason + " — the workspace is on " + target_.label());
 	});
-	app_.workspace().on_changed([this](bool) { apply_gates(); });
+	app_.workspace().on_changed([this](bool) {
+		apply_gates();
+		containers_->workspace_changed();
+		routines_->workspace_changed();
+		app_.refresh_chrome(); // the window's title names the target
+	});
 	refresh_selector();
 }
 
 void RemoteUi::shutdown() {
 	*alive_ = false;
+	ping_timer_.cancel();
+	if (routines_) routines_->shutdown();
 	if (ports_) ports_->detach();
 	CommandRegistry::set_gate({}, {});
 	if (connection_) {
@@ -119,14 +151,7 @@ void RemoteUi::connect(const remote::Target& target, std::function<void()> then)
 	if (then) then_.push_back(std::move(then));
 	target_ = target;
 	if (!connection_) {
-		remote::ConnectOptions options = remote::ConnectOptions::from_environment();
-		options.control_master = app_.config().remote_control_master;
-		options.control_dir = files::config_dir() / "remote";
-		if (options.control_master) {
-			std::error_code error;
-			std::filesystem::create_directories(options.control_dir, error);
-		}
-		connection_ = remote::Connection::create(target, std::move(options));
+		connection_ = remote::Connection::create(target, options_for(target));
 		host_ = remote::make_remote_host(connection_);
 		remote::register_host(host_);
 		std::weak_ptr<bool> alive = alive_;
@@ -143,6 +168,27 @@ void RemoteUi::connect(const remote::Target& target, std::function<void()> then)
 	refresh_selector();
 	app_.status("{}", detail_);
 	connection_->connect();
+}
+
+remote::ConnectOptions RemoteUi::options_for(const remote::Target& target) const {
+	const Config& config = app_.config();
+	remote::ConnectOptions options = remote::ConnectOptions::from_environment();
+	options.control_master = config.remote_control_master;
+	options.control_dir = files::config_dir() / "remote";
+	if (options.control_master) {
+		std::error_code error;
+		std::filesystem::create_directories(options.control_dir, error);
+	}
+	if (!config.remote_ssh.empty()) options.ssh = config.remote_ssh;
+	options.ssh_args = config.remote_ssh_args;
+	options.server_dir = config.remote_server_dir;
+	options.keep_minutes = config.remote_keep_terminals;
+	// a Dev Container: the user and environment its configuration names
+	if (const auto record = DevContainers::record(target)) {
+		options.container_user = record->user;
+		options.container_env = record->env;
+	}
+	return options;
 }
 
 void RemoteUi::on_state(State state, const std::string& detail) {
@@ -163,6 +209,12 @@ void RemoteUi::on_state(State state, const std::string& detail) {
 		ports_->attach(host_); // its forwarded ports again, scanning while programs run
 		// what ran on the host with the connection (language servers...) starts again there
 		if (again) app_.lsp().remote_reconnected(target_.key());
+		containers_->connected(target_);
+		routines_->connected(target_);
+		latency_.reset();
+		schedule_ping();
+		check_stale();
+		offer_reattach();
 		auto then = std::move(then_);
 		then_.clear();
 		for (auto& f : then) f();
@@ -182,7 +234,99 @@ void RemoteUi::on_state(State state, const std::string& detail) {
 	}
 	default: break;
 	}
+	if (state != State::Connected) {
+		ping_timer_.cancel();
+		latency_.reset();
+	}
+	refresh_banner();
 	apply_gates();
+}
+
+// ---------------------------------------------------------------------------
+//  Latency, a stale server, kept terminals, the reconnect banner
+// ---------------------------------------------------------------------------
+
+void RemoteUi::schedule_ping() {
+	if (state_ != State::Connected || pinging_) return;
+	pinging_ = true;
+	std::weak_ptr<bool> alive = alive_;
+	std::weak_ptr<remote::Connection> weak = connection_;
+	run_async_slow([this, alive, weak] {
+		auto c = weak.lock();
+		const auto rtt = c ? c->ping() : std::nullopt;
+		const int ms = rtt ? static_cast<int>(rtt->count()) : -1;
+		post_ui([this, alive, weak, ms] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			pinging_ = false;
+			if (weak.lock() != connection_ || state_ != State::Connected) return;
+			latency_.add(ms);
+			refresh_selector();
+			// low frequency: 30 s, backing off to 2 min while it stays the same
+			ping_timer_.start(remote::LatencyMeter::interval_seconds(latency_.stable()), false, [this] { schedule_ping(); });
+		});
+	});
+}
+
+void RemoteUi::check_stale() {
+	if (!connection_ || stale_warned_) return;
+	remote::ServerInfo info = connection_->info();
+	if (!info.stale && info.exe_size > 0) {
+		// the same version name, another binary (a development build): compared by size
+		std::vector<std::string> looked;
+		const std::filesystem::path mine = remote::locate_server_binary(info.os + "-" + info.arch, looked);
+		std::error_code ec;
+		const auto size = mine.empty() ? 0 : std::filesystem::file_size(mine, ec);
+		if (!ec && size > 0 && size != info.exe_size) {
+			info.stale = true;
+			info.stale_why = "the server on the host is another build of " + info.version;
+		}
+	}
+	if (!info.stale) return;
+	stale_warned_ = true;
+	app_.toast().show(Toast::Kind::Info, "Server version mismatch on " + target_.label() + ": " + info.stale_why + ".", "Update Server", [this] {
+		app_.commands().run("remote.update_server");
+	}, 15.0);
+}
+
+void RemoteUi::offer_reattach() {
+	if (reattach_offered_ || !host_) return;
+	reattach_offered_ = true;
+	std::weak_ptr<bool> alive = alive_;
+	auto host = host_;
+	host->terminal_sessions([this, alive, host](remote::Result<std::vector<remote::TerminalSession>> r) {
+		if (!r.ok()) return;
+		std::vector<remote::TerminalSession> kept;
+		for (const auto& t : r.value)
+			if (!t.attached && !t.exited) kept.push_back(t);
+		if (kept.empty()) return;
+		post_ui([this, alive, host, kept] {
+			const auto a = alive.lock();
+			if (!a || !*a || host != host_) return;
+			auto attach_all = [this, host, kept] {
+				for (const auto& t : kept) app_.terminal().attach(host, t.session, files::name_of(t.command.empty() ? std::string("shell") : t.command));
+			};
+			if (std::getenv("CUSTOM_EDITOR_REATTACH_NOW")) return attach_all(); // tests, screenshots
+			app_.toast().show(Toast::Kind::Info,
+				std::format("{} terminal{} still run{} on {}.", kept.size(), kept.size() == 1 ? "" : "s", kept.size() == 1 ? "s" : "", target_.label()), "Reattach",
+				attach_all, 15.0);
+		});
+	});
+}
+
+void RemoteUi::refresh_banner() {
+	const Rid banner = app_.widget("remote.banner");
+	if (banner == R_INVALID_ID) return;
+	const bool show = !target_.local() && (state_ == State::Reconnecting || state_ == State::Error) && was_connected_;
+	set_visible(banner, show);
+	if (!show) return;
+	const std::string first = detail_.substr(0, detail_.find('\n'));
+	set_text(app_.widget("remote.banner.text"),
+		state_ == State::Error ? "Disconnected from " + target_.label() + ": " + first
+							   : first + (connection_ && connection_->info().persist ? "  Your terminals keep running on the host." : ""));
+	set_class(banner, "chip-red", state_ == State::Error);
+	set_class(banner, "chip-amber", state_ != State::Error);
+	set_text(app_.widget("remote.banner.retry"), state_ == State::Error ? "Reconnect" : "Retry Now");
 }
 
 void RemoteUi::disconnect() {
@@ -200,9 +344,15 @@ void RemoteUi::disconnect() {
 	state_ = State::Disconnected;
 	detail_.clear();
 	was_connected_ = false;
+	reattach_offered_ = false;
+	stale_warned_ = false;
+	ping_timer_.cancel();
+	latency_.reset();
 	then_.clear();
 	refresh_selector();
+	refresh_banner();
 	apply_gates();
+	app_.refresh_chrome();
 	app_.status("Disconnected from {}", label);
 }
 
@@ -244,15 +394,21 @@ void RemoteUi::refresh_selector() {
 	set_text(label, local ? std::string("Local") : target_.label());
 	set_visible(dot, !local);
 	const bool ok = state_ == State::Connected, bad = state_ == State::Error;
-	set_class(dot, "t-emerald", ok);
+	// amber while connecting, or when the host answers slowly
+	const bool slow = ok && (latency_.level() == remote::LatencyMeter::Level::Slow || latency_.level() == remote::LatencyMeter::Level::Lost);
+	set_class(dot, "t-emerald", ok && !slow);
 	set_class(dot, "t-red", bad);
-	set_class(dot, "t-amber", !ok && !bad);
+	set_class(dot, "t-amber", (!ok && !bad) || slow);
 	set_class(label, "muted", local);
 	std::string tip = local ? std::string("Local: this computer. Connect to a host over SSH")
 #ifdef _WIN32
 								  + " or WSL"
 #endif
-							: std::format("{} — {}{}", target_.label(), remote::Connection::state_name(state_), detail_.empty() ? "" : "\n" + detail_);
+							: std::format("{} — {}{}{}", target_.label(), remote::Connection::state_name(state_),
+								  ok && latency_.known() ? std::format("\nLatency: {}{}", latency_.text(),
+																 latency_.level() == remote::LatencyMeter::Level::Slow ? " (slow)" : "")
+														 : std::string(),
+								  detail_.empty() ? "" : "\n" + detail_);
 	if (button != R_INVALID_ID) Rwidget_set_tooltip(button, tip.c_str());
 	if (status != R_INVALID_ID) {
 		set_visible(status, !local);
@@ -267,6 +423,8 @@ void RemoteUi::refresh_selector() {
 
 std::string RemoteUi::blocked(std::string_view id) const {
 	if (!app_.workspace().remote()) return {};
+	if (id.starts_with("routines."))
+		return "On a remote workspace the routines run on the host: Remote: Run Routines on This Host (Remote: Edit This Folder's Routines)";
 	for (std::string_view p : kGatedPrefixes)
 		if (id.substr(0, p.size()) == p) return kLaterPhase;
 	for (std::string_view g : kGatedIds)
@@ -360,8 +518,21 @@ void RemoteUi::show_menu() {
 		const size_t forwarded = ports_->forwards().size();
 		add(forwarded ? std::format("Ports…   ({} forwarded)", forwarded) : std::string("Ports…"), [this] { ports_->show(); }, false, state_ == State::Connected);
 		if (state_ == State::Error) add("Reconnect", [this] { connect(target_); });
-		add("Disconnect", [this] { disconnect(); });
+		if (target_.kind == remote::Target::Kind::Container) {
+			add("Rebuild Container", [this] { containers_->reopen(true); });
+			add("Reopen Folder Locally", [this] { containers_->reopen_locally(); });
+			add("Close Container", [this] { containers_->close(); });
+		} else {
+			add("Disconnect", [this] { disconnect(); });
+		}
+		if (state_ == State::Connected)
+			add(RemoteRoutines::on_for(target_.key()) ? "Routines on This Host: On (Status…)" : "Run Routines on This Host…",
+				[this] { routines_->command(RemoteRoutines::on_for(target_.key()) ? "status" : "on"); });
 	}
+	if (target_.kind != remote::Target::Kind::Container && app_.workspace().has_folder() && containers_)
+		add("Reopen in Container", [this] { containers_->reopen(false); }, false, !containers_->busy());
+	add("Open Recent…", [this] { show_recent(); });
+	add("New Window with Target…", [this] { app_.commands().run("window.new_target"); });
 	std::vector<std::string> shown;
 	auto host_item = [&](const std::string& key, const std::string& text) {
 		if (std::find(shown.begin(), shown.end(), key) != shown.end() || key == target_.key()) return;
@@ -430,6 +601,8 @@ bool RemoteUi::build_connect() {
 
 void RemoteUi::show_connect(const std::string& text) {
 	if (!build_connect()) return;
+	connect_new_window_ = false;
+	connect_panel_->set_title("Connect to Host");
 	load_known_hosts();
 	Rtext_input_set_text(host_input_, text.c_str());
 	connect_panel_->open();
@@ -454,7 +627,7 @@ void RemoteUi::fill_hosts() {
 	for (const remote::RecentHost& h : recents_.list()) {
 		const auto t = remote::Target::parse(h.target);
 		if (!t) continue;
-		add(h.target, "⏱  " + t->label() + (h.folders.empty() ? "" : "   ·   " + h.folders.front()),
+		add(h.target, "⏱  [" + t->badge() + "]  " + t->label() + (h.folders.empty() ? "" : "   ·   " + h.folders.front()),
 			"Recent" + (h.folders.empty() ? std::string() : ": " + h.folders.front()));
 	}
 	for (const std::string& h : ssh_hosts_) add(h, "SSH: " + h + "   ·   ~/.ssh/config", "A host of ~/.ssh/config: its HostName, User, Port, keys and ProxyJump apply");
@@ -506,6 +679,10 @@ void RemoteUi::accept_host() {
 		return;
 	}
 	connect_panel_->close();
+	if (std::exchange(connect_new_window_, false)) {
+		new_window("--target=" + t->key()); // its own window: its own target
+		return;
+	}
 	connect(*t, [this] { show_folder_picker(); });
 }
 
@@ -563,7 +740,14 @@ bool RemoteUi::build_picker() {
 	return true;
 }
 
+void RemoteUi::show_folder_picker(const std::string& start, std::function<void(const std::filesystem::path&)> on_open) {
+	show_folder_picker(start);
+	picker_on_open_ = std::move(on_open);
+	if (picker_panel_ && picker_on_open_) picker_panel_->set_title("Open Folder in Container · " + target_.label());
+}
+
 void RemoteUi::show_folder_picker(const std::string& start) {
+	picker_on_open_ = nullptr;
 	if (!connection_ || !connection_->connected()) {
 		show_connect();
 		return;
@@ -647,7 +831,9 @@ void RemoteUi::picker_enter() {
 void RemoteUi::picker_open() {
 	if (picker_dir_.empty() || !connection_) return;
 	picker_panel_->close();
-	open_folder(std::filesystem::path(remote::join(target_, picker_dir_)));
+	const std::filesystem::path uri(remote::join(target_, picker_dir_));
+	if (auto then = std::exchange(picker_on_open_, nullptr)) return then(uri);
+	open_folder(uri);
 }
 
 const char* RemoteUi::on_folder_text(Rid, int index, void* user_data) {
@@ -691,6 +877,132 @@ void RemoteUi::on_folder_activated(Rid, int index, void* user_data) {
 }
 
 // ---------------------------------------------------------------------------
+//  Windows of their own, "Open Recent…"
+// ---------------------------------------------------------------------------
+
+void RemoteUi::reload_recents() { recents_.load(recents_file()); }
+
+void RemoteUi::new_window(const std::string& arg) {
+	std::vector<std::string> argv = { files::generic(files::executable_path()) };
+	if (!arg.empty()) argv.push_back(arg);
+	// its own process (its own target, connection and routing): nothing of this window inherited
+	const long long pid = Process::spawn_detached(argv, files::home(), {}, { "CUSTOM_EDITOR_IPC", "CUSTOM_EDITOR_SESSION" });
+	app_.status("{}{}", pid ? "New window" : "Could not open a new window", arg.empty() ? std::string() : ": " + arg);
+}
+
+bool RemoteUi::build_recent() {
+	if (recent_panel_) return true;
+	const Rid find = app_.widget("findwidget");
+	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+	if (overlay == R_INVALID_ID) return false;
+	recent_panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Open Recent", "folder_open", "remote.recent.content");
+	recent_panel_->set_size_policy("remote.recent", 0.5f, 0.56f);
+	const Rid page = Rwidget_create_from_xml_file(files::generic(app_.ui_dir() / "panels" / "remote_recent.xml").c_str());
+	if (page == R_INVALID_ID) return false;
+	Rwidget_add_child(recent_panel_->content(), page);
+	Rslot_set_fill(page, 1.0f);
+	recent_input_ = find_widget(page, "recent.filter");
+	recent_list_ = find_widget(page, "recent.list");
+	recent_hint_ = find_widget(page, "recent.hint");
+	recent_go_ = find_widget(page, "recent.go");
+	Rwidget_set_event_callback(recent_input_, &RemoteUi::on_recent_key, this);
+	Rtext_input_set_changed_callback(recent_input_, [](Rid, const char*, void* user_data) { static_cast<RemoteUi*>(user_data)->fill_recent(); }, this);
+	Rlist_view_set_activated_callback(recent_list_, [](Rid, int, void* user_data) { static_cast<RemoteUi*>(user_data)->accept_recent(false); }, this);
+	Rlist_view_set_selection_changed_callback(recent_list_, [](Rid, int index, void* user_data) {
+		auto* self = static_cast<RemoteUi*>(user_data);
+		if (index >= 0 && index < static_cast<int>(self->recent_items_.size())) set_text(self->recent_hint_, self->recent_items_[static_cast<size_t>(index)].hint);
+	}, this);
+	Rbutton_set_clicked_callback(recent_go_, [](Rid, void* user_data) { static_cast<RemoteUi*>(user_data)->accept_recent(false); }, this);
+	Rbutton_set_clicked_callback(find_widget(page, "recent.window"), [](Rid, void* user_data) { static_cast<RemoteUi*>(user_data)->accept_recent(true); }, this);
+	recent_panel_->on_open = [this] { Rwidget_focus(recent_input_); };
+	return true;
+}
+
+void RemoteUi::show_recent() {
+	if (!build_recent()) return;
+	reload_recents();
+	Rtext_input_set_text(recent_input_, "");
+	recent_panel_->open();
+	fill_recent();
+}
+
+void RemoteUi::fill_recent() {
+	const char* raw = Rtext_input_get_text(recent_input_);
+	const std::string query = raw ? raw : "";
+	std::vector<std::pair<int, RecentItem>> hits;
+	auto add = [&](RecentItem item, const std::string& match) {
+		const int score = query.empty() ? 0 : Palette::fuzzy_score(query, match);
+		if (score >= 0) hits.push_back({ score, std::move(item) });
+	};
+	// this computer: the last project
+	if (const std::filesystem::path p = app_.workspace().last_project(); !p.empty() && !remote::is_remote_path(p))
+		add({ "[Local]  " + files::name_of(files::generic(p)) + "   ·   " + files::generic(p), files::generic(p), "This computer: " + files::generic(p) },
+			"local " + files::generic(p));
+	for (const remote::RecentHost& h : recents_.list()) {
+		const auto t = remote::Target::parse(h.target);
+		if (!t) continue;
+		for (const std::string& f : h.folders) {
+			const std::string name = f == "/" ? f : f.substr(f.rfind('/') + 1);
+			add({ "[" + t->badge() + "]  " + name + "   ·   " + t->label().substr(t->label().find(':') + 2) + "  " + f, remote::join(*t, f),
+					t->label() + ": " + f + (t->kind == remote::Target::Kind::Container ? "  (removed? Reopen in Container from its folder)" : "") },
+				t->badge() + " " + t->label() + " " + f);
+		}
+		if (h.folders.empty())
+			add({ "[" + t->badge() + "]  " + t->label() + "   ·   (pick a folder)", "--target=" + t->key(), t->label() + ": connect and pick a folder" },
+				t->badge() + " " + t->label());
+	}
+	if (!query.empty()) std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+	recent_items_.clear();
+	for (auto& [score, item] : hits) recent_items_.push_back(std::move(item));
+	Rlist_view_set_virtual_items(recent_list_, static_cast<int>(recent_items_.size()), &RemoteUi::on_recent_text, this);
+	if (!recent_items_.empty()) Rlist_view_set_selected(recent_list_, 0);
+	set_text(recent_hint_, recent_items_.empty() ? std::string("Nothing recent yet: Connect to Host… or open a folder") : recent_items_.front().hint);
+}
+
+void RemoteUi::accept_recent(bool in_new_window) {
+	const int index = Rlist_view_get_selected(recent_list_);
+	if (index < 0 || index >= static_cast<int>(recent_items_.size())) return;
+	const RecentItem item = recent_items_[static_cast<size_t>(index)];
+	recent_panel_->close();
+	if (in_new_window) return new_window(item.uri);
+	if (item.uri.starts_with("--target=")) {
+		if (auto t = remote::Target::parse(item.uri.substr(9))) connect(*t, [this] { show_folder_picker(); });
+		return;
+	}
+	if (remote::is_uri(item.uri)) {
+		open_folder(std::filesystem::path(item.uri)); // a stopped container: the error says how to start it
+	} else {
+		if (!target_.local()) disconnect();
+		app_.workspace().open_folder(std::filesystem::path(item.uri));
+	}
+}
+
+const char* RemoteUi::on_recent_text(Rid, int index, void* user_data) {
+	auto* self = static_cast<RemoteUi*>(user_data);
+	return index >= 0 && index < static_cast<int>(self->recent_items_.size()) ? self->recent_items_[static_cast<size_t>(index)].text.c_str() : "";
+}
+
+int RemoteUi::on_recent_key(Rid, const REvent* event, void* user_data) {
+	auto* self = static_cast<RemoteUi*>(user_data);
+	if (event->type != R_EVENT_KEY_DOWN) return R_FALSE;
+	const int count = static_cast<int>(self->recent_items_.size());
+	auto move = [&](int delta) {
+		if (count == 0) return;
+		const int i = std::clamp(Rlist_view_get_selected(self->recent_list_) + delta, 0, count - 1);
+		Rlist_view_set_selected(self->recent_list_, i);
+		Rlist_view_scroll_to_item(self->recent_list_, i);
+	};
+	switch (event->key) {
+	case R_KEY_UP: move(-1); return R_TRUE;
+	case R_KEY_DOWN: move(+1); return R_TRUE;
+	case R_KEY_ENTER:
+	case R_KEY_KP_ENTER: self->accept_recent((event->modifiers & (R_MOD_SUPER | R_MOD_CTRL)) != 0); return R_TRUE;
+	case R_KEY_ESCAPE: self->recent_panel_->close(); return R_TRUE;
+	default: return R_FALSE;
+	}
+}
+
+// ---------------------------------------------------------------------------
 //  Tests and screenshots: EDITOR_RUN="remote:connect:acme-dev,wait,remote:open:ssh://acme-dev/srv/acme"
 // ---------------------------------------------------------------------------
 
@@ -709,6 +1021,15 @@ void RemoteUi::test(const std::string& what) {
 		connection_->drop_transport_for_test();
 	}
 	else if (what == "terminal") app_.commands().run("terminal.new");
+	else if (what == "recent") show_recent();
+	else if (what.starts_with("container:")) containers_->open_folder_at(std::filesystem::path(what.substr(10)));
+	else if (what == "container") containers_->reopen(false);
+	else if (what.starts_with("routines:")) routines_->command(what.substr(9));
+	else if (what == "retry" && connection_) connection_->retry_now();
+	else if (what.starts_with("latency:")) { // remote:latency:<ms> (screenshots)
+		latency_.add(std::atoi(what.substr(8).c_str()));
+		refresh_selector();
+	}
 	else if (what == "ports") ports_->show();
 	else if (what.starts_with("forward:")) { // remote:forward:<remote>[:<local>]
 		const std::string spec = what.substr(8);

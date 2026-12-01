@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Open Recent…" (src/remote/remote_ui.cpp): the folders opened lately, on this computer, SSH
+  hosts, WSL and Dev Containers, each with its target's badge. Type to filter; Enter opens it in
+  this window, Mod+Enter in a new window (its own target); Esc closes.
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<HBox Spacing="6">
+		<TextInput Name="recent.filter" Placeholder="Filter: a folder, a host, ssh, wsl, container…" Slot.Fill="1"/>
+		<Button Name="recent.window" Style="Flat" Tooltip="Open it in a new window (Mod+Enter)">New Window</Button>
+		<Button Name="recent.go" Style="Primary" Tooltip="Open it in this window (Enter)">Open</Button>
+	</HBox>
+	<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="200"><ListView Name="recent.list" Slot.Fill="1"/></Border>
+	<Label Name="recent.hint" Class="dim" FontSize="11" Wrap="true">—</Label>
+	<Label Class="dim" FontSize="11">↑↓ move · Enter open · ⌘Enter new window · Esc close</Label>
+</VBox>

@@ -38,6 +38,7 @@ private:
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
 		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
+		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
 	};
 	struct Binding {
 		SettingsModal* self;
@@ -48,6 +49,10 @@ private:
 	void fill();             // widgets from the configuration
 	void fill_panels();
 	void fill_rules();
+	void fill_remote_hosts(); // Remote: the recent hosts, each forgettable
+	std::vector<std::string> remote_hosts_;
+	void bind_text(const char* name, Field field);
+	static void on_text_committed(Rid input, const char* text, void* user_data);
 	void fill_muted(); // Review / Git: the repositories muted in Pipelines & MRs, each with Unmute
 	struct MutedRow {
 		SettingsModal* self;

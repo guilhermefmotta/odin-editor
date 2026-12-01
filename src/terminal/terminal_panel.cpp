@@ -97,6 +97,7 @@ Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>
 			spec.env.push_back("TERM_PROGRAM=custom_editor");
 			spec.rows = rows;
 			spec.cols = cols;
+			spec.persist = true; // kept on the host across a dropped connection (a persistent server)
 			return remote::spawn_pty(host, std::move(spec));
 		});
 		if (!ok) {
@@ -124,6 +125,27 @@ Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>
 	app_.layout().show_bottom(true);
 	Rtab_view_show_tab(tabs, widget);
 	Rwidget_focus(widget);
+	return widget;
+}
+
+Rid TerminalPanel::attach(const std::shared_ptr<remote::Host>& host, const std::string& session, const std::string& title) {
+	if (!host) return R_INVALID_ID;
+	auto view = std::make_shared<TerminalView>(app_.code_font(), std::max(11.0f, app_.config().font_size - 1.0f));
+	if (!view->start_with([host, session](int rows, int cols) { return remote::attach_pty(host, session, rows, cols); })) return R_INVALID_ID;
+	const Rid widget = view->widget();
+	const std::string name = title + " ⟲";
+	views_.push_back({ view, name, true });
+	view->set_on_change([this, widget] {
+		if (TerminalView* v = find(widget)) update_title(*v);
+	});
+	view->set_on_destroyed([this, widget] {
+		std::erase_if(views_, [&](const Entry& e) { return e.view->widget() == widget || e.view->widget() == R_INVALID_ID; });
+		if (views_.empty()) app_.layout().show_bottom(false);
+	});
+	const Rid tabs = app_.layout().bottom_tabs();
+	Rtab_view_add_tab(tabs, name.c_str(), widget);
+	app_.layout().show_bottom(true);
+	Rtab_view_show_tab(tabs, widget);
 	return widget;
 }
 

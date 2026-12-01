@@ -356,6 +356,7 @@ int EditorApp::run_automated(int frames) {
 				wheel_frames_ = times == std::string::npos ? 1 : std::atoi(args.c_str() + times + 1);
 			}
 			else if (command == "stats") frame_samples_.clear(); // the frame timings from here on
+			else if (command.starts_with("settings:")) layout_->open_settings(std::atoi(std::string(command.substr(9)).c_str())); // a page of Settings (screenshots)
 			else if (command.starts_with("remote:")) remote_->test(std::string(command.substr(7))); // remote:connect:host, remote:open:ssh://host/path...
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
 			else if (command.starts_with("addfolder:")) workspace_->add_folder(std::string(command.substr(10)));
@@ -694,6 +695,10 @@ int EditorApp::run(int argc, char** argv) {
 		session_->restore(false);
 		claude_->show_start_screen();
 	}
+	// `--target=<key>` (New Window with Target…): this window connects there and asks for a folder
+	for (const std::string& arg : args)
+		if (arg.starts_with("--target="))
+			if (const auto t = remote::Target::parse(arg.substr(9)); t && !t->local()) remote_->connect(*t, [this] { remote_->show_folder_picker(); });
 	layout_->apply_responsive();
 	refresh_chrome();
 	refresh_shortcut_hints();

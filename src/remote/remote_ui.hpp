@@ -9,6 +9,7 @@
 #include "core/raven.hpp"
 #include "remote/connection.hpp"
 #include "remote/host.hpp"
+#include "remote/latency.hpp"
 #include "remote/target.hpp"
 
 #include <Raven.h>
@@ -25,10 +26,12 @@ namespace ed {
 
 class ModalPanel;
 class RemotePorts;
+class DevContainers;
+class RemoteRoutines;
 
 class RemoteUi : public Module {
 public:
-	static constexpr const char* kLaterPhase = "Available in a later phase (runs locally)";
+	static constexpr const char* kLaterPhase = "Runs on this computer only (not on a remote workspace)";
 
 	explicit RemoteUi(EditorApp& app);
 	~RemoteUi() override;
@@ -47,6 +50,18 @@ public:
 	void show_menu();
 	void show_connect(const std::string& text = {});
 	void show_folder_picker(const std::string& start = {});
+	// the picker whose "Open" gives the folder to `on_open` (Dev Containers: Open Folder in Container…)
+	void show_folder_picker(const std::string& start, std::function<void(const std::filesystem::path&)> on_open);
+	// "Open Recent…": recent folders of every target (badges SSH / WSL / Container / Local);
+	// Enter opens here, Mod+Enter in a new window
+	void show_recent();
+	// another window (process) with its own target: `arg` a folder / URI, "--target=<key>", or nothing
+	void new_window(const std::string& arg = {});
+	// remote-hosts.json changed (Settings › Remote forgot a host)
+	void reload_recents();
+	DevContainers& containers() { return *containers_; }
+	RemoteRoutines& routines() { return *routines_; }
+	const remote::LatencyMeter& latency() const { return latency_; }
 
 	// the forwarded ports of the connected host ("Remote: Ports")
 	RemotePorts& ports() { return *ports_; }
@@ -58,6 +73,11 @@ public:
 private:
 	void on_state(remote::Connection::State state, const std::string& detail);
 	void refresh_selector();
+	void refresh_banner();     // "Connection lost — reconnecting…" above the editor
+	void schedule_ping();      // the latency: a ping now and then while connected
+	void check_stale();        // the server installed is not this editor's build: "Update Server"
+	void offer_reattach();     // terminals the host kept (from another editor / before a restart)
+	remote::ConnectOptions options_for(const remote::Target& target) const;
 	void apply_gates();
 	void show_error_details();
 	void load_known_hosts();
@@ -79,6 +99,7 @@ private:
 		std::string target; // what Target::parse takes
 		std::string hint;   // below the list when selected
 	};
+	bool connect_new_window_ = false; // "New Window with Target…": the host goes to a new window
 	std::unique_ptr<ModalPanel> connect_panel_;
 	Rid host_input_ = R_INVALID_ID, host_list_ = R_INVALID_ID, host_hint_ = R_INVALID_ID, host_go_ = R_INVALID_ID;
 	std::vector<HostItem> host_items_;
@@ -98,6 +119,20 @@ private:
 	std::vector<std::string> picker_paths_; // the rows' folders (absolute remote paths)
 	std::vector<std::string> picker_texts_;
 	int picker_generation_ = 0;
+	std::function<void(const std::filesystem::path&)> picker_on_open_;
+
+	// "Open Recent…"
+	bool build_recent();
+	void fill_recent();
+	void accept_recent(bool new_window);
+	static const char* on_recent_text(Rid list, int index, void* user_data);
+	static int on_recent_key(Rid input, const REvent* event, void* user_data);
+	struct RecentItem {
+		std::string text, uri, hint;
+	};
+	std::unique_ptr<ModalPanel> recent_panel_;
+	Rid recent_input_ = R_INVALID_ID, recent_list_ = R_INVALID_ID, recent_hint_ = R_INVALID_ID, recent_go_ = R_INVALID_ID;
+	std::vector<RecentItem> recent_items_;
 
 	remote::Target target_;
 	std::shared_ptr<remote::Connection> connection_;
@@ -114,6 +149,13 @@ private:
 	std::map<Rid, std::string> gated_tooltips_; // buttons turned off, with their own tooltip
 	bool gated_ = false;
 	std::unique_ptr<RemotePorts> ports_;
+	std::unique_ptr<DevContainers> containers_;
+	std::unique_ptr<RemoteRoutines> routines_;
+	remote::LatencyMeter latency_;
+	Timer ping_timer_;
+	bool pinging_ = false;
+	bool reattach_offered_ = false;
+	bool stale_warned_ = false;
 };
 
 } // namespace ed

@@ -42,12 +42,12 @@ std::filesystem::path RemotePorts::state_file() const {
 void RemotePorts::load_state() {
 	remembered_.clear();
 	stopped_.clear();
-	auto_forward_ = true;
+	auto_forward_ = app_.config().remote_auto_forward; // Settings › Remote, for a new host
 	std::string text;
 	if (!files::read(state_file(), text)) return;
 	const auto parsed = Json::parse(text);
 	if (!parsed || !parsed->is_object()) return;
-	auto_forward_ = (*parsed)["auto_forward"].as_bool(true);
+	auto_forward_ = (*parsed)["auto_forward"].as_bool(app_.config().remote_auto_forward);
 	for (const Json& p : (*parsed)["forwarded"].items()) {
 		const int remote = p["remote"].as_int();
 		if (remote > 0) remembered_[remote] = p["local"].as_int();

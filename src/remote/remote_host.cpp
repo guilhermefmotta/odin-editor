@@ -258,6 +258,12 @@ public:
 	std::shared_ptr<ProcessHandle> spawn(SpawnSpec spec, SpawnCallbacks cb) override;
 	std::shared_ptr<ProcessHandle> attach(std::string session, int rows, int cols, SpawnCallbacks cb) override;
 	void terminal_sessions(std::function<void(Result<std::vector<TerminalSession>>)> done) override;
+	void request(const std::string& method, Json params, std::function<void(Result<Json>)> done) override {
+		connection_->request(method, std::move(params), {}, [done = std::move(done)](Reply r) {
+			if (!r.ok()) return done(Result<Json>::failure(*r.error));
+			done({ std::move(r.result), std::nullopt });
+		});
+	}
 	int latency_ms() override {
 		const auto rtt = connection_->ping();
 		return rtt ? static_cast<int>(rtt->count()) : -1;

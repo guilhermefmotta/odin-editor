@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "remote/remote_routines.hpp"
 #include "team/team.hpp"
 #include "panels/claude_integration.hpp"
 
@@ -109,6 +110,24 @@ void EditorBridge::init() {
 		std::weak_ptr<bool> alive = alive_;
 		remote::set_ipc_handler([this, alive](const remote::Target& target, const Json& request, std::function<void(Json)> reply) {
 			const std::string method = request["method"].as_string();
+			// the host's routines service (remote/remote_routines), when its routines are on
+			if (method == "inbox_add" || method == "inbox_remove" || method == "daemon_event") {
+				Json params = request["params"].is_object() ? request["params"] : Json::object();
+				if (!RemoteRoutines::accept(target, method, params)) {
+					reply(Json::object({ { "error", "routines do not run on this host for this editor" } }));
+					return;
+				}
+				if (method == "daemon_event") { // the host's service, not this computer's: nothing to take over
+					reply(Json::object({ { "result", Json::object() } }));
+					return;
+				}
+				post_ui([this, alive, method, params, reply = std::move(reply)] {
+					const auto a = alive.lock();
+					if (!a || !*a) return reply(Json::object({ { "error", "the editor is closing" } }));
+					dispatch(method, params, reply);
+				});
+				return;
+			}
 			if (!remote_allowed(method)) {
 				reply(Json::object({ { "error", "not available from a remote: " + method } }));
 				return;

@@ -70,6 +70,15 @@
 				</HBox>
 			</HBox>
 		</HeaderBar>
+		<!-- the connection of a remote workspace dropped (src/remote/remote_ui.cpp refresh_banner) -->
+		<Border Name="remote.banner" Class="chip-amber" Padding="12,5" Visibility="Collapsed">
+			<HBox Spacing="10">
+				<Image Source="icons/remote.svg" TintText="true" Width="14" Height="14" Slot.VAlign="Center"/>
+				<Label Name="remote.banner.text" FontSize="12" Slot.Fill="1" Slot.VAlign="Center">Reconnecting…</Label>
+				<Button Name="remote.banner.retry" Style="Flat" OnClicked="remote.reconnect">Retry Now</Button>
+				<Button Style="Flat" OnClicked="remote.details">Details</Button>
+			</HBox>
+		</Border>
 
 		<HBox Slot.Fill="1">
 			<Splitter Name="main.split" Slot.Fill="1" MinPaneSize="160">

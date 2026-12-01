@@ -12,6 +12,8 @@
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
 #include "panels/claude_integration.hpp"
+#include "remote/remote_ui.hpp"
+#include "remote/target.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -68,7 +70,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "Claude", "Panels" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "Claude", "Panels", "Remote" };
 
 } // namespace
 
@@ -139,6 +141,15 @@ bool SettingsModal::build() {
 		if (const auto a = alive.lock(); a && *a) fill_rules();
 	};
 	bind_button("set.panel.save", kPanelSave);
+	bind_text("set.remote.ssh", kRemoteSsh);
+	bind_text("set.remote.args", kRemoteArgs);
+	bind_text("set.remote.dir", kRemoteDir);
+	bind_spin("set.remote.keep", kRemoteKeep, 0, 24 * 60, 5, 0);
+	bind_check("set.remote.forward", kRemoteForward);
+	bind_check("set.remote.master", kRemoteMaster);
+	bind_check("set.remote.cli", kRemoteCli);
+	bind_button("set.remote.forget", kRemoteForget);
+	bind_button("set.remote.clear", kRemoteClear);
 	bind_button("set.open.file", kOpenFile);
 
 	// the theme preview: a read-only editor with the code font and its colors
@@ -169,6 +180,56 @@ void SettingsModal::bind_button(const char* name, Field field) {
 	if (b == R_INVALID_ID) return;
 	bindings_.push_back({ this, field });
 	Rbutton_set_clicked_callback(b, &SettingsModal::on_button, &bindings_.back());
+}
+
+void SettingsModal::bind_text(const char* name, Field field) {
+	const Rid t = find(name);
+	if (t == R_INVALID_ID) return;
+	bindings_.push_back({ this, field });
+	Rtext_input_set_committed_callback(t, &SettingsModal::on_text_committed, &bindings_.back());
+}
+
+void SettingsModal::on_text_committed(Rid, const char* raw, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	SettingsModal* self = b->self;
+	if (self->filling_) return;
+	std::string value = raw ? raw : "";
+	while (!value.empty() && (value.back() == ' ' || value.back() == '\n')) value.pop_back();
+	while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+	Config& c = self->app_.config();
+	switch (b->field) {
+	case kRemoteSsh:
+		c.remote_ssh = value;
+		self->write("remote", "ssh", toml_edit::quote(value));
+		break;
+	case kRemoteArgs:
+		c.remote_ssh_args = split_words(value);
+		self->write("remote", "ssh_args", toml_edit::string_array(c.remote_ssh_args));
+		break;
+	case kRemoteDir:
+		c.remote_server_dir = value;
+		self->write("remote", "server_dir", toml_edit::quote(value));
+		break;
+	default: return;
+	}
+	self->app_.status("Remote: saved (the next connection uses it)");
+}
+
+void SettingsModal::fill_remote_hosts() {
+	const Rid list = find("set.remote.hosts");
+	if (list == R_INVALID_ID) return;
+	remote::RecentHosts recents;
+	recents.load(files::config_dir() / "remote-hosts.json");
+	Rlist_view_clear_items(list);
+	remote_hosts_.clear();
+	for (const remote::RecentHost& h : recents.list()) {
+		const auto t = remote::Target::parse(h.target);
+		if (!t) continue;
+		remote_hosts_.push_back(h.target);
+		const std::string row = t->label() + (h.folders.empty() ? std::string() : "   ·   " + h.folders.front());
+		Rlist_view_add_item(list, row.c_str());
+	}
+	set_text(find("set.remote.count"), std::format("{} recent host{}", remote_hosts_.size(), remote_hosts_.size() == 1 ? "" : "s"));
 }
 
 void SettingsModal::bind_check(const char* name, Field field) {
@@ -235,6 +296,14 @@ void SettingsModal::fill() {
 	Rspin_box_set_value(find("set.claude.stall"), c.ai_stall_minutes);
 	Rcheckbox_set_checked(find("set.claude.resume"), c.ai_auto_resume);
 	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
+	Rtext_input_set_text(find("set.remote.ssh"), c.remote_ssh.c_str());
+	Rtext_input_set_text(find("set.remote.args"), join_words(c.remote_ssh_args).c_str());
+	Rtext_input_set_text(find("set.remote.dir"), c.remote_server_dir.c_str());
+	Rspin_box_set_value(find("set.remote.keep"), c.remote_keep_terminals);
+	Rcheckbox_set_checked(find("set.remote.forward"), c.remote_auto_forward);
+	Rcheckbox_set_checked(find("set.remote.master"), c.remote_control_master);
+	Rcheckbox_set_checked(find("set.remote.cli"), c.remote_devcontainer_cli);
+	fill_remote_hosts();
 	// the themes: every named one (Obsidian Glass and Raven's looks)
 	Rlist_view_clear_items(themes_);
 	theme_names_.clear();
@@ -558,6 +627,40 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		c.ai_auto_resume = checked != 0;
 		write("ai", "auto_resume", toml_edit::boolean(c.ai_auto_resume));
 		break;
+	case kRemoteKeep:
+		c.remote_keep_terminals = static_cast<int>(number);
+		write("remote", "keep_terminals_minutes", toml_edit::number(c.remote_keep_terminals));
+		break;
+	case kRemoteForward:
+		c.remote_auto_forward = checked != 0;
+		write("remote", "auto_forward", toml_edit::boolean(c.remote_auto_forward));
+		break;
+	case kRemoteMaster:
+		c.remote_control_master = checked != 0;
+		write("remote", "control_master", toml_edit::boolean(c.remote_control_master));
+		break;
+	case kRemoteCli:
+		c.remote_devcontainer_cli = checked != 0;
+		write("remote", "devcontainer_cli", toml_edit::boolean(c.remote_devcontainer_cli));
+		break;
+	case kRemoteForget:
+	case kRemoteClear: {
+		remote::RecentHosts recents;
+		const std::filesystem::path file = files::config_dir() / "remote-hosts.json";
+		recents.load(file);
+		const int index = Rlist_view_get_selected(find("set.remote.hosts"));
+		if (field == kRemoteClear) {
+			for (const std::string& key : remote_hosts_) recents.forget(key);
+		} else if (index >= 0 && index < static_cast<int>(remote_hosts_.size())) {
+			recents.forget(remote_hosts_[static_cast<size_t>(index)]);
+		} else {
+			return;
+		}
+		recents.save(file);
+		app_.remote().reload_recents();
+		fill_remote_hosts();
+		break;
+	}
 	case kClaudeInstall:
 		app_.commands().run("claude.integration.install");
 		refresh_integration();

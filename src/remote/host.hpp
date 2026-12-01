@@ -169,6 +169,12 @@ public:
 	virtual void terminal_sessions(std::function<void(Result<std::vector<TerminalSession>>)> done) { done({ {}, std::nullopt }); }
 	// the round trip to the host (ping), worker threads only; -1 when it does not answer
 	virtual int latency_ms() { return 0; }
+	// a request of the protocol (the routines service's daemon/*: remote/remote_routines); the
+	// LocalHost has none (UNSUPPORTED)
+	virtual void request(const std::string& method, Json params, std::function<void(Result<Json>)> done) {
+		(void)method, (void)params;
+		done(Result<Json>::failure({ "UNSUPPORTED", "not a remote host" }));
+	}
 
 	// port forwarding (phase 3): a TCP connection to `host`:`port` as that machine sees it, as a
 	// "process" whose output is what the peer sends (on_exit(0) when it closed, on_error when it

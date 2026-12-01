@@ -1,4 +1,5 @@
 #include "inbox/inbox.hpp"
+#include "remote/remote_routines.hpp"
 
 #include "app/editor_app.hpp"
 #include "ci/ci_center.hpp"
@@ -406,10 +407,15 @@ void Inbox::act(const std::string& id, const std::string& action) {
 	if (it.data["daemon"].as_bool() && (action == "decline" || action.starts_with("approve:"))) {
 		const bool declined = action == "decline";
 		const std::string choice = declined ? std::string() : action.substr(8);
-		run_async_slow([id, choice, declined] {
-			std::string error;
-			daemon::service_call("answer", Json::object({ { "id", id }, { "choice", choice }, { "declined", declined } }), error);
-		});
+		// a card of a host's routines service goes back there (remote/remote_routines)
+		if (const std::string host = it.data["host"].as_string(); !host.empty()) {
+			RemoteRoutines::answer(host, it.data["host_id"].as_string_or(id), choice, declined);
+		} else {
+			run_async_slow([id, choice, declined] {
+				std::string error;
+				daemon::service_call("answer", Json::object({ { "id", id }, { "choice", choice }, { "declined", declined } }), error);
+			});
+		}
 		store_.remove(id);
 		save();
 		refresh();

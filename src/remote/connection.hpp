@@ -92,6 +92,8 @@ public:
 	void disconnect();
 	// connects again installing the server anew (a development build with the same version name)
 	void reinstall();
+	// reconnecting: the next attempt now instead of after its backoff
+	void retry_now();
 
 	State state() const;
 	bool connected() const { return state() == State::Connected; }
@@ -147,6 +149,7 @@ private:
 	int generation_ = 0;
 	bool stop_ = false;
 	bool force_next_ = false; // the next attempt reinstalls
+	bool retry_ = false;      // retry_now(): the backoff wait ends
 	std::shared_ptr<Attempt> live_; // the attempt whose channel is in use
 	std::thread worker_;
 	std::vector<std::pair<int, std::function<void(State, const std::string&)>>> listeners_;
