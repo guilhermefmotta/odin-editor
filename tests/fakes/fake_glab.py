@@ -57,7 +57,24 @@ if args and args[0] == "api":
     endpoint = rest[0] if rest else ""
     path = endpoint.split("?")[0]
     if path == "graphql":
-        print(json.dumps({"data": {"project": None}}))
+        titles = {1104: "feat(login): remember the last user", 1103: "fix(api): retry on 503", 1102: "feat(login): first form",
+                  1101: "chore: update the runners"}
+        nodes = []
+        for p in pipelines:
+            js = jobs(p["id"])
+            stages = []
+            for name in ("build", "test", "deploy"):
+                st = [j["status"] for j in js if j["stage"] == name]
+                group = "failed" if "failed" in st else "running" if "running" in st else "created" if all(x in ("created", "skipped") for x in st) else "success"
+                stages.append({"name": name, "detailedStatus": {"group": group}})
+            nodes.append({"id": "gid://gitlab/Ci::Pipeline/%d" % p["id"], "iid": str(p["iid"]), "status": p["status"].upper(), "ref": p["ref"],
+                          "sha": p["sha"], "source": "push", "createdAt": p["created_at"], "startedAt": p["started_at"],
+                          "finishedAt": p["finished_at"], "duration": None if p["status"] == "running" else p["duration"],
+                          "path": "/acme/acme/-/pipelines/%d" % p["id"], "detailedStatus": {"group": p["status"]},
+                          "user": {"username": "alice", "name": "Alice Example"}, "commit": {"title": titles[p["id"]]},
+                          "stages": {"nodes": stages}, "downstream": {"nodes": []}})
+        print(json.dumps({"data": {"project": {"pipelines": {"pageInfo": {"endCursor": None, "hasNextPage": False}, "nodes": nodes},
+                                               "mergeRequest": {"pipelines": {"nodes": nodes[2:3]}}}}}))
     elif path == "user":
         print(json.dumps(user))
     elif re.search(r"pipelines/(\d+)/jobs$", path):
