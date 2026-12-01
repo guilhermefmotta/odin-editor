@@ -31,6 +31,8 @@ public:
 	Rid open(const std::string& title, const std::vector<std::string>& command, const fs::path& cwd,
 		const std::vector<std::string>& env = {});
 	bool alive(Rid terminal) const;
+	// terminals open on a remote target (the Ports sheet scans while > 0)
+	size_t remote_open() const;
 	// types text into a terminal as a paste (bracketed when the program asked), shows and focuses it
 	bool paste(Rid terminal, std::string_view text);
 	bool exists(Rid terminal) const;
@@ -48,6 +50,7 @@ private:
 	struct Entry {
 		std::shared_ptr<TerminalView> view;
 		std::string title;
+		bool remote = false;
 	};
 	std::vector<Entry> views_;
 };

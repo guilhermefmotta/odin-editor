@@ -56,6 +56,8 @@ public:
 		std::function<void(std::string text)> done);
 	// start / stop / restart: what happens, in a sentence
 	std::string start(const run::Target& target, bool rebuild = false);
+	// programs / compose services running on a remote target (the Ports sheet scans while > 0)
+	size_t remote_running() const;
 	std::string stop(const run::Target& target);
 	std::string restart(const run::Target& target, bool rebuild = false);
 	std::string state_of(const run::Target& target) const;

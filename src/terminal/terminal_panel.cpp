@@ -8,6 +8,8 @@
 #include "workspace/workspace.hpp"
 #include "remote/host.hpp"
 #include "remote/remote_pty.hpp"
+#include "remote/ports_ui.hpp"
+#include "remote/remote_ui.hpp"
 
 #include <algorithm>
 
@@ -47,6 +49,12 @@ TerminalView* TerminalPanel::find(Rid terminal) const {
 }
 
 bool TerminalPanel::exists(Rid terminal) const { return terminal != R_INVALID_ID && find(terminal) != nullptr; }
+
+size_t TerminalPanel::remote_open() const {
+	size_t n = 0;
+	for (const Entry& e : views_) n += e.remote && e.view && e.view->widget() != R_INVALID_ID ? 1 : 0;
+	return n;
+}
 
 bool TerminalPanel::alive(Rid terminal) const {
 	const TerminalView* view = find(terminal);
@@ -102,7 +110,8 @@ Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>
 	}
 	const Rid widget = view->widget();
 	if (name.empty()) name = files::name_of(command.empty() ? Pty::default_shell().front() : command.front());
-	views_.push_back({ view, name });
+	views_.push_back({ view, name, remote::is_remote_path(cwd) });
+	if (remote::is_remote_path(cwd)) app_.remote().ports().poke(); // a shell there may start servers
 	view->set_on_change([this, widget] {
 		if (TerminalView* v = find(widget)) update_title(*v);
 	});

@@ -1,5 +1,9 @@
 #include "run/run_center.hpp"
 
+#include "remote/net.hpp"
+#include "remote/ports_ui.hpp"
+#include "remote/remote_ui.hpp"
+
 #include "app/editor_app.hpp"
 #include "claude/builds.hpp"
 #include "core/config.hpp"
@@ -383,6 +387,7 @@ std::string RunCenter::start(const run::Target& t, bool rebuild) {
 		if (!t.service.empty()) argv.push_back(t.service);
 		compose_action(t, std::move(argv), rebuild ? "rebuild" : "start");
 		watch_events();
+		if (files::is_remote(t.cwd)) app_.remote().ports().poke();
 		return std::format("Starting {} (docker compose up -d{}).", t.name, rebuild ? " --build" : "");
 	}
 	if (const auto it = processes_.find(t.id); it != processes_.end() && it->second && it->second->running()) return t.name + " already runs.";
@@ -413,6 +418,7 @@ std::string RunCenter::start(const run::Target& t, bool rebuild) {
 		return "Could not start " + t.name + ".";
 	}
 	processes_[id] = std::move(process);
+	if (files::is_remote(t.cwd)) app_.remote().ports().poke(); // its ports looked for while it runs
 	st.state = "running";
 	st.exit_code = 0;
 	update_status();
@@ -504,6 +510,10 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 		std::string line = log.partial.substr(start, nl - start);
 		if (!line.empty() && line.back() == '\r') line.pop_back();
 		line = run::without_timestamp(claude::strip_ansi(line));
+		// a program on a remote saying which port it serves: the Ports sheet forwards it
+		if (const run::Target* t = find(id); t && files::is_remote(t->cwd)) {
+			for (const int port : net::ports_in_output(line)) app_.remote().ports().announce(port, "Run: " + t->name);
+		}
 		log.bytes += line.size() + 1;
 		log.lines.push_back({ t, std::move(line) });
 		start = nl + 1;
@@ -521,6 +531,20 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 	}
 	++log.revision;
 	schedule_view();
+}
+
+size_t RunCenter::remote_running() const {
+	size_t n = 0;
+	for (const run::Target& t : targets_) {
+		if (!files::is_remote(t.cwd)) continue;
+		if (t.docker()) {
+			const auto it = states_.find(t.id);
+			if (it != states_.end() && live(it->second.state)) ++n;
+		} else if (const auto it = processes_.find(t.id); it != processes_.end() && it->second && it->second->running()) {
+			++n;
+		}
+	}
+	return n;
 }
 
 void RunCenter::note(const std::string& id, const std::string& line) { append(id, "\xE2\x80\xA2 " + line + "\n"); }

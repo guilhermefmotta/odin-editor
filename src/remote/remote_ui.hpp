@@ -24,12 +24,13 @@
 namespace ed {
 
 class ModalPanel;
+class RemotePorts;
 
 class RemoteUi : public Module {
 public:
 	static constexpr const char* kLaterPhase = "Available in a later phase (runs locally)";
 
-	using Module::Module;
+	explicit RemoteUi(EditorApp& app);
 	~RemoteUi() override;
 	void init() override;
 	void shutdown() override;
@@ -47,6 +48,8 @@ public:
 	void show_connect(const std::string& text = {});
 	void show_folder_picker(const std::string& start = {});
 
+	// the forwarded ports of the connected host ("Remote: Ports")
+	RemotePorts& ports() { return *ports_; }
 	// why a command does not run on the workspace now ("": it runs)
 	std::string blocked(std::string_view command_id) const;
 	// EDITOR_RUN "remote:<what>" (tests, screenshots)
@@ -110,6 +113,7 @@ private:
 	std::vector<std::function<void()>> menu_actions_;
 	std::map<Rid, std::string> gated_tooltips_; // buttons turned off, with their own tooltip
 	bool gated_ = false;
+	std::unique_ptr<RemotePorts> ports_;
 };
 
 } // namespace ed

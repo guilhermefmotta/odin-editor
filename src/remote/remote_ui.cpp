@@ -9,7 +9,10 @@
 #include "features/palette.hpp"
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
+#include "remote/ports_ui.hpp"
 #include "remote/routing.hpp"
+#include "run/run_center.hpp"
+#include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -41,6 +44,7 @@ constexpr std::string_view kGatedIds[] = { "workspace.add_folder", "workspace.sa
 
 } // namespace
 
+RemoteUi::RemoteUi(EditorApp& app) : Module(app) {}
 RemoteUi::~RemoteUi() = default;
 
 std::filesystem::path RemoteUi::recents_file() const { return files::config_dir() / "remote-hosts.json"; }
@@ -49,7 +53,11 @@ void RemoteUi::init() {
 	// git, glab / gh, claude... with a remote cwd run on its target (worker threads only)
 	remote::install_routing();
 	recents_.load(recents_file());
+	ports_ = std::make_unique<RemotePorts>(app_);
+	// ports are looked for only while the remote workspace runs something (Run, terminals)
+	ports_->set_busy_probe([this] { return app_.run_center().remote_running() > 0 || app_.terminal().remote_open() > 0; });
 	auto& c = app_.commands();
+	c.add("remote.ports", "Remote: Ports (Forwarded Ports)", "", [this] { ports_->show(); }, [this] { return host_ && !target_.local(); });
 	c.add("remote.menu", "Remote: Target...", "", [this] { show_menu(); });
 	c.add("remote.connect", "Connect to Host...", "", [this] { show_connect(); });
 	c.add("remote.open_folder", "Open Remote Folder...", "", [this] {
@@ -78,6 +86,7 @@ void RemoteUi::init() {
 
 void RemoteUi::shutdown() {
 	*alive_ = false;
+	if (ports_) ports_->detach();
 	CommandRegistry::set_gate({}, {});
 	if (connection_) {
 		connection_->remove_listener(0);
@@ -151,6 +160,7 @@ void RemoteUi::on_state(State state, const std::string& detail) {
 		app_.workspace().remote_connected(target_.key());
 		// the editor's Claude Code plugin on that host: offered once, kept up to date (as locally)
 		if (!again) app_.panels().offer_remote_integration(target_.key());
+		ports_->attach(host_); // its forwarded ports again, scanning while programs run
 		// what ran on the host with the connection (language servers...) starts again there
 		if (again) app_.lsp().remote_reconnected(target_.key());
 		auto then = std::move(then_);
@@ -181,6 +191,7 @@ void RemoteUi::disconnect() {
 	if (app_.workspace().remote()) app_.workspace().close_folder();
 	if (app_.workspace().remote()) return; // unsaved edits, and the user cancelled
 	const std::string label = target_.label();
+	ports_->detach();
 	if (connection_) connection_->disconnect();
 	if (!target_.local()) remote::unregister_host(target_.key());
 	host_.reset();
@@ -346,6 +357,8 @@ void RemoteUi::show_menu() {
 		const char* state = state_ == State::Connected ? "Connected" : state_ == State::Error ? "Error" : "Connecting";
 		add(std::format("{}: {}", state, target_.label()), [this] { show_error_details(); }, true);
 		add("Open Remote Folder…", [this] { show_folder_picker(); }, false, state_ == State::Connected);
+		const size_t forwarded = ports_->forwards().size();
+		add(forwarded ? std::format("Ports…   ({} forwarded)", forwarded) : std::string("Ports…"), [this] { ports_->show(); }, false, state_ == State::Connected);
 		if (state_ == State::Error) add("Reconnect", [this] { connect(target_); });
 		add("Disconnect", [this] { disconnect(); });
 	}
@@ -696,6 +709,13 @@ void RemoteUi::test(const std::string& what) {
 		connection_->drop_transport_for_test();
 	}
 	else if (what == "terminal") app_.commands().run("terminal.new");
+	else if (what == "ports") ports_->show();
+	else if (what.starts_with("forward:")) { // remote:forward:<remote>[:<local>]
+		const std::string spec = what.substr(8);
+		const size_t colon = spec.find(':');
+		std::string error;
+		ports_->forward(std::atoi(spec.substr(0, colon).c_str()), colon == std::string::npos ? 0 : std::atoi(spec.substr(colon + 1).c_str()), error);
+	}
 	else if (what == "state")
 		std::fprintf(stderr, "[%.3f] remote: %s %s (connection %d) | %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), target_.key().c_str(), remote::Connection::state_name(state_),
 			connection_ ? connection_->generation() : 0, detail_.c_str());
