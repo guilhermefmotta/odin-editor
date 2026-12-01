@@ -4,9 +4,11 @@
 // tool cards, approval cards with their buttons, the result line of each turn.
 //
 // Every block keeps its layout (wrapped lines) until its text or the width
-// changes, and the blocks' heights are summed once, so a frame only lays out
-// the block that is streaming and paints the blocks on screen: a session of
-// thousands of messages costs the same per frame as a short one.
+// changes, and only the blocks near the view are laid out at all: the others
+// count with a height estimated from their text until they scroll near (what
+// is on screen stays put when they are measured). A frame lays out the block
+// that is streaming and paints the blocks on screen: a session of thousands
+// of messages opens and scrolls as fast as a short one.
 #pragma once
 
 #include "claude/agent_protocol.hpp"
@@ -60,6 +62,9 @@ public:
 
 	Rid widget() const { return widget_; }
 	void set_conversation(Conversation* conversation);
+	// the same conversation, now whole (its newest part was shown first): the view keeps its
+	// distance from the bottom (at the bottom it stays there)
+	void replace_conversation(Conversation* conversation);
 	// the blocks changed (streaming): lays out what changed, keeps the bottom in view when it was
 	void refresh();
 	void set_placeholder(std::string text);
@@ -131,9 +136,17 @@ public:
 		std::vector<ci::Card> cards;
 		// an amber line under its words ("no activity for 12m · may be stalled") with Resume / Stop
 		std::string notice;
+		// the notice's buttons, left to right (empty: Resume / Stop, a stall's); its sign ("" ⚠)
+		struct NoticeAction {
+			std::string id, label;
+			bool danger = false;  // red
+			bool primary = false; // filled
+		};
+		std::vector<NoticeAction> actions;
+		std::string notice_icon;
 	};
 	std::function<std::vector<LiveRow>()> live;
-	// a live bubble's notice button: "resume", "stop"
+	// a live bubble's notice button: "resume", "stop" (a stall), or the id of one of its `actions`
 	std::function<void(const std::string& what)> on_stall;
 	// a background task's line clicked: its conversation
 	std::function<void(const std::string& key)> on_open_task;
@@ -160,6 +173,9 @@ public:
 		link_roots_ = std::move(roots);
 		for (Layout& l : layouts_) l.links_revision = UINT32_MAX; // looked for again where the roots changed
 	}
+
+	// EDITOR_PROFILE: the next paint is timed and marked ("chat painted")
+	bool profile_next_paint = false;
 
 	// text selection (drag, double / triple click, Shift+click, Mod+A); copied as markdown source
 	bool has_selection() const { return anchor_ != caret_; }
@@ -216,6 +232,10 @@ private:
 		};
 		std::vector<Link> links;
 		uint32_t links_revision = UINT32_MAX; // the revision they were asked for
+		// not laid out yet (away from the view): its height is an estimate from its text's size
+		uint32_t est_revision = UINT32_MAX, est_chars = 0, est_lines = 0;
+		float est_width = -1.0f;
+		bool est_collapsed = false;
 	};
 	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask };
 	struct Hit {
@@ -239,6 +259,18 @@ private:
 	// layout
 	void relayout(float width);
 	void layout_block(size_t index, float width);
+	// the block's layout is not the one of its text, width and state (to lay out again)
+	bool stale(size_t index, float width) const;
+	// a height for a block not laid out (from its text's size)
+	void estimate(size_t index, float width);
+	// the blocks' tops (offsets_), the cards and the live bubbles after them
+	void place(float width);
+	size_t must_layout_ = static_cast<size_t>(-1); // laid out at the next relayout whatever its place
+	// where the next relayout puts the view: a block's top + dy (scroll_to_block, find), or a
+	// distance from the bottom (the conversation replaced by a longer one with the same end)
+	size_t pin_block_ = static_cast<size_t>(-1);
+	float pin_dy_ = 0.0f;
+	float keep_from_bottom_ = -1.0f;
 	void wrap_table(std::string_view text, const std::vector<std::string_view>& rows, float x0, float width, Style base, std::vector<Line>& out,
 		float& y) const;
 	void wrap_markdown(std::string_view text, float x0, float width, Style base, std::vector<Line>& out, float& y) const;
@@ -283,10 +315,15 @@ private:
 	std::vector<float> footer_top_;     // per block: the footer's top
 	std::unordered_set<size_t> open_turns_; // by the turn's first block
 	bool turn_open(int turn) const;
+	// groups_, turns_ and what depends on the blocks only: of this find_version()
+	uint64_t structure_version_ = UINT64_MAX;
+	std::vector<char> turn_folds_;  // per turn: it has a footer (something to fold)
+	std::vector<size_t> waits_;     // the Bash / Task / Agent calls (a pipeline card may follow them)
 	std::vector<LiveRow> live_;          // asked at each layout
 	float live_top_ = 0.0f;
 	std::vector<float> live_heights_;
 	std::vector<std::string> live_keys_; // the tasks the live lines open (Hit::index)
+	std::vector<std::string> notice_ids_; // the notice buttons painted (Hit::index of Action::Stall)
 	// pipeline cards: the ones of the history after their block (by block), their tops this layout
 	std::unordered_map<size_t, std::vector<ci::Card>> cards_at_;
 	std::vector<std::pair<float, ci::Card>> card_tops_;
@@ -300,6 +337,8 @@ private:
 	float column_x() const; // where the speaker's messages and steps start
 	int hover_group_ = -1;
 	bool hidden(size_t block) const;
+	bool folded_away(size_t block) const;
+	std::vector<char> hidden_; // per block: hidden(), as of the last layout
 	std::vector<Hit> hits_;
 	std::string placeholder_;
 	float width_ = 0.0f, height_ = 0.0f;

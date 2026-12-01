@@ -11,6 +11,7 @@
 
 #include "core/appearance.hpp"
 #include "core/files.hpp"
+#include "core/profile.hpp"
 #include "core/raven.hpp"
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <system_error>
 
 namespace ed::claude {
@@ -228,9 +230,32 @@ void ChatView::set_conversation(Conversation* conversation) {
 	conversation_ = conversation;
 	layouts_.clear();
 	offsets_.clear();
+	structure_version_ = UINT64_MAX;
 	selected_ = -1;
 	stick_bottom_ = true;
 	refresh();
+}
+
+void ChatView::replace_conversation(Conversation* conversation) {
+	const bool bottom = stick_bottom_;
+	const float from_bottom = content_height() - scroll_;
+	// the same end, more before it: what was opened or selected moves down by what came before
+	const size_t old_n = layouts_.size(), new_n = conversation ? conversation->size() : 0;
+	if (new_n >= old_n) {
+		const size_t shift = new_n - old_n;
+		std::unordered_set<size_t> turns;
+		for (size_t first : open_turns_) turns.insert(first + shift);
+		open_turns_ = std::move(turns);
+		if (anchor_ != caret_) {
+			anchor_.block += shift;
+			caret_.block += shift;
+		}
+	}
+	set_conversation(conversation);
+	if (!bottom) {
+		stick_bottom_ = false;
+		keep_from_bottom_ = std::max(0.0f, from_bottom);
+	}
 }
 
 void ChatView::refresh() {
@@ -1220,35 +1245,54 @@ void ChatView::relayout(float width) {
 		}
 	}
 	layouts_.resize(n);
-	for (size_t i = 0; i < n; ++i) {
-		const Block& b = conversation_->blocks()[i];
-		const Layout& l = layouts_[i];
-		if (l.revision != b.revision || l.width != width || l.collapsed != b.collapsed)
-			layout_block(i, width);
+	// a block laid out (its lines measured) before the rest: what find / scroll_to_block go to
+	if (must_layout_ < n) {
+		if (stale(must_layout_, width)) layout_block(must_layout_, width);
+		must_layout_ = kNoSource;
 	}
-	// steps in a row: one line for the group, its steps only when it is open
+	// a document as tall as its text (fit_content) measures every block; a conversation only the
+	// ones near the view (below)
+	if (fit_) {
+		for (size_t i = 0; i < n; ++i) {
+			if (stale(i, width)) layout_block(i, width);
+		}
+	}
+	// steps in a row: one line for the group, its steps only when it is open; the turns: their
+	// steps folded under one footer. Both depend on the blocks only: computed again when one changed.
 	const auto& all = conversation_->blocks();
-	groups_ = fold_steps ? group_tools(all) : std::vector<ToolGroup>{}; // unfolded: every step its own card
-	group_at_.assign(n, -1);
-	row_top_.assign(n, -1.0f);
-	for (size_t g = 0; g < groups_.size(); ++g) {
-		for (size_t i = groups_[g].first; i < groups_[g].end; ++i) group_at_[i] = static_cast<int>(g);
+	if (const uint64_t version = find_version() ^ (fold_steps ? 1u : 0u); version != structure_version_) {
+		structure_version_ = version;
+		groups_ = fold_steps ? group_tools(all) : std::vector<ToolGroup>{}; // unfolded: every step its own card
+		group_at_.assign(n, -1);
+		for (size_t g = 0; g < groups_.size(); ++g) {
+			for (size_t i = groups_[g].first; i < groups_[g].end; ++i) group_at_[i] = static_cast<int>(g);
+		}
+		turns_ = turns_of(all);
+		turn_at_.assign(n, -1);
+		turn_folds_.assign(turns_.size(), 0);
+		for (size_t t = 0; t < turns_.size(); ++t) {
+			const TurnInfo& turn = turns_[t];
+			for (size_t i = turn.first; i < turn.end && i < n; ++i) turn_at_[i] = static_cast<int>(t);
+			// a footer only when it has something to tell (steps, thoughts, hand-offs, a turn's time and cost)
+			turn_folds_[t] = turn.steps || turn.thoughts || turn.handoffs || turn.background ||
+				(turn.result != TurnInfo::kNone && !turn_footer(turn, all).empty());
+		}
+		waits_.clear(); // the tool calls a pipeline may wait on
+		for (size_t i = 0; i < n; ++i) {
+			const Block& b = all[i];
+			if (b.kind == Block::Kind::Tool && !b.tool_id.empty() && (b.tool_name == "Bash" || b.tool_name == "Task" || b.tool_name == "Agent"))
+				waits_.push_back(i);
+		}
 	}
-	// the turns: their steps folded under one footer (none under the turn being worked on: its
-	// live bubble says what happens)
-	turns_ = turns_of(all);
-	turn_at_.assign(n, -1);
+	row_top_.assign(n, -1.0f);
 	footer_at_.assign(n, -1);
 	footer_top_.assign(n, -1.0f);
+	// none under the turn being worked on: its live bubble says what happens
 	live_ = live ? live() : std::vector<LiveRow>{};
 	for (size_t t = 0; t < turns_.size(); ++t) {
 		const TurnInfo& turn = turns_[t];
-		for (size_t i = turn.first; i < turn.end && i < n; ++i) turn_at_[i] = static_cast<int>(t);
-		// a footer only when it has something to tell (steps, thoughts, hand-offs, a turn's time and cost)
-		const bool folded = turn.steps || turn.thoughts || turn.handoffs || turn.background ||
-			(turn.result != TurnInfo::kNone && !turn_footer(turn, all).empty());
 		const bool working = t + 1 == turns_.size() && !live_.empty() && !turn.finished();
-		if (!fold_steps || !folded || working || turn.end == 0) continue;
+		if (!fold_steps || !turn_folds_[t] || working || turn.end == 0) continue;
 		footer_at_[turn.answer != TurnInfo::kNone ? turn.answer : turn.end - 1] = static_cast<int>(t);
 	}
 	// the pipelines the turns' tool calls waited on: a card after the turn they ended in (the
@@ -1258,10 +1302,8 @@ void ChatView::relayout(float width) {
 	if (pipeline_card) {
 		std::unordered_map<std::string, std::pair<size_t, ci::Card>> last;
 		std::vector<std::string> order;
-		for (size_t i = 0; i < n; ++i) {
+		for (const size_t i : waits_) {
 			const Block& b = all[i];
-			if (b.kind != Block::Kind::Tool || b.tool_id.empty()) continue;
-			if (b.tool_name != "Bash" && b.tool_name != "Task" && b.tool_name != "Agent") continue;
 			const std::string key = b.tool_id.starts_with("task-") ? b.tool_id.substr(5) : b.tool_id;
 			std::optional<ci::Card> c = pipeline_card(key);
 			if (!c || (b.state == Block::State::Running && !c->done)) continue;
@@ -1276,6 +1318,97 @@ void ChatView::relayout(float width) {
 			cards_at_[anchor].push_back(std::move(c));
 		}
 	}
+	// what is folded away, once per layout (asked per block by placing and painting)
+	hidden_.resize(n);
+	for (size_t i = 0; i < n; ++i) hidden_[i] = folded_away(i);
+	if (fit_) {
+		place(width);
+		return;
+	}
+	// Virtualized: only the blocks near the view are laid out; the others count with an estimate of
+	// their height (from their text) until they come near. The view is found from the estimates,
+	// what is in it measured, and the tops placed again (a few rounds: measuring moves the view
+	// when it sits at the bottom). Blocks measured above the view move it by what they grew, so
+	// what is on screen stays put.
+	for (size_t i = 0; i < n; ++i) {
+		if (!hidden(i) && stale(i, width)) estimate(i, width);
+	}
+	place(width);
+	for (int round = 0; round < 4; ++round) {
+		// where the view is
+		if (stick_bottom_) scroll_ = max_scroll();
+		else if (pin_block_ < n) scroll_ = offsets_[pin_block_] + pin_dy_;
+		else if (keep_from_bottom_ >= 0.0f) scroll_ = content_height() - keep_from_bottom_;
+		clamp_scroll();
+		const float view_h = height_ > 0.0f ? height_ : 600.0f;
+		const float margin = view_h * 0.75f;
+		const float from = scroll_ - margin, to = scroll_ + view_h + margin;
+		size_t first = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, from) - offsets_.begin());
+		first = first > 0 ? first - 1 : 0;
+		size_t anchor = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, scroll_) - offsets_.begin());
+		anchor = anchor > 0 ? anchor - 1 : 0;
+		float grew = 0.0f; // the blocks measured above the view: how much taller than estimated
+		bool measured = false;
+		for (size_t i = first; i < n && offsets_[i] <= to; ++i) {
+			if (hidden(i) || !stale(i, width)) continue;
+			const float before = layouts_[i].height;
+			layout_block(i, width);
+			if (i < anchor) grew += layouts_[i].height - before;
+			measured = true;
+		}
+		if (!measured) break;
+		place(width);
+		if (!stick_bottom_ && pin_block_ >= n && keep_from_bottom_ < 0.0f) scroll_ += grew;
+	}
+	pin_block_ = kNoSource;
+	keep_from_bottom_ = -1.0f;
+}
+
+bool ChatView::stale(size_t index, float width) const {
+	const Block& b = conversation_->blocks()[index];
+	const Layout& l = layouts_[index];
+	return l.revision != b.revision || l.width != width || l.collapsed != b.collapsed;
+}
+
+void ChatView::estimate(size_t index, float width) {
+	const Block& b = conversation_->blocks()[index];
+	Layout& l = layouts_[index];
+	if (l.revision == UINT32_MAX && l.est_revision == b.revision && l.est_width == width && l.est_collapsed == b.collapsed) return; // estimated already
+	l.est_width = width;
+	l.est_collapsed = b.collapsed;
+	if (l.est_revision != b.revision) {
+		// what the text holds, counted once per revision (the width only scales it)
+		const std::string& text = b.kind == Block::Kind::Tool ? b.result : b.text;
+		l.est_chars = static_cast<uint32_t>(std::min<size_t>(text.size(), UINT32_MAX));
+		l.est_lines = static_cast<uint32_t>(std::count(text.begin(), text.end(), '\n')) + 1;
+		l.est_revision = b.revision;
+	}
+	const float line = line_height(Style::Normal);
+	switch (b.kind) {
+	case Block::Kind::Text:
+	case Block::Kind::User: {
+		// a bubble at most three quarters of the pane, its header (name, time) above
+		const float w = std::max(120.0f, (width - column_x() - kPadX) * (b.kind == Block::Kind::User ? 0.75f : 1.0f) - 2.0f * kCardPad);
+		const float per_line = std::max(8.0f, w / (font_size_ * 0.52f));
+		const float lines = static_cast<float>(l.est_lines) + static_cast<float>(l.est_chars) / per_line * 0.6f;
+		l.height = lines * line + 2.0f * kCardPad + line_height(Style::Dim) + 6.0f;
+		break;
+	}
+	case Block::Kind::Thinking:
+	case Block::Kind::Tool:
+		l.height = b.collapsed ? kToolHeader : kToolHeader + std::min(static_cast<float>(l.est_lines), 40.0f) * line;
+		break;
+	default:
+		l.height = line + 2.0f * kCardPad;
+		break;
+	}
+	l.lines.clear();
+	l.revision = UINT32_MAX; // still to lay out
+}
+
+void ChatView::place(float width) {
+	const size_t n = conversation_->size();
+	const auto& all = conversation_->blocks();
 	const float history_card_w = std::min(560.0f, std::max(160.0f, width - column_x() - kPadX));
 	offsets_.resize(n + 1);
 	float y = fit_ ? 0.0f : 16.0f;
@@ -1341,7 +1474,9 @@ bool ChatView::turn_open(int turn) const {
 	return turn >= 0 && static_cast<size_t>(turn) < turns_.size() && open_turns_.count(turns_[static_cast<size_t>(turn)].first) > 0;
 }
 
-bool ChatView::hidden(size_t block) const {
+bool ChatView::hidden(size_t block) const { return block < hidden_.size() ? hidden_[block] != 0 : folded_away(block); }
+
+bool ChatView::folded_away(size_t block) const {
 	// a step of a turn: under its footer, shown when the turn is opened
 	if (fold_steps && block < turn_at_.size() && turn_at_[block] >= 0 && conversation_ && block < conversation_->size() &&
 		folded_step(conversation_->blocks()[block]) && !turn_open(turn_at_[block]))
@@ -1364,6 +1499,12 @@ void ChatView::on_paint(Rid, RPainter* painter, float width, float height, void*
 }
 
 void ChatView::paint(RPainter* painter, float width, float height) {
+	std::optional<profile::Scope> timed;
+	if (profile_next_paint) {
+		profile_next_paint = false;
+		profile::mark("chat first paint");
+		timed.emplace("chat.first paint");
+	}
 	use_palette();
 	width_ = width;
 	height_ = height;
@@ -1383,6 +1524,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	clamp_scroll();
 	hits_.clear();
 	live_keys_.clear();
+	notice_ids_.clear();
 
 	Rgba text, dim, bg, accent, panel;
 	Rwidget_get_color(widget_, R_COLOR_TEXT, &text.r, &text.g, &text.b, &text.a);
@@ -1901,11 +2043,14 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
 				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
 				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
-				static const char* const kStallButtons[] = { "Resume", "Stop" };
+				// the notice's buttons: its own, else a stall's Resume / Stop
+				std::vector<LiveRow::NoticeAction> buttons = r.actions;
+				if (buttons.empty()) buttons = { { "resume", "Resume", false, false }, { "stop", "Stop", true, false } };
+				const std::string notice_text = (r.notice_icon.empty() ? std::string("\xE2\x9A\xA0") : r.notice_icon) + "  " + r.notice;
 				if (!r.notice.empty()) {
 					float bw = 0.0f;
-					for (const char* b : kStallButtons) bw += advance(ui_font_, fs, b) + 14.0f + 6.0f;
-					w = std::max(w, advance(ui_font_, fs, "\xE2\x9A\xA0  " + r.notice) + bw + 2.0f * kLivePad + 16.0f);
+					for (const auto& b : buttons) bw += advance(ui_font_, fs, b.label) + 14.0f + 6.0f;
+					w = std::max(w, advance(ui_font_, fs, notice_text) + bw + 2.0f * kLivePad + 16.0f);
 				}
 				const float room_w = std::max(120.0f, width - kPadX - column_x() - 8.0f);
 				// a pipeline card inside: the width it was measured at
@@ -1949,19 +2094,22 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					// stalled (or asleep): what it seems, and what to do about it
 					const float ny = sy + 2.0f;
 					float bx = x + w - kLivePad;
-					for (int i = 1; i >= 0; --i) {
-						const float bw = advance(ui_font_, fs, kStallButtons[i]) + 14.0f;
+					for (size_t i = buttons.size(); i-- > 0;) {
+						const auto& b = buttons[i];
+						const float bw = advance(ui_font_, fs, b.label) + 14.0f;
 						bx -= bw;
-						const Rgba bc = i == 1 ? kRed : kAmber;
-						Rdraw_rect(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, bc.r, bc.g, bc.b, 0.16f);
+						const Rgba bc = b.danger ? kRed : kAmber;
+						Rdraw_rect(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, bc.r, bc.g, bc.b, b.primary ? 0.85f : 0.16f);
 						Rdraw_rect_outline(painter, bx, ny - 1.0f, bw, plan_line, 6.0f, 1.0f, bc.r, bc.g, bc.b, 0.45f);
-						draw(ui_font_, fs, bx + 7.0f, ny, kStallButtons[i], bc);
-						if (!conversation_->blocks().empty())
-							hits_.push_back({ bx, ny - 1.0f, bw, plan_line, conversation_->size() - 1, Action::Stall, i });
+						draw(ui_font_, fs, bx + 7.0f, ny, b.label, b.primary ? Rgba{ 1.0f, 1.0f, 1.0f, 1.0f } : bc);
+						if (!conversation_->blocks().empty()) {
+							notice_ids_.push_back(b.id);
+							hits_.push_back({ bx, ny - 1.0f, bw, plan_line, conversation_->size() - 1, Action::Stall, static_cast<int>(notice_ids_.size() - 1) });
+						}
 						bx -= 6.0f;
 					}
 					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, fs, piece); };
-					draw(ui_font_, fs, x + kLivePad + 2.0f, ny, ellipsize_end("\xE2\x9A\xA0  " + r.notice, bx - x - kLivePad - 6.0f, measure), kAmber);
+					draw(ui_font_, fs, x + kLivePad + 2.0f, ny, ellipsize_end(notice_text, bx - x - kLivePad - 6.0f, measure), kAmber);
 					sy += plan_line + 6.0f;
 				}
 				static const char* const kSpin[] = { "\xE2\x97\x90", "\xE2\x97\x93", "\xE2\x97\x91", "\xE2\x97\x92" }; // ◐◓◑◒
@@ -2088,7 +2236,7 @@ bool ChatView::handle(const REvent& event) {
 				break;
 			}
 			case Action::Stall:
-				if (on_stall) on_stall(h->index == 1 ? "stop" : "resume");
+				if (on_stall && h->index >= 0 && static_cast<size_t>(h->index) < notice_ids_.size()) on_stall(notice_ids_[static_cast<size_t>(h->index)]);
 				break;
 			case Action::StopTask: {
 				if (h->index >= 0 && static_cast<size_t>(h->index) < live_keys_.size() && on_stop_task) {
@@ -2607,6 +2755,11 @@ bool ChatView::scroll_to_block(size_t block) {
 	scroll_ = offsets_[block] - 16.0f;
 	clamp_scroll();
 	stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+	// the blocks above it may be estimates: the next layout puts it there once they are measured
+	if (!stick_bottom_) {
+		pin_block_ = block;
+		pin_dy_ = -16.0f;
+	}
 	refresh();
 	return true;
 }
@@ -2832,6 +2985,7 @@ void ChatView::find_select(TextPos from, TextPos to) {
 	reveal(a.block);
 	anchor_ = a;
 	caret_ = b;
+	must_layout_ = a.block; // its lines, to find the match's
 	if (width_ > 0.0f) relayout(width_);
 	// the match in the middle of the view
 	float y = a.block < offsets_.size() ? offsets_[a.block] : 0.0f;
@@ -2850,6 +3004,10 @@ void ChatView::find_select(TextPos from, TextPos to) {
 	scroll_ = y - height_ * 0.5f;
 	clamp_scroll();
 	stick_bottom_ = scroll_ >= max_scroll() - 2.0f;
+	if (!stick_bottom_ && a.block < offsets_.size()) {
+		pin_block_ = a.block; // kept there while what is above it gets measured
+		pin_dy_ = scroll_ - offsets_[a.block];
+	}
 	refresh();
 }
 

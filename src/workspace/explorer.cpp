@@ -113,11 +113,7 @@ public:
 		if (const auto it = git.find(row.key); it != git.end()) return it->second;
 		if (!row.is_dir) return 0;
 		// a folder takes the color of a changed file inside it (no letter)
-		const std::string prefix = row.key + "/";
-		for (const auto& [path, s] : git) {
-			if (path.compare(0, prefix.size(), prefix) == 0) return 'M';
-		}
-		return 0;
+		return explorer_.git_dirs_.count(row.key) ? 'M' : 0;
 	}
 
 private:
@@ -947,6 +943,10 @@ void Explorer::mark_active() {
 void Explorer::set_git_statuses(std::unordered_map<std::string, char> statuses) {
 	profile::Scope time("explorer.badges");
 	git_ = std::move(statuses);
+	git_dirs_.clear();
+	for (const auto& [path, badge] : git_) {
+		for (size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1)) git_dirs_.insert(path.substr(0, slash));
+	}
 	files_->refresh_badges();
 	set_text(branch_label_, app_.git().branch());
 }

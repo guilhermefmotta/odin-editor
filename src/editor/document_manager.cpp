@@ -366,6 +366,7 @@ bool DocumentManager::save(Document* doc, bool ask) {
 	doc->set_modified(false);
 	update_title(*doc);
 	app_.lsp().did_save(*doc);
+	app_.git().file_changed(target);
 	app_.git().refresh();
 	app_.refresh_chrome();
 	app_.status("Saved {}", app_.workspace().relative(target));

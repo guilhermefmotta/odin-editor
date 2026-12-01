@@ -123,6 +123,8 @@ orchestrator = "auto"     # auto, claude-md (follow your own CLAUDE.md workflow)
 engine = "claude"         # or "kiro", or an [ai.engines.<id>] agent: what new sessions run on
 keep_awake = true
 stall_minutes = 10
+auto_resume = true        # a session stopped by a usage limit goes on by itself once it resets
+resume_message = ""       # what it is told then ("" the default message)
 
 [routines]
 background = true         # routines keep running after the editor closes (a background service)

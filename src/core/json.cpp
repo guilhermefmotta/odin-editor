@@ -1,4 +1,5 @@
 #include "core/json.hpp"
+#include <algorithm>
 
 #include <charconv>
 #include <cmath>
@@ -37,7 +38,7 @@ void append_utf8(std::string& out, uint32_t cp) {
 // Recursive descent, one pass over the text (linear); depth-limited so hostile input cannot blow the stack.
 class Parser {
 public:
-	explicit Parser(std::string_view text) : s_(text) {}
+	explicit Parser(std::string_view text, std::initializer_list<std::string_view> skip = {}) : s_(text), skip_(skip) {}
 
 	std::optional<Json> document() {
 		Json value;
@@ -208,6 +209,45 @@ private:
 		}
 	}
 
+	// past a value without building it (a top-level member nobody reads): strings scanned for
+	// their closing quote only, containers by their brackets; false on malformed input
+	bool skip_value() {
+		int depth = 0;
+		for (;;) {
+			skip_ws();
+			if (i_ >= s_.size()) return false;
+			const char c = s_[i_];
+			if (c == '"') {
+				++i_;
+				for (;;) {
+					const void* q = std::memchr(s_.data() + i_, '"', s_.size() - i_);
+					if (!q) return false;
+					size_t at = static_cast<size_t>(static_cast<const char*>(q) - s_.data());
+					size_t slashes = 0;
+					while (at - slashes > i_ && s_[at - slashes - 1] == '\\') ++slashes;
+					i_ = at + 1;
+					if (slashes % 2 == 0) break;
+				}
+			} else if (c == '{' || c == '[') {
+				++depth;
+				++i_;
+				continue;
+			} else if (c == '}' || c == ']') {
+				if (depth == 0) return false;
+				--depth;
+				++i_;
+			} else if (c == ',' || c == ':') {
+				++i_;
+				continue;
+			} else {
+				while (i_ < s_.size() && s_[i_] != ',' && s_[i_] != '}' && s_[i_] != ']' && s_[i_] != ' ' && s_[i_] != '\n' && s_[i_] != '\r' &&
+					s_[i_] != '\t')
+					++i_;
+			}
+			if (depth == 0) return true;
+		}
+	}
+
 	bool parse_object(Json& out, int depth) {
 		++i_; // {
 		Json::Object members;
@@ -225,10 +265,14 @@ private:
 			skip_ws();
 			if (i_ >= s_.size() || s_[i_] != ':') return false;
 			++i_;
-			Json value;
-			if (!parse_value(value, depth + 1)) return false;
+			if (depth == 0 && skip_.size() && std::find(skip_.begin(), skip_.end(), std::string_view(key)) != skip_.end()) {
+				if (!skip_value()) return false;
+			} else {
+				Json value;
+				if (!parse_value(value, depth + 1)) return false;
+				members.emplace_back(std::move(key), std::move(value));
+			}
 			// duplicate keys are kept; lookup finds the first (no rescan, so parsing stays linear)
-			members.emplace_back(std::move(key), std::move(value));
 			skip_ws();
 			if (i_ >= s_.size()) return false;
 			if (s_[i_] == ',') {
@@ -246,6 +290,7 @@ private:
 
 	std::string_view s_;
 	size_t i_ = 0;
+	std::initializer_list<std::string_view> skip_;
 };
 
 } // namespace
@@ -422,5 +467,9 @@ std::string Json::dump() const {
 }
 
 std::optional<Json> Json::parse(std::string_view text) { return Parser(text).document(); }
+
+std::optional<Json> Json::parse_skipping(std::string_view text, std::initializer_list<std::string_view> skip) {
+	return Parser(text, skip).document();
+}
 
 } // namespace ed

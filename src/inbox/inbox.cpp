@@ -53,7 +53,7 @@ std::string one_line(std::string s, size_t max = 140) {
 fs::path file_of() { return files::config_dir() / "inbox.json"; }
 
 RichList::Tone tone_of(const std::string& kind) {
-	if (kind == "approval" || kind == "permission" || kind == "question") return RichList::Tone::Warning;
+	if (kind == "approval" || kind == "permission" || kind == "question" || kind == "paused") return RichList::Tone::Warning;
 	if (kind == "stalled" || kind == "conflict" || kind == "pipeline") return RichList::Tone::Danger;
 	if (kind == "draft") return RichList::Tone::Accent;
 	if (kind == "result") return RichList::Tone::Success;
@@ -205,6 +205,18 @@ void Inbox::refresh() {
 			it.session = w.key;
 			it.dir = w.folder;
 			it.time = now;
+			face(it, w.agent);
+			list.push_back(std::move(it));
+		}
+		if (!w.paused.empty()) {
+			inbox::Item it;
+			it.id = "paused:" + w.key;
+			it.kind = "paused";
+			it.title = std::format("{} \xC2\xB7 usage limit \xC2\xB7 {}", one_line(w.title, 60), w.paused);
+			it.body = w.paused_detail;
+			it.session = w.key;
+			it.dir = w.folder;
+			it.time = w.paused_since;
 			face(it, w.agent);
 			list.push_back(std::move(it));
 		}
@@ -363,6 +375,7 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 	} else if (k == "review") out = { { "open", "Open session" }, { "reviewed", "Reviewed" }, { "diff", "Open diff" } };
 	else if (k == "waiting") out = { { "dismiss", "Dismiss" }, { "open", "Open session" } };
 	else if (k == "stalled") out = { { "open", "Open session" }, { "stop", "Stop" }, { "resume", "Resume" } };
+	else if (k == "paused") out = { { "open", "Open session" }, { "limit:cancel", "Don't resume" }, { "limit:resume", "Resume now" } };
 	else if (k == "conflict") out = { { "dismiss", "Dismiss" }, { "open", "Open session" }, { "resolve", "Resolve" } };
 	else if (k == "pipeline") out = { { "dismiss", "Dismiss" }, { "send", "Send to agent" }, { "pipeline", "Open" } };
 	else if (k == "draft") {
@@ -433,6 +446,8 @@ void Inbox::act(const std::string& id, const std::string& action) {
 		return;
 	} else if (action == "resume" || action == "stop") {
 		claude.stalled_action(it.session, action == "stop");
+	} else if (action == "limit:resume" || action == "limit:cancel") {
+		claude.paused_action(it.session, action.substr(6));
 	} else if (action == "resolve") {
 		if (modal_) modal_->close();
 		app_.git().resolve_in(fs::path(it.dir));
@@ -645,7 +660,7 @@ void Inbox::show_selected() {
 		// the banner takes the item's color: red a failure, amber what waits on you, blue the rest
 		const Rid banner = find_widget(root_, "inbox.banner");
 		const bool bad = it->kind == "pipeline" || it->kind == "conflict" || it->kind == "stalled";
-		const bool asks = it->kind == "approval" || it->kind == "waiting";
+		const bool asks = it->kind == "approval" || it->kind == "waiting" || it->kind == "paused";
 		set_class(banner, "chip-red", bad);
 		set_class(banner, "chip-amber", asks && !bad);
 		set_class(banner, "chip-cyan", !bad && !asks);

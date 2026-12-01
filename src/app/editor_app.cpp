@@ -393,6 +393,15 @@ int EditorApp::run_automated(int frames) {
 			else if (command == "stall:resume" || command == "stall:stop") { // the stall notice's buttons (tests)
 				if (claude::AgentView* v = claude_->focus_view()) command == "stall:stop" ? v->stop_stalled() : v->resume_stalled();
 			}
+			else if (command == "limit:resume" || command == "limit:cancel" || command == "limit:state") { // the usage-limit card (tests)
+				if (claude::AgentView* v = claude_->focus_view()) {
+					if (command == "limit:resume") v->resume_after_limit(false);
+					else if (command == "limit:cancel") v->cancel_auto_resume();
+					else std::fprintf(stderr, "limit:state paused=%d label=\"%s\" resume_at=%lld\n", v->paused() ? 1 : 0, v->paused_label().c_str(),
+						static_cast<long long>(v->resume_at()));
+				}
+			}
+			else if (command.starts_with("session:")) claude_->focus_session(std::string(command.substr(8)), workspace_->current_root()); // a session of Claude Code's history, opened (benchmarks)
 			else if (command == "subagent") { // the focused session's first agent, in its viewer (tests)
 				if (claude::AgentView* v = claude_->focus_view()) v->open_first_agent();
 			}

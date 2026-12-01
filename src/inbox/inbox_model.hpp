@@ -17,7 +17,7 @@ namespace ed::inbox {
 namespace fs = std::filesystem;
 
 struct Item {
-	// question, permission, review, draft, result, stalled, pipeline, conflict, waiting, approval
+	// question, permission, review, draft, result, stalled, paused, pipeline, conflict, waiting, approval
 	std::string id, kind;
 	std::string title;  // one line
 	std::string body;   // Markdown (a draft: the text to approve)

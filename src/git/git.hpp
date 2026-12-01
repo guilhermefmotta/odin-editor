@@ -11,12 +11,15 @@
 #include "core/raven.hpp"
 #include "core/process.hpp"
 #include "git/git_model.hpp"
+#include "git/status_engine.hpp"
 
 #include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ed {
@@ -100,6 +103,19 @@ public:
 	// a command that changes the repository: reports, reloads what changed on disk, refreshes
 	void run_mutation(std::vector<std::string> args, std::string what);
 
+	// ---- every repository of the workspace (git/status_engine) ----
+	// the engine (shared: workers of other modules ask it for a repository's status)
+	std::shared_ptr<gitstatus::Engine> engine() const { return engine_; }
+	// the statuses known on the UI thread, by repository (gitstatus::key_of its root)
+	const std::unordered_map<std::string, gitstatus::SnapshotPtr>& repo_statuses() const { return repos_; }
+	gitstatus::SnapshotPtr repo_status(const fs::path& root) const;
+	// told on the UI thread when statuses of repositories changed
+	void on_repos_changed(std::function<void()> listener) { repos_listeners_.push_back(std::move(listener)); }
+	// every repository again, gated (unchanged ones are kept); throttled
+	void sweep_repos();
+	// a file the editor wrote: its repository's status at once (the gate sees no edit deep in a tree)
+	void file_changed(const fs::path& file);
+
 	DiffView& diffs() { return *diffs_; }
 	GitHistory& history() { return *history_; }
 	GitBlame& blame() { return *blame_; }
@@ -141,6 +157,25 @@ private:
 	fs::path target_folder() const;
 	// worker results check it before touching the module after shutdown
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+
+	// the status engine: discovery, the gate, libgit2 on its workers; deltas reach the UI thread
+	// through `pending_` (one post_ui for a burst of them)
+	struct Pending {
+		std::mutex mutex;
+		std::vector<gitstatus::SnapshotPtr> list;
+		bool posted = false;
+	};
+	std::shared_ptr<gitstatus::Engine> engine_;
+	std::shared_ptr<Pending> pending_ = std::make_shared<Pending>();
+	std::unordered_map<std::string, gitstatus::SnapshotPtr> repos_;
+	std::vector<std::function<void()>> repos_listeners_;
+	Timer sweep_timer_;
+	double last_sweep_ = -1e9;
+	int discovery_generation_ = 0;
+	fs::path expanded_; // the focused repository: its untracked folders listed file by file
+	void discover_repos();
+	void apply_repo_deltas();
+	void update_badges();
 
 	std::unique_ptr<GitStudio> studio_;
 	std::unique_ptr<DiffView> diffs_;

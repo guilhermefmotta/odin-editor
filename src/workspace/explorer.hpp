@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ed {
@@ -146,6 +147,9 @@ private:
 	int ai_target_ = -1; // the place the PLACES menu acts on
 	const FileTreeView* last_focus_ = nullptr; // the tree a command acts on
 	std::unordered_map<std::string, char> git_;
+	// the folders holding a changed file (colored, no letter): every repository of ~/dev at once
+	// would make a scan of git_ per folder row too slow
+	std::unordered_set<std::string> git_dirs_;
 	std::string filter_text_;
 	Timer filter_timer_;
 };

@@ -15,6 +15,7 @@
 #include "claude/attachments.hpp"
 #include "claude/ai_changes.hpp"
 #include "claude/claude_model.hpp"
+#include "claude/session_index.hpp"
 #include "claude/session_workspace.hpp"
 #include "claude/clips.hpp"
 #include "claude/link_parse.hpp"
@@ -170,6 +171,78 @@ void test_process(const ed::fs::path& dir) {
 
 	const ed::ProcessResult missing = ed::Process::run({ "definitely-not-a-command-1234" }, dir);
 	CHECK(!missing.started || missing.exit_code != 0);
+}
+
+void test_json_skipping() {
+	using ed::Json;
+	// a top-level member left out unread; the rest as parse() gives it
+	const std::string line = R"({"type":"user","toolUseResult":{"a":[1,{"b":"x\"}]"}],"s":"\\"},"message":{"toolUseResult":2},"n":3})";
+	const auto doc = Json::parse_skipping(line, { "toolUseResult" });
+	CHECK(doc.has_value());
+	CHECK(!(*doc).has("toolUseResult"));
+	CHECK((*doc)["type"].as_string() == "user");
+	CHECK((*doc)["message"]["toolUseResult"].as_int() == 2); // nested members are kept
+	CHECK((*doc)["n"].as_int() == 3);
+	// scalars skipped too; malformed skipped values still fail
+	CHECK(Json::parse_skipping(R"({"x":"a\\","toolUseResult":"text \" here","y":true})", { "toolUseResult" }).has_value());
+	CHECK(Json::parse_skipping(R"({"toolUseResult":12.5,"y":1})", { "toolUseResult" })->has("y"));
+	CHECK(!Json::parse_skipping(R"({"toolUseResult":{"a":[1,2},"y":1})", { "toolUseResult" }).has_value());
+	CHECK(!Json::parse_skipping(R"({"toolUseResult":"open)", { "toolUseResult" }).has_value());
+}
+
+void test_session_index(const ed::fs::path& root) {
+	using namespace ed::claude;
+	namespace fs = ed::fs;
+	// where a tail cut anywhere starts: the first prompt line (not tool results, not a subagent's)
+	const std::string tail = std::string("t\":\"x\"}\n") +
+		R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a"}]}})" "\n" +
+		R"({"type":"assistant","message":{"content":[]}})" "\n" +
+		R"({"type":"user","message":{"content":"next prompt"},"timestamp":"2026-11-24T23:16:20.123Z"})" "\n" +
+		R"({"type":"assistant","timestamp":"2026-11-24T23:17:00.000Z"})" "\n";
+	const size_t at = tail_turn_start(tail);
+	CHECK(at != std::string::npos && std::string_view(tail).substr(at).starts_with(R"({"type":"user","message":{"content":"next prompt"})"));
+	CHECK(tail_turn_start("no line break") == std::string::npos);
+	CHECK(tail_turn_start("cut\n{\"type\":\"assistant\"}\n") == 4); // no prompt: after the cut line
+	CHECK(last_line_time(tail) == parse_iso_time("2026-11-24T23:17:00.000Z"));
+	CHECK(last_line_time("{\"timestamp\":\"2026-11-24T23:16:20Z\"}\n{\"type\":\"x\"}\n{\"partial") == parse_iso_time("2026-11-24T23:16:20Z"));
+
+	// the index: transcripts read at their head and tail once, then from the index
+	const fs::path projects = root / "session-index" / "projects" / "-work-app";
+	const fs::path store = root / "session-index" / "store";
+	fs::create_directories(projects);
+	auto write = [](const fs::path& p, const std::string& text) { CHECK(ed::files::write(p, text)); };
+	std::string big = R"({"type":"user","cwd":"/work/app","message":{"content":"Add the export button"},"timestamp":"2026-11-20T10:00:00Z"})" "\n";
+	const std::string filler = R"({"type":"assistant","message":{"content":[{"type":"text","text":")" + std::string(1000, 'x') + "\"}]}}\n";
+	while (big.size() < 300 * 1024) big += filler;
+	big += R"({"type":"assistant","timestamp":"2026-11-21T09:30:00Z","message":{"content":[]}})" "\n";
+	write(projects / "s1.jsonl", big);
+	write(projects / "s2.jsonl", R"({"type":"user","message":{"content":"Fix the login form"},"cwd":"/work/app"})" "\n");
+	{
+		TranscriptIndex index(store);
+		CHECK(index.cached(projects).empty());
+		size_t read = 0;
+		auto found = index.scan(projects, &read);
+		CHECK(read == 2 && found.size() == 2);
+		auto s1 = std::find_if(found.begin(), found.end(), [](const TranscriptMeta& m) { return m.id == "s1"; });
+		CHECK(s1 != found.end() && s1->title == "Add the export button" && s1->cwd == "/work/app");
+		CHECK(s1 != found.end() && s1->last == parse_iso_time("2026-11-21T09:30:00Z"));
+		CHECK(s1 != found.end() && s1->size == big.size());
+		index.scan(projects, &read);
+		CHECK(read == 0); // nothing changed: nothing read
+	}
+	{
+		// another run: the index file answers at once
+		TranscriptIndex index(store);
+		const auto cached = index.cached(projects);
+		CHECK(cached.size() == 2);
+		CHECK(std::any_of(cached.begin(), cached.end(), [](const TranscriptMeta& m) { return m.title == "Fix the login form"; }));
+		// a transcript grew: read again; one went away: dropped
+		write(projects / "s2.jsonl", R"({"type":"user","message":{"content":"Fix the signup form"},"cwd":"/work/app"})" "\n");
+		fs::remove(projects / "s1.jsonl");
+		size_t read = 0;
+		const auto found = index.scan(projects, &read);
+		CHECK(read == 1 && found.size() == 1 && found[0].title == "Fix the signup form");
+	}
 }
 
 void test_json() {
@@ -3277,6 +3350,8 @@ int main() {
 	test_files(dir);
 	test_process(dir);
 	test_json();
+	test_json_skipping();
+	test_session_index(dir);
 	test_git_model();
 	test_git_conflicts();
 	test_merge3();

@@ -94,6 +94,7 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 	} else if (state_ == State::Waiting && conversation_.pending_approvals() == 0) {
 		set_state(in_turn_ ? State::Working : State::Idle); // withdrawn by Claude Code (control_cancel_request)
 	}
+	if (exited && !limit_hit_) limit_hit_ = limits_.exited(); // ended after the limit, before its result
 	if (exited && state_ != State::Exited) {
 		if (code != 0 && state_ != State::Idle) {
 			std::string tail = errors_.size() > 600 ? errors_.substr(errors_.size() - 600) : errors_;
@@ -107,6 +108,31 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 		set_state(State::Exited);
 	}
 	if (changed && on_changed) on_changed();
+	if (limit_hit_) {
+		const UsageLimit limit = std::move(*limit_hit_);
+		limit_hit_.reset();
+		if (on_usage_limit) on_usage_limit(limit);
+	}
+}
+
+std::vector<std::string> AgentSession::running_tasks() const {
+	std::vector<std::string> out;
+	for (const SideTask& t : conversation_.activity().tasks()) {
+		if (t.state != SideTask::State::Running) continue;
+		std::string what = t.description.empty() ? t.summary : t.description;
+		if (what.empty()) what = t.command.empty() ? t.task_id : t.command;
+		const std::string who = t.kind == SideTask::Kind::Agent ? (t.agent_type.empty() ? std::string("agent") : t.agent_type) : std::string("command");
+		out.push_back(std::format("{} ({}{})", what, who, t.task_id.empty() ? "" : ", task " + t.task_id));
+	}
+	return out;
+}
+
+std::string AgentSession::last_request() const {
+	const auto& blocks = conversation_.blocks();
+	for (size_t i = blocks.size(); i-- > 0;) {
+		if (blocks[i].kind == Block::Kind::User) return blocks[i].text;
+	}
+	return {};
 }
 
 // The background-task events and what the editor made of them, for diagnosis
@@ -154,6 +180,7 @@ void AgentSession::handle(const engine::Event& event) {
 		if (on_approval) on_approval();
 		return;
 	}
+	if (event.kind == Kind::Notice && event.error) limits_.notice(event.text, static_cast<int64_t>(power::wall_now()), system_zone_offset());
 	if (event.kind != Kind::Line) {
 		conversation_.apply(event); // a typed event of an engine with its own wire format
 		if (event.kind == Kind::Text || event.kind == Kind::Thinking || event.kind == Kind::ToolStarted) {
@@ -179,6 +206,7 @@ void AgentSession::handle(const engine::Event& event) {
 		if (mode_.empty()) mode_ = line["permissionMode"].as_string();
 		if (model_.empty()) model_ = line["model"].as_string();
 	}
+	if (auto limit = limits_.line(line, static_cast<int64_t>(power::wall_now()), system_zone_offset())) limit_hit_ = std::move(limit);
 	conversation_.apply(line);
 	if (type == "assistant" || type == "stream_event") {
 		if (state_ == State::Starting || state_ == State::Idle) set_state(State::Working);
@@ -202,6 +230,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	conversation_.add_user(text, std::move(shown));
 	conversation_.activity().begin_turn();
 	in_turn_ = true;
+	stopped_by_user_ = false;
 	last_event_ = power::wall_now();
 	backend_->send(text, images);
 	set_state(State::Working);
@@ -210,6 +239,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 }
 
 void AgentSession::interrupt() {
+	stopped_by_user_ = true;
 	if (!running()) return;
 	backend_->interrupt();
 }
@@ -222,6 +252,7 @@ void AgentSession::stop_task(const std::string& task_id) {
 }
 
 void AgentSession::stop() {
+	stopped_by_user_ = true;
 	if (!backend_) return;
 	backend_->stop();
 }

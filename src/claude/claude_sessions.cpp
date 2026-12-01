@@ -3,6 +3,7 @@
 #include "team/team.hpp"
 #include "core/toast.hpp"
 
+#include "claude/session_index.hpp"
 #include "claude/session_workspace.hpp"
 
 #include "app/editor_app.hpp"
@@ -13,6 +14,7 @@
 #include "core/files.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
+#include "core/profile.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "git/git.hpp"
@@ -60,25 +62,6 @@ std::string xml_escape(std::string_view text) {
 		}
 	}
 	return out;
-}
-
-int64_t file_seconds(const fs::path& path) {
-	std::error_code error;
-	const auto t = fs::last_write_time(path, error);
-	if (error) return 0;
-	// file_clock -> system_clock through "now" on both clocks (file_clock::to_sys is
-	// missing from MSVC, clock_cast from older libc++); a second of precision is enough
-	const auto sys = std::chrono::system_clock::now() +
-		std::chrono::duration_cast<std::chrono::system_clock::duration>(t - fs::file_time_type::clock::now());
-	return std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
-}
-
-// reads at most `limit` bytes (the head of a long transcript is enough for its title)
-std::string read_head(const fs::path& path, size_t limit) {
-	std::string text;
-	if (!files::read(path, text)) return {};
-	if (text.size() > limit) text.resize(limit);
-	return text;
 }
 
 } // namespace
@@ -693,7 +676,9 @@ void ClaudeSessions::attention(const std::string& key) {
 	}
 }
 
-// Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl), off the UI thread.
+// Claude Code's own sessions of the workspace (~/.claude/projects/<folder>/*.jsonl): at once from
+// the sidecar index (claude/session_index: no transcript read), then revalidated on a worker
+// (only new or changed transcripts are read, at their head and tail).
 void ClaudeSessions::scan_history() {
 	if (app_.workspace().roots().empty()) return;
 	// each root and its repository (a project of a monorepo) have folders of their own
@@ -706,52 +691,75 @@ void ClaudeSessions::scan_history() {
 		add(claude::find_repo_root(r.path));
 		add(r.path);
 	}
-	run_async([this, dirs] {
-		struct Found {
-			std::string id, title, transcript, cwd, repo;
-			int64_t mtime = 0;
-		};
-		auto found = std::make_shared<std::vector<Found>>();
+	auto collect = [dirs](bool revalidate) {
+		auto found = std::make_shared<std::vector<HistoryEntry>>();
 		for (const auto& [dir, cwd] : dirs) {
-			std::error_code error;
-			for (const auto& entry : fs::directory_iterator(dir, error)) {
-				if (entry.path().extension() != ".jsonl") continue;
-				Found f;
-				f.id = entry.path().stem().string();
-				f.transcript = files::generic(entry.path());
-				f.cwd = files::generic(cwd);
-				f.repo = files::generic(claude::find_repo_root(cwd));
-				f.mtime = file_seconds(entry.path());
-				f.title = claude::scan_transcript(read_head(entry.path(), 256 * 1024), 400).title;
+			claude::TranscriptIndex& index = claude::TranscriptIndex::shared();
+			const std::vector<claude::TranscriptMeta> metas = revalidate ? index.scan(dir) : index.cached(dir);
+			const std::string where = files::generic(cwd), repo = files::generic(claude::find_repo_root(cwd));
+			for (const claude::TranscriptMeta& m : metas) {
+				HistoryEntry f;
+				f.id = m.id;
+				f.transcript = m.path;
+				f.cwd = where;
+				f.repo = repo;
+				f.mtime = m.mtime;
+				f.title = m.title;
 				found->push_back(std::move(f));
 			}
 		}
-		std::sort(found->begin(), found->end(), [](const Found& a, const Found& b) { return a.mtime > b.mtime; });
+		std::sort(found->begin(), found->end(), [](const HistoryEntry& a, const HistoryEntry& b) { return a.mtime > b.mtime; });
 		if (found->size() > 60) found->resize(60);
-		post_ui([this, found] {
-			for (const Found& f : *found) {
-				auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
-				if (it != records_.end()) {
-					if (it->title.empty()) it->title = f.title;
-					if (it->transcript.empty()) it->transcript = f.transcript;
-					if (it->cwd.empty()) it->cwd = f.cwd;
-					it->updated = std::max(it->updated, f.mtime);
-					continue;
-				}
-				SessionRecord r;
-				r.key = "h-" + f.id;
-				r.repo = f.repo;
-				r.cwd = f.cwd;
-				r.claude_id = f.id;
-				r.title = f.title;
-				r.transcript = f.transcript;
-				r.started = r.updated = f.mtime;
-				r.history = true;
-				records_.push_back(std::move(r));
-			}
-			refresh_list();
+		return found;
+	};
+	{
+		// stage 1: what the index knows, now (the index files are small; no transcript is touched)
+		profile::Scope time("sessions.index (cached)");
+		apply_history(*collect(false));
+		profile::mark("ai sessions listed (index)");
+	}
+	const int generation = ++history_generation_;
+	run_async([this, alive = std::weak_ptr<bool>(alive_), collect, generation] {
+		auto found = collect(true);
+		post_ui([this, alive, found, generation] {
+			const auto a = alive.lock();
+			if (!a || !*a || generation != history_generation_) return;
+			apply_history(*found);
+			profile::mark("ai sessions listed (revalidated)");
 		});
 	});
+}
+
+void ClaudeSessions::apply_history(const std::vector<HistoryEntry>& found) {
+	bool changed = false;
+	for (const HistoryEntry& f : found) {
+		auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
+		if (it != records_.end()) {
+			const int64_t updated = std::max(it->updated, f.mtime);
+			if ((it->title.empty() && !f.title.empty()) || (it->transcript.empty() && !f.transcript.empty()) || (it->cwd.empty() && !f.cwd.empty()) ||
+				updated != it->updated)
+				changed = true;
+			if (it->title.empty()) it->title = f.title;
+			if (it->transcript.empty()) it->transcript = f.transcript;
+			if (it->cwd.empty()) it->cwd = f.cwd;
+			it->updated = updated;
+			continue;
+		}
+		SessionRecord r;
+		r.key = "h-" + f.id;
+		r.repo = f.repo;
+		r.cwd = f.cwd;
+		r.claude_id = f.id;
+		r.title = f.title;
+		r.transcript = f.transcript;
+		r.started = r.updated = f.mtime;
+		r.history = true;
+		records_.push_back(std::move(r));
+		changed = true;
+	}
+	if (!changed) return;
+	refresh_list();
+	app_.explorer().refresh_session_rows();
 }
 
 // ---------------------------------------------------------------------------
@@ -864,6 +872,7 @@ void ClaudeSessions::apply(SessionRecord& r, const claude::HookPayload& p) {
 }
 
 void ClaudeSessions::notify(const std::string& title, const std::string& body, const fs::path& image) {
+	if (const char* quiet = std::getenv("CUSTOM_EDITOR_NO_NOTIFY"); quiet && *quiet) return; // tests
 	const auto argv = claude::notify_argv(title, body, image);
 	run_async([argv] { Process::run(argv, {}); });
 }
@@ -875,7 +884,8 @@ void ClaudeSessions::notify(const std::string& title, const std::string& body, c
 // The status bar counts every running session (one of another project may ask for
 // you); the panel counts the open workspace's.
 void ClaudeSessions::update_status_bar() {
-	int working = 0, waiting = 0, open = 0;
+	int working = 0, waiting = 0, open = 0, paused = 0;
+	int64_t paused_until = 0;
 	int here_open = 0, here_working = 0, here_waiting = 0;
 	auto count = [&](const SessionRecord* r, bool is_working, bool is_waiting) {
 		++open;
@@ -892,6 +902,10 @@ void ClaudeSessions::update_status_bar() {
 		const auto s = v->session().state();
 		// a prompt of a background agent waits even while the main agent works
 		const bool asks = s == claude::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
+		if (v->paused()) {
+			++paused;
+			if (v->resume_at() > 0 && (paused_until == 0 || v->resume_at() < paused_until)) paused_until = v->resume_at();
+		}
 		count(record(v->key()), !asks && (s == claude::AgentSession::State::Working || s == claude::AgentSession::State::Starting), asks);
 	}
 	for (const Live& l : live_) {
@@ -902,6 +916,8 @@ void ClaudeSessions::update_status_bar() {
 	std::string text;
 	if (waiting) text = std::format("✦ Claude needs you ({})", waiting);
 	else if (working) text = std::format("✦ Claude working{}", working > 1 ? std::format(" ({})", working) : "");
+	else if (paused) text = paused_until > 0 ? std::format("\xE2\x8F\xB8 Claude paused until {}", claude::clock_label(paused_until, now_seconds()))
+										   : std::string("\xE2\x8F\xB8 Claude paused (usage limit)");
 	else if (open) text = "✦ Claude idle";
 	app_.status_bar().set_claude(text);
 	if (summary_ != R_INVALID_ID) {
@@ -1894,6 +1910,15 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 			w.prompts.push_back(std::move(p));
 		}
 		w.stall = v->stalled();
+		if (v->paused()) {
+			w.paused = v->paused_label();
+			std::string quoted = "> " + v->resume_text();
+			for (size_t at = quoted.find('\n'); at != std::string::npos; at = quoted.find('\n', at + 1)) quoted.insert(at + 1, "> ");
+			w.paused_detail = v->resume_at() > 0
+				? std::format("A usage limit stopped it. It resumes by itself at {} and is told:\n\n{}", claude::clock_label(v->resume_at(), now_seconds()), quoted)
+				: std::string("A usage limit stopped it; it does not resume by itself. **Resume now** once the limit has reset.");
+			w.paused_since = v->paused_since();
+		}
 		if (const AgentStatus* st = session_status(v->key()); st && st->state == "waiting") {
 			w.status = st->text;
 			w.status_time = st->time;
@@ -1902,7 +1927,7 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 		for (const auto& g : v->groups()) {
 			if (g.conflicts > 0) w.conflicts.emplace_back(files::generic(g.root), g.conflicts);
 		}
-		if (w.prompts.empty() && w.stall.empty() && w.status.empty() && w.reviews.empty() && w.conflicts.empty()) continue;
+		if (w.prompts.empty() && w.stall.empty() && w.paused.empty() && w.status.empty() && w.reviews.empty() && w.conflicts.empty()) continue;
 		out.push_back(std::move(w));
 	}
 	return out;
@@ -1923,6 +1948,28 @@ void ClaudeSessions::answer_prompt(const std::string& key, size_t block, bool al
 
 void ClaudeSessions::stalled_action(const std::string& key, bool stop) {
 	if (claude::AgentView* v = view_of(key)) stop ? v->stop_stalled() : v->resume_stalled();
+}
+
+void ClaudeSessions::paused_action(const std::string& key, const std::string& action) {
+	claude::AgentView* v = view_of(key);
+	if (!v) return;
+	if (action == "resume") v->resume_after_limit(false);
+	else if (action == "cancel") v->cancel_auto_resume();
+	else if (action == "edit") v->edit_resume_message();
+	activity_changed();
+}
+
+void ClaudeSessions::notify_resumed(const std::string& key) {
+	claude::AgentView* v = view_of(key);
+	const SessionRecord* r = record(key);
+	if (!v) return;
+	const team::Teammate& who = app_.team().who(v->session().agent());
+	const std::string name = r && !r->title.empty() ? r->title : r ? fs::path(r->repo).filename().string() : std::string();
+	const std::string text = std::format("{} resumed after the usage limit", who.name);
+	app_.toast().show_as(app_.team().texture(who.mascot, who.color), Toast::Kind::Info, name.empty() ? text : std::format("{} ({})", text, name), "Open",
+		[this, key] { open_session(key); }, 10.0);
+	app_.status("{}", text);
+	if (!Rwindow_is_active(app_.window())) notify(std::format("{} {}{}", who.emoji, who.name, name.empty() ? "" : " \xC2\xB7 " + name), text, app_.team().mascot_png(who));
 }
 
 bool ClaudeSessions::session_busy(const std::string& key) {

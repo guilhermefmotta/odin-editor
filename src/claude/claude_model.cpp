@@ -3,6 +3,7 @@
 #include "core/json.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
+#include "git/repo_files.hpp"
 
 #include <algorithm>
 #include <map>
@@ -1016,19 +1017,35 @@ fs::path place_of_dir(const fs::path& dir, const fs::path& home) {
 		d = d.parent_path();
 	}
 	if (d.empty()) return {};
-	const ProcessResult top = Process::run({ "git", "rev-parse", "--show-toplevel" }, d);
-	if (!top.started || top.exit_code != 0) return {};
-	std::string toplevel = top.out;
-	while (!toplevel.empty() && (toplevel.back() == '\n' || toplevel.back() == '\r')) toplevel.pop_back();
-	if (toplevel.empty()) return {};
-	const fs::path root(toplevel);
 	PlaceFacts facts;
-	facts.toplevel = toplevel;
-	facts.has_git_entry = fs::exists(root / ".git", error);
-	const ProcessResult wt = Process::run({ "git", "rev-parse", "--is-inside-work-tree" }, root);
-	facts.work_tree = wt.started && wt.exit_code == 0 && wt.out.starts_with("true");
-	const ProcessResult head = Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD^{commit}" }, root);
-	facts.has_commits = head.started && head.exit_code == 0;
+	fs::path root;
+	// from the files git keeps (no process: a session over ~/dev touches many repositories);
+	// git itself only when they cannot tell (core.worktree, reftable...)
+	const auto repo = gitfiles::locate(d);
+	const std::optional<bool> has_commits = repo ? gitfiles::head_resolves(*repo) : std::nullopt;
+	if (repo && has_commits) {
+		root = fs::weakly_canonical(repo->root, error); // as git answers: symlinks resolved
+		if (error || root.empty()) root = repo->root;
+		error.clear();
+		facts.toplevel = files::generic(root);
+		facts.has_git_entry = true;
+		facts.work_tree = true;
+		facts.has_commits = *has_commits;
+	} else {
+		if (!repo && !gitfiles::any_git_above(d)) return {}; // no repository at all
+		const ProcessResult top = Process::run({ "git", "rev-parse", "--show-toplevel" }, d);
+		if (!top.started || top.exit_code != 0) return {};
+		std::string toplevel = top.out;
+		while (!toplevel.empty() && (toplevel.back() == '\n' || toplevel.back() == '\r')) toplevel.pop_back();
+		if (toplevel.empty()) return {};
+		root = fs::path(toplevel);
+		facts.toplevel = toplevel;
+		facts.has_git_entry = fs::exists(root / ".git", error);
+		const ProcessResult wt = Process::run({ "git", "rev-parse", "--is-inside-work-tree" }, root);
+		facts.work_tree = wt.started && wt.exit_code == 0 && wt.out.starts_with("true");
+		const ProcessResult head = Process::run({ "git", "rev-parse", "--verify", "-q", "HEAD^{commit}" }, root);
+		facts.has_commits = head.started && head.exit_code == 0;
+	}
 	if (!facts.has_commits) {
 		// a folder of checkouts: one of its children or grandchildren has a .git of its own
 		int seen = 0;

@@ -238,6 +238,7 @@ The most used keys:
 | `[team] orchestrator` | `"auto"` | `auto`, `claude-md` (your `CLAUDE.md` workflow), `maestro` |
 | `[ai] engine` | `"claude"` | the engine of new sessions (`kiro` or an `[ai.engines.<id>]`) |
 | `[ai] keep_awake`, `stall_minutes` | true, 10 | keep the computer awake while a session works; stall detection |
+| `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
 | `[routines] background` | true | routines run in the background service |
 | `[builds] patterns` | built-in list | the commands Builds tracks |
 | `[[run]]`, `[[lsp.servers]]`, `[[panels]]` | none | your own Run targets, language servers, external panels |

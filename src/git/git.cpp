@@ -22,6 +22,8 @@
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <format>
 #include <unordered_map>
 
@@ -114,7 +116,24 @@ fs::path Git::target_folder() const {
 	for (const WorkspaceRoot& r : roots.list()) {
 		if (!pinned_.empty() && files::same_path(r.path, pinned_)) return r.path;
 	}
-	return app_.workspace().current_root();
+	const fs::path& root = app_.workspace().current_root();
+	// a folder above several repositories (~/dev): the repository of the current file, as the
+	// status engine found it below the folder
+	if (const Document* doc = app_.docs().current(); doc && !doc->untitled() && !repos_.empty()) {
+		const std::string path = files::generic(doc->path());
+		const std::string top = gitstatus::key_of(root);
+		const gitstatus::SnapshotPtr* best = nullptr;
+		size_t best_size = 0;
+		for (const auto& [key, snap] : repos_) {
+			if (key.size() > top.size() && key.size() > best_size && path.size() > key.size() && path.starts_with(key) && path[key.size()] == '/' &&
+				key.starts_with(top) && key[top.size()] == '/') {
+				best = &snap;
+				best_size = key.size();
+			}
+		}
+		if (best) return (*best)->repo.root;
+	}
+	return root;
 }
 
 void Git::follow_current() {
@@ -150,18 +169,33 @@ void Git::refresh() {
 	};
 	auto result = std::make_shared<Result>();
 	const int generation = generation_;
-	enqueue({ [result, folder] {
+	sweep_repos(); // the other repositories of the workspace, gated (throttled)
+	enqueue({ [result, folder, engine = engine_, previous = expanded_] {
 		profile::Scope time("git.status (worker)");
-		const ProcessResult top = Process::run(git_argv({ "rev-parse", "--show-toplevel" }), folder);
-		if (!top.started || top.exit_code != 0) return;
-		result->root = fs::path(trim_line(top.out));
-		const ProcessResult st = Process::run(
-			git_argv({ "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z" }), result->root);
-		if (st.exit_code == 0) result->status = gitmodel::parse_status_v2(st.out);
+		if (auto repo = gitfiles::locate(folder)) {
+			// found from the files git keeps; the status in process (libgit2, else git status), the
+			// focused repository's untracked folders file by file
+			result->root = repo->root;
+			result->git_dir = repo->git_dir;
+			engine->add_repo(*repo);
+			if (!previous.empty() && !files::same_path(previous, repo->root)) engine->set_expanded(previous, false);
+			engine->set_expanded(repo->root, true);
+			if (const gitstatus::SnapshotPtr snap = engine->refresh_now(*repo, true); snap && snap->ok) result->status = snap->status;
+		} else if (gitfiles::any_git_above(folder)) {
+			// a repository only git can describe (core.worktree...)
+			const ProcessResult top = Process::run(git_argv({ "rev-parse", "--show-toplevel" }), folder);
+			if (!top.started || top.exit_code != 0) return;
+			result->root = fs::path(trim_line(top.out));
+			const ProcessResult st = Process::run(
+				git_argv({ "--no-optional-locks", "status", "--porcelain=v2", "--branch", "-z" }), result->root);
+			if (st.exit_code == 0) result->status = gitmodel::parse_status_v2(st.out);
+			const ProcessResult gd = Process::run(git_argv({ "rev-parse", "--absolute-git-dir" }), result->root);
+			if (gd.exit_code == 0) result->git_dir = fs::path(trim_line(gd.out));
+		} else {
+			return; // no repository (a folder above several: ~/dev)
+		}
 		// a merge / rebase / cherry-pick in progress: the files git keeps in its folder (a worktree has its own)
-		const ProcessResult gd = Process::run(git_argv({ "rev-parse", "--absolute-git-dir" }), result->root);
-		if (gd.exit_code == 0) {
-			result->git_dir = fs::path(trim_line(gd.out));
+		if (!result->git_dir.empty()) {
 			const fs::path dir = result->git_dir;
 			const bool remote_dir = is_remote_cwd(dir);
 			result->op = gitmodel::detect_operation([&dir, remote_dir](std::string_view name) -> std::optional<std::string> {
@@ -188,6 +222,7 @@ void Git::refresh() {
 	},
 		[this, result, generation] {
 			refresh_queued_ = false;
+			if (!result->root.empty()) expanded_ = result->root;
 			if (generation == generation_) {
 				op_ = std::move(result->op);
 				git_dir_ = result->git_dir;
@@ -207,31 +242,140 @@ void Git::apply_status(const fs::path& root, gitmodel::RepoStatus status, std::v
 	status_ = std::move(status);
 	commits_ = std::move(commits);
 
-	// badges: paths relative to the workspace (the repository may be above or below it)
-	std::unordered_map<std::string, char> badges;
-	const Workspace& ws = app_.workspace();
-	for (const auto& e : status_.entries) {
-		const char badge = e.badge();
-		if (!badge) continue;
-		const std::string relative = ws.relative(root_ / fs::path(e.path));
-		if (!relative.empty() && relative.front() != '/' && relative.find(':') == std::string::npos) badges[relative] = badge;
-	}
-	for (const auto& doc : app_.docs().all()) {
-		char badge = 0;
-		if (!doc->untitled() && !root_.empty()) {
-			const std::string rel = files::relative_to(doc->path(), root_);
-			for (const auto& e : status_.entries) {
-				if (e.path == rel) badge = e.badge();
-			}
-		}
-		doc->set_git_status(badge);
-	}
-	app_.explorer().set_git_statuses(std::move(badges));
+	update_badges();
 	app_.refresh_chrome();
 	if (studio_) studio_->update();
 	if (history_) history_->on_status();
 	if (blame_) blame_->on_status();
 	if (gutter_) gutter_->on_status();
+}
+
+// The explorer's badges and the tabs' colors: the focused repository's status and every other
+// repository's the engine knows (paths relative to the workspace; a repository may be above,
+// below or beside it)
+void Git::update_badges() {
+	profile::Scope time("git.badges (UI)");
+	const Workspace& ws = app_.workspace();
+	std::unordered_map<std::string, char> badges;
+	std::unordered_map<std::string, char> by_file; // absolute '/' path -> badge (the open documents)
+	auto add = [&](const fs::path& root, const gitmodel::RepoStatus& st) {
+		for (const auto& e : st.entries) {
+			const char badge = e.badge();
+			if (!badge) continue;
+			const fs::path file = root / fs::path(e.path);
+			by_file[files::generic(file)] = badge;
+			const std::string relative = ws.relative(file);
+			if (!relative.empty() && relative.front() != '/' && relative.find(':') == std::string::npos) badges[relative] = badge;
+		}
+	};
+	if (!root_.empty()) add(root_, status_);
+	const std::string own = root_.empty() ? std::string() : gitstatus::key_of(root_);
+	for (const auto& [key, snap] : repos_) {
+		if (snap && snap->ok && key != own) add(snap->repo.root, snap->status);
+	}
+	for (const auto& doc : app_.docs().all()) {
+		char badge = 0;
+		if (!doc->untitled()) {
+			if (const auto it = by_file.find(files::generic(doc->path())); it != by_file.end()) badge = it->second;
+		}
+		doc->set_git_status(badge);
+	}
+	app_.explorer().set_git_statuses(std::move(badges));
+}
+
+gitstatus::SnapshotPtr Git::repo_status(const fs::path& root) const {
+	const auto it = repos_.find(gitstatus::key_of(root));
+	return it == repos_.end() ? nullptr : it->second;
+}
+
+// the engine's deltas, a burst at a time (one post_ui for all of them)
+void Git::apply_repo_deltas() {
+	std::vector<gitstatus::SnapshotPtr> list;
+	{
+		std::lock_guard lock(pending_->mutex);
+		list.swap(pending_->list);
+		pending_->posted = false;
+	}
+	bool any = false;
+	for (gitstatus::SnapshotPtr& snap : list) {
+		gitstatus::SnapshotPtr& slot = repos_[gitstatus::key_of(snap->repo.root)];
+		if (slot && slot->when > snap->when) continue; // an older computation arriving late
+		slot = std::move(snap);
+		any = true;
+	}
+	if (!any) return;
+	update_badges();
+	for (const auto& listener : repos_listeners_) listener();
+	follow_current(); // the current file's repository may just have been found
+}
+
+void Git::sweep_repos() {
+	if (!engine_) return;
+	const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	if (now - last_sweep_ < 2.0) return;
+	last_sweep_ = now;
+	std::weak_ptr<bool> alive = alive_;
+	// a status older than two minutes is computed again whatever the gate says (an edit deep in a
+	// tree moves no top-level time); the rest only when their git files or top level moved
+	engine_->sweep(std::chrono::minutes(2), [this, alive](bool changed) {
+		if (!changed) return; // nothing moved: no timer until the next focus, save or watcher event
+		post_ui([this, alive] {
+			if (alive.expired()) return;
+			// while the window is in front, once more a little later (a build or a checkout still going)
+			if (Rwindow_is_active(app_.window())) sweep_timer_.start(5.0, false, [this] { sweep_repos(); });
+		});
+	});
+}
+
+void Git::file_changed(const fs::path& file) {
+	if (!engine_) return;
+	const std::string path = files::generic(file);
+	std::string best;
+	for (const gitstatus::RepoInfo& r : engine_->repos()) {
+		const std::string key = gitstatus::key_of(r.root);
+		if (key.size() > best.size() && path.size() > key.size() && path.starts_with(key) && path[key.size()] == '/') best = key;
+	}
+	// the focused repository: refresh() computes it
+	if (!best.empty() && (root_.empty() || best != gitstatus::key_of(root_))) engine_->request(fs::path(best), gitstatus::Engine::Priority::High, true);
+}
+
+// The repositories of the workspace's folders: from <config>/repo-index at once, then scanned
+// again in the background (the index rewritten when it changed)
+void Git::discover_repos() {
+	if (!engine_) return;
+	const int generation = ++discovery_generation_;
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, roots, generation, config = files::config_dir()] {
+		profile::Scope time("git.discover (worker)");
+		auto publish = [&](std::vector<gitstatus::RepoInfo> list) {
+			post_ui([this, alive, generation, list = std::move(list)] {
+				if (alive.expired() || generation != discovery_generation_ || !engine_) return;
+				engine_->set_repos(list);
+				const std::vector<gitstatus::RepoInfo> known = engine_->repos();
+				std::erase_if(repos_, [&](const auto& kv) {
+					return std::none_of(known.begin(), known.end(), [&](const gitstatus::RepoInfo& r) { return gitstatus::key_of(r.root) == kv.first; });
+				});
+				update_badges();
+				last_sweep_ = -1e9;
+				sweep_repos();
+			});
+		};
+		std::vector<gitstatus::RepoInfo> cached, fresh;
+		std::vector<std::optional<std::vector<gitstatus::RepoInfo>>> per_root;
+		for (const fs::path& root : roots) {
+			per_root.push_back(gitstatus::load_index(config, root));
+			if (per_root.back()) cached.insert(cached.end(), per_root.back()->begin(), per_root.back()->end());
+		}
+		if (!cached.empty()) publish(cached);
+		for (size_t i = 0; i < roots.size(); ++i) {
+			std::vector<gitstatus::RepoInfo> found = gitstatus::discover(roots[i], 2);
+			if (!per_root[i] || *per_root[i] != found) gitstatus::save_index(config, roots[i], found);
+			fresh.insert(fresh.end(), found.begin(), found.end());
+		}
+		if (fresh != cached) publish(fresh);
+	});
 }
 
 void Git::reload_clean_documents() {
@@ -566,6 +710,22 @@ void Git::blame_current_line() {
 // ---------------------------------------------------------------------------
 
 void Git::init() {
+	// the status engine's workers wait (no CPU) until asked; their deltas come here in bursts
+	engine_ = std::make_shared<gitstatus::Engine>();
+	{
+		std::weak_ptr<bool> alive = alive_;
+		engine_->set_listener([this, alive, pending = pending_](const std::vector<gitstatus::SnapshotPtr>& changed) {
+			{
+				std::lock_guard lock(pending->mutex);
+				pending->list.insert(pending->list.end(), changed.begin(), changed.end());
+				if (pending->posted) return;
+				pending->posted = true;
+			}
+			post_ui([this, alive] {
+				if (!alive.expired()) apply_repo_deltas();
+			});
+		});
+	}
 	studio_ = std::make_unique<GitStudio>(app_, *this);
 	diffs_ = std::make_unique<DiffView>(app_, *this);
 	conflicts_ = std::make_unique<ConflictView>(app_, *this);
@@ -585,8 +745,10 @@ void Git::init() {
 			if (blame_) blame_->reset();
 			if (gutter_) gutter_->reset();
 		}
+		discover_repos();
 		refresh();
 	});
+	discover_repos();
 
 	auto& c = app_.commands();
 	auto repo = [this] { return in_repo(); };
@@ -641,6 +803,8 @@ void Git::shutdown() {
 	stop_remote_watch();
 	alive_.reset();
 	queue_.clear();
+	sweep_timer_.cancel();
+	if (engine_) engine_->set_listener({}); // workers of other modules may still hold it
 }
 
 // Several roots: which one Git Studio shows (else it follows the current file).

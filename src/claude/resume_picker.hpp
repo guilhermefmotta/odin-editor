@@ -6,8 +6,9 @@
 // Mod+Enter in a terminal (the TUI).
 //
 // The history is read on a worker: only each transcript's size and date, and
-// its first lines for the title and the folder; what did not change since
-// the last scan is taken from a cache, so thousands of sessions stay fast.
+// its head and tail for the title, the folder and the last time; what did not
+// change since the last scan comes from the sidecar index (claude/session_index),
+// so thousands of sessions stay fast, across restarts too.
 #pragma once
 
 #include "claude/claude_model.hpp"
@@ -81,8 +82,6 @@ private:
 	std::vector<PastSession> sessions_; // newest first
 	std::vector<size_t> shown_;         // indexes into sessions_, in display order
 	std::vector<std::string> texts_;    // the rows' text (the list reads them by index)
-	// transcript path -> what was read from it, kept between scans
-	std::shared_ptr<std::map<std::string, PastSession>> cache_ = std::make_shared<std::map<std::string, PastSession>>();
 	bool scanning_ = false;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

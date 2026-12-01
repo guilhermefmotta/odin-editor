@@ -123,6 +123,8 @@ void Config::load_file(const fs::path& path) {
 			if (key == "engine") ai_engine = value;
 			else if (key == "keep_awake") ai_keep_awake = as_bool(value);
 			else if (key == "stall_minutes") ai_stall_minutes = std::clamp(std::atoi(value.c_str()), 0, 24 * 60);
+			else if (key == "auto_resume") ai_auto_resume = as_bool(value);
+			else if (key == "resume_message") ai_resume_message = value;
 		} else if (section.starts_with("ai.engines.") && section.size() > 11) {
 			const std::string id = section.substr(11);
 			auto it = std::find_if(ai_engines.begin(), ai_engines.end(), [&](const AiEngine& e) { return e.id == id; });

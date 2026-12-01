@@ -523,19 +523,21 @@ void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 		if (i >= strip_texts_.size()) strip_texts_.resize(i + 1);
 		strip_texts_[i] = claude::compact_step(text);
 		set_text(label, fit_strip_text(strip_texts_[i]));
-		set_class(label, "t-amber", it != lines.end() && it->state == 4);
-		set_class(label, "t-cyan", it != lines.end() && it->state != 4);
+		// state 4: waiting for you; 7: paused by a usage limit (until its reset)
+		const bool amber = it != lines.end() && (it->state == 4 || it->state == 7);
+		set_class(label, "t-amber", amber);
+		set_class(label, "t-cyan", it != lines.end() && !amber);
 		set_class(label, "dim", it == lines.end());
 		// at the right: a dot of its state (green at work, amber waiting for you), else "idle"
 		if (i < strip_marks_.size()) {
 			const auto& [dot, word] = strip_marks_[i];
-			const bool working = it != lines.end() && it->state != 4;
-			const bool waiting = it != lines.end() && it->state == 4;
+			const bool working = it != lines.end() && !amber;
+			const bool waiting = amber;
 			set_visible(dot, working || waiting);
 			set_class(dot, "t-emerald", working);
 			set_class(dot, "t-amber", waiting);
 			set_visible(word, !working);
-			set_text(word, waiting ? "waiting" : "idle");
+			set_text(word, it != lines.end() && it->state == 7 ? "paused" : waiting ? "waiting" : "idle");
 			set_class(word, "t-amber", waiting);
 			set_class(word, "dim", !waiting);
 		}

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "claude/agent_protocol.hpp"
+#include "claude/usage_limit.hpp"
 #include "core/process.hpp"
 #include "engine/engine.hpp"
 
@@ -77,6 +78,12 @@ public:
 	double last_event() const { return last_event_; }
 	// the stderr of the process (its last few KB), for errors
 	const std::string& errors() const { return errors_; }
+	// the user stopped it (interrupt / stop) since the last message sent: never resumed by itself
+	bool stopped_by_user() const { return stopped_by_user_; }
+	// what was in progress, for a resume: the background tasks still running (their words), the
+	// user's last message
+	std::vector<std::string> running_tasks() const;
+	std::string last_request() const;
 
 	// The editor's approval rules (claude/approvals): asked when a prompt arrives, before it is
 	// shown; an answer answers it at once (`why` written on its card). Set once by the app.
@@ -94,6 +101,8 @@ public:
 	std::function<void()> on_turn_finished;
 	std::function<void()> on_files_touched;
 	std::function<void()> on_approval;
+	// a turn ended because a usage / rate limit was hit (claude/usage_limit), after on_turn_finished
+	std::function<void(const UsageLimit& limit)> on_usage_limit;
 
 private:
 	void on_events(std::vector<engine::Event> events);
@@ -113,6 +122,9 @@ private:
 	std::string errors_;
 	double last_event_ = 0.0;
 	bool in_turn_ = false; // a message was sent and its result has not come
+	bool stopped_by_user_ = false;
+	LimitWatch limits_;
+	std::optional<UsageLimit> limit_hit_; // seen in this batch of events
 };
 
 } // namespace ed::claude

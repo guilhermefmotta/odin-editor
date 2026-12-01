@@ -46,6 +46,8 @@ foreach(patch IN LISTS RAVEN_PATCHES)
 endforeach()
 add_subdirectory(third_party/raven EXCLUDE_FROM_ALL)
 add_subdirectory(third_party/libvterm EXCLUDE_FROM_ALL)
+# the repositories' status in process (src/git/status_engine)
+include(cmake/libgit2.cmake)
 
 file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
@@ -80,7 +82,7 @@ add_custom_command(OUTPUT ${EDITOR_EMBEDDED_UI}
 
 add_executable(editor ${EDITOR_SOURCES} ${EDITOR_EMBEDDED_UI})
 target_include_directories(editor PRIVATE src)
-target_link_libraries(editor PRIVATE raven::raven vterm)
+target_link_libraries(editor PRIVATE raven::raven vterm editor_libgit2)
 set_target_properties(editor PROPERTIES OUTPUT_NAME custom_editor)
 
 if(WIN32)
