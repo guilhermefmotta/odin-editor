@@ -101,11 +101,12 @@ machine it runs on; cross builds go through the platform's CI job).
 folder, a corrupt file) makes the client restart the transport with `force=1`, which reinstalls.
 A protocol version the client does not speak is an error after one reinstall attempt.
 
-## Wire protocol (version 2)
+## Wire protocol (version 3)
 
 Version 2 (phase 2) streams `proc/exec`'s output in progress frames, adds `proc/stderr`, the editor
-bridge (`ipc/call` / `ipc/reply`) and `exe` / `ipc` in `initialize`; a version-1 server is
-reinstalled by the handshake.
+bridge (`ipc/call` / `ipc/reply`) and `exe` / `ipc` in `initialize`. Version 3 (phase 3) adds TCP
+streams for port forwarding (`net/connect`, `net/write`, `net/close`) and `net/ports`. An older
+server is reinstalled by the handshake.
 
 ### Framing
 
@@ -172,6 +173,10 @@ blocks other requests. Client→server writes (`proc/write`) are small and go in
 | `proc/kill` | `{stream}` (notification): hang up the pty / terminate the process tree |
 | `stream/ack` | `{stream, bytes}` (notification) |
 | `$/cancel` | `{id}` (notification) |
+| `net/connect` | `{host, port}` → `{stream}`: a TCP connection of the server's machine; what the peer sends comes on the stream (same credit window as process output), its end is the stream's eof; `ECONNREFUSED` when nothing listens |
+| `net/write` | `{stream}` + body (notification): bytes to the peer |
+| `net/close` | `{stream}` (notification): half close (nothing more to send); `proc/kill` closes it |
+| `net/ports` | `{}` → `{ports: [{port, address, pid, process}]}`: listening TCP ports (Linux `/proc/net/tcp{,6}` + `/proc/<pid>/fd`, macOS `lsof`, Windows `netstat -ano`); `pid` 0 for another user's |
 | `ipc/call` | server → client notification `{call, message}`: an IPC request of a helper on the remote (below) |
 | `ipc/reply` | client → server notification `{call, response}`: its answer |
 | `shutdown` | `{}` → `{}`, then the server exits |
@@ -293,7 +298,8 @@ Files, the file watcher, the terminal (`RemotePty` adapts a spawned pty process 
 2. **Phase 2** — git (Git Studio, gutter, blame), Claude sessions and glab / gh on the remote.
 3. **Phase 3** — LSP, Run targets, debugger, Docker on the remote; port forwarding.
 4. **Phase 4** — WSL polish, Dev Containers, packaging the server binaries in CI for every
-   platform, reconnect resuming terminals.
+   platform, a server that outlives its transport (terminals resumed after a reconnect),
+   multiple targets in separate windows, polish.
 
 ## Phase 1 status
 
@@ -485,3 +491,108 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt2/home XDG_CONFIG
   same credit window as process output) plus a local listener per forwarded port; the editor
   bridge's `ipc/call` shows the pattern for requests that start on the remote.
 - `kGatedPrefixes` in src/remote/remote_ui.cpp lists what is still gated.
+
+## Phase 3 status
+
+### Done
+
+- **Merge of main** (keyboard shortcuts, auto-resume, the libgit2 status engine, the session index,
+  virtualized chat, Ctrl+click peek, Mod+W), made remote-aware: the status engine never opens a
+  `ssh://` / `wsl://` path (discovery skips remote roots, libgit2 refuses them; the focused
+  repository's status is `git status` run there through the routing); the session index lists a
+  host's `~/.claude/projects` through its Host and reads each transcript's head / tail with one
+  ranged `fs/read` (`Host::read_range`, `files::remote_entries / remote_read_range`), in an index
+  file of that host's own; auto-resume after a usage limit connects to the host again first when
+  the connection went away while it waited.
+- **LSP on the remote** (src/lsp): the server of a remote file is spawned on its host (routing,
+  stderr apart, the login shell's PATH); which of the known servers the host has is asked once per
+  connection (one `command -v` exec); a missing one says how to install it there. URIs are mapped
+  at the client's wire as text, both ways: the editor's `file://ssh://host/p` ↔ the host's
+  `file:///p` (also `file:/p` of Java servers and escaped slashes), `rootPath` is the host path. So
+  diagnostics, completion, hover, definition / references peek, Ctrl+click, rename, formatting,
+  code actions and workspace edits work unchanged; unopened remote files are never read from the
+  UI thread (diagnostic columns as given, workspace edits written on a worker). Servers start again
+  after a reconnect.
+- **Run / Builds / Containers / Debug.** Run finds a remote folder's targets there (Compose with the
+  remote's docker, Go, Maven / Gradle, `[[run]]` of the project's editor.toml) and runs them there
+  (programs' trees end on Stop / with the editor; compose up / ps / logs / events on the host); log
+  paths open the host's files. Containers follows the workspace's target (the remote's docker CLI,
+  `docker events` there, "Shell" a pty on the host). Builds reads a remote session's background
+  output / subagent transcripts with ranged reads. The debugger reads launch configs there, runs the
+  adapter on the host (stdio; lldb-dap of the login shell by default) or attaches to a port of the
+  host over the connection (`dlv dap --listen=127.0.0.1:2345`, `debugpy --listen`: `port = N`), DAP
+  paths mapped both ways.
+- **Port forwarding** (src/remote/net, port_forward, ports_ui): `PortForwarder` listens on
+  127.0.0.1:<local> (the remote's number when it is free here) and carries each accepted connection
+  on a `net/connect` stream (a writer thread per connection, acknowledged once written: a slow
+  local client never stalls the transport). The **Ports** sheet (*Remote: Ports*, the target
+  menu): forwarded and found ports, Forward / Stop / Remove, Open in Browser, Copy Local URL, a port
+  typed by hand (`8080`, `8080:18080`), Auto-forward. Ports are found by `net/ports` only while the
+  remote workspace runs something (Run targets, remote terminals), 1.5 s backing off to 30 s, and
+  from a Run target's output ("listening on :8080", `http://localhost:5173`, "Serving HTTP on … port
+  8000"); new ones are auto-forwarded with a toast. Forwards and the switch are kept per host in
+  `<config>/remote/ports/<host>.json` and forwarded again on the next connection. What listened
+  before the work started is counted, not listed.
+- **Server hygiene.** SIGTERM / SIGHUP (the transport hung up) end the protocol loop instead of the
+  process, so the server stops every process tree, pty and TCP stream it started (they used to
+  survive it).
+- **Gates.** Only `routines.`, `session.`, `hub.` and multi-root stay gated on a remote workspace.
+- **Tests.** `unit_remote_dev` (ctest): `/proc/net/tcp{,6}`, `lsof`, `netstat` parsing, ports in
+  program output, LSP and DAP mapping, a fake language server (tests/fakes/fake_lsp.py) on the
+  remote's PATH spoken to through the routing (diagnostic, definition, rename on editor URIs; the
+  server saw only host URIs), `python3 -m http.server` on the remote found by `net/ports` and fetched
+  through a forwarded port (four connections at once, a 3 MiB body over the credit window), the
+  forwarding's lifecycle (connections closed and counted, the port freed on remove, a refused
+  remote port, a taken local port), `LocalHost::connect_tcp`. `unit_core`: URI mapping;
+  `unit_remote_tools`: the session index of a remote's transcripts. Screenshots (fake gopls and
+  docker on the "remote"): `docs/images/remote-lsp-*.png` (references peek, diagnostics),
+  `remote-run-*.png`, `remote-ports-*.png`, `remote-containers-*.png`.
+
+### How to try it without a remote
+
+As in phase 2, with `tests/fakes/fake_lsp.py` as `gopls` and `tests/fakes/fake_docker.py` as
+`docker` in the remote's bin folder, and a `[[run]]` in the project's editor.toml:
+
+```toml
+[[run]]
+name = "web"
+command = "python3 -u -m http.server 8765 --bind 127.0.0.1"
+cwd = "site"
+```
+
+*Run → web*, then *Remote: Ports*: the port is forwarded (`curl http://127.0.0.1:<local>/`). With
+the local transport the "remote" is this machine, so the local port differs from 8765 (it is taken
+here by the server itself).
+
+### Limitations
+
+- Exercised only against the local transport on macOS (no real SSH host, no Linux remote; the Linux
+  `/proc` scan is unit-tested on fixtures); the MinGW build compiles.
+- **Terminals do not survive a reconnect.** The server is the child of the ssh session: when the
+  transport dies, so does the server (and now, cleanly, what it started). Keeping ptys alive needs
+  a server that outlives its transport (a per-user daemon on the host with a local socket that
+  each new transport attaches to, ptys kept N minutes with their scrollback). That is phase 4.
+- LSP: the editor's `[[lsp.servers]]` commands are looked for on the remote as written; per-host
+  server settings and the typescript-language-server "global TypeScript" lookup are local only.
+- Debugger: no `runInTerminal`; a TCP attach always targets 127.0.0.1 of the host.
+- Ports: TCP only; `net/ports` sees the user's own processes (and, on macOS, only what `lsof`
+  shows without root); a forwarded port is bound to 127.0.0.1 here (not shared on the LAN).
+
+### Notes for phase 4
+
+- **Dev Containers**: a target `docker exec -i <container> sh -c '<bootstrap>'` (or `docker` on a
+  remote host, chained); `devcontainer.json` read for the image / features / forwardPorts (feed
+  `forwardPorts` to RemotePorts::forward on connect); the slim server binary for linux-<arch>
+  installed through the same stdin.
+- **A server that outlives its transport** (terminal resume, routines / the daemon on the host):
+  `--remote-server --daemon` listening on `~/.custom-editor-server/<ver>/sock`, the bootstrap
+  connecting to it (`socat`-free: the server binary itself as the stdio↔socket relay), stream ids
+  and credit windows kept across attaches, `proc/attach {stream, since}` replaying a scrollback
+  ring. Routines and the background service could then run there.
+- **Multiple targets in separate windows**: `remote::host_for` already keys by target; RemoteUi is
+  per window but the routing / registry are process-wide; a window per target needs the gate and
+  `install_routing` per window and the session file to record each window's target.
+- **Polish**: recent hosts at the top of the palette, a latency indicator (time `initialize` /
+  a periodic `$/ping` while connected; amber above 300 ms), a warning when the installed server's
+  version is older than the editor's (instead of a silent reinstall), the Ports count in the
+  status bar, `wsl.exe` paths tested on Windows.
