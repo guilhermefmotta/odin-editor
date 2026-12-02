@@ -329,6 +329,14 @@ bool Activity::apply(const Json& line) {
 			if (t->kind == SideTask::Kind::Bash) {
 				// "Command running in background with ID: b1x2y3"
 				if (std::string bg = word_after(text, "with ID"); !bg.empty()) t->task_id = bg;
+				// "... Output is being written to: <file>": where its output goes (the Background drawer follows it)
+				if (const size_t at = text.find("Output is being written to:"); at != std::string::npos && t->output_file.empty()) {
+					std::string file = text.substr(at + 27);
+					const size_t from = file.find_first_not_of(' ');
+					file = from == std::string::npos ? std::string() : file.substr(from, file.find_first_of("\r\n", from) - from);
+					while (!file.empty() && (file.back() == '.' || file.back() == ' ')) file.pop_back();
+					t->output_file = file;
+				}
 				if (failed) {
 					t->state = SideTask::State::Failed;
 					t->ended = now();
@@ -478,9 +486,39 @@ bool Activity::apply_live_set(const Json& live) {
 	return true;
 }
 
+// cloud_session_status / cloud_session_delta: their shape is not documented; read tolerantly (the
+// session under "session" / "cloud_session" or at the top: its id, title / name / description,
+// status / state, and what changed as a summary / message / delta text)
+bool Activity::apply_cloud(const Json& line) {
+	const Json* s = &line;
+	for (const char* key : { "cloud_session", "session" }) {
+		if (line[key].is_object()) s = &line[key];
+	}
+	auto first = [&](std::initializer_list<const char*> keys) {
+		for (const char* k : keys) {
+			if ((*s)[k].is_string() && !(*s)[k].as_string().empty()) return (*s)[k].as_string();
+			if (line[k].is_string() && !line[k].as_string().empty()) return line[k].as_string();
+		}
+		return std::string();
+	};
+	const std::string id = first({ "cloud_session_id", "id", "session_id", "remote_session_id" });
+	if (id.empty()) return false;
+	auto it = std::find_if(cloud_.begin(), cloud_.end(), [&](const CloudSession& c) { return c.id == id; });
+	if (it == cloud_.end()) {
+		cloud_.push_back({ id, {}, {}, {}, now(), now() });
+		it = cloud_.end() - 1;
+	}
+	if (std::string t = first({ "title", "name", "description" }); !t.empty()) it->title = t;
+	if (std::string st = first({ "status", "state" }); !st.empty()) it->status = st;
+	if (std::string d = first({ "summary", "message", "delta", "text" }); !d.empty()) it->detail = d;
+	it->updated = now();
+	return true;
+}
+
 bool Activity::apply_system(const Json& line) {
 	const std::string& subtype = line["subtype"].as_string();
 	if (subtype == "background_tasks_changed") return apply_live_set(line["tasks"]);
+	if (subtype.starts_with("cloud_session")) return apply_cloud(line);
 	if (!subtype.starts_with("task_")) return false;
 	const std::string& tool_use_id = line["tool_use_id"].as_string();
 	const std::string& task_id = line["task_id"].as_string();

@@ -111,6 +111,11 @@ public:
 	void insert_mention(const std::string& text);
 	// at the message box's caret (a clip inserted)
 	void insert_into_composer(const std::string& text);
+	// a context block for the next message, as a chip above the composer (src/browser: an element
+	// picked in the page with its picture, the page's console errors): `markdown` goes after the text
+	void attach_context(const std::string& label, const std::string& markdown, const std::string& png);
+	// the tab's widgets (src/browser fills the header's browser chip and the composer's strip)
+	Rid root() const { return root_; }
 	// the chat scrolled to a block whose text still starts with `start`
 	bool jump_to_block(int block, const std::string& start);
 	// the text of a block, the chat's selection
@@ -174,6 +179,10 @@ public:
 	void test_find(const std::string& text);
 	// AI CHANGES again (Claude asked for a review, one was reviewed)
 	void update_ai();
+	// its title changed (claude_sessions: renamed, the engine named it): its tab and header follow
+	void titles_changed();
+	// its name edited in place in its header (Enter keeps it, Esc cancels)
+	void begin_rename();
 
 private:
 	void build();
@@ -285,6 +294,10 @@ private:
 	std::string tab_mark() const;
 	size_t picked_group() const;
 	void update_tab_title();
+	void ask_title();  // Claude Code's own title, once, after the first turn
+	void push_name();  // a name given while it was not running, sent once it runs
+	bool title_asked_ = false;
+	std::string name_pushed_;
 	// the activity bar over the composer: the step now, the agents and commands started (claude/activity)
 	void update_activity();
 	void rebuild_tasks();

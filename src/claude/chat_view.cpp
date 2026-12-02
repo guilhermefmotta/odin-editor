@@ -1,4 +1,6 @@
 #include "claude/chat_view.hpp"
+
+#include "browser/links.hpp"
 #include "claude/chat_search.hpp"
 #include "claude/markdown.hpp"
 
@@ -2556,7 +2558,8 @@ bool ChatView::handle(const REvent& event) {
 						if (on_open_path) on_open_path(b.tool_arg);
 					} else if (h.block < layouts_.size() && h.index >= 0 && static_cast<size_t>(h.index) < layouts_[h.block].links.size()) {
 						const Layout::Link& link = layouts_[h.block].links[static_cast<size_t>(h.index)];
-						if (!link.url.empty()) Ropen_url(link.url.c_str());
+						// a web link: the embedded browser or the system's (src/browser/links: the setting, Mod+click the other)
+						if (!link.url.empty() && !browser::open_link(link.url, (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER)) != 0)) Ropen_url(link.url.c_str());
 						else if (on_open_location) on_open_location(link.path, link.line, link.column, link.end_line, pending_other_pane_);
 					}
 				}

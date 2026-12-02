@@ -25,6 +25,7 @@ struct TranscriptMeta {
 	std::string path;    // the .jsonl ('/' separators)
 	std::string id;      // Claude Code's session id (the file's name)
 	std::string title;   // the first prompt, shortened ("" none yet)
+	std::string custom_title, ai_title; // Claude Code's own: its "custom-title" / "ai-title" lines (head or tail)
 	std::string cwd;     // the folder it ran in, from its first lines ("" unknown)
 	uintmax_t size = 0;
 	int64_t mtime = 0;   // the file's last write, Unix seconds

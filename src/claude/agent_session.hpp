@@ -66,6 +66,10 @@ public:
 	bool can_stop_task() const;
 	void stop_task(const std::string& task_id);
 	void stop();
+	// its name, kept by the engine too (Claude Code: rename_session) when it runs and keeps names
+	bool rename(const std::string& title);
+	// a title asked of the engine (the answer: on_title); false when it cannot (not running, no such thing)
+	bool generate_title(const std::string& description, bool persist);
 	// approvals waiting for the user: the main agent's, a subagent's, a background agent's
 	size_t pending_approvals() const { return conversation_.pending_approvals(); }
 	// the answer to an approval block (can_use_tool, elicitation)
@@ -103,6 +107,8 @@ public:
 	std::function<void()> on_approval;
 	// a turn ended because a usage / rate limit was hit (claude/usage_limit), after on_turn_finished
 	std::function<void(const UsageLimit& limit)> on_usage_limit;
+	// the engine named the session: `source` "custom" (a user's name), "ai" (its own, kept), "generated"
+	std::function<void(const std::string& title, const std::string& source)> on_title;
 
 private:
 	void on_events(std::vector<engine::Event> events);

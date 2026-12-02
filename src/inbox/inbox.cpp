@@ -1,4 +1,5 @@
 #include "inbox/inbox.hpp"
+#include "core/brand.hpp"
 #include "remote/remote_routines.hpp"
 
 #include "app/editor_app.hpp"
@@ -112,7 +113,7 @@ void Inbox::init() {
 	});
 	schedule_refresh();
 	// started from a notification of the background service: on that item
-	if (const char* id = std::getenv("CUSTOM_EDITOR_OPEN_INBOX"); id && *id) {
+	if (const char* id = brand::env("OPEN_INBOX"); id && *id) {
 		const std::string item_id = id;
 		post_ui([this, item_id, alive = std::weak_ptr<bool>(alive_)] {
 			if (const auto a = alive.lock(); a && *a) open_item(item_id);

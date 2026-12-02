@@ -80,7 +80,7 @@ struct ResumePolicy {
 	int overloaded_max = 900;
 };
 int64_t resume_time(const UsageLimit& limit, int64_t now, int attempt, uint32_t seed, const ResumePolicy& policy = {});
-// CUSTOM_EDITOR_LIMIT_RESUME_SECONDS (tests): resume that many seconds after the limit instead
+// ODIN_LIMIT_RESUME_SECONDS (tests): resume that many seconds after the limit instead
 std::optional<int> resume_override();
 
 // What is sent when the work resumes: the user's text (default: kResumeMessage), then what was in

@@ -1,6 +1,7 @@
 #include "workspace/explorer.hpp"
 #include "remote/host.hpp"
 #include "claude/activity.hpp"
+#include "claude/inline_rename.hpp"
 #include "claude/text_fit.hpp"
 
 #include "app/editor_app.hpp"
@@ -807,8 +808,10 @@ void Explorer::refit() {
 // AI SESSIONS: the sessions only (their places are under PLACES)
 void Explorer::refresh_sessions() {
 	if (sessions_list_ == R_INVALID_ID) return;
+	if (claude::InlineRename::shared().active()) return; // a name being edited in a row: after it
 	Rwidget_clear_children(sessions_list_);
 	session_bindings_.clear();
+	session_rows_.clear();
 	busy_dots_.clear();
 	const auto rows = app_.claude().explorer_sessions();
 	sessions_count_ = rows.size();
@@ -852,7 +855,8 @@ void Explorer::refresh_sessions() {
 					return claude::ellipsize_end(text, room, measure);
 				};
 				title = fit(r.title, 12.0f);
-				state = fit(claude::compact_step(r.folder + " \xC2\xB7 " + state), 10.0f);
+				// under its name: "project · branch · what it does / when"
+				state = fit(claude::compact_step(app_.claude().session_line(r.key, state)), 10.0f);
 			}
 		}
 		// a session on a remote host: its badge (opening it connects there)
@@ -860,9 +864,9 @@ void Explorer::refresh_sessions() {
 			: std::format(R"(<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="9" Wrap="false">{}</Label></Border>)",
 				escape_xml("\xE2\x87\x84 " + r.host));
 		const std::string xml = std::format(
-			R"(<Button Style="Flat" Tooltip="click: open the session"><HBox Spacing="6" Slot.Padding="2,2">
+			R"(<Button Style="Flat" Tooltip="click: open the session · double-click / F2: rename · right click: more"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Name="session.dot" Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
-				<VBox Slot.Fill="1" Spacing="0"><HBox Spacing="4"><Label FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim" FontSize="10">{}</Label></VBox>
+				<VBox Slot.Fill="1" Spacing="0"><HBox Spacing="4"><Label Name="session.title" FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim" FontSize="10">{}</Label></VBox>
 			</HBox></Button>)",
 			dot_class, "\xE2\x97\x8F", escape_xml(title), badge, escape_xml(state));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -871,6 +875,8 @@ void Explorer::refresh_sessions() {
 		if (r.busy && r.activity != "needs you") busy_dots_.push_back(find_widget(row, "session.dot"));
 		session_bindings_.push_back({ this, i, r.key });
 		Rbutton_set_clicked_callback(row, &Explorer::on_session_clicked, &session_bindings_.back());
+		Rwidget_set_event_callback(row, &Explorer::on_session_event, &session_bindings_.back());
+		session_rows_[r.key] = row;
 	}
 	// the dot of a session at work pulses (a timer only while one works: no frame when idle)
 	if (busy_dots_.empty()) {
@@ -907,6 +913,27 @@ int Explorer::on_place_event(Rid, const REvent* event, void* user_data) {
 	auto* b = static_cast<RowBinding*>(user_data);
 	b->self->open_place_menu(b->index, event->x, event->y);
 	return R_TRUE;
+}
+
+int Explorer::on_session_event(Rid, const REvent* event, void* user_data) {
+	auto* b = static_cast<RowBinding*>(user_data);
+	Explorer* self = b->self;
+	const std::string key = b->key;
+	// the row as it is when the field opens (a click may have rebuilt the list)
+	auto label = [self, key] {
+		const auto it = self->session_rows_.find(key);
+		return it == self->session_rows_.end() || !Rwidget_is_valid(it->second) ? R_INVALID_ID : find_widget(it->second, "session.title");
+	};
+	if ((event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT && event->clicks == 2) ||
+		(event->type == R_EVENT_KEY_DOWN && event->key == R_KEY_F2 && event->modifiers == 0)) {
+		self->app_.claude().rename_inline(key, label);
+		return R_TRUE;
+	}
+	if (event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_RIGHT) {
+		self->app_.claude().session_menu(key, event->x, event->y, [self, key, label] { self->app_.claude().rename_inline(key, label); });
+		return R_TRUE;
+	}
+	return R_FALSE;
 }
 
 void Explorer::on_session_clicked(Rid, void* user_data) {

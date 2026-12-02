@@ -1,4 +1,5 @@
 #include "claude/usage_limit.hpp"
+#include "core/brand.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -742,7 +743,7 @@ int64_t resume_time(const UsageLimit& limit, int64_t now, int attempt, uint32_t 
 }
 
 std::optional<int> resume_override() {
-	const char* v = std::getenv("CUSTOM_EDITOR_LIMIT_RESUME_SECONDS");
+	const char* v = brand::env("LIMIT_RESUME_SECONDS");
 	if (!v || !*v) return std::nullopt;
 	return std::max(0, std::atoi(v));
 }

@@ -74,13 +74,22 @@ TranscriptMeta read_meta(const fs::path& jsonl, uintmax_t size, int64_t mtime, i
 		m.title = scan_transcript(head, 2000).title;
 	}
 	m.cwd = transcript_cwd(head);
+	// Claude Code's titles: written again and again as it goes (the last one wins), so the tail
+	// has the newest; the head the first ones (a short session's only ones)
+	TranscriptTitles titles = transcript_titles(head);
 	// the tail: when it was last said
 	if (size > head.size()) {
 		const uintmax_t from = size > kMetaTail ? size - kMetaTail : 0;
-		m.last = last_line_time(read_range(jsonl, from, kMetaTail));
+		const std::string tail = read_range(jsonl, from, kMetaTail);
+		m.last = last_line_time(tail);
+		const TranscriptTitles newer = transcript_titles(tail);
+		if (!newer.custom.empty()) titles.custom = newer.custom;
+		if (!newer.ai.empty()) titles.ai = newer.ai;
 	} else {
 		m.last = last_line_time(head);
 	}
+	m.custom_title = std::move(titles.custom);
+	m.ai_title = std::move(titles.ai);
 	return m;
 }
 } // namespace
@@ -134,7 +143,7 @@ TranscriptIndex::Folder& TranscriptIndex::folder_of(const fs::path& folder) {
 	std::string text;
 	if (!files::read(file_of(folder), text)) return f;
 	const auto parsed = Json::parse(text);
-	if (!parsed || !parsed->is_object() || (*parsed)["version"].as_int() != 1) return f;
+	if (!parsed || !parsed->is_object() || (*parsed)["version"].as_int() != 2) return f; // 1: no titles of Claude Code's (read again)
 	for (const Json& e : (*parsed)["sessions"].items()) {
 		TranscriptMeta m;
 		m.path = e["path"].as_string();
@@ -142,6 +151,8 @@ TranscriptIndex::Folder& TranscriptIndex::folder_of(const fs::path& folder) {
 		m.id = e["id"].as_string();
 		m.title = e["title"].as_string();
 		m.cwd = e["cwd"].as_string();
+		m.custom_title = e["custom_title"].as_string();
+		m.ai_title = e["ai_title"].as_string();
 		m.size = static_cast<uintmax_t>(e["size"].as_number());
 		m.mtime = static_cast<int64_t>(e["mtime"].as_number());
 		m.stamp = std::strtoll(e["stamp"].as_string().c_str(), nullptr, 10);
@@ -155,11 +166,12 @@ void TranscriptIndex::save(const fs::path& folder, const Folder& f) const {
 	Json sessions = Json::array();
 	for (const auto& [path, m] : f.entries) {
 		sessions.push(Json::object({ { "path", m.path }, { "id", m.id }, { "title", m.title }, { "cwd", m.cwd },
+			{ "custom_title", m.custom_title }, { "ai_title", m.ai_title },
 			{ "size", static_cast<double>(m.size) }, { "mtime", static_cast<double>(m.mtime) },
 			// ticks of the file clock (nanoseconds: more than a double holds exactly)
 			{ "stamp", std::to_string(m.stamp) }, { "last", static_cast<double>(m.last) } }));
 	}
-	Json doc = Json::object({ { "version", 1 }, { "folder", files::generic(folder) }, { "sessions", std::move(sessions) } });
+	Json doc = Json::object({ { "version", 2 }, { "folder", files::generic(folder) }, { "sessions", std::move(sessions) } });
 	std::error_code error;
 	fs::create_directories(dir_, error);
 	files::write(file_of(folder), doc.dump());

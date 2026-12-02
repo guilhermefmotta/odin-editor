@@ -127,7 +127,7 @@ public:
 		std::string text, state; // state: working, waiting, done, error
 		int64_t time = 0;
 	};
-	// the session a tool call comes from: its editor key (CUSTOM_EDITOR_SESSION), else the session
+	// the session a tool call comes from: its editor key (ODIN_SESSION), else the session
 	// whose folder holds `cwd`, else the context's session; "" when there is none
 	std::string resolve_session(const std::string& key, const fs::path& cwd) const;
 	std::string session_title(const std::string& key) const;
@@ -165,6 +165,30 @@ public:
 	std::vector<SessionRow> explorer_sessions(size_t max = 15) const;
 	// its tab (opened, resumed when needed)
 	void open_session(const std::string& key);
+
+	// ---- session names (docs/features.md, "Session names") ----
+	// the user names a session ("" back to the automatic title): kept in its record (sessions.tsv);
+	// a Claude Code session that runs is renamed there too (its rename_session control request)
+	void rename_session(const std::string& key, const std::string& title);
+	// "Generate Title": the user's name dropped, a new automatic title (Claude Code's
+	// generate_session_title when it runs, else one from the first prompt)
+	void regenerate_title(const std::string& key);
+	// the engine named a session (claude::AgentSession::on_title)
+	void engine_titled(const std::string& key, const std::string& title, const std::string& source);
+	// a session's line under its title in the lists: "project · branch · <time>"
+	std::string session_line(const std::string& key, const std::string& time) const;
+	// the session's name edited in place of a row's title (`label` finds it: on the next frame, as the
+	// rows may have been rebuilt by then)
+	void rename_inline(const std::string& key, std::function<Rid()> label);
+	// "Session: Rename": the session in front (its header's title)
+	void rename_focused();
+	// a session's menu (a row's or its tab's right click): Open, Rename…, Generate Title;
+	// `rename`: its inline rename there
+	void session_menu(const std::string& key, float x, float y, std::function<void()> rename);
+	// a right click on a document tab: true when it is a session's (its menu opened)
+	bool tab_menu(Rid page, float x, float y);
+	// a session's title changed: its tab and header, the lists, the inbox and the board
+	void titles_changed(const std::string& key);
 	void diff_project(const WorkingProject& project);
 	void keep_project(const WorkingProject& project);
 	void remove_worktree(const WorkingProject& project);
@@ -194,6 +218,7 @@ private:
 	// what the history scan found of a transcript (claude/session_index)
 	struct HistoryEntry {
 		std::string id, title, transcript, cwd, repo;
+		std::string claude_title; // Claude Code's own (its custom-title, else its ai-title)
 		int64_t mtime = 0;
 	};
 	void apply_history(const std::vector<HistoryEntry>& found);
@@ -335,7 +360,7 @@ private:
 	void send_to(const std::string& key, const std::vector<fs::path>& paths);
 	static void on_send_clicked(Rid item, void* user_data);
 
-	fs::path dir_; // ~/.config/custom_editor/claude
+	fs::path dir_; // ~/.config/odin/claude
 	std::vector<claude::SessionRecord> records_;
 	std::vector<std::unique_ptr<claude::AgentView>> views_;
 	std::vector<fs::path> changes_scope_; // an external panel item's folders
@@ -355,6 +380,14 @@ private:
 
 	Rid panel_ = R_INVALID_ID, list_ = R_INVALID_ID, summary_ = R_INVALID_ID;
 	std::deque<Binding> row_bindings_;
+	static int on_row_event(Rid row, const REvent* event, void* user_data);
+	std::map<std::string, Rid> row_of_; // the list's rows by session
+	// session names: the menu of a session, the branches of the lists' second lines (read from .git, kept a moment)
+	Rid session_menu_ = R_INVALID_ID;
+	std::string menu_key_;
+	std::function<void()> menu_rename_;
+	static void on_session_menu(Rid item, void* user_data);
+	mutable std::map<std::string, std::pair<int64_t, std::string>> branches_;
 };
 
 } // namespace ed

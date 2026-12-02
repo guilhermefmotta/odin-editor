@@ -142,7 +142,8 @@ void ResumePicker::scan() {
 				s.transcript = m.path;
 				s.size = m.size;
 				s.updated = m.mtime;
-				s.title = m.title;
+				s.prompt = m.title;
+				s.title = !m.custom_title.empty() ? clean_title(m.custom_title) : !m.ai_title.empty() ? clean_title(m.ai_title) : derive_title(m.title);
 				s.cwd = m.cwd;
 				if (s.cwd.empty()) {
 					auto it = decoded.find(folder);
@@ -150,7 +151,7 @@ void ResumePicker::scan() {
 					s.cwd = it->second;
 				}
 				s.cwd = files::generic(fs::path(s.cwd));
-				if (s.title.empty() && s.size < 512) continue; // an empty transcript (a session that never started)
+				if (s.prompt.empty() && s.title.empty() && s.size < 512) continue; // an empty transcript (a session that never started)
 				found->push_back(std::move(s));
 			}
 		}
@@ -180,15 +181,13 @@ void ResumePicker::scan() {
 
 void ResumePicker::fill() {
 	if (list_ == R_INVALID_ID) return;
-	// the editor's own titles (sessions started here are named by their first prompt too)
-	std::map<std::string, std::string> titles;
+	// the editor's own titles: a name the user gave wins over Claude Code's; the others fill gaps
+	std::map<std::string, std::pair<std::string, bool>> titles; // claude id -> title, named by the user
 	for (const SessionRecord& r : host_.records()) {
-		if (!r.claude_id.empty() && !r.title.empty()) titles[r.claude_id] = r.title;
+		if (!r.claude_id.empty() && !r.title.empty()) titles[r.claude_id] = { r.title, !r.custom_title.empty() };
 	}
 	for (PastSession& s : sessions_) {
-		if (s.title.empty()) {
-			if (const auto it = titles.find(s.id); it != titles.end()) s.title = it->second;
-		}
+		if (const auto it = titles.find(s.id); it != titles.end() && (s.title.empty() || it->second.second)) s.title = it->second.first;
 	}
 	const char* raw = Rtext_input_get_text(filter_);
 	const std::string query = raw ? raw : "";
@@ -209,7 +208,7 @@ void ResumePicker::fill() {
 			hits.push_back({ i, 1000000 });
 			continue;
 		}
-		const int title = fuzzy_rank(query, s.title);
+		const int title = std::max(fuzzy_rank(query, s.title), fuzzy_rank(query, s.prompt));
 		const int path = fuzzy_rank(query, s.cwd);
 		const int score = std::max(title >= 0 ? title + 20 : -1, path);
 		if (score >= 0) hits.push_back({ i, score });
@@ -221,12 +220,10 @@ void ResumePicker::fill() {
 	shown_.clear();
 	texts_.clear();
 	const int64_t now = now_seconds();
-	std::vector<fs::path> roots;
-	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(r.path);
 	for (const Hit& h : hits) {
 		const PastSession& s = sessions_[h.index];
+		// its name; where it ran is the next column
 		std::string title = s.title.empty() ? std::string("(no prompt)") : s.title;
-		if (const std::string folder = folder_title(fs::path(s.cwd), roots); !folder.empty()) title = folder + "  \xE2\x80\x94  " + title;
 		if (title.size() > 90) {
 			size_t cut = 88;
 			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;

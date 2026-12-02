@@ -180,6 +180,10 @@ void AgentSession::handle(const engine::Event& event) {
 		if (on_approval) on_approval();
 		return;
 	}
+	if (event.kind == Kind::Title) {
+		if (on_title) on_title(event.text, event.name);
+		return;
+	}
 	if (event.kind == Kind::Notice && event.error) limits_.notice(event.text, static_cast<int64_t>(power::wall_now()), system_zone_offset());
 	if (event.kind != Kind::Line) {
 		conversation_.apply(event); // a typed event of an engine with its own wire format
@@ -255,6 +259,16 @@ void AgentSession::stop() {
 	stopped_by_user_ = true;
 	if (!backend_) return;
 	backend_->stop();
+}
+
+bool AgentSession::rename(const std::string& title) {
+	if (!running() || !backend_ || !backend_->can_rename() || title.empty()) return false;
+	backend_->rename(title);
+	return true;
+}
+
+bool AgentSession::generate_title(const std::string& description, bool persist) {
+	return running() && backend_ && backend_->generate_title(description, persist);
 }
 
 void AgentSession::set_model(std::string model) {

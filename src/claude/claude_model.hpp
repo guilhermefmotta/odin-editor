@@ -6,7 +6,7 @@
 // merges --settings with the user's settings, so the user's own hooks keep
 // working and ~/.claude is never touched). Every hook runs the generated
 // status-hook script, which copies the hook's JSON payload (stdin) into the
-// file named by $CUSTOM_EDITOR_CLAUDE_STATUS, set only in the environment of
+// file named by $ODIN_CLAUDE_STATUS, set only in the environment of
 // terminals this editor starts:
 //
 //   UserPromptSubmit / PreToolUse / PostToolUse / SubagentStart -> Working
@@ -26,8 +26,8 @@ namespace ed::claude {
 
 namespace fs = std::filesystem;
 
-inline constexpr const char* kStatusEnv = "CUSTOM_EDITOR_CLAUDE_STATUS";
-inline constexpr const char* kCommandEnv = "CUSTOM_EDITOR_CLAUDE_CMD"; // overrides `claude` (a wrapper, a fake for tests)
+inline constexpr const char* kStatusEnv = "CLAUDE_STATUS"; // ODIN_CLAUDE_STATUS (and CUSTOM_EDITOR_CLAUDE_STATUS)
+inline constexpr const char* kCommandEnv = "CLAUDE_CMD"; // ODIN_CLAUDE_CMD (or CUSTOM_EDITOR_CLAUDE_CMD): overrides `claude` (a wrapper, a fake for tests)
 // the override split on spaces ("python3 fake.py"); "claude" alone otherwise
 std::vector<std::string> command_words(const std::string& command);
 
@@ -48,7 +48,12 @@ struct SessionRecord {
 	std::string repo;       // repository root ('/' separators)
 	std::string claude_id;  // Claude Code's session_id (from the hooks or the transcript file name)
 	std::string base_rev;   // HEAD when the session started; "" = unknown (the empty tree)
-	std::string title;      // the first prompt, shortened
+	std::string title;      // what the session is called everywhere (session_title(): set by refresh_title)
+	std::string prompt;     // its first prompt (the start of it, as typed)
+	std::string custom_title; // the name the user gave it ("" none: automatic)
+	std::string auto_title;   // the engine's own title (Claude Code's ai-title / custom-title, an ACP
+	                          // session's title) or the one a routine gave it ("" none)
+	std::string claude_seen;  // the last title read from Claude Code's transcript (a newer one replaces auto_title)
 	std::string message;    // the last notification
 	std::string transcript; // the .jsonl path, when known
 	Status status = Status::Stopped;
@@ -60,6 +65,33 @@ struct SessionRecord {
 	std::string agent; // the teammate the session runs as ("maestro"); "" plain Claude
 	std::string engine; // the engine that runs it ("" Claude Code: sessions.tsv leaves "claude" out)
 };
+
+// ---- session names ----
+// A short title from a first prompt: mentions (@path), attachments ([image: x]), code blocks,
+// markup (tags, Markdown, links, URLs) and a polite opening ("please", "por favor") go; the
+// first sentence is kept, at most `max_words` words (an ellipsis when cut), its first letter
+// upper case (accents too: "é" -> "É"). "" when nothing is left.
+std::string derive_title(std::string_view prompt, size_t max_words = 8);
+// a title the user typed: one line, trimmed, control characters out, at most 200 characters
+std::string clean_title(std::string_view text);
+// the title of a session: the user's, else the engine's (or a routine's), else one derived from
+// its first prompt; "" when none of them gives one
+std::string resolve_title(const SessionRecord& record);
+// record.title = resolve_title(record)
+void refresh_title(SessionRecord& record);
+// the title shown for a record: its title, else "New session"
+std::string shown_title(const SessionRecord& record);
+// a list's second line: "project · branch · time" (the empty parts left out)
+std::string session_subtitle(std::string_view project, std::string_view branch, std::string_view time);
+// Claude Code's own title lines in a part of a transcript: the last "custom-title" (customTitle)
+// and the last "ai-title" (aiTitle); a "summary" line counts as an AI title when no ai-title is there
+struct TranscriptTitles {
+	std::string custom, ai;
+};
+TranscriptTitles transcript_titles(std::string_view jsonl);
+// the branch checked out in `dir` (its .git folder, or the gitdir a worktree's .git file names):
+// "" when detached or not a repository. Reads one or two small files.
+std::string head_branch(const fs::path& dir);
 
 // sessions.tsv in the editor's claude folder (one record per line, reviewed files after it)
 std::vector<SessionRecord> load_records(const fs::path& file);
@@ -77,8 +109,8 @@ std::vector<std::string> launch_argv(const fs::path& settings, std::string_view 
 std::vector<std::string> notify_argv(std::string_view title, std::string_view body, const fs::path& image = {});
 
 // ---- Claude Code's own files ----
-// Claude Code's folder: $CUSTOM_EDITOR_CLAUDE_HOME (tests) or ~/.claude (%USERPROFILE%\.claude)
-inline constexpr const char* kHomeEnv = "CUSTOM_EDITOR_CLAUDE_HOME";
+// Claude Code's folder: $ODIN_CLAUDE_HOME (tests) or ~/.claude (%USERPROFILE%\.claude)
+inline constexpr const char* kHomeEnv = "CLAUDE_HOME"; // ODIN_CLAUDE_HOME (or CUSTOM_EDITOR_CLAUDE_HOME)
 fs::path claude_home();
 // <claude home>/projects/<cwd with every non-alphanumeric character as '-'>
 fs::path projects_dir(const fs::path& repo);

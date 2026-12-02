@@ -21,6 +21,8 @@
 		<Border Name="agent.host" Class="chip-cyan" Padding="8,2" Slot.VAlign="Center" Visibility="Collapsed">
 			<Label Name="agent.host.label" FontSize="11" Class="t-cyan">host</Label>
 		</Border>
+		<!-- the session's browser tab (src/browser): a click shows it -->
+		<Button Name="agent.browser.chip" Class="pill" Visibility="Collapsed" Tooltip="This session's browser: its picks, console errors and browser tools go to this session">🌐 browser</Button>
 		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
 		</Border>
@@ -82,6 +84,8 @@
 			<!-- the composer: one rounded card (macOS), the text and its actions inside it -->
 			<Border Class="card" Padding="10,8,10,8" Slot.Padding="14,8,14,12">
 				<VBox Spacing="6">
+					<!-- the session's browser: its page's console errors / failed requests, attached in one click (src/browser) -->
+					<HBox Name="agent.browser.strip" Spacing="6" Visibility="Collapsed"/>
 					<VBox Name="agent.composer" Height="84"/>
 					<HBox Spacing="6">
 						<Button Name="agent.mention" Style="Flat" Tooltip="Mention a file (@path): the list of the workspace's files, the open ones first. Files dropped here are mentioned too; images are attached">@ file</Button>

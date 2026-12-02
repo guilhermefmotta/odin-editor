@@ -1,4 +1,5 @@
 #include "claude/agent_protocol.hpp"
+#include "core/brand.hpp"
 
 #include <ctime>
 
@@ -151,6 +152,7 @@ void Conversation::clear() {
 	edited_.clear();
 	touched_dirs_.clear();
 	title_.clear();
+	prompt_.clear();
 	activity_ = Activity();
 	builds_ = BuildLog();
 	synced_tasks_ = UINT32_MAX;
@@ -186,7 +188,7 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images)
 		for (UserPiece& piece : split_task_notifications(text)) {
 			if (!piece.note) {
 				if (piece.text.empty()) continue;
-				if (title_.empty()) title_ = one_line(piece.text, 80);
+				if (title_.empty()) title_ = one_line(piece.text, 80), prompt_ = piece.text.substr(0, 2000);
 				Block& b = push(Block::Kind::User);
 				b.text = std::move(piece.text);
 				continue;
@@ -204,7 +206,7 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images)
 		}
 		return;
 	}
-	if (title_.empty() && !text.empty()) title_ = one_line(text, 80);
+	if (title_.empty() && !text.empty()) title_ = one_line(text, 80), prompt_ = text.substr(0, 2000);
 	note_slash(text);
 	Block& b = push(Block::Kind::User);
 	b.text = std::move(text);
@@ -1468,7 +1470,7 @@ void set_agent_namer(std::string (*namer)(std::string_view)) { g_agent_namer = n
 
 std::vector<std::string> agent_argv(std::string_view resume_id, std::string_view model, std::string_view permission_mode,
 	std::string_view agents_file, std::string_view agent) {
-	const char* override_cmd = std::getenv(kCommandEnv);
+	const char* override_cmd = brand::env(kCommandEnv);
 	const std::string cmd = override_cmd && *override_cmd ? override_cmd : "claude";
 	std::vector<std::string> args = { "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--include-partial-messages", "--permission-prompt-tool", "stdio" };
@@ -1658,6 +1660,7 @@ bool Conversation::apply(const engine::Event& e) {
 			{ "usage", Json::object({ { "output_tokens", static_cast<double>(e.tokens) } }) } }));
 	case Kind::Notice: add_notice(e.text, e.error); return true;
 	case Kind::Ready:
+	case Kind::Title:
 	case Kind::Exited: return false; // the session's business, not the conversation's
 	}
 	return false;

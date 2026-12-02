@@ -17,6 +17,7 @@
 
 #include <array>
 #include <deque>
+#include <map>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -102,6 +103,9 @@ private:
 	static void on_place_clicked(Rid button, void* user_data);
 	static int on_place_event(Rid row, const REvent* event, void* user_data);
 	static void on_session_clicked(Rid button, void* user_data);
+	// AI SESSIONS: double-click / F2 renames a session in place, a right click opens its menu
+	static int on_session_event(Rid row, const REvent* event, void* user_data);
+	std::map<std::string, Rid> session_rows_; // by session key
 	static void on_touched_file_clicked(Rid button, void* user_data);
 	// the selected row of either tree, and its file on disk
 	const TreeRow* selected() const;

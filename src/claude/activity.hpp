@@ -42,6 +42,13 @@ struct SideTask {
 	double started = 0.0, ended = 0.0, doing_since = 0.0; // clock seconds, 0 unknown
 };
 
+// a cloud / remote background session the CLI reports (system cloud_session_status / cloud_session_delta):
+// shown read-only (the editor does not drive it)
+struct CloudSession {
+	std::string id, title, status, detail;
+	double since = 0.0, updated = 0.0; // clock seconds
+};
+
 // one step of the plan Claude keeps with its task list tools: TodoWrite (the whole list each
 // time) or TaskCreate / TaskUpdate (one task at a time, ids "1", "2"...)
 struct PlanItem {
@@ -78,6 +85,7 @@ public:
 	double phase_since() const { return since_; }
 	double turn_since() const { return turn_since_; }
 	const std::vector<SideTask>& tasks() const { return tasks_; }
+	const std::vector<CloudSession>& cloud() const { return cloud_; }
 	// bumped when the side tasks change (the list is rebuilt), not for elapsed times
 	uint32_t tasks_revision() const { return tasks_revision_; }
 	size_t running() const;
@@ -126,6 +134,8 @@ private:
 	std::string tool_, tool_arg_, tool_id_;
 	double since_ = 0.0, turn_since_ = 0.0;
 	std::vector<SideTask> tasks_;
+	std::vector<CloudSession> cloud_;
+	bool apply_cloud(const Json& line);
 	uint32_t tasks_revision_ = 0;
 	std::string last_turn_;
 	std::vector<PlanItem> plan_;

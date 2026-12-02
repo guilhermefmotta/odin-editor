@@ -1,9 +1,11 @@
 #include "claude/claude_sessions.hpp"
+#include "core/brand.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "core/toast.hpp"
 
 #include "claude/handoff.hpp"
+#include "claude/inline_rename.hpp"
 #include "claude/session_index.hpp"
 #include "claude/session_workspace.hpp"
 
@@ -199,6 +201,14 @@ void ClaudeSessions::init() {
 		});
 	});
 	c.add("session.remove_place", "Session: Remove Place...", "", [this] { app_.commands().run("workspace.remove_folder"); });
+	// its name: the session in front's, edited in its header (F2 / double-click in the lists)
+	c.add("session.rename", "Session: Rename...", "", [this] { rename_focused(); });
+	c.add("session.generate_title", "Session: Generate Title", "", [this] {
+		const claude::AgentView* v = focus_view();
+		const std::string key = v ? v->key() : selected_key_;
+		if (key.empty()) return app_.status("No session: open one first.");
+		regenerate_title(key);
+	});
 	c.add("context.back_to_project", "Back to Project", "", [this] {
 		if (!app_.workspace().back_to_project()) app_.status("No project to go back to: Open Folder (Mod+Shift+K) opens one.");
 	});
@@ -633,7 +643,11 @@ void ClaudeSessions::resume_past(const claude::PastSession& session, bool termin
 	// a remote one keeps the repository it was given (no local look at that host's folders)
 	if (!files::is_remote(fs::path(session.cwd))) r->repo = files::generic(claude::find_repo_root(fs::path(session.cwd)));
 	else if (r->repo.empty()) r->repo = session.cwd;
-	if (r->title.empty()) r->title = session.title;
+	// its name: the first prompt, and the title the picker showed when it is not just made from that
+	if (r->prompt.empty()) r->prompt = !session.prompt.empty() ? session.prompt : session.title;
+	if (!session.prompt.empty() && !session.title.empty() && session.title != r->custom_title && session.title != claude::derive_title(session.prompt))
+		r->auto_title = session.title;
+	claude::refresh_title(*r);
 	if (!session.transcript.empty()) r->transcript = session.transcript;
 	r->updated = std::max(r->updated, session.updated);
 	if (!r->started) r->started = session.updated;
@@ -680,7 +694,7 @@ void ClaudeSessions::attention(const std::string& key) {
 	claude::AgentView* v = view_of(key);
 	if (!r || !v) return;
 	const bool waiting = v->session().state() == claude::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
-	const std::string name = r->title.empty() ? fs::path(r->repo).filename().string() : r->title;
+	const std::string name = claude::shown_title(*r);
 	// a question (AskUserQuestion) or a tool to allow; who asks (a subagent / background agent: itself)
 	bool question = false;
 	std::string asker = v->session().agent();
@@ -693,7 +707,7 @@ void ClaudeSessions::attention(const std::string& key) {
 	const std::string asks = std::format("{} {}", app_.team().who(asker).name, question ? "asks you a question" : "asks for your permission");
 	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
-		waiting ? asks : r->title);
+		waiting ? asks : claude::shown_title(*r));
 	// in the editor: the teammate's mascot says it, unless that session is the one in front
 	if (focus_view() != v) {
 		const team::Teammate& who = app_.team().who(waiting ? asker : v->session().agent());
@@ -754,6 +768,7 @@ void ClaudeSessions::scan_history() {
 				f.repo = repo;
 				f.mtime = m.mtime;
 				f.title = m.title;
+				f.claude_title = !m.custom_title.empty() ? m.custom_title : m.ai_title;
 				found->push_back(std::move(f));
 			}
 		}
@@ -785,10 +800,16 @@ void ClaudeSessions::apply_history(const std::vector<HistoryEntry>& found) {
 		auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == f.id; });
 		if (it != records_.end()) {
 			const int64_t updated = std::max(it->updated, f.mtime);
-			if ((it->title.empty() && !f.title.empty()) || (it->transcript.empty() && !f.transcript.empty()) || (it->cwd.empty() && !f.cwd.empty()) ||
-				updated != it->updated)
+			if ((it->prompt.empty() && !f.title.empty()) || (!f.claude_title.empty() && it->claude_seen != f.claude_title) ||
+				(it->transcript.empty() && !f.transcript.empty()) || (it->cwd.empty() && !f.cwd.empty()) || updated != it->updated)
 				changed = true;
-			if (it->title.empty()) it->title = f.title;
+			if (it->prompt.empty()) it->prompt = f.title;
+			// Claude Code named it (a newer name than the one last read: what the editor did since stays otherwise)
+			if (!f.claude_title.empty() && f.claude_title != it->claude_seen) {
+				it->claude_seen = f.claude_title;
+				if (f.claude_title != it->custom_title) it->auto_title = f.claude_title;
+			}
+			claude::refresh_title(*it);
 			if (it->transcript.empty()) it->transcript = f.transcript;
 			if (it->cwd.empty()) it->cwd = f.cwd;
 			it->updated = updated;
@@ -799,7 +820,9 @@ void ClaudeSessions::apply_history(const std::vector<HistoryEntry>& found) {
 		r.repo = f.repo;
 		r.cwd = f.cwd;
 		r.claude_id = f.id;
-		r.title = f.title;
+		r.prompt = f.title;
+		r.auto_title = r.claude_seen = f.claude_title;
+		claude::refresh_title(r);
 		r.transcript = f.transcript;
 		r.started = r.updated = f.mtime;
 		r.history = true;
@@ -843,7 +866,8 @@ void ClaudeSessions::open_in_terminal(const std::string& key) {
 	std::error_code error;
 	fs::remove(status_file, error);
 	const auto argv = claude::launch_argv(claude::settings_path(dir_), r->claude_id);
-	std::vector<std::string> env = { std::string(claude::kStatusEnv) + "=" + files::generic(status_file) };
+	std::vector<std::string> env;
+	brand::push_env(env, claude::kStatusEnv, files::generic(status_file));
 	for (std::string& e : app_.bridge().claude_env(key)) env.push_back(std::move(e)); // Claude's MCP tools reach this window
 	const Rid terminal = app_.terminal().open("claude · " + cwd.filename().string(), argv, cwd, env);
 	if (terminal == R_INVALID_ID) {
@@ -921,7 +945,7 @@ void ClaudeSessions::apply(SessionRecord& r, const claude::HookPayload& p) {
 }
 
 void ClaudeSessions::notify(const std::string& title, const std::string& body, const fs::path& image) {
-	if (const char* quiet = std::getenv("CUSTOM_EDITOR_NO_NOTIFY"); quiet && *quiet) return; // tests
+	if (const char* quiet = brand::env("NO_NOTIFY"); quiet && *quiet) return; // tests
 	const auto argv = claude::notify_argv(title, body, image);
 	run_async([argv] { Process::run(argv, {}); });
 }
@@ -986,8 +1010,10 @@ void ClaudeSessions::refresh_list() {
 	update_status_bar();
 	update_working(); // the status dots of the explorer's "Claude" group
 	if (list_ == R_INVALID_ID) return;
+	if (claude::InlineRename::shared().active()) return; // a name being edited in a row: after it
 	Rwidget_clear_children(list_);
 	row_bindings_.clear();
+	row_of_.clear();
 	std::vector<SessionRecord*> shown;
 	for (auto& r : records_) {
 		if (in_workspace(r.repo, r.cwd)) shown.push_back(&r);
@@ -1008,11 +1034,9 @@ void ClaudeSessions::refresh_list() {
 						: r->status == Status::Working ? "t-emerald" : r->status == Status::Waiting ? "t-amber" : "t-cyan";
 		const std::string state = open ? (r->status == Status::Working ? "working" : r->status == Status::Waiting ? "needs you" : "open")
 									   : (r->history ? "history" : "saved");
-		const std::string title = r->title.empty() ? (r->claude_id.empty() ? "New session" : "Session " + r->claude_id.substr(0, 8)) : r->title;
-		// where it runs, for monorepos: the folder below the repository
-		std::string where;
-		if (!r->cwd.empty() && r->cwd != r->repo) where = files::relative_to(fs::path(r->cwd), fs::path(r->repo)) + " · ";
-		const std::string detail = std::format("{}{} · {}", where, state, ago(r->updated));
+		const std::string title = claude::shown_title(*r);
+		// under it: "project · branch · state · when"
+		const std::string detail = session_line(r->key, std::format("{} \xC2\xB7 {}", state, ago(r->updated)));
 		// a session on a remote: its host, as a badge (resuming it connects there)
 		std::string badge;
 		if (const std::optional<remote::Split> at = remote::split_path(fs::path(r->cwd.empty() ? r->repo : r->cwd))) {
@@ -1022,7 +1046,7 @@ void ClaudeSessions::refresh_list() {
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Class="{}"><HBox Spacing="8" Slot.Padding="2,2">
 				<Label Class="{}" Slot.VAlign="Center" FontSize="14">●</Label>
-				<VBox Slot.Fill="1"><HBox Spacing="6"><Label FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim">{}</Label></VBox>
+				<VBox Slot.Fill="1"><HBox Spacing="6"><Label Name="session.title" FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim">{}</Label></VBox>
 			</HBox></Button>)",
 			r->key == selected_key_ ? "active" : "", dot_class, xml_escape(title), badge, xml_escape(detail));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
@@ -1030,9 +1054,35 @@ void ClaudeSessions::refresh_list() {
 		Rwidget_add_child(list_, row);
 		row_bindings_.push_back({ this, r->key });
 		Rbutton_set_clicked_callback(row, &ClaudeSessions::on_row_clicked, &row_bindings_.back());
-		const std::string tip = (r->cwd.empty() ? r->repo : r->cwd) + (r->claude_id.empty() ? "" : "\nsession " + r->claude_id) + "\nclick: open";
+		Rwidget_set_event_callback(row, &ClaudeSessions::on_row_event, &row_bindings_.back());
+		row_of_[r->key] = row;
+		const std::string tip = (r->cwd.empty() ? r->repo : r->cwd) + (r->claude_id.empty() ? "" : "\nsession " + r->claude_id) +
+			"\nclick: open · double-click / F2: rename · right click: more";
 		Rwidget_set_tooltip(row, tip.c_str());
 	}
+}
+
+// a row of the list: double-click or F2 renames it in place, a right click opens its menu
+int ClaudeSessions::on_row_event(Rid row, const REvent* event, void* user_data) {
+	auto* b = static_cast<Binding*>(user_data);
+	ClaudeSessions* self = b->self;
+	const std::string key = b->key;
+	const bool rename = (event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT && event->clicks == 2) ||
+		(event->type == R_EVENT_KEY_DOWN && event->key == R_KEY_F2 && event->modifiers == 0);
+	(void)row;
+	auto label = [self, key] {
+		const auto it = self->row_of_.find(key);
+		return it == self->row_of_.end() || !Rwidget_is_valid(it->second) ? R_INVALID_ID : find_widget(it->second, "session.title");
+	};
+	if (rename) {
+		self->rename_inline(key, label);
+		return R_TRUE;
+	}
+	if (event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_RIGHT) {
+		self->session_menu(key, event->x, event->y, [self, key, label] { self->rename_inline(key, label); });
+		return R_TRUE;
+	}
+	return R_FALSE;
 }
 
 void ClaudeSessions::on_row_clicked(Rid, void* user_data) {
@@ -1080,8 +1130,7 @@ void ClaudeSessions::send_paths(std::vector<fs::path> paths) {
 	for (size_t i = 0; i < send_keys_.size(); ++i) {
 		const SessionRecord* r = record(send_keys_[i]);
 		if (!r) continue;
-		std::string title = r->title.empty() ? std::string("New session") : r->title;
-		if (title.size() > 48) title = title.substr(0, 45) + "...";
+		const std::string title = claude::middle_ellipsis(claude::shown_title(*r), 48);
 		const std::string where = fs::path(r->cwd.empty() ? r->repo : r->cwd).filename().string();
 		const std::string text = std::format("{}  ·  {}", where, title);
 		const Rid item = Rmenu_add_item(send_menu_, text.c_str());
@@ -1407,7 +1456,7 @@ std::vector<ClaudeSessions::SessionRow> ClaudeSessions::explorer_sessions(size_t
 		if (rows.size() >= max) break;
 		SessionRow row;
 		row.key = r->key;
-		row.title = r->title.empty() ? (r->claude_id.empty() ? std::string("New session") : "Session " + r->claude_id.substr(0, 8)) : r->title;
+		row.title = claude::shown_title(*r);
 		const fs::path where = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
 		row.folder = where.filename().string();
 		if (const std::optional<remote::Split> at = remote::split_path(where)) row.host = at->target.label(); // a remote session's host
@@ -1537,8 +1586,7 @@ void ClaudeSessions::switch_to_session(const std::string& key, bool start) {
 			context_key_ = key;
 			app_.workspace().open_workspace_file(file);
 			// the header: the session, not its folders
-			std::string title = rec->title.empty() ? fs::path(rec->cwd).filename().string() : rec->title;
-			app_.workspace().set_context_label("\xE2\x9C\xA6 " + claude::middle_ellipsis(title, 48));
+			app_.workspace().set_context_label("\xE2\x9C\xA6 " + claude::middle_ellipsis(claude::shown_title(*rec), 48));
 			open_view(*rec, start);
 		});
 	});
@@ -1653,9 +1701,200 @@ std::string ClaudeSessions::resolve_session(const std::string& key, const fs::pa
 	return context_key_;
 }
 
+// ---------------------------------------------------------------------------
+//  Session names: the user's, else the engine's, else one from the first prompt
+// ---------------------------------------------------------------------------
+
+void ClaudeSessions::rename_session(const std::string& key, const std::string& title) {
+	SessionRecord* r = record(key);
+	if (!r) return;
+	const std::string name = claude::clean_title(title);
+	if (name == r->custom_title) return titles_changed(key);
+	const std::string old = r->custom_title;
+	r->custom_title = name;
+	if (name.empty()) {
+		// back to the automatic title (the engine's, else the first prompt's). Claude Code keeps
+		// the last name it was given (it takes no empty one): the editor no longer shows it.
+		if (r->auto_title == old) r->auto_title.clear();
+		app_.status("Session title: automatic");
+	} else if (claude::AgentView* v = view_of(key); v && v->session().rename(name)) {
+		r->claude_seen = name; // Claude Code has it (its transcript's custom-title): not news when read back
+		app_.status("Session renamed: {}", name);
+	} else {
+		app_.status("Session renamed: {}", name); // kept by the editor (sent to Claude Code when it runs)
+	}
+	claude::refresh_title(*r);
+	save();
+	titles_changed(key);
+}
+
+void ClaudeSessions::regenerate_title(const std::string& key) {
+	SessionRecord* r = record(key);
+	if (!r) return;
+	claude::AgentView* v = view_of(key);
+	if (r->prompt.empty() && v) r->prompt = v->session().conversation().first_prompt();
+	r->custom_title.clear();
+	r->auto_title.clear();
+	// what it is about: its first prompt, and the last one when the work moved on
+	std::string about = r->prompt;
+	if (v) {
+		const std::string last = v->session().last_request();
+		if (!last.empty() && last != r->prompt) about += "\n\n" + last.substr(0, 2000);
+	}
+	const bool asked = v && !about.empty() && v->session().generate_title(about, false);
+	claude::refresh_title(*r);
+	save();
+	titles_changed(key);
+	if (asked) app_.status("Asking {} for a title...", engine::Registry::get().engine(v->session().engine_id()).name());
+	else app_.status("Session title: from its first prompt");
+}
+
+void ClaudeSessions::engine_titled(const std::string& key, const std::string& title, const std::string& source) {
+	SessionRecord* r = record(key);
+	const std::string name = claude::clean_title(title);
+	if (!r || name.empty()) return;
+	if (source == "custom") {
+		// a name Claude Code keeps (given here, or by /rename in another process); one the user took
+		// back here (no name now, the same one as last seen) stays away
+		if (r->custom_title.empty() && name == r->claude_seen) return;
+		r->claude_seen = name;
+		if (name == r->custom_title) return;
+		r->custom_title = name;
+	} else {
+		if (source == "ai" && r->custom_title.empty() && r->engine.empty()) r->claude_seen = name;
+		if (name == r->auto_title) return;
+		r->auto_title = name;
+	}
+	const std::string before = r->title;
+	claude::refresh_title(*r);
+	save();
+	if (r->title != before) titles_changed(key);
+}
+
+std::string ClaudeSessions::session_line(const std::string& key, const std::string& time) const {
+	const SessionRecord* r = nullptr;
+	for (const auto& rec : records_) {
+		if (rec.key == key) r = &rec;
+	}
+	if (!r) return time;
+	const std::string where = r->cwd.empty() ? r->repo : r->cwd;
+	std::string project = fs::path(r->repo.empty() ? where : r->repo).filename().string();
+	// a project of a monorepo: its folder too ("app › web")
+	if (!r->cwd.empty() && !r->repo.empty() && !files::same_path(fs::path(r->cwd), fs::path(r->repo))) {
+		const std::string rel = files::relative_to(fs::path(r->cwd), fs::path(r->repo));
+		if (!rel.empty() && !rel.starts_with("..") && !rel.starts_with("/")) project += " \xE2\x80\xBA " + rel;
+	}
+	// the branch checked out there, read from its .git (kept 20 s: the lists repaint often)
+	std::string branch;
+	if (!where.empty()) {
+		auto& cached = branches_[where];
+		const int64_t now = now_seconds();
+		if (cached.first == 0 || now - cached.first > 20) cached = { now, claude::head_branch(fs::path(where)) };
+		branch = cached.second;
+	}
+	return claude::session_subtitle(project, branch, time);
+}
+
+void ClaudeSessions::rename_inline(const std::string& key, std::function<Rid()> label) {
+	post_ui([this, key, label = std::move(label), alive = std::weak_ptr<bool>(alive_)] {
+		const auto a = alive.lock();
+		const SessionRecord* r = a && *a ? record(key) : nullptr;
+		if (!r) return;
+		const std::string shown = r->title;
+		const bool named = !r->custom_title.empty();
+		claude::InlineRename::shared().begin(label ? label() : R_INVALID_ID, shown, [this, key, shown, named](std::optional<std::string> text) {
+			// unchanged: nothing pinned (an automatic title stays automatic)
+			if (text && (named || claude::clean_title(*text) != shown)) rename_session(key, *text);
+			else titles_changed(key); // the lists waited while the field was open
+		});
+	});
+}
+
+void ClaudeSessions::rename_focused() {
+	if (claude::AgentView* v = focus_view(); v && v->valid()) {
+		v->show();
+		v->begin_rename();
+		return;
+	}
+	const std::string key = selected_key_.empty() ? context_key_ : selected_key_;
+	const SessionRecord* r = record(key);
+	if (!r) return app_.status("No session to rename: open one first.");
+	// no tab to edit it in: a small dialog
+	if (const auto text = prompt_text(app_.window(), "Rename Session", "The session's name (empty: the automatic title)", r->title)) rename_session(key, *text);
+}
+
+void ClaudeSessions::session_menu(const std::string& key, float x, float y, std::function<void()> rename) {
+	menu_key_ = key;
+	menu_rename_ = std::move(rename);
+	if (session_menu_ != R_INVALID_ID) Rwidget_destroy(session_menu_);
+	session_menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto add = [this](const char* text, uintptr_t id) {
+		const Rid item = Rmenu_add_item(session_menu_, text);
+		Rmenu_item_set_clicked_callback(item, &ClaudeSessions::on_session_menu, this);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(id));
+		return item;
+	};
+	add("Open", 1);
+	Rmenu_add_separator(session_menu_);
+	const Rid rename_item = add("Rename\xE2\x80\xA6", 2);
+	Rmenu_item_set_shortcut(rename_item, R_KEY_F2, 0);
+	add("Generate Title", 3);
+	const SessionRecord* r = record(key);
+	if (r && !r->custom_title.empty()) add("Use Automatic Title", 4);
+	Rmenu_open(session_menu_, app_.window(), x, y);
+}
+
+void ClaudeSessions::on_session_menu(Rid item, void* user_data) {
+	auto* self = static_cast<ClaudeSessions*>(user_data);
+	const auto id = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
+	const std::string key = self->menu_key_;
+	auto rename = self->menu_rename_;
+	// after the menu closed (the field must get the keyboard)
+	post_ui([self, id, key, rename] {
+		switch (id) {
+		case 1: self->open_session(key); break;
+		case 2:
+			if (rename) rename();
+			else if (const SessionRecord* r = self->record(key)) {
+				if (const auto text = prompt_text(self->app_.window(), "Rename Session", "The session's name (empty: the automatic title)", r->title))
+					self->rename_session(key, *text);
+			}
+			break;
+		case 3: self->regenerate_title(key); break;
+		case 4: self->rename_session(key, {}); break;
+		default: break;
+		}
+	});
+}
+
+bool ClaudeSessions::tab_menu(Rid page, float x, float y) {
+	for (const auto& v : views_) {
+		if (!v || !v->valid() || v->root() != page) continue;
+		const std::string key = v->key();
+		session_menu(key, x, y, [this, key] {
+			if (claude::AgentView* w = view_of(key)) {
+				w->show();
+				w->begin_rename();
+			}
+		});
+		return true;
+	}
+	return false;
+}
+
+void ClaudeSessions::titles_changed(const std::string& key) {
+	if (claude::AgentView* v = view_of(key)) v->titles_changed();
+	if (key == context_key_ && !key.empty()) {
+		if (const SessionRecord* r = record(key)) app_.workspace().set_context_label("\xE2\x9C\xA6 " + claude::middle_ellipsis(claude::shown_title(*r), 48));
+	}
+	refresh_list();
+	app_.explorer().refresh_session_rows();
+	activity_changed(); // the inbox, the board
+}
+
 std::string ClaudeSessions::session_title(const std::string& key) const {
 	for (const auto& r : records_) {
-		if (r.key == key) return r.title.empty() ? fs::path(r.cwd.empty() ? r.repo : r.cwd).filename().string() : r.title;
+		if (r.key == key) return claude::shown_title(r);
 	}
 	return {};
 }
@@ -1945,7 +2184,8 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 		const SessionRecord* r = record(v->key());
 		Waiting w;
 		w.key = v->key();
-		w.title = r && !r->title.empty() ? r->title : v->session().conversation().title();
+		w.title = r && !r->title.empty() ? r->title : claude::derive_title(v->session().conversation().title());
+		if (w.title.empty()) w.title = "New session";
 		w.agent = v->session().agent();
 		w.folder = files::generic(v->session().cwd());
 		const auto& blocks = v->session().conversation().blocks();
@@ -2018,7 +2258,7 @@ void ClaudeSessions::notify_resumed(const std::string& key) {
 	const SessionRecord* r = record(key);
 	if (!v) return;
 	const team::Teammate& who = app_.team().who(v->session().agent());
-	const std::string name = r && !r->title.empty() ? r->title : r ? fs::path(r->repo).filename().string() : std::string();
+	const std::string name = r ? claude::shown_title(*r) : std::string();
 	const std::string text = std::format("{} resumed after the usage limit", who.name);
 	app_.toast().show_as(app_.team().texture(who.mascot, who.color), Toast::Kind::Info, name.empty() ? text : std::format("{} ({})", text, name), "Open",
 		[this, key] { open_session(key); }, 10.0);
@@ -2043,7 +2283,9 @@ std::string ClaudeSessions::start_background(const fs::path& cwd, const std::str
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
 	fresh.agent = how.agent;
-	fresh.title = how.title;
+	fresh.auto_title = how.title; // the routine's name for it (the user can rename it)
+	fresh.prompt = prompt.substr(0, 2000);
+	claude::refresh_title(fresh);
 	fresh.mode = how.mode.empty() || how.mode == "bypassPermissions" ? std::string("default") : how.mode;
 	if (const std::string& id = engine::Registry::get().engine(engine_for(how.agent, {})).id(); id != "claude") fresh.engine = id;
 	records_.insert(records_.begin(), std::move(fresh));

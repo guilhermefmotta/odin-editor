@@ -12,6 +12,7 @@
 #include "app/editor_bridge.hpp"
 #include "claude/attachments.hpp"
 #include "claude/image_preview.hpp"
+#include "claude/inline_rename.hpp"
 #include "claude/mention_picker.hpp"
 #include "claude/subagent_viewer.hpp"
 #include "claude/skill_sheet.hpp"
@@ -219,7 +220,10 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		update_header();
 		sync_record();
 		update_activity();
+		push_name();
 	};
+	// the engine named it (Claude Code: a rename, its own AI title; an ACP agent: its session's title)
+	session_->on_title = [this](const std::string& title, const std::string& source) { app_.claude().engine_titled(key_, title, source); };
 	session_->on_turn_finished = [this] {
 		if (nudge_pending_) {
 			// the stalled turn stopped: the nudge goes now
@@ -230,6 +234,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 			});
 		}
 		sync_record();
+		ask_title();
 		refresh_changes();
 		if (host_.attention) host_.attention(key_);
 	};
@@ -303,6 +308,16 @@ void AgentView::build() {
 	if (root_ == R_INVALID_ID) return;
 	Rwidget_set_destroy_callback(root_, &AgentView::on_root_destroyed, this);
 	title_ = find_widget(root_, "agent.title");
+	// the session's name: a click edits it in place (Enter keeps it, Esc cancels)
+	if (title_ != R_INVALID_ID) {
+		Rwidget_set_tooltip(title_, "Click to rename this session (F2 in the lists; empty: the automatic title)");
+		Rwidget_set_event_callback(title_, [](Rid, const REvent* event, void* user_data) {
+			if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_LEFT) return R_FALSE;
+			auto* self = static_cast<AgentView*>(user_data);
+			self->begin_rename();
+			return R_TRUE;
+		}, this);
+	}
 	cwd_label_ = find_widget(root_, "agent.cwd");
 	state_ = find_widget(root_, "agent.state");
 	state_box_ = find_widget(root_, "agent.state.box");
@@ -738,7 +753,7 @@ void AgentView::accept_files(const std::vector<fs::path>& paths) {
 				app_.toast().show(Toast::Kind::Error, "Cannot send " + path.filename().string() + " to " + at->target.label());
 				continue;
 			}
-			const std::string dir = "/tmp/custom-editor-uploads/" + key_;
+			const std::string dir = "/tmp/odin-uploads/" + key_;
 			const std::string dest = dir + "/" + path.filename().string();
 			std::weak_ptr<bool> alive = alive_;
 			host->mkdir(dir, true, [this, alive, host, dest, data = std::move(data), name = path.filename().string()](remote::Result<bool>) mutable {
@@ -786,6 +801,18 @@ void AgentView::add_attachment(ImageAttachment image) {
 	attachments_.push_back(std::move(image));
 }
 
+void AgentView::attach_context(const std::string& label, const std::string& markdown, const std::string& png) {
+	ImageAttachment a;
+	a.name = label;
+	a.context = markdown;
+	if (!png.empty()) {
+		a.media_type = "image/png";
+		a.data = png;
+	}
+	add_attachment(std::move(a));
+	show_attachments();
+}
+
 void AgentView::open_image(const BlockImageRef& image) {
 	if (!preview_) {
 		const Rid find = app_.widget("findwidget");
@@ -806,13 +833,14 @@ void AgentView::show_attachments() {
 		const ImageAttachment& image = attachments_[i];
 		const BlockImageRef ref = i < attachment_refs_.size() ? attachment_refs_[i] : nullptr;
 		const double kb = static_cast<double>(image.data.size()) / 1024.0;
-		const std::string size = kb >= 1024.0 ? std::format("{:.1f} MB", kb / 1024.0) : std::format("{:.0f} KB", kb);
+		std::string size = kb >= 1024.0 ? std::format("{:.1f} MB", kb / 1024.0) : std::format("{:.0f} KB", kb);
+		if (!image.context.empty()) size = image.data.empty() ? "context" : "element \xC2\xB7 " + size;
 		const std::string dims = image.width > 0 ? std::format(" \xC2\xB7 {}\xC3\x97{}", image.width, image.height) : std::string();
 		// the picture (a click shows it whole), its name and size, × removes it
 		int w = image.width, h = image.height;
 		bool failed = false;
 		std::weak_ptr<bool> alive = alive_;
-		const Rid texture = Thumbnails::get().texture(ref, [this, alive] {
+		const Rid texture = image.data.empty() ? R_INVALID_ID : Thumbnails::get().texture(ref, [this, alive] {
 			if (const auto a = alive.lock(); a && *a) show_attachments();
 		}, &w, &h, &failed);
 		const float tw = thumbnail_width(w, h, kThumb);
@@ -829,7 +857,8 @@ void AgentView::show_attachments() {
 			</Border>)xml",
 			tw, kThumb,
 			texture != R_INVALID_ID ? std::string(R"(<Image Name="img" Slot.HAlign="Fill" Slot.VAlign="Fill"/>)")
-									: std::string(R"(<Label Class="t-violet" FontSize="11" Slot.HAlign="Center" Slot.VAlign="Center">IMG</Label>)"),
+									: std::string(image.data.empty() ? R"(<Label Class="t-red" FontSize="13" Slot.HAlign="Center" Slot.VAlign="Center">⚠</Label>)"
+																	  : R"(<Label Class="t-violet" FontSize="11" Slot.HAlign="Center" Slot.VAlign="Center">IMG</Label>)"),
 			escape_xml_text(shorten(image.name, 40)), size, dims);
 		const Rid chip = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (chip == R_INVALID_ID) continue;
@@ -911,7 +940,7 @@ void AgentView::ask(size_t block) {
 		return;
 	}
 	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
-	const std::string who = r && !r->title.empty() ? r->title : session_->cwd().filename().string();
+	const std::string who = r ? shown_title(*r) : std::string("New session");
 	const std::string request = c.blocks()[block].request_id;
 	std::weak_ptr<bool> alive = alive_;
 	questions_->open(std::move(list), who, [this, alive, block, request](bool answered, std::vector<std::pair<std::string, std::string>> answers) {
@@ -1030,6 +1059,13 @@ void AgentView::send() {
 	const char* raw = Rtext_editor_get_text(composer_);
 	const std::string text = trim(raw ? raw : "");
 	if (text.empty() && attachments_.empty()) return;
+	// the context blocks (src/browser) go after the text; only real pictures go as images
+	std::string message = text;
+	std::vector<ImageAttachment> images;
+	for (const ImageAttachment& a : attachments_) {
+		if (!a.context.empty()) message += (message.empty() ? "" : "\n\n") + a.context;
+		if (!a.data.empty()) images.push_back(a);
+	}
 	if (transcript_part_) {
 		// the whole transcript is a moment away: the resumed turn goes after all of it
 		app_.status("Loading the session's earlier messages: send again in a moment.");
@@ -1041,7 +1077,7 @@ void AgentView::send() {
 	}
 	// the user takes over from a pause: no resume by itself after this
 	if (pause_) cancel_auto_resume(true);
-	if (!session_->send(text, attachments_)) return;
+	if (!session_->send(message, images)) return;
 	attachments_.clear();
 	attachment_refs_.clear();
 	show_attachments();
@@ -1095,22 +1131,14 @@ void AgentView::set_agent_status(std::string text, std::string state) {
 void AgentView::update_header() {
 	if (!valid()) return;
 	const SessionRecord* r = host_.record(key_);
-	std::string title = r && !r->title.empty() ? r->title : session_->conversation().title();
-	if (const std::string folder = folder_title(session_->cwd(), workspace_root_paths()); !folder.empty())
-		title = title.empty() ? folder : folder + "  \xE2\x80\x94  " + title; // "checkout — first prompt"
-	set_text(title_, title.empty() ? std::string("New session") : shorten(title, 72));
+	// its name (click: rename); where it runs is the line under it: "project · branch · id"
+	std::string title = r ? r->title : std::string();
+	if (title.empty()) title = derive_title(session_->conversation().first_prompt());
+	if (!(InlineRename::shared().active() && InlineRename::shared().target() == title_))
+		set_text(title_, title.empty() ? std::string("New session") : shorten(title, 72));
 	const fs::path cwd = session_->cwd();
-	std::string where = files::generic(cwd);
-	if (r) {
-		const fs::path root(r->repo);
-		where = root.filename().string();
-		if (!files::same_path(cwd, root)) {
-			const std::string rel = files::relative_to(cwd, root);
-			if (!rel.empty() && !rel.starts_with("..") && !rel.starts_with("/")) where += " › " + rel;
-		}
-	}
 	const std::string id = session_->session_id();
-	std::string line = id.empty() ? where : std::format("{}  ·  {}", where, id.substr(0, 8));
+	std::string line = r ? app_.claude().session_line(key_, id.empty() ? std::string() : id.substr(0, 8)) : files::generic(cwd);
 	if (!agent_status_.empty()) {
 		const char* mark = agent_state_ == "error" ? "\xE2\x9C\x95" : agent_state_ == "done" ? "\xE2\x9C\x93" : agent_state_ == "waiting" ? "\xE2\x97\x86" : "\xE2\x97\x8F";
 		line += std::format("  ·  {} {}", mark, shorten(agent_status_, 60));
@@ -1153,7 +1181,14 @@ void AgentView::sync_record() {
 	if (!r) return;
 	const std::string id = session_->session_id();
 	if (!id.empty()) r->claude_id = id;
-	if (r->title.empty()) r->title = session_->conversation().title();
+	if (r->prompt.empty() && !session_->conversation().first_prompt().empty()) {
+		r->prompt = session_->conversation().first_prompt();
+		const std::string before = r->title;
+		refresh_title(*r);
+		if (r->title != before) post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a = alive.lock(); a && *a) app_.claude().titles_changed(key_);
+		});
+	}
 	r->model = session_->model();
 	r->mode = session_->permission_mode();
 	switch (session_->state()) {
@@ -2033,21 +2068,53 @@ std::pair<int, int> AgentView::reviewed_of(size_t group) const {
 	return { reviewed, total };
 }
 
-// the tab's name: the branch of the place it runs in; else the folder (not a workspace root) or the prompt
+// the tab's name: the session's title (the user's, the engine's, its first prompt's); where it runs
+// is in its header
 std::string AgentView::tab_title() const {
-	for (const ChangeGroup& g : groups_) {
-		if (g.own && !g.root.empty()) return place_label(g.branch, g.head, g.repo, g.worktree, g.base_label, 28).title;
-	}
 	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
-	std::string title = folder_title(session_->cwd(), workspace_root_paths());
-	if (title.empty()) title = r && !r->title.empty() ? r->title : session_->conversation().title();
-	if (title.empty()) title = "Claude";
+	std::string title = r ? r->title : std::string();
+	if (title.empty()) title = derive_title(session_->conversation().first_prompt());
+	if (title.empty()) title = "New session";
 	if (title.size() > 28) {
 		size_t cut = 26;
 		while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
 		title = title.substr(0, cut) + "…";
 	}
 	return title;
+}
+
+void AgentView::titles_changed() {
+	update_header();
+	update_tab_title();
+}
+
+void AgentView::begin_rename() {
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	if (!r || title_ == R_INVALID_ID) return;
+	const std::string key = key_;
+	const Rid title = title_;
+	app_.claude().rename_inline(key, [title] { return title; });
+}
+
+// Claude Code's own title, once, after the first turn: generate_session_title with persist (it
+// answers with the title it made itself already, at no cost, or makes it now and keeps it with the
+// session: an "ai-title" line). Never waited for: the title comes as an event. A name the user
+// gave, or one the engine sent already, needs none.
+void AgentView::ask_title() {
+	if (title_asked_) return;
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	if (!r || !r->custom_title.empty() || !r->auto_title.empty()) return;
+	const std::string& prompt = session_->conversation().first_prompt();
+	if (prompt.empty()) return;
+	title_asked_ = session_->generate_title(prompt, true);
+}
+
+// a name given while Claude Code was not running: it gets it once it runs (rename_session)
+void AgentView::push_name() {
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	if (!r || r->custom_title.empty() || r->custom_title == r->claude_seen || name_pushed_ == r->custom_title) return;
+	if (session_->state() != AgentSession::State::Idle || session_->session_id().empty()) return;
+	if (session_->rename(r->custom_title)) name_pushed_ = r->custom_title;
 }
 
 void AgentView::update_tab_title() {
@@ -2726,7 +2793,7 @@ int line_count(std::string_view text) {
 }
 
 fs::path ai_temp_file(const std::string& key, const std::string& path) {
-	const fs::path dir = fs::temp_directory_path() / "custom_editor_ai";
+	const fs::path dir = fs::temp_directory_path() / "odin_ai";
 	std::error_code error;
 	fs::create_directories(dir, error);
 	return dir / std::format("{:016x}.before", std::hash<std::string>{}(key + "\n" + path));

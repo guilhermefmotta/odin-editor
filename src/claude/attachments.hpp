@@ -22,6 +22,9 @@ struct ImageAttachment {
 	std::string media_type; // image/png, image/jpeg, image/gif, image/webp
 	std::string data;       // the file's bytes
 	int width = 0, height = 0; // 0 when not known
+	// markdown sent with the next message's text (an element picked in the browser, its console
+	// errors): the chip shows `name`; `data` may be empty then (no picture)
+	std::string context;
 };
 
 // what the API takes per image

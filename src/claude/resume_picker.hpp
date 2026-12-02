@@ -30,7 +30,8 @@ namespace claude {
 
 struct PastSession {
 	std::string id;         // Claude Code's session id (the transcript's name)
-	std::string title;      // the first prompt
+	std::string title;      // its name: Claude Code's custom / AI title, else one from its first prompt
+	std::string prompt;     // the first prompt
 	std::string cwd;        // where it ran ('/' separators)
 	std::string transcript; // the .jsonl
 	int64_t updated = 0;    // the transcript's last write, seconds since the epoch
