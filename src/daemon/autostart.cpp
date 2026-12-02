@@ -1,4 +1,5 @@
 #include "daemon/autostart.hpp"
+#include "core/brand.hpp"
 
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -27,7 +28,7 @@ std::string xml(std::string_view s) {
 }
 
 std::string override_dir() {
-	const char* d = std::getenv(kDirEnv);
+	const char* d = brand::env(kDirEnv);
 	return d ? std::string(d) : std::string();
 }
 
@@ -80,7 +81,7 @@ std::string launch_agent_plist(const std::string& exe, const std::string& log) {
 std::string systemd_unit(const std::string& exe) {
 	std::string quoted = exe.find(' ') != std::string::npos ? "\"" + exe + "\"" : exe;
 	return std::format(R"([Unit]
-Description=Custom Editor routines (teammates that run by themselves)
+Description=Odin routines (teammates that run by themselves)
 
 [Service]
 ExecStart={} --daemon
@@ -99,23 +100,83 @@ std::vector<std::string> schtasks_create(const std::string& exe) {
 
 bool dry_run() { return !override_dir().empty(); }
 
-fs::path file_path() {
-	const std::string o = override_dir();
+namespace {
+fs::path file_in(const std::string& o, const char* label, const char* unit, const char* task_record) {
+	(void)label;
+	(void)unit;
+	(void)task_record;
 #if defined(__APPLE__)
 	const fs::path base = o.empty() ? files::home() / "Library" / "LaunchAgents" : fs::path(o);
-	return base / (std::string(kLabel) + ".plist");
+	return base / (std::string(label) + ".plist");
 #elif defined(_WIN32)
 	// the task lives in the Task Scheduler; this file only records it (and is the test's output)
 	const fs::path base = o.empty() ? files::config_dir() / "daemon" : fs::path(o);
-	return base / "autostart-task.txt";
+	return base / task_record;
 #else
 	fs::path base;
 	if (!o.empty()) base = o;
 	else if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) base = fs::path(x) / "systemd" / "user";
 	else base = files::home() / ".config" / "systemd" / "user";
-	return base / kUnit;
+	return base / unit;
 #endif
 }
+
+#ifdef _WIN32
+// the links the notifications open, to this program: odin://inbox/<id>, and customeditor://
+// (the notifications of before the rename)
+void register_url_schemes(const std::string& exe) {
+	for (const char* scheme : { brand::kUrlScheme, brand::kLegacyUrlScheme }) {
+		const std::string key = std::string("HKCU\\Software\\Classes\\") + scheme;
+		Process::run({ "reg", "add", key, "/ve", "/d", std::string("URL:") + brand::kName, "/f" }, {});
+		Process::run({ "reg", "add", key, "/v", "URL Protocol", "/d", "", "/f" }, {});
+		Process::run({ "reg", "add", key + "\\shell\\open\\command", "/ve", "/d", std::format("\"{}\" \"%1\"", exe), "/f" }, {});
+	}
+}
+#endif
+} // namespace
+
+fs::path legacy_file_path() { return file_in(override_dir(), kLegacyLabel, kLegacyUnit, "autostart-task-custom-editor.txt"); }
+
+void remove_legacy() {
+	std::error_code ec;
+	const fs::path file = legacy_file_path();
+#if defined(__APPLE__)
+	if (!fs::exists(file, ec)) return;
+	if (!dry_run()) Process::run({ "launchctl", "bootout", gui_domain() + "/" + kLegacyLabel }, {});
+	fs::remove(file, ec);
+#elif defined(_WIN32)
+	if (!dry_run()) {
+		const ProcessResult q = Process::run({ "schtasks", "/Query", "/TN", kLegacyTaskName }, {});
+		if (q.started && q.exit_code == 0) {
+			Process::run({ "schtasks", "/End", "/TN", kLegacyTaskName }, {});
+			Process::run({ "schtasks", "/Delete", "/TN", kLegacyTaskName, "/F" }, {});
+		}
+	}
+	fs::remove(file, ec);
+#else
+	if (!fs::exists(file, ec)) return;
+	if (!dry_run()) Process::run({ "systemctl", "--user", "disable", "--now", kLegacyUnit }, {});
+	fs::remove(file, ec);
+	if (!dry_run()) Process::run({ "systemctl", "--user", "daemon-reload" }, {});
+#endif
+}
+
+bool migrate_legacy(const std::string& exe, std::string& error) {
+	std::error_code ec;
+	bool legacy = fs::exists(legacy_file_path(), ec);
+#ifdef _WIN32
+	if (!legacy && !dry_run()) {
+		const ProcessResult q = Process::run({ "schtasks", "/Query", "/TN", kLegacyTaskName }, {});
+		legacy = q.started && q.exit_code == 0;
+	}
+#endif
+	if (!legacy) return false;
+	const bool ok = fs::exists(file_path(), ec) || install(exe, error);
+	if (ok) remove_legacy();
+	return ok;
+}
+
+fs::path file_path() { return file_in(override_dir(), kLabel, kUnit, "autostart-task.txt"); }
 
 bool install(const std::string& exe, std::string& error) {
 	const fs::path file = file_path();
@@ -135,6 +196,7 @@ bool install(const std::string& exe, std::string& error) {
 		error = run_error(r, "launchctl bootstrap");
 		return false;
 	}
+	remove_legacy(); // the LaunchAgent of before the rename
 	return true;
 #elif defined(_WIN32)
 	std::string text;
@@ -146,11 +208,9 @@ bool install(const std::string& exe, std::string& error) {
 		error = run_error(r, "schtasks /Create");
 		return false;
 	}
-	// the link the notifications open: customeditor://inbox/<id> -> the editor on that item
-	const std::string key = "HKCU\\Software\\Classes\\customeditor";
-	Process::run({ "reg", "add", key, "/ve", "/d", "URL:Custom Editor", "/f" }, {});
-	Process::run({ "reg", "add", key, "/v", "URL Protocol", "/d", "", "/f" }, {});
-	Process::run({ "reg", "add", key + "\\shell\\open\\command", "/ve", "/d", std::format("\"{}\" \"%1\"", exe), "/f" }, {});
+	// the link the notifications open: odin://inbox/<id> -> the editor on that item
+	register_url_schemes(exe);
+	remove_legacy(); // the task of before the rename
 	r = Process::run({ "schtasks", "/Run", "/TN", kTaskName }, {});
 	if (!r.started || r.exit_code != 0) {
 		error = run_error(r, "schtasks /Run");
@@ -169,6 +229,7 @@ bool install(const std::string& exe, std::string& error) {
 		error = run_error(r, "systemctl --user enable");
 		return false;
 	}
+	remove_legacy(); // the unit of before the rename
 	return true;
 #endif
 }
@@ -176,6 +237,7 @@ bool install(const std::string& exe, std::string& error) {
 bool uninstall(std::string& error) {
 	const fs::path file = file_path();
 	std::error_code ec;
+	remove_legacy();
 #if defined(__APPLE__)
 	if (!dry_run()) Process::run({ "launchctl", "bootout", gui_domain() + "/" + kLabel }, {});
 	fs::remove(file, ec);
@@ -183,7 +245,8 @@ bool uninstall(std::string& error) {
 	if (!dry_run()) {
 		Process::run({ "schtasks", "/End", "/TN", kTaskName }, {});
 		const ProcessResult r = Process::run({ "schtasks", "/Delete", "/TN", kTaskName, "/F" }, {});
-		Process::run({ "reg", "delete", "HKCU\\Software\\Classes\\customeditor", "/f" }, {});
+		Process::run({ "reg", "delete", std::string("HKCU\\Software\\Classes\\") + brand::kUrlScheme, "/f" }, {});
+		Process::run({ "reg", "delete", std::string("HKCU\\Software\\Classes\\") + brand::kLegacyUrlScheme, "/f" }, {});
 		if (r.started && r.exit_code != 0 && r.err.find("cannot find") == std::string::npos && r.err.find("does not exist") == std::string::npos) {
 			error = run_error(r, "schtasks /Delete");
 			fs::remove(file, ec);

@@ -102,7 +102,7 @@ def exec_in(state, argv):
     full["FAKE_CONTAINER"] = c["name"]
     if user:
         full["USER"] = user
-    for k in ("CUSTOM_EDITOR_IPC", "CUSTOM_EDITOR_SESSION"):
+    for k in ("ODIN_IPC", "ODIN_SESSION", "CUSTOM_EDITOR_IPC", "CUSTOM_EDITOR_SESSION"):
         full.pop(k, None)
     os.chdir(workdir if workdir and os.path.isdir(workdir) else home)
     if not command:

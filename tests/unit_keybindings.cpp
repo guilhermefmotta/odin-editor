@@ -199,7 +199,7 @@ void test_category() {
 } // namespace
 
 int main() {
-	std::filesystem::path dir = std::filesystem::temp_directory_path() / "custom_editor_keybindings_tests";
+	std::filesystem::path dir = std::filesystem::temp_directory_path() / "odin_keybindings_tests";
 	std::error_code error;
 	std::filesystem::remove_all(dir, error);
 	std::filesystem::create_directories(dir, error);

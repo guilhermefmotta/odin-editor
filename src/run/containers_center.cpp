@@ -1360,7 +1360,7 @@ void ContainersCenter::on_button(Rid button, void* user_data) {
 					const auto a = alive.lock();
 					if (!a || !*a) return;
 					std::error_code error;
-					const fs::path dir = fs::temp_directory_path(error) / "custom_editor-inspect";
+					const fs::path dir = fs::temp_directory_path(error) / "odin-inspect";
 					fs::create_directories(dir, error);
 					std::string file_name = name;
 					for (char& ch : file_name) {

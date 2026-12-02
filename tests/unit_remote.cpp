@@ -654,7 +654,7 @@ void test_connection(const fs::path& dir) {
 		return;
 	}
 	CHECK(installs == 1); // installed on first use
-	CHECK(fs::exists(remote_home / ".custom-editor-server" / version() / "custom_editor"));
+	CHECK(fs::exists(remote_home / ".odin-server" / version() / "odin-server"));
 	{
 		std::lock_guard lock(m);
 		CHECK(std::find(states.begin(), states.end(), Connection::State::Installing) != states.end());
@@ -805,14 +805,14 @@ void test_connection(const fs::path& dir) {
 	ConnectOptions none = local_transport(dir / "empty-home", binary);
 	fs::create_directories(dir / "empty-home");
 	none.find_binary = [](const std::string&, std::vector<std::string>& looked) {
-		looked.push_back("/opt/acme/dist/remote/linux-x86_64/custom_editor");
+		looked.push_back("/opt/acme/dist/remote/linux-x86_64/odin-server");
 		return fs::path();
 	};
 	auto missing = Connection::create(*Target::parse("acme-dev"), none);
 	missing->connect();
 	CHECK(wait_until([&] { return missing->state() == Connection::State::Error; }, 20000ms));
 	CHECK(missing->detail().find("No server binary") != std::string::npos);
-	CHECK(missing->detail().find("/opt/acme/dist/remote/linux-x86_64/custom_editor") != std::string::npos);
+	CHECK(missing->detail().find("/opt/acme/dist/remote/linux-x86_64/odin-server") != std::string::npos);
 	CHECK(missing->detail().find("package_remote_server.sh") != std::string::npos);
 
 	// a transport that cannot start, a host that never answers

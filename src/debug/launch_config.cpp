@@ -120,7 +120,8 @@ bool in_path(const std::string& program) {
 DebugConfigs DebugConfigs::load(const fs::path& workspace, const fs::path& user_toml) {
 	DebugConfigs configs;
 	if (!workspace.empty()) {
-		load_file(workspace / ".custom_editor" / "launch.toml", configs);
+		load_file(workspace / ".odin" / "launch.toml", configs);
+		load_file(workspace / ".custom_editor" / "launch.toml", configs); // its folder before the rename
 		load_file(workspace / "editor.toml", configs);
 	}
 	load_file(user_toml, configs);

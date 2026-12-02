@@ -44,7 +44,7 @@ struct Options {
 	std::string mode;          // wanted mode / agent id ("" the agent's default; "a|b" the first one offered)
 	Json mcp_servers = Json::array(); // ACP McpServer[]: {name, command, args, env: [{name, value}]}
 	bool client_fs = false;    // offer fs/read_text_file and fs/write_text_file
-	std::string client_name = "custom-editor", client_version = "1";
+	std::string client_name = "odin", client_version = "1";
 };
 
 // The line-diff hunks of an edit, in Claude's structuredPatch shape ({oldStart, oldLines,

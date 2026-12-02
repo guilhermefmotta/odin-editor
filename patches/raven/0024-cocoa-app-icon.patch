@@ -1,0 +1,38 @@
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -753,6 +753,27 @@
+     [rep release];
+     [[tray->item button] setImage:image];
+     rvn_cocoa_tray_apply_title(tray);
++    [image release];
++}
++
++/* The icon of a window: on macOS the application's, in the Dock and the app switcher. A program
++ * started outside a .app bundle has none of its own (the generic one): this one then. A bundle
++ * keeps its .icns (the Finder, Launchpad and the Dock show the same). */
++static void rvn_cocoa_window_set_icon(rvn_pwindow_t* window, const uint8_t* rgba, int width, int height) {
++    NSBitmapImageRep* rep;
++    NSImage* image;
++    (void)window;
++    if (!rgba || width <= 0 || height <= 0) return;
++    if ([[[NSBundle mainBundle] bundlePath] hasSuffix:@".app"]) return;
++    rep = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:width pixelsHigh:height
++        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
++        bitmapFormat:NSBitmapFormatAlphaNonpremultiplied bytesPerRow:width * 4 bitsPerPixel:32];
++    if (!rep) return;
++    memcpy([rep bitmapData], rgba, (size_t)width * (size_t)height * 4);
++    image = [[NSImage alloc] initWithSize:NSMakeSize(width, height)];
++    [image addRepresentation:rep];
++    [rep release];
++    [NSApp setApplicationIconImage:image];
+     [image release];
+ }
+ 
+@@ -1636,6 +1657,7 @@
+         .window_set_menu_bar = rvn_cocoa_window_set_menu_bar,
+         .window_set_progress = rvn_cocoa_window_set_progress,
+         .window_request_attention = rvn_cocoa_window_request_attention,
++        .window_set_icon = rvn_cocoa_window_set_icon,
+         .app_set_badge = rvn_cocoa_app_set_badge, .app_set_icon_menu = rvn_cocoa_app_set_icon_menu,
+         .tray_create = rvn_cocoa_tray_create, .tray_destroy = rvn_cocoa_tray_destroy,
+         .tray_set_icon = rvn_cocoa_tray_set_icon, .tray_set_tooltip = rvn_cocoa_tray_set_tooltip,

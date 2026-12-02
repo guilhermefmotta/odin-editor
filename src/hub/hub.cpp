@@ -1,4 +1,5 @@
 #include "hub/hub.hpp"
+#include "core/brand.hpp"
 #include "claude/skill_use.hpp"
 
 #include "app/editor_app.hpp"
@@ -684,7 +685,7 @@ void Hub::start_draft(std::string text, std::string origin) {
 
 void Hub::improve_draft() {
 	if (improving_) return;
-	const char* stand_in = std::getenv("CUSTOM_EDITOR_CLAUDE_CMD");
+	const char* stand_in = brand::env("CLAUDE_CMD");
 	if ((stand_in && *stand_in) || Process::which("claude").empty()) {
 		set_status("Claude Code is not on the PATH: the template stays.");
 		return;
@@ -1042,7 +1043,7 @@ void Hub::export_pack(bool into_project) {
 	desc.parent = app_.window();
 	desc.title = "Save the pack";
 	desc.file_name = name.c_str();
-	static const RFileFilter filter{ "Custom Editor pack", "*.cedpack" };
+	static const RFileFilter filter{ "Odin pack", "*.cedpack" };
 	desc.filters = &filter;
 	desc.filter_count = 1;
 	const char* chosen = test_export_path_.empty() ? Rfile_dialog_save(&desc) : test_export_path_.c_str();
@@ -1060,7 +1061,7 @@ void Hub::import_from_file() {
 	RFileDialogDesc desc{};
 	desc.parent = app_.window();
 	desc.title = "Import a pack";
-	static const RFileFilter filter{ "Custom Editor pack", "*.cedpack;*.json" };
+	static const RFileFilter filter{ "Odin pack", "*.cedpack;*.json" };
 	desc.filters = &filter;
 	desc.filter_count = 1;
 	const char* chosen = Rfile_dialog_open(&desc);
@@ -1341,11 +1342,11 @@ void Hub::fill_kiro() {
 			 app_.commands().run("ai.new.kiro");
 		 } },
 		{ published.empty() ? "Publish team to Kiro" : "Update team in Kiro",
-			"Your teammates (Maestro and the others) as Kiro agents: custom-editor-*.json in ~/.kiro/agents (only those files)",
+			"Your teammates (Maestro and the others) as Kiro agents: odin-*.json in ~/.kiro/agents (only those files)",
 			[this] { publish_kiro_team(true); } },
 	};
 	if (!published.empty())
-		global_actions_.push_back({ "Remove team from Kiro", "Deletes the editor's custom-editor-*.json from ~/.kiro/agents (nothing else)", [this] { publish_kiro_team(false); } });
+		global_actions_.push_back({ "Remove team from Kiro", "Deletes the editor's odin-*.json (and custom-editor-*.json of before the rename) from ~/.kiro/agents (nothing else)", [this] { publish_kiro_team(false); } });
 	if (list_->selected() < 0) {
 		for (size_t r = 0; r < shown_.size(); ++r)
 			if (shown_[r] != kHeader) {
@@ -1433,7 +1434,7 @@ void Hub::publish_kiro_team(bool publish) {
 		int removed = 0;
 		for (const auto& entry : fs::directory_iterator(dir, ec)) {
 			const std::string name = entry.path().filename().string();
-			if (name.starts_with(engine::kiro::kAgentPrefix) && name.ends_with(".json") && fs::remove(entry.path(), ec)) ++removed;
+			if (engine::kiro::own_agent_file(name) && fs::remove(entry.path(), ec)) ++removed;
 		}
 		app_.toast().show(Toast::Kind::Info, std::format("Removed {} of the editor's agents from {}", removed, files::generic(dir)), {}, {}, 4.0);
 		if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
@@ -1444,7 +1445,7 @@ void Hub::publish_kiro_team(bool publish) {
 		if (t.enabled && (t.scope == team::Scope::BuiltIn || t.scope == team::Scope::Personal)) own.push_back(&t);
 	}
 	if (!ask("Publish the team to Kiro",
-			std::format("Write {} agent file{} (custom-editor-*.json) into {}?\n\nOnly those files are written; your own Kiro agents are not touched.",
+			std::format("Write {} agent file{} (odin-*.json) into {}?\n\nOnly those files are written; your own Kiro agents are not touched.",
 				own.size(), own.size() == 1 ? "" : "s", files::generic(dir))))
 		return;
 	fs::create_directories(dir, ec);
@@ -1455,10 +1456,13 @@ void Hub::publish_kiro_team(bool publish) {
 		std::string prompt = team::full_prompt(*t, team.notes_file(*t), team.notes(*t));
 		if (t->orchestrator) prompt += engine::kiro::maestro_kiro_section(team.members(), user_agents);
 		const Json j = engine::kiro::agent_json(*t, prompt);
-		if (files::write(dir / engine::kiro::agent_file_name(t->id), claude::pretty_json(j))) ++written;
+		if (files::write(dir / engine::kiro::agent_file_name(t->id), claude::pretty_json(j))) {
+			++written;
+			fs::remove(dir / engine::kiro::legacy_agent_file_name(t->id), ec); // its file of before the rename
+		}
 	}
 	app_.toast().show(Toast::Kind::Info,
-		std::format("{} teammate{} published to Kiro ({}); a Kiro session as Maestro uses custom-editor-maestro", written, written == 1 ? "" : "s", files::generic(dir)), {}, {}, 6.0);
+		std::format("{} teammate{} published to Kiro ({}); a Kiro session as Maestro uses odin-maestro", written, written == 1 ? "" : "s", files::generic(dir)), {}, {}, 6.0);
 	if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
 }
 

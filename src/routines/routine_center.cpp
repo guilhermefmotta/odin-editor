@@ -108,6 +108,12 @@ void RoutineCenter::init() {
 	load();
 	// a routine is on and nothing runs it in the background: the service, started now
 	ensure_service();
+	// the service as Custom Editor installed it to start with the session (before the rename to
+	// Odin): installed again under the new names, the old one stopped and removed
+	run_async_slow([exe = files::generic(files::executable_path())] {
+		std::string error;
+		autostart::migrate_legacy(exe, error);
+	});
 	signal_id_ = signals::subscribe([this](const signals::Signal& s) { on_signal(s); });
 	// another workspace: its projects' routines
 	app_.workspace().on_changed([this, alive = std::weak_ptr<bool>(alive_)](bool) {
@@ -160,6 +166,19 @@ void RoutineCenter::on_daemon_event(const std::string& what) {
 		load_state();
 		if (modal_ && modal_->visible()) fill_list();
 	}
+	runs_changed();
+}
+
+std::vector<std::pair<std::string, std::string>> RoutineCenter::running_runs() const {
+	std::vector<std::pair<std::string, std::string>> out;
+	for (const auto& [key, session] : running_) {
+		std::string name = key;
+		for (const routines::Routine& r : routines_) {
+			if (r.key() == key) name = r.name;
+		}
+		out.emplace_back(name, session);
+	}
+	return out;
 }
 
 void RoutineCenter::remember_repo(const std::string& dir) {
@@ -274,7 +293,7 @@ void RoutineCenter::ensure_service() {
 			// inherited, not the editor's IPC (it would talk to this editor as if it were its session)
 			std::error_code ec;
 			fs::create_directories(daemon::log_file().parent_path(), ec);
-			pid = Process::spawn_detached({ files::generic(exe), "--daemon" }, files::home(), daemon::log_file(), { ipc::kEndpointEnv, ipc::kSessionEnv });
+			pid = Process::spawn_detached({ files::generic(exe), "--daemon" }, files::home(), daemon::log_file(), ipc::session_env_names());
 			// a moment for it to answer (another editor may have started one first: the lock lets one live)
 			for (int i = 0; i < 40 && pid != 0 && !runs; ++i) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -558,6 +577,7 @@ void RoutineCenter::start(Pending p) {
 	}
 	running_[key] = session;
 	set_result(key, note.empty() ? std::string("running") : "running (" + note + ")", session);
+	runs_changed();
 }
 
 void RoutineCenter::pump() {
@@ -577,6 +597,7 @@ void RoutineCenter::finished(const std::string& routine_key, const std::string& 
 	const auto it = running_.find(routine_key);
 	if (it == running_.end() || it->second != session) return;
 	running_.erase(it);
+	runs_changed();
 	const Routine* r = find(routine_key);
 	const std::string name = r ? r->name : routine_key;
 	const bool draft = r && r->mode != "run" && !failed;

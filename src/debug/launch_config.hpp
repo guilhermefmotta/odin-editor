@@ -12,7 +12,7 @@
 //                                    host = "127.0.0.1"      (attach over TCP)
 //                                    port = 0
 //
-// Files, later ones first: <workspace>/.custom_editor/launch.toml,
+// Files, later ones first: <workspace>/.odin/launch.toml (.custom_editor/launch.toml before the rename),
 // <workspace>/editor.toml, the user's editor.toml. The Odin editor parsed
 // these sections but never used them; here they drive F5.
 #pragma once

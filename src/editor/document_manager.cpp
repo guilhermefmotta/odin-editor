@@ -4,6 +4,8 @@
 #include "claude/image_preview.hpp"
 
 #include "app/editor_app.hpp"
+#include "claude/claude_sessions.hpp"
+#include "browser/browser.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "core/profile.hpp"
@@ -370,6 +372,7 @@ bool DocumentManager::save(Document* doc, bool ask) {
 	app_.git().refresh();
 	app_.refresh_chrome();
 	app_.status("Saved {}", app_.workspace().relative(target));
+	app_.browser().file_saved(); // "Reload on Save"
 	if (signals::wanted()) {
 		signals::Signal sig;
 		sig.kind = "file_saved";
@@ -462,6 +465,14 @@ int DocumentManager::on_tab_close(Rid, int, Rid content, void* user_data) {
 		self->app_.outline().refresh();
 	});
 	return R_TRUE;
+}
+
+int DocumentManager::on_tabs_event(Rid tabs, const REvent* event, void* user_data) {
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_RIGHT) return R_FALSE;
+	const int index = Rtab_view_tab_at(tabs, event->local_x, event->local_y);
+	if (index < 0) return R_FALSE; // the page's own right click
+	auto* self = static_cast<DocumentManager*>(user_data);
+	return self->app_.claude().tab_menu(Rtab_view_get_tab(tabs, index), event->x, event->y) ? R_TRUE : R_FALSE;
 }
 
 void DocumentManager::on_tab_changed(Rid tab_view, int, void* user_data) {
@@ -731,6 +742,7 @@ void DocumentManager::init() {
 		pane.mode = app_.widget(names[i][5]);
 		Rtab_view_set_close_callback(pane.tabs, &DocumentManager::on_tab_close, this);
 		Rtab_view_set_changed_callback(pane.tabs, &DocumentManager::on_tab_changed, this);
+		Rwidget_set_event_callback(pane.tabs, &DocumentManager::on_tabs_event, this);
 	}
 
 	auto& c = app_.commands();

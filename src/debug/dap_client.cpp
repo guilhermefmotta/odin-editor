@@ -334,7 +334,7 @@ void DapClient::respond(int request_seq, const std::string& command, bool succes
 	message.set("request_seq", request_seq);
 	message.set("command", command);
 	message.set("success", success);
-	if (!success) message.set("message", "not supported by Custom Editor");
+	if (!success) message.set("message", "not supported by Odin");
 	const std::string body = message.dump();
 	if (transport_) transport_->write("Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
 }

@@ -130,7 +130,7 @@ void test_tools(const fs::path& dir) {
 	auto host = make_remote_host(connection);
 	register_host(host);
 	CHECK(!connection->info().ipc.empty());                       // the editor bridge listens there
-	CHECK(host->server_executable().ends_with("/custom_editor")); // the installed server (also --mcp)
+	CHECK(host->server_executable().ends_with("/odin-server")); // the installed server (also --mcp)
 
 	// routing installed by a thread that stands for the UI thread: it may not wait on the network
 	std::atomic<bool> ui_refused{ false }, ui_done{ false };
@@ -218,7 +218,7 @@ void test_tools(const fs::path& dir) {
 	std::string out, err;
 	std::vector<Json> events;
 	std::atomic<bool> exited{ false };
-	const std::string mcp = Json::object({ { "mcpServers", Json::object({ { "custom-editor",
+	const std::string mcp = Json::object({ { "mcpServers", Json::object({ { "odin",
 		Json::object({ { "command", host->server_executable() }, { "args", Json::array({ "--mcp" }) } }) } }) } }).dump();
 	std::unique_ptr<Process> claude = Process::spawn({ "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--permission-prompt-tool", "stdio", "--mcp-config", mcp }, where,
@@ -235,7 +235,7 @@ void test_tools(const fs::path& dir) {
 		},
 		[&](int) { exited = true; },
 		// the editor's endpoint is this computer's: dropped (the server's bridge is the remote's)
-		{ "CUSTOM_EDITOR_SESSION=chat-7", "CUSTOM_EDITOR_IPC=/nonexistent/local.sock" },
+		{ "ODIN_SESSION=chat-7", "ODIN_IPC=/nonexistent/local.sock", "CUSTOM_EDITOR_IPC=/nonexistent/local.sock" },
 		[&](std::string_view chunk) {
 			std::lock_guard lock(m);
 			err.append(chunk);

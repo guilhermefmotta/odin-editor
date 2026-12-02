@@ -97,14 +97,14 @@ fs::path temp_file(std::string_view ext, const fs::path& repo_dir = {}) {
 	// a remote repository: its glab / gh read the file there
 	if (const std::optional<remote::Split> s = remote::split_path(repo_dir)) {
 		const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
-		return fs::path(remote::join(s->target, std::format("/tmp/custom-editor-mr-{}-{}{}", ticks, n++, ext)));
+		return fs::path(remote::join(s->target, std::format("/tmp/odin-mr-{}-{}{}", ticks, n++, ext)));
 	}
 	std::error_code ec;
 	fs::path dir = fs::temp_directory_path(ec);
 	if (ec || dir.empty()) dir = files::config_dir() / "cache";
 	fs::create_directories(dir, ec);
 	const auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
-	return dir / std::format("custom-editor-mr-{}-{}{}", ticks, n++, ext);
+	return dir / std::format("odin-mr-{}-{}{}", ticks, n++, ext);
 }
 
 } // namespace

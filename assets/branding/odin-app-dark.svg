@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Odin: the Valknut on a macOS-style tile (dark) -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2C2C2E"/>
+      <stop offset="1" stop-color="#111113"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+    <filter id="glyphshadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" filter="url(#shadow)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1"/>
+  <path fill="#F2F2F7" fill-rule="evenodd" filter="url(#glyphshadow)" d="M326.66 579.20 L457.42 352.73 L494.03 416.15 L522.89 366.16 L457.42 252.75 L240.08 629.19 L371.03 629.19 L399.89 579.20 Z M457.42 478.78 L508.09 566.55 L565.81 566.55 L457.42 378.81 L349.02 566.55 L406.74 566.55 Z M529.97 479.17 L566.58 415.76 L697.34 642.23 L624.11 642.23 L652.97 692.22 L783.92 692.22 L566.58 315.78 L501.11 429.19 Z M537.50 491.43 L588.17 579.20 L486.82 579.20 L457.96 629.19 L674.75 629.19 L566.36 441.45 Z M486.50 554.46 L457.64 504.47 L349.25 692.22 L566.04 692.22 L537.18 642.23 L435.83 642.23 Z M588.17 705.26 L326.66 705.26 L363.28 641.84 L305.56 641.84 L240.08 755.25 L674.75 755.25 L609.28 641.84 L551.56 641.84 Z"/>
+</svg>

@@ -61,6 +61,14 @@ public:
 	std::string stop(const run::Target& target);
 	std::string restart(const run::Target& target, bool rebuild = false);
 	std::string state_of(const run::Target& target) const;
+	// what runs now, for the status bar's Background drawer (board/background): its last log line
+	struct RunningInfo {
+		std::string id, name, place, state, last_line;
+		bool remote = false;
+	};
+	std::vector<RunningInfo> running_info() const;
+	// told when a target's state changes (UI thread)
+	void on_change(std::function<void()> fn) { change_listeners_.push_back(std::move(fn)); }
 	// the shown log's error `index` opened at its line (tests drive it)
 	void open_error(size_t index) { open_location(index); }
 
@@ -125,6 +133,7 @@ private:
 	int detect_generation_ = 0;
 	bool detecting_ = false, detect_again_ = false;
 	std::string last_id_; // the last target run / selected
+	std::vector<std::function<void()>> change_listeners_;
 
 	// the modal
 	std::unique_ptr<ModalPanel> modal_;

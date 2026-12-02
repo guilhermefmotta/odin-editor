@@ -312,7 +312,7 @@ void test_fake_codex(const fs::path& dir) {
 	options.cwd = files::generic(work);
 	options.mode = "auto|agent"; // acceptEdits, as the profile maps it
 	options.model = "fake-model-b";
-	options.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", "/bin/editor" }, { "args", Json::array({ "--mcp" }) }, { "env", Json::array() } }) });
+	options.mcp_servers = Json::array({ Json::object({ { "name", "odin" }, { "command", "/bin/editor" }, { "args", Json::array({ "--mcp" }) }, { "env", Json::array() } }) });
 	engine::acp::Out out;
 	client.begin(options, out);
 	apply(out);
@@ -358,7 +358,7 @@ void test_fake_codex(const fs::path& dir) {
 	CHECK(ready);
 	// what the client asked: the editor's MCP server in session/new, the model picked (no mode change: auto already)
 	const std::string sent = read(log);
-	CHECK(sent.find("\"mcpServers\": [{\"name\": \"custom-editor\"") != std::string::npos);
+	CHECK(sent.find("\"mcpServers\": [{\"name\": \"odin\"") != std::string::npos);
 	CHECK(sent.find("session/set_config_option") != std::string::npos && sent.find("fake-model-b") != std::string::npos);
 	CHECK(sent.find("session/set_mode") == std::string::npos);
 	CHECK(sent.find("\"optionId\": \"approved\"") != std::string::npos);
@@ -393,7 +393,7 @@ void test_fake_codex(const fs::path& dir) {
 } // namespace
 
 int main() {
-	const fs::path dir = fs::temp_directory_path() / "custom_editor_engine_tests";
+	const fs::path dir = fs::temp_directory_path() / "odin_engine_tests";
 	std::error_code error;
 	fs::remove_all(dir, error);
 	fs::create_directories(dir, error);

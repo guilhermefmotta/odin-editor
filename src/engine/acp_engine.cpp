@@ -1,4 +1,5 @@
 #include "engine/acp_engine.hpp"
+#include "core/brand.hpp"
 
 #include "claude/attachments.hpp"
 #include "core/files.hpp"
@@ -186,7 +187,7 @@ bool AcpEngineSession::start(const StartParams& params) {
 	const remote::Located at = is_remote_cwd(params.cwd) ? remote::host_for(params.cwd) : remote::Located{};
 	if (at.host && !at.host->server_executable().empty()) mcp_command = at.host->server_executable();
 	for (const std::string& kv : params.extra_env) {
-		if (at.host && (kv.starts_with("CUSTOM_EDITOR_IPC=") || kv.starts_with("CUSTOM_EDITOR_EVENTS="))) continue;
+		if (at.host && (brand::is_env_entry(kv, "IPC") || brand::is_env_entry(kv, "EVENTS"))) continue;
 		const size_t eq = kv.find('=');
 		if (eq != std::string::npos) mcp_env.push(Json::object({ { "name", Json(kv.substr(0, eq)) }, { "value", Json(kv.substr(eq + 1)) } }));
 	}
@@ -197,8 +198,11 @@ bool AcpEngineSession::start(const StartParams& params) {
 	// a session as one of the editor's teammates: Kiro's agent of that name (published by the editor)
 	if (im.profile.kiro && !params.agent.empty()) {
 		std::error_code ec;
-		if (!at.host && fs::exists(kiro::kiro_dir(files::home()) / "agents" / kiro::agent_file_name(params.agent), ec))
-			options.mode = std::string(kiro::kAgentPrefix) + params.agent;
+		const fs::path agents = kiro::kiro_dir(files::home()) / "agents";
+		if (!at.host && fs::exists(agents / kiro::agent_file_name(params.agent), ec)) options.mode = std::string(kiro::kAgentPrefix) + params.agent;
+		// published before the rename to Odin and not since
+		else if (!at.host && fs::exists(agents / kiro::legacy_agent_file_name(params.agent), ec))
+			options.mode = std::string(kiro::kLegacyAgentPrefix) + params.agent;
 	}
 	// the editor's permission mode as one of the agent's modes ("a|b": the first it offers)
 	if (options.mode.empty() && !params.permission_mode.empty()) {
@@ -207,7 +211,7 @@ bool AcpEngineSession::start(const StartParams& params) {
 		}
 	}
 	options.client_fs = im.profile.client_fs && !at.host; // a remote agent reads its files itself
-	options.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", Json(mcp_command) },
+	options.mcp_servers = Json::array({ Json::object({ { "name", "odin" }, { "command", Json(mcp_command) },
 		{ "args", Json::array({ "--mcp" }) }, { "env", std::move(mcp_env) } }) });
 	acp::Out out;
 	im.client.begin(options, out);

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Odin
+GenericName=Code Editor
+Comment=A code editor for working with AI agents
+Exec=odin-editor %F
+Icon=odin-editor
+Terminal=false
+Categories=Development;TextEditor;IDE;
+StartupWMClass=odin-editor
+MimeType=text/plain;inode/directory;

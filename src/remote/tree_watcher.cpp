@@ -268,7 +268,7 @@ bool TreeWatcher::start(const std::string& root, bool recursive, std::function<b
 	CFRelease(paths);
 	CFRelease(path);
 	if (!impl->stream) return false;
-	impl->queue = dispatch_queue_create("custom_editor.tree_watcher", DISPATCH_QUEUE_SERIAL);
+	impl->queue = dispatch_queue_create("odin.tree_watcher", DISPATCH_QUEUE_SERIAL);
 	FSEventStreamSetDispatchQueue(impl->stream, impl->queue);
 	if (!FSEventStreamStart(impl->stream)) return false;
 	impl_ = std::move(impl);

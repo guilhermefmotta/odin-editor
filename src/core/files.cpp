@@ -1,6 +1,9 @@
 #include "core/files.hpp"
+#include "core/brand.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <format>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -142,7 +145,7 @@ bool write(const fs::path& path, std::string_view data) {
 	if (remote_uri(path)) return file_routing().write && file_routing().write(path, data); // never "./ssh:/host/..." on this disk
 	// write a sibling then rename: a crash never leaves half a file
 	fs::path temporary = path;
-	temporary += ".custom_editor.tmp";
+	temporary += ".odin.tmp";
 	{
 		std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
 		if (!file) return false;
@@ -181,19 +184,19 @@ fs::path executable_path() {
 #ifdef _WIN32
 	wchar_t buffer[MAX_PATH * 4];
 	const DWORD length = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
-	if (length == 0) return fs::current_path() / "custom_editor"; // its folder: the current one
+	if (length == 0) return fs::current_path() / "odin-editor"; // its folder: the current one
 	return fs::path(std::wstring(buffer, length));
 #elif defined(__APPLE__)
 	char buffer[4096];
 	uint32_t size = sizeof(buffer);
-	if (_NSGetExecutablePath(buffer, &size) != 0) return fs::current_path() / "custom_editor"; // its folder: the current one
+	if (_NSGetExecutablePath(buffer, &size) != 0) return fs::current_path() / "odin-editor"; // its folder: the current one
 	std::error_code error;
 	const fs::path resolved = fs::weakly_canonical(buffer, error);
 	return error ? fs::path(buffer) : resolved;
 #else
 	std::error_code error;
 	const fs::path self = fs::read_symlink("/proc/self/exe", error);
-	return error ? fs::current_path() / "custom_editor" : self;
+	return error ? fs::current_path() / "odin-editor" : self;
 #endif
 }
 
@@ -206,10 +209,85 @@ fs::path config_dir() {
 		if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x) base = x;
 		else base = home() / ".config";
 	}
-	fs::path dir = base / "custom_editor";
+	fs::path dir = base / brand::kConfigDir;
 	std::error_code error;
+	// before the rename to Odin: the old folder, copied once (cheap afterwards: the folder exists)
+	if (!fs::exists(dir, error)) migrate_config(base / brand::kLegacyConfigDir, dir);
 	fs::create_directories(dir, error);
 	return dir;
+}
+
+namespace {
+// what a migration leaves behind: of a running editor only, or made again by the new one
+bool skipped_in_migration(const fs::path& relative) {
+	const std::string first = relative.begin() == relative.end() ? std::string() : relative.begin()->string();
+	static const char* const kSkipped[] = { "logs", "lsp-logs", "ipc", "cache", "claude-plugin", "README-MOVED-TO-ODIN.txt" };
+	for (const char* s : kSkipped)
+		if (first == s) return true;
+	if (first.starts_with("backup-") || first.starts_with("claude-events.jsonl.bak")) return true;
+	const std::string name = relative.filename().string();
+	return name == "daemon.log" || name == "daemon.out.log" || name.ends_with(".sock") || name.ends_with(".lock");
+}
+} // namespace
+
+Migration migrate_config(const fs::path& old_dir, const fs::path& new_dir) {
+	std::error_code error;
+	if (fs::exists(new_dir, error) || !fs::is_directory(old_dir, error)) return Migration::NothingToDo;
+	// a folder of this copy's own (two editors started at once: the first rename wins, the other
+	// one's copy goes)
+	fs::path staging = new_dir;
+	staging += std::format(".migrating-{}", static_cast<unsigned long long>(std::chrono::steady_clock::now().time_since_epoch().count()));
+	fs::create_directories(staging, error);
+	if (error) return Migration::Failed;
+	bool ok = true;
+	auto it = fs::recursive_directory_iterator(old_dir, fs::directory_options::skip_permission_denied, error);
+	if (error) ok = false;
+	for (; ok && it != fs::recursive_directory_iterator(); it.increment(error)) {
+		if (error) {
+			ok = false;
+			break;
+		}
+		const fs::path relative = it->path().lexically_relative(old_dir);
+		if (skipped_in_migration(relative)) {
+			if (it->is_directory(error)) it.disable_recursion_pending();
+			continue;
+		}
+		std::error_code e;
+		const fs::path target = staging / relative;
+		if (it->is_symlink(e)) continue; // a link of the old folder: not ours to follow
+		if (it->is_directory(e)) fs::create_directories(target, e);
+		else if (it->is_regular_file(e)) {
+			fs::create_directories(target.parent_path(), e);
+			fs::copy_file(it->path(), target, fs::copy_options::overwrite_existing, e);
+			// the paths it keeps into the old folder (notes, workspaces): into the new one
+			const std::string ext = target.extension().string();
+			if (!e && (ext == ".json" || ext == ".toml" || ext == ".txt" || ext == ".md") && fs::file_size(target, e) < 8u * 1024 * 1024) {
+				std::string text;
+				const std::string from = generic(old_dir) + "/", to = generic(new_dir) + "/";
+				if (read(target, text) && text.find(from) != std::string::npos) {
+					for (size_t at = 0; (at = text.find(from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+					write(target, text);
+				}
+			}
+		} else continue; // sockets, pipes: of a running editor
+		if (e) ok = false;
+	}
+	if (!ok) {
+		fs::remove_all(staging, error);
+		return Migration::Failed;
+	}
+	fs::rename(staging, new_dir, error);
+	if (error) {
+		fs::remove_all(staging, error);
+		return Migration::Failed;
+	}
+	// the old folder stays (a backup), with a note of where its contents went
+	write(old_dir / "README-MOVED-TO-ODIN.txt",
+		"Custom Editor is now Odin (the program: odin-editor).\n\n"
+		"This folder was copied to " + generic(new_dir) + " the first time Odin started; Odin uses that copy.\n"
+		"This one is kept as a backup and is no longer read or written by Odin. You may delete it once you are sure\n"
+		"you do not need to go back to an older version.\n");
+	return Migration::Migrated;
 }
 
 std::string generic(const fs::path& path) {

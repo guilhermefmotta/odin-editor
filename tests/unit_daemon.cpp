@@ -2,7 +2,9 @@
 // daily cap, polled pipelines, docker events, notifications) and its autostart files (written to a
 // temporary folder: nothing is registered with the system).
 #include "claude/approval_rules.hpp"
+#include "core/brand.hpp"
 #include "core/files.hpp"
+#include "core/ipc.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
 #include "daemon/autostart.hpp"
@@ -178,8 +180,8 @@ void test_docker() {
 }
 
 void test_notification() {
-	const std::vector<std::string> open = { "/Apps/custom_editor", "--open-inbox", "routine:x" };
-	const Notification a = notification("\xF0\x9F\xA6\x8A Fixo", "Pipeline doctor \xC2\xB7 pipeline #10", {}, open, "customeditor://inbox/routine%3Ax", true);
+	const std::vector<std::string> open = { "/Apps/odin-editor", "--open-inbox", "routine:x" };
+	const Notification a = notification("\xF0\x9F\xA6\x8A Fixo", "Pipeline doctor \xC2\xB7 pipeline #10", {}, open, "odin://inbox/routine%3Ax", true);
 	CHECK(!a.argv.empty());
 #if defined(__APPLE__)
 	CHECK(a.argv.front() == "terminal-notifier");
@@ -191,13 +193,16 @@ void test_notification() {
 	CHECK(b.argv.back().find("\\\"hi\\\"") != std::string::npos);
 #elif defined(_WIN32)
 	CHECK(a.argv.front() == "powershell");
-	CHECK(a.argv.back().find("customeditor://inbox/routine%3Ax") != std::string::npos);
+	CHECK(a.argv.back().find("odin://inbox/routine%3Ax") != std::string::npos);
 #else
 	CHECK(a.argv.front() == "notify-send");
 	CHECK(a.waits_for_action);
 #endif
 	CHECK(inbox_id_of_url("customeditor://inbox/routine%3Akey%23name%3Ad1-2") == "routine:key#name:d1-2");
-	CHECK(inbox_id_of_url("customeditor://inbox/abc/") == "abc");
+	CHECK(inbox_id_of_url("customeditor://inbox/abc/") == "abc"); // a notification of before the rename
+	CHECK(inbox_id_of_url("odin://inbox/routine%3Akey%23name%3Ad1-2") == "routine:key#name:d1-2");
+	CHECK(inbox_id_of_url("odin://inbox/abc/") == "abc");
+	CHECK(inbox_id_of_url("odin://other/abc").empty());
 	CHECK(inbox_id_of_url("https://example.com").empty());
 }
 
@@ -230,35 +235,51 @@ void test_files(const fs::path& tmp) {
 
 	// the autostart, written to a folder of its own (nothing registered)
 	const fs::path out = tmp / "autostart";
-	set_env(autostart::kDirEnv, out.string());
+	set_env(brand::env_name(autostart::kDirEnv).c_str(), out.string());
 	CHECK(autostart::dry_run());
 	CHECK(!autostart::status().installed);
 	std::string error;
-	CHECK(autostart::install("/Applications/Custom Editor/custom_editor", error));
+	CHECK(autostart::install("/Applications/Odin/odin-editor", error));
 	CHECK(error.empty());
 	CHECK(autostart::status().installed);
 	std::string text;
 	CHECK(files::read(autostart::file_path(), text));
 	CHECK(text.find("--daemon") != std::string::npos);
 #if defined(__APPLE__)
-	CHECK(autostart::file_path().filename() == "com.custom-editor.daemon.plist");
+	CHECK(autostart::file_path().filename() == "com.odin-editor.daemon.plist");
 	CHECK(text.find("<key>SuccessfulExit</key>") != std::string::npos);
-	CHECK(text.find("<string>/Applications/Custom Editor/custom_editor</string>") != std::string::npos);
+	CHECK(text.find("<string>/Applications/Odin/odin-editor</string>") != std::string::npos);
 	CHECK(text.find("<key>RunAtLoad</key>") != std::string::npos);
 #elif !defined(_WIN32)
 	CHECK(text.find("Restart=on-failure") != std::string::npos);
-	CHECK(text.find("ExecStart=\"/Applications/Custom Editor/custom_editor\" --daemon") != std::string::npos);
+	CHECK(text.find("ExecStart=\"/Applications/Odin/odin-editor\" --daemon") != std::string::npos);
 #endif
 	CHECK(autostart::uninstall(error));
 	CHECK(!autostart::status().installed);
 	CHECK(!fs::exists(autostart::file_path()));
 
+	// installed by Custom Editor (before the rename): installed again under the new name, the old one removed
+#ifndef _WIN32
+	CHECK(!autostart::migrate_legacy("/Applications/Odin/odin-editor", error)); // nothing to do
+	CHECK(files::write(autostart::legacy_file_path(), "the old service"));
+#if defined(__APPLE__)
+	CHECK(autostart::legacy_file_path().filename() == "com.custom-editor.daemon.plist");
+#else
+	CHECK(autostart::legacy_file_path().filename() == "custom-editor-daemon.service");
+#endif
+	CHECK(autostart::migrate_legacy("/Applications/Odin/odin-editor", error));
+	CHECK(fs::exists(autostart::file_path()) && !fs::exists(autostart::legacy_file_path()));
+	CHECK(files::read(autostart::file_path(), text) && text.find("/Applications/Odin/odin-editor") != std::string::npos);
+	CHECK(!autostart::migrate_legacy("/Applications/Odin/odin-editor", error)); // once
+	CHECK(autostart::uninstall(error) && !fs::exists(autostart::file_path()));
+#endif
+
 	// the files themselves (pure)
-	CHECK(autostart::launch_agent_plist("/a&b/custom_editor", "/l.log").find("/a&amp;b/custom_editor") != std::string::npos);
-	const auto task = autostart::schtasks_create("C:/Apps/custom_editor.exe");
+	CHECK(autostart::launch_agent_plist("/a&b/odin-editor", "/l.log").find("/a&amp;b/odin-editor") != std::string::npos);
+	const auto task = autostart::schtasks_create("C:/Apps/odin-editor.exe");
 	CHECK(task.size() > 4 && task[0] == "schtasks");
 	bool tr = false;
-	for (size_t i = 0; i + 1 < task.size(); ++i) tr = tr || (task[i] == "/TR" && task[i + 1] == "\"C:/Apps/custom_editor.exe\" --daemon");
+	for (size_t i = 0; i + 1 < task.size(); ++i) tr = tr || (task[i] == "/TR" && task[i + 1] == "\"C:/Apps/odin-editor.exe\" --daemon");
 	CHECK(tr);
 }
 
@@ -266,13 +287,15 @@ void test_files(const fs::path& tmp) {
 // editor's IPC variables not inherited, output to the log, and not a child of the caller
 void test_spawn_detached(const fs::path& tmp) {
 #ifndef _WIN32
+	set_env("ODIN_IPC", "/should/not/leak");
+	set_env("ODIN_SESSION", "s1");
 	set_env("CUSTOM_EDITOR_IPC", "/should/not/leak");
 	set_env("CUSTOM_EDITOR_SESSION", "s1");
 	const fs::path out = tmp / "detached.txt";
 	const fs::path log = tmp / "detached.log";
-	const std::string script = "echo \"sid=$(ps -o sess= -p $$ 2>/dev/null) pgid=$(ps -o pgid= -p $$) ppid=$PPID ipc=${CUSTOM_EDITOR_IPC:-none} "
-							   "session=${CUSTOM_EDITOR_SESSION:-none}\" > \"$0.tmp\"; mv \"$0.tmp\" \"$0\"; echo logged";
-	const long long pid = Process::spawn_detached({ "/bin/sh", "-c", script, out.string() }, tmp, log, { "CUSTOM_EDITOR_IPC", "CUSTOM_EDITOR_SESSION" });
+	const std::string script = "echo \"sid=$(ps -o sess= -p $$ 2>/dev/null) pgid=$(ps -o pgid= -p $$) ppid=$PPID ipc=${ODIN_IPC:-${CUSTOM_EDITOR_IPC:-none}} "
+							   "session=${ODIN_SESSION:-${CUSTOM_EDITOR_SESSION:-none}}\" > \"$0.tmp\"; mv \"$0.tmp\" \"$0\"; echo logged";
+	const long long pid = Process::spawn_detached({ "/bin/sh", "-c", script, out.string() }, tmp, log, ipc::session_env_names());
 	CHECK(pid > 0);
 	std::string text;
 	for (int i = 0; i < 100 && !files::read(out, text); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -291,8 +314,8 @@ void test_spawn_detached(const fs::path& tmp) {
 	CHECK(logged.find("logged") != std::string::npos);
 	// a program that is not there
 	CHECK(Process::spawn_detached({ "no-such-program-xyz" }, tmp) == 0);
-	::unsetenv("CUSTOM_EDITOR_IPC");
-	::unsetenv("CUSTOM_EDITOR_SESSION");
+	brand::unset_env(ipc::kEndpointName);
+	brand::unset_env(ipc::kSessionName);
 #else
 	(void)tmp;
 #endif

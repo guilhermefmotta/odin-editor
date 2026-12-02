@@ -31,9 +31,10 @@ fs::path claude_dir(const fs::path& home);
 // ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json)
 fs::path claude_json(const fs::path& home);
 
-// `own_plugin`: the editor's plugin (its agents are the editor's teammates already)
+// `own_plugin`: the editor's plugin, "<plugin>@<marketplace>" (its agents are the editor's teammates
+// already; so are those of its plugin of before the rename, custom-editor-events)
 ClaudeSetup discover(const fs::path& claude_dir, const fs::path& claude_json, const std::vector<fs::path>& project_roots,
-	std::string_view own_plugin = "custom-editor-events");
+	std::string_view own_plugin = "odin@odin");
 
 // A face for an agent the editor did not make: its mascot and color picked from its name,
 // distinct from the faces already taken when there is a free one.
@@ -44,7 +45,7 @@ Look assign_look(std::string_view id, const std::vector<Look>& taken);
 
 // Maestro's roster, appended to its prompt: every enabled agent but Maestro with what it is
 // for, grouped by where it comes from, the user's skills and MCP servers. `prefix` names the
-// editor's own agents ("" in the editor's sessions; "custom-editor-events:" in its plugin).
+// editor's own agents ("" in the editor's sessions; "odin:" in its plugin).
 // Bounded: long descriptions are cut, very long lists end with "and N more".
 std::string maestro_section(const std::vector<Teammate>& roster, const std::vector<Skill>& skills,
 	const std::vector<std::string>& mcp_servers, std::string_view prefix = {});

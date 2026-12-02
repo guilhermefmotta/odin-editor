@@ -3,9 +3,12 @@
 // "Claude" panel shows. It is installed with Claude Code's own CLI, from a
 // local marketplace the editor writes in <config>/claude-plugin/:
 //   claude plugin marketplace add <config>/claude-plugin
-//   claude plugin install custom-editor-events@custom-editor
+//   claude plugin install odin@odin
 // and removed the same way (uninstall, then marketplace remove when the editor
 // added it). The user's settings are never edited by the editor itself.
+// Before the rename to Odin the plugin was custom-editor-events@custom-editor: an
+// install (the quiet update once per version included) uninstalls that one through
+// the same CLI once the new one is in.
 #pragma once
 
 #include <filesystem>
@@ -16,10 +19,17 @@ namespace ed::panels {
 
 namespace fs = std::filesystem;
 
-inline constexpr const char* kMarketplace = "custom-editor";
-inline constexpr const char* kPlugin = "custom-editor-events";
+inline constexpr const char* kMarketplace = "odin";
+inline constexpr const char* kPlugin = "odin";
+// the names before the rename (removed by an install, never installed again)
+inline constexpr const char* kLegacyMarketplace = "custom-editor";
+inline constexpr const char* kLegacyPlugin = "custom-editor-events";
 // raised whenever the plugin's files change: an installed older version is updated at startup
-inline constexpr const char* kPluginVersion = "1.10.0";
+inline constexpr const char* kPluginVersion = "2.0.0";
+
+// a marketplace / plugin named `name` in the output of `claude plugin marketplace list` (a line
+// that starts with it, after its bullet; another name that merely contains it does not count)
+bool cli_lists(const std::string& output, std::string_view name);
 
 fs::path events_log();   // <config>/claude-events.jsonl
 fs::path plugin_root();  // <config>/claude-plugin (the local marketplace)
@@ -47,10 +57,10 @@ struct IntegrationState {
 	std::string agents;             // the hash of the teammates the installed plugin publishes
 };
 // The editor's teammates its plugin publishes (agents/<id>.md), so the terminal's `claude` has them
-// too (named custom-editor-events:<id>). Given by the Team; empty: none.
+// too (named odin:<id>). Given by the Team; empty: none.
 void set_plugin_agents(std::function<std::vector<std::pair<std::string, std::string>>()> provider);
 // The editor's own skills its plugin publishes (skills/<name>/<file>: path under skills/, text), so
-// Claude Code has them as custom-editor-events:<name>. Given by the hub; empty: none.
+// Claude Code has them as odin:<name>. Given by the hub; empty: none.
 void set_plugin_skills(std::function<std::vector<std::pair<std::string, std::string>>()> provider);
 // the hash of the teammates and skills: the plugin is updated when it changes
 std::string plugin_agents_hash();
@@ -67,7 +77,7 @@ bool integration_moved(const IntegrationState& state);
 
 // ---- the plugin on a remote host (docs/remote.md, phase 2) ----
 // Installed by the remote's own `claude` into the remote's ~/.claude (the local one is never
-// touched), from a marketplace written in <remote home>/.custom-editor-server/claude-plugin; its
+// touched), from a marketplace written in <remote home>/.odin-server/claude-plugin; its
 // MCP server is the remote server's `--mcp`, its hooks log there. Same consent as the local one:
 // offered once per host, then updated quietly once per plugin version. The state of each host is
 // kept here: <config>/remote/claude-integration/<host>.json. Blocking (worker threads: the files

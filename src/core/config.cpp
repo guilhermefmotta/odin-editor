@@ -197,7 +197,7 @@ std::vector<engine::EngineOverride> Config::engine_overrides() const {
 }
 
 // editor.toml beside the executable when there is one (a portable copy carries its settings);
-// on Windows the first run also writes it there, so it sits next to custom_editor.exe.
+// on Windows the first run also writes it there, so it sits next to odin-editor.exe.
 // Elsewhere, or when that folder is not writable (Program Files), the user's config folder.
 fs::path Config::user_file() {
 	static const fs::path chosen = [] {
@@ -209,7 +209,7 @@ fs::path Config::user_file() {
 		if (!bundle && fs::exists(beside, error)) return beside;
 #ifdef _WIN32
 		// writable? (a probe file, removed at once)
-		const fs::path probe = exe / ".custom_editor_write_test";
+		const fs::path probe = exe / ".odin_write_test";
 		if (files::write(probe, "")) {
 			fs::remove(probe, error);
 			return beside;
@@ -226,7 +226,7 @@ bool Config::write_default(const Config& c) {
 	if (fs::exists(path, error)) return false;
 	const char* keymap = c.keymap == KeymapMode::Vim ? "vim" : c.keymap == KeymapMode::Emacs ? "emacs" : "default";
 	files::write(path, std::format(
-		"# Custom Editor settings (same format as the Odin editor's editor.toml)\n"
+		"# Odin settings\n"
 		"theme = \"{}\"   # System follows macOS / Windows light and dark (theme_light, theme_dark)\nappearance = 2\n\n"
 		"[editor]\ntab_size = {}\nuse_spaces = {}\nline_numbers = {}\nword_wrap = {}\n"
 		"keymap_mode = \"{}\"   # default, vim, emacs\n\n"

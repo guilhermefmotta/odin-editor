@@ -1,6 +1,6 @@
 # Third-party notices
 
-Custom Editor is released under the [MIT License](LICENSE). It builds on, bundles or
+Odin is released under the [MIT License](LICENSE). It builds on, bundles or
 redistributes the components below, each under its own license. When you redistribute a binary
 of the editor (the single executable, the macOS `.app`, the Linux tarball), keep this file and
 the license files it points to next to it.
@@ -32,6 +32,7 @@ the license files it points to next to it.
 | Vulkan-Headers (Khronos) | Apache 2.0 or MIT | From the Vulkan SDK or downloaded by Raven's CMake at configure time; no Vulkan library is linked (the loader is opened at run time). |
 | [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (macOS) | Apache License 2.0 | `scripts/package_macos.sh` copies `libMoltenVK.dylib` into the `.app` when found; a redistributed `.app` must include MoltenVK's license. |
 | Claude Code, `kiro-cli`, other ACP agents, `glab`, `gh`, `git`, `docker`, language servers | their own licenses | Run as external programs found on `PATH`; nothing of them is bundled. |
+| Google Chrome, Microsoft Edge, Chromium or Brave (the embedded browser) | their own licenses | Found where it is installed and run headless through the Chrome DevTools Protocol (`src/browser`); nothing of it is bundled or downloaded. The WebSocket client (RFC 6455) and its SHA-1 are this project's own code (MIT). |
 
 ## Design references (not compiled in)
 

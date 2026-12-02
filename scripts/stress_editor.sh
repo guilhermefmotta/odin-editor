@@ -3,12 +3,12 @@
 # (EDITOR_FRAMES) and prints the time to first frames and the cost of the last one.
 # The paste path itself (clipboard + Mod+V) is measured by tests/perf_paste.
 #
-#   scripts/stress_editor.sh [path/to/custom_editor] [sizes...]
-#   e.g. scripts/stress_editor.sh build/custom_editor 10000 100000 1000000
+#   scripts/stress_editor.sh [path/to/odin-editor] [sizes...]
+#   e.g. scripts/stress_editor.sh build/odin-editor 10000 100000 1000000
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-EDITOR_BIN="${1:-$ROOT/build/custom_editor}"
+EDITOR_BIN="${1:-$ROOT/build/odin-editor}"
 shift || true
 SIZES=("$@")
 [ ${#SIZES[@]} -eq 0 ] && SIZES=(10000 100000 1000000)

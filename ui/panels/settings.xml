@@ -251,7 +251,7 @@
 				</HBox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="230">Server folder on the host</Label>
-					<TextInput Name="set.remote.dir" Placeholder="~/.custom-editor-server" Slot.Fill="1"/>
+					<TextInput Name="set.remote.dir" Placeholder="~/.odin-server" Slot.Fill="1"/>
 				</HBox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="230">Keep terminals after a drop (min, 0 off)</Label>

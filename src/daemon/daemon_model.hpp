@@ -85,7 +85,7 @@ std::string container_signal(const Json& event, std::map<std::string, std::strin
 // ---- notifications ----
 // the command that shows a desktop notification whose click runs `open_argv` (the editor on the
 // item): macOS terminal-notifier when it is installed (else osascript: no click), Windows a
-// toast that opens the customeditor:// link, Linux notify-send with an "Open" action (it waits:
+// toast that opens the odin:// link, Linux notify-send with an "Open" action (it waits:
 // run it on a thread and start open_argv when it prints "open").
 struct Notification {
 	std::vector<std::string> argv;
@@ -94,7 +94,7 @@ struct Notification {
 Notification notification(const std::string& title, const std::string& body, const fs::path& image, const std::vector<std::string>& open_argv,
 	const std::string& url, bool terminal_notifier);
 
-// "customeditor://inbox/<id>" -> "<id>" ("" when it is not one)
+// "odin://inbox/<id>" (or the old "customeditor://inbox/<id>") -> "<id>" ("" when it is not one)
 std::string inbox_id_of_url(std::string_view url);
 
 } // namespace ed::daemon

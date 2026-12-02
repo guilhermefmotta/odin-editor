@@ -504,7 +504,7 @@ std::optional<Pack> pack_from_json(std::string_view text, std::string& error) {
 	}
 	const auto j = Json::parse(text);
 	if (!j || !j->is_object() || (*j)["format"].as_string() != kPackFormat) {
-		error = "Not a Custom Editor pack (its \"format\" is not " + std::string(kPackFormat) + ").";
+		error = "Not an Odin pack (its \"format\" is not " + std::string(kPackFormat) + ").";
 		return std::nullopt;
 	}
 	if ((*j)["version"].as_int() > 1) {

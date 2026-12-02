@@ -72,7 +72,7 @@ std::string agents_json(const std::vector<Teammate>& team, const std::vector<std
 	std::string_view maestro_extra = {});
 // the editor's own teammate (built-in or personal)
 inline bool editor_own(const Teammate& t) { return t.scope == Scope::BuiltIn || t.scope == Scope::Personal; }
-// a Task / Agent call's subagent_type ("revi", "custom-editor-events:revi") -> the teammate
+// a Task / Agent call's subagent_type ("revi", "odin:revi") -> the teammate
 const Teammate* match_agent(const std::vector<Teammate>& team, std::string_view subagent_type);
 // "Decision: …" / "Decisão: …" lines of a message
 std::vector<std::string> decisions_in(std::string_view text);

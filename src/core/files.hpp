@@ -52,8 +52,20 @@ fs::path home();
 fs::path executable_dir();
 // this program's own file (symlinks resolved)
 fs::path executable_path();
-// the per-user configuration folder (~/.config/custom_editor, %APPDATA%\custom_editor)
+// the per-user configuration folder (~/.config/odin, %APPDATA%\odin). The first time it is
+// asked for and does not exist yet, the folder of before the rename (custom_editor, same base)
+// is copied into it (migrate_config).
 fs::path config_dir();
+
+// What a migration did.
+enum class Migration { NothingToDo, Migrated, Failed };
+// Copies the configuration folder of before the rename (`old_dir`) into `new_dir` when `new_dir`
+// does not exist yet and `old_dir` does: everything but what is only of a running editor or can be
+// made again (logs, sockets / endpoints, caches, old backups, the generated Claude plugin). Copied
+// into "<new_dir>.migrating-<n>" first, then renamed: an interrupted copy is started again next
+// time. `old_dir` stays as it was (a backup) with a README-MOVED-TO-ODIN.txt note. Idempotent: once `new_dir`
+// exists nothing is done.
+Migration migrate_config(const fs::path& old_dir, const fs::path& new_dir);
 // '/' separators on every platform
 std::string generic(const fs::path& path);
 // A Windows path written any way a tool may write it, as "C:/dir/file": Git Bash's "/c/dir",

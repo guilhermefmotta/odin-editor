@@ -126,7 +126,7 @@ public:
 	virtual bool connected() const = 0;
 	// the remote home ("/home/alice"); the local home for the LocalHost
 	virtual std::string home() const = 0;
-	// the editor's server executable on that host (a RemoteHost: `custom_editor --mcp` there); "" locally
+	// the editor's server executable on that host (a RemoteHost: `odin-editor --mcp` there); "" locally
 	virtual std::string server_executable() const { return {}; }
 
 	virtual void stat(const std::string& path, std::function<void(Result<FileStat>)> done) = 0;
@@ -189,7 +189,7 @@ std::shared_ptr<Host> local_host();
 // the Host of a connection
 std::shared_ptr<Host> make_remote_host(std::shared_ptr<Connection> connection);
 
-// Requests of helpers that run on a remote and call the editor (the MCP server `custom_editor --mcp`
+// Requests of helpers that run on a remote and call the editor (the MCP server `odin-editor --mcp`
 // that a Claude on the remote starts): the server forwards them over the connection (ipc/call);
 // `handler` answers on any thread with the IPC response ({"result": ...} or {"error": ...}).
 using IpcHandler = std::function<void(const Target& target, const Json& request, std::function<void(Json response)> reply)>;

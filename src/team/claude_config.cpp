@@ -117,7 +117,8 @@ ClaudeSetup discover(const fs::path& dir, const fs::path& json_file, const std::
 	if (installed && (*installed)["plugins"].is_object()) {
 		for (const auto& [key, entries] : (*installed)["plugins"].members()) {
 			const std::string plugin = key.substr(0, key.find('@'));
-			if (plugin.empty() || plugin == own_plugin) continue;
+			// the editor's own (by its full key: another "odin" plugin is not ours), and its name of before the rename
+			if (plugin.empty() || key == own_plugin || plugin == "custom-editor-events") continue;
 			if (settings) {
 				const Json& enabled = (*settings)["enabledPlugins"][key];
 				if (enabled.is_bool() && !enabled.as_bool()) continue;

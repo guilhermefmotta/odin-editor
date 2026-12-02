@@ -159,7 +159,7 @@ void Terminal::set_default_colors(const uint8_t fg[3], const uint8_t bg[3]) {
 
 bool Terminal::start(std::vector<std::string> argv, const fs::path& cwd, const std::vector<std::string>& env) {
 	if (argv.empty()) argv = Pty::default_shell();
-	std::vector<std::string> full_env = { "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=custom_editor" };
+	std::vector<std::string> full_env = { "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=odin" };
 	full_env.insert(full_env.end(), env.begin(), env.end());
 	pty_ = Pty::spawn(argv, cwd, full_env, rows_, cols_);
 	if (!pty_) return false;

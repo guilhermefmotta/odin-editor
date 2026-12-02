@@ -1,4 +1,5 @@
 #include "team/team.hpp"
+#include "core/brand.hpp"
 #include "engine/engine.hpp"
 #include "claude/claude_model.hpp"
 #include "claude/text_fit.hpp"
@@ -358,7 +359,7 @@ std::string Team::maestro_roster(std::string_view prefix) const { return team::m
 
 std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
 	std::vector<std::pair<std::string, std::string>> out;
-	constexpr std::string_view kPrefix = "custom-editor-events:";
+	constexpr std::string_view kPrefix = "odin:";
 	std::string extra;
 	const std::vector<team::Teammate> roster = roster_for_agents(kPrefix, extra);
 	for (const auto& t : roster) {
@@ -654,7 +655,7 @@ void Team::review_workflow(bool force) {
 	run_async([this, alive, setup, model, cwd] {
 		std::optional<team::WorkflowProfile> reviewed;
 		// nothing to review, or a stand-in claude (tests, a wrapper): the heuristic profile stays
-		const char* stand_in = std::getenv("CUSTOM_EDITOR_CLAUDE_CMD");
+		const char* stand_in = brand::env("CLAUDE_CMD");
 		const bool review = !setup.text.empty() && !(stand_in && *stand_in) && !Process::which("claude").empty();
 		if (review) {
 			std::error_code ec;

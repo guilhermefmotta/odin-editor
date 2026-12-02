@@ -88,6 +88,13 @@ public:
 	void card_action(const std::string& key, const std::string& what);
 	// told when a card changes (a watch's update); `changed` returns false to stop being told
 	void on_cards(std::function<bool()> changed);
+	// the pipelines watched now, for the status bar's Background drawer (board/background)
+	struct WatchInfo {
+		std::string repo, dir, ref, who, emoji, verdict;
+		long long pipeline = 0;
+		double since = 0.0; // epoch seconds
+	};
+	std::vector<WatchInfo> active_watches() const;
 
 	// --- what Claude's tools use (UI thread; `done` on the UI thread). `dir`: a folder of the repository ---
 	void pipeline_status(const fs::path& dir, const std::string& ref, long long pipeline, std::function<void(std::string text, bool error)> done);

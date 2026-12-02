@@ -132,7 +132,7 @@ void test_turn() {
 	h.files["/proj/main.go"] = "package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n";
 	engine::acp::Options o;
 	o.cwd = "/proj";
-	o.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", "/bin/ed" }, { "args", Json::array({ "--mcp" }) }, { "env", Json::array() } }) });
+	o.mcp_servers = Json::array({ Json::object({ { "name", "odin" }, { "command", "/bin/ed" }, { "args", Json::array({ "--mcp" }) }, { "env", Json::array() } }) });
 	Out out;
 	h.client.begin(o, out);
 	auto msgs = sent(out);
@@ -144,7 +144,7 @@ void test_turn() {
 	CHECK(early.send.empty());
 	auto o1 = h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":true}},"agentInfo":{"name":"fake","title":"Fake Agent"}})")));
 	auto fresh = find_method(sent(o1), "session/new");
-	CHECK(fresh && (*fresh)["params"]["cwd"].as_string() == "/proj" && (*fresh)["params"]["mcpServers"][0]["name"].as_string() == "custom-editor");
+	CHECK(fresh && (*fresh)["params"]["cwd"].as_string() == "/proj" && (*fresh)["params"]["mcpServers"][0]["name"].as_string() == "odin");
 	CHECK(h.client.agent_name() == "Fake Agent");
 	auto o2 = h.feed(result(1, *Json::parse(R"({"sessionId":"s-1","modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"},{"id":"code","name":"Code"}]},
 		"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"m1","options":[{"value":"m1","name":"Model One"},{"value":"m2","name":"Model Two"}]}]})")));
@@ -385,7 +385,8 @@ void test_kiro(const fs::path& dir) {
 	using namespace engine::kiro;
 	const fs::path home = dir / "home", kiro = home / ".kiro", proj = dir / "proj";
 	write(kiro / "agents" / "reviewer.json", R"({"name":"reviewer","description":"Reviews diffs","prompt":"You review.","tools":["read"]})");
-	write(kiro / "agents" / "custom-editor-maestro.json", R"({"name":"custom-editor-maestro"})");
+	write(kiro / "agents" / "custom-editor-maestro.json", R"({"name":"custom-editor-maestro"})"); // published before the rename
+	write(kiro / "agents" / "odin-maestro.json", R"({"name":"odin-maestro"})");
 	write(proj / ".kiro" / "agents" / "backend.md", "---\nname: backend\ndescription: Backend work\n---\nYou write Go.\n");
 	const auto list = agents(kiro, { proj });
 	CHECK(list.size() == 2);
@@ -420,19 +421,21 @@ void test_kiro(const fs::path& dir) {
 	revi.name = "Revi";
 	revi.description = "Reviews";
 	const Json j = agent_json(revi, "Be kind.");
-	CHECK(j["name"].as_string() == "custom-editor-revi" && j["prompt"].as_string() == "Be kind." && j["tools"][0].as_string() == "*");
-	CHECK(agent_file_name("revi") == "custom-editor-revi.json");
+	CHECK(j["name"].as_string() == "odin-revi" && j["prompt"].as_string() == "Be kind." && j["tools"][0].as_string() == "*");
+	CHECK(agent_file_name("revi") == "odin-revi.json");
+	CHECK(legacy_agent_file_name("revi") == "custom-editor-revi.json");
+	CHECK(own_agent_file("odin-revi.json") && own_agent_file("custom-editor-revi.json") && !own_agent_file("odin-notes.md") && !own_agent_file("backend.json"));
 	team::Teammate maestro = revi;
 	maestro.id = "maestro";
 	maestro.orchestrator = true;
 	const std::string roster = maestro_kiro_section({ maestro, revi }, list);
-	CHECK(roster.find("`custom-editor-revi`") != std::string::npos && roster.find("`backend`") != std::string::npos && roster.find("custom-editor-maestro") == std::string::npos);
+	CHECK(roster.find("`odin-revi`") != std::string::npos && roster.find("`backend`") != std::string::npos && roster.find("odin-maestro") == std::string::npos);
 }
 
 } // namespace
 
 int main() {
-	const fs::path dir = fs::temp_directory_path() / "custom_editor_acp_tests";
+	const fs::path dir = fs::temp_directory_path() / "odin_acp_tests";
 	std::error_code error;
 	fs::remove_all(dir, error);
 	fs::create_directories(dir, error);

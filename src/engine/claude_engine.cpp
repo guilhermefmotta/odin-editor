@@ -13,6 +13,7 @@
 
 #include <cctype>
 #include <format>
+#include <map>
 #include <mutex>
 
 namespace ed::engine {
@@ -41,6 +42,7 @@ struct ClaudeEngineSession::Impl {
 	std::string init_request;
 	int request_counter = 0;
 	bool exit_reported = false;
+	std::map<std::string, bool> title_requests; // generate_session_title in flight: request id -> persist
 
 	std::string next_request_id() { return std::format("ed_{}", ++request_counter); }
 	void write(const std::string& line) {
@@ -87,7 +89,7 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 		// (the editor's plugin installed there brings the same server: not twice)
 		if (const std::string exe = at.host->server_executable(); !exe.empty() && !panels::remote_integration_current(at.host->target().key())) {
 			argv.push_back("--mcp-config");
-			argv.push_back(Json::object({ { "mcpServers", Json::object({ { "custom-editor",
+			argv.push_back(Json::object({ { "mcpServers", Json::object({ { "odin",
 				Json::object({ { "command", exe }, { "args", Json::array({ "--mcp" }) } }) } }) } }).dump());
 		}
 		if (!params.agents_file.empty()) {
@@ -175,6 +177,19 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 	const std::string& type = line["type"].as_string();
 	if (type == "control_response") {
 		const Json& response = line["response"];
+		// a title asked for (generate_session_title): {"title": "..."}; an error: no title
+		if (const auto asked = title_requests.find(response["request_id"].as_string()); asked != title_requests.end()) {
+			const bool persist = asked->second;
+			title_requests.erase(asked);
+			if (const std::string& title = response["response"]["title"].as_string(); response["subtype"].as_string() != "error" && !title.empty()) {
+				Event e;
+				e.kind = Event::Kind::Title;
+				e.text = title;
+				e.name = persist ? "ai" : "generated";
+				out.push_back(std::move(e));
+			}
+			return;
+		}
 		if (response["request_id"].as_string() != init_request) return;
 		const Json& init = response["response"];
 		Event e;
@@ -219,6 +234,17 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 		}
 		return;
 	}
+	// the session's name (a rename by the host or by another process: Claude Code's custom-title)
+	if (type == "system" && line["subtype"].as_string() == "session_title_changed") {
+		if (const std::string& title = line["title"].as_string(); !title.empty()) {
+			Event e;
+			e.kind = Event::Kind::Title;
+			e.text = title;
+			e.name = "custom";
+			out.push_back(std::move(e));
+		}
+		return;
+	}
 	Event e;
 	e.kind = Event::Kind::Line;
 	e.text = std::string(text); // the raw line (the diagnostics log reads it)
@@ -254,6 +280,27 @@ void ClaudeEngineSession::set_permission_mode(const std::string& mode) {
 	if (running())
 		impl_->write(
 			claude::control_request_line(impl_->next_request_id(), Json::object({ { "subtype", "set_permission_mode" }, { "mode", Json(mode) } })));
+}
+
+// Claude Code's control request "rename_session" {title, source: "host"}: it writes the name to the
+// session's transcript itself (a "custom-title" line, what `claude --resume` lists) and answers with
+// a session_title_changed message. The editor never writes transcripts.
+void ClaudeEngineSession::rename(const std::string& title) {
+	if (!running() || title.empty()) return;
+	impl_->write(claude::control_request_line(impl_->next_request_id(),
+		Json::object({ { "subtype", "rename_session" }, { "title", Json(title) }, { "source", "host" } })));
+}
+
+// "generate_session_title" {description, persist}: a small tool-free model call of Claude Code's.
+// persist: the title it keeps with the session (an "ai-title" line; the one it already made, or
+// the user's name, when it has one: then no call); otherwise a fresh one, not kept.
+bool ClaudeEngineSession::generate_title(const std::string& description, bool persist) {
+	if (!running() || description.empty()) return false;
+	const std::string id = impl_->next_request_id();
+	impl_->title_requests[id] = persist;
+	impl_->write(claude::control_request_line(id,
+		Json::object({ { "subtype", "generate_session_title" }, { "description", Json(description) }, { "persist", Json(persist) } })));
+	return true;
 }
 
 void ClaudeEngineSession::answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,

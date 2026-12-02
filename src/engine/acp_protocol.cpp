@@ -261,7 +261,7 @@ void Client::begin(const Options& options, Out& out) {
 		Json::object({ { "protocolVersion", kProtocolVersion },
 			{ "clientCapabilities", Json::object({ { "fs", Json::object({ { "readTextFile", options.client_fs }, { "writeTextFile", options.client_fs } }) },
 										{ "terminal", false } }) },
-			{ "clientInfo", Json::object({ { "name", Json(options.client_name) }, { "title", "Custom Editor" }, { "version", Json(options.client_version) } }) } }),
+			{ "clientInfo", Json::object({ { "name", Json(options.client_name) }, { "title", "Odin" }, { "version", Json(options.client_version) } }) } }),
 		out);
 }
 
@@ -673,6 +673,17 @@ void Client::on_update(const Json& update, Out& out) {
 		const Json& cost = update["cost"];
 		if (cost.is_object() && (cost["currency"].as_string().empty() || cost["currency"].as_string() == "USD"))
 			cost_usd_ = cost["amount"].as_number(cost_usd_);
+		return;
+	}
+	// the agent named the session (ACP's session_info_update: {title, updatedAt})
+	if (kind == "session_info_update") {
+		if (const std::string& title = update["title"].as_string(); !title.empty()) {
+			Event e;
+			e.kind = Event::Kind::Title;
+			e.text = title;
+			e.name = "ai";
+			out.events.push_back(std::move(e));
+		}
 		return;
 	}
 	if (kind == "notice") {

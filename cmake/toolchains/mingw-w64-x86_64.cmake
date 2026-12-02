@@ -1,6 +1,6 @@
 # Cross-compiling for Windows x64 with MinGW-w64 (e.g. `brew install mingw-w64` on macOS):
 #   cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake
-# The result is one static custom_editor.exe (scripts/build_windows_mingw.sh).
+# The result is one static odin-editor.exe (scripts/build_windows_mingw.sh).
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR x86_64)
 

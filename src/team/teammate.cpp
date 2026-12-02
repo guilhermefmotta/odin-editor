@@ -220,7 +220,7 @@ std::string full_prompt(const Teammate& t, const fs::path& notes_file, std::stri
 	if (!notes_file.empty()) {
 		out += std::format("\nYour notes about this user and their projects are kept in {}. "
 						   "Add what you learn that will help next time (a fact, a preference, a command that works) with the "
-						   "custom-editor MCP tool `remember` (teammate: \"{}\"), one short line each.\n",
+						   "odin MCP tool `remember` (teammate: \"{}\"), one short line each.\n",
 			notes_file.generic_string(), t.id);
 		if (!notes.empty()) out += "\n## Your notes\n" + std::string(notes) + (notes.back() == '\n' ? "" : "\n");
 	}
@@ -344,7 +344,7 @@ const Teammate* match_agent(const std::vector<Teammate>& team, std::string_view 
 	for (const auto& t : team) {
 		if (t.id == subagent_type) return &t;
 	}
-	// "custom-editor-events:revi": the editor's plugin publishes its teammates under its name
+	// "odin:revi" (or "custom-editor-events:revi", its name before the rename): the editor's plugin publishes its teammates under its name
 	if (const size_t colon = subagent_type.rfind(':'); colon != std::string_view::npos) subagent_type.remove_prefix(colon + 1);
 	for (const auto& t : team) {
 		if (t.id == subagent_type && t.scope != Scope::Plugin) return &t;

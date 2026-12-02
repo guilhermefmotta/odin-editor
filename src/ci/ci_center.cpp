@@ -2593,6 +2593,24 @@ void CiCenter::card_action(const std::string& key, const std::string& what) {
 
 void CiCenter::on_cards(std::function<bool()> changed) { card_listeners_.push_back(std::move(changed)); }
 
+std::vector<CiCenter::WatchInfo> CiCenter::active_watches() const {
+	std::vector<WatchInfo> out;
+	for (const Watch& w : watches_) {
+		if (w.done) continue;
+		WatchInfo i;
+		i.repo = w.repo.name.empty() ? w.repo.dir.filename().string() : w.repo.name;
+		i.dir = generic(w.repo.dir);
+		i.ref = w.ref;
+		i.who = w.who;
+		i.emoji = w.emoji;
+		i.pipeline = w.has_tree && w.tree ? w.tree->id : w.pipeline;
+		if (w.has_tree && w.tree) i.verdict = ci::verdict(*w.tree);
+		i.since = w.since;
+		out.push_back(std::move(i));
+	}
+	return out;
+}
+
 void CiCenter::cards_changed() {
 	// a copy: a listener may add one
 	std::vector<std::function<bool()>> listeners = card_listeners_;

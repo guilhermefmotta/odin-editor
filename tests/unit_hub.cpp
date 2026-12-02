@@ -198,7 +198,7 @@ void test_previews() {
 } // namespace
 
 int main() {
-	const fs::path dir = fs::temp_directory_path() / "custom_editor_hub_tests";
+	const fs::path dir = fs::temp_directory_path() / "odin_hub_tests";
 	std::error_code error;
 	fs::remove_all(dir, error);
 	fs::create_directories(dir, error);

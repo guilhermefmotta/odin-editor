@@ -25,6 +25,7 @@
 #include <Raven.h>
 
 #include <deque>
+#include <functional>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -55,6 +56,10 @@ public:
 	void on_daemon_event(const std::string& what);
 	// the background service runs the routines (this editor only shows them and forwards events)
 	bool delegated() const { return delegated_; }
+	// the runs going on in this editor (routine name, its session key), for the status bar's
+	// Background drawer (board/background); told when they (or the service's) change
+	std::vector<std::pair<std::string, std::string>> running_runs() const;
+	void on_runs_changed(std::function<void()> fn) { runs_listeners_.push_back(std::move(fn)); }
 
 private:
 	struct Pending {
@@ -115,6 +120,10 @@ private:
 	routines::RunLog log_;
 	std::map<std::string, State> state_;           // by routine key
 	std::map<std::string, std::string> running_;    // routine key -> session key
+	std::vector<std::function<void()>> runs_listeners_;
+	void runs_changed() {
+		for (const auto& fn : runs_listeners_) fn();
+	}
 	std::deque<Pending> queue_;
 	int signal_id_ = 0;
 	Timer schedule_timer_, mr_timer_;

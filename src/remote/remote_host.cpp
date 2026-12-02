@@ -369,7 +369,7 @@ private:
 		} else if (method == "proc/stderr") {
 			process_stderr(static_cast<uint64_t>(params["stream"].as_number()), body);
 		} else if (method == "ipc/call") {
-			// a helper on the remote (custom_editor --mcp started by Claude there) calls the editor
+			// a helper on the remote (odin-editor --mcp started by Claude there) calls the editor
 			ipc_call(static_cast<uint64_t>(params["call"].as_number()), params["message"]);
 		}
 	}

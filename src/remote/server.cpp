@@ -1,4 +1,5 @@
 #include "remote/server.hpp"
+#include "core/brand.hpp"
 
 #include "core/files.hpp"
 #include "core/ipc.hpp"
@@ -275,13 +276,9 @@ public:
 			fs::create_directories(fs::path(endpoint).parent_path(), ec);
 			if (server_.start(endpoint, [this](const Json& request, ipc::Server::Reply reply) { route(request, std::move(reply)); }, error)) {
 				endpoint_ = endpoint;
-#ifdef _WIN32
-				_putenv_s(ipc::kEndpointEnv, endpoint.c_str());
-#else
-				::setenv(ipc::kEndpointEnv, endpoint.c_str(), 1);
-#endif
+				brand::set_env(ipc::kEndpointName, endpoint);
 			} else {
-				std::fprintf(stderr, "custom_editor --remote-server: no editor bridge (%s)\n", error.c_str());
+				std::fprintf(stderr, "odin-editor --remote-server: no editor bridge (%s)\n", error.c_str());
 			}
 		}
 		clients_.emplace_back(server, std::move(forward));
@@ -1075,7 +1072,7 @@ int serve(const std::function<long(char*, size_t)>& read, const std::function<bo
 				if (server.exiting()) break;
 			}
 			if (decoder.failed()) {
-				std::fprintf(stderr, "custom_editor --remote-server: %s\n", decoder.error().c_str());
+				std::fprintf(stderr, "odin-editor --remote-server: %s\n", decoder.error().c_str());
 				code = 2;
 				break;
 			}
@@ -1243,7 +1240,7 @@ int run_persistent(int keep_minutes) {
 		}
 	}
 	if (fd < 0) {
-		std::fprintf(stderr, "custom_editor --remote-server: no persistent server (%s): this connection's terminals end with it\n", path.c_str());
+		std::fprintf(stderr, "odin-editor --remote-server: no persistent server (%s): this connection's terminals end with it\n", path.c_str());
 		return run_server();
 	}
 	// a relay: the transport's stdin to the persistent server, its answers to stdout
@@ -1292,14 +1289,14 @@ int run_mux(const std::string& socket_path, int keep_minutes) {
 	const bool bound = listener >= 0 && ::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 && ::listen(listener, 16) == 0;
 	::umask(mask);
 	if (!bound) {
-		std::fprintf(stderr, "custom_editor --mux: cannot listen on %s\n", socket_path.c_str());
+		std::fprintf(stderr, "odin-editor --mux: cannot listen on %s\n", socket_path.c_str());
 		return 1;
 	}
 	::fcntl(listener, F_SETFD, FD_CLOEXEC);
-	std::fprintf(stderr, "custom_editor --mux: %s (terminals kept %d min)\n", socket_path.c_str(), mux().keep_minutes);
-	// with no client and no terminal for this long, it ends (CUSTOM_EDITOR_MUX_IDLE_MS for the tests)
+	std::fprintf(stderr, "odin-editor --mux: %s (terminals kept %d min)\n", socket_path.c_str(), mux().keep_minutes);
+	// with no client and no terminal for this long, it ends (ODIN_MUX_IDLE_MS for the tests)
 	long idle_ms = 60000;
-	if (const char* v = std::getenv("CUSTOM_EDITOR_MUX_IDLE_MS"); v && *v) idle_ms = std::max(100L, std::atol(v));
+	if (const char* v = brand::env("MUX_IDLE_MS"); v && *v) idle_ms = std::max(100L, std::atol(v));
 	auto idle_since = std::chrono::steady_clock::now();
 	while (!mux().stop) {
 		pollfd pfd{ listener, POLLIN, 0 };
@@ -1339,7 +1336,7 @@ int run_mux(const std::string& socket_path, int keep_minutes) {
 		}
 		for (auto& pp : all) pp->stop();
 	}
-	std::fprintf(stderr, "custom_editor --mux: done\n");
+	std::fprintf(stderr, "odin-editor --mux: done\n");
 	::_exit(0); // client threads may still be in a read
 #endif
 }

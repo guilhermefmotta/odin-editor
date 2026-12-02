@@ -2,6 +2,7 @@
 // and the pure models (git, Claude's stream-json protocol).
 // No window and no GPU: runs in CI on Windows, macOS and Linux.
 #include "fake_engine.hpp"
+#include "core/brand.hpp"
 #include "core/command_registry.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
@@ -61,7 +62,7 @@ int g_checks = 0;
 	} while (0)
 
 ed::fs::path temp_dir() {
-	ed::fs::path dir = ed::fs::temp_directory_path() / "custom_editor_unit_tests";
+	ed::fs::path dir = ed::fs::temp_directory_path() / "odin_unit_tests";
 	std::error_code error;
 	ed::fs::remove_all(dir, error);
 	ed::fs::create_directories(dir, error);
@@ -1639,7 +1640,7 @@ void test_tool_labels() {
 	CHECK(tool_label("Grep", J(R"({"pattern":"foo","path":"/w/src"})"), "/w") == "Search \"foo\" in src");
 	CHECK(tool_label("WebFetch", J(R"({"url":"https://example.com/a/b"})")) == "Fetch example.com");
 	CHECK(tool_label("Agent", J(R"({"description":"Review M4","subagent_type":"code-reviewer"})")) == "Agent: Review M4 (code-reviewer)");
-	CHECK(tool_label("mcp__custom-editor__mark_for_review", J(R"({})")) == "mark for review");
+	CHECK(tool_label("mcp__odin__mark_for_review", J(R"({})")) == "mark for review");
 }
 
 void test_tool_groups() {
@@ -1820,8 +1821,9 @@ void test_claude_config() {
 	put(root / "plugins" / "off" / "agents" / "a.md", "---\nname: hidden\ndescription: Off\n---\n");
 	put(root / "plugins" / "custom" / "agents" / "revi.md", "---\nname: revi\ndescription: Ours\n---\n");
 	put(claude / "plugins" / "installed_plugins.json",
-		std::format(R"({{"version":2,"plugins":{{"kit@m":[{{"installPath":"{}"}}],"off@m":[{{"installPath":"{}"}}],"custom-editor-events@c":[{{"installPath":"{}"}}]}}}})",
-			plug.generic_string(), (root / "plugins" / "off").generic_string(), (root / "plugins" / "custom").generic_string()));
+		std::format(R"({{"version":2,"plugins":{{"kit@m":[{{"installPath":"{}"}}],"off@m":[{{"installPath":"{}"}}],"custom-editor-events@c":[{{"installPath":"{}"}}],"odin@odin":[{{"installPath":"{}"}}]}}}})",
+			plug.generic_string(), (root / "plugins" / "off").generic_string(), (root / "plugins" / "custom").generic_string(),
+			(root / "plugins" / "custom").generic_string()));
 	put(claude / "settings.json", R"({"enabledPlugins":{"kit@m":true,"off@m":false}})");
 	put(claude / "skills" / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Deploys to prod\n---\n");
 	put(root / "home" / ".claude.json", std::format(R"({{"mcpServers":{{"railway":{{}}}},"projects":{{"{}":{{"mcpServers":{{"db":{{}}}}}}}}}})", proj.generic_string()));
@@ -1835,7 +1837,7 @@ void test_claude_config() {
 	CHECK(agent("sql-tuner") && agent("sql-tuner")->scope == Scope::Project && agent("sql-tuner")->description == "Project SQL tuner");
 	CHECK(agent("docs-writer") && agent("docs-writer")->description == "Writes docs.\nKeeps them short." && agent("docs-writer")->model == "haiku");
 	CHECK(agent("kit:builder") && agent("kit:builder")->scope == Scope::Plugin && agent("kit:builder")->plugin == "kit");
-	CHECK(!agent("off:hidden") && !agent("custom-editor-events:revi") && !agent("nodesc"));
+	CHECK(!agent("off:hidden") && !agent("custom-editor-events:revi") && !agent("odin:revi") && !agent("nodesc"));
 	CHECK(setup.skills.size() == 2);
 	CHECK(std::find(setup.mcp_servers.begin(), setup.mcp_servers.end(), "railway") != setup.mcp_servers.end());
 	CHECK(std::find(setup.mcp_servers.begin(), setup.mcp_servers.end(), "db") != setup.mcp_servers.end());
@@ -1855,7 +1857,7 @@ void test_claude_config() {
 	CHECK(section.find("`fixo`") == std::string::npos && section.find("`maestro`") == std::string::npos);
 	CHECK(section.find("deploy: Deploys to prod") != std::string::npos && section.find("railway") != std::string::npos);
 	CHECK(section.find("CLAUDE.md") != std::string::npos);
-	CHECK(maestro_section(roster, {}, {}, "custom-editor-events:").find("`custom-editor-events:revi`") != std::string::npos);
+	CHECK(maestro_section(roster, {}, {}, "odin:").find("`odin:revi`") != std::string::npos);
 	std::vector<Teammate> many;
 	for (int i = 0; i < 200; ++i) {
 		Teammate t;
@@ -1884,6 +1886,7 @@ void test_claude_config() {
 	// attribution: a plugin's agent by its full name; the editor's plugin prefix still finds the editor's
 	CHECK(match_agent(team, "kit:builder") && match_agent(team, "kit:builder")->scope == Scope::Plugin);
 	CHECK(match_agent(team, "custom-editor-events:fixo") && match_agent(team, "custom-editor-events:fixo")->id == "fixo");
+	CHECK(match_agent(team, "odin:fixo") && match_agent(team, "odin:fixo")->id == "fixo");
 }
 
 void test_teammates() {
@@ -2266,7 +2269,7 @@ void test_skill_detection() {
 		c.apply_line(R"({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Base directory for this skill: /home/dev/.claude/plugins/cache/tools/lint-kit/1.2.0/skills/check-style\n\nRun the formatter."}]},"parent_tool_use_id":"ag_1","isSynthetic":true})");
 		s = skills_of(c);
 		CHECK(s.size() == 1 && s[0]->state == Block::State::Done && s[0]->text == "Run the formatter.");
-		const SkillScope scope = skill_scope(s[0]->tool_arg, s[0]->skill_dir, "/home/dev/.claude", "/home/dev/.config/custom_editor/skills");
+		const SkillScope scope = skill_scope(s[0]->tool_arg, s[0]->skill_dir, "/home/dev/.claude", "/home/dev/.config/odin/skills");
 		CHECK(scope.kind == "plugin" && scope.plugin == "lint-kit" && scope.label() == "plugin lint-kit");
 		CHECK(users_of(c) == 1);
 	}
@@ -3597,8 +3600,112 @@ void test_background_permissions() {
 	CHECK(c.pending_approvals() == 0);
 }
 
+// The configuration folder of before the rename (custom_editor) copied once into odin's
+void test_config_migration(const ed::fs::path& root) {
+	namespace fs = ed::fs;
+	using ed::files::Migration;
+	const fs::path base = root / "migration";
+	std::error_code ec;
+	fs::remove_all(base, ec);
+	const fs::path old_dir = base / "custom_editor", new_dir = base / "odin";
+	auto put = [](const fs::path& p, const std::string& text) {
+		std::error_code e;
+		fs::create_directories(p.parent_path(), e);
+		CHECK(ed::files::write(p, text));
+	};
+	// nothing to migrate: nothing done, no folder made
+	CHECK(ed::files::migrate_config(old_dir, new_dir) == Migration::NothingToDo);
+	CHECK(!fs::exists(new_dir));
+	const std::string old_path = ed::files::generic(old_dir);
+	put(old_dir / "editor.toml", "theme = \"System\"\n");
+	put(old_dir / "keybindings.json", "[]\n");
+	put(old_dir / "routines.toml", "[[routine]]\nname = \"nightly\"\n");
+	put(old_dir / "inbox.json", "{\"items\":[]}\n");
+	put(old_dir / "approval-rules.json", "{\"rules\":[]}\n");
+	put(old_dir / "remote-hosts.json", "{\"hosts\":[\"ssh://acme\"]}\n");
+	put(old_dir / "claude" / "sessions.txt", "session\tk1\n");
+	put(old_dir / "board" / "index.json", "{}\n");
+	put(old_dir / "claude-integration.json", "{\"installed\":true,\"version\":\"1.10.0\"}\n");
+	put(old_dir / "teammates" / "revi" / "notes.json", "{\"file\":\"" + old_path + "/teammates/revi/notes.md\"}\n");
+	put(old_dir / "teammates" / "revi" / "notes.md", "- likes short diffs\n");
+	// left behind: logs, endpoints of a running editor, caches, old backups, the generated plugin
+	put(old_dir / "logs" / "activity.log", "old log\n");
+	put(old_dir / "lsp-logs" / "clangd.log", "x\n");
+	put(old_dir / "ipc" / "current.json", "{\"endpoint\":\"/tmp/x.sock\"}\n");
+	put(old_dir / "cache" / "big.bin", "x\n");
+	put(old_dir / "backup-20261123-124147" / "a.json", "{}\n");
+	put(old_dir / "claude-plugin" / ".claude-plugin" / "marketplace.json", "{}\n");
+	put(old_dir / "daemon" / "daemon.log", "x\n");
+
+	CHECK(ed::files::migrate_config(old_dir, new_dir) == Migration::Migrated);
+	std::string text;
+	CHECK(ed::files::read(new_dir / "editor.toml", text) && text == "theme = \"System\"\n");
+	for (const char* f : { "keybindings.json", "routines.toml", "inbox.json", "approval-rules.json", "remote-hosts.json", "claude/sessions.txt",
+			 "board/index.json", "claude-integration.json", "teammates/revi/notes.md" })
+		CHECK(fs::is_regular_file(new_dir / f));
+	for (const char* f : { "logs", "lsp-logs", "ipc", "cache", "backup-20261123-124147", "claude-plugin", "daemon/daemon.log" })
+		CHECK(!fs::exists(new_dir / f));
+	// the paths into the old folder now name the new one
+	CHECK(ed::files::read(new_dir / "teammates" / "revi" / "notes.json", text) && text.find(ed::files::generic(new_dir) + "/teammates/revi/notes.md") != std::string::npos &&
+		  text.find(old_path + "/") == std::string::npos);
+	// the old folder stays as it was (a backup), with a note
+	CHECK(fs::is_regular_file(old_dir / "logs" / "activity.log") && fs::is_regular_file(old_dir / "editor.toml"));
+	CHECK(ed::files::read(old_dir / "README-MOVED-TO-ODIN.txt", text) && text.find(ed::files::generic(new_dir)) != std::string::npos);
+	CHECK(ed::files::read(old_dir / "teammates" / "revi" / "notes.json", text) && text.find(old_path + "/teammates") != std::string::npos);
+	// no staging folder left behind
+	bool staging = false;
+	for (const auto& e : fs::directory_iterator(base, ec)) staging = staging || e.path().filename().string().find(".migrating") != std::string::npos;
+	CHECK(!staging);
+	// idempotent: once the new folder exists, nothing is copied again (its changes stay)
+	put(new_dir / "editor.toml", "theme = \"Light\"\n");
+	put(old_dir / "editor.toml", "theme = \"Dark\"\n");
+	CHECK(ed::files::migrate_config(old_dir, new_dir) == Migration::NothingToDo);
+	CHECK(ed::files::read(new_dir / "editor.toml", text) && text == "theme = \"Light\"\n");
+	CHECK(!fs::exists(new_dir / "README-MOVED-TO-ODIN.txt"));
+
+#ifndef _WIN32
+	// config_dir(): <XDG_CONFIG_HOME>/odin, migrated from <XDG_CONFIG_HOME>/custom_editor the first time
+	const fs::path xdg = base / "xdg";
+	put(xdg / "custom_editor" / "recents.txt", "/w/api\n");
+	const char* saved = std::getenv("XDG_CONFIG_HOME");
+	const std::string saved_value = saved ? saved : "";
+	::setenv("XDG_CONFIG_HOME", xdg.string().c_str(), 1);
+	const fs::path cfg = ed::files::config_dir();
+	CHECK(cfg == xdg / "odin");
+	CHECK(ed::files::read(cfg / "recents.txt", text) && text == "/w/api\n");
+	CHECK(ed::files::config_dir() == xdg / "odin");
+	if (saved) ::setenv("XDG_CONFIG_HOME", saved_value.c_str(), 1);
+	else ::unsetenv("XDG_CONFIG_HOME");
+#endif
+}
+
+// ODIN_* first, CUSTOM_EDITOR_* (an older install's hooks, tests) as the fallback; children get both
+void test_brand_env() {
+#ifndef _WIN32
+	::unsetenv("ODIN_ZZ_TEST");
+	::unsetenv("CUSTOM_EDITOR_ZZ_TEST");
+	CHECK(ed::brand::env("ZZ_TEST") == nullptr);
+	::setenv("CUSTOM_EDITOR_ZZ_TEST", "old", 1);
+	CHECK(ed::brand::env("ZZ_TEST") && std::string(ed::brand::env("ZZ_TEST")) == "old");
+	::setenv("ODIN_ZZ_TEST", "new", 1);
+	CHECK(std::string(ed::brand::env("ZZ_TEST")) == "new");
+	ed::brand::unset_env("ZZ_TEST");
+	CHECK(ed::brand::env("ZZ_TEST") == nullptr);
+	ed::brand::set_env("ZZ_TEST", "both");
+	CHECK(std::string(std::getenv("ODIN_ZZ_TEST")) == "both" && std::string(std::getenv("CUSTOM_EDITOR_ZZ_TEST")) == "both");
+	ed::brand::unset_env("ZZ_TEST");
+#endif
+	std::vector<std::string> env;
+	ed::brand::push_env(env, "IPC", "/tmp/x.sock");
+	CHECK(env.size() == 2 && env[0] == "ODIN_IPC=/tmp/x.sock" && env[1] == "CUSTOM_EDITOR_IPC=/tmp/x.sock");
+	CHECK(ed::brand::is_env_entry("ODIN_IPC=/a", "IPC") && ed::brand::is_env_entry("CUSTOM_EDITOR_IPC=/a", "IPC"));
+	CHECK(!ed::brand::is_env_entry("ODIN_IPCX=/a", "IPC") && !ed::brand::is_env_entry("IPC=/a", "IPC") && !ed::brand::is_env_entry("ODIN_EVENTS=/a", "IPC"));
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
+	test_config_migration(dir);
+	test_brand_env();
 	test_keys();
 	test_config(dir);
 	test_files(dir);

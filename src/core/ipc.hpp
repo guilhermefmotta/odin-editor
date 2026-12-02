@@ -1,5 +1,5 @@
 // A local channel between the running editor and helper processes (the MCP
-// server `custom_editor --mcp` that Claude Code starts): one JSON document per
+// server `odin-editor --mcp` that Claude Code starts): one JSON document per
 // line, both ways.
 //
 //   request   {"id": 7, "method": "open_file", "params": {...}}
@@ -7,9 +7,9 @@
 //
 // Endpoints: a Unix domain socket (<config>/ipc/<pid>.sock, or in the temporary
 // folder when that path is too long for a socket) on macOS / Linux, a named pipe
-// (\\.\pipe\custom_editor-<user>-<pid>) on Windows. The editor writes the latest
+// (\\.\pipe\odin-<user>-<pid>) on Windows. The editor writes the latest
 // instance's endpoint to <config>/ipc/current.json for clients started without
-// CUSTOM_EDITOR_IPC in their environment.
+// ODIN_IPC (and CUSTOM_EDITOR_IPC) in their environment.
 //
 // Every connection has a thread of its own that reads requests; the handler may
 // answer later and from any thread (a question to the user waits for an answer),
@@ -33,8 +33,19 @@ namespace ed::ipc {
 
 namespace fs = std::filesystem;
 
-inline constexpr const char* kEndpointEnv = "CUSTOM_EDITOR_IPC";
-inline constexpr const char* kSessionEnv = "CUSTOM_EDITOR_SESSION";
+// ODIN_IPC / ODIN_SESSION; the editor also sets the old CUSTOM_EDITOR_IPC / CUSTOM_EDITOR_SESSION
+// (core/brand.hpp) and the clients read them when the new ones are not there
+inline constexpr const char* kEndpointName = "IPC";
+inline constexpr const char* kSessionName = "SESSION";
+inline constexpr const char* kEndpointEnv = "ODIN_IPC";
+inline constexpr const char* kSessionEnv = "ODIN_SESSION";
+inline constexpr const char* kLegacyEndpointEnv = "CUSTOM_EDITOR_IPC";
+inline constexpr const char* kLegacySessionEnv = "CUSTOM_EDITOR_SESSION";
+// what a detached child must not inherit (it is no session of this editor)
+inline const std::vector<std::string>& session_env_names() {
+	static const std::vector<std::string> names = { kEndpointEnv, kSessionEnv, kLegacyEndpointEnv, kLegacySessionEnv };
+	return names;
+}
 
 // this process's endpoint name
 std::string endpoint_for_this_process();
@@ -92,7 +103,7 @@ private:
 	long long next_id_ = 1;
 };
 
-// The endpoint a client should use: CUSTOM_EDITOR_IPC, else the one in current.json
+// The endpoint a client should use: ODIN_IPC (or CUSTOM_EDITOR_IPC), else the one in current.json
 // (empty when neither is there).
 std::string find_endpoint();
 

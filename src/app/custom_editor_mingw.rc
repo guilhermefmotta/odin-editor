@@ -1,4 +1,0 @@
-// MinGW builds (windres): the icon and the application manifest (MSVC takes the
-// .manifest file from the sources itself; see custom_editor.rc).
-1 ICON "../../assets/icon.ico"
-1 24 "custom_editor.manifest"

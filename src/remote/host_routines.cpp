@@ -42,9 +42,9 @@ std::optional<Json> handle(const std::string& method, const Json& params, Error&
 #ifdef _WIN32
 			const std::vector<std::string> argv = { exe, "--daemon" };
 #else
-			const std::vector<std::string> argv = { "env", "CUSTOM_EDITOR_NO_NOTIFY=1", exe, "--daemon" };
+			const std::vector<std::string> argv = { "env", "ODIN_NO_NOTIFY=1", "CUSTOM_EDITOR_NO_NOTIFY=1", exe, "--daemon" };
 #endif
-			const long long pid = Process::spawn_detached(argv, files::home(), daemon::log_file(), { ipc::kEndpointEnv, ipc::kSessionEnv });
+			const long long pid = Process::spawn_detached(argv, files::home(), daemon::log_file(), ipc::session_env_names());
 			if (pid == 0) {
 				error = { "EIO", "cannot start the routines service on this host" };
 				return std::nullopt;

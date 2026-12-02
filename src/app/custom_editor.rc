@@ -1,3 +1,0 @@
-// Windows resources: the icon of custom_editor.exe (Explorer, taskbar, Alt+Tab).
-// Raven uses the first icon of the executable for its windows.
-1 ICON "../../assets/icon.ico"

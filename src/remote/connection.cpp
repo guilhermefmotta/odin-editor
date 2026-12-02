@@ -1,4 +1,5 @@
 #include "remote/connection.hpp"
+#include "core/brand.hpp"
 
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -45,8 +46,8 @@ std::vector<std::string> split_command(std::string_view text) {
 
 fs::path locate_server_binary(const std::string& platform, std::vector<std::string>& looked) {
 	std::vector<fs::path> candidates;
-	const std::string name = "custom_editor";
-	if (const char* dir = std::getenv("CUSTOM_EDITOR_REMOTE_BINARIES"); dir && *dir) candidates.push_back(fs::path(dir) / platform / name);
+	const std::string name = brand::kServerExe;
+	if (const char* dir = brand::env("REMOTE_BINARIES"); dir && *dir) candidates.push_back(fs::path(dir) / platform / name);
 	const fs::path exe = files::executable_dir();
 	candidates.push_back(exe / "remote" / platform / name);
 	candidates.push_back(exe.parent_path() / "Resources" / "remote" / platform / name); // macOS .app
@@ -82,7 +83,7 @@ std::string ConnectOptions::default_ssh() {
 
 ConnectOptions ConnectOptions::from_environment() {
 	ConnectOptions o;
-	if (const char* t = std::getenv("CUSTOM_EDITOR_REMOTE_TRANSPORT"); t && *t) o.transport = split_command(t);
+	if (const char* t = brand::env("REMOTE_TRANSPORT"); t && *t) o.transport = split_command(t);
 	o.find_binary = &locate_server_binary;
 	return o;
 }
@@ -162,7 +163,7 @@ const char* Connection::state_name(State s) {
 }
 
 std::string Connection::server_dir_expr(std::string_view dir) {
-	const std::string fallback = "$HOME/.custom-editor-server";
+	const std::string fallback = std::string("$HOME/") + brand::kServerDir;
 	while (!dir.empty() && (dir.back() == '/' || dir.back() == ' ')) dir.remove_suffix(1);
 	if (dir.empty()) return fallback;
 	for (char c : dir)
@@ -184,7 +185,7 @@ std::string Connection::bootstrap_script(std::string_view version, bool force, i
 	if (v.empty()) v = "dev";
 	// no single quote anywhere: the script goes to ssh as sh -c '<script>'
 	return std::format(
-		"d=\"{}/{}\"; b=\"$d/custom_editor\"; "
+		"d=\"{}/{}\"; b=\"$d/odin-server\"; "
 		"if [ {} = 1 ] || [ ! -x \"$b\" ]; then "
 		"echo \"{} $(uname -s) $(uname -m)\"; "
 		"read n || exit 3; [ \"$n\" -gt 0 ] 2>/dev/null || exit 4; "
@@ -275,7 +276,7 @@ void Connection::set_state(State state, std::string detail) {
 		detail_ = detail;
 		for (const auto& l : listeners_) listeners.push_back(l.second);
 	}
-	static const bool debug = std::getenv("CUSTOM_EDITOR_REMOTE_DEBUG") != nullptr;
+	static const bool debug = brand::env("REMOTE_DEBUG") != nullptr;
 	if (debug)
 		std::fprintf(stderr, "[%.3f] remote %s: %s %s\n",
 			std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), target_.key().c_str(), state_name(state), detail.c_str());
@@ -480,8 +481,8 @@ Connection::Outcome Connection::attempt(bool force, std::string& error) {
 														"(x86_64, arm64) and macOS (arm64, x86_64) hosts",
 												target_.label(), words.empty() ? std::string("an unknown system") : words[0] + " " + (words.size() > 1 ? words[1] : ""))
 										  : std::format("No server binary for {} ({}). Expected one of:{}\nBuild it on a {} machine with "
-														"scripts/package_remote_server.sh (it makes dist/remote/{}/custom_editor, which runs as "
-														"custom_editor --remote-server).",
+														"scripts/package_remote_server.sh (it makes dist/remote/{}/odin-server, which runs as "
+														"odin-server --remote-server).",
 												platform, target_.label(), where, platform, platform),
 						true);
 					return;

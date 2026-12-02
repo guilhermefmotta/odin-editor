@@ -1,4 +1,5 @@
 #include "daemon/daemon.hpp"
+#include "core/brand.hpp"
 
 #include "claude/agent_protocol.hpp"
 #include "claude/approval_rules.hpp"
@@ -70,10 +71,10 @@ int64_t now_seconds() {
 	return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-// tests (CUSTOM_EDITOR_DAEMON_POLL_SCALE=0.02): the polls sooner
+// tests (ODIN_DAEMON_POLL_SCALE=0.02): the polls sooner
 double poll_scale() {
 	static const double scale = [] {
-		const char* s = std::getenv("CUSTOM_EDITOR_DAEMON_POLL_SCALE");
+		const char* s = brand::env("DAEMON_POLL_SCALE");
 		const double v = s ? std::atof(s) : 0.0;
 		return v > 0.0 ? v : 1.0;
 	}();
@@ -81,10 +82,10 @@ double poll_scale() {
 }
 
 // with no routine on (and none working, nobody waiting on a card) it stops after this long,
-// unless it starts with the session (autostart): CUSTOM_EDITOR_DAEMON_IDLE_GRACE (seconds, tests)
+// unless it starts with the session (autostart): ODIN_DAEMON_IDLE_GRACE (seconds, tests)
 double idle_grace() {
 	static const double grace = [] {
-		const char* s = std::getenv("CUSTOM_EDITOR_DAEMON_IDLE_GRACE");
+		const char* s = brand::env("DAEMON_IDLE_GRACE");
 		const double v = s ? std::atof(s) : 0.0;
 		return v > 0.0 ? v : 600.0;
 	}();
@@ -229,7 +230,7 @@ public:
 		held_ = on;
 #if defined(__APPLE__)
 		if (on) {
-			CFStringRef why = CFStringCreateWithCString(nullptr, "Custom Editor: a routine is working", kCFStringEncodingUTF8);
+			CFStringRef why = CFStringCreateWithCString(nullptr, "Odin: a routine is working", kCFStringEncodingUTF8);
 			IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep, kIOPMAssertionLevelOn, why, &assertion_);
 			CFRelease(why);
 		} else if (assertion_) {
@@ -241,7 +242,7 @@ public:
 		SetThreadExecutionState(on ? (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
 #else
 		if (on) {
-			child_ = Process::spawn({ "systemd-inhibit", "--what=idle:sleep", "--who=Custom Editor", "--why=A routine is working", "--mode=block", "sleep",
+			child_ = Process::spawn({ "systemd-inhibit", "--what=idle:sleep", "--who=Odin", "--why=A routine is working", "--mode=block", "sleep",
 										"infinity" },
 				{}, [](std::string_view) {}, [](int) {});
 		} else if (child_) {
@@ -404,7 +405,7 @@ private:
 		std::string session;
 	};
 	struct Run {
-		std::string id;          // "d<time>-<n>": also CUSTOM_EDITOR_SESSION of its Claude
+		std::string id;          // "d<time>-<n>": also ODIN_SESSION of its Claude
 		Pending p;
 		std::string routine_name, agent, note;
 		bool draft = true;
@@ -959,7 +960,7 @@ void Service::start(Pending p) {
 	if (run->draft)
 		prompt += "\n\n(Routine in draft mode: do not edit files, do not commit, push or post anything. Your last message is the draft the user "
 				  "approves in the editor's inbox: write only what should be posted / applied, ready to use.)";
-	prompt += "\n\n(This runs in Custom Editor's background service: nobody may be at the computer. For a decision only the user can make, use "
+	prompt += "\n\n(This runs in Odin's background service: nobody may be at the computer. For a decision only the user can make, use "
 			  "the request_approval tool and wait for it.)";
 	std::error_code ec;
 	if (!fs::is_directory(fs::path(p.dir), ec)) {
@@ -968,7 +969,9 @@ void Service::start(Pending p) {
 	}
 	const std::string agents_path = agents.empty() ? std::string() : files::generic(agents_file());
 	const std::vector<std::string> argv = claude::agent_argv(p.resume_id, {}, "default", agents_path, run->agent);
-	std::vector<std::string> env = { std::string(ipc::kEndpointEnv) + "=" + endpoint_, std::string(ipc::kSessionEnv) + "=" + run->id };
+	std::vector<std::string> env;
+	brand::push_env(env, ipc::kEndpointName, endpoint_);
+	brand::push_env(env, ipc::kSessionName, run->id);
 	const std::string id = run->id;
 	run->process = Process::spawn(argv, fs::path(p.dir),
 		[this, id, buffer = std::make_shared<std::string>()](std::string_view chunk) {
@@ -1239,9 +1242,9 @@ void Service::remove_item(const std::string& id) {
 void Service::notify(const inbox::Item& item, const fs::path& png) {
 	const std::string exe = files::generic(files::executable_path());
 	const Notification n = notification(std::format("{} {}", item.emoji, item.who.empty() ? std::string("Claude") : item.who), item.title, png,
-		{ exe, "--open-inbox", item.id }, "customeditor://inbox/" + url_encode(item.id), !Process::which("terminal-notifier").empty());
+		{ exe, "--open-inbox", item.id }, std::string(brand::kUrlScheme) + "://inbox/" + url_encode(item.id), !Process::which("terminal-notifier").empty());
 	// tests: told in the log, not on the desktop
-	if (const char* quiet = std::getenv("CUSTOM_EDITOR_NO_NOTIFY"); quiet && *quiet) {
+	if (const char* quiet = brand::env("NO_NOTIFY"); quiet && *quiet) {
 		log(std::format("notify: {} | {}", n.argv.front(), item.title));
 		return;
 	}
@@ -1400,7 +1403,7 @@ void Service::handle(const std::string& method, const Json& params, ipc::Server:
 			reply(Json::object({ { "result", std::move(*result) } }));
 			return;
 		}
-		reply(Json::object({ { "result", Json::object({ { "text", std::format("The editor is closed: this routine runs in Custom Editor's background "
+		reply(Json::object({ { "result", Json::object({ { "text", std::format("The editor is closed: this routine runs in Odin's background "
 																			   "service, and {} needs the editor. Go on without it.",
 																	method) },
 											   { "is_error", true } }) } }));
@@ -1439,7 +1442,7 @@ extern "C" void on_terminate(int) {
 int Service::main() {
 	Lock lock;
 	if (!lock.acquire()) {
-		std::fprintf(stderr, "custom_editor: the background service already runs\n");
+		std::fprintf(stderr, "odin-editor: the background service already runs\n");
 		return 0;
 	}
 	settings_ = load_settings();
@@ -1453,7 +1456,7 @@ int Service::main() {
 	}, error);
 	if (!ok) {
 		log("cannot listen: " + error);
-		std::fprintf(stderr, "custom_editor: the background service cannot listen (%s)\n", error.c_str());
+		std::fprintf(stderr, "odin-editor: the background service cannot listen (%s)\n", error.c_str());
 		return 1;
 	}
 	std::error_code ec;
@@ -1555,12 +1558,12 @@ int Service::main() {
 int run() {
 	environment::prepare(); // the login shell's PATH: claude, glab, docker
 #ifdef _WIN32
-	_putenv_s(ipc::kEndpointEnv, "");
-	_putenv_s(ipc::kSessionEnv, "");
+	brand::unset_env(ipc::kEndpointName);
+	brand::unset_env(ipc::kSessionName);
 #else
 	// a service started from a Claude session must not talk to that session's editor by mistake
-	::unsetenv(ipc::kEndpointEnv);
-	::unsetenv(ipc::kSessionEnv);
+	brand::unset_env(ipc::kEndpointName);
+	brand::unset_env(ipc::kSessionName);
 #endif
 	Service s;
 	return s.main();
@@ -1597,7 +1600,7 @@ int stop() {
 int install() {
 	std::string error;
 	if (!autostart::install(files::generic(files::executable_path()), error)) {
-		std::fprintf(stderr, "custom_editor: %s\n", error.c_str());
+		std::fprintf(stderr, "odin-editor: %s\n", error.c_str());
 		return 1;
 	}
 	std::printf("The background service starts with your session (%s).\n", files::generic(autostart::file_path()).c_str());
@@ -1608,7 +1611,7 @@ int uninstall() {
 	std::string error;
 	service_call("stop", Json::object(), error);
 	if (!autostart::uninstall(error)) {
-		std::fprintf(stderr, "custom_editor: %s\n", error.c_str());
+		std::fprintf(stderr, "odin-editor: %s\n", error.c_str());
 		return 1;
 	}
 	std::printf("The background service no longer starts with your session.\n");

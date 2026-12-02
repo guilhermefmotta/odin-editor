@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# dist/remote/<os>-<arch>/custom_editor: the remote development server (docs/remote.md,
-# "Packaging"), the slim custom_editor_server target (the editor's sources without the interface:
+# dist/remote/<os>-<arch>/odin-server: the remote development server (docs/remote.md,
+# "Packaging"), the slim odin-server target (the editor's sources without the interface:
 # no X11, no Vulkan; it runs on a headless host and in a container). The editor finds them next to
 # its executable (<exe dir>/remote/<os>-<arch>/, a macOS .app's Resources/remote/, a build tree's
 # dist/remote/) and installs the one a host needs over the connection.
@@ -41,19 +41,19 @@ skipped=()
 
 install_binary() { # <binary> <platform>
 	mkdir -p "$OUT/$2"
-	cp "$1" "$OUT/$2/custom_editor"
-	chmod 755 "$OUT/$2/custom_editor"
-	echo "→ $OUT/$2/custom_editor ($(wc -c < "$OUT/$2/custom_editor" | tr -d ' ') bytes)"
+	cp "$1" "$OUT/$2/odin-server"
+	chmod 755 "$OUT/$2/odin-server"
+	echo "→ $OUT/$2/odin-server ($(wc -c < "$OUT/$2/odin-server" | tr -d ' ') bytes)"
 	built=$((built + 1))
 }
 
 build_native() {
 	local dir="$ROOT/build-server/$NATIVE"
 	cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON >/dev/null
-	cmake --build "$dir" --target custom_editor_server --parallel "$JOBS"
-	strip "$dir/custom_editor_server" 2>/dev/null || true
-	"$dir/custom_editor_server" --version
-	install_binary "$dir/custom_editor_server" "$NATIVE"
+	cmake --build "$dir" --target odin-server --parallel "$JOBS"
+	strip "$dir/odin-server" 2>/dev/null || true
+	"$dir/odin-server" --version
+	install_binary "$dir/odin-server" "$NATIVE"
 }
 
 build_zig() { # <arch: x86_64 | aarch64> <platform>
@@ -74,8 +74,8 @@ set(CMAKE_AR "$dir/zig-ar")
 set(CMAKE_RANLIB "$dir/zig-ranlib")
 TC
 	cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON -DCMAKE_TOOLCHAIN_FILE="$tc" >/dev/null
-	cmake --build "$dir" --target custom_editor_server --parallel "$JOBS"
-	install_binary "$dir/custom_editor_server" "$2"
+	cmake --build "$dir" --target odin-server --parallel "$JOBS"
+	install_binary "$dir/odin-server" "$2"
 }
 
 build_docker() { # <docker platform: linux/amd64 | linux/arm64> <platform>
@@ -86,11 +86,11 @@ FROM debian:bullseye AS build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ cmake make git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY . /src
 RUN cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON \
- && cmake --build /b --target custom_editor_server --parallel 4 && strip /b/custom_editor_server
+ && cmake --build /b --target odin-server --parallel 4 && strip /b/odin-server
 FROM scratch
-COPY --from=build /b/custom_editor_server /custom_editor_server
+COPY --from=build /b/odin-server /odin-server
 DOCKERFILE
-	install_binary "$dir/out/custom_editor_server" "$2"
+	install_binary "$dir/out/odin-server" "$2"
 }
 
 manual_steps() { # <platform>
@@ -98,8 +98,8 @@ manual_steps() { # <platform>
 skipped $1: no zig, no docker buildx here, and this is $NATIVE. To make it:
   - install zig (brew install zig / https://ziglang.org/download) and run this script again, or
   - on a $1 machine (or a container of that platform):
-      git clone <this repository> && cd custom_editor && scripts/package_remote_server.sh native
-    then copy dist/remote/$1/custom_editor into this tree's dist/remote/$1/.
+      git clone <this repository> && cd custom-editor && scripts/package_remote_server.sh native
+    then copy dist/remote/$1/odin-server into this tree's dist/remote/$1/.
 MSG
 	skipped+=("$1")
 }

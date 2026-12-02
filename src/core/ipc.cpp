@@ -1,5 +1,6 @@
 #include "core/ipc.hpp"
 
+#include "core/brand.hpp"
 #include "core/files.hpp"
 
 #include <cstdlib>
@@ -250,7 +251,7 @@ std::string endpoint_for_this_process() {
 	for (char& c : user) {
 		if (c == '\\' || c == '/' || c == ' ') c = '_';
 	}
-	return std::format("\\\\.\\pipe\\custom_editor-{}-{}", user, static_cast<unsigned long>(GetCurrentProcessId()));
+	return std::format("\\\\.\\pipe\\odin-{}-{}", user, static_cast<unsigned long>(GetCurrentProcessId()));
 #else
 	const std::string preferred = files::generic(files::config_dir() / "ipc" / std::format("{}.sock", static_cast<long>(::getpid())));
 	sockaddr_un probe{};
@@ -259,14 +260,14 @@ std::string endpoint_for_this_process() {
 	std::error_code error;
 	fs::path tmp = fs::temp_directory_path(error);
 	if (error || files::generic(tmp).size() > 60) tmp = "/tmp";
-	return files::generic(tmp / std::format("custom_editor-{}-{}.sock", static_cast<long>(::getuid()), static_cast<long>(::getpid())));
+	return files::generic(tmp / std::format("odin-{}-{}.sock", static_cast<long>(::getuid()), static_cast<long>(::getpid())));
 #endif
 }
 
 fs::path current_file() { return files::config_dir() / "ipc" / "current.json"; }
 
 std::string find_endpoint() {
-	if (const char* e = std::getenv(kEndpointEnv); e && *e) return e;
+	if (const char* e = brand::env(kEndpointName); e && *e) return e;
 	std::string text;
 	if (!files::read(current_file(), text)) return {};
 	const auto v = Json::parse(text);

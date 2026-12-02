@@ -60,7 +60,7 @@ struct Config {
 	// [remote] the rest of Settings › Remote (docs/remote.md):
 	//   ssh = "ssh"                     the ssh program ("" the default: ssh, Windows' System32\OpenSSH\ssh.exe)
 	//   ssh_args = ["-o", "…"]           extra options given to every ssh
-	//   server_dir = "~/.custom-editor-server"   where the server is installed on a host
+	//   server_dir = "~/.odin-server"   where the server is installed on a host
 	//   auto_forward = true             a new host's ports are forwarded as programs open them
 	//   keep_terminals_minutes = 30     a host keeps its terminals this long after the connection drops (0: off)
 	//   devcontainer_cli = true         `devcontainer up` creates Dev Containers when that CLI is installed
@@ -104,7 +104,7 @@ struct Config {
 	std::string team_orchestrator = "auto";
 	// [team] review_model: the model that reviews the user's setup once (a cheap one)
 	std::string team_review_model = "haiku";
-	// [routines] background: the routines run in a background service (`custom_editor --daemon`)
+	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;
 	std::vector<LspServerConfig> lsp_servers;

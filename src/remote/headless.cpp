@@ -1,6 +1,6 @@
 // The slim remote server's stand-ins for what the routines service (daemon/) borrows from the
 // window and from Pipelines & MRs (docs/remote.md, "Routines on the host"). Compiled into
-// custom_editor_server only (EDITOR_HEADLESS), never into the editor:
+// odin-server only (EDITOR_HEADLESS), never into the editor:
 // - no UI thread: post_ui runs the task at once, timers never fire (core/power keeps a computer
 //   awake while a run works: a host does not sleep on its own);
 // - no glab / gh reading of its own: pipeline and merge-request triggers come from the editor while

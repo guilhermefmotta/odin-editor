@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Custom Editor - workspace window (layout/editor_workspace_*).
+  Odin - workspace window (layout/editor_workspace_*).
 
   Regions, by Name (src/ modules fill them):
     header        breadcrumb, quick switcher, status badges           main.c
@@ -18,7 +18,7 @@
   Shortcuts are registered from C (keymap.c): Cmd on macOS, Ctrl elsewhere.
   Saving this file in a Debug build reloads the window.
 -->
-<Window Title="Custom Editor" Width="1440" Height="900" MinWidth="640" MinHeight="420"
+<Window Title="Odin" Width="1440" Height="900" MinWidth="640" MinHeight="420"
 	CustomHeader="true">
 	<!-- the modals float over the whole window (a layer above the header, sidebar and panes) -->
 	<Overlay Name="window.overlay">
@@ -38,7 +38,7 @@
 							<Label Class="dim" FontSize="9" Slot.VAlign="Center">▾</Label>
 						</HBox>
 					</Button>
-					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Custom Editor</Label>
+					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Odin</Label>
 					<Label Name="header.file" Slot.VAlign="Center" Class="muted"/>
 					<Border Name="header.branch.box" Class="chip" Padding="7,1" Visibility="Collapsed" Slot.VAlign="Center">
 						<Label Name="header.branch" Class="muted" FontSize="11"/>
@@ -312,6 +312,7 @@
 				<Button Name="status.run" Style="Flat" OnClicked="run.show" Visibility="Collapsed" Tooltip="What runs (Mod+Alt+R)"/>
 				<Button Name="status.ci" Style="Flat" OnClicked="ci.show" Visibility="Collapsed" Tooltip="Pipelines watched · the last one's result (Mod+Alt+I)"/>
 				<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>
+				<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, agents, builds, pipelines, Run, routines (Mod+Alt+G)"/>
 				<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="Claude's builds and tests (Mod+Shift+B)"/>
 				<Label Name="status.claude" Class="t-violet" FontSize="12" Slot.VAlign="Center"/>
 				<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>

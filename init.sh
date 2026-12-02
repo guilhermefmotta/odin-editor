@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs what the build needs, compiles Custom Editor and opens it.
+# Installs what the build needs, compiles Odin and opens it.
 #
 #   ./init.sh                 build (Release) and open the last session
 #   ./init.sh ~/dev/project   build and open a folder (or files)
@@ -105,8 +105,8 @@ cmake -S "$ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" "${GEN[@]}" >/
 say "building with $jobs jobs"
 cmake --build "$BUILD_DIR" --config "$BUILD_TYPE" -j "$jobs"
 
-BIN="$BUILD_DIR/custom_editor"
-[ "$OS" = windows ] && { BIN="$BUILD_DIR/$BUILD_TYPE/custom_editor.exe"; [ -f "$BIN" ] || BIN="$BUILD_DIR/custom_editor.exe"; }
+BIN="$BUILD_DIR/odin-editor"
+[ "$OS" = windows ] && { BIN="$BUILD_DIR/$BUILD_TYPE/odin-editor.exe"; [ -f "$BIN" ] || BIN="$BUILD_DIR/odin-editor.exe"; }
 [ -x "$BIN" ] || [ -f "$BIN" ] || die "build finished but $BIN is missing"
 say "built $BIN"
 
@@ -117,5 +117,5 @@ if [ "$OS" = mac ]; then
 	VK_LIB="$(brew --prefix molten-vk 2>/dev/null)/lib"
 	export DYLD_LIBRARY_PATH="$VK_LIB${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 fi
-say "opening Custom Editor"
+say "opening Odin"
 exec "$BIN" "${ARGS[@]+"${ARGS[@]}"}"

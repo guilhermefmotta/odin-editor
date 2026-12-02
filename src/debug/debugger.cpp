@@ -424,8 +424,8 @@ void Debugger::begin(dap::LaunchConfig launch, dap::AdapterConfig adapter) {
 	show_console();
 
 	Json args = Json::object();
-	args.set("clientID", "custom_editor");
-	args.set("clientName", "Custom Editor");
+	args.set("clientID", "odin");
+	args.set("clientName", "Odin");
 	args.set("adapterID", adapter.id);
 	args.set("linesStartAt1", true);
 	args.set("columnsStartAt1", true);

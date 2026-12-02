@@ -103,7 +103,7 @@ std::vector<team::Teammate> agents(const fs::path& dir, const std::vector<fs::pa
 	std::set<std::string> seen;
 	auto scan = [&](const fs::path& folder, team::Scope scope) {
 		for (const fs::path& f : files_in(folder, { ".json", ".md" })) {
-			if (f.filename().string().starts_with(kAgentPrefix)) continue; // the editor's own
+			if (own_agent_file(f.filename().string())) continue; // the editor's own
 			std::string text;
 			if (!files::read(f, text)) continue;
 			auto t = parse_agent(f, text);
@@ -280,10 +280,15 @@ std::string task_prompt(const Spec& spec, const SpecTask& task) {
 // ---------------------------------------------------------------------------
 
 std::string agent_file_name(std::string_view id) { return std::format("{}{}.json", kAgentPrefix, id); }
+std::string legacy_agent_file_name(std::string_view id) { return std::format("{}{}.json", kLegacyAgentPrefix, id); }
+
+bool own_agent_file(std::string_view name) {
+	return name.ends_with(".json") && (name.starts_with(kAgentPrefix) || name.starts_with(kLegacyAgentPrefix));
+}
 
 Json agent_json(const team::Teammate& t, std::string_view prompt) {
 	Json j = Json::object({ { "name", Json(std::string(kAgentPrefix) + t.id) },
-		{ "description", Json(t.description.empty() ? t.name + " (Custom Editor teammate)" : t.description) }, { "prompt", Json(prompt) },
+		{ "description", Json(t.description.empty() ? t.name + " (Odin teammate)" : t.description) }, { "prompt", Json(prompt) },
 		// every tool the user's Kiro has, the workspace's MCP servers too; its permissions stay Kiro's
 		{ "tools", Json::array({ "*" }) }, { "includeMcpJson", true } });
 	if (!t.emoji.empty() || !t.name.empty()) j.set("welcomeMessage", Json(std::format("{} {} is here.", t.emoji, t.name.empty() ? t.id : t.name)));

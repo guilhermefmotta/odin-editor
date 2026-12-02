@@ -1,10 +1,10 @@
 // The routines' background service on a host (docs/remote.md, "Routines on the host"): the server's
-// daemon/* methods, so the editor can start the host's own `custom_editor --daemon` (the slim server
+// daemon/* methods, so the editor can start the host's own `odin-editor --daemon` (the slim server
 // has it) and drive it over the connection; the routines then go on with the laptop off. What it
 // produces reaches the editor through the server's bridge while one is connected (the server writes
 // the host's <config>/ipc/current.json), else it waits in the host's inbox.json until the editor
 // connects again and takes it (daemon/inbox.take). The host never shows desktop notifications
-// (CUSTOM_EDITOR_NO_NOTIFY): the editor does, for what comes back. The service's own rules hold
+// (ODIN_NO_NOTIFY): the editor does, for what comes back. The service's own rules hold
 // there as here: never bypass permissions, a prompt it cannot decide is an approval card, the
 // routines' limits and the daily cap.
 //

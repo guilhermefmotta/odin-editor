@@ -27,6 +27,9 @@ public:
 	void stop_task(const std::string& task_id) override;
 	void set_model(const std::string& model) override;
 	void set_permission_mode(const std::string& mode) override;
+	bool can_rename() const override { return true; }
+	void rename(const std::string& title) override;
+	bool generate_title(const std::string& description, bool persist) override;
 	void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 		const std::string& suggestions_json, const std::string& deny_message) override;
 	void answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) override;

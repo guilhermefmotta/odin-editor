@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A stand-in for `claude -p --input-format stream-json --output-format stream-json` that hits a
-usage limit, for the auto-resume tests (CUSTOM_EDITOR_CLAUDE_CMD="python3 fake_claude_limit.py").
+usage limit, for the auto-resume tests (ODIN_CLAUDE_CMD="python3 fake_claude_limit.py").
 
 The first FAKE_LIMIT_TIMES turns (default 1) end with a usage limit exactly as Claude Code 2.1
 reports one: a rate_limit_event "rejected" with resetsAt, the synthetic assistant error

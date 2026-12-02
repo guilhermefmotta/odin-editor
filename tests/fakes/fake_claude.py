@@ -7,7 +7,7 @@ talks to a network or to the real Claude Code.
   message is one turn: the system init, an Edit of README.md in the session's folder (written to
   the transcript under $HOME/.claude/projects/<slug>/<session>.jsonl, as Claude Code does), a call
   of the editor's MCP tool mark_for_review through the server given by --mcp-config (the remote's
-  `custom_editor --mcp`, reaching the editor through the remote server's bridge), the answer, the
+  `odin-editor --mcp`, reaching the editor through the remote server's bridge), the answer, the
   result. A prompt with "permission" first asks the host to allow a Bash command (can_use_tool).
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
   marketplaces added).
@@ -73,7 +73,8 @@ def call_mcp(tool, arguments):
     if not config:
         return "no --mcp-config"
     try:
-        server = json.loads(config)["mcpServers"]["custom-editor"]
+        servers = json.loads(config)["mcpServers"]
+        server = servers["odin"] if "odin" in servers else servers["custom-editor"]
     except (ValueError, KeyError):
         return "bad --mcp-config"
     env = dict(os.environ)
@@ -114,7 +115,7 @@ def read_line():
 
 def turn(prompt):
     send({"type": "system", "subtype": "init", "session_id": session, "cwd": cwd, "model": "claude-opus-5-5", "permissionMode": "default",
-          "tools": ["Edit", "Bash"], "mcp_servers": [{"name": "custom-editor", "status": "connected"}]})
+          "tools": ["Edit", "Bash"], "mcp_servers": [{"name": "odin", "status": "connected"}]})
     keep({"type": "user", "timestamp": now(), "message": {"role": "user", "content": prompt}})
     if "permission" in prompt:
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash",

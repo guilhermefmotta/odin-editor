@@ -182,12 +182,12 @@ void prepare() {
 }
 
 void fatal(const std::string& message) {
-	std::fprintf(stderr, "custom_editor: %s\n", message.c_str());
+	std::fprintf(stderr, "odin-editor: %s\n", message.c_str());
 #ifdef _WIN32
 	const int n = MultiByteToWideChar(CP_UTF8, 0, message.data(), static_cast<int>(message.size()), nullptr, 0);
 	std::wstring text(static_cast<size_t>(n), L'\0');
 	MultiByteToWideChar(CP_UTF8, 0, message.data(), static_cast<int>(message.size()), text.data(), n);
-	MessageBoxW(nullptr, text.c_str(), L"Custom Editor", MB_OK | MB_ICONERROR);
+	MessageBoxW(nullptr, text.c_str(), L"Odin", MB_OK | MB_ICONERROR);
 #elif defined(__APPLE__)
 	if (!isatty(STDERR_FILENO)) {
 		std::string escaped;
@@ -195,11 +195,11 @@ void fatal(const std::string& message) {
 			if (c == '"' || c == '\\') escaped += '\\';
 			escaped += c;
 		}
-		Process::run({ "osascript", "-e", "display alert \"Custom Editor\" message \"" + escaped + "\" as critical" }, files::home());
+		Process::run({ "osascript", "-e", "display alert \"Odin\" message \"" + escaped + "\" as critical" }, files::home());
 	}
 #else
 	if (!isatty(STDERR_FILENO) && !Process::which("zenity").empty())
-		Process::run({ "zenity", "--error", "--title=Custom Editor", "--text=" + message }, files::home());
+		Process::run({ "zenity", "--error", "--title=Odin", "--text=" + message }, files::home());
 #endif
 }
 

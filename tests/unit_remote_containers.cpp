@@ -234,10 +234,10 @@ void test_targets() {
 	const std::vector<std::string> sargv = ssh->transport_argv(false);
 	CHECK(sargv.front() == "/opt/bin/ssh" && has(sargv, "StrictHostKeyChecking=accept-new") && has(sargv, "-4") && !has(sargv, "evil-host"));
 	CHECK(sargv.back().find("d=\"$HOME/tools/ced/") != std::string::npos);
-	CHECK(Connection::server_dir_expr("") == "$HOME/.custom-editor-server");
+	CHECK(Connection::server_dir_expr("") == "$HOME/.odin-server");
 	CHECK(Connection::server_dir_expr("/opt/ced/") == "/opt/ced");
-	CHECK(Connection::server_dir_expr("x\"; rm -rf /") == "$HOME/.custom-editor-server");
-	CHECK(Connection::server_dir_expr("$PATH/x") == "$HOME/.custom-editor-server");
+	CHECK(Connection::server_dir_expr("x\"; rm -rf /") == "$HOME/.odin-server");
+	CHECK(Connection::server_dir_expr("$PATH/x") == "$HOME/.odin-server");
 	CHECK(Connection::server_dir_expr("tools") == "$HOME/tools");
 }
 
@@ -316,7 +316,7 @@ void test_fake_docker(const fs::path& dir) {
 		CHECK(false);
 		return;
 	}
-	const fs::path installed = root / e->name / "home" / ".custom-editor-server" / version() / "custom_editor";
+	const fs::path installed = root / e->name / "home" / ".odin-server" / version() / "odin-server";
 	CHECK(fs::exists(installed));
 	CHECK(connection->info().home == files::generic(root / e->name / "home"));
 	auto host = make_remote_host(connection);

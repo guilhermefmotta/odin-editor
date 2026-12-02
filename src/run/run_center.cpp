@@ -5,6 +5,7 @@
 #include "remote/remote_ui.hpp"
 
 #include "app/editor_app.hpp"
+#include "browser/browser.hpp"
 #include "claude/builds.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
@@ -514,6 +515,8 @@ void RunCenter::append(const std::string& id, std::string_view chunk) {
 		if (const run::Target* t = find(id); t && files::is_remote(t->cwd)) {
 			for (const int port : net::ports_in_output(line)) app_.remote().ports().announce(port, "Run: " + t->name);
 		}
+		// a dev server saying where it serves ("Local: http://localhost:4200"): offered in the embedded browser
+		if (const run::Target* target = find(id)) app_.browser().run_output(target->name, line, files::is_remote(target->cwd));
 		log.bytes += line.size() + 1;
 		log.lines.push_back({ t, std::move(line) });
 		start = nl + 1;
@@ -1046,6 +1049,29 @@ void RunCenter::update_status() {
 	set_class(status_, "t-red", failed != nullptr);
 	set_class(status_, "t-emerald", failed == nullptr);
 	set_visible(status_, !text.empty());
+	for (const auto& fn : change_listeners_) fn();
+}
+
+std::vector<RunCenter::RunningInfo> RunCenter::running_info() const {
+	std::vector<RunningInfo> out;
+	for (const run::Target& t : targets_) {
+		if (t.kind == run::Target::Kind::ComposeAll) continue;
+		const std::string s = state_of(t);
+		if (!live(s)) continue;
+		RunningInfo r;
+		r.id = t.id;
+		r.name = t.name;
+		r.place = t.place;
+		r.state = s;
+		r.remote = files::is_remote(t.cwd);
+		if (const auto log = logs_.find(t.id); log != logs_.end()) {
+			for (auto it = log->second.lines.rbegin(); it != log->second.lines.rend() && r.last_line.empty(); ++it) {
+				if (it->text.find_first_not_of(" \t\r") != std::string::npos) r.last_line = it->text;
+			}
+		}
+		out.push_back(std::move(r));
+	}
+	return out;
 }
 
 void RunCenter::on_target_selected(Rid, int, void* user_data) {

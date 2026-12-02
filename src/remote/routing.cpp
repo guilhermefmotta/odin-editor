@@ -1,4 +1,5 @@
 #include "remote/routing.hpp"
+#include "core/brand.hpp"
 
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -24,7 +25,7 @@ constexpr auto kWait = std::chrono::seconds(60);
 bool refuse_here(const char* what, const fs::path& path) {
 	if (!blocking_forbidden()) return false;
 	static std::atomic<int> said{ 0 };
-	if (std::getenv("CUSTOM_EDITOR_REMOTE_TRACE") && said++ < 50) std::fprintf(stderr, "custom_editor: %s of %s refused on the UI thread (remote: worker threads only)\n", what, path.generic_string().c_str());
+	if (brand::env("REMOTE_TRACE") && said++ < 50) std::fprintf(stderr, "odin-editor: %s of %s refused on the UI thread (remote: worker threads only)\n", what, path.generic_string().c_str());
 	return true;
 }
 
@@ -137,7 +138,7 @@ std::unique_ptr<Process> routed_spawn(const std::vector<std::string>& argv, cons
 	spec.cwd = w.path;
 	// the editor's own endpoint and event log are this computer's: the server gives its bridge instead
 	for (const std::string& e : extra_env) {
-		if (e.starts_with("CUSTOM_EDITOR_IPC=") || e.starts_with("CUSTOM_EDITOR_EVENTS=")) continue;
+		if (brand::is_env_entry(e, "IPC") || brand::is_env_entry(e, "EVENTS")) continue;
 		spec.env.push_back(e);
 	}
 	spec.stderr_apart = static_cast<bool>(on_stderr);

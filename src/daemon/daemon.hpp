@@ -1,8 +1,8 @@
-// The background service: `custom_editor --daemon` runs the routines (routines/) with no window,
+// The background service: `odin-editor --daemon` runs the routines (routines/) with no window,
 // so they go on while the editor is closed. The editor starts it detached (Process::spawn_detached)
 // when a routine is on and [routines] background is true; "Start at Login" also starts it with the
 // session (a LaunchAgent / logon task / systemd unit: daemon/autostart). With no routine on for
-// a grace period (10 min; CUSTOM_EDITOR_DAEMON_IDLE_GRACE) it stops by itself, unless it starts
+// a grace period (10 min; ODIN_DAEMON_IDLE_GRACE) it stops by itself, unless it starts
 // at login.
 //
 // One per user (<config>/daemon/daemon.lock); it writes daemon.json with its IPC endpoint. While

@@ -85,7 +85,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: custom_editor-${{ matrix.name }}
+          name: odin-editor-${{ matrix.name }}
           path: |
             dist/*.zip
             dist/*.tar.gz
@@ -104,7 +104,7 @@ jobs:
           path: artifacts
       - uses: softprops/action-gh-release@v2
         with:
-          # Windows ships as the bare custom_editor.exe (windows.yml), not a zip
+          # Windows ships as the bare odin-editor.exe (windows.yml), not a zip
           files: |
-            artifacts/custom_editor-macos-arm64/*.zip
-            artifacts/custom_editor-linux-x64/*.tar.gz
+            artifacts/odin-editor-macos-arm64/*.zip
+            artifacts/odin-editor-linux-x64/*.tar.gz

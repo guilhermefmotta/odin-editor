@@ -1,4 +1,5 @@
 #include "daemon/daemon_model.hpp"
+#include "core/brand.hpp"
 
 #include "core/files.hpp"
 
@@ -183,7 +184,7 @@ Notification notification(const std::string& title, const std::string& body, con
 	if (terminal_notifier) {
 		std::string run;
 		for (const std::string& a : open_argv) run += (run.empty() ? "" : " ") + shell_quote(a);
-		n.argv = { "terminal-notifier", "-title", one_line(title), "-message", one_line(body), "-group", "custom-editor" };
+		n.argv = { "terminal-notifier", "-title", one_line(title), "-message", one_line(body), "-group", "odin" };
 		if (!image.empty()) n.argv.insert(n.argv.end(), { "-contentImage", image.string() });
 		if (!run.empty()) n.argv.insert(n.argv.end(), { "-execute", run });
 		return n;
@@ -203,7 +204,7 @@ Notification notification(const std::string& title, const std::string& body, con
 #elif defined(_WIN32)
 	(void)terminal_notifier;
 	(void)open_argv;
-	// a toast whose click opens customeditor://inbox/<id> (the link is registered with the service)
+	// a toast whose click opens odin://inbox/<id> (the link is registered with the service)
 	const bool pic = !image.empty();
 	const std::string src = pic ? "file:///" + ps_quote(image.generic_string()) : std::string();
 	const std::string ps = std::format(
@@ -222,7 +223,7 @@ Notification notification(const std::string& title, const std::string& body, con
 #else
 	(void)terminal_notifier;
 	(void)url;
-	n.argv = { "notify-send", "-a", "custom_editor" };
+	n.argv = { "notify-send", "-a", brand::kName };
 	if (!image.empty()) n.argv.insert(n.argv.end(), { "-i", image.string() });
 	if (!open_argv.empty()) {
 		n.argv.insert(n.argv.end(), { "--action=open=Open", "--wait" });
@@ -235,9 +236,13 @@ Notification notification(const std::string& title, const std::string& body, con
 }
 
 std::string inbox_id_of_url(std::string_view url) {
-	constexpr std::string_view prefix = "customeditor://inbox/";
-	if (!url.starts_with(prefix)) return {};
-	std::string id(url.substr(prefix.size()));
+	// odin://inbox/<id>, and customeditor://inbox/<id> (the notifications of before the rename)
+	std::string_view rest;
+	for (std::string_view prefix : { std::string_view("odin://inbox/"), std::string_view("customeditor://inbox/") }) {
+		if (url.starts_with(prefix)) rest = url.substr(prefix.size());
+	}
+	if (rest.empty()) return {};
+	std::string id(rest);
 	while (!id.empty() && id.back() == '/') id.pop_back();
 	// %XX from the link
 	std::string out;

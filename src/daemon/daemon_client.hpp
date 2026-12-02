@@ -1,4 +1,4 @@
-// Talking to the background service (`custom_editor --daemon`) from the editor or the command
+// Talking to the background service (`odin-editor --daemon`) from the editor or the command
 // line: it writes <config>/daemon/daemon.json with its IPC endpoint while it runs. Blocking calls
 // (a local socket / pipe: milliseconds); the editor makes them off the UI thread where it can.
 #pragma once

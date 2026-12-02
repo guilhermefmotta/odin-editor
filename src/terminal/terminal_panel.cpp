@@ -96,7 +96,7 @@ Rid TerminalPanel::open(const std::string& title, const std::vector<std::string>
 			spec.argv = command;
 			spec.cwd = path;
 			spec.env = env;
-			spec.env.push_back("TERM_PROGRAM=custom_editor");
+			spec.env.push_back("TERM_PROGRAM=odin");
 			spec.rows = rows;
 			spec.cols = cols;
 			spec.persist = true; // kept on the host across a dropped connection (a persistent server)

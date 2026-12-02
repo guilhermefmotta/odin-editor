@@ -52,6 +52,8 @@ struct Event {
 		TaskEnded,       // id, error, text: its report
 		TurnResult,      // cost_usd, duration_ms, tokens, error
 		Notice,          // text, error
+		Title,           // text: the session's title; name: "custom" (a name a user gave it), "ai" (the
+		                 // engine's own, kept with the session), "generated" (asked for, not kept)
 		Exited,          // code, text: the tail of its stderr
 	};
 	Kind kind = Kind::Notice;
@@ -93,6 +95,17 @@ public:
 	virtual void stop_task(const std::string& task_id) { (void)task_id; }
 	virtual void set_model(const std::string& model) = 0;
 	virtual void set_permission_mode(const std::string& mode) = 0;
+	// the session's name, kept by the engine with the session (Claude Code: rename_session); false
+	// when the engine keeps no names (the editor keeps it alone)
+	virtual bool can_rename() const { return false; }
+	virtual void rename(const std::string& title) { (void)title; }
+	// a title for the session from `description` (its first prompt): the answer comes as a Title
+	// event, "ai" when `persist` (kept with the session; the one it has already, if any) or
+	// "generated"; false when the engine cannot make one (the editor derives its own)
+	virtual bool generate_title(const std::string& description, bool persist) {
+		(void)description, (void)persist;
+		return false;
+	}
 	// the answer to an ApprovalRequest (its request id, the tool input it came with)
 	virtual void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 		const std::string& suggestions_json, const std::string& deny_message) = 0;

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/windows/custom_editor.exe on macOS / Linux with MinGW-w64
+# Builds dist/windows/odin-editor.exe on macOS / Linux with MinGW-w64
 # (`brew install mingw-w64`, or the distribution's mingw-w64 package; GCC 13+).
 #   scripts/build_windows_mingw.sh [build-dir]    (JOBS=n to set the number of compilers)
 set -e
@@ -10,5 +10,5 @@ cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=cmake/t
 JOBS="${JOBS:-$( (sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4) | awk '{ j = int($1 / 2); print (j < 2 ? 2 : j) }')}"
 cmake --build "$BUILD" --parallel "$JOBS"
 mkdir -p dist/windows
-cp "$BUILD/custom_editor.exe" dist/windows/custom_editor.exe
-echo "dist/windows/custom_editor.exe"
+cp "$BUILD/odin-editor.exe" dist/windows/odin-editor.exe
+echo "dist/windows/odin-editor.exe"

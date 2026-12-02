@@ -130,6 +130,8 @@ private:
 
 	static void on_changed(Rid editor, void* user_data);
 	static int on_editor_event(Rid editor, const REvent* event, void* user_data);
+	// a right click on a tab: a session's tab gets its menu (Rename…, Generate Title)
+	static int on_tabs_event(Rid tabs, const REvent* event, void* user_data);
 	static void on_zoom(Rid editor, float zoom, void* user_data);
 	static int on_tab_close(Rid tab_view, int index, Rid content, void* user_data);
 	static void on_tab_changed(Rid tab_view, int index, void* user_data);

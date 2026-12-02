@@ -1,4 +1,6 @@
 #include "remote/remote_ui.hpp"
+#include "core/brand.hpp"
+#include "core/ipc.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
@@ -306,7 +308,7 @@ void RemoteUi::offer_reattach() {
 			auto attach_all = [this, host, kept] {
 				for (const auto& t : kept) app_.terminal().attach(host, t.session, files::name_of(t.command.empty() ? std::string("shell") : t.command));
 			};
-			if (std::getenv("CUSTOM_EDITOR_REATTACH_NOW")) return attach_all(); // tests, screenshots
+			if (brand::env("REATTACH_NOW")) return attach_all(); // tests, screenshots
 			app_.toast().show(Toast::Kind::Info,
 				std::format("{} terminal{} still run{} on {}.", kept.size(), kept.size() == 1 ? "" : "s", kept.size() == 1 ? "s" : "", target_.label()), "Reattach",
 				attach_all, 15.0);
@@ -886,7 +888,7 @@ void RemoteUi::new_window(const std::string& arg) {
 	std::vector<std::string> argv = { files::generic(files::executable_path()) };
 	if (!arg.empty()) argv.push_back(arg);
 	// its own process (its own target, connection and routing): nothing of this window inherited
-	const long long pid = Process::spawn_detached(argv, files::home(), {}, { "CUSTOM_EDITOR_IPC", "CUSTOM_EDITOR_SESSION" });
+	const long long pid = Process::spawn_detached(argv, files::home(), {}, ipc::session_env_names());
 	app_.status("{}{}", pid ? "New window" : "Could not open a new window", arg.empty() ? std::string() : ": " + arg);
 }
 

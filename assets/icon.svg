@@ -1,30 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Custom Editor: Obsidian Glass — a dark glass tile, cyan code brackets, a violet spark -->
+  <!-- Odin: the Valknut on a macOS-style tile (light) -->
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#1B2033"/>
-      <stop offset="1" stop-color="#0B0C12"/>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E9E9EE"/>
     </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.75"/>
-      <stop offset="1" stop-color="#818CF8" stop-opacity="0.35"/>
-    </linearGradient>
-    <linearGradient id="glyph" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7DD3FC"/>
-      <stop offset="1" stop-color="#38BDF8"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.3" cy="0.25" r="0.8">
-      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.22"/>
-      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000000" flood-opacity="0.22"/>
+    </filter>
+    <filter id="glyphshadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.12"/>
+    </filter>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#tile)"/>
-  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#glow)"/>
-  <rect x="70" y="70" width="884" height="884" rx="194" fill="none" stroke="url(#rim)" stroke-width="12"/>
-  <!-- < / > -->
-  <path d="M392 352 L248 512 L392 672" fill="none" stroke="url(#glyph)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M632 352 L776 512 L632 672" fill="none" stroke="url(#glyph)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M552 300 L472 724" fill="none" stroke="#E3E1EB" stroke-width="52" stroke-linecap="round" opacity="0.9"/>
-  <!-- spark (the agent) -->
-  <path d="M760 188 C770 236 788 254 836 264 C788 274 770 292 760 340 C750 292 732 274 684 264 C732 254 750 236 760 188 Z" fill="#A5B4FC"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)" filter="url(#shadow)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" fill="none" stroke="#000000" stroke-opacity="0.08" stroke-width="1"/>
+  <path fill="#1C1C1E" fill-rule="evenodd" filter="url(#glyphshadow)" d="M326.66 579.20 L457.42 352.73 L494.03 416.15 L522.89 366.16 L457.42 252.75 L240.08 629.19 L371.03 629.19 L399.89 579.20 Z M457.42 478.78 L508.09 566.55 L565.81 566.55 L457.42 378.81 L349.02 566.55 L406.74 566.55 Z M529.97 479.17 L566.58 415.76 L697.34 642.23 L624.11 642.23 L652.97 692.22 L783.92 692.22 L566.58 315.78 L501.11 429.19 Z M537.50 491.43 L588.17 579.20 L486.82 579.20 L457.96 629.19 L674.75 629.19 L566.36 441.45 Z M486.50 554.46 L457.64 504.47 L349.25 692.22 L566.04 692.22 L537.18 642.23 L435.83 642.23 Z M588.17 705.26 L326.66 705.26 L363.28 641.84 L305.56 641.84 L240.08 755.25 L674.75 755.25 L609.28 641.84 L551.56 641.84 Z"/>
 </svg>

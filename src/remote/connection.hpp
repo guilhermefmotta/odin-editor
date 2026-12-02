@@ -1,5 +1,5 @@
 // One connection to a remote target (docs/remote.md, "Processes" and "Connection states"): the
-// transport child process (ssh -T, wsl.exe, or CUSTOM_EDITOR_REMOTE_TRANSPORT), the bootstrap
+// transport child process (ssh -T, wsl.exe, or ODIN_REMOTE_TRANSPORT), the bootstrap
 // that installs the server on first use, the version handshake, reconnecting with backoff.
 // Requests made while it is not connected fail at once with DISCONNECTED. Pure code: no Raven;
 // listeners run on the connection's threads (post_ui from there).
@@ -52,7 +52,7 @@ struct ConnectOptions {
 	int keep_minutes = 0;
 	// the ssh program ("ssh"; Windows: System32\OpenSSH\ssh.exe when it is there) and extra arguments
 	std::string ssh = default_ssh();
-	// where the server is installed on the host ("" ~/.custom-editor-server)
+	// where the server is installed on the host ("" ~/.odin-server)
 	std::string server_dir;
 	std::vector<std::string> ssh_args;
 	// a container target: the docker CLI (on the docker's host), the user and environment of the server
@@ -63,13 +63,13 @@ struct ConnectOptions {
 	int max_reconnects = 8;
 	std::chrono::milliseconds first_backoff{ 1000 }, max_backoff{ 30000 };
 
-	// CUSTOM_EDITOR_REMOTE_TRANSPORT and CUSTOM_EDITOR_REMOTE_BINARIES applied
+	// ODIN_REMOTE_TRANSPORT and ODIN_REMOTE_BINARIES applied (or their CUSTOM_EDITOR_* names)
 	static ConnectOptions from_environment();
 	// "ssh", or Windows' own OpenSSH client (%SystemRoot%\System32\OpenSSH\ssh.exe) when PATH may not have it
 	static std::string default_ssh();
 };
 
-// the server binary for a platform: $CUSTOM_EDITOR_REMOTE_BINARIES/<p>/custom_editor, <exe dir>/remote/<p>/...,
+// the server binary for a platform: $ODIN_REMOTE_BINARIES/<p>/odin-server, <exe dir>/remote/<p>/...,
 // the .app's Resources/remote/<p>/..., a build tree's dist/remote/<p>/..., this executable for the local platform
 fs::path locate_server_binary(const std::string& platform, std::vector<std::string>& looked);
 // "env HOME=/x sh -c" -> argv (quotes " and ' group words)
@@ -122,7 +122,7 @@ public:
 	// exposed for the tests and the docs
 	static std::string bootstrap_script(std::string_view version, bool force, int keep_minutes = 0, std::string_view server_dir = {});
 	// [remote] server_dir as the bootstrap's shell word: "~/x" -> "$HOME/x"; "" or one with quotes /
-	// shell syntax -> "$HOME/.custom-editor-server"
+	// shell syntax -> "$HOME/.odin-server"
 	static std::string server_dir_expr(std::string_view dir);
 	std::vector<std::string> transport_argv(bool force) const;
 	// tests: the transport dies as a dropped network would make it (a reconnect follows)

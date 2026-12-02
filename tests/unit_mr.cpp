@@ -129,7 +129,7 @@ void test_args() {
 	CHECK(!has(gp, "--draft") && !has(gp, "--squash-before-merge") && !has(gp, "--remove-source-branch") && !has(gp, "--reviewer") && !has(gp, "--label") && !has(gp, "--milestone"));
 
 	// GitHub: the body from a file; a Windows path with spaces stays one argument
-	const std::string win = "C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\custom-editor-mr-1.md";
+	const std::string win = "C:\\Users\\Jane Doe\\AppData\\Local\\Temp\\odin-mr-1.md";
 	const auto gh = ci::gh_create_args(mr, win, { "-R", "acme/app" });
 	CHECK(gh[0] == "pr" && gh[1] == "create");
 	CHECK(after(gh, "--body-file") == win);
@@ -260,7 +260,7 @@ void test_fake_cli(const fs::path& dir) {
 
 int main() {
 	std::error_code ec;
-	const fs::path dir = fs::temp_directory_path(ec) / "custom_editor_mr_tests";
+	const fs::path dir = fs::temp_directory_path(ec) / "odin_mr_tests";
 	test_titles();
 	test_templates(dir / "repo");
 	test_target();

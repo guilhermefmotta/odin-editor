@@ -63,8 +63,8 @@ size_t count_of(const std::string& text, const std::string& what) {
 
 ConnectOptions local_transport(const fs::path& remote_home, int keep_minutes, std::atomic<int>* installs = nullptr) {
 	ConnectOptions o;
-	o.transport = { "env", "HOME=" + files::generic(remote_home), "CUSTOM_EDITOR_MUX_IDLE_MS=1500", "XDG_CONFIG_HOME=" + files::generic(remote_home / ".config"),
-		"CUSTOM_EDITOR_NO_NOTIFY=1", "sh", "-c" };
+	o.transport = { "env", "HOME=" + files::generic(remote_home), "ODIN_MUX_IDLE_MS=1500", "XDG_CONFIG_HOME=" + files::generic(remote_home / ".config"),
+		"ODIN_NO_NOTIFY=1", "sh", "-c" };
 	const std::string binary = REMOTE_SERVER_BINARY;
 	o.find_binary = [binary, installs](const std::string& platform, std::vector<std::string>& looked) {
 		looked.push_back(binary);
@@ -326,7 +326,7 @@ void test_routines(const fs::path& dir) {
 	}
 	// no editor connected: the service keeps the item; the next connection takes it
 	c->disconnect();
-	files::write(remote_home / ".config" / "custom_editor" / "inbox.json",
+	files::write(remote_home / ".config" / "odin" / "inbox.json",
 		"{\"items\":[{\"id\":\"routine:offline-1\",\"kind\":\"result\",\"title\":\"Nightly notes: done\",\"time\":1}],\"dismissed\":[]}");
 	auto again = Connection::create(*Target::parse("acme-dev"), o);
 	again->connect();

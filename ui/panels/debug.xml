@@ -11,7 +11,7 @@
 		<Label Name="debug.location" Class="muted" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
 	</HBox>
 	<HBox Spacing="6" Slot.Padding="14,0">
-		<ComboBox Name="debug.config" Slot.Fill="1" Tooltip="Launch configuration ([[launch]] in editor.toml or .custom_editor/launch.toml)"/>
+		<ComboBox Name="debug.config" Slot.Fill="1" Tooltip="Launch configuration ([[launch]] in editor.toml or .odin/launch.toml)"/>
 		<Button Name="debug.start" Style="Primary" OnClicked="debug.continue" Tooltip="Start / Continue (F5)">▶ Start</Button>
 	</HBox>
 	<Label Name="debug.adapter" Class="dim" Slot.Padding="14,0">adapter: —</Label>

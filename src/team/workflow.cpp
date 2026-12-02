@@ -366,7 +366,7 @@ std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view ro
 		"the stages, the loops and their limits, which agents to use (including Claude Code's built-in ones when it says so), "
 		"what each agent must return, and when to call the user. Do not apply any other orchestration rule from the editor. "
 		"Where the CLAUDE.md is silent, act as the main Claude Code session normally would.\n\n"
-		"The editor shows the user what you and the agents do. Its MCP tools (server \"custom-editor\") are there when they "
+		"The editor shows the user what you and the agents do. Its MCP tools (server \"odin\") are there when they "
 		"help and the CLAUDE.md does not say otherwise: editor_state, open_file, show_diff, mark_for_review, set_status, "
 		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, docker_containers, pipeline_status / job_log, mr_list / mr_detail / mr_threads (read-only), remember.\n"
 		"When you create or start working in a git worktree or another repository outside the session folder, call the "

@@ -1,11 +1,11 @@
 name: windows-exe
 
-# custom_editor.exe for Windows x64 as ONE file: the interface (ui/) is compiled
+# odin-editor.exe for Windows x64 as ONE file: the interface (ui/) is compiled
 # in, the C/C++ runtime is linked statically (no Visual C++ Redistributable),
 # Raven and libvterm are static libraries. At run time it only needs what every
 # Windows 10/11 machine has, plus vulkan-1.dll, which the GPU driver installs.
 #
-# Every push builds it (artifact "custom_editor-windows-x64"); a tag v* also
+# Every push builds it (artifact "odin-editor-windows-x64"); a tag v* also
 # attaches it to the GitHub release.
 on:
   push:
@@ -48,7 +48,7 @@ jobs:
       - name: Check dependencies
         shell: pwsh
         run: |
-          $exe = "build/Release/custom_editor.exe"
+          $exe = "build/Release/odin-editor.exe"
           if (-not (Test-Path $exe)) { throw "no $exe" }
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $dumpbin = Get-ChildItem -Recurse "$vs\VC\Tools\MSVC" -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
@@ -57,7 +57,7 @@ jobs:
           $bad = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt|concrt|libgcc|libstdc|libwinpthread)' }
           if ($bad) { throw "the exe still needs runtime DLLs: $($bad -join ', ')" }
           $size = (Get-Item $exe).Length / 1MB
-          Write-Output ("custom_editor.exe: {0:N1} MB" -f $size)
+          Write-Output ("odin-editor.exe: {0:N1} MB" -f $size)
 
       - name: Package
         shell: pwsh
@@ -65,12 +65,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: custom_editor-windows-x64
-          path: dist/custom_editor.exe
+          name: odin-editor-windows-x64
+          path: dist/odin-editor.exe
           if-no-files-found: error
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/custom_editor.exe
+          files: dist/odin-editor.exe

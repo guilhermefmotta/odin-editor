@@ -13,7 +13,7 @@
 // A session runs the command, speaks ACP on its stdin / stdout, and hands the UI the same
 // stream-json lines a Claude session does (so the chat, AI CHANGES, the plan, permissions,
 // stalls and notifications work unchanged). The editor's MCP server goes into every session
-// (`custom_editor --mcp`, with the session's IPC endpoint). The transcript is the editor's own
+// (`odin-editor --mcp`, with the session's IPC endpoint). The transcript is the editor's own
 // (<config>/acp-sessions/<engine>/<folder>/<id>.jsonl, Claude's line shape): the history,
 // AI CHANGES and the chat when the session is opened again; resuming uses session/resume or
 // session/load when the agent offers them.

@@ -172,7 +172,7 @@ bool LspClient::start(const Json& initialization_options) {
 	const std::string root_uri = path_to_uri(root_);
 	Json params = Json::object({
 		{ "processId", Json() },
-		{ "clientInfo", Json::object({ { "name", "custom_editor" }, { "version", "0.1" } }) },
+		{ "clientInfo", Json::object({ { "name", "odin" }, { "version", "0.1" } }) },
 		{ "rootUri", root_uri },
 		{ "rootPath", uri_prefix_.empty() ? files::generic(root_) : remote_host_path(root_) },
 		{ "capabilities", client_capabilities() },

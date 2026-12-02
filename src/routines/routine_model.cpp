@@ -183,7 +183,7 @@ std::vector<Routine> parse(std::string_view toml, const std::string& source, boo
 }
 
 std::string serialize(const std::vector<Routine>& routines) {
-	std::string out = "# Routines of Custom Editor (Routines... in the command palette edits them).\n"
+	std::string out = "# Routines of Odin (Routines... in the command palette edits them).\n"
 					  "# A teammate runs by itself when something happens or at a time; see the editor's README.\n";
 	for (const Routine& r : routines) {
 		out += "\n[[routine]]\n";

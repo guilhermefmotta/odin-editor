@@ -1,5 +1,6 @@
-// Custom Editor - a code editor on the Raven GUI library.
+// Odin - a code editor on the Raven GUI library.
 #include "app/editor_app.hpp"
+#include "core/brand.hpp"
 #include "core/profile.hpp"
 #include "daemon/daemon.hpp"
 #include "daemon/daemon_client.hpp"
@@ -17,10 +18,10 @@
 
 int main(int argc, char** argv) {
 	ed::profile::process_start(); // the clock of EDITOR_PROFILE's startup marks
-	// `custom_editor --mcp`: the MCP server Claude Code starts (no window, no Raven)
-	// `custom_editor --daemon`: the routines' background service (no window); --daemon-status /
+	// `odin-editor --mcp`: the MCP server Claude Code starts (no window, no Raven)
+	// `odin-editor --daemon`: the routines' background service (no window); --daemon-status /
 	// --daemon-stop / --daemon-install / --daemon-uninstall control it
-	// `custom_editor --remote-server`: the server of remote development, next to the files of a
+	// `odin-editor --remote-server`: the server of remote development, next to the files of a
 	// remote machine (docs/remote.md); frames on stdin / stdout, no window, no Raven
 	std::string open_inbox;
 	std::vector<char*> rest = { argv[0] };
@@ -30,8 +31,26 @@ int main(int argc, char** argv) {
 			ed::remote::install_host_routines(); // daemon/*: the routines service of this host
 			return ed::remote::run_server_args(argc, argv);
 		}
+		if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
+			std::printf(
+				"Odin %s - a code editor for working with AI agents\n\n"
+				"Usage: odin-editor [folder | file | ssh://host/path ...]\n\n"
+				"  --help, -h            this help\n"
+				"  --version             the version (and the remote protocol)\n"
+				"  --mcp                 the MCP server Claude Code starts (the editor's tools)\n"
+				"  --remote-server       the remote development server (on a host; stdin / stdout)\n"
+				"  --daemon              the routines' background service\n"
+				"  --daemon-status       whether it runs, its routines\n"
+				"  --daemon-stop         stops it\n"
+				"  --daemon-install      starts it with your session (LaunchAgent, logon task, systemd unit)\n"
+				"  --daemon-uninstall    no longer at login\n"
+				"  --open-inbox <id>     the editor on an inbox item (odin://inbox/<id> too)\n\n"
+				"Settings: editor.toml in ~/.config/odin ($XDG_CONFIG_HOME/odin; %%APPDATA%%\\odin on Windows)\n",
+				ed::remote::version());
+			return 0;
+		}
 		if (std::strcmp(argv[i], "--version") == 0) {
-			std::printf("custom_editor %s (remote protocol %d)\n", ed::remote::version(), ed::remote::kProtocolVersion);
+			std::printf("odin-editor %s (remote protocol %d)\n", ed::remote::version(), ed::remote::kProtocolVersion);
 			return 0;
 		}
 		if (std::strcmp(argv[i], "--daemon") == 0) return ed::daemon::run();
@@ -54,11 +73,7 @@ int main(int argc, char** argv) {
 		std::string error;
 		if (ed::daemon::editor_call("open_inbox", ed::Json::object({ { "id", open_inbox } }), error)) return 0;
 		// no editor runs: this one opens on it (inbox/inbox.cpp reads it once started)
-#ifdef _WIN32
-		_putenv_s("CUSTOM_EDITOR_OPEN_INBOX", open_inbox.c_str());
-#else
-		::setenv("CUSTOM_EDITOR_OPEN_INBOX", open_inbox.c_str(), 1);
-#endif
+		ed::brand::set_env("OPEN_INBOX", open_inbox);
 	}
 	rest.push_back(nullptr);
 	ed::EditorApp app;
