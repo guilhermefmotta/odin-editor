@@ -6,7 +6,7 @@ Each user message starts a turn that never ends on its own: the system init, a B
 (its tool_use, no result), a background subagent (task_started / task_progress) and, when the prompt
 says "permission", a permission request (can_use_tool) left for the user. The turn's lines go to
 $HOME/.claude/projects/<slug>/<session>.jsonl as Claude Code writes them. An interrupt ends it."""
-import json, os, sys, time
+import json, os, sys, threading, time
 
 args = sys.argv[1:]
 home = os.environ.get("HOME", "/tmp")
@@ -29,9 +29,13 @@ os.makedirs(folder, exist_ok=True)
 transcript = os.path.join(folder, session + ".jsonl")
 
 
+lock = threading.Lock()
+
+
 def send(obj):
-    sys.stdout.write(json.dumps(dict(obj, session_id=session)) + "\n")
-    sys.stdout.flush()
+    with lock:
+        sys.stdout.write(json.dumps(dict(obj, session_id=session)) + "\n")
+        sys.stdout.flush()
 
 
 def keep(obj):
@@ -57,6 +61,45 @@ def turn(prompt, n):
           "description": "Audit the error messages", "task_type": "local_agent"})
     send({"type": "system", "subtype": "task_progress", "task_id": "sub%d" % n, "tool_use_id": "toolu_agent_%d" % n,
           "description": "Reading src/cli/errors.rs", "last_tool_name": "Read", "usage": {"total_tokens": 8200, "tool_uses": 5}})
+    # a background shell whose output grows (the Background drawer's live tail)
+    out_dir = os.path.join(home, "tmp")
+    os.makedirs(out_dir, exist_ok=True)
+    out_file = os.path.join(out_dir, "shell%d-%d.output" % (os.getpid(), n))
+    shell = {"type": "assistant", "message": {"id": "msg_s%d" % n, "role": "assistant", "model": "claude-opus-5-5", "usage": usage, "content": [
+        {"type": "tool_use", "id": "toolu_shell_%d" % n, "name": "Bash",
+         "input": {"command": "npm run dev -- --port 5173", "description": "Start the dev server", "run_in_background": True}}]}}
+    send(shell)
+    keep(shell)
+    started = {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_shell_%d" % n,
+               "content": "Command running in background with ID: shell%d. Output is being written to: %s" % (n, out_file)}]}}
+    send(started)
+    keep(started)
+
+    def write_output():
+        with open(out_file, "a") as f:
+            f.write("> sample-app@1.0.0 dev\n> vite --port 5173\n\n")
+            for i in range(10000):
+                f.write("  VITE ready in %d ms \u00b7 [hmr] update /src/App.tsx (%d)\n" % (300 + i, i))
+                f.flush()
+                time.sleep(0.5)
+    threading.Thread(target=write_output, daemon=True).start()
+    if "permission" in prompt:
+        # a second background command that fails a few seconds later (its exit in the drawer)
+        lint = {"type": "assistant", "message": {"id": "msg_l%d" % n, "role": "assistant", "model": "claude-opus-5-5", "usage": usage, "content": [
+            {"type": "tool_use", "id": "toolu_lint_%d" % n, "name": "Bash",
+             "input": {"command": "npm run lint", "description": "Lint the upload module", "run_in_background": True}}]}}
+        send(lint)
+        lint_file = os.path.join(out_dir, "lint%d-%d.output" % (os.getpid(), n))
+        with open(lint_file, "w") as f:
+            f.write("> eslint src/upload\n\nsrc/upload/retry.ts\n  41:7  error  'attempt' is assigned a value but never used  no-unused-vars\n\n\u2716 1 problem (1 error, 0 warnings)\n")
+        send({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_lint_%d" % n,
+              "content": "Command running in background with ID: lint%d. Output is being written to: %s" % (n, lint_file)}]}})
+
+        def fail_later():
+            time.sleep(2.0)
+            send({"type": "system", "subtype": "task_notification", "task_id": "lint%d" % n, "tool_use_id": "toolu_lint_%d" % n, "status": "failed",
+                  "summary": "Background command \"Lint the upload module\" failed with exit code 1", "output_file": lint_file})
+        threading.Thread(target=fail_later, daemon=True).start()
     if "permission" in prompt:
         send({"type": "control_request", "request_id": "perm-%d" % n, "request": {"subtype": "can_use_tool", "tool_name": "Bash",
               "input": {"command": "git push origin main", "description": "Push the fix"}, "tool_use_id": "toolu_push_%d" % n}})

@@ -4,7 +4,9 @@
 // (persisted, and updated incrementally: a grown transcript is read from where it was left).
 #include "board/board_index.hpp"
 #include "board/board_model.hpp"
+#include "board/background_model.hpp"
 #include "core/files.hpp"
+#include "claude/activity.hpp"
 #include "core/json.hpp"
 
 #include <cstdio>
@@ -377,12 +379,90 @@ void test_index() {
 	fs::remove_all(root, error);
 }
 
+void test_background() {
+	// the last line of an output: ANSI codes, progress redraws and blank lines left out
+	CHECK(last_line("building\n[1/3] a.o\n\x1b[32m[3/3] done\x1b[0m\n\n") == "[3/3] done");
+	CHECK(last_line("progress 10%\rprogress 55%\rprogress 90%") == "progress 90%");
+	CHECK(last_line("") == "" && last_line("\n \n") == "");
+	CHECK(last_line(std::string(300, 'x'), 20).size() == 23); // 20 bytes and "…"
+
+	const fs::path dir = fs::temp_directory_path() / "board_bg_unit";
+	std::error_code error;
+	fs::remove_all(dir, error);
+	fs::create_directories(dir);
+	{
+		std::ofstream out(dir / "out.txt", std::ios::binary);
+		for (int i = 0; i < 1000; ++i) out << "line " << i << "\n";
+	}
+	const std::string tail = file_tail(dir / "out.txt", 64);
+	CHECK(tail.starts_with("line ") && tail.ends_with("line 999\n"));
+	CHECK(file_tail(dir / "missing.txt", 64).empty());
+	fs::remove_all(dir, error);
+
+	// grouped by session (in order), the editor's own groups after; what needs the user first
+	std::vector<BgItem> items(5);
+	items[0].group = "ci";
+	items[0].id = "p";
+	items[1].group = "s1";
+	items[1].id = "a";
+	items[1].since = 20;
+	items[2].group = "s2";
+	items[2].id = "b";
+	items[3].group = "s1";
+	items[3].id = "c";
+	items[3].since = 10;
+	items[4].group = "s1";
+	items[4].id = "d";
+	items[4].state = BgItem::State::Permission;
+	sort_items(items);
+	std::string order;
+	for (const BgItem& i : items) order += i.id;
+	CHECK(order == "dcabp");
+	CHECK(status_label(items) == "\xE2\x9A\x99 5 running \xC2\xB7 1 needs you");
+	CHECK(status_label({}).empty());
+
+	// endings: only what was seen running, done or failed (stopped by the user: no news)
+	EndWatch w;
+	using S = EndWatch::Seen::State;
+	auto seen = [](const char* id, S state) {
+		EndWatch::Seen s;
+		s.id = id;
+		s.name = id;
+		s.state = state;
+		return s;
+	};
+	CHECK(w.update({ seen("old", S::Done), seen("x", S::Running), seen("y", S::Running), seen("z", S::Running) }).empty());
+	const auto ends = w.update({ seen("old", S::Done), seen("x", S::Done), seen("y", S::Failed), seen("z", S::Stopped), seen("n", S::Done) });
+	CHECK_EQ(ends.size(), size_t{ 2 });
+	CHECK(ends.size() == 2 && ends[0].task.id == "x" && !ends[0].failed && ends[1].task.id == "y" && ends[1].failed);
+	CHECK(w.update({ seen("x", S::Done), seen("y", S::Failed) }).empty()); // told once
+
+	// exits, ended rows not counted as running
+	CHECK_EQ(exit_code_in("Background command \"Lint\" failed with exit code 1"), 1);
+	CHECK_EQ(exit_code_in("exited with code 137"), 137);
+	CHECK_EQ(exit_code_in("completed"), -1);
+	std::vector<BgItem> mixed(2);
+	mixed[1].state = BgItem::State::Failed;
+	CHECK(!active(mixed[1]) && active(mixed[0]));
+	CHECK(status_label(mixed) == "\xE2\x9A\x99 1 running");
+
+	// the activity: a background shell's output file, a cloud session the CLI reports
+	ed::claude::Activity act;
+	act.apply(*Json::parse(R"({"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"npm run dev","run_in_background":true}}]}})"));
+	act.apply(*Json::parse(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"Command running in background with ID: b9. Output is being written to: /tmp/x/b9.output"}]}})"));
+	CHECK(act.tasks().size() == 1 && act.tasks()[0].output_file == "/tmp/x/b9.output" && act.tasks()[0].task_id == "b9");
+	act.apply(*Json::parse(R"({"type":"system","subtype":"cloud_session_status","session":{"id":"cs1","title":"Refactor the parser","status":"running"}})"));
+	act.apply(*Json::parse(R"({"type":"system","subtype":"cloud_session_delta","cloud_session_id":"cs1","status":"completed","summary":"PR opened"})"));
+	CHECK(act.cloud().size() == 1 && act.cloud()[0].title == "Refactor the parser" && act.cloud()[0].status == "completed" && act.cloud()[0].detail == "PR opened");
+}
+
 } // namespace
 
 int main() {
 	test_helpers();
 	test_extract();
 	test_index();
+	test_background();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
 }
