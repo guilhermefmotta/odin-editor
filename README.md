@@ -74,6 +74,9 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   (what git sees against the branch's base), with review checkboxes and diffs.
 - **Waiting for you** (`Mod+Alt+W`): every permission prompt, review request, stalled session,
   conflict, failed pipeline, routine draft and approval in one inbox, with desktop notifications.
+- **Agents Board** (`Mod+Alt+B`, ▦ in the toolbar): every agent at work across workspaces and
+  engines (subagents, background commands, routine runs, remote sessions) and a reviewable history
+  of every task done, with its files, commits, builds, MRs, tokens and outcome; CSV / Markdown export.
 - **Approval rules:** "Always allow..." opens a rule editor; the editor answers matching prompts
   for you. Dangerous commands are never allowed by a rule.
 

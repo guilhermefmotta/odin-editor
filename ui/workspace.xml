@@ -184,6 +184,7 @@
 							<HBox Name="tb.modes" Spacing="2" Slot.VAlign="Center">
 							</HBox>
 							<!-- the pane in front: its open tabs and the keymap (no footer under the panes) -->
+							<Button Name="tb.board" Style="Flat" OnClicked="board.show" Tooltip="Agents Board: what every agent does now, every task done (Mod+Alt+B)">▦</Button>
 							<Button Name="tb.inbox" Style="Flat" Class="t-amber" OnClicked="inbox.show" Visibility="Collapsed" Tooltip="Waiting for you: prompts, reviews, drafts, failed pipelines (Mod+Alt+W)"/>
 							<Label Name="tb.info" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 							<Button Name="tb.mode" Style="Flat" Class="chip-violet" OnClicked="keymap.menu" Tooltip="Keymap: Default, Vim or Emacs">EDIT</Button>

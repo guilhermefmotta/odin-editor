@@ -2087,4 +2087,46 @@ std::string ClaudeSessions::start_background(const fs::path& cwd, const std::str
 	return key;
 }
 
+// ---- the Agents Board ----
+
+std::vector<claude::AgentView*> ClaudeSessions::open_views() {
+	std::vector<claude::AgentView*> out;
+	for (auto& v : views_) {
+		if (v->valid()) out.push_back(v.get());
+	}
+	return out;
+}
+
+const SessionRecord* ClaudeSessions::find_record(const std::string& id) const {
+	if (id.empty()) return nullptr;
+	for (const auto& r : records_) {
+		if (r.key == id) return &r;
+	}
+	for (const auto& r : records_) {
+		if (r.claude_id == id) return &r;
+	}
+	return nullptr;
+}
+
+void ClaudeSessions::set_reviewed(const std::string& key, const std::string& path, bool reviewed) {
+	SessionRecord* r = record(key);
+	if (!r) return;
+	// GIT CHANGES keys a file of the session's own repository by its path in it, any other by its absolute path
+	const std::string absolute = files::generic(fs::path(path));
+	std::string relative;
+	if (!r->repo.empty()) {
+		const std::string root = files::generic(fs::path(r->repo));
+		if (absolute.size() > root.size() + 1 && absolute.starts_with(root) && absolute[root.size()] == '/') relative = absolute.substr(root.size() + 1);
+	}
+	if (reviewed) r->reviewed.insert(relative.empty() ? absolute : relative);
+	else {
+		r->reviewed.erase(absolute);
+		if (!relative.empty()) r->reviewed.erase(relative);
+	}
+	save();
+	if (reviewed) review_done(key, absolute);
+	if (claude::AgentView* v = view_of(key)) v->refresh_changes();
+	activity_changed();
+}
+
 } // namespace ed

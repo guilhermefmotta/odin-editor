@@ -445,6 +445,7 @@ void Team::refresh_strip() {
 		R"x(<HBox Spacing="4">
 			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM &amp; AGENTS</Label></Button>
 			<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Class="muted" FontSize="10">{}</Label></Border>
+			<Button Style="Flat" OnClicked="board.show" Tooltip="Agents Board: what every agent does now, every task done (Mod+Alt+B)">▦</Button>
 			<Button Style="Flat" OnClicked="team.new" Tooltip="New Teammate...">+</Button>
 		</HBox>)x",
 		enabled);

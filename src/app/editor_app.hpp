@@ -42,6 +42,7 @@ class ContainersCenter;
 class CiCenter;
 class Hub;
 class Inbox;
+class Board;
 class RoutineCenter;
 class Session;
 class ExternalPanels;
@@ -89,6 +90,7 @@ public:
 	CiCenter& ci() { return *ci_; }
 	Hub& hub() { return *hub_; }
 	Inbox& inbox() { return *inbox_; }
+	Board& board() { return *board_; }
 	RoutineCenter& routines() { return *routines_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
@@ -165,6 +167,7 @@ private:
 	std::unique_ptr<CiCenter> ci_;
 	std::unique_ptr<Hub> hub_;
 	std::unique_ptr<Inbox> inbox_;
+	std::unique_ptr<Board> board_;
 	std::unique_ptr<RoutineCenter> routines_;
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;

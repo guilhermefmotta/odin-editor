@@ -123,6 +123,59 @@ You are Gito. Your only job is to commit and push finished work...
 Teammates remember: each has a notes file it updates with the `remember` tool, read back in
 its next session.
 
+## Agents Board
+
+`Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & AGENTS in the sidebar) opens a large sheet with
+every agent at work and every task they did.
+
+![Agents Board, light](images/board-light.png)
+![Agents Board, dark](images/board-dark.png)
+
+**Live.** Every open session of every workspace and engine: its main agent, the subagents and
+background commands it started, routine runs (a `routine` badge), remote sessions (a host badge).
+Each card says who (the teammate), what it does now (the current step from the session's activity),
+for how long, the tokens its task used so far, and its state: working, waiting for you (each
+permission prompt is its own card, with **Allow / Deny** on it), paused until HH:MM (a usage limit,
+**Resume**), stalled (**Resume / Stop**). **Open** shows the session, **Stop** interrupts it (or stops
+that one subagent / command).
+
+**Board / Timeline.** Board: four columns, Running · Waiting for you · Done · Failed / Stopped.
+Timeline: what runs now on top, then every task grouped by day. Filters: when (today, 7 days,
+30 days, all time), project, agent / teammate, engine, outcome and a search over titles, summaries,
+files, branches and commit hashes.
+
+**History.** A task is one prompt and what the main agent did for it, a subagent's job, or a
+background command. It is read from Claude Code's transcripts (`~/.claude/projects`, subagents'
+own transcripts included): its title (the prompt / the agent's description), the agent, the
+project, branch and session, start / end / duration, the outcome (✓ done, ✕ failed, ■ stopped by
+you, ⏸ usage limit, ● running), the files it changed (+/−), commits (`git commit` output, marked
+*pushed* after a successful `git push`), builds and tests and their result (the `[builds]`
+patterns), pipelines it started or watched, merge requests it opened (`gh pr create` /
+`glab mr create`), tokens (input + cache writes / output, each message once). A cost is shown only
+where the editor saw it (the results of its own sessions, kept in `<config>/board/costs.json`):
+transcripts carry no cost, and nothing is estimated.
+
+**The selected task.** Summary (its final words, then files, commits, builds, pipelines, MRs, the
+prompt), **Files** (each with its review box, the same state as the session's GIT CHANGES, a
+⚑ when the agent asked for a review, and **Diff**: the session's own diff when its tab is open,
+else Claude's steps on that file from the transcript), **Steps** (every tool call, condensed, read
+on demand). **Open session** opens it at that task, **Continue…** opens it with "continue this
+task" drafted in the composer, **Re-run…** drafts its prompt in a session in the same folder
+(nothing is sent), **Copy as Markdown**. **Export CSV…** writes the tasks shown.
+
+![Timeline](images/board-timeline-light.png)
+![Files of a task](images/board-files-dark.png)
+
+**Stats.** Tasks today and this week, the success rate of the tasks shown (done vs failed, stopped
+or limit), tokens, the cost where known, lines added / removed, commits, and tasks per agent.
+
+**Performance.** The history is an index in `<config>/board/index.json`, keyed by each
+transcript's size and write time: it shows at once, and a worker reads only new or changed
+transcripts, a grown one from where it was left (only its appended lines are parsed). The live
+part follows the sessions' activity signal (coalesced); the elapsed times tick once a second only
+while the sheet is open and something runs; nothing polls when it is closed. The lists are
+virtualized. Remote hosts' and ACP engines' sessions show live; their history is not indexed.
+
 ## Routines in the background
 
 Routines (`Routines...` in the command palette) are teammates that run by themselves: on a

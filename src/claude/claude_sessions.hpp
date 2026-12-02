@@ -270,6 +270,14 @@ public:
 	}
 	// tests (EDITOR_RUN drop:path): files dropped on the agent tab in front
 	void drop_files(const std::vector<fs::path>& paths);
+	// ---- the Agents Board (board/) ----
+	// every session tab that is open (shown or in the background)
+	std::vector<claude::AgentView*> open_views();
+	// a session's record by the editor's key, else by Claude Code's session id (nullptr: none)
+	const claude::SessionRecord* find_record(const std::string& key_or_claude_id) const;
+	// a file a session changed, reviewed (or not) from outside its tab: the record's review state
+	// (what GIT CHANGES' boxes show), and its review request cleared
+	void set_reviewed(const std::string& key, const std::string& path, bool reviewed);
 	// a Claude session run by the background service (daemon/): an agent tab on it, resumed
 	void resume_claude_session(const std::string& claude_id, const std::string& cwd, const std::string& title);
 private:

@@ -1,0 +1,388 @@
+// The Agents Board's pure side (src/board): tasks read from transcripts (main agent, subagents,
+// background agents and commands), commits / pushes / builds / tests / MRs found in Bash steps,
+// outcomes (done, failed, stopped, usage limit, running), the exports, and the index kept on disk
+// (persisted, and updated incrementally: a grown transcript is read from where it was left).
+#include "board/board_index.hpp"
+#include "board/board_model.hpp"
+#include "core/files.hpp"
+#include "core/json.hpp"
+
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(condition)                                                    \
+	do {                                                                    \
+		++g_checks;                                                         \
+		if (!(condition)) {                                                 \
+			++g_failures;                                                   \
+			std::printf("FAILED %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+		}                                                                   \
+	} while (0)
+
+#define CHECK_EQ(a, b)                                                                                                     \
+	do {                                                                                                                   \
+		++g_checks;                                                                                                        \
+		const auto va = (a);                                                                                               \
+		const auto vb = (b);                                                                                               \
+		if (!(va == vb)) {                                                                                                 \
+			++g_failures;                                                                                                  \
+			std::printf("FAILED %s:%d: %s == %s (%lld vs %lld)\n", __FILE__, __LINE__, #a, #b, static_cast<long long>(va), \
+				static_cast<long long>(vb));                                                                               \
+		}                                                                                                                  \
+	} while (0)
+
+using namespace ed;
+using namespace ed::board;
+namespace fs = std::filesystem;
+
+// ---- a transcript, line by line (the shapes Claude Code 2.x writes) ----
+struct Script {
+	std::string session = "sess-1";
+	std::string cwd = "/work/sample-app";
+	int second = 0;
+	std::vector<std::string> lines;
+
+	std::string ts() {
+		++second;
+		return std::format("2026-11-30T10:{:02}:{:02}.000Z", second / 60, second % 60);
+	}
+	Json base(const char* type) {
+		Json j = Json::object({ { "type", type }, { "sessionId", session }, { "cwd", cwd }, { "gitBranch", "main" }, { "timestamp", ts() } });
+		return j;
+	}
+	void user(const std::string& text) {
+		Json j = base("user");
+		j.set("message", Json::object({ { "role", "user" }, { "content", text } }));
+		lines.push_back(j.dump());
+	}
+	void say(const std::string& id, const std::string& text, int in = 100, int out = 50) {
+		Json j = base("assistant");
+		j.set("message", Json::object({ { "id", id }, { "role", "assistant" }, { "model", "claude-x" },
+								 { "content", Json::array({ Json::object({ { "type", "text" }, { "text", text } }) }) },
+								 { "usage", Json::object({ { "input_tokens", in }, { "output_tokens", out } }) } }));
+		lines.push_back(j.dump());
+	}
+	void tool(const std::string& msg, const std::string& id, const std::string& name, Json input) {
+		Json j = base("assistant");
+		j.set("message", Json::object({ { "id", msg }, { "role", "assistant" }, { "model", "claude-x" },
+								 { "content", Json::array({ Json::object({ { "type", "tool_use" }, { "id", id }, { "name", name }, { "input", std::move(input) } }) }) },
+								 { "usage", Json::object({ { "input_tokens", 10 }, { "output_tokens", 5 } }) } }));
+		lines.push_back(j.dump());
+	}
+	void result(const std::string& id, const std::string& text, bool error = false, Json extra = Json()) {
+		Json j = base("user");
+		j.set("message", Json::object({ { "role", "user" },
+								 { "content", Json::array({ Json::object({ { "type", "tool_result" }, { "tool_use_id", id }, { "content", text }, { "is_error", error } }) }) } }));
+		if (!extra.is_null()) j.set("toolUseResult", std::move(extra));
+		lines.push_back(j.dump());
+	}
+	void limit() {
+		Json j = base("assistant");
+		j.set("error", "rate_limit");
+		j.set("isApiErrorMessage", true);
+		j.set("message", Json::object({ { "id", "synthetic-1" }, { "role", "assistant" }, { "model", "<synthetic>" },
+								 { "content", Json::array({ Json::object({ { "type", "text" }, { "text", "You've hit your 5-hour limit \xC2\xB7 resets 8:40pm" } }) }) } }));
+		lines.push_back(j.dump());
+	}
+	std::string text() const {
+		std::string out;
+		for (const std::string& l : lines) out += l + "\n";
+		return out;
+	}
+};
+
+Json edit_result(const std::string& path, int plus, int minus) {
+	Json lines = Json::array();
+	for (int i = 0; i < minus; ++i) lines.push(Json("-old"));
+	for (int i = 0; i < plus; ++i) lines.push(Json("+new"));
+	return Json::object({ { "filePath", path }, { "structuredPatch", Json::array({ Json::object({ { "oldStart", 1 }, { "lines", std::move(lines) } }) }) } });
+}
+
+const Task* find(const std::vector<Task>& tasks, const std::string& title) {
+	for (const Task& t : tasks) {
+		if (t.title == title) return &t;
+	}
+	return nullptr;
+}
+
+// the main session of the tests: five prompts, a subagent, a background agent, a background command
+Script main_script() {
+	Script s;
+	// 1: edits, a commit, a push, a failed build then a passing test run, its final words
+	s.user("Fix the parser\nand commit it");
+	s.tool("m1", "t1", "Edit", Json::object({ { "file_path", "/work/sample-app/src/parser.cpp" }, { "old_string", "a" }, { "new_string", "b" } }));
+	s.result("t1", "The file has been updated.", false, edit_result("/work/sample-app/src/parser.cpp", 3, 1));
+	s.tool("m2", "t2", "Bash", Json::object({ { "command", "cmake --build build -j4" } }));
+	s.result("t2", "Exit code 2\nsrc/parser.cpp:10:5: error: expected ';'", true);
+	s.tool("m3", "t3", "Bash", Json::object({ { "command", "ctest --output-on-failure" } }));
+	s.result("t3", "100% tests passed, 0 tests failed out of 12");
+	s.tool("m4", "t4", "Bash", Json::object({ { "command", "git add -A && git commit -m \"Fix the parser\"" } }));
+	s.result("t4", "[main 1a2b3c4] Fix the parser\n 1 file changed, 3 insertions(+), 1 deletion(-)");
+	s.tool("m5", "t5", "Bash", Json::object({ { "command", "git push origin main" } }));
+	s.result("t5", "To example.org:team/sample-app.git\n   0a0a0a0..1a2b3c4  main -> main");
+	s.say("m6", "Fixed the parser and pushed 1a2b3c4.", 1000, 200);
+	s.say("m6", "Fixed the parser and pushed 1a2b3c4.", 1000, 300); // the same message again: counted once (its last usage)
+	// 2: a subagent (foreground) and a background agent that fails, a background command that ends well
+	s.user("Review the change");
+	s.tool("m7", "a1", "Agent", Json::object({ { "description", "Review parser fix" }, { "prompt", "Review the parser fix in src/parser.cpp" }, { "subagent_type", "revi" } }));
+	s.result("a1", "Looks good: one nit.\nagentId: sub1", false,
+		Json::object({ { "status", "completed" }, { "agentId", "sub1" }, { "totalTokens", 1500 }, { "totalToolUseCount", 4 }, { "totalDurationMs", 30000 } }));
+	s.tool("m8", "a2", "Agent", Json::object({ { "description", "Benchmark the parser" }, { "prompt", "Benchmark it" }, { "subagent_type", "general-purpose" }, { "run_in_background", true } }));
+	s.result("a2", "Async agent launched successfully.\nagentId: bg1 (use SendMessage to talk to it)");
+	s.tool("m9", "b1", "Bash", Json::object({ { "command", "npm run build" }, { "description", "Build the web part" }, { "run_in_background", true } }));
+	s.result("b1", "Command running in background with ID: shell77. Output is being written to: /tmp/out.txt");
+	s.say("m10", "Review done; the benchmark and the build run in the background.");
+	s.user("<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>a2</tool-use-id>\n<status>failed</status>\n<summary>Agent \"Benchmark the parser\" failed</summary>\n</task-notification>\n"
+		   "<task-notification>\n<task-id>shell77</task-id>\n<tool-use-id>b1</tool-use-id>\n<status>completed</status>\n<summary>Build the web part completed</summary>\n</task-notification>");
+	s.say("m11", "The benchmark failed; the build passed.");
+	// 3: a usage limit
+	s.user("Run the full suite");
+	s.limit();
+	// 4: stopped by the user in the middle of a step
+	s.user("Rewrite the lexer");
+	s.tool("m12", "t6", "Bash", Json::object({ { "command", "sleep 100" } }));
+	s.result("t6", "[Request interrupted by user for tool use]", true);
+	s.user("[Request interrupted by user for tool use]");
+	// 5: a merge request
+	s.user("Open the MR");
+	s.tool("m13", "t7", "Bash", Json::object({ { "command", "glab mr create --fill" } }));
+	s.result("t7", "Creating merge request for fix into main\nhttps://gitlab.example.org/team/sample-app/-/merge_requests/42\n");
+	s.say("m14", "Opened !42.");
+	return s;
+}
+
+Script sub_script() {
+	Script s;
+	s.user("Review the parser fix in src/parser.cpp");
+	s.tool("s1", "u1", "Write", Json::object({ { "file_path", "/work/sample-app/REVIEW.md" }, { "content", "x\ny\n" } }));
+	s.result("u1", "File created", false, Json::object({ { "type", "create" }, { "filePath", "/work/sample-app/REVIEW.md" }, { "content", "x\ny\n" }, { "structuredPatch", Json::array() } }));
+	s.tool("s2", "u2", "Bash", Json::object({ { "command", "git -C /work/sample-app commit -am 'Review notes'" } }));
+	s.result("u2", "[main (root-commit) 9f8e7d6] Review notes");
+	s.say("s3", "Looks good: one nit.", 500, 80);
+	return s;
+}
+
+void test_helpers() {
+	Commit c;
+	CHECK(parse_commit_line("[main 1a2b3c4] Fix the parser\n 1 file changed", c));
+	CHECK(c.hash == "1a2b3c4" && c.branch == "main" && c.subject == "Fix the parser");
+	CHECK(parse_commit_line("noise\n[feat/x (root-commit) abcdef0] Init", c));
+	CHECK(c.hash == "abcdef0" && c.branch == "feat/x");
+	CHECK(!parse_commit_line("nothing to commit, working tree clean", c));
+	const auto urls = mr_urls("see https://github.com/o/r/pull/12 and https://gitlab.com/g/p/-/merge_requests/5.");
+	CHECK_EQ(urls.size(), size_t{ 2 });
+	CHECK(urls.size() == 2 && urls[0] == "https://github.com/o/r/pull/12" && urls[1] == "https://gitlab.com/g/p/-/merge_requests/5");
+	CHECK(pipeline_url("https://gitlab.com/g/p/-/pipelines/991 created") == "https://gitlab.com/g/p/-/pipelines/991");
+	CHECK(creates_mr("cd x && gh pr create --fill"));
+	CHECK(!creates_mr("gh pr view 12"));
+	CHECK(is_test_label("go test ./...") && is_test_label("ctest") && !is_test_label("cmake --build build"));
+	CHECK(duration_label(45) == "45s" && duration_label(125) == "2m" && duration_label(3725) == "1h 02m");
+	CHECK(tokens_label(950) == "950" && tokens_label(12345) == "12.3k");
+}
+
+void test_extract() {
+	Script m = main_script(), s = sub_script();
+	Extractor x("sess-1", "/p/sess-1.jsonl");
+	for (const std::string& l : m.lines) x.main_line(l);
+	for (const std::string& l : s.lines) x.sub_line("sub1", l);
+	const int64_t later = 1796100000; // long after: nothing runs
+	const std::vector<Task> tasks = x.tasks(later);
+	// 5 prompts (the notification is no prompt), a subagent, a background agent, a background command
+	size_t mains = 0;
+	for (const Task& t : tasks) mains += t.kind == Kind::Main ? 1 : 0;
+	CHECK_EQ(mains, size_t{ 5 });
+	CHECK_EQ(tasks.size(), size_t{ 8 });
+
+	const Task* fix = find(tasks, "Fix the parser");
+	CHECK(fix != nullptr);
+	if (fix) {
+		CHECK(fix->outcome == Outcome::Done);
+		CHECK(fix->prompt == "Fix the parser\nand commit it");
+		CHECK(fix->cwd == "/work/sample-app" && fix->branch == "main");
+		CHECK_EQ(fix->files.size(), size_t{ 1 });
+		CHECK_EQ(fix->added(), 3);
+		CHECK_EQ(fix->removed(), 1);
+		CHECK_EQ(fix->commits.size(), size_t{ 1 });
+		CHECK(!fix->commits.empty() && fix->commits[0].hash == "1a2b3c4" && fix->commits[0].pushed);
+		CHECK_EQ(fix->checks.size(), size_t{ 2 });
+		if (fix->checks.size() == 2) {
+			CHECK(fix->checks[0].state == Check::State::Failed && !fix->checks[0].test);
+			CHECK(fix->checks[1].state == Check::State::Passed && fix->checks[1].test);
+		}
+		CHECK_EQ(fix->pipelines.size(), size_t{ 1 }); // the push starts one
+		CHECK(fix->summary == "Fixed the parser and pushed 1a2b3c4.");
+		// 5 tool messages x (10 in, 5 out) + m6 once (1000 in, 300 out)
+		CHECK_EQ(fix->tokens_in, int64_t{ 1050 });
+		CHECK_EQ(fix->tokens_out, int64_t{ 325 });
+		CHECK_EQ(fix->tool_uses, 5);
+	}
+	const Task* review = find(tasks, "Review parser fix");
+	CHECK(review != nullptr);
+	if (review) {
+		CHECK(review->kind == Kind::Subagent && review->agent == "revi" && review->outcome == Outcome::Done);
+		CHECK(review->agent_id == "sub1");
+		CHECK(review->summary == "Looks good: one nit.");
+		CHECK(!review->parent.empty() && review->parent == find(tasks, "Review the change")->id);
+		// its own transcript: the file it wrote and the commit it made are its own
+		CHECK_EQ(review->files.size(), size_t{ 1 });
+		CHECK(!review->files.empty() && review->files[0].created && review->files[0].added == 2);
+		CHECK_EQ(review->commits.size(), size_t{ 1 });
+		CHECK(!review->commits.empty() && review->commits[0].hash == "9f8e7d6");
+		CHECK_EQ(review->tokens_in, int64_t{ 520 }); // its own messages: 10 + 10 + 500
+	}
+	const Task* parent = find(tasks, "Review the change");
+	CHECK(parent && parent->files.empty() && parent->commits.empty() && parent->outcome == Outcome::Done);
+	const Task* bench = find(tasks, "Benchmark the parser");
+	CHECK(bench && bench->kind == Kind::Subagent && bench->background && bench->outcome == Outcome::Failed && bench->agent_id == "bg1");
+	const Task* shell = find(tasks, "Build the web part");
+	CHECK(shell && shell->kind == Kind::Background && shell->outcome == Outcome::Done && shell->agent_id == "shell77");
+	const Task* suite = find(tasks, "Run the full suite");
+	CHECK(suite && suite->outcome == Outcome::Limit);
+	const Task* lexer = find(tasks, "Rewrite the lexer");
+	CHECK(lexer && lexer->outcome == Outcome::Stopped);
+	const Task* mr = find(tasks, "Open the MR");
+	CHECK(mr && mr->outcome == Outcome::Done && mr->mrs.size() == 1);
+
+	// the last task while the session's process runs: running
+	const std::vector<Task> live = x.tasks(later, true);
+	const Task* open = find(live, "Open the MR");
+	CHECK(open && open->outcome == Outcome::Running);
+
+	// steps, on demand
+	Extractor withs("sess-1", "/p/sess-1.jsonl", true);
+	for (const std::string& l : m.lines) withs.main_line(l);
+	const std::vector<Task> st = withs.tasks(later);
+	const Task* f2 = find(st, "Fix the parser");
+	CHECK(f2 && f2->steps.size() == 5);
+	CHECK(f2 && f2->steps.size() == 5 && f2->steps[1].failed && !f2->steps[2].failed);
+
+	// exports
+	if (fix) {
+		const std::string md = task_markdown(*fix, "Maestro");
+		CHECK(md.find("Fix the parser") != std::string::npos && md.find("`1a2b3c4` Fix the parser (pushed)") != std::string::npos);
+		CHECK(md.find("**Agent:** Maestro") != std::string::npos);
+		// persisted and read back the same
+		Task back;
+		CHECK(task_from_json(*Json::parse(task_json(*fix).dump()), back));
+		CHECK(back.id == fix->id && back.files.size() == 1 && back.commits.size() == 1 && back.commits[0].pushed && back.checks.size() == 2 &&
+			back.checks[0].state == Check::State::Failed && back.tokens_in == fix->tokens_in && back.outcome == Outcome::Done && back.cost < 0.0);
+	}
+	std::vector<const Task*> all;
+	for (const Task& t : tasks) all.push_back(&t);
+	const std::string csv = history_csv(all);
+	CHECK(csv.starts_with("start,end,duration_s,outcome"));
+	size_t rows = 0;
+	for (char c : csv) rows += c == '\n' ? 1 : 0;
+	CHECK_EQ(rows, size_t{ 9 });
+	Task quoted;
+	quoted.title = "say \"hi\", then go";
+	const std::string q = history_csv({ &quoted });
+	CHECK(q.find("\"say \"\"hi\"\", then go\"") != std::string::npos);
+
+	// filters and stats
+	Filter f;
+	f.text = "1a2b3c4";
+	CHECK(fix && matches(*fix, f));
+	CHECK(mr && !matches(*mr, f));
+	Filter fails;
+	fails.outcome = 10;
+	CHECK(suite && matches(*suite, fails) && lexer && matches(*lexer, fails) && fix && !matches(*fix, fails));
+	Filter project;
+	project.project = "sample-app";
+	CHECK(fix && matches(*fix, project));
+	const Stats stats = stats_of(all, 0, 0);
+	CHECK_EQ(stats.done, size_t{ 5 });
+	CHECK_EQ(stats.failed, size_t{ 3 });
+	CHECK_EQ(stats.commits, size_t{ 2 });
+	CHECK_EQ(stats.success_percent(), 63);
+}
+
+void write_file(const fs::path& p, const std::string& text, bool append = false) {
+	fs::create_directories(p.parent_path());
+	std::ofstream out(p, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+	out << text;
+}
+
+void test_index() {
+	const fs::path root = fs::temp_directory_path() / "board_unit";
+	std::error_code error;
+	fs::remove_all(root, error);
+	const fs::path projects = root / "claude" / "projects";
+	const fs::path folder = projects / "-work-sample-app";
+	const fs::path transcript = folder / "sess-1.jsonl";
+	Script m = main_script();
+	// the first three prompts now, the rest later
+	std::vector<std::string> first(m.lines.begin(), m.lines.begin() + 25), rest(m.lines.begin() + 25, m.lines.end());
+	std::string head;
+	for (const std::string& l : first) head += l + "\n";
+	write_file(transcript, head);
+	write_file(folder / "sess-1" / "subagents" / "agent-sub1.jsonl", sub_script().text());
+	write_file(folder / "other.jsonl", Script{ "other", "/work/other-tool" }.text()); // empty session: no task
+	const int64_t later = 1796100000;
+	const auto folders = BoardIndex::project_folders(root / "claude");
+	CHECK_EQ(folders.size(), size_t{ 1 });
+	{
+		BoardIndex index(root / "config" / "board");
+		CHECK_EQ(index.update(folders, later), size_t{ 2 });
+		const auto tasks = index.tasks();
+		CHECK(find(tasks, "Fix the parser") != nullptr);
+		CHECK(find(tasks, "Run the full suite") != nullptr);
+		CHECK(find(tasks, "Open the MR") == nullptr);
+		const Task* review = find(tasks, "Review parser fix");
+		CHECK(review && review->commits.size() == 1);
+		// nothing changed: nothing read
+		const uintmax_t parsed = index.bytes_parsed();
+		CHECK_EQ(index.update(folders, later), size_t{ 0 });
+		CHECK_EQ(index.bytes_parsed(), parsed);
+		// the session goes on: only what was appended is read
+		std::string tail;
+		for (const std::string& l : rest) tail += l + "\n";
+		write_file(transcript, tail, true);
+		CHECK_EQ(index.update(folders, later), size_t{ 1 });
+		CHECK_EQ(index.bytes_parsed() - parsed, static_cast<uintmax_t>(tail.size()));
+		const auto after = index.tasks();
+		CHECK(find(after, "Open the MR") != nullptr);
+		CHECK(find(after, "Rewrite the lexer") && find(after, "Rewrite the lexer")->outcome == Outcome::Stopped);
+		CHECK(find(after, "Fix the parser") && find(after, "Fix the parser")->commits.size() == 1);
+		// newest first
+		CHECK(!after.empty() && after.front().title == "Open the MR");
+		// a cost seen live lands on the task whose time it falls in
+		index.add_cost("sess-1", find(after, "Open the MR")->end + 5, 0.25);
+	}
+	{
+		// another run of the editor: the index from disk, nothing read again
+		BoardIndex index(root / "config" / "board");
+		index.load();
+		const auto tasks = index.tasks();
+		CHECK_EQ(tasks.size(), size_t{ 8 });
+		const Task* mr = find(tasks, "Open the MR");
+		CHECK(mr && mr->cost > 0.24 && mr->cost < 0.26);
+		CHECK(find(tasks, "Fix the parser") && find(tasks, "Fix the parser")->cost < 0.0);
+		CHECK_EQ(index.update(folders, later), size_t{ 0 });
+		CHECK_EQ(index.bytes_parsed(), uintmax_t{ 0 });
+		// a transcript gone: its tasks go
+		fs::remove(transcript, error);
+		index.update(folders, later);
+		CHECK(index.tasks().empty());
+	}
+	fs::remove_all(root, error);
+}
+
+} // namespace
+
+int main() {
+	test_helpers();
+	test_extract();
+	test_index();
+	std::printf("%d checks, %d failures\n", g_checks, g_failures);
+	return g_failures == 0 ? 0 : 1;
+}

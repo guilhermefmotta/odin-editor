@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Agents Board (src/board/board.cpp), a large sheet: the numbers of the shown tasks at the top,
+  the filters, then the work as columns (Running · Waiting for you · Done · Failed / Stopped) or as
+  a timeline grouped by day; the selected task on the right (what it did, its files with their
+  review boxes and diffs, its steps) with its actions.
+-->
+<VBox Spacing="0">
+	<!-- the numbers (real data only: what the transcripts and the live sessions say) -->
+	<HBox Spacing="10" Slot.Padding="16,8,16,6">
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="board.stat.today" Class="sheet-title" FontSize="18">0</Label>
+			<Label Class="dim" FontSize="11">tasks today</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="board.stat.week" Class="sheet-title" FontSize="18">0</Label>
+			<Label Class="dim" FontSize="11">this week</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="board.stat.success" Class="sheet-title" FontSize="18">—</Label>
+			<Label Name="board.stat.success.caption" Class="dim" FontSize="11">success</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="board.stat.tokens" Class="sheet-title" FontSize="18">0</Label>
+			<Label Name="board.stat.cost" Class="dim" FontSize="11">tokens</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="board.stat.lines" Class="sheet-title" FontSize="18">+0 −0</Label>
+			<Label Name="board.stat.commits" Class="dim" FontSize="11">0 commits</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6" Slot.Fill="1"><VBox Spacing="2">
+			<Label Class="dim" FontSize="11">BY AGENT</Label>
+			<Label Name="board.stat.agents" Class="muted" FontSize="12" Wrap="true"/>
+		</VBox></Border>
+	</HBox>
+	<!-- the view and the filters -->
+	<HBox Spacing="6" Slot.Padding="16,2,16,8">
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Name="board.view.board" Style="Flat" Class="seg active" Tooltip="Columns: running, waiting for you, done, failed / stopped">Board</Button>
+				<Button Name="board.view.timeline" Style="Flat" Class="seg" Tooltip="Every task, grouped by day">Timeline</Button>
+			</HBox>
+		</Border>
+		<TextInput Name="board.search" Placeholder="Search tasks, files, commits…" Width="230" Slot.VAlign="Center"/>
+		<Button Name="board.f.range" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="When">Today ▾</Button>
+		<Button Name="board.f.project" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Project (the folder a session ran in)">All projects ▾</Button>
+		<Button Name="board.f.agent" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Agent / teammate">All agents ▾</Button>
+		<Button Name="board.f.engine" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Engine">All engines ▾</Button>
+		<Button Name="board.f.outcome" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Outcome">Any outcome ▾</Button>
+		<Spacer Slot.Fill="1"/>
+		<Label Name="board.indexing" Class="dim" FontSize="11" Slot.VAlign="Center"/>
+		<Button Name="board.csv" Style="Flat" Slot.VAlign="Center" Tooltip="The tasks shown, as a CSV file">Export CSV…</Button>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="0" Slot.Fill="1">
+		<VBox Spacing="0" Slot.Fill="1">
+			<!-- Board: four columns of cards -->
+			<HBox Name="board.columns" Spacing="10" Slot.Fill="1" Slot.Padding="12,8,10,8">
+				<VBox Spacing="6" Slot.Fill="1">
+					<HBox Spacing="6"><Label Class="t-cyan" FontSize="12" Slot.VAlign="Center">●</Label><Label Class="caption" Slot.VAlign="Center">RUNNING</Label><Label Name="board.col.0.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox>
+					<VBox Name="board.col.0" Slot.Fill="1"/>
+				</VBox>
+				<VBox Spacing="6" Slot.Fill="1">
+					<HBox Spacing="6"><Label Class="t-amber" FontSize="12" Slot.VAlign="Center">◆</Label><Label Class="caption" Slot.VAlign="Center">WAITING FOR YOU</Label><Label Name="board.col.1.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox>
+					<VBox Name="board.col.1" Slot.Fill="1"/>
+				</VBox>
+				<VBox Spacing="6" Slot.Fill="1">
+					<HBox Spacing="6"><Label Class="t-emerald" FontSize="12" Slot.VAlign="Center">✓</Label><Label Name="board.col.2.caption" Class="caption" Slot.VAlign="Center">DONE · TODAY</Label><Label Name="board.col.2.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox>
+					<VBox Name="board.col.2" Slot.Fill="1"/>
+				</VBox>
+				<VBox Spacing="6" Slot.Fill="1">
+					<HBox Spacing="6"><Label Class="t-red" FontSize="12" Slot.VAlign="Center">✕</Label><Label Class="caption" Slot.VAlign="Center">FAILED / STOPPED</Label><Label Name="board.col.3.count" Class="dim" FontSize="11" Slot.VAlign="Center"/></HBox>
+					<VBox Name="board.col.3" Slot.Fill="1"/>
+				</VBox>
+			</HBox>
+			<!-- Timeline: one list, a header per day -->
+			<VBox Name="board.timeline" Visibility="Collapsed" Slot.Fill="1" Slot.Padding="12,8,10,8"/>
+		</VBox>
+		<Separator/>
+		<!-- the selected task -->
+		<VBox Name="board.detail" Spacing="8" Width="420" Slot.Padding="14,10,14,8">
+			<HBox Spacing="10">
+				<Image Name="board.d.face" Width="34" Height="34" Slot.VAlign="Top"/>
+				<VBox Spacing="3" Slot.Fill="1">
+					<Label Name="board.d.title" Class="sheet-title" Wrap="true">Select a task</Label>
+					<HBox Spacing="6">
+						<Border Name="board.d.state.box" Class="chip-emerald" Padding="7,1" Slot.VAlign="Center"><Label Name="board.d.state" Class="t-emerald" FontSize="11"/></Border>
+						<Border Name="board.d.kind.box" Class="chip-violet" Padding="7,1" Slot.VAlign="Center"><Label Name="board.d.kind" Class="t-violet" FontSize="11"/></Border>
+						<Border Name="board.d.host.box" Class="chip-cyan" Padding="7,1" Slot.VAlign="Center" Visibility="Collapsed"><Label Name="board.d.host" Class="t-cyan" FontSize="11"/></Border>
+						<Label Name="board.d.who" Class="muted" FontSize="12" Slot.VAlign="Center" Wrap="false"/>
+					</HBox>
+					<Label Name="board.d.meta" Class="dim" FontSize="12" Wrap="true"/>
+				</VBox>
+			</HBox>
+			<Border Class="segmented" Padding="2">
+				<HBox Spacing="2">
+					<Button Name="board.d.tab.summary" Style="Flat" Class="seg active">Summary</Button>
+					<Button Name="board.d.tab.files" Style="Flat" Class="seg">Files</Button>
+					<Button Name="board.d.tab.steps" Style="Flat" Class="seg">Steps</Button>
+				</HBox>
+			</Border>
+			<Border Class="card" Padding="4" Slot.Fill="1">
+				<VBox Slot.Fill="1">
+					<VBox Name="board.d.summary" Slot.Fill="1" MinHeight="160"/>
+					<VBox Name="board.d.files" Slot.Fill="1" Visibility="Collapsed"/>
+					<VBox Name="board.d.steps" Slot.Fill="1" Visibility="Collapsed"/>
+				</VBox>
+			</Border>
+			<HBox Spacing="6">
+				<Button Name="board.d.copy" Style="Flat" Tooltip="The task as Markdown: what it did, files, commits, builds">Copy as Markdown</Button>
+				<Spacer Slot.Fill="1"/>
+				<Button Name="board.d.rerun" Style="Flat" Tooltip="Its prompt in the composer of a session in the same folder (not sent)">Re-run…</Button>
+				<Button Name="board.d.continue" Style="Flat" Tooltip="Open its session with &quot;continue this task&quot; drafted in the composer">Continue…</Button>
+				<Button Name="board.d.open" Style="Primary" Tooltip="Open the session at this task">Open session</Button>
+			</HBox>
+		</VBox>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="8" Slot.Padding="14,6,14,6">
+		<Border Class="keycap" Padding="6,1" Slot.VAlign="Center"><Label Class="key">Enter</Label></Border>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">opens the session</Label>
+		<Border Class="keycap" Padding="6,1" Slot.VAlign="Center"><Label Class="key">↑↓</Label></Border>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">switch</Label>
+		<Border Class="keycap" Padding="6,1" Slot.VAlign="Center"><Label Class="key">Esc</Label></Border>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">close</Label>
+		<Label Name="board.count" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Padding="10,0,0,0" Slot.Fill="1"/>
+	</HBox>
+</VBox>
