@@ -175,6 +175,47 @@ endif()
 set_source_files_properties(${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 add_test(NAME unit_acp COMMAND editor_acp_tests)
 
+# The AI engines as data, the engine choice, the handoff to another engine, and a Codex-shaped ACP
+# adapter (tests/fakes/fake_codex_acp.py) through the ACP client (src/engine, src/claude/handoff)
+add_executable(editor_engines_tests
+	unit_engines.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_picker.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/handoff.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_engines_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_engines_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
+find_package(Threads REQUIRED)
+target_link_libraries(editor_engines_tests PRIVATE raven::raven Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_engines_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_engines_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_engines COMMAND editor_engines_tests)
+set_tests_properties(unit_engines PROPERTIES TIMEOUT 120)
+
 # The routines' background service: its logic, its autostart files (written to a temporary folder,
 # nothing registered with the system) (src/daemon)
 add_executable(editor_daemon_tests

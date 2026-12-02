@@ -138,8 +138,9 @@ Dracula, Gruvbox Dark and Handmade Hero.
   the MCP server, hooks (Stop, SubagentStop, Notification, SessionStart) and Maestro and the
   teammates as agents, so they also exist in a terminal `claude`. "Uninstall Integration" removes
   it.
-- **Engines.** The UI talks to engine interfaces, not to a CLI: Claude Code is one engine, Kiro
-  and any Agent Client Protocol agent are others ([Engines](#engines)).
+- **Engines.** The UI talks to engine interfaces, not to a CLI: Claude Code is one engine; Codex,
+  Gemini CLI, OpenCode, Kiro and any Agent Client Protocol agent are others, picked in Settings › AI,
+  per session in the new-session sheet, or continued from a session's header ([Engines](#engines)).
 
 ## Install and build
 
@@ -237,7 +238,7 @@ The most used keys:
 | `[font] size`, `ligatures`, `path` | 14, true | the code font |
 | `[review] base_branches` | `origin/master`, `origin/main`, `origin/develop`, `origin/release/*`, `origin/HEAD` | what GIT CHANGES compares a branch with |
 | `[team] orchestrator` | `"auto"` | `auto`, `claude-md` (your `CLAUDE.md` workflow), `maestro` |
-| `[ai] engine` | `"claude"` | the engine of new sessions (`kiro` or an `[ai.engines.<id>]`) |
+| `[ai] engine` | `"claude"` | the engine of new sessions: `claude`, `codex`, `gemini`, `opencode`, `kiro` or an `[ai.engines.<id>]` (Settings › AI) |
 | `[ai] keep_awake`, `stall_minutes` | true, 10 | keep the computer awake while a session works; stall detection |
 | `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
 | `[routines] background` | true | routines run in the background service |
@@ -251,24 +252,57 @@ The full example, every key and the external panels format are in
 
 ## Engines
 
-| Engine | Status | How |
+Sessions run on **Claude Code** by default, or on **Codex**, **Gemini CLI**, **OpenCode**, **Kiro**
+or any [ACP](https://agentclientprotocol.com) agent you add. To switch:
+
+- **For new sessions:** Settings › AI › *Default engine* (or *Make Default* on an engine's card).
+  The card says whether the engine is installed, where, its version, and whether it needs a login,
+  with the command to copy.
+- **For one session:** the **+** of AI SESSIONS (or "AI: New Session...") opens a sheet with the
+  engines as a segmented control (Tab cycles through them) and the folder list.
+- **For a running session:** the engine pill in its header (`Codex ▾`) → *Continue in Gemini CLI…*
+  starts a new session in the same folder, with a short handoff of the conversation drafted in its
+  composer. Nothing is sent until you press Send.
+
+<table>
+<tr>
+<td><img src="docs/images/engines-settings-light.png" alt="Settings › AI: the default engine and one card per engine"></td>
+<td><img src="docs/images/engines-new-session-dark.png" alt="New session: the engine segmented control"></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/images/engines-header-light.png" alt="A Codex session: the engine pill next to the model and the permission mode"></td>
+</tr>
+</table>
+
+| Engine | How it runs | Status |
 |---|---|---|
-| Claude Code | the main engine | `claude -p` stream-json; plugin, hooks, MCP server |
-| Kiro | built in, needs verification on the real CLI ([#4](https://github.com/guilhermefmotta/custom-editor/issues/4)) | `kiro-cli acp`; "Kiro: New Session...", the Kiro tab (specs, steering, agents), "Publish the Team as Kiro Agents" |
-| Any [ACP](https://agentclientprotocol.com) agent | generic | `[ai.engines.<id>]` with `command`, `args`, `env`, `client_fs` |
-| Gemini CLI, OpenCode, Codex CLI, others | planned | [roadmap](ROADMAP.md#engines) |
+| Claude Code | `claude -p` stream-json; plugin, hooks, MCP server | the main engine |
+| Codex | the ACP adapter [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) (on the PATH, else `npx -y @agentclientprotocol/codex-acp`) | built in; tested with a scripted adapter, not yet with the real one |
+| Gemini CLI | `gemini --acp` | built in; flag checked on gemini 0.58, no real session tested |
+| OpenCode | `opencode acp` | built in; not tested against the real CLI |
+| Kiro | `kiro-cli acp`, plus the Kiro tab (specs, steering, agents) | built in; needs verification ([#4](https://github.com/guilhermefmotta/custom-editor/issues/4)) |
+| Any ACP agent | `[ai.engines.<id>]` with `command`, `args`, `env`, `model`, `client_fs` | generic |
 
 ```toml
-[ai.engines.gemini]
-name = "Gemini CLI"
-command = "gemini"
-args = ["--experimental-acp"]
+[ai]
+engine = "codex"            # new sessions start on Codex
+
+[ai.engines.codex]
+model = "…"                 # a model the adapter lists (else its default)
+env = ["CODEX_API_KEY=…"]   # or log in once with `codex login`
+
+[ai.engines.qwen]           # an agent of your own
+name = "Qwen Code"
+command = "qwen"
+args = ["--acp"]
 ```
 
 The chat, the plan, AI CHANGES (from the diffs the agent reports), permissions with approval
 rules and the inbox, stall detection and notifications work the same on every engine. The
-editor's MCP server is passed to every ACP session. How engines plug in, and how to add one:
-[docs/engines.md](docs/engines.md).
+editor's MCP server is passed to every ACP session, and the editor's permission modes map onto
+the agent's own (Codex: read-only / auto / full access; Gemini: default / auto_edit / yolo / plan).
+A teammate can have an engine of its own (`engine:` in its file, or the teammate form). How
+engines plug in, and how to add one: [docs/engines.md](docs/engines.md).
 
 ## Remote development
 

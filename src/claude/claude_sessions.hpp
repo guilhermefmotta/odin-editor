@@ -60,12 +60,16 @@ public:
 	// a new agent session running in a folder; it becomes the editor's context
 	// agent: the teammate it runs as ("maestro" by default; "" plain Claude, Maestro's face kept)
 	// `engine`: the engine it runs on ("" the default one, [ai] engine)
-	void new_session(const fs::path& cwd, const std::string& agent = "maestro", const std::string& engine = {});
+	// (a teammate with an `engine:` of its own runs on it when none is chosen); its key ("" none)
+	std::string new_session(const fs::path& cwd, const std::string& agent = "maestro", const std::string& engine = {});
+	// "Continue in <engine>…": a new session on `engine` in the same folder, a handoff of this one's
+	// conversation drafted in its composer (not sent)
+	void continue_in(const std::string& key, const std::string& engine);
 	// A session as the editor's context: its places (the repository / worktree it runs in and the
 	// ones it touched) become the workspace, saved per session (claude/session_workspace.hpp); its
 	// editor tabs come back and its agent tab is in front. Other sessions keep running.
 	void switch_to_session(const std::string& key, bool start = false);
-	// "New Claude Session...": asks where (recent repositories / worktrees, Browse...), then starts there
+	// "AI: New Session...": asks on which engine and where (recent repositories / worktrees, Browse...), then starts there
 	void choose_new_session(const std::string& engine = {});
 	// the engines a session can run on, as a menu (Claude Code, Kiro, the [ai.engines.*] ones)
 	void choose_engine();
@@ -335,6 +339,9 @@ private:
 
 	Rid send_menu_ = R_INVALID_ID;
 	Rid engine_menu_ = R_INVALID_ID;
+	// the engine a session runs on: the one chosen, else its teammate's, else "" (the default)
+	std::string engine_for(const std::string& agent, const std::string& chosen) const;
+	std::map<std::string, std::string> pending_drafts_; // key -> a handoff for a view not open yet
 	std::vector<fs::path> send_pending_;
 	std::vector<std::string> send_keys_;
 

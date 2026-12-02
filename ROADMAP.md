@@ -6,13 +6,13 @@ are a good place to start.
 
 ## Engines
 
-- [ ] [#1](https://github.com/guilhermefmotta/custom-editor/issues/1) Engine: Codex CLI (OpenAI)
-- [ ] [#2](https://github.com/guilhermefmotta/custom-editor/issues/2) Engine: verify Gemini CLI over ACP and ship a preset
-- [ ] [#3](https://github.com/guilhermefmotta/custom-editor/issues/3) Engine: OpenCode over ACP
+- [x] [#1](https://github.com/guilhermefmotta/custom-editor/issues/1) Engine: Codex CLI (OpenAI): built in through the `codex-acp` adapter (to verify against the real adapter)
+- [ ] [#2](https://github.com/guilhermefmotta/custom-editor/issues/2) Engine: verify Gemini CLI over ACP and ship a preset (preset shipped: `gemini --acp`; a real session is still to verify)
+- [x] [#3](https://github.com/guilhermefmotta/custom-editor/issues/3) Engine: OpenCode over ACP: built in (`opencode acp`; to verify against the real CLI)
 - [ ] [#4](https://github.com/guilhermefmotta/custom-editor/issues/4) Engine: verify the Kiro engine against the real kiro-cli
 - [ ] [#5](https://github.com/guilhermefmotta/custom-editor/issues/5) Engine: Cursor, Aider and other agents via ACP (presets and docs)
-- [ ] [#6](https://github.com/guilhermefmotta/custom-editor/issues/6) Engine picker per teammate
-- [ ] [#7](https://github.com/guilhermefmotta/custom-editor/issues/7) ACP: map subagent sessions, terminals and turn cost
+- [x] [#6](https://github.com/guilhermefmotta/custom-editor/issues/6) Engine picker per teammate (`engine:` in its file, the teammate form)
+- [ ] [#7](https://github.com/guilhermefmotta/custom-editor/issues/7) ACP: map subagent sessions, terminals and turn cost (turn cost done: `usage_update`)
 
 ## Agent workflow
 

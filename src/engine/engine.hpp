@@ -12,6 +12,7 @@
 #pragma once
 
 #include "core/json.hpp"
+#include "engine/engine_catalog.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -150,6 +151,10 @@ public:
 	virtual const HistoryProvider& history() const = 0;
 	virtual const ConfigProvider& config() const = 0;
 	virtual Integration& integration() = 0;
+	// its profile (engine/engine_catalog.hpp): install / login hints, default model, modes
+	virtual const EngineProfile* profile_of() const { return nullptr; }
+	// Settings › AI changed its profile: sessions started from now on use it
+	virtual void set_profile(const EngineProfile& profile) { (void)profile; }
 };
 
 // The engines the editor knows; "claude" is registered at start. `engine(id)` falls back to
@@ -162,6 +167,10 @@ public:
 	const std::vector<std::unique_ptr<Engine>>& all() const { return engines_; }
 	void set_default(std::string id) { default_ = std::move(id); }
 	const std::string& default_id() const { return default_; }
+	// the profiles of every engine, in the registry's order (the picker's, Settings')
+	std::vector<EngineProfile> profiles() const;
+	// "Claude", "Codex": what the UI calls an engine in a sentence ("Codex idle", "Message Codex…")
+	std::string short_name(const std::string& id = {});
 
 private:
 	std::vector<std::unique_ptr<Engine>> engines_;
@@ -170,5 +179,8 @@ private:
 
 // registers the built-in engines once (Claude Code)
 void register_builtin();
+// registers every engine of `profiles` (engine_catalog's resolve_profiles): Claude Code, then the
+// ACP ones (Codex, Gemini CLI, OpenCode, Kiro, the user's); an engine already there gets the profile
+void register_engines(const std::vector<EngineProfile>& profiles);
 
 } // namespace ed::engine

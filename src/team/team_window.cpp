@@ -1,5 +1,7 @@
 #include "team/team_window.hpp"
 
+#include "engine/engine.hpp"
+
 #include "app/editor_app.hpp"
 #include "claude/agent_view.hpp"
 #include "claude/claude_sessions.hpp"
@@ -29,6 +31,7 @@ enum Action {
 	kRemove,
 	kTone,
 	kModel,
+	kEngine,
 	kScope,
 	kMascot,
 	kSwatch,
@@ -192,8 +195,9 @@ void TeamWindow::fill_roster() {
 	for (const team::Teammate* tp : group.list) {
 		const team::Teammate& t = *tp;
 		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
-		const std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), t.model.empty() ? "default model" : t.model, tools,
+		std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), t.model.empty() ? "default model" : t.model, tools,
 			scope_name(t.scope));
+		if (!t.engine.empty()) meta += " \xC2\xB7 on " + engine::Registry::get().engine(t.engine).name();
 		// only the editor's own go (or back to how they come); the user's, a project's or a plugin's agents are disabled instead
 		const bool removable = team::editor_own(t) && !t.file.empty() && !(t.orchestrator && t.scope == team::Scope::BuiltIn);
 		const std::string xml = std::format(
@@ -315,6 +319,10 @@ void TeamWindow::on_click(Rid, void* user_data) {
 			self->editing_.model = value;
 			self->update_preview();
 			break;
+		case kEngine:
+			self->editing_.engine = value;
+			self->update_preview();
+			break;
 		case kScope:
 			self->editing_.scope = value == "project" ? team::Scope::Project : team::Scope::Personal;
 			self->update_preview();
@@ -351,6 +359,10 @@ void TeamWindow::build_form() {
 	std::string swatches;
 	for (size_t i = 0; i < std::size(kSwatches); ++i)
 		swatches += std::format(R"x(<Button Name="s.{}" Style="Flat" Tooltip="{}"><Label Name="s.{}.dot" FontSize="14">●</Label></Button>)x", i, kSwatches[i], i);
+	// the engine its own sessions run on: the session's (the default) or one of the registry's
+	std::string engines = R"x(<Button Name="engine." Style="Flat" Tooltip="The engine the session runs on (the default one)">session's</Button>)x";
+	for (const auto& e : engine::Registry::get().all())
+		engines += std::format(R"x(<Button Name="engine.{}" Style="Flat" Tooltip="A session started as this teammate runs on {}">{}</Button>)x", e->id(), e->name(), e->name());
 	std::string tools, tools2;
 	for (size_t i = 0; i < std::size(kTools); ++i) (i < 5 ? tools : tools2) += std::format(R"x(<Checkbox Name="t.{}" Text="{}"/>)x", kTools[i], kTools[i]);
 	const std::string xml = std::format(
@@ -368,6 +380,7 @@ void TeamWindow::build_form() {
 					<Button Name="tone.serious" Style="Flat">serious</Button><Button Name="tone.normal" Style="Flat">normal</Button><Button Name="tone.animated" Style="Flat">animated</Button></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
 					<Button Name="model." Style="Flat">default</Button><Button Name="model.haiku" Style="Flat">haiku</Button><Button Name="model.sonnet" Style="Flat">sonnet</Button><Button Name="model.opus" Style="Flat">opus</Button></HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Engine</Label>{}</HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Kept</Label>
 					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in the editor's settings">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project (.claude/agents): the whole team shares it">project</Button></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
@@ -386,7 +399,7 @@ void TeamWindow::build_form() {
 				<HBox Spacing="8"><Spacer Slot.Fill="1"/><Button Name="f.cancel" Style="Flat">Cancel</Button><Button Name="f.save" Style="Primary">Save</Button></HBox>
 			</VBox>
 		</HBox>)x",
-		mascots, swatches, tools, tools2);
+		mascots, swatches, engines, tools, tools2);
 	form_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (form_ == R_INVALID_ID) return;
 	Rwidget_add_child(form_modal_->content(), form_);
@@ -425,6 +438,8 @@ void TeamWindow::build_form() {
 	}
 	for (const char* tone : { "serious", "normal", "animated" }) bind(std::string("tone.") + tone, kTone, tone, &f_tone_btns_);
 	for (const char* model : { "", "haiku", "sonnet", "opus" }) bind(std::string("model.") + model, kModel, model, &f_model_btns_);
+	bind("engine.", kEngine, "", &f_engine_btns_);
+	for (const auto& e : engine::Registry::get().all()) bind("engine." + e->id(), kEngine, e->id(), &f_engine_btns_);
 	for (const char* scope : { "personal", "project" }) bind(std::string("scope.") + scope, kScope, scope, &f_scope_btns_);
 	for (const char* t : kTools) f_tools_.emplace_back(t, Rwidget_find(form_, std::format("t.{}", t).c_str()));
 	auto refresh = [](Rid, int, void* user_data) { static_cast<TeamWindow*>(user_data)->update_preview(); };
@@ -519,6 +534,7 @@ void TeamWindow::update_preview() {
 	};
 	mark(f_tone_btns_, std::string(team::tone_key(t.tone)));
 	mark(f_model_btns_, t.model);
+	mark(f_engine_btns_, t.engine);
 	mark(f_scope_btns_, t.scope == team::Scope::Project ? "project" : "personal");
 	mark(f_mascot_btns_, t.mascot);
 	// the lint: good practices, as the definition is written

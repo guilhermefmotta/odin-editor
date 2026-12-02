@@ -77,6 +77,16 @@ void AcpEngineSession::Impl::append_transcript(std::vector<std::string>& lines) 
 }
 
 void AcpEngineSession::Impl::apply(acp::Out& out) {
+	// the agent's mode, as the editor's permission mode when the profile maps it (the header's popup)
+	if (!profile.modes.empty()) {
+		for (Event& e : out.events) {
+			if (e.kind == Event::Kind::Ready) {
+				if (std::string m = editor_mode(profile, e.permission_mode); !m.empty()) e.permission_mode = std::move(m);
+			} else if (e.kind == Event::Kind::Line && e.json["type"].as_string() == "system" && e.json["subtype"].as_string() == "init") {
+				if (std::string m = editor_mode(profile, e.json["permissionMode"].as_string()); !m.empty()) e.json.set("permissionMode", Json(m));
+			}
+		}
+	}
 	for (const std::string& line : out.send) {
 		if (process) process->write(line);
 	}
@@ -123,8 +133,14 @@ bool AcpEngineSession::start(const StartParams& params) {
 			if (const auto a = alive.lock(); a && *a) impl->drain();
 		});
 	};
-	std::vector<std::string> argv = { im.profile.command };
-	argv.insert(argv.end(), im.profile.args.begin(), im.profile.args.end());
+	// its command, else the fallback (Codex: the ACP adapter through npx); on a remote host the
+	// command is looked up there (the profile's own command line)
+	std::vector<std::string> argv = is_remote_cwd(params.cwd) ? std::vector<std::string>{} : launch_argv(im.profile, [](const std::string& p) { return Process::which(p); });
+	if (argv.empty()) {
+		if (im.profile.command.empty()) return false;
+		argv = { im.profile.command };
+		argv.insert(argv.end(), im.profile.args.begin(), im.profile.args.end());
+	}
 	std::vector<std::string> env = params.extra_env;
 	env.insert(env.end(), im.profile.env.begin(), im.profile.env.end());
 	im.process = Process::spawn(
@@ -183,6 +199,12 @@ bool AcpEngineSession::start(const StartParams& params) {
 		std::error_code ec;
 		if (!at.host && fs::exists(kiro::kiro_dir(files::home()) / "agents" / kiro::agent_file_name(params.agent), ec))
 			options.mode = std::string(kiro::kAgentPrefix) + params.agent;
+	}
+	// the editor's permission mode as one of the agent's modes ("a|b": the first it offers)
+	if (options.mode.empty() && !params.permission_mode.empty()) {
+		for (const auto& [from, to] : im.profile.modes) {
+			if (from == params.permission_mode) options.mode = to;
+		}
 	}
 	options.client_fs = im.profile.client_fs && !at.host; // a remote agent reads its files itself
 	options.mcp_servers = Json::array({ Json::object({ { "name", "custom-editor" }, { "command", Json(mcp_command) },
@@ -246,7 +268,9 @@ void AcpEngineSession::set_model(const std::string& model) {
 
 void AcpEngineSession::set_permission_mode(const std::string& mode) {
 	acp::Out out;
-	impl_->client.set_mode(mode, out); // one of the agent's own modes only
+	// the editor's mode as the agent's (the profile's map), else one of the agent's own modes
+	const std::string mapped = agent_mode(impl_->profile, mode, impl_->client.modes());
+	impl_->client.set_mode(mapped.empty() ? mode : mapped, out);
 	impl_->apply(out);
 }
 
@@ -315,39 +339,43 @@ AcpEngine::AcpEngine(AcpProfile profile) : profile_(std::move(profile)), history
 
 bool AcpEngine::available() const {
 	std::lock_guard lock(mutex_);
-	if (!available_) available_ = !profile_.command.empty() && !Process::which(profile_.command).empty();
+	if (!available_) available_ = !launch_argv(profile_, [](const std::string& p) { return Process::which(p); }).empty();
 	return *available_;
 }
 
-std::unique_ptr<EngineSession> AcpEngine::new_session() { return std::make_unique<AcpEngineSession>(profile_); }
-
-AcpProfile kiro_profile() {
-	AcpProfile p;
-	p.id = "kiro";
-	p.name = "Kiro";
-	p.command = "kiro-cli";
-	p.args = { "acp" };
-	p.kiro = true;
-	return p;
+void AcpEngine::set_profile(const EngineProfile& profile) {
+	std::lock_guard lock(mutex_);
+	if (profile.id != profile_.id) return;
+	profile_ = profile;
+	available_.reset();
 }
 
-void register_acp(const std::vector<AcpProfile>& configured) {
+std::unique_ptr<EngineSession> AcpEngine::new_session() {
+	std::lock_guard lock(mutex_);
+	return std::make_unique<AcpEngineSession>(profile_);
+}
+
+AcpProfile kiro_profile() {
+	for (const EngineProfile& p : builtin_profiles()) {
+		if (p.id == "kiro") return p;
+	}
+	return {};
+}
+
+void register_engines(const std::vector<EngineProfile>& profiles) {
 	Registry& r = Registry::get();
 	register_builtin();
-	bool kiro_configured = false;
-	for (const AcpProfile& p : configured) kiro_configured = kiro_configured || p.id == "kiro";
-	if (!kiro_configured) r.add(std::make_unique<AcpEngine>(kiro_profile()));
-	for (AcpProfile p : configured) {
-		if (p.id.empty() || p.id == "claude") continue;
-		if (p.id == "kiro") {
-			// Kiro's own reading of its files stays, whatever the command
-			p.kiro = true;
-			if (p.name.empty()) p.name = "Kiro";
-			if (p.command.empty()) p.command = "kiro-cli";
+	for (const EngineProfile& p : profiles) {
+		if (p.id.empty()) continue;
+		bool known = false;
+		for (const auto& e : r.all()) {
+			if (e->id() == p.id) {
+				e->set_profile(p);
+				known = true;
+			}
 		}
-		if (p.name.empty()) p.name = p.id;
-		if (p.command.empty()) continue;
-		r.add(std::make_unique<AcpEngine>(std::move(p)));
+		if (known || p.kind == EngineKind::Claude) continue;
+		r.add(std::make_unique<AcpEngine>(p));
 	}
 }
 

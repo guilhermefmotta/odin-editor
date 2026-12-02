@@ -243,7 +243,7 @@ void Explorer::init() {
 	c.add("explorer.copy_path", "Copy Path of Selection", "", [this] {
 		if (const TreeRow* r = selected(); r && !r->path.empty()) Rclipboard_set_text(files::generic(r->path).c_str());
 	});
-	c.add("explorer.claude_here", "New Claude Session in Selected Folder", "", [this] {
+	c.add("explorer.claude_here", "AI: New Session in Selected Folder (default engine)", "", [this] {
 		if (const TreeRow* r = selected(); r && !r->path.empty()) {
 			std::error_code error;
 			app_.claude().new_session(fs::is_directory(r->path, error) ? r->path : r->path.parent_path());
@@ -1150,7 +1150,7 @@ void Explorer::open_context_menu(float x, float y) {
 		add("Remove Folder from Workspace...", "workspace.remove_folder");
 		Rmenu_add_separator(menu_);
 		add("Send to Claude", "explorer.send_to_claude");
-		add("New Claude Session Here", "explorer.claude_here");
+		add("New AI Session Here", "explorer.claude_here");
 	}
 	Rmenu_open(menu_, app_.window(), x, y);
 }

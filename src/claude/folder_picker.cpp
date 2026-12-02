@@ -6,6 +6,8 @@
 #include "core/process.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
+#include "engine/engine.hpp"
+#include "engine/engine_detect.hpp"
 #include "features/palette.hpp"
 #include "workspace/workspace.hpp"
 
@@ -26,14 +28,14 @@ std::string shown_path(const fs::path& path) {
 
 FolderPicker::FolderPicker(EditorApp& app) : app_(app) {}
 
-FolderPicker::~FolderPicker() = default;
+FolderPicker::~FolderPicker() { *alive_ = false; }
 
 bool FolderPicker::build() {
 	if (panel_) return true;
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
-	panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "New Claude Session: where?", "sparkle", "claude.folder");
+	panel_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "New AI Session", "sparkle", "claude.folder");
 	const std::string xml = files::generic(app_.ui_dir() / "panels" / "claude_folder.xml");
 	const Rid page = Rwidget_create_from_xml_file(xml.c_str());
 	if (page == R_INVALID_ID) return false;
@@ -43,6 +45,15 @@ bool FolderPicker::build() {
 	list_ = find_widget(page, "folder.list");
 	path_ = find_widget(page, "folder.path");
 	browse_ = find_widget(page, "folder.browse");
+	engines_box_ = find_widget(page, "folder.engines");
+	engine_status_ = find_widget(page, "folder.engine.status");
+	if (const Rid settings = find_widget(page, "folder.engine.settings"); settings != R_INVALID_ID) {
+		Rbutton_set_clicked_callback(settings, [](Rid, void* user_data) {
+			auto* self = static_cast<FolderPicker*>(user_data);
+			self->panel_->close();
+			post_ui([self] { self->app_.commands().run("settings.ai"); });
+		}, this);
+	}
 	Rwidget_set_event_callback(filter_, &FolderPicker::on_filter_event, this);
 	Rtext_input_set_changed_callback(filter_, &FolderPicker::on_filter_changed, this);
 	Rlist_view_set_activated_callback(list_, &FolderPicker::on_activated, this);
@@ -55,7 +66,7 @@ bool FolderPicker::build() {
 	return true;
 }
 
-void FolderPicker::open(std::vector<fs::path> candidates, std::function<void(fs::path)> chosen) {
+void FolderPicker::open(std::vector<fs::path> candidates, const std::string& engine, std::function<void(fs::path, std::string)> chosen) {
 	if (!build()) {
 		app_.status("Claude: cannot show the folder picker.");
 		return;
@@ -70,9 +81,57 @@ void FolderPicker::open(std::vector<fs::path> candidates, std::function<void(fs:
 		candidates_.push_back(c);
 	}
 	chosen_ = std::move(chosen);
+	wanted_engine_ = engine;
 	Rtext_input_set_text(filter_, "");
 	panel_->open();
 	fill();
+	fill_engines();
+	// what is installed: looked up once in the background, the segments say it when it is known
+	engine::Detector::get().ensure(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) fill_engines();
+	});
+}
+
+void FolderPicker::fill_engines() {
+	if (engines_box_ == R_INVALID_ID) return;
+	const engine::Registry& registry = engine::Registry::get();
+	// the one picked stays picked when the detector's answer comes
+	const std::string keep = engines_.selected_id().empty() ? wanted_engine_ : engines_.selected_id();
+	engines_ = engine::EnginePicker::make(registry.profiles(), engine::Detector::get().all(), registry.default_id(), keep);
+	Rwidget_clear_children(engines_box_);
+	segments_.clear();
+	segment_buttons_.clear();
+	for (size_t i = 0; i < engines_.items().size(); ++i) {
+		std::string label;
+		for (char c : engines_.label(i)) label += c == '<' ? std::string("&lt;") : c == '&' ? std::string("&amp;") : std::string(1, c);
+		const std::string xml = "<Button Style=\"Flat\" Class=\"seg\">" + label + "</Button>";
+		const Rid b = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (b == R_INVALID_ID) continue;
+		Rwidget_add_child(engines_box_, b);
+		Rwidget_set_tooltip(b, engines_.items()[i].status.c_str());
+		segments_.push_back(std::make_unique<Segment>(Segment{ this, static_cast<int>(i) }));
+		Rbutton_set_clicked_callback(b, [](Rid, void* user_data) {
+			auto* s = static_cast<Segment*>(user_data);
+			s->self->engines_.select_index(s->index);
+			s->self->show_engine();
+			Rwidget_focus(s->self->filter_);
+		}, segments_.back().get());
+		segment_buttons_.push_back(b);
+	}
+	show_engine();
+}
+
+void FolderPicker::show_engine() {
+	for (size_t i = 0; i < segment_buttons_.size(); ++i) set_class(segment_buttons_[i], "active", static_cast<int>(i) == engines_.selected());
+	const engine::PickerItem* item = engines_.current();
+	if (!item) {
+		set_text(engine_status_, " ");
+		return;
+	}
+	std::string line = item->name + (item->is_default ? " (default)" : "") + "  \xC2\xB7  " + item->status;
+	if (!item->hint.empty()) line += std::string(item->missing ? "  \xC2\xB7  install: " : "  \xC2\xB7  log in: ") + item->hint;
+	set_text(engine_status_, line);
+	set_class(engine_status_, "t-amber", !item->hint.empty());
 }
 
 void FolderPicker::fill() {
@@ -130,7 +189,8 @@ void FolderPicker::move(int delta) {
 void FolderPicker::choose(const fs::path& folder) {
 	panel_->close();
 	auto chosen = chosen_;
-	if (chosen) post_ui([chosen, folder] { chosen(folder); });
+	const std::string engine = engines_.selected_id();
+	if (chosen) post_ui([chosen, folder, engine] { chosen(folder, engine); });
 }
 
 void FolderPicker::accept() {
@@ -155,6 +215,11 @@ int FolderPicker::on_filter_event(Rid, const REvent* event, void* user_data) {
 	case R_KEY_ENTER:
 	case R_KEY_KP_ENTER: self->accept(); return R_TRUE;
 	case R_KEY_ESCAPE: self->panel_->close(); return R_TRUE;
+	case R_KEY_TAB:
+		// the next engine (Shift: the one before)
+		self->engines_.step((event->modifiers & R_MOD_SHIFT) != 0 ? -1 : +1);
+		self->show_engine();
+		return R_TRUE;
 	default: return R_FALSE;
 	}
 }
@@ -169,8 +234,9 @@ void FolderPicker::on_browse(Rid, void* user_data) {
 	auto* self = static_cast<FolderPicker*>(user_data);
 	self->panel_->close();
 	auto chosen = self->chosen_;
-	self->app_.workspace().ask_path(Workspace::Ask::Folder, "Start the Claude session in", [chosen](fs::path folder) {
-		if (chosen && !folder.empty()) chosen(folder);
+	const std::string engine = self->engines_.selected_id();
+	self->app_.workspace().ask_path(Workspace::Ask::Folder, "Start the session in", [chosen, engine](fs::path folder) {
+		if (chosen && !folder.empty()) chosen(folder, engine);
 	});
 }
 

@@ -416,8 +416,17 @@ void Client::session_ready(const Json& result, Out& out) {
 	ready.permission_mode = mode_;
 	out.events.push_back(std::move(ready));
 	// what the editor wanted that the session did not start with
-	if (!options_.mode.empty() && options_.mode != mode_ && std::find(modes_.begin(), modes_.end(), options_.mode) != modes_.end())
-		set_mode(options_.mode, out);
+	// the wanted mode: "a|b" the first of them the agent offers
+	for (size_t start = 0; start <= options_.mode.size() && !options_.mode.empty();) {
+		const size_t bar = options_.mode.find('|', start);
+		const std::string want = options_.mode.substr(start, bar == std::string::npos ? std::string::npos : bar - start);
+		if (!want.empty() && std::find(modes_.begin(), modes_.end(), want) != modes_.end()) {
+			if (want != mode_) set_mode(want, out);
+			break;
+		}
+		if (bar == std::string::npos) break;
+		start = bar + 1;
+	}
 	if (!model_.empty() && model_ != current_model && !models_.empty()) {
 		const bool offered = std::any_of(models_.begin(), models_.end(), [&](const Event::Model& m) { return m.value == model_; });
 		if (offered) set_model(model_, out);
@@ -482,7 +491,7 @@ void Client::turn_ended(const Json& result, bool error, std::string_view message
 	asks_.clear();
 	const Json& usage = result["usage"];
 	Json line = Json::object({ { "type", "result" }, { "subtype", error ? "error_during_execution" : "success" }, { "is_error", error },
-		{ "duration_ms", static_cast<double>(now_ms() - turn_started_ms_) }, { "num_turns", 1 }, { "total_cost_usd", 0.0 },
+		{ "duration_ms", static_cast<double>(now_ms() - turn_started_ms_) }, { "num_turns", 1 }, { "total_cost_usd", cost_usd_ },
 		{ "stop_reason", Json(stop) },
 		{ "usage", Json::object({ { "input_tokens", usage["inputTokens"].as_number(usage["input_tokens"].as_number()) },
 					   { "output_tokens", usage["outputTokens"].as_number(usage["output_tokens"].as_number()) } }) } });
@@ -657,6 +666,13 @@ void Client::on_update(const Json& update, Out& out) {
 	}
 	if (kind == "current_mode_update") {
 		mode_ = update["currentModeId"].as_string();
+		return;
+	}
+	if (kind == "usage_update") {
+		// the session's cost so far (when the agent counts it in dollars): the turn's result line carries it
+		const Json& cost = update["cost"];
+		if (cost.is_object() && (cost["currency"].as_string().empty() || cost["currency"].as_string() == "USD"))
+			cost_usd_ = cost["amount"].as_number(cost_usd_);
 		return;
 	}
 	if (kind == "notice") {

@@ -1,4 +1,7 @@
 #include "app/settings_modal.hpp"
+#include "engine/engine.hpp"
+#include "engine/engine_detect.hpp"
+#include "engine/engine_picker.hpp"
 #include "ci/ci_center.hpp"
 
 #include "app/editor_app.hpp"
@@ -70,7 +73,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "Claude", "Panels", "Remote" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Claude Code", "Panels", "Remote" };
 
 } // namespace
 
@@ -133,6 +136,15 @@ bool SettingsModal::build() {
 	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
 	bind_button("set.claude.install", kClaudeInstall);
 	bind_button("set.claude.uninstall", kClaudeUninstall);
+	bind_button("set.ai.refresh", kAiRefresh);
+	bind_button("set.ai.save", kAiSave);
+	{
+		const Rid def = find("set.ai.default"), edit = find("set.ai.edit");
+		bindings_.push_back({ this, kAiDefault });
+		if (def != R_INVALID_ID) Rcombo_box_set_changed_callback(def, &SettingsModal::on_combo, &bindings_.back());
+		bindings_.push_back({ this, kAiEdit });
+		if (edit != R_INVALID_ID) Rcombo_box_set_changed_callback(edit, &SettingsModal::on_combo, &bindings_.back());
+	}
 	bind_button("set.panel.add", kPanelAdd);
 	bind_button("set.panel.remove", kPanelRemove);
 	bind_button("set.rules.remove", kRuleRemove);
@@ -296,6 +308,11 @@ void SettingsModal::fill() {
 	Rspin_box_set_value(find("set.claude.stall"), c.ai_stall_minutes);
 	Rcheckbox_set_checked(find("set.claude.resume"), c.ai_auto_resume);
 	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
+	fill_ai();
+	// what is installed, looked at again each time Settings opens (in the background)
+	engine::Detector::get().refresh(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a && !filling_) fill_ai();
+	});
 	Rtext_input_set_text(find("set.remote.ssh"), c.remote_ssh.c_str());
 	Rtext_input_set_text(find("set.remote.args"), join_words(c.remote_ssh_args).c_str());
 	Rtext_input_set_text(find("set.remote.dir"), c.remote_server_dir.c_str());
@@ -664,6 +681,25 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		fill_remote_hosts();
 		break;
 	}
+	case kAiDefault: {
+		if (filling_ || index < 0 || index >= static_cast<int>(ai_ids_.size())) break;
+		c.ai_engine = ai_ids_[static_cast<size_t>(index)];
+		write("ai", "engine", toml_edit::quote(c.ai_engine));
+		engine::Registry::get().set_default(c.ai_engine);
+		app_.status("New sessions start on {}.", engine::Registry::get().engine(c.ai_engine).name());
+		fill_ai();
+		break;
+	}
+	case kAiEdit:
+		if (!filling_ && index >= 0) show_ai_engine(index);
+		break;
+	case kAiRefresh:
+		engine::Detector::get().refresh(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a = alive.lock(); a && *a) fill_ai();
+		});
+		fill_ai();
+		break;
+	case kAiSave: save_ai_engine(); break;
 	case kClaudeInstall:
 		app_.commands().run("claude.integration.install");
 		refresh_integration();
@@ -717,6 +753,167 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		app_.commands().run("settings.file");
 		break;
 	}
+}
+
+void SettingsModal::fill_ai() {
+	const Rid box = find("set.ai.engines");
+	if (box == R_INVALID_ID) return;
+	const bool was_filling = filling_;
+	filling_ = true;
+	const engine::Registry& registry = engine::Registry::get();
+	const std::vector<engine::EngineProfile> profiles = registry.profiles();
+	const engine::EnginePicker picker = engine::EnginePicker::make(profiles, engine::Detector::get().all(), registry.default_id());
+	ai_ids_.clear();
+	const Rid def = find("set.ai.default"), edit = find("set.ai.edit");
+	Rcombo_box_clear_items(def);
+	Rcombo_box_clear_items(edit);
+	for (size_t i = 0; i < picker.items().size(); ++i) {
+		const engine::PickerItem& item = picker.items()[i];
+		ai_ids_.push_back(item.id);
+		const std::string mark = item.missing ? "  \xE2\x80\x94 not installed" : !item.hint.empty() ? "  \xE2\x80\x94 needs login" : item.ready ? "  \xE2\x9C\x93" : "";
+		Rcombo_box_add_item(def, (item.name + mark).c_str());
+		Rcombo_box_add_item(edit, item.name.c_str());
+	}
+	Rcombo_box_set_selected(def, picker.selected());
+	ai_edit_ = std::clamp(ai_edit_, 0, std::max(0, static_cast<int>(ai_ids_.size()) - 1));
+	Rcombo_box_set_selected(edit, ai_edit_);
+	// a card per engine: its name, what was found, what to do (install / log in) with a Copy button
+	auto esc = [](std::string_view text) {
+		std::string out;
+		for (char ch : text) out += ch == '<' ? std::string("&lt;") : ch == '&' ? std::string("&amp;") : ch == '"' ? std::string("&quot;") : std::string(1, ch);
+		return out;
+	};
+	Rwidget_clear_children(box);
+	engine_rows_.clear();
+	for (size_t i = 0; i < picker.items().size(); ++i) {
+		const engine::PickerItem& item = picker.items()[i];
+		const engine::EngineProfile& p = profiles[i];
+		const char* tone = item.missing ? "muted" : !item.hint.empty() ? "t-amber" : item.ready ? "t-emerald" : "dim";
+		std::string kind = p.kind == engine::EngineKind::Claude ? "stream-json" : p.builtin ? "ACP" : "ACP \xC2\xB7 yours";
+		std::string xml = "<Border Class=\"card\" Padding=\"10,6,8,6\"><VBox Spacing=\"3\"><HBox Spacing=\"8\"><Label Class=\"name\" Slot.VAlign=\"Center\">" +
+			esc(item.name) + "</Label><Label Class=\"dim\" FontSize=\"11\" Slot.VAlign=\"Center\">" + esc(kind) + "</Label>";
+		if (item.is_default) xml += "<Border Class=\"chip\" Padding=\"6,0\" Slot.VAlign=\"Center\"><Label FontSize=\"10\" Class=\"t-violet\">DEFAULT</Label></Border>";
+		xml += "<Spacer Slot.Fill=\"1\"/>";
+		if (!item.is_default) xml += "<Button Name=\"use\" Class=\"pill\" Tooltip=\"New sessions start on it\">Make Default</Button>";
+		xml += "<Button Name=\"configure\" Class=\"pill\" Tooltip=\"Its command, arguments, environment and model, below\">Configure</Button></HBox>";
+		xml += std::string("<Label Class=\"") + tone + "\" FontSize=\"12\" Wrap=\"true\">" + esc(item.status) + "</Label>";
+		if (!item.hint.empty())
+			xml += "<HBox Spacing=\"6\"><Label Class=\"dim\" FontSize=\"11\" Slot.VAlign=\"Center\">" + std::string(item.missing ? "Install:" : "Log in:") +
+				"</Label><Border Class=\"chip\" Padding=\"6,1\" Slot.VAlign=\"Center\"><Label FontSize=\"11\">" + esc(item.hint) +
+				"</Label></Border><Button Name=\"copy\" Style=\"Flat\" Tooltip=\"Copy the command (run it in a terminal)\">Copy</Button><Spacer Slot.Fill=\"1\"/></HBox>";
+		xml += "</VBox></Border>";
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(box, row);
+		engine_rows_.push_back(std::make_unique<EngineRow>(EngineRow{ this, item.id, item.hint }));
+		EngineRow* r = engine_rows_.back().get();
+		if (const Rid b = item.is_default ? R_INVALID_ID : find_widget(row, "use"); b != R_INVALID_ID) {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* r = static_cast<EngineRow*>(u);
+				SettingsModal* self = r->self;
+				const auto it = std::find(self->ai_ids_.begin(), self->ai_ids_.end(), r->id);
+				const int index = static_cast<int>(it - self->ai_ids_.begin());
+				post_ui([self, index] { self->changed(kAiDefault, 0, 0, index); });
+			}, r);
+		}
+		if (const Rid b = find_widget(row, "configure"); b != R_INVALID_ID) {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* r = static_cast<EngineRow*>(u);
+				SettingsModal* self = r->self;
+				const auto it = std::find(self->ai_ids_.begin(), self->ai_ids_.end(), r->id);
+				const int index = static_cast<int>(it - self->ai_ids_.begin());
+				post_ui([self, index] {
+					self->filling_ = true;
+					Rcombo_box_set_selected(self->find("set.ai.edit"), index);
+					self->filling_ = false;
+					self->show_ai_engine(index);
+					Rwidget_focus(self->find("set.ai.command"));
+				});
+			}, r);
+		}
+		if (const Rid b = item.hint.empty() ? R_INVALID_ID : find_widget(row, "copy"); b != R_INVALID_ID) {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* r = static_cast<EngineRow*>(u);
+				Rclipboard_set_text(r->text.c_str());
+				r->self->app_.status("Copied: {}", r->text);
+			}, r);
+		}
+	}
+	filling_ = was_filling;
+	show_ai_engine(ai_edit_);
+}
+
+void SettingsModal::show_ai_engine(int index) {
+	if (index < 0 || index >= static_cast<int>(ai_ids_.size())) return;
+	ai_edit_ = index;
+	const engine::Engine& e = engine::Registry::get().engine(ai_ids_[static_cast<size_t>(index)]);
+	const engine::EngineProfile* p = e.profile_of();
+	if (!p) return;
+	const bool claude = p->kind == engine::EngineKind::Claude;
+	Rtext_input_set_text(find("set.ai.command"), p->command.c_str());
+	Rtext_input_set_text(find("set.ai.args"), join_words(p->args).c_str());
+	Rtext_input_set_text(find("set.ai.env"), join_words(p->env).c_str());
+	Rtext_input_set_text(find("set.ai.model"), p->model.c_str());
+	for (const char* name : { "set.ai.command", "set.ai.args", "set.ai.env" }) Rwidget_set_enabled(find(name), claude ? R_FALSE : R_TRUE);
+	std::string note;
+	if (claude) note = "Claude Code runs `claude` from the PATH; only its default model is set here.";
+	else if (!p->fallback.empty()) note = std::format("Not on the PATH: `{}` runs instead. ", join_words(p->fallback));
+	if (!claude && !p->modes.empty()) note += "Permission modes map onto its own. ";
+	if (!p->docs.empty()) note += p->docs;
+	set_text(find("set.ai.note"), note);
+}
+
+void SettingsModal::save_ai_engine() {
+	if (ai_edit_ < 0 || ai_edit_ >= static_cast<int>(ai_ids_.size())) return;
+	const std::string id = ai_ids_[static_cast<size_t>(ai_edit_)];
+	auto text_of = [this](const char* name) {
+		const char* t = Rtext_input_get_text(find(name));
+		std::string v = t ? t : "";
+		while (!v.empty() && (v.back() == ' ' || v.back() == '\n')) v.pop_back();
+		while (!v.empty() && v.front() == ' ') v.erase(0, 1);
+		return v;
+	};
+	Config& c = app_.config();
+	auto it = std::find_if(c.ai_engines.begin(), c.ai_engines.end(), [&](const Config::AiEngine& e) { return e.id == id; });
+	if (it == c.ai_engines.end()) {
+		c.ai_engines.push_back(Config::AiEngine{});
+		c.ai_engines.back().id = id;
+		it = c.ai_engines.end() - 1;
+	}
+	const engine::EngineProfile* before = engine::Registry::get().engine(id).profile_of();
+	const bool claude = before && before->kind == engine::EngineKind::Claude;
+	const std::string section = "ai.engines." + id;
+	it->model = text_of("set.ai.model");
+	write(section, "model", toml_edit::quote(it->model));
+	if (!claude) {
+		const std::string command = text_of("set.ai.command");
+		const std::vector<std::string> args = split_words(text_of("set.ai.args")), env = split_words(text_of("set.ai.env"));
+		// only what differs from the built-in profile is written (the editor's defaults may change)
+		const std::vector<engine::EngineProfile> defaults = engine::builtin_profiles();
+		const engine::EngineProfile* def = engine::find_profile(defaults, id);
+		if (!def || command != def->command) {
+			it->command = command;
+			write(section, "command", toml_edit::quote(command));
+		}
+		if (!def || args != def->args) {
+			it->args = args;
+			it->has_args = true;
+			write(section, "args", toml_edit::string_array(args));
+		}
+		if (!def || env != def->env || it->has_env) {
+			it->env = env;
+			it->has_env = true;
+			write(section, "env", toml_edit::string_array(env));
+		}
+	}
+	// sessions started from now on use it
+	for (const engine::EngineProfile& p : engine::resolve_profiles(c.engine_overrides())) {
+		if (p.id == id) engine::Registry::get().engine(id).set_profile(p);
+	}
+	engine::Detector::get().refresh(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) fill_ai();
+	});
+	app_.status("{}: saved (new sessions use it).", engine::Registry::get().engine(id).name());
 }
 
 void SettingsModal::on_button(Rid, void* user_data) {

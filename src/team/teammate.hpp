@@ -31,6 +31,10 @@ struct Teammate {
 	std::string instructions; // its system prompt (the Markdown body)
 	std::vector<std::string> tools; // empty: every tool
 	std::string model;        // "", "haiku", "sonnet", "opus"
+	// the engine a session started as this teammate runs on ("" the session's / the default one):
+	// "codex", "gemini"... (frontmatter `engine:`, an editor key). A teammate Claude Code delegates
+	// to inside a session (the Agent tool) still runs in that session's engine.
+	std::string engine;
 	std::string mascot = "maestro"; // ui/icons/mascots/<mascot>.svg
 	std::string color = "#a78bfa";  // its body color (any "#rrggbb")
 	Tone tone = Tone::Animated;

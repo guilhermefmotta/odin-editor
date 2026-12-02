@@ -24,7 +24,9 @@
 		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
 		</Border>
-		<!-- macOS pop-up buttons: the model, the permission mode (amber when it bypasses the prompts) -->
+		<!-- macOS pop-up buttons: the engine (Claude Code, Codex, Gemini CLI...: read-only for a session,
+		     its menu continues the session in another one), the model, the permission mode (amber when it bypasses the prompts) -->
+		<Button Name="agent.engine" Class="popup" Tooltip="The engine this session runs on (click: continue in another engine)">engine</Button>
 		<Button Name="agent.model" Class="popup" Tooltip="Model (click to choose)">model</Button>
 		<Button Name="agent.mode" Class="popup" Tooltip="Permission mode (click to choose)">mode</Button>
 		<Button Name="agent.clips" Style="Flat" Tooltip="Session clips: what you kept of this session (Mod+Shift+Y)">📌</Button>

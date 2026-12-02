@@ -53,7 +53,7 @@ constexpr const char* kNudge = "The editor saw no activity from you for a while 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
 	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff,
-	kBadge, kSidePin, kSideClose };
+	kBadge, kSidePin, kSideClose, kEngine };
 
 // the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
 bool& changes_docked() {
@@ -197,7 +197,8 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		return true;
 	});
 	const fs::path cwd = record.cwd.empty() ? fs::path(record.repo) : fs::path(record.cwd);
-	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine);
+	// a record without an engine is Claude Code's (sessions.tsv leaves "claude" out), whatever the default is now
+	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine.empty() ? std::string("claude") : record.engine);
 	session_->set_resume_id(record.claude_id);
 	session_->set_extra_env(app_.bridge().claude_env(key_));
 	if (!record.model.empty()) session_->set_model(record.model);
@@ -306,6 +307,7 @@ void AgentView::build() {
 	state_ = find_widget(root_, "agent.state");
 	state_box_ = find_widget(root_, "agent.state.box");
 	model_button_ = find_widget(root_, "agent.model");
+	engine_button_ = find_widget(root_, "agent.engine");
 	mode_button_ = find_widget(root_, "agent.mode");
 	send_button_ = find_widget(root_, "agent.send");
 	stop_button_ = find_widget(root_, "agent.stop");
@@ -326,7 +328,8 @@ void AgentView::build() {
 	Rwidget_add_child(find_widget(root_, "agent.chat"), chat_->widget());
 	Rslot_set_fill(chat_->widget(), 1.0f);
 	chat_->set_conversation(&session_->conversation());
-	chat_->set_placeholder(std::format("Ask Claude to change something in {}", session_->cwd().filename().string()));
+	chat_->set_placeholder(std::format("Ask {} to change something in {}", engine::Registry::get().short_name(session_->engine_id()),
+		session_->cwd().filename().string()));
 	chat_->on_answer = [this](size_t block, Block::Answer answer) {
 		if (answer == Block::Answer::AlwaysAllowed && host_.always_allow) {
 			host_.always_allow(key_, block);
@@ -521,9 +524,8 @@ void AgentView::build() {
 	if (app_.config().ligatures && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(composer_, app_.code_font(), app_.config().font_size);
 	else Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size + 1.0f);
 	{
-		// the engine the session runs on names it (Claude, Kiro, ...)
-		const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
-		const std::string who = eng.id() == "claude" ? std::string("Claude") : eng.name();
+		// the engine the session runs on names it (Claude, Codex, Gemini, Kiro...)
+		const std::string who = engine::Registry::get().short_name(session_->engine_id());
 		Rtext_editor_set_placeholder(composer_, std::format("Message {}… (@ mentions a file)", who).c_str());
 	}
 	Rwidget_set_event_callback(composer_, &AgentView::on_composer_event, this);
@@ -552,9 +554,12 @@ void AgentView::build() {
 	bind("agent.clips", kClips);
 	clips_button_ = find_widget(root_, "agent.clips");
 	builds_button_ = find_widget(root_, "agent.builds");
+	bind("agent.engine", kEngine);
 	bind("agent.model", kModel);
 	bind("agent.mode", kMode);
 	bind("agent.terminal", kTerminal);
+	// `claude --resume` in a terminal: Claude Code's own
+	set_visible(find_widget(root_, "agent.terminal"), session_->engine_id() == "claude");
 	bind("agent.files.refresh", kRefresh);
 	bind("agent.files.review_all", kReviewAll);
 	bind("agent.files.diff_all", kDiffAll);
@@ -1117,7 +1122,7 @@ void AgentView::update_header() {
 		set_visible(host, at.has_value());
 		if (at) {
 			set_text(find_widget(root_, "agent.host.label"), "\xE2\x87\x84 " + at->target.label());
-			const std::string tip = "Claude Code runs on " + at->target.label() + " in " + at->path;
+			const std::string tip = engine::Registry::get().engine(session_->engine_id()).name() + " runs on " + at->target.label() + " in " + at->path;
 			Rwidget_set_tooltip(host, tip.c_str());
 		}
 	}
@@ -1136,6 +1141,7 @@ void AgentView::update_header() {
 	}
 	if (model.empty()) model = session_->conversation().info().model;
 	set_text(model_button_, (model.empty() ? std::string("Default model") : model) + "  ▾");
+	set_text(engine_button_, engine::Registry::get().engine(session_->engine_id()).name() + "  ▾");
 	set_text(mode_button_, mode_label(session_->permission_mode()) + "  ▾");
 	set_class(mode_button_, "warn", session_->permission_mode() == "bypassPermissions");
 	const bool busy = state == AgentSession::State::Working || state == AgentSession::State::Waiting;
@@ -1197,6 +1203,7 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kClips:
 		if (self->host_.show_clips) self->host_.show_clips(self->key_);
 		break;
+	case kEngine: self->choose_engine(); break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;
 	case kTerminal:
@@ -1343,12 +1350,16 @@ void AgentView::choose_model() {
 		labels.push_back(m.label);
 	}
 	if (menu_values_.empty()) {
-		for (const char* m : { "default", "opus", "sonnet", "haiku" }) {
-			menu_values_.emplace_back(m);
-			labels.emplace_back(m);
+		// the models its profile names until the engine lists its own (Claude Code: default, opus...)
+		if (const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of()) {
+			for (const std::string& m : p->models) {
+				menu_values_.push_back(m);
+				labels.push_back(m);
+			}
 		}
 	}
 	menu_is_model_ = true;
+	menu_is_engine_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
 	for (size_t i = 0; i < labels.size(); ++i) {
@@ -1358,18 +1369,71 @@ void AgentView::choose_model() {
 		Rmenu_item_set_clicked_callback(item, &AgentView::on_menu_item, this);
 		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(i + 1)));
 	}
+	if (labels.empty()) {
+		const Rid item = Rmenu_add_item(menu_, "The agent lists no models: its default one runs");
+		Rwidget_set_enabled(item, R_FALSE);
+	}
+	open_menu(model_button_);
+}
+
+void AgentView::open_menu(Rid anchor) {
 	float x = 0, y = 0, w = 0, h = 0;
-	Rwidget_get_rect(model_button_, &x, &y, &w, &h);
+	Rwidget_get_rect(anchor, &x, &y, &w, &h);
 	Rmenu_open(menu_, app_.window(), x, y + h);
+}
+
+void AgentView::choose_engine() {
+	menu_values_.clear();
+	menu_is_model_ = false;
+	menu_is_engine_ = true;
+	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+	menu_ = Rwidget_create(R_WIDGET_MENU);
+	const engine::Registry& registry = engine::Registry::get();
+	const std::string current = session_->engine_id();
+	{
+		// a running session keeps its engine: the menu starts another one from here
+		const Rid item = Rmenu_add_item(menu_, std::format("Runs on {}", engine::Registry::get().engine(current).name()).c_str());
+		Rmenu_item_set_checkable(item, R_TRUE);
+		Rmenu_item_set_checked(item, R_TRUE);
+		Rwidget_set_enabled(item, R_FALSE);
+	}
+	Rmenu_add_separator(menu_);
+	size_t i = 0;
+	for (const auto& e : registry.all()) {
+		if (e->id() == current) continue;
+		menu_values_.push_back(e->id());
+		const std::string label = std::format("Continue in {}\xE2\x80\xA6{}", e->name(), e->available() ? "" : "  (not installed)");
+		const Rid item = Rmenu_add_item(menu_, label.c_str());
+		Rmenu_item_set_clicked_callback(item, &AgentView::on_menu_item, this);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
+	}
+	Rmenu_add_separator(menu_);
+	menu_values_.emplace_back("settings");
+	const Rid settings = Rmenu_add_item(menu_, "Engines\xE2\x80\xA6 (Settings \xE2\x80\xBA AI)");
+	Rmenu_item_set_clicked_callback(settings, &AgentView::on_menu_item, this);
+	Rwidget_set_user_handle(settings, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
+	open_menu(engine_button_);
 }
 
 void AgentView::choose_mode() {
 	menu_values_.clear();
 	menu_is_model_ = false;
+	menu_is_engine_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
+	// another engine: the modes its profile maps onto its own (Codex: read-only, auto, full access)
+	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
+	const engine::EngineProfile* profile = eng.profile_of();
+	const bool mapped = eng.id() == "claude" || (profile && !profile->modes.empty());
+	if (!mapped) {
+		const Rid item = Rmenu_add_item(menu_, std::format("{} keeps its own permission modes", eng.name()).c_str());
+		Rwidget_set_enabled(item, R_FALSE);
+	}
 	size_t i = 0;
 	for (const ModeChoice& m : kModes) {
+		if (!mapped) break;
+		if (eng.id() != "claude" && std::none_of(profile->modes.begin(), profile->modes.end(), [&](const auto& p) { return p.first == m.value; }))
+			continue;
 		menu_values_.emplace_back(m.value);
 		const Rid item = Rmenu_add_item(menu_, m.label);
 		Rmenu_item_set_checkable(item, R_TRUE);
@@ -1377,9 +1441,7 @@ void AgentView::choose_mode() {
 		Rmenu_item_set_clicked_callback(item, &AgentView::on_menu_item, this);
 		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
 	}
-	float x = 0, y = 0, w = 0, h = 0;
-	Rwidget_get_rect(mode_button_, &x, &y, &w, &h);
-	Rmenu_open(menu_, app_.window(), x, y + h);
+	open_menu(mode_button_);
 }
 
 void AgentView::on_menu_item(Rid item, void* user_data) {
@@ -1387,6 +1449,18 @@ void AgentView::on_menu_item(Rid item, void* user_data) {
 	const auto index = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item));
 	if (index == 0 || index > self->menu_values_.size()) return;
 	const std::string value = self->menu_values_[index - 1];
+	if (self->menu_is_engine_) {
+		const std::string key = self->key_;
+		if (value == "settings") {
+			EditorApp* app = &self->app_;
+			post_ui([app] { app->commands().run("settings.ai"); });
+		}
+		else if (self->host_.continue_in) {
+			auto continue_in = self->host_.continue_in;
+			post_ui([continue_in, key, value] { continue_in(key, value); });
+		}
+		return;
+	}
 	if (self->menu_is_model_) self->session_->set_model(value);
 	else self->session_->set_permission_mode(value);
 	self->sync_record();

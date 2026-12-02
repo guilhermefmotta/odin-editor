@@ -3,6 +3,7 @@
 // workspace file (<folder>/editor.toml).
 #pragma once
 
+#include "engine/engine_catalog.hpp"
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -75,13 +76,16 @@ struct Config {
 	// (claude/usage_limit); resume_message: what it is told then ("" the default)
 	bool ai_auto_resume = true;
 	std::string ai_resume_message;
-	// [ai.engines.<id>]: an agent that speaks the Agent Client Protocol (engine/acp_engine.hpp)
+	// [ai.engines.<id>]: a built-in engine changed (codex, gemini, opencode, kiro; claude: its model)
+	// or an agent of the user's that speaks the Agent Client Protocol (engine/engine_catalog.hpp)
 	struct AiEngine {
-		std::string id, name, command;
+		std::string id, name, command, model;
 		std::vector<std::string> args, env;
-		bool has_args = false, client_fs = false;
+		bool has_args = false, has_env = false, has_client_fs = false, client_fs = false;
 	};
 	std::vector<AiEngine> ai_engines;
+	// ai_engines as engine_catalog's overrides (resolve_profiles)
+	std::vector<engine::EngineOverride> engine_overrides() const;
 	std::string font_path;
 	bool ligatures = true; // [font] ligatures: the OpenType contextual forms of the font (Fira Code -> != ===)
 	int max_file_size_kb = 16 * 1024;

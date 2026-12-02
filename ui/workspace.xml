@@ -126,6 +126,8 @@
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.ai.toggle" Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.ai.label" Class="section">▾  AI SESSIONS</Label></Button>
 										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.ai.count" Class="muted" FontSize="10"/></Border>
+										<!-- a new session: the engine (Claude Code, Codex, Gemini...) and the folder, in a sheet -->
+										<Button Name="sec.ai.new" Style="Flat" OnClicked="claude.new" Slot.VAlign="Center" Tooltip="New session: choose the engine (Claude Code, Codex, Gemini…) and the folder">+</Button>
 									</HBox>
 									<!-- the Claude sessions of this workspace: a click opens / focuses the session -->
 									<ScrollBox Slot.Fill="1"><VBox Name="ai.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>

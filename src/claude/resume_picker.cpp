@@ -123,7 +123,7 @@ void ResumePicker::scan() {
 	if (scanning_) return;
 	scanning_ = true;
 	if (sessions_.empty()) set_text(count_, "Reading sessions...");
-	const fs::path projects = engine::Registry::get().engine().history().root();
+	const fs::path projects = engine::Registry::get().engine("claude").history().root(); // Claude Code's transcripts
 	run_async([this, alive = alive_, projects] {
 		auto found = std::make_shared<std::vector<PastSession>>();
 		std::map<std::string, std::string> decoded; // project folder name -> its path, once per folder

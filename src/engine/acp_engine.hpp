@@ -1,11 +1,13 @@
 // An engine for any agent that speaks the Agent Client Protocol (engine/acp_protocol.hpp):
-// Kiro (`kiro-cli acp`) built in, and the ones the user adds in editor.toml:
+// Codex (the codex-acp adapter), Gemini CLI (`gemini --acp`), OpenCode (`opencode acp`) and Kiro
+// (`kiro-cli acp`) built in (engine/engine_catalog.cpp), and the ones the user adds in editor.toml:
 //
-//   [ai.engines.gemini]
-//   name = "Gemini CLI"
-//   command = "gemini"
-//   args = ["--experimental-acp"]
-//   env = ["GEMINI_MODEL=..."]     # NAME=value
+//   [ai.engines.qwen]
+//   name = "Qwen Code"
+//   command = "qwen"
+//   args = ["--acp"]
+//   env = ["NAME=value"]
+//   model = ""                     # the model new sessions start with
 //   client_fs = false              # offer the editor's file reads / writes to the agent
 //
 // A session runs the command, speaks ACP on its stdin / stdout, and hands the UI the same
@@ -18,21 +20,16 @@
 #pragma once
 
 #include "engine/engine.hpp"
+#include "engine/engine_catalog.hpp"
 
 #include <mutex>
 #include <optional>
 
 namespace ed::engine {
 
-struct AcpProfile {
-	std::string id;      // "kiro"
-	std::string name;    // "Kiro"
-	std::string command; // "kiro-cli"
-	std::vector<std::string> args = { "acp" };
-	std::vector<std::string> env; // NAME=value
-	bool client_fs = false;
-	bool kiro = false;   // Kiro's agents, MCP servers, steering and specs are read for it
-};
+// an ACP engine's profile (engine/engine_catalog.hpp): its command, arguments, environment, the
+// fallback when the command is not installed, how the editor's permission modes map onto its modes
+using AcpProfile = EngineProfile;
 
 class AcpEngineSession : public EngineSession {
 public:
@@ -95,12 +92,13 @@ public:
 	explicit AcpEngine(AcpProfile profile);
 	std::string id() const override { return profile_.id; }
 	std::string name() const override { return profile_.name; }
-	bool available() const override; // its command is on the PATH (looked up once)
+	bool available() const override; // its command (or its fallback) is on the PATH (looked up once)
 	std::unique_ptr<EngineSession> new_session() override;
+	const EngineProfile* profile_of() const override { return &profile_; }
+	void set_profile(const EngineProfile& profile) override; // Settings › AI changed it (new sessions use it)
 	const HistoryProvider& history() const override { return history_; }
 	const ConfigProvider& config() const override { return config_; }
 	Integration& integration() override { return integration_; }
-	const AcpProfile& profile() const { return profile_; }
 
 private:
 	AcpProfile profile_;
@@ -112,9 +110,7 @@ private:
 };
 
 // Kiro's profile: `kiro-cli acp` (the command and its arguments can be changed in
-// [ai.engines.kiro]); the others come from editor.toml
+// [ai.engines.kiro])
 AcpProfile kiro_profile();
-// registers the ACP engines: Kiro, then each configured one (a configured "kiro" replaces it)
-void register_acp(const std::vector<AcpProfile>& configured);
 
 } // namespace ed::engine

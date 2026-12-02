@@ -41,7 +41,7 @@ struct Options {
 	std::string cwd;
 	std::string resume_id;     // the editor's id of the session to go on with ("" a new one)
 	std::string model;         // wanted model id ("" the agent's default)
-	std::string mode;          // wanted mode / agent id ("" the agent's default)
+	std::string mode;          // wanted mode / agent id ("" the agent's default; "a|b" the first one offered)
 	Json mcp_servers = Json::array(); // ACP McpServer[]: {name, command, args, env: [{name, value}]}
 	bool client_fs = false;    // offer fs/read_text_file and fs/write_text_file
 	std::string client_name = "custom-editor", client_version = "1";
@@ -128,6 +128,8 @@ private:
 	std::string model_, mode_, model_config_id_;
 	std::vector<std::string> modes_; // the agent's modes (Kiro: its agents)
 	bool model_by_config_ = false;
+	// usage_update: the session's cost so far (USD)
+	double cost_usd_ = 0.0;
 	// the message being streamed
 	enum class Open { None, Text, Thought } open_ = Open::None;
 	std::string open_id_, open_text_;

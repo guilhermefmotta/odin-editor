@@ -316,7 +316,10 @@ bool ClaudeIntegration::installed() const { return panels::load_integration_stat
 bool ClaudeIntegration::outdated() const { return panels::integration_outdated(panels::load_integration_state()); }
 fs::path ClaudeIntegration::events_log() const { return panels::events_log(); }
 
-bool ClaudeEngine::available() const { return !Process::which("claude").empty(); }
+bool ClaudeEngine::available() const {
+	if (available_ < 0) available_ = Process::which("claude").empty() ? 0 : 1;
+	return available_ == 1;
+}
 std::unique_ptr<EngineSession> ClaudeEngine::new_session() { return std::make_unique<ClaudeEngineSession>(); }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +351,26 @@ Engine& Registry::engine(const std::string& id) {
 		if (e->id() == default_) return *e;
 	}
 	return *engines_.front();
+}
+
+std::vector<EngineProfile> Registry::profiles() const {
+	std::vector<EngineProfile> out;
+	for (const auto& e : engines_) {
+		if (const EngineProfile* known = e->profile_of()) out.push_back(*known);
+		else {
+			EngineProfile p;
+			p.id = e->id();
+			p.name = e->name();
+			out.push_back(std::move(p));
+		}
+	}
+	return out;
+}
+
+std::string Registry::short_name(const std::string& id) {
+	const Engine& e = engine(id);
+	if (const EngineProfile* p = e.profile_of()) return engine::short_name(*p);
+	return e.name();
 }
 
 void register_builtin() {

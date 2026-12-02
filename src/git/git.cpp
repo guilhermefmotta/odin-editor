@@ -597,7 +597,7 @@ void Git::ask_claude() {
 	text += "explain each choice briefly, stage the files with git add, but do not continue or commit the " +
 		std::string(op_.active() ? gitmodel::operation_verb(op_.kind) : "merge") + " (I will):\n";
 	for (const auto& l : list) text += "- " + l + "\n";
-	if (!app_.claude().draft(text)) app_.status("Open a Claude session first (Claude: New Session...).");
+	if (!app_.claude().draft(text)) app_.status("Open an AI session first (AI: New Session...).");
 }
 
 void Git::update_operation_ui() {

@@ -1,8 +1,63 @@
 # AI engines
 
 The editor runs its AI sessions through an **engine**: Claude Code (`src/engine/claude_engine.*`),
-and any agent that speaks the Agent Client Protocol (`src/engine/acp_engine.*`): Kiro built in,
-others from `[ai.engines.<id>]` in `editor.toml`. The UI (session tab, chat, AI CHANGES, Builds, the team,
+and any agent that speaks the Agent Client Protocol (`src/engine/acp_engine.*`): Codex, Gemini CLI,
+OpenCode and Kiro built in, others from `[ai.engines.<id>]` in `editor.toml`.
+
+## Choosing the engine
+
+| Where | What it does |
+|---|---|
+| Settings › AI | *Default engine* (`[ai] engine`): new sessions start on it. One card per engine: installed or not, where, its version, needs a login (with the install / login command and a Copy button), *Make Default*, *Configure* (command, arguments, environment, default model: `[ai.engines.<id>]`). *Check Again* looks again. |
+| New session (the **+** of AI SESSIONS, "AI: New Session...", the start screen's New) | a sheet: the engines as a segmented control (the default one picked; Tab / Shift+Tab cycle; `—` not installed, `⚠` needs a login), the status of the picked one, then the folder. "Codex: New Session..." and the like open it with that engine picked. |
+| A session's header | the engine pill (`Codex ▾`) next to the model and the permission mode. A session keeps its engine; the pill's menu has *Continue in <engine>…* for the others (also "AI: Continue This Session in Another Engine..."): a new session in the same folder, as the same teammate, with a handoff of the conversation (`claude/handoff`: the first request, the latest exchanges, the files changed) drafted in its composer. It is never sent by itself. |
+| A teammate | `engine: codex` in its frontmatter (the editor's own teammates) or the teammate form's *Engine* row (saved in `looks.json` for agents the editor did not write): a session started as that teammate runs on it. A teammate Claude Code delegates to inside a session (the Agent tool) still runs in that session. |
+
+The status bar and the composer name the engine: "✦ Codex idle", "Message Codex…" ("AI" when
+sessions of several engines are open). Claude Code's own features keep their name: the "Claude"
+panel and its plugin, `claude --resume` in a terminal (hidden for other engines), the resume
+picker of Claude Code's history.
+
+What is installed is found once in the background (`engine/engine_detect`: `which`, the program's
+`--version`, whether a credential file or variable exists) and kept; the UI only reads it. Settings
+looks again each time it opens. Nothing is spawned per frame; `npx` is never asked for a version
+(it would download the adapter).
+
+A session's record keeps its engine (`sessions.tsv`; no engine written means Claude Code), so
+changing the default never moves old sessions to another engine.
+
+## Built-in profiles (`src/engine/engine_catalog.cpp`)
+
+| id | Runs | Modes (editor → agent) | Logged in when |
+|---|---|---|---|
+| `claude` | `claude -p` (stream-json) | its own | (not checked) |
+| `codex` | `codex-acp`, else `npx -y @agentclientprotocol/codex-acp` | manual, plan → `read-only`; acceptEdits, auto → `auto` (or `agent`, `workspace-write`); bypass → `full-access` (or `agent-full-access`) | `~/.codex/auth.json`, `CODEX_API_KEY`, `OPENAI_API_KEY` |
+| `gemini` | `gemini --acp` | manual → `default`; plan → `plan`; acceptEdits, auto → `auto_edit`; bypass → `yolo` | `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI` |
+| `opencode` | `opencode acp` | plan → `plan`; the others → `build` | `~/.local/share/opencode/auth.json` |
+| `kiro` | `kiro-cli acp` | its agents are its modes (the teammate) | (not checked) |
+
+`[ai.engines.<id>]` changes one (`name`, `command`, `args`, `env`, `model`, `client_fs`; for
+`claude` only `name` and `model`) or adds an agent of yours. A `command` of your own replaces the
+npx fallback. The header's mode popup offers the modes a profile maps; the agent's current mode
+is shown as the editor's. An engine whose profile maps no modes keeps its own.
+
+### Codex
+
+Codex runs through its ACP adapter, [agentclientprotocol/codex-acp](https://github.com/agentclientprotocol/codex-acp)
+(the successor of `@zed-industries/codex-acp`, archived in July 2026), chosen over a native client
+of `codex app-server` because the adapter is maintained and gives the editor everything through the
+ACP client it already has: messages and reasoning, commands and edits with their diffs, approvals
+(the editor's permission cards, approval rules and inbox), the plan, models (the adapter's
+`model` config option), modes, images, resuming (`session/load`), and the session's cost
+(`usage_update`). The editor's MCP server goes in `session/new` as for every ACP agent: the
+editor never writes `~/.codex/config.toml` and sets no `CODEX_HOME`; the adapter reads the user's
+Codex configuration and login itself. Models are not hard-coded: the adapter lists them.
+
+Install: `npm install -g @agentclientprotocol/codex-acp` (or nothing: npx fetches it at the first
+session), and log in once with `codex login` or set `OPENAI_API_KEY` / `CODEX_API_KEY`.
+
+Tested with a scripted adapter of the same shape (`tests/fakes/fake_codex_acp.py`, run by
+`tests/unit_engines.cpp` with any python 3, Unix and Windows); not yet against the real adapter. The UI (session tab, chat, AI CHANGES, Builds, the team,
 the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not to a CLI.
 
 ## The interfaces
@@ -38,9 +93,12 @@ Session-level events: `Ready` (models and the permission mode after the handshak
    `…History : HistoryProvider`, a `…Config : ConfigProvider`, a `…Integration : Integration`
    (they may return empty values at first) and a `…Engine : Engine` that owns them.
 2. Register it in `engine::register_builtin()` (`src/engine/claude_engine.cpp`):
-   `r.add(std::make_unique<MyEngine>());`
-3. Choose it with `[ai] engine = "<id>"` in `editor.toml`. A session remembers its engine (the
-   `engine` column of `sessions.tsv`), so old sessions keep resuming on theirs.
+   `r.add(std::make_unique<MyEngine>());`, and give it a profile (`profile_of()`).
+3. Choose it in Settings › AI or with `[ai] engine = "<id>"` in `editor.toml`. A session remembers
+   its engine (the `engine` column of `sessions.tsv`), so old sessions keep resuming on theirs.
+
+A built-in profile goes in `builtin_profiles()` (`src/engine/engine_catalog.cpp`); an ACP agent
+needs nothing else.
 
 `tests/fake_engine.hpp` is a scripted `EngineSession` (no process): a test gives it events and
 checks what the model makes of them (`test_engine_events` in `tests/unit_core.cpp`).
@@ -54,7 +112,7 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
   (agents, `CLAUDE.md`, the Agent tool).
 - The editor's plugin, its hooks and the "Claude" panel.
 
-## ACP engines (Kiro, Gemini CLI, OpenCode...)
+## ACP engines (Codex, Gemini CLI, OpenCode, Kiro...)
 
 `AcpEngine` runs an agent's command and speaks [ACP](https://agentclientprotocol.com) (JSON-RPC
 2.0, one message per line on stdin / stdout). `engine/acp_protocol.*` is the pure client
@@ -71,16 +129,17 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
 | `plan` | a `TodoWrite` call (the plan checklist) |
 | `session/request_permission` | a `can_use_tool` request (the approval card, the inbox, the approval rules); the answer picks the agent's `allow_once` / `allow_always` / `reject_once` option |
 | `session/cancel` | Stop / Esc; pending permissions answered `cancelled` |
-| models, modes | the `model` config option (`session/set_config_option`) or `models` (`session/set_model`); `session/set_mode` only for the agent's own modes |
+| models, modes | the `model` config option (`session/set_config_option`) or `models` (`session/set_model`); `session/set_mode` with the agent's own modes, or the editor's permission mode mapped by the profile |
+| `usage_update` | the session's cost so far (USD) goes into the turn's `result` line |
 
 The session's lines (without the deltas) are its transcript, in Claude's `.jsonl` shape, at
 `<config>/acp-sessions/<engine>/<cwd as a folder name>/<id>.jsonl` (`AcpHistory`): the history,
 AI CHANGES and the chat when it is opened again read it like a Claude transcript. Tool call ids
 are made unique per run (an agent numbers them again after a resume).
 
-Not mapped (yet): ACP subagent sessions and terminals; the cost of a turn (ACP has none).
+Not mapped (yet): ACP subagent sessions and terminals.
 
 Kiro's own files (`engine/kiro_model.*`, read only): agents (`~/.kiro/agents`, `.kiro/agents`, as
-the team's roster when Kiro is the default engine), MCP servers (`settings/mcp.json`, in
+the team's roster when Kiro is the default engine; with Codex, Gemini or OpenCode as the default the team stays Claude Code's agents), MCP servers (`settings/mcp.json`, in
 Connectors), steering, specs (the hub's Kiro tab). "Kiro: Publish the Team as Kiro Agents" writes
 `~/.kiro/agents/custom-editor-<id>.json` (only those).

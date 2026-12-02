@@ -58,7 +58,7 @@ struct SessionRecord {
 	// the agent view: where Claude runs (a project of a monorepo), its model and permission mode
 	std::string cwd, model, mode;
 	std::string agent; // the teammate the session runs as ("maestro"); "" plain Claude
-	std::string engine; // the engine that runs it ("claude"; "" the default one)
+	std::string engine; // the engine that runs it ("" Claude Code: sessions.tsv leaves "claude" out)
 };
 
 // sessions.tsv in the editor's claude folder (one record per line, reviewed files after it)

@@ -79,6 +79,8 @@ void Layout::init() {
 	c.add("view.zen", "Toggle Zen Mode", "Mod+Alt+Z", [this] { toggle_zen(); });
 	c.add("view.theme", "Choose Theme...", "", [this] { open_settings(); });
 	c.add("settings.shortcuts", "Keyboard Shortcuts...", "", [this] { open_settings(SettingsModal::kShortcutsSection); });
+	// the engines: the default one, what is installed, commands, models (Codex, Gemini CLI...)
+	c.add("settings.ai", "Settings: AI Engines... (Claude Code, Codex, Gemini, OpenCode, Kiro)", "", [this] { open_settings(SettingsModal::kAiSection); });
 	// the old ids (keymaps, buttons, muscle memory): not listed in the palette (no title)
 	c.add("sidebar.explorer", "", "", [this] { show_explorer(true); });
 	c.add("sidebar.search", "", "", [this] { open_panel(ToolPanel::Search); });

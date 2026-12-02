@@ -144,8 +144,13 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "args") {
 				it->args = array(raw);
 				it->has_args = true;
-			} else if (key == "env") it->env = array(raw);
-			else if (key == "client_fs") it->client_fs = as_bool(value);
+			} else if (key == "env") {
+				it->env = array(raw);
+				it->has_env = true;
+			} else if (key == "client_fs") {
+				it->client_fs = as_bool(value);
+				it->has_client_fs = true;
+			} else if (key == "model") it->model = value;
 		} else if (section == "team") {
 			if (key == "orchestrator" && (value == "auto" || value == "claude-md" || value == "maestro")) team_orchestrator = value;
 			else if (key == "review_model" && !value.empty()) team_review_model = value;
@@ -170,6 +175,25 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "priority") server->priority = std::atoi(value.c_str());
 		}
 	}
+}
+
+std::vector<engine::EngineOverride> Config::engine_overrides() const {
+	std::vector<engine::EngineOverride> out;
+	for (const AiEngine& e : ai_engines) {
+		engine::EngineOverride o;
+		o.id = e.id;
+		o.name = e.name;
+		o.command = e.command;
+		o.model = e.model;
+		o.args = e.args;
+		o.env = e.env;
+		o.has_args = e.has_args;
+		o.has_env = e.has_env;
+		o.has_client_fs = e.has_client_fs;
+		o.client_fs = e.client_fs;
+		out.push_back(std::move(o));
+	}
+	return out;
 }
 
 // editor.toml beside the executable when there is one (a portable copy carries its settings);

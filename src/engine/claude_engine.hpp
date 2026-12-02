@@ -5,6 +5,8 @@
 
 #include "engine/engine.hpp"
 
+#include <atomic>
+
 namespace ed::engine {
 
 // One headless Claude Code process. The reader thread only splits stdout into lines; the
@@ -64,14 +66,18 @@ public:
 class ClaudeEngine : public Engine {
 public:
 	std::string id() const override { return "claude"; }
-	std::string name() const override { return "Claude Code"; }
-	bool available() const override;
+	std::string name() const override { return profile_.name; }
+	bool available() const override; // `claude` is on the PATH (looked up once)
 	std::unique_ptr<EngineSession> new_session() override;
+	const EngineProfile* profile_of() const override { return &profile_; }
+	void set_profile(const EngineProfile& profile) override { profile_ = profile; }
 	const HistoryProvider& history() const override { return history_; }
 	const ConfigProvider& config() const override { return config_; }
 	Integration& integration() override { return integration_; }
 
 private:
+	EngineProfile profile_ = builtin_profiles().front();
+	mutable std::atomic<int> available_{ -1 }; // -1 not looked up yet
 	ClaudeHistory history_;
 	ClaudeConfig config_;
 	ClaudeIntegration integration_;

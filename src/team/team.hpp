@@ -127,6 +127,7 @@ private:
 	struct LookEntry {
 		std::string mascot, color, emoji, tone;
 		bool enabled = true;
+		std::string engine; // the engine its sessions run on ("" the default)
 	};
 	std::map<std::string, LookEntry> looks_;
 	std::optional<team::WorkflowProfile> profile_;

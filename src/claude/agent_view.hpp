@@ -62,6 +62,8 @@ public:
 		std::function<void(const std::string& key, const std::string& path)> review_done;
 		// "Always allow…" on a prompt: the rule editor (claude/approvals); unset: Claude Code's "always"
 		std::function<void(const std::string& key, size_t block)> always_allow;
+		// "Continue in <engine>…": a new session on that engine, this one's handoff in its composer
+		std::function<void(const std::string& key, const std::string& engine)> continue_in;
 	};
 
 	// one group per repository / worktree the session touched, and "Outside git"
@@ -120,6 +122,8 @@ public:
 	void accept_files(const std::vector<fs::path>& paths);
 	// replaces what the composer holds (not sent), and gives it the keyboard
 	void set_composer_text(const std::string& text);
+	// the engine pill's menu: what it runs on, "Continue in <engine>…" for the others
+	void choose_engine();
 	// only the change groups of these folders (an external panel's selected item); empty: all
 	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
@@ -192,6 +196,7 @@ private:
 	void update_link_roots();
 	void choose_model();
 	void choose_mode();
+	void open_menu(Rid anchor); // menu_ under a header button
 	void sync_record();
 	std::string base() const;
 	std::vector<fs::path> workspace_root_paths() const;
@@ -237,6 +242,8 @@ private:
 	Rid menu_ = R_INVALID_ID;
 	std::vector<std::string> menu_values_;
 	bool menu_is_model_ = false;
+	bool menu_is_engine_ = false; // the engine pill's menu: "Continue in <engine>…"
+	Rid engine_button_ = R_INVALID_ID;
 
 	struct Binding {
 		AgentView* self;

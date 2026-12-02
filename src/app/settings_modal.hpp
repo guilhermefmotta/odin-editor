@@ -31,6 +31,7 @@ public:
 	// `section`: the page shown (kShortcuts...); -1 the one shown last
 	void open(int section = -1);
 	static constexpr int kShortcutsSection = 3;
+	static constexpr int kAiSection = 6;
 
 private:
 	enum Field {
@@ -38,6 +39,7 @@ private:
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
 		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
+		kAiDefault, kAiRefresh, kAiEdit, kAiSave,
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
 	};
 	struct Binding {
@@ -50,6 +52,17 @@ private:
 	void fill_panels();
 	void fill_rules();
 	void fill_remote_hosts(); // Remote: the recent hosts, each forgettable
+	// AI: the default engine, a card per engine (what is found of it), the chosen one's settings
+	void fill_ai();
+	void show_ai_engine(int index);
+	void save_ai_engine();
+	std::vector<std::string> ai_ids_;
+	int ai_edit_ = 0;
+	struct EngineRow {
+		SettingsModal* self;
+		std::string id, text; // text: what its Copy button copies
+	};
+	std::vector<std::unique_ptr<EngineRow>> engine_rows_;
 	std::vector<std::string> remote_hosts_;
 	void bind_text(const char* name, Field field);
 	static void on_text_committed(Rid input, const char* text, void* user_data);

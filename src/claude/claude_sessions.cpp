@@ -3,6 +3,7 @@
 #include "team/team.hpp"
 #include "core/toast.hpp"
 
+#include "claude/handoff.hpp"
 #include "claude/session_index.hpp"
 #include "claude/session_workspace.hpp"
 
@@ -83,7 +84,7 @@ void ClaudeSessions::init() {
 	c.add("claude.toggle", "Claude: Show Agent", "Mod+Alt+J", [this] { toggle(); });
 	// in the folder of the current file (several roots: its root), else the first one
 	// where it runs is asked (recent repositories / worktrees); the session becomes the context
-	c.add("claude.new", "Claude: New Session...", "", [this] { choose_new_session(); });
+	c.add("claude.new", "AI: New Session... (choose the engine and the folder)", "", [this] { choose_new_session(); });
 	// the primary way in: a workspace is a Claude session (an existing one, or a new one)
 	c.add("workspace.new", "New Workspace... (Claude session)", "", [this] { show_start_screen(); });
 	claude::BuildLog::set_patterns(app_.config().build_patterns);
@@ -118,9 +119,12 @@ void ClaudeSessions::init() {
 	c.add("claude.changes", "Claude: Show / Hide the Session's Changes (AI / GIT CHANGES)", "Mod+Alt+K", [this] {
 		if (claude::AgentView* v = focus_view()) v->toggle_changes();
 	});
-	c.add("claude.new_here", "Claude: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
+	c.add("claude.new_here", "AI: New Session in the Current Folder (default engine)", "", [this] { new_session(app_.workspace().current_root()); });
 	// another engine than the default one: Kiro, an agent of [ai.engines.*] (the Agent Client Protocol)
 	c.add("ai.new_with", "AI: New Session with Another Engine...", "", [this] { choose_engine(); });
+	c.add("ai.continue_in", "AI: Continue This Session in Another Engine...", "", [this] {
+		if (claude::AgentView* v = focus_view()) v->choose_engine();
+	});
 	for (const auto& e : engine::Registry::get().all()) {
 		const std::string id = e->id(), name = e->name();
 		c.add("ai.new." + id, std::format("{}: New Session...", name), "", [this, id] { choose_new_session(id); });
@@ -326,11 +330,21 @@ void ClaudeSessions::choose_engine() {
 	Rmenu_open(engine_menu_, app_.window(), x, y);
 }
 
-void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent, const std::string& engine_id) {
-	if (cwd.empty()) {
-		app_.status("Claude: open a folder first.");
-		return;
+std::string ClaudeSessions::engine_for(const std::string& agent, const std::string& chosen) const {
+	if (!chosen.empty()) return chosen;
+	// a teammate with an engine of its own (its frontmatter's `engine:`) runs on it
+	if (!agent.empty()) {
+		if (const team::Teammate* t = app_.team().find(agent); t && !t->engine.empty()) return t->engine;
 	}
+	return {};
+}
+
+std::string ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent, const std::string& chosen_engine) {
+	if (cwd.empty()) {
+		app_.status("AI: open a folder first.");
+		return {};
+	}
+	const std::string engine_id = engine_for(agent, chosen_engine);
 	const fs::path root = claude::find_repo_root(cwd);
 	SessionRecord fresh;
 	fresh.key = std::format("{}-{}", now_seconds(), ++counter_);
@@ -341,8 +355,13 @@ void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent, 
 	// the engine it runs on (the one chosen, else [ai] engine); "claude" is not written down
 	if (const std::string& id = engine::Registry::get().engine(engine_id).id(); id != "claude") fresh.engine = id;
 	{
-		const engine::Engine& eng = engine::Registry::get().engine(fresh.engine);
-		if (!eng.available()) app_.status("{}: its command is not on the PATH ({}).", eng.name(), eng.id());
+		const engine::Engine& eng = engine::Registry::get().engine(fresh.engine.empty() ? std::string("claude") : fresh.engine);
+		if (!eng.available()) {
+			const engine::EngineProfile* p = eng.profile_of();
+			app_.status("{}: not installed{}", eng.name(), p && !p->install.empty() ? " (" + p->install + ")" : std::string());
+		}
+		// the model its profile starts with ([ai.engines.<id>] model)
+		if (const engine::EngineProfile* p = eng.profile_of(); p && !p->model.empty()) fresh.model = p->model;
 	}
 	records_.insert(records_.begin(), std::move(fresh));
 	SessionRecord& r = records_.front();
@@ -366,6 +385,31 @@ void ClaudeSessions::new_session(const fs::path& cwd, const std::string& agent, 
 	refresh_list();
 	// the new session is the context (its tab stays: its folder is one of the places)
 	switch_to_session(key);
+	return key;
+}
+
+void ClaudeSessions::continue_in(const std::string& key, const std::string& engine_id) {
+	const SessionRecord* r = record(key);
+	claude::AgentView* v = view_of(key);
+	if (!r || !v) return;
+	const engine::Engine& from = engine::Registry::get().engine(r->engine.empty() ? std::string("claude") : r->engine);
+	const engine::Engine& to = engine::Registry::get().engine(engine_id);
+	if (to.id() != engine_id) return;
+	claude::HandoffInfo info;
+	info.from_engine = from.name();
+	info.to_engine = to.name();
+	info.title = r->title;
+	info.cwd = r->cwd.empty() ? r->repo : r->cwd;
+	info.session_id = r->claude_id;
+	const std::string summary = claude::handoff_summary(v->session().conversation().blocks(), info);
+	const fs::path cwd(info.cwd);
+	const std::string agent = r->agent;
+	const std::string fresh = new_session(cwd, agent, engine_id);
+	if (fresh.empty()) return;
+	// drafted, not sent: the user reads it, changes it, sends it
+	if (claude::AgentView* nv = view_of(fresh)) nv->set_composer_text(summary);
+	else pending_drafts_[fresh] = summary;
+	app_.status("{}: a new session in {} with a handoff of the conversation in its composer (not sent).", to.name(), cwd.filename().string());
 }
 
 claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start, bool shown) {
@@ -435,6 +479,7 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start, bool 
 	host.save_clip = [this](const std::string& key, int block, const std::string& text) { save_clip(key, block, text); };
 	host.show_clips = [this](const std::string& key) { show_clips(key); };
 	host.always_allow = [this](const std::string& key, size_t block) { always_allow(key, block); };
+	host.continue_in = [this](const std::string& key, const std::string& engine) { continue_in(key, engine); };
 	views_.push_back(std::make_unique<claude::AgentView>(app_, std::move(host), r));
 	if (zen_) views_.back()->set_zen(true);
 	claude::AgentView* v = views_.back().get();
@@ -452,8 +497,12 @@ claude::AgentView* ClaudeSessions::open_view(SessionRecord& r, bool start, bool 
 		// a saved session: what was said, then the next message resumes it
 		fs::path transcript = r.transcript;
 		if (transcript.empty() && !r.claude_id.empty())
-			transcript = engine::Registry::get().engine(r.engine).history().transcript(r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd), r.claude_id);
+			transcript = engine::Registry::get().engine(r.engine.empty() ? std::string("claude") : r.engine).history().transcript(r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd), r.claude_id);
 		if (!transcript.empty()) v->load_transcript(transcript);
+	}
+	if (const auto it = pending_drafts_.find(r.key); it != pending_drafts_.end()) {
+		v->set_composer_text(it->second);
+		pending_drafts_.erase(it);
 	}
 	v->focus_composer();
 	refresh_list();
@@ -537,7 +586,7 @@ void ClaudeSessions::focus_session(const std::string& claude_id, const fs::path&
 	claude::PastSession past;
 	past.id = claude_id;
 	past.cwd = files::generic(cwd);
-	const fs::path transcript = engine::Registry::get().engine().history().transcript(cwd, claude_id);
+	const fs::path transcript = engine::Registry::get().engine("claude").history().transcript(cwd, claude_id);
 	std::error_code error;
 	if (fs::exists(transcript, error)) past.transcript = files::generic(transcript);
 	resume_past(past, false);
@@ -685,7 +734,7 @@ void ClaudeSessions::scan_history() {
 	std::vector<std::pair<fs::path, fs::path>> dirs; // projects dir, cwd
 	auto add = [&](const fs::path& cwd) {
 		if (std::none_of(dirs.begin(), dirs.end(), [&](const auto& d) { return files::same_path(d.second, cwd); }))
-			dirs.emplace_back(engine::Registry::get().engine().history().sessions_dir(cwd), cwd);
+			dirs.emplace_back(engine::Registry::get().engine("claude").history().sessions_dir(cwd), cwd); // Claude Code's transcripts
 	};
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) {
 		add(claude::find_repo_root(r.path));
@@ -897,8 +946,10 @@ void ClaudeSessions::update_status_bar() {
 			here_waiting += is_waiting ? 1 : 0;
 		}
 	};
+	std::set<std::string> engines; // the engines of the open sessions: their name in the status bar
 	for (const auto& v : views_) {
 		if (!v->valid()) continue;
+		engines.insert(v->session().engine_id());
 		const auto s = v->session().state();
 		// a prompt of a background agent waits even while the main agent works
 		const bool asks = s == claude::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
@@ -910,21 +961,24 @@ void ClaudeSessions::update_status_bar() {
 	}
 	for (const Live& l : live_) {
 		if (l.exited) continue;
+		engines.insert("claude"); // a terminal runs Claude Code
 		const SessionRecord* r = record(l.key);
 		count(r, r && r->status == Status::Working, r && r->status == Status::Waiting);
 	}
+	// "Codex idle" when the sessions run on one engine, "AI" when on several
+	const std::string who = engines.size() > 1 ? std::string("AI") : engine::Registry::get().short_name(engines.empty() ? std::string() : *engines.begin());
 	std::string text;
-	if (waiting) text = std::format("✦ Claude needs you ({})", waiting);
-	else if (working) text = std::format("✦ Claude working{}", working > 1 ? std::format(" ({})", working) : "");
-	else if (paused) text = paused_until > 0 ? std::format("\xE2\x8F\xB8 Claude paused until {}", claude::clock_label(paused_until, now_seconds()))
-										   : std::string("\xE2\x8F\xB8 Claude paused (usage limit)");
-	else if (open) text = "✦ Claude idle";
+	if (waiting) text = std::format("✦ {} needs you ({})", who, waiting);
+	else if (working) text = std::format("✦ {} working{}", who, working > 1 ? std::format(" ({})", working) : "");
+	else if (paused) text = paused_until > 0 ? std::format("\xE2\x8F\xB8 {} paused until {}", who, claude::clock_label(paused_until, now_seconds()))
+										   : std::format("\xE2\x8F\xB8 {} paused (usage limit)", who);
+	else if (open) text = std::format("✦ {} idle", who);
 	app_.status_bar().set_claude(text);
 	if (summary_ != R_INVALID_ID) {
 		const int other = open - here_open;
 		std::string summary = std::format("{} open · {} working · {} waiting", here_open, here_working, here_waiting);
 		if (other > 0) summary += std::format(" · {} in other projects", other);
-		set_text(summary_, records_.empty() ? std::string("No session yet: New starts Claude Code in this folder.") : summary);
+		set_text(summary_, records_.empty() ? std::format("No session yet: New starts {} in this folder.", engine::Registry::get().engine().name()) : summary);
 	}
 }
 
@@ -1426,7 +1480,7 @@ void ClaudeSessions::choose_new_session(const std::string& engine_id) {
 		return claude::same_folder(g, home) || c == c.root_path() || (g.size() <= 3 && g.find(':') != std::string::npos);
 	});
 	if (!folder_picker_) folder_picker_ = std::make_unique<claude::FolderPicker>(app_);
-	folder_picker_->open(std::move(candidates), [this, engine_id](fs::path folder) { new_session(folder, "maestro", engine_id); });
+	folder_picker_->open(std::move(candidates), engine_id, [this](fs::path folder, std::string engine) { new_session(folder, "maestro", engine); });
 }
 
 void ClaudeSessions::switch_to_session(const std::string& key, bool start) {
@@ -1991,7 +2045,7 @@ std::string ClaudeSessions::start_background(const fs::path& cwd, const std::str
 	fresh.agent = how.agent;
 	fresh.title = how.title;
 	fresh.mode = how.mode.empty() || how.mode == "bypassPermissions" ? std::string("default") : how.mode;
-	if (const std::string& id = engine::Registry::get().engine().id(); id != "claude") fresh.engine = id;
+	if (const std::string& id = engine::Registry::get().engine(engine_for(how.agent, {})).id(); id != "claude") fresh.engine = id;
 	records_.insert(records_.begin(), std::move(fresh));
 	const std::string key = records_.front().key;
 	quiet_.insert(key);

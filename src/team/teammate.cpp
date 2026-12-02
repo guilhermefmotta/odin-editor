@@ -128,6 +128,7 @@ std::string to_markdown(const Teammate& t, bool editor_keys) {
 	out += std::format("mascot: {}\n", t.mascot);
 	out += std::format("color: {}\n", quote(t.color));
 	out += std::format("tone: {}\n", tone_key(t.tone));
+	if (!t.engine.empty()) out += std::format("engine: {}\n", t.engine);
 	if (!t.enabled) out += "enabled: false\n";
 	if (t.orchestrator) out += "orchestrator: true\n";
 	out += "---\n\n";
@@ -188,6 +189,7 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 		else if (key == "tone") t.tone = tone_from(unquote(value));
 		else if (key == "enabled") t.enabled = truthy(value);
 		else if (key == "orchestrator") t.orchestrator = truthy(value);
+		else if (key == "engine") t.engine = unquote(value);
 	}
 	if (t.id.empty()) return std::nullopt;
 	size_t start = body.find('\n', end + 1);

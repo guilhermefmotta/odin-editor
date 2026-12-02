@@ -27,6 +27,15 @@
 namespace ed {
 
 namespace {
+// whose configuration the team reads: the default engine when it has one of its own (Claude Code,
+// Kiro), else Claude Code's (Codex, Gemini, OpenCode: the user's Claude agents stay the team)
+engine::Engine& config_engine() {
+	engine::Engine& e = engine::Registry::get().engine();
+	return e.config().config_dir(files::home()).empty() ? engine::Registry::get().engine("claude") : e;
+}
+} // namespace
+
+namespace {
 
 std::string esc(std::string_view text) {
 	std::string out;
@@ -107,7 +116,7 @@ void Team::reload() {
 	std::vector<fs::path> roots;
 	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
 	const fs::path home = files::home();
-	team::ClaudeSetup setup = engine::Registry::get().engine().config().discover(home, roots);
+	team::ClaudeSetup setup = config_engine().config().discover(home, roots);
 	skills_ = std::move(setup.skills);
 	mcp_servers_ = std::move(setup.mcp_servers);
 	discovery_stamp_ = discovery_stamp();
@@ -123,6 +132,7 @@ void Team::reload() {
 				e.emoji = v["emoji"].as_string();
 				e.tone = v["tone"].as_string();
 				e.enabled = !v["enabled"].is_bool() || v["enabled"].as_bool();
+				e.engine = v["engine"].as_string();
 				looks_[id] = e;
 			}
 		}
@@ -139,6 +149,7 @@ void Team::reload() {
 			if (!it->second.emoji.empty()) t.emoji = it->second.emoji;
 			if (!it->second.tone.empty()) t.tone = team::tone_from(it->second.tone);
 			t.enabled = it->second.enabled;
+			if (!it->second.engine.empty()) t.engine = it->second.engine;
 		} else if (!own_keys) {
 			const team::Look look = team::assign_look(t.id, taken);
 			t.mascot = look.mascot;
@@ -186,7 +197,7 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 	team::Teammate t = in;
 	if (!team::editor_own(t) && !(t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end())) {
 		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a plugin's)
-		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled };
+		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, t.engine };
 		save_looks();
 		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
 			if (!files::write(t.file, team::to_markdown(t, false))) {
@@ -315,7 +326,9 @@ void Team::set_starter_pack(bool on) {
 void Team::save_looks() const {
 	Json agents = Json::object();
 	for (const auto& [id, e] : looks_) {
-		agents.set(id, Json::object({ { "mascot", e.mascot }, { "color", e.color }, { "emoji", e.emoji }, { "tone", e.tone }, { "enabled", e.enabled } }));
+		Json entry = Json::object({ { "mascot", e.mascot }, { "color", e.color }, { "emoji", e.emoji }, { "tone", e.tone }, { "enabled", e.enabled } });
+		if (!e.engine.empty()) entry.set("engine", Json(e.engine));
+		agents.set(id, std::move(entry));
 	}
 	std::error_code ec;
 	fs::create_directories(personal_dir(), ec);
@@ -330,7 +343,7 @@ std::string Team::discovery_stamp() const {
 		const auto t = fs::last_write_time(dir, ec);
 		stamp += ec ? std::string("-;") : std::to_string(static_cast<long long>(t.time_since_epoch().count())) + ";";
 	};
-	const fs::path claude = engine::Registry::get().engine().config().config_dir(files::home());
+	const fs::path claude = config_engine().config().config_dir(files::home());
 	add(claude / "agents");
 	add(claude / "skills");
 	add(claude / "plugins" / "installed_plugins.json");
@@ -612,7 +625,7 @@ void Team::review_workflow(bool force) {
 	std::vector<fs::path> roots;
 	for (const WorkspaceRoot& root : app_.workspace().roots().list()) roots.push_back(root.path);
 	const fs::path home = files::home();
-	const team::SetupText setup = engine::Registry::get().engine().config().setup_text(home, roots);
+	const team::SetupText setup = config_engine().config().setup_text(home, roots);
 	if (!force && profile_ && profile_->hash == setup.hash && (reviewing_ || profile_->source != "heuristic")) return;
 	if (!force) {
 		std::string text;
