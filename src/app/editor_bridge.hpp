@@ -1,11 +1,11 @@
 // The running editor's side of Claude's MCP tools: a local IPC server
-// (core/ipc.hpp) that `custom_editor --mcp` (src/mcp) forwards tool calls to.
+// (core/ipc.hpp) that `odin-editor --mcp` (src/mcp) forwards tool calls to.
 // Requests arrive on IPC threads and are handled on the UI thread; ask_user
 // answers when the user does (a dialog), the others at once.
 //
 // The endpoint goes to <config>/ipc/current.json (the newest instance) and to the
-// environment of every Claude the editor starts (CUSTOM_EDITOR_IPC, with the
-// session's key in CUSTOM_EDITOR_SESSION), so the tools reach this window and
+// environment of every Claude the editor starts (ODIN_IPC, with the
+// session's key in ODIN_SESSION), so the tools reach this window and
 // know which session calls.
 #pragma once
 

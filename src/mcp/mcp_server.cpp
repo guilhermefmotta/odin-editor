@@ -1,4 +1,5 @@
 #include "mcp/mcp_server.hpp"
+#include "core/brand.hpp"
 
 #include "core/ipc.hpp"
 
@@ -18,7 +19,7 @@ namespace ed::mcp {
 
 namespace {
 
-constexpr const char* kServerName = "custom-editor";
+constexpr const char* kServerName = "odin";
 constexpr const char* kServerVersion = "1.0.0";
 constexpr std::array<const char*, 3> kVersions = { "2025-06-18", "2025-03-26", "2024-11-05" };
 
@@ -55,7 +56,7 @@ Server::Server(EditorLink& editor, std::string session_key, std::string cwd)
 Json Server::tools() {
 	Json list = Json::array();
 	list.push(tool("editor_state", "Editor state",
-		"What the user has open in Custom Editor right now: the workspace / Claude session, open tabs, the active file with "
+		"What the user has open in Odin right now: the workspace / Claude session, open tabs, the active file with "
 		"cursor and selection, and the session's places (repositories / worktrees). Read it before acting on 'this file' or "
 		"'the selection'.",
 		schema({}, {}), true));
@@ -197,13 +198,45 @@ Json Server::tools() {
 				   { "label", prop("string", "A short title (optional; the first line otherwise)") } },
 			{ "text" }),
 		false));
+	// the embedded browser (src/browser): the session's own browser tab, else the one in front
+	list.push(tool("browser_open", "Browser: open a page",
+		"Open a URL in the editor's embedded browser (the tab of your session: created when it has none), e.g. the app's dev "
+		"server (http://localhost:4200). On a remote workspace localhost is the remote's (the port is forwarded). Returns the page's "
+		"title and its console error / failed request counts once it loaded. Use it to check your change in the running app.",
+		schema({ { "url", prop("string", "The URL (localhost:4200 works too)") } }, { "url" }), false));
+	list.push(tool("browser_reload", "Browser: reload", "Reload the page of your session's browser tab (after an edit the dev server did not reload).",
+		schema({ { "ignore_cache", prop("boolean", "Reload without the cache") } }, {}), false));
+	list.push(tool("browser_screenshot", "Browser: screenshot",
+		"A PNG of what your session's browser tab shows (or of one element), to verify a visual change.",
+		schema({ { "selector", prop("string", "Only this element (a CSS selector)") }, { "full_page", prop("boolean", "The whole page, not only the viewport") } }, {}),
+		true));
+	list.push(tool("browser_console", "Browser: console",
+		"The recent console messages of the page in your session's browser tab: errors and uncaught exceptions with their stack and, "
+		"when the page has source maps, the source file:line.",
+		schema({ { "level", prop("string", "\"error\": errors and exceptions only (default: everything)") }, { "limit", prop("integer", "How many (default 50)") },
+				   { "current_page", prop("boolean", "Only since the page last loaded (default true)") } },
+			{}),
+		true));
+	list.push(tool("browser_network_errors", "Browser: failed requests",
+		"The failed requests of the page in your session's browser tab: HTTP status >= 400 and network errors (refused, CORS, DNS).",
+		schema({ { "current_page", prop("boolean", "Only since the page last loaded (default true)") } }, {}), true));
+	list.push(tool("browser_dom_query", "Browser: query the DOM",
+		"The elements a CSS selector matches in the page of your session's browser tab: tag, text, box, visibility, attributes, key styles, HTML.",
+		schema({ { "selector", prop("string", "A CSS selector") }, { "limit", prop("integer", "At most this many (default 10)") } }, { "selector" }), true));
+	list.push(tool("browser_click", "Browser: click",
+		"Click an element of the page (only when the user let agents control the browser; otherwise it says so).",
+		schema({ { "selector", prop("string", "A CSS selector") } }, { "selector" }), false));
+	list.push(tool("browser_type", "Browser: type",
+		"Click an element and type text into it (only when the user let agents control the browser).",
+		schema({ { "selector", prop("string", "A CSS selector (an input)") }, { "text", prop("string", "The text") } }, { "selector", "text" }), false));
 	return Json::object({ { "tools", std::move(list) } });
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 21> known = { "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+	static const std::array<const char*, 29> known = { "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
-		"run_stop", "run_restart", "remember", "save_clip" };
+		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
+		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };
 	bool found = false;
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);
@@ -213,7 +246,14 @@ Json Server::call_tool(const std::string& name, const Json& arguments) {
 	if (!cwd_.empty()) params.set("cwd", cwd_);
 	std::string error;
 	const auto result = editor_.call(name, params, error);
-	if (!result) return text_result("Custom Editor: " + (error.empty() ? std::string("no answer") : error), true);
+	if (!result) return text_result("Odin: " + (error.empty() ? std::string("no answer") : error), true);
+	// a picture (browser_screenshot): an image block, its caption after it
+	if ((*result)["image"].is_string()) {
+		Json content = Json::array({ Json::object({ { "type", "image" }, { "data", (*result)["image"].as_string() },
+			{ "mimeType", (*result)["mime"].as_string_or("image/png") } }) });
+		if ((*result)["text"].is_string()) content.push(Json::object({ { "type", "text" }, { "text", (*result)["text"].as_string() } }));
+		return Json::object({ { "content", std::move(content) }, { "isError", false } });
+	}
 	if ((*result)["text"].is_string()) return text_result((*result)["text"].as_string(), (*result)["is_error"].as_bool());
 	return text_result(result->dump(), false);
 }
@@ -236,7 +276,7 @@ std::optional<std::string> Server::handle(std::string_view line) {
 		return response(id, Json::object({ { "protocolVersion", version },
 					   { "capabilities", Json::object({ { "tools", Json::object({ { "listChanged", false } }) } }) },
 					   { "serverInfo", Json::object({ { "name", kServerName }, { "version", kServerVersion } }) },
-					   { "instructions", "Tools to work with Custom Editor, the editor the user is looking at: mark files for review, "
+					   { "instructions", "Odin is the editor the user is looking at. Tools to work with it: mark files for review, "
 										 "open a file at a range, show a status, ask a question in a dialog." } }))
 			.dump();
 	}
@@ -257,7 +297,7 @@ public:
 	std::optional<Json> call(const std::string& method, const Json& params, std::string& error) override {
 		const std::string endpoint = ipc::find_endpoint();
 		if (endpoint.empty()) {
-			error = "the editor is not running (no CUSTOM_EDITOR_IPC and no current.json)";
+			error = "the editor is not running (no ODIN_IPC and no current.json)";
 			return std::nullopt;
 		}
 		if (!client_ || client_->endpoint() != endpoint) client_ = std::make_unique<ipc::Client>(endpoint);
@@ -279,7 +319,7 @@ int run_stdio() {
 	std::ios::sync_with_stdio(false);
 	IpcLink link;
 	std::string session;
-	if (const char* s = std::getenv(ipc::kSessionEnv); s && *s) session = s;
+	if (const char* s = brand::env(ipc::kSessionName); s && *s) session = s;
 	std::error_code error;
 	const std::string cwd = std::filesystem::current_path(error).generic_string();
 	Server server(link, session, error ? std::string() : cwd);

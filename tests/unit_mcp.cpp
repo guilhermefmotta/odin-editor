@@ -51,6 +51,7 @@ public:
 			return std::nullopt;
 		}
 		if (method == "editor_state") return Json::object({ { "open_files", Json::array({ "/a/b.cpp" }) } });
+		if (method == "browser_screenshot") return Json::object({ { "image", "iVBORw0KGgo=" }, { "mime", "image/png" }, { "text", "Screenshot of http://localhost:4200/" } });
 		return Json::object({ { "text", "done: " + method }, { "is_error", method == "add_place" } });
 	}
 };
@@ -70,7 +71,7 @@ void test_mcp_protocol() {
 	CHECK(r["jsonrpc"].as_string() == "2.0");
 	CHECK(r["id"].as_int() == 1);
 	CHECK(r["result"]["protocolVersion"].as_string() == "2025-03-26");
-	CHECK(r["result"]["serverInfo"]["name"].as_string() == "custom-editor");
+	CHECK(r["result"]["serverInfo"]["name"].as_string() == "odin");
 	CHECK(r["result"]["capabilities"].has("tools"));
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":"x","method":"initialize","params":{"protocolVersion":"1999-01-01"}})"));
 	CHECK(r["id"].as_string() == "x");
@@ -83,10 +84,10 @@ void test_mcp_protocol() {
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":2,"method":"ping"})"));
 	CHECK(r["result"].is_object());
 
-	// tools/list: the twenty tools, each with an object input schema
+	// tools/list: the tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 21);
+	CHECK(tools.size() == 29);
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
@@ -94,8 +95,16 @@ void test_mcp_protocol() {
 		CHECK(!t["description"].as_string().empty());
 	}
 	for (const char* n : { "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status", "ask_user", "run_targets",
-			 "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start", "run_stop", "run_restart", "remember", "save_clip" })
+			 "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start", "run_stop", "run_restart", "remember", "save_clip",
+			 "browser_open", "browser_reload", "browser_screenshot", "browser_console", "browser_network_errors", "browser_dom_query", "browser_click", "browser_type" })
 		CHECK(std::find(names.begin(), names.end(), n) != names.end());
+	// the browser tools: forwarded like the others; a screenshot comes back as an image block, its caption after it
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"browser_screenshot","arguments":{"selector":"h1"}}})"));
+	CHECK(editor.last_method == "browser_screenshot" && editor.last_params["selector"].as_string() == "h1" && editor.last_params["session"].as_string() == "s-1");
+	CHECK(r["result"]["content"][0]["type"].as_string() == "image" && r["result"]["content"][0]["mimeType"].as_string() == "image/png");
+	CHECK(r["result"]["content"][0]["data"].as_string() == "iVBORw0KGgo=" && r["result"]["content"][1]["text"].as_string().starts_with("Screenshot"));
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"browser_dom_query","arguments":{"selector":"h1.title"}}})"));
+	CHECK(editor.last_method == "browser_dom_query" && r["result"]["content"][0]["text"].as_string() == "done: browser_dom_query");
 
 	// tools/call: forwarded with the session and the folder
 	r = parse(server.handle(
@@ -162,7 +171,7 @@ void test_mcp_protocol() {
 
 std::string test_endpoint() {
 #ifdef _WIN32
-	return "\\\\.\\pipe\\custom_editor_unit_test-" + std::to_string(GetCurrentProcessId());
+	return "\\\\.\\pipe\\odin_unit_test-" + std::to_string(GetCurrentProcessId());
 #else
 	return (std::filesystem::temp_directory_path() / ("ce_ut_" + std::to_string(::getpid()) + ".sock")).string();
 #endif
@@ -263,13 +272,13 @@ void test_ipc() {
 
 // the plugin's MCP declaration and SessionStart context
 void test_plugin_files() {
-	const auto mcp = Json::parse(ed::panels::mcp_json("C:\\Program Files\\Custom Editor\\custom_editor.exe"));
+	const auto mcp = Json::parse(ed::panels::mcp_json("C:\\Program Files\\Odin\\odin-editor.exe"));
 	CHECK(mcp.has_value());
 	if (mcp) {
-		const Json& server = (*mcp)["mcpServers"]["custom-editor"];
+		const Json& server = (*mcp)["mcpServers"]["odin"];
 		CHECK(server["args"].size() == 1 && server["args"][0].as_string() == "--mcp");
 #ifdef _WIN32
-		CHECK(server["command"].as_string() == "C:/Program Files/Custom Editor/custom_editor.exe"); // forward slashes
+		CHECK(server["command"].as_string() == "C:/Program Files/Odin/odin-editor.exe"); // forward slashes
 #endif
 		CHECK(!server["command"].as_string().empty());
 	}
@@ -277,8 +286,22 @@ void test_plugin_files() {
 	CHECK(std::count(context.begin(), context.end(), '\n') + 1 <= 12);
 	for (const char* tool : { "mark_for_review", "set_status", "open_file", "ask_user" }) CHECK(context.find(tool) != std::string::npos);
 	const std::string script = ed::panels::session_start_script();
-	CHECK(script.find("CUSTOM_EDITOR_IPC") != std::string::npos);
+	CHECK(script.find("ODIN_IPC") != std::string::npos);
+	CHECK(script.find("CUSTOM_EDITOR_IPC") != std::string::npos); // an editor of before the rename
 	CHECK(script.find("@CONTEXT@") == std::string::npos && script.find("@CURRENT@") == std::string::npos);
+	CHECK(context.find("Odin") != std::string::npos && context.find("\"odin\"") != std::string::npos);
+	// the hook appends where ODIN_EVENTS (or the old CUSTOM_EDITOR_EVENTS) says
+	const std::string hook = ed::panels::hook_script();
+	CHECK(hook.find("ODIN_EVENTS") != std::string::npos && hook.find("CUSTOM_EDITOR_EVENTS") != std::string::npos);
+	// the plugin's names, and the one of before the rename it replaces
+	CHECK(std::string(ed::panels::kPlugin) == "odin" && std::string(ed::panels::kMarketplace) == "odin");
+	const std::string listed = "Configured marketplaces:\n\n  \xE2\x9D\xAF custom-editor\n    Source: Directory (/Users/me/.config/custom_editor/claude-plugin)\n"
+							   "  \xE2\x9D\xAF claude-plugins-official\n    Source: GitHub (anthropics/claude-plugins-official)\n";
+	CHECK(ed::panels::cli_lists(listed, ed::panels::kLegacyMarketplace));
+	CHECK(!ed::panels::cli_lists(listed, ed::panels::kMarketplace));
+	CHECK(!ed::panels::cli_lists(listed, "claude-plugins"));
+	CHECK(ed::panels::cli_lists("* odin (/home/me/.config/odin/claude-plugin)\n", "odin"));
+	CHECK(!ed::panels::cli_lists("  odin-tools\n    Source: Directory (/x/odin/y)\n", "odin"));
 	CHECK(script.find("current.json") != std::string::npos);
 	// an old install (or one from another folder) is updated
 	ed::panels::IntegrationState state;

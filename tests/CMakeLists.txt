@@ -298,9 +298,9 @@ add_executable(editor_remote_tests
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp)
 target_include_directories(editor_remote_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_tests)
-add_dependencies(editor_remote_tests custom_editor_server)
+add_dependencies(editor_remote_tests odin-server)
 # the same version as the server it installs (set on protocol.cpp at the top level, not seen here)
-target_compile_definitions(editor_remote_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>" EDITOR_VERSION="${EDITOR_VERSION}")
+target_compile_definitions(editor_remote_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:odin-server>" EDITOR_VERSION="${EDITOR_VERSION}")
 if(MSVC)
 	target_compile_options(editor_remote_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
@@ -320,8 +320,8 @@ add_executable(editor_remote_tools_tests
 target_include_directories(editor_remote_tools_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_tools_tests)
 target_link_libraries(editor_remote_tools_tests PRIVATE raven::raven)
-add_dependencies(editor_remote_tools_tests custom_editor_server)
-target_compile_definitions(editor_remote_tools_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+add_dependencies(editor_remote_tools_tests odin-server)
+target_compile_definitions(editor_remote_tools_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:odin-server>"
 	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 if(MSVC)
 	target_compile_options(editor_remote_tools_tests PRIVATE /W4 /utf-8 /permissive-)
@@ -341,8 +341,8 @@ add_executable(editor_remote_dev_tests
 target_include_directories(editor_remote_dev_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_dev_tests)
 target_link_libraries(editor_remote_dev_tests PRIVATE raven::raven)
-add_dependencies(editor_remote_dev_tests custom_editor_server)
-target_compile_definitions(editor_remote_dev_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+add_dependencies(editor_remote_dev_tests odin-server)
+target_compile_definitions(editor_remote_dev_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:odin-server>"
 	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 if(MSVC)
 	target_compile_options(editor_remote_dev_tests PRIVATE /W4 /utf-8 /permissive-)
@@ -358,8 +358,8 @@ add_executable(editor_remote_mux_tests
 	${EDITOR_REMOTE_SOURCES})
 target_include_directories(editor_remote_mux_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_mux_tests)
-add_dependencies(editor_remote_mux_tests custom_editor_server)
-target_compile_definitions(editor_remote_mux_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+add_dependencies(editor_remote_mux_tests odin-server)
+target_compile_definitions(editor_remote_mux_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:odin-server>"
 	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 if(MSVC)
 	target_compile_options(editor_remote_mux_tests PRIVATE /W4 /utf-8 /permissive-)
@@ -375,8 +375,8 @@ add_executable(editor_remote_containers_tests
 	${EDITOR_REMOTE_SOURCES})
 target_include_directories(editor_remote_containers_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 editor_link_remote(editor_remote_containers_tests)
-add_dependencies(editor_remote_containers_tests custom_editor_server)
-target_compile_definitions(editor_remote_containers_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:custom_editor_server>"
+add_dependencies(editor_remote_containers_tests odin-server)
+target_compile_definitions(editor_remote_containers_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:odin-server>"
 	EDITOR_VERSION="${EDITOR_VERSION}" FAKES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fakes")
 if(MSVC)
 	target_compile_options(editor_remote_containers_tests PRIVATE /W4 /utf-8 /permissive-)
@@ -455,6 +455,7 @@ add_executable(editor_board_tests
 	unit_board.cpp
 	${PROJECT_SOURCE_DIR}/src/board/board_model.cpp
 	${PROJECT_SOURCE_DIR}/src/board/board_index.cpp
+	${PROJECT_SOURCE_DIR}/src/board/background_model.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/usage_limit.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
@@ -486,3 +487,72 @@ if(MSVC)
 	target_compile_options(editor_board_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_board COMMAND editor_board_tests)
+
+# The embedded browser's pure side (src/browser): WebSocket framing, the DevTools protocol's ids and
+# events, selectors, source candidates, source maps, link routing; end to end against a headless
+# Chrome / Edge / Chromium when one is installed (skipped otherwise; EDITOR_NO_BROWSER=1 skips it too)
+add_executable(editor_browser_tests
+	unit_browser.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/websocket.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/cdp.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/chrome.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/picker.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/inspect.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/resolver.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/links.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/net.cpp
+	${PROJECT_SOURCE_DIR}/src/features/text_search.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp)
+target_include_directories(editor_browser_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+find_package(Threads REQUIRED)
+target_link_libraries(editor_browser_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_browser_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+	target_link_libraries(editor_browser_tests PRIVATE ws2_32)
+endif()
+if(MSVC)
+	target_compile_options(editor_browser_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_browser COMMAND editor_browser_tests)
+set_tests_properties(unit_browser PROPERTIES TIMEOUT 180)
+
+# Session names (src/claude/claude_model): titles derived from first prompts, the user's name over the
+# engine's over the derived one, Claude Code's title lines (through the session index), sessions.tsv
+add_executable(editor_session_names_tests
+	unit_session_names.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/usage_limit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_session_names_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_session_names_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_session_names_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_session_names_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_session_names COMMAND editor_session_names_tests)

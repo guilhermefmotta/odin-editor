@@ -43,15 +43,19 @@ class CiCenter;
 class Hub;
 class Inbox;
 class Board;
+class Background;
 class RoutineCenter;
 class Session;
 class ExternalPanels;
 class Toast;
 class RemoteUi;
+namespace browser {
+class Browser;
+}
 
 class EditorApp {
 public:
-	static constexpr const char* kName = "Custom Editor";
+	static constexpr const char* kName = "Odin";
 
 	EditorApp();
 	~EditorApp();
@@ -91,12 +95,14 @@ public:
 	Hub& hub() { return *hub_; }
 	Inbox& inbox() { return *inbox_; }
 	Board& board() { return *board_; }
+	Background& background() { return *background_; }
 	RoutineCenter& routines() { return *routines_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
 	EditorBridge& bridge() { return *bridge_; }
 	Toast& toast() { return *toast_; }
 	RemoteUi& remote() { return *remote_; }
+	browser::Browser& browser() { return *browser_; }
 
 	// a widget of the window by name (reports a missing one)
 	Rid widget(const char* name) const;
@@ -168,11 +174,13 @@ private:
 	std::unique_ptr<Hub> hub_;
 	std::unique_ptr<Inbox> inbox_;
 	std::unique_ptr<Board> board_;
+	std::unique_ptr<Background> background_;
 	std::unique_ptr<RoutineCenter> routines_;
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;
 	std::unique_ptr<Toast> toast_;
 	std::unique_ptr<RemoteUi> remote_;
+	std::unique_ptr<browser::Browser> browser_; // the embedded browser (src/browser)
 	std::unique_ptr<EditorBridge> bridge_;
 
 	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)

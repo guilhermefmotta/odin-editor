@@ -1,9 +1,11 @@
 #include "app/editor_bridge.hpp"
+#include "core/brand.hpp"
 #include "remote/remote_routines.hpp"
 #include "team/team.hpp"
 #include "panels/claude_integration.hpp"
 
 #include "app/editor_app.hpp"
+#include "browser/browser.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
 #include "ci/ci_center.hpp"
@@ -96,7 +98,8 @@ Json remote_params(const remote::Target& target, const std::string& home, Json p
 bool remote_allowed(const std::string& method) {
 	static const char* const tools[] = { "ping", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place",
 		"set_status", "ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads",
-		"run_start", "run_stop", "run_restart", "remember", "save_clip" };
+		"run_start", "run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
+		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };
 	for (const char* t : tools)
 		if (method == t) return true;
 	return false;
@@ -161,7 +164,7 @@ void EditorBridge::init() {
 		});
 	}, error);
 	if (!ok) {
-		std::fprintf(stderr, "custom_editor: the MCP bridge is off (%s)\n", error.c_str());
+		std::fprintf(stderr, "odin-editor: the MCP bridge is off (%s)\n", error.c_str());
 		endpoint_.clear();
 		return;
 	}
@@ -193,11 +196,12 @@ void EditorBridge::shutdown() {
 
 std::vector<std::string> EditorBridge::claude_env(const std::string& session_key) const {
 	if (endpoint_.empty()) return {};
-	std::vector<std::string> env = { std::string(ipc::kEndpointEnv) + "=" + endpoint_ };
-	if (!session_key.empty()) env.push_back(std::string(ipc::kSessionEnv) + "=" + session_key);
+	std::vector<std::string> env;
+	brand::push_env(env, ipc::kEndpointName, endpoint_);
+	if (!session_key.empty()) brand::push_env(env, ipc::kSessionName, session_key);
 	// the plugin's hooks write where this editor reads (an editor with another config folder,
 	// a test, does not write into the user's log)
-	env.push_back("CUSTOM_EDITOR_EVENTS=" + files::generic(panels::events_log()));
+	brand::push_env(env, "EVENTS", files::generic(panels::events_log()));
 	return env;
 }
 
@@ -226,6 +230,11 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	if (method == "daemon_event") {
 		app_.routines().on_daemon_event(params["what"].as_string());
 		reply(Json::object({ { "result", Json::object() } }));
+		return;
+	}
+	// the embedded browser's tools (src/browser): they answer when the page did
+	if (method.starts_with("browser_")) {
+		app_.browser().tool(method, params, [reply = std::move(reply)](Json result) { reply(Json::object({ { "result", std::move(result) } })); });
 		return;
 	}
 	if (method == "ping") {

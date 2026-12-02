@@ -1,4 +1,4 @@
-// `custom_editor --mcp`: a Model Context Protocol server on stdin / stdout that
+// `odin-editor --mcp`: a Model Context Protocol server on stdin / stdout that
 // Claude Code starts (the editor's plugin declares it). It gives Claude tools to
 // work WITH the editor the user is looking at: what is open, open a file at a
 // range, show a diff, mark files for review, add a place, show a status, ask the

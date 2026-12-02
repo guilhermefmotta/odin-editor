@@ -1,10 +1,12 @@
 #include "app/editor_app.hpp"
+#include "browser/browser.hpp"
 
 #include "core/appearance.hpp"
 #include "workspace/file_tree_view.hpp"
 #include "claude/approvals.hpp"
 #include "inbox/inbox.hpp"
 #include "board/board.hpp"
+#include "board/background.hpp"
 #include <ctime>
 #include "routines/routine_center.hpp"
 #include "engine/acp_engine.hpp"
@@ -422,7 +424,9 @@ int EditorApp::run_automated(int frames) {
 				if (claude::AgentView* v = claude_->focus_view()) v->stop_task(std::string(command.substr(9)));
 			}
 			else if (command.starts_with("routine:")) routines_->run_now(std::string(command.substr(8))); // a routine run now (tests)
+			else if (command.starts_with("browser:")) browser_->test(std::string(command.substr(8))); // browser:open:URL, browser:session:URL, browser:hover:SEL, browser:pick:SEL, browser:device:mobile
 			else if (command.starts_with("signal:")) RoutineCenter::test_signal(std::string(command.substr(7))); // an event, as a source emits it (tests)
+			else if (command.starts_with("bg:")) background_->test(std::string(command.substr(3))); // the Background drawer: open, select:n, dump
 			else if (command.starts_with("board:")) board_->test(std::string(command.substr(6))); // the Agents Board: view:timeline, range:all, select:n, tab:files, csv:path, dump
 			else if (command.starts_with("inbox:")) inbox_->test_action({}, std::string(command.substr(6))); // the selected inbox item's action
 			else if (command.starts_with("inboxitem:")) { // inboxitem:kind|title|body (tests, screenshots)
@@ -570,10 +574,10 @@ int EditorApp::run(int argc, char** argv) {
 
 	RInitDesc desc{};
 	desc.backend = R_BACKEND_VULKAN;
-	desc.app_name = "custom_editor";
+	desc.app_name = "Odin";
 	Rerror_set_callback(on_raven_error);
 	if (!Rinit_ex(&desc)) {
-		environment::fatal("Custom Editor cannot start: no Vulkan driver was found.\n\n"
+		environment::fatal("Odin cannot start: no Vulkan driver was found.\n\n"
 #ifdef _WIN32
 			"Install or update the graphics driver (NVIDIA, AMD or Intel): Vulkan comes with it."
 #elif defined(__APPLE__)
@@ -614,7 +618,7 @@ int EditorApp::run(int argc, char** argv) {
 			files::write(Config::user_file(), toml_edit::set(std::move(text), "ui", "scale", toml_edit::number(kLowDpiScale)));
 		}
 	}
-	// the icon of the window (Linux taskbars; Windows takes the .exe's, macOS the bundle's)
+	// the icon of the window (Linux taskbars; the Dock outside a .app, patches/raven/0024; Windows takes the .exe's)
 	if (std::string png; assets::read(ui_dir_ / "app_icon.png", png)) {
 		int w = 0, h = 0;
 		if (uint8_t* rgba = Rimage_decode(png.data(), png.size(), &w, &h)) {
@@ -645,17 +649,20 @@ int EditorApp::run(int argc, char** argv) {
 	hub_ = std::make_unique<Hub>(*this);
 	inbox_ = std::make_unique<Inbox>(*this);
 	board_ = std::make_unique<Board>(*this);
+	background_ = std::make_unique<Background>(*this);
 	routines_ = std::make_unique<RoutineCenter>(*this);
 	session_ = std::make_unique<Session>(*this);
 	panels_ = std::make_unique<ExternalPanels>(*this);
 	toast_ = std::make_unique<Toast>(*this);
 	remote_ = std::make_unique<RemoteUi>(*this);
 	bridge_ = std::make_unique<EditorBridge>(*this);
+	browser_ = std::make_unique<browser::Browser>(*this);
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), session_.get(), panels_.get(), remote_.get() };
+		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), background_.get(), session_.get(), panels_.get(), remote_.get() };
 
+	modules_.push_back(browser_.get());
 	register_commands();
 	for (Module* module : modules_) {
 		profile::NamedScope init_time("startup.init ", typeid(*module).name());
@@ -683,7 +690,7 @@ int EditorApp::run(int argc, char** argv) {
 	if (claude::start_mode(args) == claude::StartMode::Project) {
 		for (const std::string& arg : args) {
 			if (arg.empty() || arg[0] == '-') continue;
-			if (remote::is_uri(arg)) remote_->open_folder(arg); // custom_editor ssh://host/path
+			if (remote::is_uri(arg)) remote_->open_folder(arg); // odin-editor ssh://host/path
 			else if (fs::is_directory(arg, error) || WorkspaceFile::is_workspace_file(arg)) workspace_->open_folder(arg);
 			else docs_->open(arg);
 		}

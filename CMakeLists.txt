@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(custom_editor LANGUAGES C CXX)
+project(odin LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,7 +17,7 @@ endif()
 
 # EDITOR_SERVER_ONLY: the remote server alone (scripts/package_remote_server.sh cross-builds it for
 # Linux hosts): no Raven, no libvterm, no libgit2, no editor
-option(EDITOR_SERVER_ONLY "Build only custom_editor_server (the remote development server)" OFF)
+option(EDITOR_SERVER_ONLY "Build only odin-server (the remote development server)" OFF)
 if(NOT EDITOR_SERVER_ONLY)
 # Raven as a subproject: the library only, none of its programs.
 set(RAVEN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -57,10 +57,10 @@ endif()
 file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
-# the slim remote server's own main (custom_editor_server, below)
+# the slim remote server's own main (odin-server, below)
 list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/(server_main|headless)\\.cpp$")
 
-# The version the remote server folder is named after (~/.custom-editor-server/<version>/) and the
+# The version the remote server folder is named after (~/.odin-server/<version>/) and the
 # handshake compares (docs/remote.md, "Versions")
 find_package(Git QUIET)
 set(EDITOR_VERSION "dev")
@@ -74,7 +74,7 @@ if(GIT_FOUND)
 endif()
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp PROPERTIES
 	COMPILE_DEFINITIONS "EDITOR_VERSION=\"${EDITOR_VERSION}\"")
-message(STATUS "Custom Editor version ${EDITOR_VERSION}")
+message(STATUS "Odin version ${EDITOR_VERSION}")
 
 if(NOT EDITOR_SERVER_ONLY)
 # ui/ compiled into the executable (src/core/assets.hpp): a release is one file
@@ -90,7 +90,8 @@ add_custom_command(OUTPUT ${EDITOR_EMBEDDED_UI}
 add_executable(editor ${EDITOR_SOURCES} ${EDITOR_EMBEDDED_UI})
 target_include_directories(editor PRIVATE src)
 target_link_libraries(editor PRIVATE raven::raven vterm editor_libgit2)
-set_target_properties(editor PROPERTIES OUTPUT_NAME custom_editor)
+# the program is odin-editor (odin-editor.exe): `odin` is the Odin language's compiler
+set_target_properties(editor PROPERTIES OUTPUT_NAME odin-editor)
 
 if(WIN32)
 	# a GUI program: no console window
@@ -104,12 +105,13 @@ if(WIN32)
 	# getenv, std::filesystem), per-monitor DPI, long paths
 	if(MINGW)
 		# windres embeds the manifest; one static executable (no libstdc++ / libgcc / winpthread DLLs)
-		target_sources(editor PRIVATE src/app/custom_editor_mingw.rc)
+		# windres also embeds the icon (assets/icon.ico) and the version information
+		target_sources(editor PRIVATE src/app/odin_editor_mingw.rc)
 		target_link_options(editor PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
 		# the libraries MSVC takes from #pragma comment(lib, ...)
 		target_link_libraries(editor PRIVATE ws2_32)
 	else()
-		target_sources(editor PRIVATE src/app/custom_editor.manifest src/app/custom_editor.rc)
+		target_sources(editor PRIVATE src/app/odin_editor.manifest src/app/odin_editor.rc)
 	endif()
 elseif(APPLE)
 	# core/power: the sleep assertion while a session works
@@ -134,11 +136,18 @@ else()
 endif()
 
 install(TARGETS editor RUNTIME DESTINATION .)
+# Linux: the menu entry and the icons (assets/linux, made from assets/branding/odin-app-light.svg)
+if(UNIX AND NOT APPLE)
+	install(FILES assets/linux/odin-editor.desktop DESTINATION share/applications)
+	foreach(size 16 24 32 48 64 128 256 512)
+		install(FILES assets/linux/hicolor/${size}x${size}/apps/odin-editor.png DESTINATION share/icons/hicolor/${size}x${size}/apps)
+	endforeach()
+endif()
 endif()
 
 # The remote server alone (docs/remote.md): the editor's pure sources without the interface, so it
-# runs on a headless machine (no X11, no Vulkan). Packaged as dist/remote/<os>-<arch>/custom_editor
-# by scripts/package_remote_server.sh; `custom_editor --remote-server` is the same server.
+# runs on a headless machine (no X11, no Vulkan). Packaged as dist/remote/<os>-<arch>/odin-server
+# by scripts/package_remote_server.sh; `odin-editor --remote-server` is the same server.
 set(EDITOR_REMOTE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/channel.cpp
@@ -178,7 +187,7 @@ function(editor_link_remote target)
 	endif()
 endfunction()
 # the routines' background service on a host (docs/remote.md, "Routines on the host"):
-# `custom_editor --daemon` of the slim server, without the faces of the teammates (EDITOR_HEADLESS)
+# `odin-server --daemon` of the slim server, without the faces of the teammates (EDITOR_HEADLESS)
 set(EDITOR_DAEMON_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/daemon/daemon_model.cpp
@@ -205,22 +214,22 @@ set(EDITOR_DAEMON_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/hub/hub_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/host_routines.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/headless.cpp)
-add_executable(custom_editor_server ${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server_main.cpp ${EDITOR_REMOTE_SOURCES} ${EDITOR_DAEMON_SOURCES})
-target_include_directories(custom_editor_server PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raven/include)
-target_compile_definitions(custom_editor_server PRIVATE EDITOR_HEADLESS=1)
+add_executable(odin-server ${CMAKE_CURRENT_SOURCE_DIR}/src/remote/server_main.cpp ${EDITOR_REMOTE_SOURCES} ${EDITOR_DAEMON_SOURCES})
+target_include_directories(odin-server PRIVATE src ${CMAKE_CURRENT_SOURCE_DIR}/third_party/raven/include)
+target_compile_definitions(odin-server PRIVATE EDITOR_HEADLESS=1)
 if(APPLE)
-	target_link_libraries(custom_editor_server PRIVATE "-framework IOKit")
+	target_link_libraries(odin-server PRIVATE "-framework IOKit")
 endif()
-editor_link_remote(custom_editor_server)
+editor_link_remote(odin-server)
 if(MSVC)
-	target_compile_options(custom_editor_server PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
+	target_compile_options(odin-server PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
 else()
-	target_compile_options(custom_editor_server PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+	target_compile_options(odin-server PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
 endif()
 if(UNIX AND NOT APPLE)
-	target_link_options(custom_editor_server PRIVATE -static-libstdc++ -static-libgcc)
+	target_link_options(odin-server PRIVATE -static-libstdc++ -static-libgcc)
 elseif(MINGW)
-	target_link_options(custom_editor_server PRIVATE -static -static-libgcc -static-libstdc++)
+	target_link_options(odin-server PRIVATE -static -static-libgcc -static-libstdc++)
 endif()
 
 # Tests: unit tests of the core (no GPU) and the paste stress test (needs a Vulkan driver).
