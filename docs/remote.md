@@ -41,8 +41,8 @@ it goes through a **Host** (below). `remote::is_uri()` / `remote::split()` / `re
 ```
  editor (your computer)                                  remote machine
  ┌──────────────────────────────┐   one child process   ┌─────────────────────────────────┐
- │ Explorer, Docs, Search, Term │   ssh -T host sh -c … │ ~/.custom-editor-server/<ver>/  │
- │        │                     │ ───── stdin ────────▶ │   custom_editor --remote-server │
+ │ Explorer, Docs, Search, Term │   ssh -T host sh -c … │ ~/.odin-server/<ver>/           │
+ │        │                     │ ───── stdin ────────▶ │   odin-server --remote-server   │
  │   Host (RemoteHost)          │ ◀──── stdout ──────── │   fs, watch, search, pty, exec  │
  │   Connection + Channel       │   frames (below)      │                                 │
  └──────────────────────────────┘                       └─────────────────────────────────┘
@@ -53,16 +53,16 @@ it goes through a **Host** (below). `remote::is_uri()` / `remote::split()` / `re
   stores no password and never prompts for one (BatchMode): a host that needs a password says so
   in the error, with the hint to use a key / `ssh-add`. ControlMaster is optional
   (`[remote] control_master = true`, its socket in `<config>/remote/`; not on Windows).
-- **The same executable** runs on the remote as `custom_editor --remote-server`: headless, no
+- **The same executable** runs on the remote as `odin-server --remote-server` (the editor's own `odin-editor --remote-server` is the same server): headless, no
   Raven, no Vulkan, no window system. A slim build of the same sources without the UI
-  (`custom_editor_server`, CMake target) is what packaging puts in `dist/remote/` because the
+  (`odin-server`, CMake target) is what packaging puts in `dist/remote/` because the
   full Linux editor links libX11, which a headless server may not have. Both accept
   `--remote-server` and speak the same protocol.
 - **WSL** runs the Linux binary inside the distribution: `wsl.exe -d <distro> -e sh -c '<bootstrap>'`
   (`-e` passes argv as is; equivalent to `--` without a second shell parse).
-- **Test transport.** `CUSTOM_EDITOR_REMOTE_TRANSPORT` replaces `ssh … host` by any command
+- **Test transport.** `ODIN_REMOTE_TRANSPORT` replaces `ssh … host` by any command
   prefix the bootstrap script is appended to as the last argument, e.g.
-  `CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c"`: the whole path
+  `ODIN_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c"`: the whole path
   (bootstrap, install, handshake, protocol) runs against a local "remote" with its own HOME.
 
 ### Bootstrap and install
@@ -70,7 +70,7 @@ it goes through a **Host** (below). `remote::is_uri()` / `remote::split()` / `re
 The bootstrap script (no single quotes in it, so it survives any remote login shell):
 
 ```sh
-d="$HOME/.custom-editor-server/<version>"; b="$d/custom_editor"
+d="$HOME/.odin-server/<version>"; b="$d/odin-server"
 if [ <force> = 1 ] || [ ! -x "$b" ]; then
   echo "#CUSTOM-EDITOR-NEED-INSTALL $(uname -s) $(uname -m)"
   read n || exit 3
@@ -79,7 +79,7 @@ fi
 exec "$b" --remote-server [--persist=<minutes>]
 ```
 
-(`$HOME/.custom-editor-server` is `[remote] server_dir`; `--persist` starts or joins the persistent
+(`$HOME/.odin-server` is `[remote] server_dir`; `--persist` starts or joins the persistent
 server: "Persistent terminals" below.)
 
 1. The editor reads the transport's stdout. Anything before a marker line is ignored (motd,
@@ -89,14 +89,14 @@ server: "Persistent terminals" below.)
    writes `<size>\n<bytes>` to the same stdin (one connection installs and starts). No binary:
    it writes `0\n` (the script exits) and the status shows the paths it looked in and the hint
    below. Lookup order:
-   1. `$CUSTOM_EDITOR_REMOTE_BINARIES/<os>-<arch>/custom_editor`
-   2. `<exe dir>/remote/<os>-<arch>/custom_editor` (a package), `<exe dir>/../Resources/remote/…` (macOS .app)
-   3. `<exe dir>/../dist/remote/<os>-<arch>/custom_editor` (a build tree)
+   1. `$ODIN_REMOTE_BINARIES/<os>-<arch>/odin-server`
+   2. `<exe dir>/remote/<os>-<arch>/odin-server` (a package), `<exe dir>/../Resources/remote/…` (macOS .app)
+   3. `<exe dir>/../dist/remote/<os>-<arch>/odin-server` (a build tree)
    4. the editor's own executable when `<os>-<arch>` is the local platform
 3. `#CUSTOM-EDITOR-REMOTE-SERVER <protocol>`: the server started; binary frames follow.
 
-Artifact layout for packaging: `dist/remote/<os>-<arch>/custom_editor` (built by
-`scripts/package_remote_server.sh`, which builds the slim `custom_editor_server` target for the
+Artifact layout for packaging: `dist/remote/<os>-<arch>/odin-server` (built by
+`scripts/package_remote_server.sh`, which builds the slim `odin-server` target for the
 machine it runs on; cross builds go through the platform's CI job).
 
 ### Versions
@@ -232,9 +232,9 @@ UI thread) sends those whose cwd / path is a `ssh://` / `wsl://` URI to the targ
   missing program is locally.
 - what `git rev-parse` and `git worktree list --porcelain` print as absolute paths comes back as
   URIs, so `rev-parse --show-toplevel` gives the editor's path of the repository.
-- `CUSTOM_EDITOR_IPC` / `CUSTOM_EDITOR_EVENTS` of the editor are dropped from a remote process's
+- `ODIN_IPC` / `ODIN_EVENTS` of the editor are dropped from a remote process's
   environment (they are this computer's): the server gives its own bridge.
-- The UI thread never waits: a blocking call made on it fails at once (`CUSTOM_EDITOR_REMOTE_TRACE=1`
+- The UI thread never waits: a blocking call made on it fails at once (`ODIN_REMOTE_TRACE=1`
   prints them).
 - `files::generic()` writes a URI one way (`ssh://`), `files::same_path` compares remote paths by
   that spelling, `files::remote_base / remote_canonical` take them apart without the remote module.
@@ -244,12 +244,12 @@ UI thread) sends those whose cwd / path is a `ssh://` / `wsl://` URI to the targ
 Claude Code on the remote starts the editor's MCP server there: `<server exe> --mcp` (the slim
 server has the mode too), given to each session by `--mcp-config` (or by the remote plugin's
 `.mcp.json`, below). That MCP server speaks the local IPC protocol (src/core/ipc) to
-`CUSTOM_EDITOR_IPC`, which the remote server sets for everything it starts to its own endpoint
+`ODIN_IPC`, which the remote server sets for everything it starts to its own endpoint
 (`<config>/ipc/<pid>.sock` there). The server forwards each request as `ipc/call`; RemoteHost
 hands it to the handler EditorBridge registers (`remote::set_ipc_handler`), which maps the paths
 of the call (`cwd`, `path`, `place`, `files[].path`, `~/`) to the target's URIs and runs the tool
 on the UI thread; the answer goes back as `ipc/reply`. Only the MCP tools are allowed from a
-remote (not the local daemon's inbox / routine methods). `CUSTOM_EDITOR_SESSION` (the session's key)
+remote (not the local daemon's inbox / routine methods). `ODIN_SESSION` (the session's key)
 travels in the spawned process's environment, so `ask_user`, `request_approval`, `mark_for_review`…
 land on the right chat.
 
@@ -327,13 +327,13 @@ Files, the file watcher, the terminal (`RemotePty` adapts a spawned pty process 
 ### Done
 
 - **Protocol and server.** `src/remote/protocol` (frames), `channel` (client: ids, progress,
-  streams, cancel), `server` (`custom_editor --remote-server`, also the slim
-  `custom_editor_server` target, ~0.7 MB, no Raven), `fs_ops`, `tree_watcher` (inotify / FSEvents /
+  streams, cancel), `server` (`odin-server --remote-server`, also the slim
+  `odin-server` target, ~0.7 MB, no Raven), `fs_ops`, `tree_watcher` (inotify / FSEvents /
   ReadDirectoryChangesW), the index scan and text search of the editor run on the server.
 - **Connection.** `src/remote/connection`: ssh -T (BatchMode, keep-alives, optional ControlMaster
   with `[remote] control_master = true`), `wsl.exe -d <distro> -e sh -c`, or
-  `CUSTOM_EDITOR_REMOTE_TRANSPORT`; bootstrap installing the binary over the same stdin
-  (`~/.custom-editor-server/<version>/custom_editor`), handshake, forced reinstall on a version
+  `ODIN_REMOTE_TRANSPORT`; bootstrap installing the binary over the same stdin
+  (`~/.odin-server/<version>/odin-server`), handshake, forced reinstall on a version
   mismatch (and *Remote: Reinstall the Server* for development builds that keep a version name),
   reconnect with backoff (1 s … 30 s, 8 tries), clear errors (auth, host key, DNS, no binary with
   the paths looked in, timeouts).
@@ -342,7 +342,7 @@ Files, the file watcher, the terminal (`RemotePty` adapts a spawned pty process 
 - **UI.** Target selector in the header with its state dot and menu, *Connect to Host…* (palette
   and menu), *Open Remote Folder…* (browses over `fs/list`), *Disconnect*, *Reconnect*, *Connection
   Details*; state in the status bar and toasts; recents in `<config>/remote-hosts.json`;
-  `custom_editor ssh://host/path` opens a remote folder; a remote workspace in the session
+  `odin-editor ssh://host/path` opens a remote folder; a remote workspace in the session
   reconnects on restore.
 - **Remote workspace.** Explorer (index streamed by the server, cached locally like a local one),
   quick switcher, open / edit / save (atomic, conditional: a file changed on the remote asks
@@ -366,16 +366,16 @@ Files, the file watcher, the terminal (`RemotePty` adapts a spawned pty process 
   processes ended), version mismatch → reinstall → error, missing binary, broken / silent transport.
 - **UI runs** with `EDITOR_RUN` (`remote:connect:<host>`, `remote:open:<uri>`, `remote:picker:<path>`,
   `remote:sheet:<text>`, `remote:menu`, `remote:drop`, `remote:state`, `pause:<ms>`) and
-  `CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c"`; screenshots in
+  `ODIN_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c"`; screenshots in
   `docs/images/remote-*-{light,dark}.png`.
 
 ### How to try it without a remote
 
 ```sh
 mkdir -p /tmp/rmt/home /tmp/rmt/remote-home/acme
-env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt/home XDG_CONFIG_HOME=/tmp/rmt/home/.config \
-  CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c" \
-  build/custom_editor ssh://acme-dev/tmp/rmt/remote-home/acme
+env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt/home XDG_CONFIG_HOME=/tmp/rmt/home/.config \
+  ODIN_REMOTE_TRANSPORT="env HOME=/tmp/rmt/remote-home sh -c" \
+  build/odin-editor ssh://acme-dev/tmp/rmt/remote-home/acme
 ```
 
 ### Limitations
@@ -388,7 +388,7 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt/home XDG_CONFIG_
 - `fs/watch` skips the index's skipped folders (`.git`, `node_modules`…): git's own changes are
   phase 2's.
 - Terminals end on a reconnect ("[connection lost]"); they are not resumed.
-- Packaging builds `dist/remote/<os>-<arch>/custom_editor` for the machine it runs on only; the
+- Packaging builds `dist/remote/<os>-<arch>/odin-server` for the machine it runs on only; the
   release CI must run `scripts/package_remote_server.sh` per platform.
 - The server version is `git describe` at configure time: two development builds with the same
   name do not reinstall by themselves (*Remote: Reinstall the Server*).
@@ -407,7 +407,7 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt/home XDG_CONFIG_
 - Enable a module on remote workspaces by taking its prefix out of `kGatedPrefixes` in
   `src/remote/remote_ui.cpp` once its code paths use the Host; keep `is_remote_cwd()` guards.
 - Claude sessions on a remote: the `claude` CLI must exist on the remote (`host->exec({"sh","-lc",
-  "command -v claude"})`); its MCP server (`custom_editor --mcp`, the full editor binary; the slim server does
+  "command -v claude"})`); its MCP server (`odin-editor --mcp`, the full editor binary; the slim server does
   not have it yet) needs the editor bridge forwarded over the connection (a new protocol stream).
 - Paths in the UI stay `ssh://host/abs/path`; `remote::split / join / canonical` convert, and
   `WorkspaceRoots` keeps remote roots in that spelling.
@@ -435,13 +435,13 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt/home XDG_CONFIG_
   there; the team file goes inline (`--agents <json>`); permissions, approval rules, inbox, stall
   detection work as they do locally (the same events). Images pasted or dropped travel inline in
   the stream (base64, as locally); other local files dropped on a remote session are uploaded to
-  `/tmp/custom-editor-uploads/<session>/` there and mentioned by that path.
+  `/tmp/odin-uploads/<session>/` there and mentioned by that path.
 - **ACP engines** (Kiro…) spawn on the remote the same way; their MCP server is the remote server's
   `--mcp`; `fs/read_text_file` from the client is off there (the agent reads its files itself).
 - **The plugin on the remote.** `claude plugin marketplace add / install / update` run by the
   remote's own claude into the remote's `~/.claude` (the local one is never touched), from
-  `<remote home>/.custom-editor-server/claude-plugin` written through the server: hooks (logging to
-  `.custom-editor-server/claude-events.jsonl` there), teammates, skills, `.mcp.json` with the
+  `<remote home>/.odin-server/claude-plugin` written through the server: hooks (logging to
+  `.odin-server/claude-events.jsonl` there), teammates, skills, `.mcp.json` with the
   server's `--mcp` (sessions then get no `--mcp-config`). Offered once per host on its first
   connection (only where `claude` runs), updated quietly once per plugin version / team change, as
   locally; *Claude: Install Integration on the Remote Host* in the palette. State per host:
@@ -473,9 +473,9 @@ cp tests/fakes/fake_claude.py /tmp/rmt2/remote-bin/claude; cp tests/fakes/fake_g
 chmod +x /tmp/rmt2/remote-bin/*; echo 'export PATH=/tmp/rmt2/remote-bin:$PATH' > /tmp/rmt2/remote-home/.profile
 # a repository in /tmp/rmt2/remote-home/acme (origin git@gitlab.example.com:acme/acme.git) and
 # remote-home/.config/glab-cli/config.yml naming gitlab.example.com, then:
-env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt2/home XDG_CONFIG_HOME=/tmp/rmt2/home/.config \
-  CUSTOM_EDITOR_REMOTE_TRANSPORT="env HOME=/tmp/rmt2/remote-home sh -c" \
-  build/custom_editor ssh://acme-dev/private/tmp/rmt2/remote-home/acme
+env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt2/home XDG_CONFIG_HOME=/tmp/rmt2/home/.config \
+  ODIN_REMOTE_TRANSPORT="env HOME=/tmp/rmt2/remote-home sh -c" \
+  build/odin-editor ssh://acme-dev/private/tmp/rmt2/remote-home/acme
 ```
 
 (`/private/tmp` on macOS: the fake reports its folder as the system resolves it, as Claude Code does.)
@@ -489,7 +489,7 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt2/home XDG_CONFIG
 - A remote session's teammate notes are this computer's files (the team JSON goes inline, the
   notes it names are not uploaded); Kiro's per-teammate agents are not published on the remote.
 - Git calls that the UI made synchronously on local paths were moved off the UI thread where
-  needed; any left (none seen with `CUSTOM_EDITOR_REMOTE_TRACE=1` in Git Studio, the changes
+  needed; any left (none seen with `ODIN_REMOTE_TRACE=1` in Git Studio, the changes
   drawer, a session, Pipelines) fail instead of blocking.
 - One remote target per window: resuming a session of another host switches the window to it.
 - The session switcher lists the editor's own remote sessions, not every transcript of the remote's
@@ -503,7 +503,7 @@ env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt2/home XDG_CONFIG
   their `file://` URIs mapped both ways (host path ↔ `ssh://` URI) in lsp_client; the server's
   `proc/spawn` with `stderr: true` uses `Process::spawn` (no process group: add `spawn_tree` with
   stderr for servers that start children).
-- **Run / Builds / debugger**: run targets read `.custom_editor/launch.toml` and `editor.toml` on
+- **Run / Builds / debugger**: run targets read `.odin/launch.toml` (or `.custom_editor/launch.toml`) and `editor.toml` on
   the UI thread today (refused on a remote): read them on a worker / through the Host; ports and
   URLs they print need forwarding.
 - **Docker**: `docker` through the routing works like glab (login shell PATH); the containers
@@ -606,7 +606,7 @@ here by the server itself).
   `forwardPorts` to RemotePorts::forward on connect); the slim server binary for linux-<arch>
   installed through the same stdin.
 - **A server that outlives its transport** (terminal resume, routines / the daemon on the host):
-  `--remote-server --daemon` listening on `~/.custom-editor-server/<ver>/sock`, the bootstrap
+  `--remote-server --daemon` listening on `~/.odin-server/<ver>/sock`, the bootstrap
   connecting to it (`socat`-free: the server binary itself as the stdio↔socket relay), stream ids
   and credit windows kept across attaches, `proc/attach {stream, since}` replaying a scrollback
   ring. Routines and the background service could then run there.
@@ -620,7 +620,7 @@ here by the server itself).
 
 ## Persistent terminals (phase 4)
 
-The bootstrap runs `custom_editor --remote-server --persist=<N>` (`[remote] keep_terminals_minutes`,
+The bootstrap runs `odin-server --remote-server --persist=<N>` (`[remote] keep_terminals_minutes`,
 30 by default; 0 is the old one-process server). That process is a relay: it connects to the
 user's **persistent server** on the host (`--remote-server --mux=<socket> --persist=N`), starting it
 detached (double fork, `setsid`) when none answers, and copies its stdin / stdout to it. The
@@ -670,7 +670,7 @@ Not on Windows hosts (no Unix socket server there): the relay falls back to the 
   (`… on <host>`). Its transport is `docker exec -i [-u remoteUser] [-e remoteEnv] <container> sh -c
   '<bootstrap>'` (through `ssh … -- host "<that command>"` for a host's docker): the server binary
   (linux-<arch>) is installed through the exec's stdin as over ssh, into the container user's
-  `~/.custom-editor-server/`. `forwardPorts` are forwarded once connected. What the target needs
+  `~/.odin-server/`. `forwardPorts` are forwarded once connected. What the target needs
   is kept in `<config>/remote/containers/<name>.json`.
 - **Commands of the window**: *Reopen in Container* (also offered once when a folder with a
   configuration opens), *Open Folder in Container…* (a system dialog here; the remote picker on an
@@ -680,11 +680,11 @@ Not on Windows hosts (no Unix socket server there): the relay falls back to the 
 
 ## Routines on the host (phase 4)
 
-The slim server has the routines service (`custom_editor --daemon`, built with `EDITOR_HEADLESS`:
+The slim server has the routines service (`odin-editor --daemon`, built with `EDITOR_HEADLESS`:
 no teammate faces, no glab / gh polling of its own). *Remote: Run Routines on This Host* (per host,
 `<config>/remote/routines/<host>.json`) tells it the workspace's folders (`daemon/projects`: their
 `.claude/editor-routines.toml`) and starts it detached on the host (`daemon/start`,
-`CUSTOM_EDITOR_NO_NOTIFY=1`): routines go on with the laptop off. The editor drives it over the
+`ODIN_NO_NOTIFY=1`): routines go on with the laptop off. The editor drives it over the
 connection (`daemon/call`: state, run now, pause / resume, reload, answers; *Remote: Routines on
 This Host: Status*, *Pause / Resume*, *Run a Routine on This Host Now…*, *Edit This Folder's
 Routines*) and forwards the signals only it sees (pipelines it watches, failed builds, saves). What
@@ -701,10 +701,10 @@ say where the routines run instead.
 ## Windows and targets (phase 4)
 
 One window is one process with one target. *New Window* (Mod+Shift+N), *New Window with Target…*
-(the connect sheet; the chosen host opens in a new process: `custom_editor --target=<key>`), *Open
+(the connect sheet; the chosen host opens in a new process: `odin-editor --target=<key>`), *Open
 Recent…* (Mod+Alt+R: the recent folders of every target with its badge — SSH, WSL, Container,
 Local; Enter here, Mod+Enter in a new window). The window title names the target
-(`main.go [SSH: acme-dev] - Custom Editor`). The session file keeps each window's folder URI,
+(`main.go [SSH: acme-dev] - Odin`). The session file keeps each window's folder URI,
 hence its target.
 
 ## Latency, settings (phase 4)
@@ -726,7 +726,7 @@ hence its target.
 
 `scripts/package_remote_server.sh [native|linux-x86_64|linux-arm64|all] [--out DIR]` builds the slim
 server (`-DEDITOR_SERVER_ONLY=ON`: no Raven, libvterm, libgit2 or editor target) into
-`dist/remote/<os>-<arch>/custom_editor`:
+`dist/remote/<os>-<arch>/odin-server`:
 
 - `native`: this machine's platform;
 - Linux from any machine with **zig** (`zig c++ -target <arch>-linux-gnu.2.17`, wrappers given to
@@ -734,7 +734,7 @@ server (`-DEDITOR_SERVER_ONLY=ON`: no Raven, libvterm, libgit2 or editor target)
   arm64 on x86), else the script prints the manual steps: run `scripts/package_remote_server.sh
   native` on a machine (or container) of that platform and copy its `dist/remote/<platform>/`.
 
-The editor looks for them (in order) in `$CUSTOM_EDITOR_REMOTE_BINARIES/<platform>/`,
+The editor looks for them (in order) in `$ODIN_REMOTE_BINARIES/<platform>/`,
 `<exe dir>/remote/<platform>/`, `<exe dir>/../Resources/remote/<platform>/` (macOS .app),
 `<exe dir>/../dist/remote/<platform>/` (a build tree), then its own executable for its own platform.
 Release packages should ship `remote/linux-x86_64/` and `remote/linux-arm64/` beside the editor.
@@ -777,7 +777,7 @@ Release packages should ship `remote/linux-x86_64/` and `remote/linux-arm64/` be
 
 ### How to try it without a remote
 
-As in phase 1 (`CUSTOM_EDITOR_REMOTE_TRANSPORT`); terminals are kept by default, and a killed
+As in phase 1 (`ODIN_REMOTE_TRANSPORT`); terminals are kept by default, and a killed
 transport shows the banner and the reattach. For Dev Containers, the fake docker on PATH (it keeps
 its containers as folders):
 
@@ -786,8 +786,8 @@ mkdir -p /tmp/rmt4/bin /tmp/rmt4/docker /tmp/rmt4/acme/.devcontainer
 cp tests/fakes/fake_docker.py /tmp/rmt4/bin/docker && chmod +x /tmp/rmt4/bin/docker
 printf '{ "image": "acme/dev", "workspaceFolder": "${localWorkspaceFolder}", "remoteUser": "alice", }\n' \
   > /tmp/rmt4/acme/.devcontainer/devcontainer.json
-env -u CUSTOM_EDITOR_IPC -u CUSTOM_EDITOR_SESSION HOME=/tmp/rmt4/home XDG_CONFIG_HOME=/tmp/rmt4/home/.config \
-  PATH=/tmp/rmt4/bin:$PATH FAKE_DOCKER_ROOT=/tmp/rmt4/docker build/custom_editor /tmp/rmt4/acme
+env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt4/home XDG_CONFIG_HOME=/tmp/rmt4/home/.config \
+  PATH=/tmp/rmt4/bin:$PATH FAKE_DOCKER_ROOT=/tmp/rmt4/docker build/odin-editor /tmp/rmt4/acme
 # then "Dev Containers: Reopen in Container"
 ```
 

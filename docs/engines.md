@@ -121,7 +121,7 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
 | ACP | What the editor makes of it |
 |---|---|
 | `initialize` | protocol 1; `clientCapabilities.fs` only with `client_fs = true` (writes refused outside the session's folder); no terminals |
-| `session/new` | `cwd`, `mcpServers` = the editor's own (`custom_editor --mcp` with the session's IPC env); Kiro: `_meta.kiro.modeId` (the published teammate) |
+| `session/new` | `cwd`, `mcpServers` = the editor's own (`odin-editor --mcp` with the session's IPC env); Kiro: `_meta.kiro.modeId` (the published teammate) |
 | `session/resume`, `session/load` | reopening a session (load's replay is not shown again: the transcript has it); neither: a new agent session, the editor keeps its id |
 | `session/prompt` | a turn (text, images when `promptCapabilities.image`); its response ends the turn (a `result` line) |
 | `agent_message_chunk`, `agent_thought_chunk` | stream-json deltas, then one `assistant` message |
@@ -142,4 +142,4 @@ Not mapped (yet): ACP subagent sessions and terminals.
 Kiro's own files (`engine/kiro_model.*`, read only): agents (`~/.kiro/agents`, `.kiro/agents`, as
 the team's roster when Kiro is the default engine; with Codex, Gemini or OpenCode as the default the team stays Claude Code's agents), MCP servers (`settings/mcp.json`, in
 Connectors), steering, specs (the hub's Kiro tab). "Kiro: Publish the Team as Kiro Agents" writes
-`~/.kiro/agents/custom-editor-<id>.json` (only those).
+`~/.kiro/agents/odin-<id>.json` (only those; the `custom-editor-<id>.json` files of before the rename are removed when the team is published again).

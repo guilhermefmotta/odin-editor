@@ -5,7 +5,7 @@ Running, keys, configuration, external panels, architecture and tests. `Mod` is 
 ## Run
 
 ```
-custom_editor [folder] [files...]
+odin-editor [folder] [files...]
 ```
 
 Without arguments the editor starts on its session picker: start a new Claude session (pick a
@@ -14,7 +14,7 @@ workspace; files open as tabs. Folders and files can also be dropped on the wind
 
 ### Remote folders
 
-`custom_editor ssh://host/abs/path` (or the header's target selector, *Connect to Host…*, *Open
+`odin-editor ssh://host/abs/path` (or the header's target selector, *Connect to Host…*, *Open
 Remote Folder…*) opens a folder of another machine over SSH (or WSL on Windows): a small server is
 installed there on first use and the explorer, editor, search and terminal work on it. See
 [remote development](remote.md).
@@ -94,8 +94,8 @@ comments and order. Layers: built-in defaults, then the user's file, then
 
 | Platform | User file |
 |---|---|
-| macOS, Linux | `~/.config/custom_editor/editor.toml` (`$XDG_CONFIG_HOME` when set) |
-| Windows | `editor.toml` beside `custom_editor.exe` when it can be written there, else `%APPDATA%\custom_editor\editor.toml` |
+| macOS, Linux | `~/.config/odin/editor.toml` (`$XDG_CONFIG_HOME` when set) |
+| Windows | `editor.toml` beside `odin-editor.exe` when it can be written there, else `%APPDATA%\odin\editor.toml` |
 
 ```toml
 theme = "System"          # follow the system appearance, or one theme (picked in Settings)
@@ -145,6 +145,32 @@ languages = ["c", "cpp"]
 ```
 
 The editor's own data (sessions, teammates, workspace state, logs) lives in the same folder.
+
+## Renamed from Custom Editor
+
+The editor was called Custom Editor (program `custom_editor`). What changed, and what still works:
+
+| | Now | Before (still honoured) |
+|---|---|---|
+| Program | `odin-editor` (`odin-editor.exe`); remote server `odin-server` | `custom_editor`, `custom_editor_server` |
+| Settings folder | `<config>/odin` | `<config>/custom_editor`: copied once (below) |
+| Environment | `ODIN_IPC`, `ODIN_SESSION`, `ODIN_EVENTS`, `ODIN_NO_NOTIFY`, `ODIN_CLAUDE_CMD`, `ODIN_REMOTE_TRANSPORT`, ... | `CUSTOM_EDITOR_*`: read when the `ODIN_*` one is not set; the editor sets both for what it starts |
+| Claude Code plugin | `odin@odin` (MCP server `odin`, agents `odin:<id>`) | `custom-editor-events@custom-editor`: uninstalled by the next install / quiet update |
+| Kiro agents | `~/.kiro/agents/odin-<id>.json` | `custom-editor-<id>.json`: still used until the team is published again, which removes them |
+| Background service | LaunchAgent `com.odin-editor.daemon`, task "Odin routines", unit `odin-routines.service` | the old one is replaced at the next start |
+| Notification links | `odin://inbox/<id>` | `customeditor://inbox/<id>` |
+| Remote server folder | `~/.odin-server/<version>/` | `~/.custom-editor-server` is left alone (delete it when no older editor connects) |
+| Launch configurations | `<workspace>/.odin/launch.toml` | `<workspace>/.custom_editor/launch.toml` |
+
+**The settings folder.** The first time Odin starts and `<config>/odin` does not exist while
+`<config>/custom_editor` does, everything in it is copied (sessions, routines, keybindings, approval
+rules, inbox, teammates and their notes, the board's index, remote hosts, browser profile...),
+except what belongs to a running editor or is made again: `logs/`, `lsp-logs/`, `ipc/`, `cache/`,
+`backup-*`, the generated `claude-plugin/` and the daemon's logs. Paths into the old folder inside
+the copied `.json` / `.toml` / `.txt` / `.md` files are rewritten. The copy goes to a temporary
+folder first and is renamed at the end, so an interrupted copy starts over next time. The old
+folder is never changed or deleted: it gets a `README-MOVED-TO-ODIN.txt` note and stays as a
+backup. Once `<config>/odin` exists nothing is copied again.
 
 ## External panels
 
@@ -230,5 +256,5 @@ drives it with commands, typing and keys. `EDITOR_PROFILE=1` prints timings.
 
 `.github/workflows/build.yml` builds Windows (MSVC x64), macOS (arm64 `.app` with MoltenVK)
 and Linux (GCC 13) and runs the tests; `.github/workflows/windows.yml` builds the single
-`custom_editor.exe`. A `v*` tag publishes the packages as a release. The workflows do not run at the moment (an account billing limit, see [#28](https://github.com/guilhermefmotta/custom-editor/issues/28)).
+`odin-editor.exe`. A `v*` tag publishes the packages as a release. The workflows do not run at the moment (an account billing limit, see [#28](https://github.com/guilhermefmotta/custom-editor/issues/28)).
 

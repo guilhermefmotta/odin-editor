@@ -123,6 +123,49 @@ You are Gito. Your only job is to commit and push finished work...
 Teammates remember: each has a notes file it updates with the `remember` tool, read back in
 its next session.
 
+## Session names
+
+Sessions are named after what they are about, never after the folder they run in. The name is
+the same everywhere: the session tab and its header, AI SESSIONS and the CLAUDE list, the session
+switcher (Mod+Shift+R), the Agents Board, the inbox, toasts and desktop notifications.
+
+| Light | Dark |
+|---|---|
+| ![Session names, light](images/session-names-light.png) | ![Session names, dark](images/session-names-dark.png) |
+| ![Inline rename, light](images/session-rename-light.png) | ![Inline rename, dark](images/session-rename-dark.png) |
+
+Where a name comes from, first match wins:
+
+1. **The name you gave it.** Double-click it (or F2) in AI SESSIONS / CLAUDE, click the title in
+   the session header, right click a row or the session's tab → *Rename…*, or *Session: Rename...*
+   in the palette. The field opens in place: Enter keeps it, Esc cancels, a click elsewhere keeps
+   it; an empty name goes back to the automatic one (*Use Automatic Title* in the menu too).
+2. **The engine's own title.** Claude Code names a session itself after its first exchange (an
+   `ai-title` line in its transcript; a `custom-title` line for a name given with `/rename`). The
+   editor reads them from the head and tail of the transcript (the session index keeps them) and,
+   once after the first turn, asks the running CLI with the `generate_session_title` control
+   request (`persist: true`: it answers with the title it already made, so normally no extra model
+   call; nothing waits for it). An ACP agent's `session_info_update` title is used the same way.
+3. **A title from the first prompt**, made locally: mentions (`@path`), attachments, code blocks,
+   tags, links and Markdown dropped, a polite opening ("please", "por favor") skipped, the first
+   sentence, at most 8 words, sentence case (accents included).
+
+*Generate Title* (row / tab menu, *Session: Generate Title*) drops your name and asks Claude Code
+for a fresh title (`generate_session_title`, `persist: false`: one small tool-free model call, only
+when you ask); a session not running gets the title from its first prompt.
+
+The line under a name is **project · branch · state or time** (the branch read from the folder's
+`.git`), with the remote host badge as before.
+
+**Where names are kept.** In the editor's `sessions.tsv` (a `names` line after the session's: your
+name, the engine's, the first prompt), so they survive restarts; a session found only in Claude
+Code's history is kept there once you name it. When the session's Claude Code process runs, a name
+you give is also sent with the CLI's own `rename_session` control request (or as soon as it runs
+next), so Claude Code writes its `custom-title` and `claude --resume` shows the same name. The
+editor never edits transcript files. Clearing a name is editor-side only (Claude Code takes no
+empty name): its last name stays in the transcript but the editor no longer shows it. ACP engines
+keep no names: their names are editor-side only.
+
 ## Agents Board
 
 `Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & AGENTS in the sidebar) opens a large sheet with
@@ -176,11 +219,43 @@ part follows the sessions' activity signal (coalesced); the elapsed times tick o
 while the sheet is open and something runs; nothing polls when it is closed. The lists are
 virtualized. Remote hosts' and ACP engines' sessions show live; their history is not indexed.
 
+### Background (`⚙ N running`)
+
+What Claude runs on the side is always in sight: the status bar's **⚙ N running** (hidden when
+nothing runs; amber when one of them waits for you) counts, across every open session of every
+workspace: background shells (`Bash` with `run_in_background`), background agents and teammates
+(`Agent` with `run_in_background`), anything Claude Code reports with `task_started` /
+`task_progress` / `task_updated` / `task_notification` / `background_tasks_changed` (Monitor and
+watch tasks too), cloud sessions the CLI reports (`cloud_session_status` / `cloud_session_delta`,
+read-only), and, as secondary groups, Claude's builds and tests, pipelines watched, Run targets,
+routine runs (in the editor or its background service) and sessions paused by a usage limit until
+they resume.
+
+A click (or `Mod+Alt+G`) opens the **Background** drawer, grouped by session (its title, project
+and host / engine badge): each row its kind, description or command, teammate, elapsed time, last
+output line (a shell's output file, followed; an agent's current step from `task_progress`, its
+tokens and tool calls) and state (running, waiting for permission, stalled, paused until HH:MM).
+What ended in the last 10 minutes stays with how it ended (✓ done / ✕ failed / ■ stopped, its exit
+code). **Log** shows its output below (Follow keeps the newest line in view; **Open log** opens the
+whole file), **Open** shows the session at the call that started it, **Stop** uses the existing
+paths (Claude Code's `stop_task`; an agent asks first), ⧉ copies its id. **Agents Board ›** has the
+history.
+
+A background task that finishes or fails while its session is not in front says so: a toast with
+the teammate's face and, when the editor is not in front, a desktop notification
+(`ODIN_NO_NOTIFY` turns them off). Nothing polls: the sessions' activity, CI's watches,
+Run's states and the routines' runs say when to look again; the elapsed times and the followed
+output move once a second only while the drawer is open.
+
+![Background drawer, light](images/background-light.png)
+![Background drawer, dark](images/background-dark.png)
+![The status bar's ⚙ 6 running](images/background-status-light.png)
+
 ## Routines in the background
 
 Routines (`Routines...` in the command palette) are teammates that run by themselves: on a
 schedule, a failed pipeline, a merge request comment, a container that stopped. They run in a
-background service, `custom_editor --daemon`, so they **keep working after the editor is closed**.
+background service, `odin-editor --daemon`, so they **keep working after the editor is closed**.
 
 - When the editor starts, or a routine is turned on, and no service runs, the editor starts one as
   a detached process: it is not the editor's child, not in its process group or job, and does not
@@ -190,7 +265,7 @@ background service, `custom_editor --daemon`, so they **keep working after the e
   stops by itself; turning a routine on starts it again.
 - Results, drafts and approval requests go to the inbox, with a desktop notification whose click
   opens the editor on them.
-- `<config>/logs/daemon.log` is its log; `custom_editor --daemon-status` / `--daemon-stop` from a
+- `<config>/logs/daemon.log` is its log; `odin-editor --daemon-status` / `--daemon-stop` from a
   terminal.
 
 | Command | What it does |
@@ -214,7 +289,7 @@ started by the editor ends with the session; "Start at Login" brings it back at 
 ## Claude Code integration
 
 **Sessions.** The editor runs `claude -p` in stream-json mode for each session tab (the
-`claude` on your PATH; `CUSTOM_EDITOR_CLAUDE_CMD` overrides it), with your own settings,
+`claude` on your PATH; `ODIN_CLAUDE_CMD` overrides it), with your own settings,
 `CLAUDE.md`, permissions and plugins. Sessions started elsewhere can be resumed in the editor
 and the other way round.
 
@@ -231,11 +306,11 @@ footer counts them ("🧩 2 skills").
 
 **The editor's plugin.** "Claude: Install Integration" (offered once when `claude` is on
 PATH) writes a local marketplace in `<config>/claude-plugin/` and runs
-`claude plugin marketplace add` / `claude plugin install custom-editor-events@custom-editor`;
+`claude plugin marketplace add` / `claude plugin install odin@odin`; the plugin of before the rename (`custom-editor-events@custom-editor`) is uninstalled the same way;
 "Uninstall Integration" removes both. **The editor never edits `~/.claude/settings.json`.**
 The plugin brings:
 
-- **An MCP server** (`custom_editor --mcp`, the same executable without a window) that gives
+- **An MCP server** (`odin-editor --mcp`, the same executable without a window) that gives
   Claude the editor:
 
   | Tool | What it does |
@@ -254,7 +329,7 @@ The plugin brings:
   with sessions that ended or wait for you, and tell Claude at session start that the editor
   is attached.
 - **Maestro and the editor's teammates as agents**, so they also exist in a terminal `claude`
-  (as `custom-editor-events:maestro`…).
+  (as `odin:maestro`…).
 
 Desktop notifications say which teammate finished or needs you (with its mascot on Windows
 and Linux).
@@ -288,8 +363,74 @@ gave up retrying), the editor pauses it and goes on by itself once the limit res
 - **Routines** run by the background service are resumed the same way (their session, after the
   reset; "paused until 20:40" as the routine's last result). Kiro and ACP agents are read from
   the words of their errors.
-- Tests: `CUSTOM_EDITOR_LIMIT_RESUME_SECONDS=N` resumes N seconds after the limit;
+- Tests: `ODIN_LIMIT_RESUME_SECONDS=N` resumes N seconds after the limit;
   `tests/fakes/fake_claude_limit.py` is a `claude` that hits one.
+
+## Browser
+
+An embedded browser for the app you are building, tied to your Claude sessions. It drives a
+**Chromium-based browser installed on the computer** (Google Chrome, Microsoft Edge, Chromium or
+Brave: the macOS app bundles, Windows' Program Files and registry *App Paths*, Linux's `PATH`; a
+path of your own in `<config>/browser.json` → `"chrome"`, or `ODIN_CHROME`) through the
+**Chrome DevTools Protocol**, headless, with **its own profile** (`<config>/browser-profile`,
+never your browser's). The editor draws the page itself (no native child window): the page's
+screencast frames go into a texture of the tab; the mouse, the wheel and the keys go back as
+input events. Nothing is downloaded: without a browser the tab says so and links to Chrome's
+download page.
+
+- **Open it**: *Browser: Open…* (a tab, the URL field takes the keyboard, history completion),
+  *Browser: Open Browser for This Session* (the tab belongs to the Claude session in front), a
+  link of the chat (setting below), or the toast a **Run target** shows when it prints its
+  address (`Local: http://localhost:4200/`, Vite, Next, Spring's `Tomcat started on port 8080`).
+  On a **remote workspace** `localhost:PORT` is the remote's: the editor forwards the port
+  (remote/port_forward) and opens the local end.
+- **Toolbar**: back / forward / reload (Shift: without the cache), the URL, *⌖ Pick*, the errors
+  badge, the device (*Desktop* fits the tab, *Tablet* 820×1180, *Mobile* 390×844), zoom, the
+  session chip, *↗* (the system browser) and *⋯* (link / unlink the session, the settings).
+  Keys in the page: `Mod+Shift+C` pick, `Mod+R` reload, `Mod+L` URL, `Mod+[` / `Mod+]` history,
+  `Mod+=` / `Mod+-` / `Mod+0` zoom; `Mod+C` / `Mod+V` go through the system clipboard; the
+  editor's other shortcuts stay the editor's.
+- **Element picker**: *⌖ Pick* (or `Mod+Shift+C`) puts the page in DevTools' inspect mode (the
+  highlight follows the pointer); a click picks. The page reports the element (tag, classes,
+  ancestors, text, trimmed HTML, the computed styles that matter, its box), a **selector**
+  (`#id`, a test id, else a short `tag.class:nth-of-type` path from the nearest anchor, checked
+  to be unique in the page) and a **picture** of it. Where it is written, best first: **Angular**
+  dev mode (`ng.getOwningComponent` → the component's class, selector and inputs; the workspace
+  searched for `selector: 'app-x'`, then its `templateUrl` (the element's line in the template),
+  the class and its `styleUrls`; a production build: the `_nghost` host's tag), **React**
+  (`_debugSource` up to 18, the creation stack since 19), **Vue** (`__file`, the line located in
+  its `<template>`), **Svelte** (`__svelte_meta.loc`), source attributes (`data-inspector-*`,
+  `data-v-inspector`, `data-source`), else the element's text, then its class, in the templates.
+  Each candidate has a confidence. The pick becomes a **chip in the session's composer**
+  (`<h1.title> · orders.component.html:3`): the next message carries a markdown block (element,
+  selector, styles, inputs, candidates, HTML) and the picture.
+- **Console and network** (per tab, kept for its session): console messages and uncaught
+  exceptions (with their stack; the bundled location mapped back through the script's **source
+  map** when the page has one) and failed requests (HTTP ≥ 400, network errors). The session's
+  composer shows a strip (*⚠ 2 console errors · 1 failed request*) with **Attach to Message**;
+  the toolbar's badge and *Send Console Errors to the Session* do the same. When the page reloads
+  while (or right after) the session's agent worked and new errors appear, the strip says *after
+  the agent's edits*, and a notification offers to send them if *Notify About Errors After the
+  Agent's Edits* is on.
+- **Agent tools** (MCP, `odin-editor --mcp`): `browser_open` (navigation), `browser_reload`,
+  `browser_screenshot` (an image; the page or one element), `browser_console`,
+  `browser_network_errors`, `browser_dom_query`; they act on **the session's own browser tab**
+  (else the one in front). `browser_click` / `browser_type` only when *Let Agents Control the
+  Browser* is on (off by default).
+- **Settings** (the tab's *⋯*, saved in `<config>/browser.json`): *Open links in* automatic
+  (`http(s)://localhost` / `127.0.0.1` in the embedded browser, the rest in the system's; `Mod`+click
+  the other way), embedded, or system; *Reload on Save*; *Notify About Errors After the Agent's
+  Edits*; *Let Agents Control the Browser*.
+- **Cost**: one browser process for every tab, started with the first tab and ended with the
+  last one (and with the editor, its whole process tree). Frames stream only for the tab in
+  front, at most one per displayed frame (each is acknowledged once drawn); a page that does not
+  change sends none.
+- Limits: no native widgets of the page (file pickers, `<select>` popups draw inside the page,
+  print dialogs do not open); IME composition is sent as text; DRM video does not play headless.
+- Tests: `tests/unit_browser.cpp` (framing, the protocol, selectors, payloads, source maps, links)
+  and, with a browser installed, the picker end to end against a page served by `python3 -m
+  http.server` (`EDITOR_NO_BROWSER=1` skips it). Screenshots: `EDITOR_RUN=browser:open:URL`,
+  `browser:session:URL`, `browser:hover:SELECTOR`, `browser:pick:SELECTOR`, `browser:device:mobile`.
 
 ## Kiro and other ACP agents
 
@@ -312,7 +453,7 @@ approval rules and the inbox, stall detection, keep-awake and notifications work
   the Kiro agents; Kiro's MCP servers (`~/.kiro/settings/mcp.json`, `.kiro/settings/mcp.json`)
   show in Connectors.
 - **The team in Kiro:** "Kiro: Publish the Team as Kiro Agents" writes Maestro and your enabled
-  teammates as `~/.kiro/agents/custom-editor-<id>.json` (those files only; "Remove the Team's
+  teammates as `~/.kiro/agents/odin-<id>.json` (those files only; "Remove the Team's
   Kiro Agents" deletes them). A Kiro session started as Maestro then asks for that agent.
 
 Another ACP agent, in `editor.toml`:

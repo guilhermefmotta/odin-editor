@@ -1,6 +1,18 @@
-# Custom Editor
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/odin-app-dark.svg">
+  <img src="assets/branding/odin-app-light.svg" width="128" alt="Odin's icon: a valknut, three interlocked triangles">
+</picture></p>
+
+# Odin
 
 **A native code editor built around Claude Code sessions and a team of agents.**
+
+> Formerly **Custom Editor**. The program is now `odin-editor` (not `odin`: that is the Odin
+> language's compiler); the repository keeps its name. On its first start Odin copies the old
+> settings folder (`~/.config/custom_editor`, `%APPDATA%\custom_editor`) to the new one and
+> leaves the old one as a backup; the Claude Code plugin, the background service and the
+> `CUSTOM_EDITOR_*` variables keep working through the change (see
+> [Renamed from Custom Editor](docs/reference.md#renamed-from-custom-editor)).
 
 You talk to **Maestro**, an orchestrator that knows every agent, skill and MCP server your
 Claude Code already has (and follows your own `CLAUDE.md` workflow when you have one). It hands
@@ -14,23 +26,85 @@ idle CPU is zero, and a 170k-file repository opens from a cached index.
 > Status: early and moving fast. It is used daily on macOS and Windows; Linux builds and runs,
 > with less mileage. See the [roadmap](ROADMAP.md).
 
-![The chat with Maestro, AI CHANGES and GIT CHANGES (light)](docs/images/chat-light.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="Odin: Maestro hands the work to Testa and Revi; the plan, live bubbles and background tasks">
+</picture>
+
+<sub>Every screenshot follows your system's appearance (light or dark) on GitHub.</sub>
 
 <table>
 <tr>
-<td><img src="docs/images/chat-dark.png" alt="The same session in the dark theme"></td>
-<td><img src="docs/images/changes-drawer.png" alt="The changes drawer over the chat"></td>
+<td width="50%"><b>Changes drawer</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/changes-dark.png">
+  <img src="docs/images/changes-light.png" alt="The changes drawer: AI CHANGES and GIT CHANGES of the session">
+</picture>
+</td>
+<td width="50%"><b>Git Studio</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/git-studio-dark.png">
+  <img src="docs/images/git-studio-light.png" alt="Git Studio: changes as a tree and the diff of a file">
+</picture>
+</td>
 </tr>
 <tr>
-<td><img src="docs/images/git-studio-light.png" alt="Git Studio, light"></td>
-<td><img src="docs/images/git-studio-dark.png" alt="Git Studio, dark"></td>
+<td width="50%"><b>Pipelines & MRs</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pipelines-dark.png">
+  <img src="docs/images/pipelines-light.png" alt="Pipelines & MRs: GitLab-style stages, the failed job's tree">
+</picture>
+</td>
+<td width="50%"><b>Agents Board</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
+  <img src="docs/images/board-light.png" alt="Agents Board: what runs now and every task done today">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%"><b>Background</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/background-dark.png">
+  <img src="docs/images/background-light.png" alt="Background: the session's shells, agents and builds, with a live output tail">
+</picture>
+</td>
+<td width="50%"><b>Embedded browser + element picker</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/browser-dark.png">
+  <img src="docs/images/browser-light.png" alt="The embedded browser beside the chat, an element picked for Claude">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%"><b>Engine picker</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/engines-new-session-dark.png">
+  <img src="docs/images/engines-new-session-light.png" alt="New session: Claude Code, Codex, Gemini CLI, OpenCode or Kiro">
+</picture>
+</td>
+<td width="50%"><b>Waiting for you</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.png">
+  <img src="docs/images/inbox-light.png" alt="Waiting for you: a permission, a review, a failed pipeline and a routine draft">
+</picture>
+</td>
+</tr>
+<tr>
+<td width="50%"><b>Skill cards</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/skill-bubble-dark.png">
+  <img src="docs/images/skill-bubble-light.png" alt="A skill's card in the chat (loaded, by whom, its arguments)">
+</picture>
+</td>
+<td width="50%"><b>Remote (SSH / WSL / Dev Containers)</b><br>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/remote-session-dark.png">
+  <img src="docs/images/remote-session-light.png" alt="A session on an SSH host, with the target menu">
+</picture>
+</td>
 </tr>
 </table>
-
-<!-- TODO screenshots (from neutral fixtures only):
-     docs/images/pipelines-mrs.png    Pipelines & MRs with a nested pipeline and an MR thread
-     docs/images/waiting-for-you.png  "Waiting for you" with a permission prompt, a review and a failed pipeline
-     docs/images/conflict-resolver.png the 3-way merge window -->
 
 ## Contents
 
@@ -59,6 +133,8 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   its live bubble says what it does ("running go test · 12s"), Maestro's plan shows as a
   checklist, and a finished turn folds its steps into a footer (steps, thinking time, cost).
   Questions and permission prompts are answered with buttons in the chat.
+- **Sessions have names.** A session is named after what it is about (the name you gave it, else Claude Code's own title, else one made from the first prompt), the same in the tabs, AI SESSIONS, the switcher, the Agents Board, the inbox and notifications; rename it in place (double-click, F2 or the header title).
+- **Auto-resume after a usage limit.** A session that hits the 5-hour or weekly limit pauses and continues by itself when the limit resets (`[ai] auto_resume`).
 - **Your agents are the team.** `~/.claude/agents`, the project's `.claude/agents`, your plugins'
   agents and the editor's own teammates, read without being changed. Maestro's instructions are
   regenerated at every session start from what your Claude Code has right now.
@@ -77,6 +153,9 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Agents Board** (`Mod+Alt+B`, ▦ in the toolbar): every agent at work across workspaces and
   engines (subagents, background commands, routine runs, remote sessions) and a reviewable history
   of every task done, with its files, commits, builds, MRs, tokens and outcome; CSV / Markdown export.
+- **Background** (`⚙ N running` in the status bar, `Mod+Alt+G`): Claude's background shells,
+  agents and monitors of every session (live output tail, current step, exit code), plus builds,
+  pipelines, Run targets, routines and usage-limit pauses; Log / Open / Stop, and a toast when one ends.
 - **Approval rules:** "Always allow..." opens a rule editor; the editor answers matching prompts
   for you. Dangerous commands are never allowed by a rule.
 
@@ -96,11 +175,21 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Run** (`Mod+Alt+R`): Docker Compose services, Go `main` packages, Spring Boot apps and your
   own targets, with live logs. **Builds** (`Mod+Shift+B`): every build and test the agent runs,
   with clickable errors.
+- **Browser** (*Browser: Open…*, *Open Browser for This Session*): your app (Angular, React, Vue,
+  Svelte, Spring…) in an editor tab, a headless Chrome / Edge / Chromium drawn by the editor.
+  **Pick an element** (`Mod+Shift+C` in the page), type "make this bigger": the session gets the
+  element, its selector, styles, a picture of it and the file:line of the component / template
+  that renders it. Console errors and failed requests (source-mapped) go to the session in one
+  click; the agent checks its work with `browser_open` / `browser_screenshot` / `browser_console`.
+
+### Keyboard first
+
+Everything is a command in the palette (`Mod+Shift+P`) and most have a key: `Mod+Shift+R` switch session, `Mod+Alt+K` the session's changes, `Mod+Alt+W` waiting for you, `Mod+Alt+B` Agents Board, `Mod+Alt+G` Background, `Mod+Shift+G` Git Studio, `Mod+Alt+I` Pipelines & MRs, `Mod+Alt+D` Containers, `Mod+Alt+R` Run. Every key can be rebound ([docs/reference.md](docs/reference.md#keys)).
 
 ### Routines in the background
 
 Teammates that run by themselves: on a schedule, a failed pipeline, an MR comment, an unhealthy
-container. They run in a detached background service (`custom_editor --daemon`) that keeps going
+container. They run in a detached background service (`odin-editor --daemon`) that keeps going
 after the editor closes, can start at login, and stops itself when idle. Results, drafts and
 approval requests go to the inbox.
 
@@ -119,25 +208,25 @@ Dracula, Gruvbox Dark and Handmade Hero.
 ## How it works
 
 ```
-                 +--------------------------- Custom Editor ---------------------------+
+                 +-------------------------------- Odin -------------------------------+
    you  <----->  |  chat · changes drawer · inbox · Git Studio · Pipelines & MRs · ... |
                  +---------+----------------------------------------------+------------+
                            | stdin/stdout (stream-json)                   | IPC (socket / named pipe)
                            v                                              |
-                 claude -p  (headless Claude Code,          custom_editor --mcp  (MCP server)
+                 claude -p  (headless Claude Code,          odin-editor --mcp  (MCP server)
                  your settings, CLAUDE.md, plugins) ------> editor_state, open_file, mark_for_review,
                                                             pipeline_status, job_log, run_logs, ...
 ```
 
 - **Claude Code headless.** Each session is `claude -p` in stream-json mode, the `claude` on your
-  PATH (`CUSTOM_EDITOR_CLAUDE_CMD` overrides it), with your own settings, `CLAUDE.md`,
+  PATH (`ODIN_CLAUDE_CMD` overrides it), with your own settings, `CLAUDE.md`,
   permissions, agents and plugins. The editor reads transcripts from `~/.claude/projects`.
-- **An MCP server for the agents.** The same executable, started as `custom_editor --mcp`, gives
+- **An MCP server for the agents.** The same executable, started as `odin-editor --mcp`, gives
   the agent the editor: `editor_state`, `open_file`, `show_diff`, `mark_for_review`, `set_status`,
   `ask_user`, `add_place`, `run_*`, `docker_containers`, `pipeline_status`, `job_log`, `mr_list`,
   `mr_detail`, `mr_threads`, `remember`, `request_approval`, `save_clip`.
 - **A Claude Code plugin.** "Claude: Install Integration" writes a local marketplace in the
-  editor's config folder and installs the `custom-editor-events` plugin with `claude plugin ...`:
+  editor's config folder and installs the `odin` plugin with `claude plugin ...` (an install from before the rename, `custom-editor-events`, is replaced the same way):
   the MCP server, hooks (Stop, SubagentStop, Notification, SessionStart) and Maestro and the
   teammates as agents, so they also exist in a terminal `claude`. "Uninstall Integration" removes
   it.
@@ -161,7 +250,7 @@ PATH, and optionally `git`, `glab` / `gh`, `docker` and language servers.
 
 ```sh
 git clone --recursive https://github.com/guilhermefmotta/custom-editor.git
-cd custom-editor          # or: git submodule update --init --recursive
+cd custom-editor          # the repository keeps its name; or: git submodule update --init --recursive
 ```
 
 ### macOS
@@ -171,12 +260,12 @@ xcode-select --install          # compilers
 brew install cmake molten-vk    # MoltenVK: Vulkan on Metal (run time)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
-./build/custom_editor ~/some/project
+./build/odin-editor ~/some/project
 ```
 
 Homebrew's MoltenVK is keg-only; if it is not found, run with
 `DYLD_LIBRARY_PATH=/opt/homebrew/opt/molten-vk/lib`. `scripts/package_macos.sh build dist` makes
-`Custom Editor.app` with MoltenVK inside.
+`Odin.app` with MoltenVK inside.
 
 ### Linux
 
@@ -185,7 +274,7 @@ sudo apt install build-essential g++-13 cmake git libx11-dev ninja-build   # Deb
 sudo dnf install gcc-c++ cmake git libX11-devel ninja-build                # Fedora
 CXX=g++-13 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-./build/custom_editor
+./build/odin-editor
 ```
 
 At run time: the Vulkan loader (`libvulkan1` / `vulkan-loader`) and your GPU's Vulkan driver.
@@ -199,26 +288,26 @@ Visual Studio 2022 with *Desktop development with C++*, then in the *Developer P
 ```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release --parallel
-.\build\Release\custom_editor.exe
+.\build\Release\odin-editor.exe
 ```
 
-The result is one self-contained `custom_editor.exe` (static runtime, interface and fonts
+The result is one self-contained `odin-editor.exe` (static runtime, interface and fonts
 compiled in). The Vulkan loader ships with the GPU driver.
 
 **Cross-compiling from macOS or Linux** with MinGW-w64 (GCC 13+, `brew install mingw-w64` or
 your distribution's package):
 
 ```sh
-scripts/build_windows_mingw.sh          # -> dist/windows/custom_editor.exe
+scripts/build_windows_mingw.sh          # -> dist/windows/odin-editor.exe
 ```
 
 ### Run
 
 ```
-custom_editor [folder] [files...]
+odin-editor [folder] [files...]
 ```
 
-Without arguments the editor starts on its session picker. `custom_editor --daemon-status` /
+Without arguments the editor starts on its session picker. `odin-editor --daemon-status` /
 `--daemon-stop` manage the routines service. Debug builds (`-DCMAKE_BUILD_TYPE=Debug`) read
 `ui/` from the source tree and reload the window when a layout or theme file is saved.
 
@@ -229,8 +318,8 @@ order. Layers: built-in defaults, the user file, then `<workspace>/editor.toml`.
 
 | Platform | User file |
 |---|---|
-| macOS, Linux | `~/.config/custom_editor/editor.toml` (`$XDG_CONFIG_HOME` when set) |
-| Windows | `editor.toml` beside `custom_editor.exe` when writable, else `%APPDATA%\custom_editor\editor.toml` |
+| macOS, Linux | `~/.config/odin/editor.toml` (`$XDG_CONFIG_HOME` when set) |
+| Windows | `editor.toml` beside `odin-editor.exe` when writable, else `%APPDATA%\odin\editor.toml` |
 
 The most used keys:
 
@@ -246,7 +335,7 @@ The most used keys:
 | `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
 | `[routines] background` | true | routines run in the background service |
 | `[builds] patterns` | built-in list | the commands Builds tracks |
-| `[remote] ssh`, `ssh_args`, `server_dir` | "", [], "" | the ssh program and extra options; where the server goes on a host (`~/.custom-editor-server`) |
+| `[remote] ssh`, `ssh_args`, `server_dir` | "", [], "" | the ssh program and extra options; where the server goes on a host (`~/.odin-server`) |
 | `[remote] keep_terminals_minutes`, `auto_forward`, `control_master`, `devcontainer_cli` | 30, true, false, true | terminals kept across a drop; ports forwarded; one ssh connection per host; `devcontainer up` when installed |
 | `[[run]]`, `[[lsp.servers]]`, `[[panels]]` | none | your own Run targets, language servers, external panels |
 
@@ -310,14 +399,14 @@ engines plug in, and how to add one: [docs/engines.md](docs/engines.md).
 ## Remote development
 
 Work on files of another machine as if they were local: the editor stays here, a small server
-(`custom_editor --remote-server`) runs next to the files. Targets: **SSH** hosts (your keys and
+(`odin-editor --remote-server`) runs next to the files. Targets: **SSH** hosts (your keys and
 `~/.ssh/config`; no password is ever stored), **WSL** distributions on Windows, and **Dev
 Containers** (`.devcontainer/devcontainer.json`: image, Dockerfile or Docker Compose) on this
 computer's docker or an SSH host's. The explorer, editor, search, terminals, git, Claude sessions,
 language servers, Run targets, the debugger, Docker and port forwarding all work there.
 
 - **Connect**: the target pill in the header (`Local ▾`), *Connect to Host…*, *Open Remote
-  Folder…*, `custom_editor ssh://host/path`, *Dev Containers: Reopen in Container*.
+  Folder…*, `odin-editor ssh://host/path`, *Dev Containers: Reopen in Container*.
 - **One target per window**: *New Window* / *New Window with Target…*; *Open Recent…* lists the
   folders of every target with its badge (SSH / WSL / Container / Local).
 - **Terminals survive a dropped connection** (30 min by default): the host keeps them, the editor
@@ -328,13 +417,14 @@ language servers, Run targets, the debugger, Docker and port forwarding all work
   another build, *Settings › Remote*.
 
 The server binaries for Linux hosts come from `scripts/package_remote_server.sh` (linux-x86_64 and
-linux-arm64 with zig or docker buildx; `dist/remote/<os>-<arch>/custom_editor`, found next to the
+linux-arm64 with zig or docker buildx; `dist/remote/<os>-<arch>/odin-server`, found next to the
 editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
 
 ## Privacy and security
 
 - **No telemetry.** The editor has no analytics and no network calls of its own, except a
-  download you ask for (a pack from a URL in the hub). It runs the CLIs you installed (`claude`,
+  download you ask for (a pack from a URL in the hub) and the pages you open in the embedded
+  browser (its own profile, never your browser's). It runs the CLIs you installed (`claude`,
   `kiro-cli`, `glab`, `gh`, `git`, `docker`) with your own logins; it stores no tokens.
 - **Your Claude Code setup is yours.** The editor **never writes `~/.claude/settings.json`**.
   The integration is a regular plugin installed and removed with `claude plugin ...`. Your agents'
@@ -380,5 +470,5 @@ Third-party code and assets (Raven under Apache 2.0, libvterm, stb, Fira Code an
 SIL OFL 1.1, Twemoji under CC-BY 4.0...) keep their own licenses: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Custom Editor is an independent project, not affiliated with Anthropic, Amazon (Kiro), GitLab or
+Odin is an independent project, not affiliated with Anthropic, Amazon (Kiro), GitLab or
 GitHub.

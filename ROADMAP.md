@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned for Custom Editor, grouped by area. Each item is a GitHub issue with its context and
+What is planned for Odin, grouped by area. Each item is a GitHub issue with its context and
 acceptance criteria; comments and pull requests are welcome there. Items marked *good first issue*
 are a good place to start.
 
