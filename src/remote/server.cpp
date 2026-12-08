@@ -1,4 +1,5 @@
 #include "remote/server.hpp"
+#include "core/log.hpp"
 #include "core/brand.hpp"
 
 #include "core/files.hpp"
@@ -279,6 +280,7 @@ public:
 				brand::set_env(ipc::kEndpointName, endpoint);
 			} else {
 				std::fprintf(stderr, "odin-editor --remote-server: no editor bridge (%s)\n", error.c_str());
+				log::warn("no editor bridge (" + error + ")");
 			}
 		}
 		clients_.emplace_back(server, std::move(forward));
@@ -1073,6 +1075,7 @@ int serve(const std::function<long(char*, size_t)>& read, const std::function<bo
 			}
 			if (decoder.failed()) {
 				std::fprintf(stderr, "odin-editor --remote-server: %s\n", decoder.error().c_str());
+				log::error("frame decoder: " + decoder.error());
 				code = 2;
 				break;
 			}
@@ -1290,6 +1293,7 @@ int run_mux(const std::string& socket_path, int keep_minutes) {
 	::umask(mask);
 	if (!bound) {
 		std::fprintf(stderr, "odin-editor --mux: cannot listen on %s\n", socket_path.c_str());
+		log::error("--mux: cannot listen on " + socket_path);
 		return 1;
 	}
 	::fcntl(listener, F_SETFD, FD_CLOEXEC);

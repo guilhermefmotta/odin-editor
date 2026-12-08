@@ -1,0 +1,34 @@
+--- a/include/raven/raven_vulkan.h
++++ b/include/raven/raven_vulkan.h
+@@ -81,6 +81,10 @@
+ 	RAVEN_API void* Rvulkan_get_graphics_queue(void);
+ 	RAVEN_API Ruint Rvulkan_get_graphics_queue_family(void);
+ 
++	/** The GPU's name and driver ("Apple M2 Pro (Vulkan 1.2.296, driver 0.2.2209)"), written into
++	 *  `out` (at most `size` bytes, terminated); "" before initialization / on another backend. */
++	RAVEN_API void Rvulkan_get_device_name(char* out, Ruint size);
++
+ 	/**
+ 	 * @brief Behaves as if the GPU had answered VK_ERROR_DEVICE_LOST, to test
+ 	 * how an application recovers (Rset_device_reset_callback). Raven
+--- a/src/render/vulkan/vk_public.c
++++ b/src/render/vulkan/vk_public.c
+@@ -81,6 +81,18 @@
+ 	return rvn_vk_active(NULL) ? g_vk.queue_family : 0;
+ }
+ 
++void Rvulkan_get_device_name(char* out, Ruint size) {
++	VkPhysicalDeviceProperties properties;
++	if (!out || size == 0) return;
++	out[0] = '\0';
++	if (!rvn_vk_active(NULL) || !g_vk.physical_device || !rvn_vk.GetPhysicalDeviceProperties) return;
++	rvn_vk.GetPhysicalDeviceProperties(g_vk.physical_device, &properties);
++	snprintf(out, size, "%s (Vulkan %u.%u.%u, vendor 0x%04x device 0x%04x, driver 0x%x)", properties.deviceName,
++		(unsigned)(properties.apiVersion >> 22) & 0x7Fu, (unsigned)(properties.apiVersion >> 12) & 0x3FFu,
++		(unsigned)properties.apiVersion & 0xFFFu, (unsigned)properties.vendorID, (unsigned)properties.deviceID,
++		(unsigned)properties.driverVersion);
++}
++
+ /* Render thread: the same path as a call that answered VK_ERROR_DEVICE_LOST. */
+ static void rvn_vk_simulate_lost(void* arg) {
+ 	RVN_UNUSED(arg);

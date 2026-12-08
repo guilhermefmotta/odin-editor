@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Odin closed unexpectedly last time" (src/app/crash_sheet.cpp): shown once, at the launch after a
+  crash, over the editor. The report itself stays in <config>/logs/crashes (docs/crash-reporting.md).
+-->
+<VBox Spacing="10" Slot.Padding="16,10,16,14">
+	<Label Name="crash.title" FontSize="15">Odin closed unexpectedly last time</Label>
+	<Label Name="crash.what" Class="muted" Wrap="true">—</Label>
+	<Label Name="crash.when" Class="dim" FontSize="11">—</Label>
+	<Label Name="crash.note" Class="dim" FontSize="11" Wrap="true">A report was saved on this computer. Nothing was sent. It holds the stack, the version, the OS and the GPU, the last commands and log lines — home paths shown as ~, no prompt, no file content.</Label>
+	<Spacer Slot.Fill="1"/>
+	<HBox Spacing="8">
+		<Button Name="crash.view" Style="Flat" Tooltip="Open the report in a tab">View Report</Button>
+		<Button Name="crash.copy" Style="Flat" Tooltip="Copy the report's text">Copy</Button>
+		<Button Name="crash.folder" Style="Flat" Tooltip="The crash reports folder">Open Folder</Button>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="crash.send" Style="Primary" Tooltip="Send this report to the Odin developers">Send Report</Button>
+	</HBox>
+</VBox>

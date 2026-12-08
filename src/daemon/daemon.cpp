@@ -1,4 +1,5 @@
 #include "daemon/daemon.hpp"
+#include "core/log.hpp"
 #include "core/brand.hpp"
 
 #include "claude/agent_protocol.hpp"
@@ -129,6 +130,7 @@ std::string one_line(std::string s, size_t max) {
 std::mutex g_log_mutex;
 
 void log(const std::string& text) {
+	ed::log::info(text); // the in-memory ring a crash report ends with
 	std::lock_guard lock(g_log_mutex);
 	const fs::path file = log_file();
 	std::error_code ec;
