@@ -8,6 +8,7 @@
 #pragma once
 
 #include "core/json.hpp"
+#include "engine/engine.hpp"
 #include "team/teammate.hpp"
 
 #include <cstdint>
@@ -48,6 +49,8 @@ struct McpLive {
 	std::string status;
 	int tools = 0;
 	int64_t when = 0; // Unix seconds of the line
+	std::string error, transport, scope; // from mcp_status (a session's engine asked)
+	std::vector<std::string> tool_names;
 };
 // a "system" / "init" line of stream-json -> name -> what it says (empty when the line has no mcp_servers)
 std::map<std::string, McpLive> mcp_live_of(const Json& init_line, int64_t now);
@@ -57,6 +60,8 @@ std::string mcp_tool_prefix(std::string_view server);
 // The process-wide record of the last init lines (one per server: the newest wins). The
 // conversations note what they see (claude/agent_protocol), the Connectors view reads it.
 void note_mcp_init(const Json& init_line);
+// what a session's engine reported (engine::McpServerState: mcp_status, the init line)
+void note_mcp_states(const std::vector<engine::McpServerState>& states);
 std::map<std::string, McpLive> mcp_live();
 // tests: forget what was noted
 void clear_mcp_live();

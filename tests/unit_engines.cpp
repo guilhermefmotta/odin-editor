@@ -11,9 +11,11 @@
 #include "engine/acp_protocol.hpp"
 #include "engine/engine_catalog.hpp"
 #include "engine/engine_picker.hpp"
+#include "engine/slash_commands.hpp"
 
 #include <chrono>
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -392,6 +394,217 @@ void test_fake_codex(const fs::path& dir) {
 
 } // namespace
 
+// Slash commands: parsing, the Claude Code map (what headless refuses goes to the editor's UI),
+// merging with the engine's list, routing, the composer's filter
+void test_slash() {
+	using namespace engine::slash;
+	auto inv = parse("/mcp reconnect plugin:sentry:sentry");
+	CHECK(inv.ok && inv.name == "mcp" && inv.args == "reconnect plugin:sentry:sentry");
+	CHECK(parse("  /compact  keep the API notes ").args == "keep the API notes");
+	CHECK(parse("/compact").ok && parse("/compact").args.empty());
+	CHECK(!parse("/usr/bin is broken").ok);
+	CHECK(!parse("/").ok);
+	CHECK(!parse("/ hello").ok);
+	CHECK(!parse("hello /mcp").ok);
+	CHECK(parse("/sentry:seer ISSUE-1").name == "sentry:seer");
+
+	// the handshake's commands as Claude Code 2.1.337 gives them
+	const auto j = Json::parse(R"([{"name":"compact","description":"Free up context","argumentHint":"<optional>","builtin":true},
+		{"name":"mcp","description":"Manage MCP servers","argumentHint":"[reconnect|enable|disable [<server>|all]]","builtin":true},
+		{"name":"agents","description":"(removed) Ask Claude to create subagents","argumentHint":"","builtin":true},
+		{"name":"usage","description":"Show session cost","argumentHint":"","builtin":true,"aliases":["cost","stats"]},
+		{"name":"config","description":"Set a setting by key","argumentHint":"key=value","builtin":true},
+		{"name":"review-pr","description":"Review a PR","argumentHint":"<pr>"},
+		{"name":"sentry:seer","description":"Seer","argumentHint":"","plugin":"sentry"},
+		{"name":"__remote-workflow","description":"internal","argumentHint":"","builtin":true}])");
+	CHECK(j.has_value());
+	const auto engine_list = from_claude(*j);
+	CHECK(engine_list.size() == 8 && engine_list[3].aliases.size() == 2 && engine_list[5].source == "custom" && engine_list[6].source == "plugin");
+	const auto list = merge(engine_list, claude_builtin());
+	auto find = [&](const std::string& n) -> const Command* {
+		for (const auto& c : list)
+			if (c.name == n) return &c;
+		return nullptr;
+	};
+	CHECK(!find("__remote-workflow"));
+	CHECK(find("compact") && find("compact")->kind == Command::Kind::Passthrough);
+	CHECK(find("mcp") && find("mcp")->kind == Command::Kind::UiAction && find("mcp")->ui == "connectors");
+	CHECK(find("agents") && find("agents")->ui == "team" && !find("agents")->description.starts_with("(removed)"));
+	CHECK(find("login") && find("login")->ui == "login");          // not listed headless: the editor's
+	CHECK(find("permissions") && find("permissions")->ui == "permissions");
+	CHECK(find("resume") && find("plugin") && find("status") && find("clear") && find("model"));
+	CHECK(find("review-pr") && find("review-pr")->kind == Command::Kind::Passthrough);
+
+	auto action = [&](const char* text) { return route(text, list); };
+	using A = Route::Action;
+	CHECK(action("/compact focus on the parser").action == A::Send);
+	CHECK(action("/review-pr 42").action == A::Send);
+	CHECK(action("/nonexistent thing").action == A::Send); // the CLI decides
+	CHECK(action("hello").action == A::Send);
+	CHECK(action("/mcp").action == A::Ui && action("/mcp").ui == "connectors");
+	CHECK(action("/mcp reconnect sentry").args == "reconnect sentry");
+	CHECK(action("/login").ui == "login");
+	CHECK(action("/permissions").ui == "permissions" && action("/allowed-tools").ui == "permissions");
+	CHECK(action("/agents").ui == "team");
+	CHECK(action("/plugin").ui == "plugins" && action("/plugins").ui == "plugins");
+	CHECK(action("/config").ui == "settings" && action("/config theme=dark").args == "theme=dark");
+	CHECK(action("/model").ui == "model" && action("/model sonnet").args == "sonnet");
+	CHECK(action("/resume").ui == "resume");
+	CHECK(action("/status").ui == "status" && action("/cost").ui == "status" && action("/context").ui == "status" && action("/usage").ui == "status");
+	CHECK(action("/clear").ui == "clear");
+	// a command of the terminal's own (terminal_slash_commands): in a terminal
+	const auto names = from_names(*Json::parse(R"(["doctor","compact"])"), *Json::parse(R"(["doctor"])"));
+	CHECK(names.size() == 2 && names[0].kind == Command::Kind::Unsupported && route("/doctor", names).action == A::Terminal);
+
+	// the composer's list: names starting with what was typed first
+	auto hits = filter(list, "co");
+	CHECK(hits.size() >= 3 && hits[0]->name == "compact" && hits[1]->name == "config");
+	CHECK(filter(list, "cost").size() >= 1 && filter(list, "cost")[0]->name == "usage"); // its alias
+	CHECK(!filter(list, "").empty() && filter(list, "").front()->kind == Command::Kind::UiAction);
+	CHECK(filter(list, "zzzz").empty());
+	CHECK(filter(list, "", 3).size() == 3);
+	const std::string row = row_text(*find("compact"), 60);
+	CHECK(row.starts_with("/compact <optional>") && row.find("Free up context") != std::string::npos);
+
+	// an ACP agent's commands, with the editor's common ones
+	const auto acp = from_acp(*Json::parse(R"([{"name":"/review","description":"Review","input":{"hint":"<files>"}},{"name":"init","description":"Init"}])"));
+	CHECK(acp.size() == 2 && acp[0].name == "review" && acp[0].args_hint == "<files>");
+	const auto acp_list = merge(acp, editor_common(false));
+	CHECK(route("/review x", acp_list).action == A::Send && route("/clear", acp_list).ui == "clear" && route("/mcp", acp_list).action == A::Send);
+	CHECK(route("/login", acp_list).action == A::Send); // no sign-in of its own: the agent decides
+	CHECK(route("/login", merge(acp, editor_common(true))).ui == "login");
+
+	CHECK((login_argv("codex login  (or OPENAI_API_KEY / CODEX_API_KEY)") == std::vector<std::string>{ "codex", "login" }));
+	CHECK((login_argv("claude  (then /login)") == std::vector<std::string>{ "claude" }));
+	CHECK(login_argv("").empty());
+}
+
+// MCP servers: mcp_status's answer, the init line, the labels
+void test_mcp_status() {
+	using namespace engine::slash;
+	const auto status = Json::parse(R"({"mcpServers":[
+		{"name":"plugin:sentry:sentry","status":"needs-auth","config":{"type":"http","url":"https://mcp.sentry.dev/mcp"},"scope":"dynamic"},
+		{"name":"github","status":"connected","transport":"http","serverInfo":{"name":"gh","version":"2.1"},"tools":[{"name":"create_issue"},{"name":"search_code"}]},
+		{"name":"pg","status":"failed","error":"ECONNREFUSED","error_code":"NETWORK_UNREACHABLE","transport":"stdio"},
+		{"name":"big","status":"connected","toolCount":120},
+		{"name":"","status":"connected"}]})");
+	CHECK(status.has_value());
+	const auto rows = mcp_from_status(*status);
+	CHECK(rows.size() == 4);
+	CHECK(rows[0].status == "needs-auth" && rows[0].transport == "http" && needs_auth(rows[0].status));
+	CHECK(rows[1].tools.size() == 2 && rows[1].version == "2.1" && rows[1].tool_count == -1);
+	CHECK(rows[2].error == "ECONNREFUSED" && rows[2].error_code == "NETWORK_UNREACHABLE");
+	CHECK(rows[3].tool_count == 120 && rows[3].tools.empty());
+	const auto init = Json::parse(R"({"type":"system","subtype":"init","mcp_servers":[{"name":"plugin:sentry:sentry","status":"needs-auth"},
+		{"name":"github","status":"connected"}],"tools":["Bash","mcp__github__create_issue","mcp__github__search_code","mcp__plugin_sentry_sentry__x"]})");
+	const auto from_init = mcp_from_init(*init);
+	CHECK(from_init.size() == 2 && from_init[1].tools.size() == 2 && from_init[1].tools[0] == "create_issue" && from_init[0].tools.size() == 1);
+	CHECK(tool_prefix("plugin:sentry:sentry") == "plugin_sentry_sentry");
+	CHECK(display_name("plugin:sentry:sentry") == "sentry" && display_name("github") == "github");
+	CHECK(status_label("needs-auth") == "needs sign-in" && status_label("pending") == "connecting" && status_label("") == "not reported" &&
+		  status_label("connected") == "connected");
+	const McpArgs a = mcp_args(" Reconnect  plugin:sentry:sentry ");
+	CHECK(a.verb == "reconnect" && a.server == "plugin:sentry:sentry");
+	CHECK(mcp_args("").verb.empty());
+}
+
+// The fake `claude` (tests/fakes/fake_claude_mcp.py) answers the control requests in the CLI's shapes
+void test_fake_claude_mcp(const fs::path& dir) {
+	std::string python = Process::which("python3");
+	if (python.empty()) python = Process::which("python");
+	if (!python.empty() && Process::run({ python, "-c", "print(42)" }, fs::temp_directory_path()).out.find("42") == std::string::npos) python.clear();
+	if (python.empty()) {
+		std::printf("(no python: the fake claude is not run)\n");
+		return;
+	}
+	auto pipe = std::make_shared<Pipe>();
+	const fs::path home = dir / "home-mcp";
+	std::error_code ec;
+	fs::create_directories(home, ec);
+	auto proc = Process::spawn({ python, (fs::path(FAKES_DIR) / "fake_claude_mcp.py").string(), "-p", "--input-format", "stream-json" }, dir,
+		[pipe](std::string_view chunk) {
+			std::lock_guard lock(pipe->mutex);
+			for (char c : chunk) {
+				if (c == '\n') {
+					pipe->lines.push_back(std::move(pipe->partial));
+					pipe->partial.clear();
+				} else if (c != '\r') pipe->partial += c;
+			}
+		},
+		[pipe](int) {
+			std::lock_guard lock(pipe->mutex);
+			pipe->exited = true;
+		},
+		{ "HOME=" + home.string(), "FAKE_AUTH_DELAY=0.2" }, [](std::string_view) {});
+	CHECK(proc != nullptr);
+	if (!proc) return;
+	auto ask = [&](const std::string& id, Json request) -> Json {
+		proc->write(Json::object({ { "type", "control_request" }, { "request_id", Json(id) }, { "request", std::move(request) } }).dump() + "\n");
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (std::chrono::steady_clock::now() < until) {
+			{
+				std::lock_guard lock(pipe->mutex);
+				for (const std::string& l : pipe->lines) {
+					auto j = Json::parse(l);
+					if (j && (*j)["response"]["request_id"].as_string() == id) return (*j)["response"];
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		return Json();
+	};
+	const Json init = ask("i1", Json::object({ { "subtype", "initialize" } }));
+	const auto list = engine::slash::merge(engine::slash::from_claude(init["response"]["commands"]), engine::slash::claude_builtin());
+	CHECK(engine::slash::route("/mcp", list).ui == "connectors" && engine::slash::route("/review-pr 3", list).action == engine::slash::Route::Action::Send);
+	auto servers = engine::slash::mcp_from_status(ask("s1", Json::object({ { "subtype", "mcp_status" } }))["response"]);
+	CHECK(servers.size() == 4 && servers[0].name == "plugin:sentry:sentry" && servers[0].status == "needs-auth");
+	const Json auth = ask("a1", Json::object({ { "subtype", "mcp_authenticate" }, { "serverName", "plugin:sentry:sentry" } }));
+	CHECK(auth["subtype"].as_string() == "success" && !auth["response"]["authUrl"].as_string().empty() && auth["response"]["requiresUserAction"].as_bool());
+	CHECK(ask("a2", Json::object({ { "subtype", "mcp_authenticate" }, { "serverName", "postgres" } }))["subtype"].as_string() == "error");
+	std::this_thread::sleep_for(std::chrono::milliseconds(500)); // the "browser" is done
+	servers = engine::slash::mcp_from_status(ask("s2", Json::object({ { "subtype", "mcp_status" } }))["response"]);
+	CHECK(servers[0].status == "connected" && !servers[0].tools.empty());
+	CHECK(ask("t1", Json::object({ { "subtype", "mcp_toggle" }, { "serverName", "github" }, { "enabled", false } }))["subtype"].as_string() == "success");
+	servers = engine::slash::mcp_from_status(ask("s3", Json::object({ { "subtype", "mcp_status" } }))["response"]);
+	CHECK(servers[1].status == "disabled");
+	CHECK(ask("r1", Json::object({ { "subtype", "mcp_reconnect" }, { "serverName", "postgres" } }))["subtype"].as_string() == "error");
+	const Json ctx = ask("c1", Json::object({ { "subtype", "get_context_usage" }, { "detail", "summary" } }));
+	CHECK(ctx["response"]["maxTokens"].as_number() == 1000000);
+	proc->terminate();
+}
+
+// An ACP agent's commands (available_commands_update) and its sign-in (authMethods -> authenticate)
+void test_acp_commands() {
+	engine::acp::Client client;
+	engine::acp::Options options;
+	options.cwd = "/tmp/x";
+	engine::acp::Out out;
+	client.begin(options, out);
+	client.receive(R"({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[{"id":"chatgpt","name":"Sign in with ChatGPT"}]}})", out);
+	CHECK(client.auth_methods().items().size() == 1);
+	engine::acp::Out ready;
+	client.receive(R"({"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1"}})", ready);
+	const engine::Event* first = nullptr;
+	for (const auto& e : ready.events)
+		if (e.kind == engine::Event::Kind::Commands) first = &e;
+	CHECK(first && !first->commands.empty()); // the editor's own (clear, model, resume, login)
+	engine::acp::Out update;
+	client.receive(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","description":"Review changes","input":{"hint":"<files>"}}]}}})", update);
+	CHECK(update.events.size() == 1 && update.events[0].kind == engine::Event::Kind::Commands);
+	if (!update.events.empty()) {
+		const auto& list = update.events[0].commands;
+		CHECK(engine::slash::route("/review a.cpp", list).action == engine::slash::Route::Action::Send);
+		CHECK(engine::slash::route("/login", list).ui == "login");
+	}
+	engine::acp::Out auth;
+	CHECK(client.authenticate(auth));
+	CHECK(auth.send.size() == 1 && auth.send[0].find("\"authenticate\"") != std::string::npos && auth.send[0].find("chatgpt") != std::string::npos);
+	const auto sent = Json::parse(auth.send.empty() ? std::string("{}") : auth.send[0]);
+	engine::acp::Out done;
+	client.receive(std::format(R"({{"jsonrpc":"2.0","id":{},"result":{{}}}})", (*sent)["id"].as_int()), done);
+	CHECK(done.events.size() == 1 && done.events[0].kind == engine::Event::Kind::OpResult && done.events[0].name == "login" && !done.events[0].error);
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_engine_tests";
 	std::error_code error;
@@ -402,6 +615,10 @@ int main() {
 	test_picker();
 	test_handoff();
 	test_fake_codex(dir);
+	test_slash();
+	test_mcp_status();
+	test_acp_commands();
+	test_fake_claude_mcp(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

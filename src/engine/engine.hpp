@@ -34,6 +34,47 @@ namespace ed::engine {
 
 namespace fs = std::filesystem;
 
+// A slash command an engine offers: the composer's "/" list and what typing it does. The engine
+// says which commands it has (Claude Code: the handshake's `commands`, `commands_changed`; an ACP
+// agent: `available_commands_update`); the editor knows which of them need a terminal UI the
+// engine cannot show headless and does those itself (`ui`), whatever the engine.
+struct Command {
+	enum class Kind {
+		Passthrough, // sent as typed: the engine runs it (/compact, /context, a skill, a custom command)
+		UiAction,    // the editor does it with its own UI (`ui` names which)
+		Unsupported, // needs the engine's own terminal UI: offered in a terminal
+	};
+	std::string name;        // without the "/": "compact"
+	std::string description; // one line
+	std::string args_hint;   // "<optional instructions>"
+	Kind kind = Kind::Passthrough;
+	// UiAction: "connectors" (MCP servers), "login", "permissions", "team", "plugins", "settings",
+	// "model", "resume", "status", "clear" (a new session)
+	std::string ui;
+	std::string source; // "builtin" (the engine's own), "skill", "plugin", "custom", "editor"
+	std::vector<std::string> aliases;
+};
+
+// One MCP server as a running session sees it (Claude Code: mcp_status / the init line)
+struct McpServerState {
+	std::string name;
+	std::string status; // "connected", "failed", "needs-auth", "pending", "disabled"
+	std::string error, error_code; // why it is not connected (failed, needs-auth)
+	std::string transport, scope, source, version;
+	std::vector<std::string> tools; // its tools' names (connected)
+	int tool_count = -1;            // -1: not said (tools then has them)
+};
+
+// What a session can do beyond turns; the UI hides what an engine cannot
+struct Capabilities {
+	bool mcp_status = false;    // mcp_refresh(): the servers' status (McpStatus events)
+	bool mcp_auth = false;      // mcp_authenticate(): a sign-in URL to open (AuthUrl), then it reconnects by itself
+	bool mcp_reconnect = false; // mcp_reconnect()
+	bool mcp_toggle = false;    // mcp_toggle(): on / off (Claude Code keeps it per project)
+	bool login = false;         // login(): the engine's own sign-in from the session (AuthUrl, then OpResult "login")
+	bool status = false;        // request_status(): context usage, cost (Status)
+};
+
 // What a session tells the UI, in neutral terms. An engine whose wire format is the one the
 // editor's conversation model reads (Claude Code's stream-json) passes its lines as `Line`;
 // any other engine sends the typed kinds, which the conversation maps onto the same model.
@@ -55,6 +96,12 @@ struct Event {
 		Title,           // text: the session's title; name: "custom" (a name a user gave it), "ai" (the
 		                 // engine's own, kept with the session), "generated" (asked for, not kept)
 		Exited,          // code, text: the tail of its stderr
+		Commands,        // commands: every slash command it has now (replaces the last list)
+		McpStatus,       // mcp: every MCP server's state now (replaces the last list)
+		AuthUrl,         // name: the MCP server ("" the engine's own login), text: the URL to open in a browser
+		Status,          // json: {model, context: {totalTokens, maxTokens, percentage, categories}, cost_text}
+		OpResult,        // name: the operation ("mcp_reconnect", "mcp_toggle", "mcp_authenticate", "login"),
+		                 // id: its MCP server, error, text: what went wrong / what it says
 	};
 	Kind kind = Kind::Notice;
 	Json json;
@@ -68,6 +115,8 @@ struct Event {
 	};
 	std::vector<Model> models;     // Ready
 	std::string permission_mode;   // Ready
+	std::vector<Command> commands; // Commands
+	std::vector<McpServerState> mcp; // McpStatus
 };
 
 // How a session starts: where, resuming what, as which agent of the team
@@ -117,6 +166,16 @@ public:
 	// the answers to a question ({question, answer})
 	virtual void answer_questions(const std::string& request_id, const std::string& input_json,
 		const std::vector<std::pair<std::string, std::string>>& answers) = 0;
+
+	// What it can do beyond turns (see Capabilities); the answers come as events. An operation the
+	// engine cannot do does nothing (the UI asked capabilities() first).
+	virtual Capabilities capabilities() const { return {}; }
+	virtual void mcp_refresh() {}
+	virtual void mcp_authenticate(const std::string& server) { (void)server; }
+	virtual void mcp_reconnect(const std::string& server) { (void)server; }
+	virtual void mcp_toggle(const std::string& server, bool enabled) { (void)server, (void)enabled; }
+	virtual void login() {}
+	virtual void request_status() {}
 };
 
 class HistoryProvider {
@@ -168,6 +227,13 @@ public:
 	virtual const EngineProfile* profile_of() const { return nullptr; }
 	// Settings › AI changed its profile: sessions started from now on use it
 	virtual void set_profile(const EngineProfile& profile) { (void)profile; }
+	// the commands the editor knows for it before a session lists its own, and how the editor
+	// does the ones that need the engine's terminal UI (engine/slash_commands.hpp merges them)
+	virtual std::vector<Command> builtin_commands() const { return {}; }
+	// the fallbacks in a terminal when a session cannot do it: the engine's sign-in, an MCP
+	// server's ({} none)
+	virtual std::vector<std::string> login_command() const { return {}; }
+	virtual std::vector<std::string> mcp_login_command(const std::string& server) const { (void)server; return {}; }
 };
 
 // The engines the editor knows; "claude" is registered at start. `engine(id)` falls back to

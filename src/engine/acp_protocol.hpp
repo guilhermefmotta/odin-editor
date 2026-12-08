@@ -80,6 +80,11 @@ public:
 	void answer_permission(const std::string& request_id, bool allow, bool always, Out& out);
 	void set_model(const std::string& model, Out& out);
 	void set_mode(const std::string& mode, Out& out);
+	// ACP's `authenticate` with the first of the agent's authMethods (initialize's answer): its
+	// answer is an OpResult "login"; false when the agent offers none
+	bool authenticate(Out& out);
+	// the agent's sign-in ways ([{id, name, description}])
+	const Json& auth_methods() const { return auth_methods_; }
 
 	bool ready() const { return !acp_session_.empty() && !loading_; }
 	bool busy() const { return prompt_id_ >= 0; }
@@ -118,6 +123,7 @@ private:
 	int init_id_ = -1, session_req_ = -1, prompt_id_ = -1;
 	std::map<int, std::string> pending_; // request id -> method
 	Json agent_caps_;
+	Json auth_methods_ = Json::array();
 	std::string agent_name_;
 	std::string acp_session_, editor_session_;
 	bool loading_ = false; // session/load replays history: not shown again (the transcript has it)

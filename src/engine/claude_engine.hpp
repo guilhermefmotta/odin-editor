@@ -35,6 +35,16 @@ public:
 	void answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) override;
 	void answer_questions(const std::string& request_id, const std::string& input_json,
 		const std::vector<std::pair<std::string, std::string>>& answers) override;
+	// control requests of `claude -p` (see engine/slash_commands.hpp and docs/engines.md):
+	// mcp_status, mcp_authenticate, mcp_reconnect, mcp_toggle, claude_authenticate +
+	// claude_oauth_wait_for_completion, get_context_usage + get_session_cost
+	Capabilities capabilities() const override;
+	void mcp_refresh() override;
+	void mcp_authenticate(const std::string& server) override;
+	void mcp_reconnect(const std::string& server) override;
+	void mcp_toggle(const std::string& server, bool enabled) override;
+	void login() override;
+	void request_status() override;
 
 private:
 	struct Inbox;
@@ -77,6 +87,9 @@ public:
 	const HistoryProvider& history() const override { return history_; }
 	const ConfigProvider& config() const override { return config_; }
 	Integration& integration() override { return integration_; }
+	std::vector<Command> builtin_commands() const override;
+	std::vector<std::string> login_command() const override { return { "claude", "auth", "login" }; }
+	std::vector<std::string> mcp_login_command(const std::string& server) const override { return { "claude", "mcp", "login", server }; }
 
 private:
 	EngineProfile profile_ = builtin_profiles().front();

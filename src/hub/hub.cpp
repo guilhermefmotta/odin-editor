@@ -1,4 +1,6 @@
 #include "hub/hub.hpp"
+#include "account/account.hpp"
+#include "app/layout.hpp"
 #include "core/brand.hpp"
 #include "claude/skill_use.hpp"
 
@@ -14,10 +16,13 @@
 #include "core/raven.hpp"
 #include "core/rich_list.hpp"
 #include "core/toast.hpp"
+#include "routines/routine_center.hpp"
+#include "claude/approvals.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "claude/approval_rules.hpp"
 #include "engine/engine.hpp"
+#include "engine/slash_commands.hpp"
 #include "hub/preview.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/claude_config.hpp"
@@ -139,6 +144,8 @@ void Hub::init() {
 	c.add("claude.save_skill", "Claude: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
 	c.add("team.memory", "Team: Teammates' Memory (notes)...", "", [this] { open(Tab::Memory); });
 	c.add("team.packs", "Team: Packs & Templates (export, import, templates)...", "", [this] { open(Tab::Packs); });
+	c.add("team.workspace", "Team: Team Workspace (shared teammates, skills, rules, routines)...", "", [this] { open(Tab::Team); });
+	c.add("team.pull", "Team: Pull Team Assets", "", [this] { pull_team(); });
 	c.add("kiro.specs", "Kiro: Specs, Steering & Agents...", "", [this] { open(Tab::Kiro); });
 	c.add("kiro.publish", "Kiro: Publish the Team as Kiro Agents", "", [this] { publish_kiro_team(true); });
 	c.add("kiro.unpublish", "Kiro: Remove the Team's Kiro Agents", "", [this] { publish_kiro_team(false); });
@@ -146,6 +153,13 @@ void Hub::init() {
 		Document* doc = app_.docs().current();
 		if (!doc || doc->path().empty() || (!preview(doc->path()) && !open_binary_deliverable(doc->path())))
 			app_.status("Preview: open an .html, .csv / .tsv or .pdf file first.");
+	});
+	// signed in / out, a new license: the Team tab follows
+	app_.account().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		team_loaded_ = false;
+		if (modal_ && modal_->visible() && tab_ == Tab::Team) fill();
 	});
 	// the editor's own skills go to Claude Code with its plugin
 	panels::set_plugin_skills([] { return plugin_skill_files(); });
@@ -168,7 +182,7 @@ bool Hub::build() {
 	detail_box_ = Rwidget_find(root_, "hub.detail.box");
 	editor_box_ = Rwidget_find(root_, "hub.editor.box");
 	const std::pair<const char*, Tab> tabs[] = { { "hub.tab.connectors", Tab::Connectors }, { "hub.tab.skills", Tab::Skills },
-		{ "hub.tab.memory", Tab::Memory }, { "hub.tab.packs", Tab::Packs }, { "hub.tab.kiro", Tab::Kiro } };
+		{ "hub.tab.memory", Tab::Memory }, { "hub.tab.packs", Tab::Packs }, { "hub.tab.kiro", Tab::Kiro }, { "hub.tab.team", Tab::Team } };
 	for (const auto& [name, tab] : tabs) {
 		const Rid b = Rwidget_find(root_, name);
 		tabs_.emplace_back(b, tab);
@@ -192,6 +206,9 @@ bool Hub::build() {
 		const size_t at = shown_[static_cast<size_t>(index)];
 		if (action == "include" && importing_ && at < include_.size()) {
 			include_[at] = !include_[at];
+			fill();
+		} else if (action == "tick" && tab_ == Tab::Team) {
+			if (at >= 5000000 && at - 5000000 < team_ticks_.size()) team_ticks_[at - 5000000] = !team_ticks_[at - 5000000];
 			fill();
 		} else if (action == "tick" && exporting_) {
 			if (at < export_agents_.size()) export_agents_[at].second = !export_agents_[at].second;
@@ -226,8 +243,14 @@ bool Hub::build() {
 void Hub::open(Tab tab) {
 	if (!build()) return;
 	drafting_ = importing_ = exporting_ = false;
+	mcp_tools_of_.clear();
 	show_tab(tab);
 	modal_->open();
+	// the servers' status now, from the session in front when it runs (a sign-in done in a
+	// terminal meanwhile shows at once)
+	if (tab == Tab::Connectors) {
+		if (claude::AgentView* v = app_.claude().focus_view(); v && v->session().running() && v->session().capabilities().mcp_status) v->session().mcp_refresh();
+	}
 }
 
 bool Hub::open_skill(const std::string& name, const fs::path& dir) {
@@ -254,7 +277,7 @@ void Hub::show_tab(Tab tab) {
 	tab_ = tab;
 	for (const auto& [b, t] : tabs_) set_class(b, "active", t == tab);
 	static const char* titles[] = { "Claude \xC2\xB7 Connectors", "Claude \xC2\xB7 Skills", "Team \xC2\xB7 Memory", "Team \xC2\xB7 Packs & templates",
-		"Kiro \xC2\xB7 Specs, steering & agents" };
+		"Kiro \xC2\xB7 Specs, steering & agents", "Team \xC2\xB7 Team Workspace" };
 	modal_->set_title(titles[static_cast<int>(tab)]);
 	Rtext_input_set_text(filter_, "");
 	fill();
@@ -294,6 +317,7 @@ void Hub::fill() {
 	case Tab::Memory: fill_memory(); break;
 	case Tab::Packs: importing_ ? fill_import() : fill_packs(); break;
 	case Tab::Kiro: fill_kiro(); break;
+	case Tab::Team: fill_team(); break;
 	}
 }
 
@@ -311,6 +335,7 @@ void Hub::select_changed() {
 		break;
 	case Tab::Memory: memory_detail(at); break;
 	case Tab::Kiro: kiro_detail(at); break;
+	case Tab::Team: team_detail(at); break;
 	case Tab::Packs:
 		if (importing_) {
 			if (at < plan_.size()) {
@@ -393,6 +418,18 @@ void Hub::fill_connectors() {
 		servers_.push_back(std::move(m));
 	}
 	const auto live = hub::mcp_live();
+	// the servers a session reported that no file here declares (claude.ai connectors, --mcp-config, a
+	// remote's): listed too, under what the session said
+	for (const auto& [name, l] : live) {
+		const bool known = std::any_of(servers_.begin(), servers_.end(), [&](const hub::McpServer& s) { return s.name == name; });
+		if (known || name == "odin") continue;
+		hub::McpServer m;
+		m.name = name;
+		m.scope = "session";
+		m.transport = l.transport.empty() ? std::string("?") : l.transport;
+		m.target = l.scope.empty() ? std::string("reported by a session") : "reported by a session \xC2\xB7 " + l.scope;
+		servers_.push_back(std::move(m));
+	}
 	const std::string q = filter();
 	std::vector<RichList::Row> rows;
 	shown_.clear();
@@ -400,6 +437,7 @@ void Hub::fill_connectors() {
 	size_t connected = 0, problems = 0;
 	static const std::map<std::string, std::string> scope_titles = { { "user", "YOUR SERVERS (~/.claude.json)" },
 		{ "local", "THIS PROJECT, ONLY YOU (~/.claude.json)" }, { "project", "THE PROJECT'S (.mcp.json, shared)" }, { "plugin", "FROM PLUGINS" },
+		{ "session", "REPORTED BY THE SESSIONS (claude.ai connectors, command line)" },
 		{ "kiro", "KIRO (~/.kiro/settings/mcp.json)" }, { "kiro project", "KIRO, THE PROJECT'S (.kiro/settings/mcp.json)" } };
 	for (size_t i = 0; i < servers_.size(); ++i) {
 		const hub::McpServer& s = servers_[i];
@@ -420,17 +458,19 @@ void Hub::fill_connectors() {
 		if (status == "connected") dot.tone = RichList::Tone::Success;
 		else if (status == "failed") dot.tone = RichList::Tone::Danger;
 		else if (status == "needs-auth" || status == "pending") dot.tone = RichList::Tone::Warning;
-		dot.tip = status.empty() ? "No running session reported it yet" : status;
+		dot.tip = status.empty() ? "No running session reported it yet" : engine::slash::status_label(status);
 		r.line1.push_back(dot);
 		RichList::Seg name = seg(s.plugin.empty() ? s.name : s.name.substr(s.name.rfind(':') + 1));
 		name.bold = true;
 		name.fill = true;
 		r.line1.push_back(name);
-		if (s.disabled) r.line1.push_back(chip("off", RichList::Tone::Dim));
-		else if (s.needs_approval) r.line1.push_back(chip("needs approval", RichList::Tone::Warning));
-		else if (status == "needs-auth") r.line1.push_back(chip("needs login", RichList::Tone::Warning));
+		if (status == "disabled" || (s.disabled && status.empty())) r.line1.push_back(chip("off", RichList::Tone::Dim));
+		else if (s.needs_approval && status.empty()) r.line1.push_back(chip("needs approval", RichList::Tone::Warning));
+		else if (status == "needs-auth") r.line1.push_back(chip("needs sign-in", RichList::Tone::Warning));
 		else if (status == "failed") r.line1.push_back(chip("failed", RichList::Tone::Danger));
+		else if (status == "pending") r.line1.push_back(chip("connecting", RichList::Tone::Warning));
 		else if (it != live.end() && it->second.tools > 0) r.line1.push_back(chip(std::format("{} tools", it->second.tools), RichList::Tone::SuccessDim));
+		else if (status == "connected") r.line1.push_back(chip("connected", RichList::Tone::SuccessDim));
 		r.line2.push_back(seg(s.transport, RichList::Tone::Accent));
 		RichList::Seg target = seg(s.plugin.empty() ? s.target : s.plugin + " \xC2\xB7 " + s.target, RichList::Tone::Dim);
 		target.fill = true;
@@ -440,15 +480,23 @@ void Hub::fill_connectors() {
 		shown_.push_back(i);
 	}
 	list_->set_empty_text(servers_.empty() ? "No MCP server in your Claude Code yet (claude mcp add …)." : "Nothing matches the filter.");
+	const int keep = list_->selected();
 	list_->set_rows(std::move(rows));
-	set_status(std::format("{} server{} \xC2\xB7 {} connected{} \xC2\xB7 status from the sessions the editor runs", servers_.size(),
-		servers_.size() == 1 ? "" : "s", connected, problems ? std::format(" \xC2\xB7 {} need you", problems) : std::string()));
-	global_actions_ = {
-		{ "Check all in a terminal", "claude mcp list: every server's health, as Claude Code sees it", [this] { open_terminal("MCP servers", "claude mcp list"); } },
-		{ "Add a server\xE2\x80\xA6", "A terminal with `claude mcp add` typed: finish the command", [this] {
-			 open_terminal("Add MCP server", "claude mcp add --scope user ");
-		 } },
-	};
+	claude::AgentView* v = app_.claude().focus_view();
+	const bool live_session = v && v->session().running() && v->session().capabilities().mcp_status;
+	set_status(std::format("{} server{} \xC2\xB7 {} connected{} \xC2\xB7 {}", servers_.size(), servers_.size() == 1 ? "" : "s", connected,
+		problems ? std::format(" \xC2\xB7 {} need you", problems) : std::string(),
+		live_session ? "live from the session in front" : "status from the sessions the editor ran"));
+	global_actions_.clear();
+	if (v) global_actions_.push_back({ "Refresh status", "Ask the session in front for every server's status now (it starts the session when it is not running)",
+		[this] {
+			if (claude::AgentView* f = app_.claude().focus_view()) f->session().mcp_refresh();
+		} });
+	global_actions_.push_back({ "Check all in a terminal", "claude mcp list: every server's health, as Claude Code sees it", [this] { open_terminal("MCP servers", "claude mcp list"); } });
+	global_actions_.push_back({ "Add a server\xE2\x80\xA6", "A terminal with `claude mcp add` typed: finish the command", [this] {
+		 open_terminal("Add MCP server", "claude mcp add --scope user ");
+	 } });
+	if (keep >= 0 && static_cast<size_t>(keep) < shown_.size() && shown_[static_cast<size_t>(keep)] != kHeader) list_->select(keep);
 	if (list_->selected() < 0) {
 		for (size_t r = 0; r < shown_.size(); ++r)
 			if (shown_[r] != kHeader) {
@@ -465,16 +513,37 @@ void Hub::fill_connectors() {
 	}
 }
 
+void Hub::mcp_changed() {
+	if (!modal_ || !modal_->visible() || tab_ != Tab::Connectors || drafting_) return;
+	fill();
+}
+
 void Hub::mcp_detail(size_t index) {
 	if (index >= servers_.size()) return;
 	const hub::McpServer s = servers_[index];
 	const auto live = hub::mcp_live();
 	const auto it = live.find(s.name);
+	const std::string status = it != live.end() ? it->second.status : std::string();
+	claude::AgentView* view = app_.claude().focus_view();
+	// what the session in front can do (its engine's capabilities; before it runs: Claude Code's)
+	engine::Capabilities caps;
+	if (view) caps = view->session().running() ? view->session().capabilities() : engine::Registry::get().engine(view->session().engine_id()).new_session()->capabilities();
+	if (mcp_tools_of_ == s.name && it != live.end()) {
+		std::string md = "| Tool |\n| --- |\n";
+		for (const std::string& t : it->second.tool_names) md += "| `" + md_escape(t) + "` |\n";
+		if (it->second.tool_names.empty()) md = it->second.tools > 0 ? std::format("{} tools (their names were not reported).\n", it->second.tools) : "No tools reported.\n";
+		show_markdown(s.name + " \xC2\xB7 tools", md);
+		set_actions({ { "Back", "The server's details", [this, index] { mcp_tools_of_.clear(); mcp_detail(index); } } }, global_actions_);
+		return;
+	}
+	mcp_tools_of_.clear();
 	std::string md = "| Server | " + md_escape(s.name) + " |\n| --- | --- |\n";
 	md += "| Scope | " + s.scope + (s.plugin.empty() ? "" : " (plugin " + s.plugin + ")") + " |\n";
 	md += "| Transport | " + s.transport + " |\n";
-	md += "| Runs | `" + md_escape(s.target) + "` |\n";
-	md += "| Declared in | `" + files::generic(s.source) + "` |\n";
+	if (s.scope != "session") {
+		md += "| Runs | `" + md_escape(s.target) + "` |\n";
+		md += "| Declared in | `" + files::generic(s.source) + "` |\n";
+	}
 	if (!s.project.empty()) md += "| Project | `" + files::generic(s.project) + "` |\n";
 	if (!s.env_keys.empty()) {
 		std::string keys;
@@ -482,8 +551,9 @@ void Hub::mcp_detail(size_t index) {
 		md += "| Environment | " + keys + " (values not shown) |\n";
 	}
 	if (it != live.end())
-		md += std::format("| Status | **{}** \xC2\xB7 {} tool{} \xC2\xB7 {} |\n", it->second.status, it->second.tools, it->second.tools == 1 ? "" : "s", ago(it->second.when));
+		md += std::format("| Status | **{}** \xC2\xB7 {} tool{} \xC2\xB7 {} |\n", engine::slash::status_label(status), it->second.tools, it->second.tools == 1 ? "" : "s", ago(it->second.when));
 	else md += "| Status | no session the editor ran reported it yet |\n";
+	if (it != live.end() && !it->second.error.empty()) md += "| Error | " + md_escape(it->second.error) + " |\n";
 	const auto users = hub::teammates_using(s, app_.team().members());
 	if (!users.empty()) {
 		std::string names;
@@ -499,23 +569,45 @@ void Hub::mcp_detail(size_t index) {
 		set_actions(std::move(item), global_actions_);
 		return;
 	}
-	if (s.disabled) md += "> Turned off for this project (disabledMcpjsonServers).\n\n";
-	if (s.needs_approval) md += "> Claude Code asks to approve the project's servers the first time it runs there (or `enableAllProjectMcpServers`).\n\n";
-	if (it != live.end() && it->second.status == "needs-auth")
-		md += "> **It needs you to log in.** \"Log in\" opens Claude Code in a terminal with `/mcp` typed: pick the server and authenticate.\n\n";
-	if (it != live.end() && it->second.status == "failed")
-		md += "> **It failed to start.** \"Check\" runs `claude mcp get` in a terminal: its command, and the error.\n\n";
-	md += "Commands (the editor does not change your setup; run them yourself):\n\n```sh\n" + hub::mcp_get_command(s) + "\n" + hub::mcp_remove_command(s) + "\n```\n";
+	if (s.disabled && status.empty()) md += "> Turned off for this project (disabledMcpjsonServers).\n\n";
+	if (s.needs_approval && status.empty()) md += "> Claude Code asks to approve the project's servers the first time it runs there (or `enableAllProjectMcpServers`).\n\n";
+	if (status == "needs-auth") {
+		md += caps.mcp_auth ? "> **It needs you to sign in.** *Authenticate* opens its sign-in page in your browser; the session reconnects it once you are done. "
+							  "The token is Claude Code's: every session (and `claude` in a terminal) uses it.\n\n"
+							: "> **It needs you to sign in.** *Sign in in a terminal* runs `claude mcp login` there; the session in front reconnects it once you are done.\n\n";
+	}
+	if (status == "failed") md += "> **It failed to connect.** *Reconnect* tries again; *Logs* runs `claude mcp get` in a terminal (its command and the error).\n\n";
+	if (status == "disabled") md += "> **Turned off.** *Enable* turns it on again (Claude Code keeps the choice for this project).\n\n";
+	if (s.scope != "session")
+		md += "Commands (the editor does not change your setup files; run them yourself):\n\n```sh\n" + hub::mcp_get_command(s) + "\n" + hub::mcp_remove_command(s) + "\n```\n";
+	else md += "A session reported it; no file here declares it (a claude.ai connector, a server given on the command line, a remote's).\n";
 	show_markdown(s.name, md);
 	std::vector<Action> item;
-	if (s.transport != "stdio" || (it != live.end() && it->second.status == "needs-auth"))
-		item.push_back({ "Log in", "Claude Code with /mcp in a terminal: authenticate the server", [this] { open_terminal("Claude /mcp", "claude"); }, it != live.end() && it->second.status == "needs-auth" });
-	item.push_back({ "Check", "claude mcp get in a terminal", [this, s] { open_terminal("MCP " + s.name, hub::mcp_get_command(s)); } });
-	item.push_back({ "Open file", "The file it is declared in", [this, s] { app_.docs().open(s.source); modal_->close(); } });
-	item.push_back({ "Copy remove command", "Removing a server is yours to do: the command is copied", [this, s] {
-						Rclipboard_set_text(hub::mcp_remove_command(s).c_str());
-						app_.toast().show(Toast::Kind::Info, "Copied: " + hub::mcp_remove_command(s), {}, {}, 3.0);
-					} });
+	auto act = [this](std::function<void(claude::AgentView&)> fn) {
+		return [this, fn] {
+			if (claude::AgentView* v = app_.claude().focus_view()) fn(*v);
+			else app_.status("Open a session first: the actions go through it.");
+		};
+	};
+	const std::string name = s.name;
+	const bool remote_server = s.transport != "stdio";
+	if (view && status == "needs-auth" && caps.mcp_auth)
+		item.push_back({ "Authenticate", "Its sign-in page in your browser; the session reconnects it once you are done", act([name](claude::AgentView& v) { v.mcp_authenticate(name); }), true });
+	if (view && (status == "needs-auth" || (status.empty() && remote_server)))
+		item.push_back({ "Sign in in a terminal", "claude mcp login in a terminal; the session in front reconnects it after", act([name](claude::AgentView& v) { v.mcp_login_in_terminal(name); }), status == "needs-auth" && !caps.mcp_auth });
+	if (view && caps.mcp_reconnect && status != "disabled")
+		item.push_back({ "Reconnect", "Connect it again in the session in front (after a sign-in elsewhere, a server restarted)", act([name](claude::AgentView& v) { v.mcp_reconnect(name); }), status == "failed" });
+	if (view && caps.mcp_toggle && !status.empty()) {
+		if (status == "disabled") item.push_back({ "Enable", "Turn it on (Claude Code keeps it for this project)", act([name](claude::AgentView& v) { v.mcp_toggle(name, true); }), true });
+		else item.push_back({ "Disable", "Turn it off (Claude Code keeps it off for this project)", act([name](claude::AgentView& v) { v.mcp_toggle(name, false); }) });
+	}
+	if (it != live.end() && (it->second.tools > 0 || !it->second.tool_names.empty()))
+		item.push_back({ "View tools", "The tools it gives the session", [this, index, name] { mcp_tools_of_ = name; mcp_detail(index); } });
+	if (s.scope != "session") {
+		item.push_back({ "Logs", "claude mcp get in a terminal: its command, its health, the error", [this, s] { open_terminal("MCP " + s.name, hub::mcp_get_command(s)); } });
+		item.push_back({ "Open file", "The file it is declared in", [this, s] { app_.docs().open(s.source); modal_->close(); } });
+	}
+	if (!view && status == "needs-auth") item.push_back({ "Log in", "Claude Code with /mcp in a terminal: authenticate the server", [this] { open_terminal("Claude /mcp", "claude"); }, true });
 	set_actions(std::move(item), global_actions_);
 }
 
@@ -1466,6 +1558,297 @@ void Hub::publish_kiro_team(bool publish) {
 	if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
 }
 
+
+// ------------------------------------------------------------------ team workspace
+
+namespace {
+
+constexpr size_t kTeamRow = 2000000, kMemberRow = 3000000, kAssetRow = 4000000, kLocalRow = 5000000;
+
+const char* kTeamUpsell =
+	"**Team Workspace** is for companies: one place for your team's shared setup, so every developer starts with the same agents and guardrails.\n\n"
+	"- **Teammates**: the agents (their instructions, mascot, color and tone)\n"
+	"- **Skills**: the team's SKILL.md folders\n"
+	"- **Approval rules**: what Claude may run without asking, the same for everyone\n"
+	"- **Routine templates**: the routines the team relies on (they arrive turned off)\n\n"
+	"Admins publish, members pull, every version is kept. It comes with a **Team plan**; everything else in Odin stays free, with or without an account.";
+
+std::string role_chip(const std::string& role) { return role == "admin" ? "admin" : "member"; }
+
+} // namespace
+
+void Hub::load_team(bool force) {
+	if (team_loading_ || (team_loaded_ && !force)) return;
+	team_loading_ = true;
+	team_error_.clear();
+	app_.account().team_info([this](account::CallResult r, account::TeamInfo info) {
+		team_loading_ = false;
+		team_loaded_ = true;
+		if (r.ok) team_ = std::move(info);
+		else {
+			team_ = {};
+			team_error_ = r.message.empty() ? r.status : r.message;
+		}
+		if (modal_ && modal_->visible() && tab_ == Tab::Team) fill();
+	});
+}
+
+void Hub::pull_team() {
+	Account& acct = app_.account();
+	if (!acct.entitled("team_workspace")) {
+		open(Tab::Team);
+		return;
+	}
+	if (team_busy_) return;
+	team_busy_ = true;
+	set_status("Pulling the team's assets\xE2\x80\xA6");
+	acct.team_pull([this](account::CallResult r, account::ApplyReport report) {
+		team_busy_ = false;
+		if (!r.ok) {
+			team_note_ = "Pull failed: " + (r.message.empty() ? r.status : r.message);
+			app_.toast().show(Toast::Kind::Error, team_note_);
+		} else {
+			team_note_ = "Pulled: " + report.summary();
+			for (const std::string& n : report.notes) team_note_ += "\n- " + n;
+			// what changed on disk, read again
+			app_.team().reload();
+			app_.claude().approvals().reload();
+			app_.routines().reload();
+			app_.toast().show(Toast::Kind::Info, "Team Workspace: " + report.summary());
+		}
+		team_loaded_ = false;
+		if (modal_ && modal_->visible() && tab_ == Tab::Team) fill();
+	});
+}
+
+void Hub::publish_team() {
+	std::vector<account::TeamAsset> chosen;
+	for (size_t i = 0; i < team_local_.size() && i < team_ticks_.size(); ++i) {
+		if (!team_ticks_[i]) continue;
+		account::TeamAsset a = team_local_[i];
+		// the version this computer last saw: the backend refuses to overwrite a newer one
+		for (const account::TeamAsset& t : team_.assets)
+			if (t.kind == a.kind && t.name == a.name) a.version = t.version;
+		chosen.push_back(std::move(a));
+	}
+	if (chosen.empty()) {
+		set_status("Tick what to publish first (a click on its box).");
+		return;
+	}
+	if (!confirm(app_.window(), "Publish to the team", std::format("Publish {} item{} to the Team Workspace of {}? Every member gets them on their next pull.",
+														chosen.size(), chosen.size() == 1 ? "" : "s", team_.name)))
+		return;
+	team_busy_ = true;
+	set_status("Publishing\xE2\x80\xA6");
+	app_.account().team_push(std::move(chosen), [this](account::CallResult r) {
+		team_busy_ = false;
+		if (!r.ok) {
+			team_note_ = r.status == "FAILED_PRECONDITION" ? "Someone published a newer version meanwhile: pull first, then publish again."
+														   : "Publish failed: " + (r.message.empty() ? r.status : r.message);
+			app_.toast().show(Toast::Kind::Error, team_note_);
+		} else {
+			const size_t pushed = r.result["pushed"].size(), skipped = r.result["skipped"].size();
+			team_note_ = std::format("Published {} item{}{}.", pushed, pushed == 1 ? "" : "s", skipped ? std::format(" ({} unchanged)", skipped) : "");
+			app_.toast().show(Toast::Kind::Info, "Team Workspace: " + team_note_);
+			std::fill(team_ticks_.begin(), team_ticks_.end(), false);
+		}
+		team_loaded_ = false;
+		if (modal_ && modal_->visible() && tab_ == Tab::Team) fill();
+	});
+}
+
+void Hub::fill_team() {
+	Account& acct = app_.account();
+	std::vector<RichList::Row> rows;
+	shown_.clear();
+	auto account_action = Action{ "Account\xE2\x80\xA6", "Settings \xE2\x80\xBA Account", [this] {
+									 modal_->close();
+									 app_.layout().open_settings(11);
+								 } };
+	// not for this account: what it is, and nothing else (no nagging elsewhere)
+	if (!acct.entitled("team_workspace")) {
+		list_->set_empty_text(acct.signed_in() ? "No Team plan on this account." : "Sign in to use your team's workspace.");
+		list_->set_rows({});
+		std::string md;
+		const account::LicenseState& l = acct.license();
+		if (acct.signed_in() && !l.message.empty()) md += "> **" + l.message + "**\n\n";
+		md += kTeamUpsell;
+		if (!acct.signed_in())
+			md += "\n\nAlready in a team? **Sign in** with the account your admin added (Settings \xE2\x80\xBA Account).";
+		else
+			md += std::format("\n\nSigned in as **{}** on the **{}** plan. Your team's admin adds you with this e-mail; ask them, or write to us for a Team plan.",
+				acct.session().email, l.allows("team_workspace") ? "Team" : (l.verified.license.plan == "pro" ? "Pro" : "Free"));
+		show_markdown("Team Workspace", md);
+		set_status(acct.signed_in() ? "Only the Team Workspace needs a Team plan: the rest of Odin is free." : "Odin works without an account.");
+		set_actions({}, acct.signed_in() ? std::vector<Action>{ { "Refresh License", "Ask Odin Cloud again (a plan just bought)", [this] { app_.account().refresh_license(); } }, account_action }
+										 : std::vector<Action>{ { "Sign In\xE2\x80\xA6", "Settings \xE2\x80\xBA Account", account_action.run, true } });
+		return;
+	}
+	load_team(false);
+	if (!team_loaded_) {
+		list_->set_empty_text("Loading the team\xE2\x80\xA6");
+		list_->set_rows({});
+		show_markdown("Team Workspace", "Loading\xE2\x80\xA6");
+		set_actions({}, {});
+		return;
+	}
+	if (!team_error_.empty() || !team_.in_team) {
+		list_->set_empty_text(team_error_.empty() ? "You are not in a team." : "The team could not be loaded.");
+		list_->set_rows({});
+		show_markdown("Team Workspace", team_error_.empty() ? "This account is not in a team yet: your team's admin adds you with your e-mail." : "> " + team_error_);
+		set_actions({}, { { "Retry", "", [this] { load_team(true); } }, account_action });
+		return;
+	}
+	const std::string q = filter();
+	// the team
+	rows.push_back(header_row("h-team", "TEAM"));
+	shown_.push_back(kHeader);
+	{
+		RichList::Row r;
+		r.key = "team";
+		RichList::Seg name = seg(team_.name.empty() ? team_.id : team_.name);
+		name.bold = true;
+		name.fill = true;
+		r.line1.push_back(name);
+		r.line1.push_back(chip(team_.plan == "team" ? "Team plan" : team_.plan, RichList::Tone::Success));
+		RichList::Seg d = seg(std::format("{} of {} seats \xC2\xB7 billing {} \xC2\xB7 you are {}", team_.seats_used, team_.seats,
+								  team_.billing_status.empty() ? "?" : team_.billing_status, team_.admin() ? "an admin" : "a member"),
+			RichList::Tone::Dim);
+		d.fill = true;
+		r.line2.push_back(d);
+		if (team_.billing_status == "past_due") r.line2.push_back(chip("payment due", RichList::Tone::Warning));
+		rows.push_back(std::move(r));
+		shown_.push_back(kTeamRow);
+	}
+	// members (the backend lists them for admins only)
+	if (team_.admin() && !team_.members.empty()) {
+		rows.push_back(header_row("h-members", std::format("MEMBERS \xC2\xB7 {}/{}", team_.seats_used, team_.seats)));
+		shown_.push_back(kHeader);
+		for (size_t i = 0; i < team_.members.size(); ++i) {
+			const account::TeamMember& m = team_.members[i];
+			if (!matches(q, { m.email, m.role })) continue;
+			RichList::Row r;
+			r.key = "m:" + m.uid;
+			RichList::Seg e = seg(m.email.empty() ? m.uid : m.email);
+			e.fill = true;
+			r.line1.push_back(e);
+			r.line1.push_back(chip(role_chip(m.role), m.role == "admin" ? RichList::Tone::Accent : RichList::Tone::Faint));
+			rows.push_back(std::move(r));
+			shown_.push_back(kMemberRow + i);
+		}
+	}
+	// what the team shares
+	rows.push_back(header_row("h-assets", "IN THE TEAM WORKSPACE"));
+	shown_.push_back(kHeader);
+	const account::SyncState sync = account::SyncState::load(account::LocalPaths::in(files::config_dir()).state_file());
+	size_t live = 0;
+	for (size_t i = 0; i < team_.assets.size(); ++i) {
+		const account::TeamAsset& a = team_.assets[i];
+		if (a.deleted || !matches(q, { a.name, a.kind })) continue;
+		++live;
+		RichList::Row r;
+		r.key = "a:" + a.key();
+		RichList::Seg name = seg(a.name);
+		name.fill = true;
+		r.line1.push_back(name);
+		const auto have = sync.assets.find(a.key());
+		const bool current = have != sync.assets.end() && have->second.first >= a.version;
+		r.line1.push_back(chip(current ? "pulled" : "new", current ? RichList::Tone::SuccessDim : RichList::Tone::Warning));
+		r.line1.push_back(chip(std::format("v{}", a.version), RichList::Tone::Faint));
+		RichList::Seg d = seg(std::string(account::kind_label(a.kind)) + (a.updated_at > 0 ? " \xC2\xB7 updated " + ago(a.updated_at / 1000) : ""), RichList::Tone::Dim);
+		d.fill = true;
+		r.line2.push_back(d);
+		rows.push_back(std::move(r));
+		shown_.push_back(kAssetRow + i);
+	}
+	// admins: what this computer can publish
+	if (team_.admin()) {
+		if (team_local_.empty() || team_ticks_.size() != team_local_.size()) {
+			team_local_ = account::collect_local(account::LocalPaths::in(files::config_dir()));
+			team_ticks_.assign(team_local_.size(), false);
+		}
+		rows.push_back(header_row("h-local", "PUBLISH FROM THIS COMPUTER"));
+		shown_.push_back(kHeader);
+		for (size_t i = 0; i < team_local_.size(); ++i) {
+			const account::TeamAsset& a = team_local_[i];
+			if (!matches(q, { a.name, a.kind })) continue;
+			RichList::Row r;
+			r.key = "l:" + a.key();
+			RichList::Seg tick = seg(team_ticks_[i] ? "\xE2\x98\x91" : "\xE2\x98\x90", team_ticks_[i] ? RichList::Tone::Accent : RichList::Tone::Dim);
+			tick.action = "tick";
+			r.line1.push_back(tick);
+			RichList::Seg name = seg(a.name);
+			name.fill = true;
+			r.line1.push_back(name);
+			r.line1.push_back(chip(std::string(account::kind_label(a.kind)), RichList::Tone::Faint));
+			rows.push_back(std::move(r));
+			shown_.push_back(kLocalRow + i);
+		}
+	}
+	list_->set_empty_text("Nothing matches the filter.");
+	list_->set_rows(std::move(rows));
+	size_t ticked = 0;
+	for (bool t : team_ticks_) ticked += t;
+	set_status(team_busy_ ? std::string("Working\xE2\x80\xA6")
+						  : std::format("{} shared item{}{}", live, live == 1 ? "" : "s", team_.admin() ? std::format(" \xC2\xB7 {} ticked to publish", ticked) : std::string()));
+	std::vector<Action> global = { { "Pull Team Assets", "Teammates, skills, approval rules and routine templates of the team, onto this computer", [this] { pull_team(); }, true } };
+	if (team_.admin()) global.push_back({ "Publish Ticked", "The ticked items, as a new version in the Team Workspace", [this] { publish_team(); } });
+	global.push_back({ "Refresh", "Read the team again", [this] {
+						  team_local_.clear();
+						  load_team(true);
+					  } });
+	global.push_back(account_action);
+	global_actions_ = global;
+	if (list_->selected() < 0 || list_->selected() >= static_cast<int>(shown_.size())) list_->select(1);
+	select_changed();
+}
+
+void Hub::team_detail(size_t index) {
+	if (index == kTeamRow || index == kHeader) {
+		std::string md = "**" + team_.name + "** \xC2\xB7 Team plan \xC2\xB7 " + std::format("{} of {} seats used", team_.seats_used, team_.seats) + "\n\n";
+		if (team_.billing_status == "past_due") md += "> The team's payment is due: the workspace stays on for now. Your admin can fix it in billing.\n\n";
+		md += team_.admin() ? "As an **admin**, tick teammates, skills, approval rules or routines under *Publish from this computer*, then **Publish Ticked**. "
+							  "Each publish is a new version; older ones are kept.\n\n"
+							: "As a **member**, **Pull Team Assets** brings what your admins published onto this computer.\n\n";
+		md += "Pulled items go where yours are: teammates into the team, skills into the editor's skills, approval rules added to yours (never removing any), "
+			  "routines as templates turned off. What a pull replaces is backed up first.";
+		if (!team_note_.empty()) md += "\n\n---\n\n" + team_note_;
+		show_markdown("Team Workspace", md);
+		set_actions({}, global_actions_);
+		return;
+	}
+	if (index >= kLocalRow && index - kLocalRow < team_local_.size()) {
+		const account::TeamAsset& a = team_local_[index - kLocalRow];
+		std::string md = "```" + std::string(a.kind == "approval_rules" ? "json" : a.kind == "routine" ? "toml" : "markdown") + "\n" + a.content + "\n```\n";
+		for (const auto& [path, text] : a.files) md += "\n### " + path + "\n\n```\n" + text + "\n```\n";
+		show_markdown(std::string(account::kind_label(a.kind)) + " \xC2\xB7 " + a.name, md);
+		const size_t i = index - kLocalRow;
+		set_actions({ { team_ticks_[i] ? "Untick" : "Tick to Publish", "", [this, i] {
+						   team_ticks_[i] = !team_ticks_[i];
+						   fill();
+					   } } },
+			global_actions_);
+		return;
+	}
+	if (index >= kAssetRow && index - kAssetRow < team_.assets.size()) {
+		const account::TeamAsset& a = team_.assets[index - kAssetRow];
+		std::string by = a.updated_by;
+		for (const account::TeamMember& m : team_.members)
+			if (m.uid == a.updated_by && !m.email.empty()) by = m.email;
+		show_markdown(std::string(account::kind_label(a.kind)) + " \xC2\xB7 " + a.name,
+			std::format("Version **{}**{}{}.\n\n**Pull Team Assets** brings the latest version of everything onto this computer.", a.version,
+				a.updated_at > 0 ? ", updated " + ago(a.updated_at / 1000) : std::string(), by.empty() ? std::string() : " by " + by));
+		set_actions({}, global_actions_);
+		return;
+	}
+	if (index >= kMemberRow && index - kMemberRow < team_.members.size()) {
+		const account::TeamMember& m = team_.members[index - kMemberRow];
+		show_markdown(m.email, std::format("**{}** \xC2\xB7 {}\n\nMembers are added and removed by the team's admins (`cloud/scripts/admin.ts`, or the billing portal).", m.email,
+								   role_chip(m.role)));
+		set_actions({}, global_actions_);
+	}
+}
+
 bool Hub::preview(const fs::path& path) {
 	const hub::PreviewKind kind = hub::preview_kind(path);
 	if (kind == hub::PreviewKind::Pdf || kind == hub::PreviewKind::Office) return open_binary_deliverable(path);
@@ -1502,6 +1885,7 @@ void Hub::on_button(Rid button, void* user_data) {
 	}
 	if (button == Rwidget_find(self->root_, "hub.refresh")) {
 		self->app_.team().reload();
+		if (self->tab_ == Tab::Team) self->team_loaded_ = false;
 		self->fill();
 		return;
 	}

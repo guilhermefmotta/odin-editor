@@ -75,6 +75,25 @@ void test_mcp(const fs::path& dir) {
 	CHECK(hub::mcp_live().size() == 2);
 	hub::note_mcp_init(*Json::parse(R"({"type":"system","subtype":"init"})")); // none: nothing forgotten
 	CHECK(hub::mcp_live().size() == 2);
+	// mcp_status (a session's engine asked): the error and the tools' names; a later init line with the
+	// same status keeps them, one with another status (signed in) does not
+	{
+		engine::McpServerState sentry;
+		sentry.name = "plugin:sentry:sentry";
+		sentry.status = "needs-auth";
+		sentry.error = "needs authentication";
+		sentry.transport = "http";
+		hub::note_mcp_states({ sentry });
+		CHECK(hub::mcp_live().at("plugin:sentry:sentry").error == "needs authentication");
+		hub::note_mcp_init(*j);
+		CHECK(hub::mcp_live().at("plugin:sentry:sentry").error == "needs authentication" && hub::mcp_live().at("plugin:sentry:sentry").transport == "http");
+		sentry.status = "connected";
+		sentry.error.clear();
+		sentry.tools = { "whoami", "search_issues" };
+		hub::note_mcp_states({ sentry });
+		const auto now = hub::mcp_live().at("plugin:sentry:sentry");
+		CHECK(now.status == "connected" && now.error.empty() && now.tools == 2 && now.tool_names.size() == 2);
+	}
 	hub::clear_mcp_live();
 
 	team::Teammate a, b;

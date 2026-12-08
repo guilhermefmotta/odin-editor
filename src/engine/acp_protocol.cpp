@@ -1,5 +1,6 @@
 #include "engine/acp_protocol.hpp"
 
+#include "engine/slash_commands.hpp"
 #include "git/merge3.hpp"
 
 #include <algorithm>
@@ -299,6 +300,7 @@ void Client::on_response(const Json& msg, Out& out) {
 		}
 		const Json& result = msg["result"];
 		agent_caps_ = result["agentCapabilities"];
+		auth_methods_ = result["authMethods"].is_array() ? result["authMethods"] : Json::array();
 		agent_name_ = result["agentInfo"]["title"].as_string();
 		if (agent_name_.empty()) agent_name_ = result["agentInfo"]["name"].as_string();
 		// an agent that needs a sign-in first says so with its auth methods; session/new then fails
@@ -334,12 +336,31 @@ void Client::on_response(const Json& msg, Out& out) {
 		turn_ended(msg["result"], failed, why, out);
 		return;
 	}
+	if (method == "authenticate") {
+		Event e;
+		e.kind = Event::Kind::OpResult;
+		e.name = "login";
+		e.error = failed;
+		e.text = failed ? why : std::string("signed in");
+		out.events.push_back(std::move(e));
+		// a session that could not open before the sign-in: now
+		const bool opening = std::any_of(pending_.begin(), pending_.end(), [](const auto& p) { return p.second.starts_with("session/"); });
+		if (!failed && acp_session_.empty() && !opening) open_session(out);
+		return;
+	}
 	if (failed && (method == "session/set_model" || method == "session/set_config_option" || method == "session/set_mode")) {
 		Event e;
 		e.kind = Event::Kind::Notice;
 		e.text = std::format("The agent did not change that ({}).", why);
 		out.events.push_back(std::move(e));
 	}
+}
+
+bool Client::authenticate(Out& out) {
+	const Json& methods = auth_methods_;
+	if (methods.items().empty()) return false;
+	request("authenticate", Json::object({ { "methodId", methods.items().front()["id"] } }), out);
+	return true;
 }
 
 void Client::open_session(Out& out) {
@@ -415,6 +436,11 @@ void Client::session_ready(const Json& result, Out& out) {
 	ready.models = models_;
 	ready.permission_mode = mode_;
 	out.events.push_back(std::move(ready));
+	// the commands the editor does for every engine, until the agent lists its own (available_commands_update)
+	Event commands;
+	commands.kind = Event::Kind::Commands;
+	commands.commands = slash::merge({}, slash::editor_common(!auth_methods_.items().empty()));
+	out.events.push_back(std::move(commands));
 	// what the editor wanted that the session did not start with
 	// the wanted mode: "a|b" the first of them the agent offers
 	for (size_t start = 0; start <= options_.mode.size() && !options_.mode.empty();) {
@@ -694,7 +720,15 @@ void Client::on_update(const Json& update, Out& out) {
 		if (!update["description"].as_string().empty()) e.text += ": " + update["description"].as_string();
 		out.events.push_back(std::move(e));
 	}
-	// user_message_chunk (the chat has it), available_commands_update, config updates: nothing to show
+	// the agent's slash commands (sent as a prompt "/name args", as ACP says), with the editor's own
+	if (kind == "available_commands_update") {
+		Event e;
+		e.kind = Event::Kind::Commands;
+		e.commands = slash::merge(slash::from_acp(update["availableCommands"]), slash::editor_common(!auth_methods_.items().empty()));
+		out.events.push_back(std::move(e));
+		return;
+	}
+	// user_message_chunk (the chat has it), config updates: nothing to show
 }
 
 void Client::chunk(bool thought, std::string_view text, Out& out) {

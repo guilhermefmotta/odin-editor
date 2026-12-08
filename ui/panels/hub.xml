@@ -13,6 +13,7 @@
 		<Button Name="hub.tab.memory" Style="Flat" Tooltip="What each teammate learned (its notes, the remember tool)">Memory</Button>
 		<Button Name="hub.tab.packs" Style="Flat" Tooltip="Templates, and teammates / skills to share">Packs &amp; templates</Button>
 		<Button Name="hub.tab.kiro" Style="Flat" Tooltip="Kiro: the specs of your projects (a task handed to an agent), steering files, Kiro agents">Kiro</Button>
+		<Button Name="hub.tab.team" Style="Flat" Tooltip="Team Workspace: your company's shared teammates, skills, approval rules and routine templates">Team Workspace</Button>
 		<TextInput Name="hub.filter" Placeholder="Filter…" Slot.Fill="1"/>
 		<Button Name="hub.refresh" Style="Flat" Tooltip="Read the files again">↻</Button>
 	</HBox>

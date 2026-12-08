@@ -7,6 +7,7 @@
 #include "core/raven.hpp"
 #include "engine/acp_protocol.hpp"
 #include "engine/kiro_model.hpp"
+#include "engine/slash_commands.hpp"
 #include "remote/host.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
@@ -290,6 +291,20 @@ void AcpEngineSession::answer_questions(const std::string& request_id, const std
 	acp::Out out;
 	impl_->client.answer_permission(request_id, true, false, out);
 	impl_->apply(out);
+}
+
+std::vector<Command> AcpEngine::builtin_commands() const { return slash::editor_common(!login_command().empty()); }
+std::vector<std::string> AcpEngine::login_command() const { return slash::login_argv(profile_.login); }
+
+Capabilities AcpEngineSession::capabilities() const {
+	Capabilities c;
+	c.login = !impl_->client.auth_methods().items().empty();
+	return c;
+}
+
+void AcpEngineSession::login() {
+	acp::Out out;
+	if (impl_->client.authenticate(out)) impl_->apply(out);
 }
 
 // ---------------------------------------------------------------------------

@@ -281,7 +281,35 @@ void note_mcp_init(const Json& line) {
 	const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 	auto seen = mcp_live_of(line, now);
 	std::lock_guard lock(g_live_mutex);
-	for (auto& [name, live] : seen) g_live[name] = live;
+	for (auto& [name, live] : seen) {
+		McpLive& kept = g_live[name];
+		// what mcp_status said of it stays while its status is the same
+		if (kept.status == live.status) {
+			live.error = kept.error;
+			live.transport = kept.transport;
+			live.scope = kept.scope;
+			if (live.tools == static_cast<int>(kept.tool_names.size())) live.tool_names = kept.tool_names;
+		}
+		kept = live;
+	}
+}
+
+void note_mcp_states(const std::vector<engine::McpServerState>& states) {
+	const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	std::lock_guard lock(g_live_mutex);
+	for (const engine::McpServerState& s : states) {
+		McpLive& live = g_live[s.name];
+		const bool same = live.status == s.status;
+		live.status = s.status;
+		live.when = now;
+		if (!s.error.empty() || !same) live.error = s.error;
+		if (!s.transport.empty()) live.transport = s.transport;
+		if (!s.scope.empty()) live.scope = s.scope;
+		if (!s.tools.empty() || !same) {
+			live.tool_names = s.tools;
+			live.tools = s.tool_count >= 0 ? s.tool_count : static_cast<int>(s.tools.size());
+		}
+	}
 }
 
 std::map<std::string, McpLive> mcp_live() {

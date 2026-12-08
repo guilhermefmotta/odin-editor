@@ -7,6 +7,7 @@
 #include "core/process.hpp"
 #include "remote/host.hpp"
 #include "core/raven.hpp"
+#include "engine/slash_commands.hpp"
 #include "panels/claude_integration.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
@@ -43,8 +44,19 @@ struct ClaudeEngineSession::Impl {
 	int request_counter = 0;
 	bool exit_reported = false;
 	std::map<std::string, bool> title_requests; // generate_session_title in flight: request id -> persist
+	// the other control requests in flight: request id -> (subtype, its MCP server)
+	std::map<std::string, std::pair<std::string, std::string>> requests;
+	bool mcp_asked = false; // mcp_status asked once the handshake is done
 
 	std::string next_request_id() { return std::format("ed_{}", ++request_counter); }
+	// a control request whose answer becomes an event (see control_answer)
+	void ask(Json request, const std::string& server = {}) {
+		if (!process) return;
+		const std::string id = next_request_id();
+		requests[id] = { request["subtype"].as_string(), server };
+		write(claude::control_request_line(id, std::move(request)));
+	}
+	void control_answer(const std::string& subtype, const std::string& server, const Json& response, std::vector<Event>& out);
 	void write(const std::string& line) {
 		if (process) process->write(line);
 	}
@@ -66,6 +78,8 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 	Impl& im = *impl_;
 	im.process.reset();
 	im.exit_reported = false;
+	im.mcp_asked = false;
+	im.requests.clear();
 	auto inbox = std::make_shared<Inbox>();
 	im.inbox = inbox;
 	std::weak_ptr<bool> alive = im.alive;
@@ -190,6 +204,12 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 			}
 			return;
 		}
+		if (const auto asked = requests.find(response["request_id"].as_string()); asked != requests.end()) {
+			const auto [subtype, server] = asked->second;
+			requests.erase(asked);
+			control_answer(subtype, server, response, out);
+			return;
+		}
 		if (response["request_id"].as_string() != init_request) return;
 		const Json& init = response["response"];
 		Event e;
@@ -201,6 +221,16 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 		}
 		e.permission_mode = init["current_permission_mode"].as_string();
 		out.push_back(std::move(e));
+		// its slash commands (the editor's own targets for the ones a headless session refuses),
+		// then the MCP servers' status (before any turn: the init line comes with the first one)
+		Event commands;
+		commands.kind = Event::Kind::Commands;
+		commands.commands = slash::merge(slash::from_claude(init["commands"]), slash::claude_builtin());
+		out.push_back(std::move(commands));
+		if (!mcp_asked) {
+			mcp_asked = true;
+			ask(Json::object({ { "subtype", "mcp_status" } }));
+		}
 		// prompts this process had already raised (a host joining late): shown like live ones (the
 		// conversation keeps one card per request_id). Each is the request as it was sent.
 		for (const char* list : { "pending_permission_requests", "pending_elicitation_requests" }) {
@@ -233,6 +263,26 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 			write(answer.dump() + "\n");
 		}
 		return;
+	}
+	// the slash commands changed (skills found, plugins reloaded): the whole list again
+	if (type == "system" && line["subtype"].as_string() == "commands_changed") {
+		Event e;
+		e.kind = Event::Kind::Commands;
+		e.commands = slash::merge(slash::from_claude(line["commands"]), slash::claude_builtin());
+		out.push_back(std::move(e));
+		return;
+	}
+	// each turn's init line says the servers' status in short (no errors, no tools but their names):
+	// an event of its own too, and the line goes on to the conversation
+	if (type == "system" && line["subtype"].as_string() == "init" && line["mcp_servers"].is_array()) {
+		Event e;
+		e.kind = Event::Kind::McpStatus;
+		e.mcp = slash::mcp_from_init(line);
+		bool unsettled = false;
+		for (const McpServerState& s : e.mcp) unsettled = unsettled || (s.status != "connected" && s.status != "disabled");
+		out.push_back(std::move(e));
+		// one not connected: its error (mcp_status says why)
+		if (unsettled) ask(Json::object({ { "subtype", "mcp_status" } }));
 	}
 	// the session's name (a rename by the host or by another process: Claude Code's custom-title)
 	if (type == "system" && line["subtype"].as_string() == "session_title_changed") {
@@ -317,6 +367,119 @@ void ClaudeEngineSession::answer_questions(const std::string& request_id, const 
 	impl_->write(claude::question_response_line(request_id, input_json, answers));
 }
 
+// The answers of the control requests `ask` sent: events for the UI
+void ClaudeEngineSession::Impl::control_answer(const std::string& subtype, const std::string& server, const Json& response, std::vector<Event>& out) {
+	const bool failed = response["subtype"].as_string() == "error";
+	const Json& body = response["response"];
+	auto result = [&](std::string text, bool error) {
+		Event e;
+		e.kind = Event::Kind::OpResult;
+		e.name = subtype;
+		e.id = server;
+		e.error = error;
+		e.text = std::move(text);
+		out.push_back(std::move(e));
+	};
+	if (subtype == "mcp_status") {
+		if (failed) return;
+		Event e;
+		e.kind = Event::Kind::McpStatus;
+		e.mcp = slash::mcp_from_status(body);
+		out.push_back(std::move(e));
+		return;
+	}
+	if (subtype == "mcp_authenticate") {
+		// {authUrl, requiresUserAction, callbackExpected, redirectScheme: "localhost", callbackPort, state}:
+		// the CLI listens on localhost for the browser's redirect, stores the token and reconnects
+		// the server itself; no authUrl: signed in already
+		if (failed) {
+			result(response["error"].as_string(), true);
+			return;
+		}
+		if (const std::string& url = body["authUrl"].as_string(); !url.empty() && body["requiresUserAction"].as_bool(true)) {
+			Event e;
+			e.kind = Event::Kind::AuthUrl;
+			e.name = server;
+			e.text = url;
+			e.json = body;
+			out.push_back(std::move(e));
+		} else {
+			result("signed in", false);
+		}
+		ask(Json::object({ { "subtype", "mcp_status" } }));
+		return;
+	}
+	if (subtype == "mcp_reconnect" || subtype == "mcp_toggle") {
+		result(failed ? response["error"].as_string() : std::string(), failed);
+		ask(Json::object({ { "subtype", "mcp_status" } }));
+		return;
+	}
+	if (subtype == "claude_authenticate") {
+		// {manualUrl, automaticUrl}: the browser goes to the automatic one (a localhost redirect),
+		// then the flow's end is waited for
+		if (failed) {
+			result(response["error"].as_string(), true);
+			return;
+		}
+		std::string url = body["automaticUrl"].as_string();
+		if (url.empty()) url = body["manualUrl"].as_string();
+		Event e;
+		e.kind = Event::Kind::AuthUrl;
+		e.text = url;
+		e.json = body;
+		out.push_back(std::move(e));
+		ask(Json::object({ { "subtype", "claude_oauth_wait_for_completion" } }));
+		return;
+	}
+	if (subtype == "claude_oauth_wait_for_completion") {
+		const std::string& email = body["account"]["email"].as_string();
+		Event e;
+		e.kind = Event::Kind::OpResult;
+		e.name = "login";
+		e.error = failed;
+		e.text = failed ? response["error"].as_string() : email.empty() ? std::string("signed in") : "signed in as " + email;
+		out.push_back(std::move(e));
+		return;
+	}
+	if (subtype == "get_context_usage" || subtype == "get_session_cost") {
+		if (failed) return;
+		Event e;
+		e.kind = Event::Kind::Status;
+		if (subtype == "get_session_cost") e.json = Json::object({ { "cost_text", body["text"] } });
+		else e.json = Json::object({ { "context", body }, { "model", body["model"] } });
+		out.push_back(std::move(e));
+	}
+}
+
+Capabilities ClaudeEngineSession::capabilities() const {
+	Capabilities c;
+	c.mcp_status = c.mcp_auth = c.mcp_reconnect = c.mcp_toggle = true;
+	c.login = true;
+	c.status = true;
+	return c;
+}
+
+void ClaudeEngineSession::mcp_refresh() { impl_->ask(Json::object({ { "subtype", "mcp_status" } })); }
+
+void ClaudeEngineSession::mcp_authenticate(const std::string& server) {
+	impl_->ask(Json::object({ { "subtype", "mcp_authenticate" }, { "serverName", Json(server) } }), server);
+}
+
+void ClaudeEngineSession::mcp_reconnect(const std::string& server) {
+	impl_->ask(Json::object({ { "subtype", "mcp_reconnect" }, { "serverName", Json(server) } }), server);
+}
+
+void ClaudeEngineSession::mcp_toggle(const std::string& server, bool enabled) {
+	impl_->ask(Json::object({ { "subtype", "mcp_toggle" }, { "serverName", Json(server) }, { "enabled", Json(enabled) } }), server);
+}
+
+void ClaudeEngineSession::login() { impl_->ask(Json::object({ { "subtype", "claude_authenticate" }, { "loginWithClaudeAi", Json(true) } })); }
+
+void ClaudeEngineSession::request_status() {
+	impl_->ask(Json::object({ { "subtype", "get_context_usage" }, { "detail", "summary" } }));
+	impl_->ask(Json::object({ { "subtype", "get_session_cost" } }));
+}
+
 // ---------------------------------------------------------------------------
 //  History, configuration, integration
 // ---------------------------------------------------------------------------
@@ -368,6 +531,7 @@ bool ClaudeEngine::available() const {
 	return available_ == 1;
 }
 std::unique_ptr<EngineSession> ClaudeEngine::new_session() { return std::make_unique<ClaudeEngineSession>(); }
+std::vector<Command> ClaudeEngine::builtin_commands() const { return slash::claude_builtin(); }
 
 // ---------------------------------------------------------------------------
 //  Registry

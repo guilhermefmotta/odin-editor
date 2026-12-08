@@ -70,6 +70,41 @@ the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not t
 | `Integration` | what the editor installs into the engine (plugin, hooks, its MCP server) and the events log its hooks write | `ClaudeIntegration`: `claude plugin …` |
 | `Engine` | id, display name, `available()`, `new_session()` and the three providers | `ClaudeEngine` (`"claude"`) |
 
+## Slash commands, MCP servers, sign-in, status (what an engine offers beyond turns)
+
+Each engine has its own commands and its own way to sign in; the composer's `/` list, the
+Connectors tab, the chat's "needs sign-in" notice and the status sheet are generic UI driven by
+`engine.hpp`, and hide what an engine cannot do:
+
+| Interface | What it is | Claude Code | ACP engines |
+|---|---|---|---|
+| `Command` {name, description, args_hint, kind, ui, source, aliases} | one slash command. `Passthrough`: sent as typed; `UiAction`: the editor does it (`ui`: `connectors`, `login`, `permissions`, `team`, `plugins`, `settings`, `model`, `resume`, `status`, `clear`); `Unsupported`: needs the engine's own terminal UI (a terminal opens) | the initialize answer's `commands` and the `commands_changed` message, merged with `slash::claude_builtin()` | `available_commands_update`, merged with `slash::editor_common()` |
+| `Event::Commands` | the whole list now (`AgentSession::commands()`; before the engine says it: `Engine::builtin_commands()`) | | |
+| `Capabilities` | `mcp_status`, `mcp_auth`, `mcp_reconnect`, `mcp_toggle`, `login`, `status` | all | `login` when `initialize` gave `authMethods` |
+| `mcp_refresh()` → `Event::McpStatus` | every server: `McpServerState` {name, status `connected` / `failed` / `needs-auth` / `pending` / `disabled`, error, transport, scope, tools} | control request `mcp_status`; each turn's init line too | — |
+| `mcp_authenticate(server)` → `Event::AuthUrl` | a page to open in the browser; the engine finishes the sign-in and reconnects | `mcp_authenticate` {serverName} → {authUrl, requiresUserAction, callbackExpected, redirectScheme: "localhost", callbackPort, state}: the CLI listens on localhost for the redirect, stores the token, reconnects the server | — |
+| `mcp_reconnect(server)`, `mcp_toggle(server, on)` → `Event::OpResult` | | `mcp_reconnect` {serverName}, `mcp_toggle` {serverName, enabled} (Claude Code keeps the choice per project in its own config) | — |
+| `login()` → `AuthUrl`, then `OpResult "login"` | the engine's own sign-in from a session | `claude_authenticate` {loginWithClaudeAi} → {manualUrl, automaticUrl}, then `claude_oauth_wait_for_completion` → {account: {email}} | ACP `authenticate` {methodId: the first of `authMethods`} |
+| `request_status()` → `Event::Status` | {model, context: {totalTokens, maxTokens, percentage, categories}, cost_text} | `get_context_usage` {detail: "summary"} and `get_session_cost` | — |
+| `Engine::login_command()`, `mcp_login_command(server)` | the terminal fallbacks | `claude auth login`, `claude mcp login <server>` | the profile's `login` (`codex login`, `opencode auth login`…) |
+
+`engine/slash_commands.*` is the pure part (parsing "/name args", the merge, the routing, the
+composer's filter, MCP status mapping; tests in `tests/unit_engines.cpp`). Claude Code headless
+(`claude -p`, checked against 2.1.337) runs `/compact`, `/context`, `/usage` (`/cost`), `/model x`,
+`/config key=value`, `/rename`, `/init`, skills and custom / plugin commands itself, answers
+`/mcp` with a one-line summary, and refuses `/login`, `/permissions`, `/status`, `/resume`,
+`/plugin` ("isn't available in this environment"); `/agents` is removed. The editor maps those:
+/mcp → Connectors (`/mcp reconnect|enable|disable|auth <server>` through the control requests),
+/login → the sign-in, /permissions → Settings › Claude Code (approval rules), /agents → Team,
+/plugin → Packs & templates, /config (no arguments) → Settings › AI, /model (no arguments) → the
+model popup, /resume → the session switcher, /status /cost /context /usage → the status sheet,
+/clear → a new session in the same folder (the CLI's own /clear swaps the session id). Anything
+else is sent as typed. MCP sign-in: *Authenticate* (Connectors, the chat's 🔑 notice) asks the
+session; the server's status is asked again every few seconds until it connects. When that
+cannot start, *Sign in in a terminal* runs the engine's `mcp_login_command`; the token is the
+engine's (shared by every session), and the session reconnects the server every few seconds for
+up to ten minutes until it connects. Tested with `tests/fakes/fake_claude_mcp.py`.
+
 ## Events
 
 `engine::Event` is what a session tells the UI. Two ways to produce them:
@@ -83,6 +118,7 @@ the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not t
   CHANGES, Builds and the activity work unchanged.
 
 Session-level events: `Ready` (models and the permission mode after the handshake),
+`Commands`, `McpStatus`, `AuthUrl`, `Status`, `OpResult` (above),
 `ApprovalRequest` (a tool to allow or a question to answer, in the can_use_tool shape) and
 `Exited` (exit code and the tail of stderr).
 

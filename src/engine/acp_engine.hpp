@@ -47,6 +47,10 @@ public:
 		const std::string& suggestions_json, const std::string& deny_message) override;
 	void answer_questions(const std::string& request_id, const std::string& input_json,
 		const std::vector<std::pair<std::string, std::string>>& answers) override;
+	// ACP has no MCP status or context usage to ask: only the sign-in (`authenticate`) when the agent
+	// offers authMethods
+	Capabilities capabilities() const override;
+	void login() override;
 
 private:
 	struct Inbox;
@@ -99,6 +103,10 @@ public:
 	const HistoryProvider& history() const override { return history_; }
 	const ConfigProvider& config() const override { return config_; }
 	Integration& integration() override { return integration_; }
+	// the editor's own commands (a new session, the model, the switcher; the sign-in in a terminal:
+	// the profile's login command); the agent's come with available_commands_update
+	std::vector<Command> builtin_commands() const override;
+	std::vector<std::string> login_command() const override;
 
 private:
 	AcpProfile profile_;

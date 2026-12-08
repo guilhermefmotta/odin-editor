@@ -10,6 +10,8 @@
 //   front (a template at once, a cheap model on demand), reviewed in an editor, saved into the
 //   project (.claude/skills) or as the editor's (published through its Claude Code plugin).
 // - Memory: each teammate's notes (what `remember` kept), read and edited.
+// - Team (premium): the Team Workspace — a company's shared teammates, skills, approval rules and
+//   routine templates, pulled by members and published by admins through Odin Cloud.
 // - Packs & templates: templates of teammates to add; teammates and skills exported to a
 //   .cedpack file or into a project's .claude folder (shared through git); a pack imported from
 //   a file, a URL or a git repository after a preview of what it adds or replaces. Text only:
@@ -22,6 +24,7 @@
 #include "app/module.hpp"
 #include "engine/kiro_model.hpp"
 #include "hub/hub_model.hpp"
+#include "account/team_workspace.hpp"
 
 #include <Raven.h>
 
@@ -45,7 +48,7 @@ class Preview;
 
 class Hub : public Module {
 public:
-	enum class Tab { Connectors, Skills, Memory, Packs, Kiro };
+	enum class Tab { Connectors, Skills, Memory, Packs, Kiro, Team };
 	explicit Hub(EditorApp& app);
 	~Hub() override;
 	void init() override;
@@ -62,6 +65,9 @@ public:
 
 	// the editor's own skills (<config>/skills), published through its plugin
 	static fs::path editor_skills_dir();
+
+	// a session's engine reported its MCP servers (claude/agent_view_engine): the Connectors tab follows
+	void mcp_changed();
 
 	// tests: the modal's state as text, an action by its label
 	std::string test_dump() const;
@@ -89,6 +95,13 @@ private:
 	void kiro_detail(size_t index);
 	void publish_kiro_team(bool publish);
 	void fill_import();
+	// Team Workspace (premium, docs/cloud.md): the team, its members (admins), what it shares;
+	// pull for everyone, publish for admins; an explanation for those without a Team plan
+	void fill_team();
+	void team_detail(size_t index);
+	void load_team(bool force);
+	void pull_team();
+	void publish_team();
 	void select_changed();
 	void set_actions(std::vector<Action> item, std::vector<Action> global);
 	void show_markdown(const std::string& title, const std::string& markdown);
@@ -99,8 +112,10 @@ private:
 	fs::path project_root() const; // where "into the project" writes: the session's folder, else the workspace's
 	std::string filter() const;
 
-	// connectors
+	// connectors: the session in front does the actions its engine can (sign in, reconnect, on /
+	// off), a terminal the rest; `tools_of`: the detail shows that server's tools
 	void mcp_detail(size_t index);
+	std::string mcp_tools_of_;
 	void open_terminal(const std::string& title, const std::string& typed);
 	// skills
 	void skill_detail(size_t index);
@@ -164,6 +179,13 @@ private:
 	bool exporting_ = false;
 	std::vector<std::pair<std::string, bool>> export_agents_, export_skills_;
 	std::string test_export_path_;
+
+	// the Team tab
+	account::TeamInfo team_;
+	bool team_loaded_ = false, team_loading_ = false, team_busy_ = false;
+	std::string team_error_, team_note_;
+	std::vector<account::TeamAsset> team_local_; // what this computer can publish
+	std::vector<bool> team_ticks_;
 
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
