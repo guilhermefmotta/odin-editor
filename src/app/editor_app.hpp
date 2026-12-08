@@ -48,6 +48,7 @@ class Inbox;
 class Board;
 class Background;
 class FlowCenter;
+class AgentMessages;
 class RoutineCenter;
 class Session;
 class ExternalPanels;
@@ -102,6 +103,7 @@ public:
 	Board& board() { return *board_; }
 	Background& background() { return *background_; }
 	FlowCenter& flows() { return *flows_; }
+	AgentMessages& agentmsg() { return *agentmsg_; }
 	RoutineCenter& routines() { return *routines_; }
 	Session& session() { return *session_; }
 	ExternalPanels& panels() { return *panels_; }
@@ -184,6 +186,7 @@ private:
 	std::unique_ptr<Board> board_;
 	std::unique_ptr<Background> background_;
 	std::unique_ptr<FlowCenter> flows_; // multi-engine orchestration (src/flow)
+	std::unique_ptr<AgentMessages> agentmsg_; // agent-to-agent messages and queues (src/agentmsg)
 	std::unique_ptr<RoutineCenter> routines_;
 	std::unique_ptr<Session> session_;
 	std::unique_ptr<ExternalPanels> panels_;

@@ -1,4 +1,5 @@
 #include "mcp/mcp_server.hpp"
+#include "agentmsg/agentmsg_tools.hpp"
 #include "core/brand.hpp"
 
 #include "core/ipc.hpp"
@@ -270,6 +271,7 @@ Json Server::tools() {
 				   { "timeout_s", prop("integer", "Seconds to wait at most with wait (default 7200)") } },
 			{}),
 		false));
+	agentmsg::add_tools(list); // agent-to-agent messages and queues (src/agentmsg)
 	return Json::object({ { "tools", std::move(list) } });
 }
 
@@ -302,7 +304,7 @@ Json Server::call_tool(const std::string& name, const Json& arguments, const Jso
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
 		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };
-	bool found = false;
+	bool found = agentmsg::is_tool(name);
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);
 	Json params = arguments.is_object() ? arguments : Json::object();

@@ -331,6 +331,16 @@ void RichList::paint(Rid, RPainter* painter, float width, float height, void* us
 			if (y > height) break;
 			self->paint_row(painter, i, y, width);
 		}
+		// a dragged row: dimmed where it was, an accent line where it would go
+		if (self->dragging_ && self->drop_at_ >= 0 && self->press_row_ >= 0 && static_cast<size_t>(self->press_row_) < self->rows_.size()) {
+			const Rgba a = theme(R_COLOR_ACCENT), w = theme(R_COLOR_WINDOW);
+			const float py = self->tops_[static_cast<size_t>(self->press_row_)] - self->scroll_;
+			const float ph = self->tops_[static_cast<size_t>(self->press_row_) + 1] - self->tops_[static_cast<size_t>(self->press_row_)];
+			Rdraw_rect(painter, 4.0f, py, width - 14.0f, ph, 8.0f, w.r, w.g, w.b, 0.45f);
+			const float ly = self->tops_[std::min(static_cast<size_t>(self->drop_at_), self->rows_.size())] - self->scroll_;
+			Rdraw_rect(painter, 8.0f, ly - 1.5f, width - 22.0f, 3.0f, 1.5f, a.r, a.g, a.b, 1.0f);
+			Rdraw_circle(painter, 9.0f, ly, 4.0f, a.r, a.g, a.b, 1.0f);
+		}
 		const float total = self->tops_.back();
 		if (total > height) {
 			const float bar = std::max(24.0f, height * height / total);
@@ -635,6 +645,26 @@ int RichList::event(Rid widget, const REvent* e, void* user_data) {
 		Rwidget_invalidate(widget);
 		return R_TRUE;
 	case R_EVENT_MOUSE_MOVE: {
+		if (self->press_row_ >= 0) {
+			if (!Rwindow_is_mouse_button_down(e->window, R_MOUSE_LEFT)) {
+				// released where the list did not see it
+				self->press_row_ = self->drop_at_ = -1;
+				self->dragging_ = false;
+				Rwidget_invalidate(widget);
+			} else {
+				if (!self->dragging_ && std::fabs(e->local_y - self->press_y_) > 5.0f) self->dragging_ = true;
+				if (self->dragging_) {
+					int at = self->row_at(e->local_y);
+					if (at < 0) at = e->local_y < 0.0f ? 0 : count;
+					else if (e->local_y + self->scroll_ > (self->tops_[static_cast<size_t>(at)] + self->tops_[static_cast<size_t>(at) + 1]) * 0.5f) ++at;
+					if (at != self->drop_at_) {
+						self->drop_at_ = at;
+						Rwidget_invalidate(widget);
+					}
+					return R_TRUE;
+				}
+			}
+		}
 		const int row = self->row_at(e->local_y);
 		const Hit* h = hit_at(e->local_x, e->local_y);
 		const std::string action = h ? h->action : std::string();
@@ -673,9 +703,25 @@ int RichList::event(Rid widget, const REvent* e, void* user_data) {
 		const int row = self->row_at(e->local_y);
 		if (row < 0) return R_TRUE;
 		if (row != self->selected_) self->select(row, true);
+		if (e->button == R_MOUSE_LEFT && self->can_drag && self->on_reorder && self->can_drag(row)) {
+			self->press_row_ = row;
+			self->press_y_ = e->local_y;
+			self->dragging_ = false;
+			self->drop_at_ = -1;
+		}
 		if (e->button == R_MOUSE_LEFT && self->on_click) self->on_click(row);
 		if (e->clicks >= 2 && self->on_activate) self->on_activate(row);
 		return R_TRUE;
+	}
+	case R_EVENT_MOUSE_UP: {
+		if (self->press_row_ < 0) return R_FALSE;
+		const int from = self->press_row_, to = self->drop_at_;
+		const bool dragged = self->dragging_;
+		self->press_row_ = self->drop_at_ = -1;
+		self->dragging_ = false;
+		Rwidget_invalidate(widget);
+		if (dragged && to >= 0 && to != from && to != from + 1 && self->on_reorder) self->on_reorder(from, to);
+		return dragged ? R_TRUE : R_FALSE;
 	}
 	case R_EVENT_KEY_DOWN: {
 		if (self->on_key && self->on_key(*e)) return R_TRUE;

@@ -264,7 +264,10 @@ std::string delegation_section(const std::vector<Teammate>& roster, std::string_
 					  "delegation_cancel.\n"
 					  "- Several engines on the same task (two plans, a dual review): delegate to each (wait=false), then compare the reports; or "
 					  "`run_flow` a flow the user has (.odin/flows/*.yml; run_flow without a name lists them: feature, compare-plans, dual-review, bugfix).\n"
-					  "- Read the STATUS line of each report and act on it as the user's workflow says.\n";
+					  "- Read the STATUS line of each report and act on it as the user's workflow says.\n"
+					  "- Talking to a teammate (a question, a file to look at) or lining work up for it: `message_agent` {to, text, "
+					  "expect_reply?} (its running session gets it, else its queue starts one), `reply` {message_id, text}, `inbox_agent`; "
+					  "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n";
 	if (!other.empty()) {
 		out += "Teammates on other engines:";
 		for (size_t i = 0; i < other.size() && i < 20; ++i) {

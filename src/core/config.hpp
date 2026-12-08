@@ -106,6 +106,14 @@ struct Config {
 	std::string team_review_model = "haiku";
 	// [flows] max_parallel: delegated teammates / flow steps running at once (docs/flows.md); more wait in a queue
 	int flows_max_parallel = 3;
+	// [agents] agent-to-agent messages and queues (docs/flows.md, "Agent messages & queues"): queued
+	// tasks running at once per teammate, the hops of a message chain, messages / tasks per
+	// conversation before the user is asked, per minute from one teammate, back-and-forth in a row
+	int agents_queue_concurrency = 1;
+	int agents_max_depth = 4;
+	int agents_per_thread = 24;
+	int agents_per_minute = 12;
+	int agents_ping_pong = 10;
 	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;

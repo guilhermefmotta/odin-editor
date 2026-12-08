@@ -4,6 +4,7 @@
 
 #include "app/editor_app.hpp"
 #include "board/board.hpp"
+#include "agentmsg/agentmsg_center.hpp"
 #include "ci/ci_center.hpp"
 #include "claude/activity.hpp"
 #include "claude/agent_protocol.hpp"
@@ -61,7 +62,7 @@ std::string one_line(std::string s, size_t max = 120) {
 	return s;
 }
 
-enum Do : uintptr_t { kBoard = 1, kFull, kCloseOut };
+enum Do : uintptr_t { kBoard = 1, kFull, kCloseOut, kQueue };
 
 // "#a78bfa" -> 0xa78bfa (false: not a color)
 bool hex_rgb(std::string_view hex, uint32_t& out) {
@@ -368,7 +369,11 @@ bool Background::build() {
 	full_button_ = find_widget(root_, "bg.full");
 	close_out_ = find_widget(root_, "bg.out.close");
 	if (follow_ != R_INVALID_ID) Rcheckbox_set_checked(follow_, R_TRUE);
-	for (const auto& [b, what] : { std::pair{ board_button_, kBoard }, std::pair{ full_button_, kFull }, std::pair{ close_out_, kCloseOut } }) {
+	queue_button_ = find_widget(root_, "bg.queue");
+	app_.agentmsg().listen([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) update_queue_button();
+	});
+	for (const auto& [b, what] : { std::pair{ board_button_, kBoard }, std::pair{ full_button_, kFull }, std::pair{ close_out_, kCloseOut }, std::pair{ queue_button_, kQueue } }) {
 		if (b == R_INVALID_ID) continue;
 		Rwidget_set_user_handle(b, reinterpret_cast<void*>(what));
 		Rbutton_set_clicked_callback(b, &Background::on_button, this);
@@ -769,10 +774,17 @@ void Background::fill() {
 	if (l.finished) count += std::format(" \xC2\xB7 {} finished in the last {} min", l.finished, static_cast<int>(board::kKeepEnded / 60));
 	set_text(count_, count);
 	modal_->set_badge(l.working ? std::to_string(l.working) : std::string());
+	update_queue_button();
 	if (!log_.empty() && !item(log_)) log_.clear();
 	set_visible(out_box_, !log_.empty());
 	show_output(false);
 	tick();
+}
+
+void Background::update_queue_button() {
+	if (queue_button_ == R_INVALID_ID || !Rwidget_is_valid(queue_button_)) return;
+	const size_t n = app_.agentmsg().pending_total();
+	Rbutton_set_text(queue_button_, n ? std::format("Queue \xC2\xB7 {} \xE2\x80\xBA", n).c_str() : "Queue \xE2\x80\xBA");
 }
 
 void Background::show_output(bool force) {
@@ -887,6 +899,11 @@ void Background::on_button(Rid button, void* user_data) {
 	auto* self = static_cast<Background*>(user_data);
 	const uintptr_t what = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(button));
 	post_ui([self, what] {
+		if (what == kQueue) {
+			self->modal_->close();
+			self->app_.agentmsg().open_queue({});
+			return;
+		}
 		if (what == kBoard) {
 			self->modal_->close();
 			self->app_.board().open();

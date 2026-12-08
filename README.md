@@ -160,6 +160,14 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   review loops on the STATUS line, parallel fan-outs in git worktrees merged by you or a judge,
   approval gates, budgets) run from *Flows: Run…*, `/flow <name> <task>` or Maestro; every
   delegation, step and agent is a live graph in the Agents Board's **Flow** tab.
+- **Agent messages and queues** ([docs/flows.md](docs/flows.md#5-agent-messages--queues)): teammates
+  talk to each other with the `message_agent` / `reply` MCP tools (Claude ↔ Codex ↔ Gemini): a
+  message goes into the teammate's running session, else into its **queue**, which starts a session
+  for it on its own engine and model when it is free. Threads show in the chat as one compact card
+  ("Revi → Backend: …"); each teammate's FIFO queue (`queue_task`, priorities, `after:`) is
+  persisted crash-safe and controlled from the Agents Board's **Queue** tab (drag to reorder,
+  pause / resume / cancel / reassign / archive), with counts in TEAM; chain depth, a budget per
+  conversation, ping-pong detection and a rate limit stop agents from looping.
 
 - **Background agents** (`⚙ N agents working` in the status bar, `Mod+Alt+G`): every agent working
   out of sight (subagents and teammates, sessions not in front, routines, usage-limit pauses) as a
@@ -343,6 +351,7 @@ The most used keys:
 | `[ai] engine` | `"claude"` | the engine of new sessions: `claude`, `codex`, `gemini`, `opencode`, `kiro` or an `[ai.engines.<id>]` (Settings › AI) |
 | `[ai] keep_awake`, `stall_minutes` | true, 10 | keep the computer awake while a session works; stall detection |
 | `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
+| `[agents] queue_concurrency`, `max_depth`, `messages_per_thread`, `messages_per_minute`, `ping_pong` | 1, 4, 24, 12, 10 | agent messages and queues: tasks at once per teammate, loop protection |
 | `[routines] background` | true | routines run in the background service |
 | `[builds] patterns` | built-in list | the commands Builds tracks |
 | `[remote] ssh`, `ssh_args`, `server_dir` | "", [], "" | the ssh program and extra options; where the server goes on a host (`~/.odin-server`) |

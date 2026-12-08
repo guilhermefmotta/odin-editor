@@ -5,6 +5,8 @@ Code) hands a review to a teammate on Codex with the model `astra`, a flow file 
 implement → review with a loop, two engines plan the same task side by side and you pick one (or a
 judge merges them). Everything shows as a graph in the Agents Board.
 
+Agents also message each other and have a queue each: §5 (`src/agentmsg/`).
+
 Code: `src/flow/` — `flow_yaml` (the YAML reader), `flow_model` (specs, validation, graph, layout,
 STATUS, handoff package, done signals, models), `orchestrator` (delegations, flow runs, fan-outs,
 budgets; no UI, no processes), `worktrees` (git), `flow_center` (the editor's host and UI),
@@ -163,6 +165,105 @@ its synthesis is the result. The chosen branch's patch is applied to the flow's 
 report goes on as `{{steps.<id>.report}}`, and the worktrees are removed. When a patch does not
 apply, nothing is changed, the run fails with the reason and **the worktrees are kept** (their paths
 on the flow's node). Only folders under `<config>/worktrees/` are ever removed.
+
+## 5. Agent messages & queues
+
+Teammates also talk to each other directly and each one has a **queue** of work. Code:
+`src/agentmsg/` — `agent_queue` (the per-teammate FIFO and its files), `messages` (the router: routing,
+replies, the inbox, loop protection; no UI, no processes), `agentmsg_tools.hpp` (the MCP tools'
+definitions), `agentmsg_center` (the editor's host and UI). Tests: `tests/unit_agentmsg.cpp`.
+
+![A thread between teammates in the chat](images/agentmsg-thread-dark.png)
+
+| Tool | Arguments | What it does |
+|---|---|---|
+| `message_agent` | `to`, `text`, `files?`, `expect_reply?` (false) | a message to a teammate (by id, agent type or name) |
+| `reply` | `message_id`, `text` | the answer to a message you got (only its addressee answers) |
+| `inbox_agent` | — | your messages: the ones waiting for your reply first, then the newest others, with ids |
+| `queue_task` | `to`, `task`, `priority?` (`low` / `normal` / `high` / `urgent`), `after?` (a task id) | a task in the teammate's queue; its id (`q4`) |
+| `queue_status` | `teammate?` | what runs and waits in the queues (ids, priority, who queued it, the owner, results) |
+
+**Routing.** A message goes to the target teammate's **running session** when it has one: as a turn
+of that session, headed `✉ Message m3 from Revi (revi) — thread m1` (with the files and how to
+answer). A session in the middle of a turn (or waiting for a permission, paused by a usage limit,
+or still being judged as a delegation) gets it when that turn ends ("held"). With no running
+session, the message waits in the teammate's **queue** as a task; when the teammate is free the
+queue starts a session for it through the delegation path (§1): **its** engine and model (Claude,
+Codex, Gemini…), a background session with the approval cards, the approval rules and the inbox,
+its bubble in the sender's chat and a node in the flow graph. An answer (`reply`) goes back to the
+sender's session the same way (or to its queue, first in line, when that session ended). A message
+sent with `expect_reply` whose queued task ends without a `reply` gets the task's report as its
+answer, so an engine that never calls the tool still answers.
+
+**In the chat**, a conversation between teammates is one compact card in every session it touches
+— the sender's mascot, "✉ Revi → Backend: …", each message with its time, whether it was delivered,
+waits, is queued, answered or refused — updated in place; the message itself is the receiving
+session's turn.
+
+**Queues.** One FIFO per teammate, persisted in `<config>/queues/<teammate>.json` (`<config>` is
+`~/.config/odin`, `%APPDATA%\odin`), the messages in `<config>/queues/messages.json`. Each task has
+`id`, `from` (a teammate, or `user`), `task`, `priority`, `created`, `state` (`queued` / `running` /
+`paused` / `done` / `failed` / `cancelled`), `owner` (the teammate whose queue it is in), `after`,
+the thread and depth, the session that ran it and its result. Order: a new task goes after the last
+unfinished one of the same or a higher priority (FIFO among equals; never ahead of one that runs);
+a drag overrides it. One task runs per teammate at a time (`[agents] queue_concurrency`, or a
+queue's own `concurrency` in its file); a paused task or a paused queue is skipped; `after` holds a
+task until the one it names is done (it fails when that one failed or was cancelled).
+
+**Crash-safe.** Every change writes the queue's file to a sibling `.tmp`, flushes it to the disk
+(`fsync` / `_commit`), then renames it over the old one: a crash leaves the old file or the new one,
+never half of one (a stray `.tmp` is ignored). An unreadable file is set aside as `.corrupt-<time>`,
+never deleted, and the other queues load. A task that was running when the editor went away comes
+back **paused** with a note ("interrupted…"): Resume runs it again, so nothing is done twice without
+you seeing it. A message waiting for a session of before goes to the queue.
+
+**The Queue view** (the Agents Board's **Queue** tab; *Agents: Show the Queues*; the Background
+panel's **Queue ›**; a teammate's **Queue** button in the Team window): a group per teammate (its
+engine / model badge, the count, Pause / Resume queue, + Task), its tasks with their state, priority,
+who queued them and the owner, the note or the result; **drag** a task to reorder it, onto another
+teammate's group to reassign it; Pause / Resume / Cancel / Reassign ▾ / Retry / Archive / Open;
+*Clear finished* archives the finished ones. TEAM in the sidebar shows "N queued" on a teammate's row,
+the Team window's card its count and next task.
+
+![The Queue view](images/agentmsg-queue-dark.png)
+
+**Loop protection**, per conversation (a first message and everything it led to: a message sent by
+a session that is handling a message, or a task it queues, belongs to that message's thread):
+
+| Limit | Default (`[agents]`) | Then |
+|---|---|---|
+| chain depth (hops of agents messaging agents) | `max_depth = 4` | refused: "finish your part and report" |
+| messages + tasks in one conversation | `messages_per_thread = 24` | refused, and an inbox card asks you: *Let them go on* (24 more) / *Stop* |
+| back-and-forth between the same two in a row | `ping_pong = 10` | the same card |
+| messages / tasks a minute from one teammate | `messages_per_minute = 12` | refused for now |
+| a message to oneself | — | refused |
+
+A refused message is kept in the thread (the card shows it as not sent, with why); the agent gets
+the reason as a tool error. A queued task's own delegation also counts toward flow's nesting limit
+(3 levels).
+
+```toml
+[agents]
+queue_concurrency = 1     # queued tasks at once per teammate
+max_depth = 4
+messages_per_thread = 24
+messages_per_minute = 12
+ping_pong = 10
+```
+
+Tested (`tests/unit_agentmsg.cpp`, no network, no model): the queue's order (FIFO, priorities, a
+running one never overtaken, reorder), the controls, `after`, concurrency and a paused queue; the
+files read back (a running task paused), a stray `.tmp` ignored, a corrupt file set aside, the
+atomic write; routing to an idle / busy / ended session or the queue, the delegation it starts, the
+report as the reply, failures and retry, the inbox; depth, budget (asked, declined), ping-pong
+(asked, allowed), rate, self; the MCP tools' schemas and calls; and cross-engine with the fake
+engines behind flow's orchestrator: a Claude session messages a Codex teammate (queued, started on
+ACP, its report back in the Claude session), a second message goes into Codex's running session and
+is answered with `reply`, then a task queued from the Codex session runs on Gemini.
+
+Not verified against the real engines yet: Claude Code / Codex / Gemini choosing to call these tools
+on their own, and a real session's turn being handed a held message at its end (the editor's host
+is exercised by screenshots only).
 
 ## How handoffs work
 

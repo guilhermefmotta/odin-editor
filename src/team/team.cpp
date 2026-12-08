@@ -467,6 +467,7 @@ void Team::refresh_strip() {
 	strip_states_.clear();
 	strip_marks_.clear();
 	strip_texts_.clear();
+	strip_queues_.clear();
 	for (const auto& t : members_) {
 		if (!t.enabled || rows == R_INVALID_ID) continue;
 		const std::string xml = std::format(
@@ -477,6 +478,7 @@ void Team::refresh_strip() {
 					<Label Name="state" Class="dim" FontSize="10" Wrap="false">{3}</Label>
 				</VBox>
 				<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{5}"><Label Class="t-cyan" FontSize="9">{4}</Label></Border>
+				<Border Name="qbox" Class="chip-amber" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue: Agents Board › Queue"><Label Name="q" Class="t-amber" FontSize="9"></Label></Border>
 				<Label Name="word" Class="dim" FontSize="10" Slot.VAlign="Center">idle</Label>
 				<Label Name="dot" Class="t-emerald" FontSize="9" Slot.VAlign="Center" Visibility="Collapsed">●</Label>
 			</HBox></Button>)",
@@ -490,9 +492,21 @@ void Team::refresh_strip() {
 		strip_ids_.push_back(t.id);
 		strip_states_.emplace_back(Rwidget_find(r, "state"), t.role);
 		strip_marks_.emplace_back(Rwidget_find(r, "dot"), Rwidget_find(r, "word"));
+		strip_queues_.emplace_back(Rwidget_find(r, "qbox"), Rwidget_find(r, "q"));
 		Rbutton_set_clicked_callback(r, &Team::on_strip_click, this);
 	}
 	strip_lines_ = R_INVALID_ID; // what each one does shows in its own row
+	set_queue_counts(queue_counts_);
+}
+
+void Team::set_queue_counts(std::map<std::string, size_t> counts) {
+	queue_counts_ = std::move(counts);
+	for (size_t i = 0; i < strip_ids_.size() && i < strip_queues_.size(); ++i) {
+		const auto& [box, label] = strip_queues_[i];
+		const size_t n = queue_count(strip_ids_[i]);
+		set_visible(box, n > 0);
+		if (n > 0) set_text(label, std::format("{} queued", n));
+	}
 }
 
 void Team::on_strip_click(Rid, void* user_data) {

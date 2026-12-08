@@ -2,6 +2,7 @@
 
 #include "engine/engine.hpp"
 #include "flow/flow_center.hpp"
+#include "agentmsg/agentmsg_center.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_view.hpp"
@@ -47,6 +48,7 @@ enum Action {
 	kWfReview,
 	kWfSave,
 	kWfCancel,
+	kQueue, // the teammate's queue (agentmsg): the Agents Board's Queue tab
 };
 
 void app_toast_error(EditorApp& app, const std::string& text);
@@ -210,9 +212,14 @@ void TeamWindow::fill_roster() {
 					<HBox Spacing="6"><Label FontSize="14">{}{}</Label><Label Class="dim" Slot.VAlign="Center">{}</Label><Label Class="chip" FontSize="10" Slot.VAlign="Center">{}</Label></HBox>
 					<Label Class="dim" Wrap="true">{}</Label>
 					<Label Class="muted" FontSize="11">{}</Label>
+					<HBox Name="c.queue.box" Spacing="6" Visibility="Collapsed">
+						<Border Class="chip-amber" Padding="6,0" Slot.VAlign="Center"><Label Name="c.queue.count" Class="t-amber" FontSize="10"/></Border>
+						<Label Name="c.queue.next" Class="dim" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
+					</HBox>
 				</VBox>
 				<VBox Spacing="2">
 					<Button Name="c.edit" Style="Flat">Edit...</Button>
+					<Button Name="c.queue" Style="Flat" Tooltip="Its queue of tasks: reorder, pause, reassign">Queue</Button>
 					<Button Name="c.dup" Style="Flat">Duplicate</Button>
 					<Button Name="c.toggle" Style="Flat" Visibility="{}">{}</Button>
 					<Button Name="c.remove" Style="Flat" Visibility="{}">{}</Button>
@@ -230,6 +237,22 @@ void TeamWindow::fill_roster() {
 			if (const Rid b = Rwidget_find(card, name); b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &TeamWindow::on_click, &bindings_.back());
 		};
 		bind("c.edit", kEdit);
+		bind("c.queue", kQueue);
+		// its queue: how many tasks wait, the next one
+		if (const size_t n = app_.agentmsg().pending(t.id); n > 0) {
+			std::string next;
+			if (const agentmsg::QueueFile* q = app_.agentmsg().router().store().find_queue(t.id)) {
+				for (const auto& i : q->items) {
+					if (agentmsg::finished(i.state) || i.archived) continue;
+					next = std::string(i.state == agentmsg::ItemState::Running ? "now: " : "next: ") + i.task.substr(0, i.task.find('\n'));
+					break;
+				}
+			}
+			set_visible(Rwidget_find(card, "c.queue.box"), true);
+			set_text(Rwidget_find(card, "c.queue.count"), std::format("QUEUE \xC2\xB7 {}", n));
+			set_text(Rwidget_find(card, "c.queue.next"), cut(next, 90));
+			if (const Rid b = Rwidget_find(card, "c.queue"); b != R_INVALID_ID) Rbutton_set_text(b, std::format("Queue ({})", n).c_str());
+		}
 		bind("c.dup", kDuplicate);
 		bind("c.toggle", kToggle);
 		bind("c.remove", kRemove);
@@ -296,6 +319,10 @@ void TeamWindow::on_click(Rid, void* user_data) {
 			break;
 		}
 		case kEdit: self->edit(value); break;
+		case kQueue:
+			if (self->roster_modal_) self->roster_modal_->close();
+			self->app_.agentmsg().open_queue(value);
+			break;
 		case kDuplicate:
 			if (const team::Teammate* t = team.find(value)) self->edit_new(t);
 			break;

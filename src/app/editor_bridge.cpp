@@ -7,6 +7,7 @@
 
 #include "app/editor_app.hpp"
 #include "flow/flow_center.hpp"
+#include "agentmsg/agentmsg_center.hpp"
 #include "browser/browser.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/files.hpp"
@@ -103,7 +104,7 @@ bool remote_allowed(const std::string& method) {
 		"set_status", "ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads",
 		"run_start", "run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type", "delegate", "delegation_wait", "delegation_status",
-		"delegation_cancel", "run_flow", "flow_wait" };
+		"delegation_cancel", "run_flow", "flow_wait", "message_agent", "reply", "inbox_agent", "queue_task", "queue_status" };
 	for (const char* t : tools)
 		if (method == t) return true;
 	return false;
@@ -253,6 +254,8 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	}
 	// multi-engine orchestration (src/flow): delegate, delegation_*, run_flow, flow_wait
 	if (app_.flows().dispatch(method, params, reply)) return;
+	// agent-to-agent messages and queues (src/agentmsg): message_agent, reply, inbox_agent, queue_task, queue_status
+	if (app_.agentmsg().dispatch(method, params, reply)) return;
 	if (method == "ask_user") {
 		Question q;
 		q.session = app_.claude().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
