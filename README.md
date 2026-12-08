@@ -63,10 +63,10 @@ idle CPU is zero, and a 170k-file repository opens from a cached index.
 </td>
 </tr>
 <tr>
-<td width="50%"><b>Background</b><br>
+<td width="50%"><b>Background agents</b><br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/background-dark.png">
-  <img src="docs/images/background-light.png" alt="Background: the session's shells, agents and builds, with a live output tail">
+  <img src="docs/images/background-light.png" alt="Background agents: Fixo waits for permission, Revi works with its own test shell, Testa is done">
 </picture>
 </td>
 <td width="50%"><b>Embedded browser + element picker</b><br>
@@ -153,9 +153,11 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Agents Board** (`Mod+Alt+B`, ▦ in the toolbar): every agent at work across workspaces and
   engines (subagents, background commands, routine runs, remote sessions) and a reviewable history
   of every task done, with its files, commits, builds, MRs, tokens and outcome; CSV / Markdown export.
-- **Background** (`⚙ N running` in the status bar, `Mod+Alt+G`): Claude's background shells,
-  agents and monitors of every session (live output tail, current step, exit code), plus builds,
-  pipelines, Run targets, routines and usage-limit pauses; Log / Open / Stop, and a toast when one ends.
+- **Background agents** (`⚙ N agents working` in the status bar, `Mod+Alt+G`): every agent working
+  out of sight (subagents and teammates, sessions not in front, routines, usage-limit pauses) as a
+  card with its face, task, state and current step, live; unfolded, its steps, files, latest message
+  or report, and the shells it started; Open / Stop agent / Copy id, a toast when one ends. Builds,
+  pipelines and Run targets sit folded under "Other jobs".
 - **Approval rules:** "Always allow..." opens a rule editor; the editor answers matching prompts
   for you. Dangerous commands are never allowed by a rule.
 
@@ -423,8 +425,8 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
 ## Privacy and security
 
 - **No telemetry.** The editor has no analytics and no network calls of its own, except a
-  download you ask for (a pack from a URL in the hub) and the pages you open in the embedded
-  browser (its own profile, never your browser's). It runs the CLIs you installed (`claude`,
+  download you ask for (a pack from a URL in the hub), the pages you open in the embedded
+  browser (its own profile, never your browser's) and crash reports you agree to send (below). It runs the CLIs you installed (`claude`,
   `kiro-cli`, `glab`, `gh`, `git`, `docker`) with your own logins; it stores no tokens.
 - **Your Claude Code setup is yours.** The editor **never writes `~/.claude/settings.json`**.
   The integration is a regular plugin installed and removed with `claude plugin ...`. Your agents'
@@ -440,6 +442,30 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
   refused outside the session's folder.
 - **Local data only.** Sessions, teammates, inbox, logs and the routines service's files live in
   the editor's config folder (see [Configuration](#configuration)).
+- **The account is optional.** Odin works fully offline without signing in. Signing in
+  (Settings › Account) is only for the company features (Team Workspace) and sends only your
+  account (e-mail, the sign-in provider's id), your plan and a random install id to Odin Cloud
+  (Firebase) — never code, prompts, answers, file names or files. The refresh token is kept in the
+  OS secure store (Keychain, Credential Manager, Secret Service; else a 0600 file). The Team
+  Workspace uploads only what a team admin chooses to publish. See [docs/cloud.md](docs/cloud.md).
+
+### Crash reports and logs
+
+- **Local, always on, nothing sent.** The editor, the remote server and the daemon write
+  `<config>/logs/odin.log` (rotating, 2 MB × 3) and, when they crash, a text report in
+  `<config>/logs/crashes/` (what happened, the stack, version / commit, OS, arch, GPU, the last
+  commands and log lines; a minidump too on Windows). The next launch shows *Odin closed
+  unexpectedly last time* with View / Copy / Open Folder / Send. **Help: Report a Problem…** zips
+  the logs and the latest reports into Downloads for you to send by hand.
+- **Scrubbed before it is written.** Home paths become `~`; e-mails and tokens (`glpat-`, `ghp_`,
+  `sk-ant-`…) are removed. No prompt, no answer, no file content, no environment variable.
+- **Sentry is optional and opt-in.** Only a build given a DSN at configure time
+  (`-DODIN_SENTRY_DSN=…`, the `ODIN_SENTRY_DSN` environment variable, or a gitignored
+  `cmake/sentry.local.cmake`) contains the Sentry SDK; open-source builds have none and send
+  nothing. Even then nothing is sent until you turn on *Settings › Privacy › Send crash reports
+  automatically* (off by default); events carry an anonymous random install id, never a name,
+  e-mail, host name or IP. See [docs/crash-reporting.md](docs/crash-reporting.md), including how to
+  upload debug symbols (`scripts/upload_symbols.sh`).
 
 Found a security issue? Please open a private
 [security advisory](https://github.com/guilhermefmotta/custom-editor/security/advisories/new)

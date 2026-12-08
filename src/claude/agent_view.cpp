@@ -14,6 +14,8 @@
 #include "claude/image_preview.hpp"
 #include "claude/inline_rename.hpp"
 #include "claude/mention_picker.hpp"
+#include "claude/slash_picker.hpp"
+#include "claude/status_sheet.hpp"
 #include "claude/subagent_viewer.hpp"
 #include "claude/skill_sheet.hpp"
 #include "claude/skill_use.hpp"
@@ -207,6 +209,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	// the team it can hand work to, and who it is (Maestro unless started as plain Claude)
 	session_->set_team(app_.team().agents_file(), record.agent);
 	build();
+	wire_engine(); // slash commands, MCP servers, sign-in (claude/agent_view_engine.cpp)
 
 	std::weak_ptr<bool> alive = alive_;
 	session_->on_changed = [this] {
@@ -424,6 +427,7 @@ void AgentView::build() {
 	chat_->on_stall = [this](const std::string& what) {
 		post_ui([this, alive = std::weak_ptr<bool>(alive_), what] {
 			if (const auto a = alive.lock(); !a || !*a) return;
+			if (mcp_notice_action(what)) return;
 			if (what == "stop") stop_stalled();
 			else if (what == "limit:resume") resume_after_limit(false);
 			else if (what == "limit:cancel") cancel_auto_resume();
@@ -549,7 +553,11 @@ void AgentView::build() {
 	// "@" + typing: the workspace's files, fuzzily (claude/mention_picker)
 	mentions_ = std::make_unique<MentionPicker>(app_, composer_, find_widget(root_, "agent.mentions.box"), find_widget(root_, "agent.mentions"),
 		session_->cwd());
-	Rtext_editor_set_changed_callback(composer_, [](Rid, void* user_data) { static_cast<AgentView*>(user_data)->mentions_->update(); }, this);
+	Rtext_editor_set_changed_callback(composer_, [](Rid, void* user_data) {
+		auto* self = static_cast<AgentView*>(user_data);
+		self->mentions_->update();
+		if (self->slash_) self->slash_->update(); // "/" at the start: the engine's commands
+	}, this);
 	// files dragged from Explorer / Finder onto the composer or the conversation: images are
 	// attached, other files mentioned (the window's own drop, which opens files, is not used here)
 	attachments_box_ = find_widget(root_, "agent.attachments");
@@ -859,7 +867,7 @@ void AgentView::show_attachments() {
 			texture != R_INVALID_ID ? std::string(R"(<Image Name="img" Slot.HAlign="Fill" Slot.VAlign="Fill"/>)")
 									: std::string(image.data.empty() ? R"(<Label Class="t-red" FontSize="13" Slot.HAlign="Center" Slot.VAlign="Center">⚠</Label>)"
 																	  : R"(<Label Class="t-violet" FontSize="11" Slot.HAlign="Center" Slot.VAlign="Center">IMG</Label>)"),
-			escape_xml_text(shorten(image.name, 40)), size, dims);
+			escape_xml_text(shorten(image.name, 32)), size, dims);
 		const Rid chip = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (chip == R_INVALID_ID) continue;
 		Rwidget_add_child(attachments_box_, chip);
@@ -877,7 +885,6 @@ void AgentView::show_attachments() {
 		Rbutton_set_clicked_callback(thumb, &AgentView::on_attachment_clicked, this);
 	}
 	set_visible(attachments_box_, !attachments_.empty());
-	set_visible(find_widget(root_, "agent.hint"), attachments_.empty());
 }
 
 void AgentView::on_attachment_clicked(Rid button, void* user_data) {
@@ -1059,6 +1066,13 @@ void AgentView::send() {
 	const char* raw = Rtext_editor_get_text(composer_);
 	const std::string text = trim(raw ? raw : "");
 	if (text.empty() && attachments_.empty()) return;
+	// "/mcp", "/login", "/model"...: what the engine's terminal UI would do, done by the editor
+	// (engine/slash_commands.hpp); any other command goes to the engine as typed
+	if (!text.empty() && text.front() == '/' && attachments_.empty() && run_slash(text)) {
+		if (slash_) slash_->hide();
+		Rtext_editor_set_text(composer_, "");
+		return;
+	}
 	// the context blocks (src/browser) go after the text; only real pictures go as images
 	std::string message = text;
 	std::vector<ImageAttachment> images;
@@ -1091,7 +1105,8 @@ void AgentView::send() {
 int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 	auto* self = static_cast<AgentView*>(user_data);
 	if (event->type != R_EVENT_KEY_DOWN) return R_FALSE;
-	if (self->mentions_ && self->mentions_->handle_key(*event)) return R_TRUE; // the @file list first
+	if (self->slash_ && self->slash_->handle_key(*event)) return R_TRUE; // the /command list first
+	if (self->mentions_ && self->mentions_->handle_key(*event)) return R_TRUE; // the @file list next
 	const bool shift = (event->modifiers & R_MOD_SHIFT) != 0;
 #ifdef __APPLE__
 	constexpr Ruint kPasteMod = R_MOD_SUPER;
@@ -3798,6 +3813,7 @@ void AgentView::update_presence(double now) {
 		if (p.resume_at > 0) it->actions.push_back({ "limit:cancel", "Don't resume", true, false });
 		it->actions.push_back({ "limit:resume", "Resume now", false, true });
 	}
+	add_mcp_notice(); // "🔑 sentry needs sign-in · Authenticate"
 	for (auto& r : live_rows_) r.frame = spin_;
 	if (chat_) chat_->refresh();
 	(void)shown;

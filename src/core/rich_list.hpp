@@ -38,6 +38,11 @@ public:
 		std::string tip;     // its tooltip
 		bool avatar = false; // the initials of `text` in a circle of its own color (core/avatar)
 		bool keycap = false; // a key cap behind it (a shortcut: "⌘⇧P"), its button look when it has an action
+		Rid image = R_INVALID_ID; // a picture (a teammate's mascot), square, `image_lines` lines tall from this line's top
+		float image_lines = 1.0f;
+		bool image_space = false; // the room of such a picture, left empty (the line under it)
+		uint32_t rgb = 0;    // 0xRRGGBB: the text's own color (a teammate's) instead of its tone's; used when has_rgb
+		bool has_rgb = false;
 	};
 	struct Row {
 		std::string key; // the selection follows it across set_rows

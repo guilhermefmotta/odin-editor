@@ -219,37 +219,40 @@ part follows the sessions' activity signal (coalesced); the elapsed times tick o
 while the sheet is open and something runs; nothing polls when it is closed. The lists are
 virtualized. Remote hosts' and ACP engines' sessions show live; their history is not indexed.
 
-### Background (`⚙ N running`)
+### Background agents (`⚙ N agents working`)
 
-What Claude runs on the side is always in sight: the status bar's **⚙ N running** (hidden when
-nothing runs; amber when one of them waits for you) counts, across every open session of every
-workspace: background shells (`Bash` with `run_in_background`), background agents and teammates
-(`Agent` with `run_in_background`), anything Claude Code reports with `task_started` /
-`task_progress` / `task_updated` / `task_notification` / `background_tasks_changed` (Monitor and
-watch tasks too), cloud sessions the CLI reports (`cloud_session_status` / `cloud_session_delta`,
-read-only), and, as secondary groups, Claude's builds and tests, pipelines watched, Run targets,
-routine runs (in the editor or its background service) and sessions paused by a usage limit until
-they resume.
+The agents working out of sight are always in sight. The status bar's **⚙ N agents working** (plus
+`· M jobs` only when other jobs run; amber when an agent waits for you; its tooltip names them)
+counts, across every open session of every workspace: the subagents and teammates an `Agent` call
+started (in the background, or while their parent turn goes on), Maestro's delegated teammates,
+the main agent of a session working while another one is in front, routine sessions, sessions
+paused by a usage limit and cloud sessions the CLI reports.
 
-A click (or `Mod+Alt+G`) opens the **Background** drawer, grouped by session (its title, project
-and host / engine badge): each row its kind, description or command, teammate, elapsed time, last
-output line (a shell's output file, followed; an agent's current step from `task_progress`, its
-tokens and tool calls) and state (running, waiting for permission, stalled, paused until HH:MM).
-What ended in the last 10 minutes stays with how it ended (✓ done / ✕ failed / ■ stopped, its exit
-code). **Log** shows its output below (Follow keeps the newest line in view; **Open log** opens the
-whole file), **Open** shows the session at the call that started it, **Stop** uses the existing
-paths (Claude Code's `stop_task`; an agent asks first), ⧉ copies its id. **Agents Board ›** has the
-history.
+A click (or `Mod+Alt+G`) opens the **Background agents** drawer: one card per agent, under its
+session's title, with its mascot and color, its name (the teammate's, else the `subagent_type`), the
+task it was given, elapsed time, tokens and tool calls, its state (working, waiting for your
+permission, stalled, paused until HH:MM, ✓ done, ✕ failed) and its current step as the live bubble
+says it ("Editing src/x.go", "Running go test ./..."), moved by the stream's own events. A click on
+a card (or Space / →) unfolds its trail: the steps it took (the newest ten, with the files touched),
+its latest message (or, once finished, the first lines of its report), the background shells **it**
+started nested under it (command, last output line, exit code, Stop / Log), and **Open** (its own
+conversation in the subagent viewer, else the session), **Stop agent** (Claude Code's `stop_task`;
+asks first) and **Copy id**. (Steering a running subagent is not offered: Claude Code 2.1 rejects
+`send_task_message` from a stream-json host.) A finished agent stays 10 minutes with ✓ / ✕ and its
+report, then the **Agents Board ›** has it.
 
-A background task that finishes or fails while its session is not in front says so: a toast with
-the teammate's face and, when the editor is not in front, a desktop notification
-(`ODIN_NO_NOTIFY` turns them off). Nothing polls: the sessions' activity, CI's watches,
-Run's states and the routines' runs say when to look again; the elapsed times and the followed
-output move once a second only while the drawer is open.
+What is no agent (a shell of the session in front, builds and tests, pipelines watched, Run targets,
+the service's routines) is under **Other jobs** at the bottom, folded by default (the fold is
+remembered); **Log** shows a job's output below, followed.
+
+A background agent that finishes or fails while its session is not in front says so: a toast with
+its face and its report's first line and, when the editor is not in front, a desktop notification
+(`ODIN_NO_NOTIFY` turns them off); its permission prompts are told by the session like the main
+agent's. Nothing polls: the sessions' activity, CI's watches, Run's states and the routines' runs
+say when to look again; the elapsed times move once a second only while the drawer is open.
 
 ![Background drawer, light](images/background-light.png)
 ![Background drawer, dark](images/background-dark.png)
-![The status bar's ⚙ 6 running](images/background-status-light.png)
 
 ## Routines in the background
 

@@ -67,6 +67,17 @@
 						</HBox>
 					</Button>
 					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
+					<!-- the account (src/account/account_drawer.cpp): the profile picture or initials, the license's dot; opens the Account drawer -->
+					<Button Name="header.account" Style="Flat" OnClicked="account.drawer" Tooltip="Account">
+						<Overlay Width="24" Height="24">
+							<Image Name="header.account.glyph" Source="icons/person.svg" TintText="true" Width="19" Height="19" Slot.HAlign="Center" Slot.VAlign="Center"/>
+							<Border Name="header.account.initials" Width="24" Height="24" CornerRadius="12" Padding="0" Visibility="Collapsed">
+								<Label Name="header.account.letters" Color="#FFFFFF" FontSize="10" Slot.HAlign="Center" Slot.VAlign="Center"/>
+							</Border>
+							<Image Name="header.account.photo" Width="24" Height="24" Visibility="Collapsed"/>
+							<Border Name="header.account.dot" Width="9" Height="9" CornerRadius="4.5" Padding="0" Visibility="Collapsed" Slot.HAlign="Right" Slot.VAlign="Bottom"/>
+						</Overlay>
+					</Button>
 				</HBox>
 			</HBox>
 		</HeaderBar>

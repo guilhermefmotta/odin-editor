@@ -35,12 +35,15 @@ class TerminalPanel;
 class ClaudeSessions;
 class Team;
 class EditorBridge;
+class CrashSheet;
 class LspManager;
 class Debugger;
 class RunCenter;
 class ContainersCenter;
 class CiCenter;
 class Hub;
+class Account;
+class AccountDrawer;
 class Inbox;
 class Board;
 class Background;
@@ -93,6 +96,7 @@ public:
 	ContainersCenter& containers() { return *containers_; }
 	CiCenter& ci() { return *ci_; }
 	Hub& hub() { return *hub_; }
+	Account& account() { return *account_; }
 	Inbox& inbox() { return *inbox_; }
 	Board& board() { return *board_; }
 	Background& background() { return *background_; }
@@ -172,6 +176,8 @@ private:
 	std::unique_ptr<ContainersCenter> containers_;
 	std::unique_ptr<CiCenter> ci_;
 	std::unique_ptr<Hub> hub_;
+	std::unique_ptr<Account> account_;
+	std::unique_ptr<AccountDrawer> account_drawer_; // the toolbar's avatar and the Account drawer
 	std::unique_ptr<Inbox> inbox_;
 	std::unique_ptr<Board> board_;
 	std::unique_ptr<Background> background_;
@@ -182,6 +188,7 @@ private:
 	std::unique_ptr<RemoteUi> remote_;
 	std::unique_ptr<browser::Browser> browser_; // the embedded browser (src/browser)
 	std::unique_ptr<EditorBridge> bridge_;
+	std::unique_ptr<CrashSheet> crash_sheet_;
 
 	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)
 	float wheel_ = 0.0f;

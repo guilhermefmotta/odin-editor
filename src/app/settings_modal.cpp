@@ -6,8 +6,14 @@
 
 #include "app/editor_app.hpp"
 #include "app/shortcuts_page.hpp"
+#include "account/account.hpp"
+#include "hub/hub.hpp"
 #include "claude/claude_sessions.hpp"
+#include "core/crash.hpp"
+#include "core/crash_upload.hpp"
 #include "core/files.hpp"
+#include "core/privacy.hpp"
+#include "core/scrub.hpp"
 #include "core/modal_panel.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
@@ -73,7 +79,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Claude Code", "Panels", "Remote" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Claude Code", "Panels", "Remote", "Privacy", "Account" };
 
 } // namespace
 
@@ -163,6 +169,24 @@ bool SettingsModal::build() {
 	bind_button("set.remote.forget", kRemoteForget);
 	bind_button("set.remote.clear", kRemoteClear);
 	bind_button("set.open.file", kOpenFile);
+	bind_check("set.privacy.send", kPrivacySend);
+	bind_button("set.privacy.folder", kPrivacyFolder);
+	bind_button("set.privacy.last", kPrivacyLast);
+	bind_button("set.privacy.report", kPrivacyReport);
+	bind_button("set.acct.google", kAcctGoogle);
+	bind_button("set.acct.github", kAcctGithub);
+	bind_button("set.acct.signin", kAcctSignIn);
+	bind_button("set.acct.create", kAcctCreate);
+	bind_button("set.acct.link", kAcctLink);
+	bind_button("set.acct.paste.go", kAcctPasteGo);
+	bind_button("set.acct.cancel", kAcctCancel);
+	bind_button("set.acct.signout", kAcctSignOut);
+	bind_button("set.acct.refresh", kAcctRefresh);
+	bind_button("set.acct.team", kAcctTeam);
+	if (const Rid pw = find("set.acct.password"); pw != R_INVALID_ID) Rtext_input_set_password(pw, R_TRUE);
+	app_.account().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) fill_account();
+	});
 
 	// the theme preview: a read-only editor with the code font and its colors
 	preview_ = Rtext_editor_create(kPreview);
@@ -321,6 +345,8 @@ void SettingsModal::fill() {
 	Rcheckbox_set_checked(find("set.remote.master"), c.remote_control_master);
 	Rcheckbox_set_checked(find("set.remote.cli"), c.remote_devcontainer_cli);
 	fill_remote_hosts();
+	fill_privacy();
+	fill_account();
 	// the themes: every named one (Obsidian Glass and Raven's looks)
 	Rlist_view_clear_items(themes_);
 	theme_names_.clear();
@@ -752,7 +778,134 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		modal_->close();
 		app_.commands().run("settings.file");
 		break;
+	case kPrivacySend: {
+		privacy::Settings p = privacy::load();
+		p.send_crash_reports = checked != 0 && crash_upload::available();
+		p.asked = true;
+		if (p.send_crash_reports && p.install_id.empty()) p.install_id = privacy::new_uuid();
+		privacy::save(p);
+		crash_upload::consent_changed(p.send_crash_reports);
+		app_.status(p.send_crash_reports ? "Privacy: crash reports are sent automatically" : "Privacy: crash reports stay on this computer");
+		break;
 	}
+	case kPrivacyFolder: app_.commands().run("help.crash_reports"); break;
+	case kPrivacyLast:
+		modal_->close();
+		app_.commands().run("help.last_crash");
+		break;
+	case kPrivacyReport:
+		modal_->close();
+		app_.commands().run("help.report_problem");
+		break;
+	case kAcctGoogle: app_.account().sign_in_google(); break;
+	case kAcctGithub: app_.account().sign_in_github(); break;
+	case kAcctSignIn:
+	case kAcctCreate: {
+		const std::string password = input_text("set.acct.password");
+		if (password.empty() && field == kAcctSignIn) app_.account().send_email_link(input_text("set.acct.email"));
+		else app_.account().sign_in_password(input_text("set.acct.email"), password, field == kAcctCreate);
+		Rtext_input_set_text(find("set.acct.password"), "");
+		break;
+	}
+	case kAcctLink: app_.account().send_email_link(input_text("set.acct.email")); break;
+	case kAcctPasteGo: app_.account().complete_email_link(input_text("set.acct.paste")); break;
+	case kAcctCancel: app_.account().cancel(); break;
+	case kAcctSignOut: app_.account().sign_out(); break;
+	case kAcctRefresh: app_.account().refresh_license(); break;
+	case kAcctTeam:
+		modal_->close();
+		app_.hub().open(Hub::Tab::Team);
+		break;
+	}
+}
+
+std::string SettingsModal::input_text(const char* name) const {
+	const Rid input = find(name);
+	const char* raw = input != R_INVALID_ID ? Rtext_input_get_text(input) : nullptr;
+	std::string value = raw ? raw : "";
+	while (!value.empty() && (value.back() == ' ' || value.back() == '\n' || value.back() == '\r')) value.pop_back();
+	while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+	return value;
+}
+
+void SettingsModal::fill_account() {
+	if (root_ == R_INVALID_ID) return;
+	const Account& a = app_.account();
+	const Account::Phase phase = a.phase();
+	const account::CloudConfig& cloud = a.cloud();
+	const bool out = phase == Account::Phase::SignedOut || (phase == Account::Phase::Working && !a.signed_in() && a.device_code().empty());
+	set_visible(find("set.acct.out"), out);
+	set_visible(find("set.acct.wait"), phase == Account::Phase::Waiting || phase == Account::Phase::Working);
+	set_visible(find("set.acct.in"), phase == Account::Phase::SignedIn);
+	set_visible(find("set.acct.code.box"), !a.device_code().empty());
+	set_text(find("set.acct.code"), a.device_code());
+	set_visible(find("set.acct.paste.row"), a.awaiting_email_link());
+	for (const char* b : { "set.acct.google", "set.acct.github", "set.acct.signin", "set.acct.create", "set.acct.link" })
+		Rwidget_set_enabled(find(b), phase == Account::Phase::SignedOut);
+	if (phase == Account::Phase::SignedOut) {
+		Rwidget_set_enabled(find("set.acct.google"), cloud.google());
+		Rwidget_set_enabled(find("set.acct.github"), cloud.github());
+		for (const char* b : { "set.acct.signin", "set.acct.create", "set.acct.link" }) Rwidget_set_enabled(find(b), cloud.configured());
+	}
+	// signed in: who, the plan, the license
+	const account::Session s = a.session();
+	const account::LicenseState& l = a.license();
+	const account::License& lic = l.verified.license;
+	std::string provider = s.provider == "google.com" ? "Google" : s.provider == "github.com" ? "GitHub" : s.provider == "emailLink" ? "e-mail link" : "e-mail and password";
+	set_text(find("set.acct.who"), s.email.empty() ? std::string("Signed in") : s.email + "   \xC2\xB7   " + provider);
+	const bool licensed = l.entitlement == account::Entitlement::Active || l.entitlement == account::Entitlement::Grace;
+	const std::string plan = !licensed ? std::string("Free") : lic.plan == "team" ? "Team" : lic.plan == "pro" ? "Pro" : "Free";
+	set_text(find("set.acct.plan"), plan);
+	std::string info;
+	if (licensed && lic.plan == "team")
+		info = std::string("Team Workspace is on") + (lic.role == "admin" ? " \xC2\xB7 you are an admin of your team" : " \xC2\xB7 you are a member of your team");
+	else if (l.entitlement == account::Entitlement::None && phase == Account::Phase::SignedIn)
+		info = "Getting your license…";
+	else
+		info = "The editor is all yours. Team Workspace comes with a Team plan for companies.";
+	set_text(find("set.acct.planinfo"), info);
+	if (l.verified.license.expires_at > 0) {
+		auto date = [](int64_t t) {
+			const std::time_t tt = static_cast<std::time_t>(t);
+			std::tm tm{};
+#ifdef _WIN32
+			localtime_s(&tm, &tt);
+#else
+			localtime_r(&tt, &tm);
+#endif
+			char buf[32];
+			std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tm);
+			return std::string(buf);
+		};
+		set_text(find("set.acct.licinfo"), std::format("License {} \xC2\xB7 issued {} \xC2\xB7 valid until {} (renewed every few days while signed in; works offline until then)",
+											   account::entitlement_name(l.entitlement), date(lic.issued_at), date(lic.expires_at)));
+	} else set_text(find("set.acct.licinfo"), "");
+	// the banner: premium features off (expired, blocked) or on borrowed time (grace)
+	const bool banner = phase == Account::Phase::SignedIn && !l.message.empty();
+	set_visible(find("set.acct.banner"), banner);
+	set_text(find("set.acct.banner.text"), l.message);
+	// the message of the last action
+	Rid msg = find("set.acct.message");
+	std::string message = a.message();
+	if (message.empty() && !cloud.configured()) message = "Odin Cloud is not set up in this build (cloud/odin-cloud.json has no API key / public key): signing in is off. The editor is not affected.";
+	if (message.empty() && cloud.emulator) message = "Odin Cloud: the local emulators (ODIN_CLOUD=emulator).";
+	set_text(msg, message);
+	set_class(msg, "t-red", a.message_is_error());
+	set_text(find("set.acct.store"), "Sign-in token kept in: " + a.store_name() + "   \xC2\xB7   install id: " + a.install_id().substr(0, 8) + "\xE2\x80\xA6");
+}
+
+void SettingsModal::fill_privacy() {
+	const bool available = crash_upload::available();
+	const privacy::Settings p = privacy::load();
+	const Rid send = find("set.privacy.send");
+	Rcheckbox_set_checked(send, available && p.send_crash_reports);
+	Rwidget_set_enabled(send, available);
+	set_text(find("set.privacy.server"),
+		available ? std::format("This build can send crash reports to the Odin developers' Sentry ({} handler). Off unless you turn it on.", crash_upload::backend())
+				  : std::string("This build has no crash-report server: nothing can be sent. Reports stay on this computer; Report a Problem makes a zip to send by hand."));
+	set_text(find("set.privacy.where"), std::format("Local reports: {}   ·   Log: {}", scrub::paths(crash::crashes_dir().string()),
+		scrub::paths((files::config_dir() / "logs" / "odin.log").string())));
+	set_text(find("set.privacy.id"), available && !p.install_id.empty() ? "Anonymous install id: " + p.install_id : std::string());
 }
 
 void SettingsModal::fill_ai() {

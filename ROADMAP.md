@@ -10,7 +10,7 @@ are a good place to start.
 - [ ] [#2](https://github.com/guilhermefmotta/custom-editor/issues/2) Engine: verify Gemini CLI over ACP and ship a preset (preset shipped: `gemini --acp`; a real session is still to verify)
 - [x] [#3](https://github.com/guilhermefmotta/custom-editor/issues/3) Engine: OpenCode over ACP: built in (`opencode acp`; to verify against the real CLI)
 - [ ] [#4](https://github.com/guilhermefmotta/custom-editor/issues/4) Engine: verify the Kiro engine against the real kiro-cli
-- [ ] [#5](https://github.com/guilhermefmotta/custom-editor/issues/5) Engine: Cursor, Aider and other agents via ACP (presets and docs)
+- [ ] [#5](https://github.com/guilhermefmotta/custom-editor/issues/5) Engine: more agents via ACP — Cursor, Copilot CLI, Grok, Aider, local models (Ollama / LM Studio)
 - [x] [#6](https://github.com/guilhermefmotta/custom-editor/issues/6) Engine picker per teammate (`engine:` in its file, the teammate form)
 - [ ] [#7](https://github.com/guilhermefmotta/custom-editor/issues/7) ACP: map subagent sessions, terminals and turn cost (turn cost done: `usage_update`)
 
@@ -21,7 +21,8 @@ are a good place to start.
 - [ ] [#10](https://github.com/guilhermefmotta/custom-editor/issues/10) Run the same prompt on N agents and compare
 - [ ] [#11](https://github.com/guilhermefmotta/custom-editor/issues/11) Warn about port conflicts across worktrees
 - [ ] [#12](https://github.com/guilhermefmotta/custom-editor/issues/12) Cloud routines (Claude Code scheduled agents)
-- [ ] [#13](https://github.com/guilhermefmotta/custom-editor/issues/13) Mobile / remote access to sessions and the inbox
+- [ ] [#13](https://github.com/guilhermefmotta/custom-editor/issues/13) Mobile / remote access to sessions and the inbox — first a companion to follow agents and approve (premium cloud relay)
+- [ ] [#30](https://github.com/guilhermefmotta/odin-editor/issues/30) Agent-to-agent messages and a queue per agent
 
 ## Platforms and packaging
 

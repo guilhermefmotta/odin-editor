@@ -47,6 +47,8 @@ public:
 	// (keys, XML buttons, the palette, run()); a blocked one calls on_blocked instead of running.
 	static void set_gate(std::function<std::string(std::string_view id)> gate, std::function<void(const std::string& reason)> on_blocked);
 	static std::string blocked(std::string_view id);
+	// told the id of every command about to run (the crash reports' breadcrumbs); nullptr: none
+	static void set_observer(void (*observer)(std::string_view id));
 
 	// binds the keys of every command as shortcuts of the window; later changes rebind at once
 	void register_shortcuts(Rid window);

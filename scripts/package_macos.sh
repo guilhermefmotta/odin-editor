@@ -19,6 +19,8 @@ BIN="$BUILD/odin-editor"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/odin-editor"
+# a build with Sentry's crashpad backend (docs/crash-reporting.md): its handler beside the program
+[ -x "$(dirname "$BIN")/crashpad_handler" ] && cp "$(dirname "$BIN")/crashpad_handler" "$APP/Contents/MacOS/crashpad_handler"
 
 for candidate in "${MOLTENVK_DYLIB:-}" /opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib /usr/local/opt/molten-vk/lib/libMoltenVK.dylib \
 	"${VULKAN_SDK:-/nonexistent}/lib/libMoltenVK.dylib"; do
@@ -46,6 +48,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>CFBundleIconFile</key><string>icon</string>
+	<!-- odin://auth (the sign-in's way back, docs/cloud.md) and odin://inbox/<id> (notifications) -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>dev.odin-editor.app</string>
+			<key>CFBundleURLSchemes</key><array><string>odin</string></array>
+		</dict>
+	</array>
 </dict>
 </plist>
 PLIST

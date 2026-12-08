@@ -75,8 +75,64 @@ endif()
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/remote/protocol.cpp PROPERTIES
 	COMPILE_DEFINITIONS "EDITOR_VERSION=\"${EDITOR_VERSION}\"")
 message(STATUS "Odin version ${EDITOR_VERSION}")
+# the commit, for the crash reports (src/core/crash.cpp) next to the version
+set(EDITOR_COMMIT "unknown")
+if(GIT_FOUND)
+	execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE EDITOR_GIT_COMMIT
+		OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE EDITOR_GIT_COMMIT_RESULT)
+	if(EDITOR_GIT_COMMIT_RESULT EQUAL 0 AND EDITOR_GIT_COMMIT)
+		set(EDITOR_COMMIT "${EDITOR_GIT_COMMIT}")
+	endif()
+endif()
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/core/crash.cpp PROPERTIES
+	COMPILE_DEFINITIONS "EDITOR_VERSION=\"${EDITOR_VERSION}\";EDITOR_COMMIT=\"${EDITOR_COMMIT}\"")
+
+# Sentry (optional, docs/crash-reporting.md): only with a DSN given at build time
+include(cmake/sentry.cmake)
+if(ODIN_SENTRY_ENABLED)
+	set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/src/core/crash_upload.cpp PROPERTIES
+		COMPILE_DEFINITIONS "${ODIN_SENTRY_SOURCE_DEFINITIONS}")
+endif()
+# ODIN_SEPARATE_DEBUG_INFO: release builds with -g (not stripped), so the debug information can be
+# split off (dsymutil, objcopy --only-keep-debug) and uploaded for symbolicated crash reports
+# (scripts/upload_symbols.sh)
+option(ODIN_SEPARATE_DEBUG_INFO "Compile with debug information (to split off and upload)" OFF)
+if(ODIN_SEPARATE_DEBUG_INFO AND NOT MSVC)
+	add_compile_options(-g)
+endif()
 
 if(NOT EDITOR_SERVER_ONLY)
+# Odin Cloud (docs/cloud.md): Ed25519 checks of the license (Monocypher, BSD-2-Clause / CC0) and
+# cloud/odin-cloud.json (public values only) built into the program
+add_library(odin_monocypher STATIC
+	${CMAKE_CURRENT_SOURCE_DIR}/third_party/monocypher/monocypher.c
+	${CMAKE_CURRENT_SOURCE_DIR}/third_party/monocypher/monocypher-ed25519.c)
+target_include_directories(odin_monocypher PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/monocypher)
+set_target_properties(odin_monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+	target_compile_options(odin_monocypher PRIVATE /W0)
+else()
+	target_compile_options(odin_monocypher PRIVATE -w)
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cloud/odin-cloud.json)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/cloud/odin-cloud.json ODIN_CLOUD_JSON_HEX HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," ODIN_CLOUD_JSON_BYTES "${ODIN_CLOUD_JSON_HEX}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/odin_cloud_json.cpp.in
+	"// generated from cloud/odin-cloud.json\n#include <string_view>\nnamespace ed::account {\nnamespace { const unsigned char kJson[] = { ${ODIN_CLOUD_JSON_BYTES} 0 }; }\nstd::string_view embedded_cloud_json() { return { reinterpret_cast<const char*>(kJson), sizeof(kJson) - 1 }; }\n}\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/generated/odin_cloud_json.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/generated/odin_cloud_json.cpp COPYONLY)
+add_library(odin_cloud_json STATIC ${CMAKE_CURRENT_BINARY_DIR}/generated/odin_cloud_json.cpp)
+set_target_properties(odin_cloud_json PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# the platform's secret store and random numbers (src/account/secure_store, crypto)
+function(odin_link_account target)
+	target_link_libraries(${target} PRIVATE odin_monocypher odin_cloud_json)
+	if(APPLE)
+		target_link_libraries(${target} PRIVATE "-framework Security" "-framework CoreFoundation" "-framework CoreServices")
+	elseif(WIN32)
+		target_link_libraries(${target} PRIVATE bcrypt advapi32)
+	endif()
+endfunction()
+
 # ui/ compiled into the executable (src/core/assets.hpp): a release is one file
 file(GLOB_RECURSE EDITOR_UI_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ui/*)
 set(EDITOR_EMBEDDED_UI ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_ui.cpp)
@@ -90,6 +146,19 @@ add_custom_command(OUTPUT ${EDITOR_EMBEDDED_UI}
 add_executable(editor ${EDITOR_SOURCES} ${EDITOR_EMBEDDED_UI})
 target_include_directories(editor PRIVATE src)
 target_link_libraries(editor PRIVATE raven::raven vterm editor_libgit2)
+odin_link_account(editor) # Odin Cloud: the account, the license (src/account)
+# crash reports (src/core/crash): dladdr / DbgHelp; Sentry when a DSN was given
+target_link_libraries(editor PRIVATE odin_sentry ${CMAKE_DL_LIBS})
+if(WIN32)
+	target_link_libraries(editor PRIVATE dbghelp)
+endif()
+if(ODIN_SENTRY_ENABLED AND ODIN_SENTRY_BACKEND_RESOLVED STREQUAL "crashpad")
+	# the out-of-process handler goes next to the executable (packaging scripts copy it too)
+	add_dependencies(editor crashpad_handler)
+	add_custom_command(TARGET editor POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:crashpad_handler> $<TARGET_FILE_DIR:editor>/
+		VERBATIM)
+endif()
 # the program is odin-editor (odin-editor.exe): `odin` is the Odin language's compiler
 set_target_properties(editor PROPERTIES OUTPUT_NAME odin-editor)
 
@@ -107,7 +176,11 @@ if(WIN32)
 		# windres embeds the manifest; one static executable (no libstdc++ / libgcc / winpthread DLLs)
 		# windres also embeds the icon (assets/icon.ico) and the version information
 		target_sources(editor PRIVATE src/app/odin_editor_mingw.rc)
-		target_link_options(editor PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
+		if(ODIN_SEPARATE_DEBUG_INFO)
+			target_link_options(editor PRIVATE -static -static-libgcc -static-libstdc++)
+		else()
+			target_link_options(editor PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
+		endif()
 		# the libraries MSVC takes from #pragma comment(lib, ...)
 		target_link_libraries(editor PRIVATE ws2_32)
 	else()
@@ -171,11 +244,18 @@ set(EDITOR_REMOTE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/routing.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/net.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/port_forward.cpp
-	${CMAKE_CURRENT_SOURCE_DIR}/src/core/json.cpp)
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/json.cpp
+	# logs and crash reports (docs/crash-reporting.md): the server and the daemon write them too
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/log.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/scrub.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/crash.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/privacy.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/crash_upload.cpp)
 # the platform libraries of the remote sources (FSEvents, forkpty, threads)
 function(editor_link_remote target)
 	find_package(Threads REQUIRED)
 	target_link_libraries(${target} PRIVATE Threads::Threads)
+	target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS}) # dladdr (src/core/crash)
 	if(APPLE)
 		target_link_libraries(${target} PRIVATE "-framework CoreFoundation" "-framework CoreServices")
 	elseif(UNIX)
@@ -183,7 +263,7 @@ function(editor_link_remote target)
 	endif()
 	if(WIN32)
 		target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-		target_link_libraries(${target} PRIVATE ws2_32) # port forwarding (src/remote/net)
+		target_link_libraries(${target} PRIVATE ws2_32 dbghelp) # port forwarding (src/remote/net), crash reports
 	endif()
 endfunction()
 # the routines' background service on a host (docs/remote.md, "Routines on the host"):
@@ -221,6 +301,13 @@ if(APPLE)
 	target_link_libraries(odin-server PRIVATE "-framework IOKit")
 endif()
 editor_link_remote(odin-server)
+target_link_libraries(odin-server PRIVATE odin_sentry)
+if(ODIN_SENTRY_ENABLED AND ODIN_SENTRY_BACKEND_RESOLVED STREQUAL "crashpad")
+	add_dependencies(odin-server crashpad_handler)
+	add_custom_command(TARGET odin-server POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:crashpad_handler> $<TARGET_FILE_DIR:odin-server>/
+		VERBATIM)
+endif()
 if(MSVC)
 	target_compile_options(odin-server PRIVATE /W4 /permissive- /utf-8 /Zc:__cplusplus)
 else()

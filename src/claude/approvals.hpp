@@ -48,6 +48,11 @@ public:
 	static void test_close(bool save);
 
 	fs::path file() const;
+	// the file changed by someone else (a Team Workspace pull): read again, Settings told
+	void reload() {
+		load();
+		if (on_changed) on_changed();
+	}
 
 private:
 	void load();

@@ -143,6 +143,7 @@ set_tests_properties(perf_paste PROPERTIES LABELS gpu TIMEOUT 600)
 add_executable(editor_acp_tests
 	unit_acp.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/kiro_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
@@ -183,6 +184,7 @@ add_executable(editor_engines_tests
 	${PROJECT_SOURCE_DIR}/src/engine/engine_picker.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/handoff.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -495,6 +497,7 @@ add_executable(editor_browser_tests
 	unit_browser.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/websocket.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/cdp.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/frames.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/chrome.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/picker.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/inspect.cpp
@@ -556,3 +559,60 @@ if(MSVC)
 	target_compile_options(editor_session_names_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_session_names COMMAND editor_session_names_tests)
+
+# Crash reports and logs (docs/crash-reporting.md): the scrubber, the log's rotation, the report's
+# text, the unseen marker, the problem-report zip, the consent file (core/scrub, log, crash, privacy)
+add_executable(editor_crash_tests
+	unit_crash.cpp
+	${PROJECT_SOURCE_DIR}/src/core/log.cpp
+	${PROJECT_SOURCE_DIR}/src/core/scrub.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash.cpp
+	${PROJECT_SOURCE_DIR}/src/core/privacy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash_upload.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_crash_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_crash_tests)
+if(MSVC)
+	target_compile_options(editor_crash_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_crash COMMAND editor_crash_tests)
+# the deliberate crash end to end: `odin-server --crash-test` dies, a report is in its crashes folder
+add_test(NAME crash_end_to_end COMMAND ${CMAKE_COMMAND} -DSERVER=$<TARGET_FILE:odin-server> -DWORK=${CMAKE_CURRENT_BINARY_DIR}/crash-e2e
+	-P ${PROJECT_SOURCE_DIR}/tests/crash_end_to_end.cmake)
+set_tests_properties(crash_end_to_end PROPERTIES TIMEOUT 60)
+
+# Odin Cloud's client side (src/account, docs/cloud.md): crypto, PKCE / URLs, the license, the secure
+# store, the account against a fake backend, the Team Workspace's local side. With ODIN_CLOUD=emulator
+# it also runs end to end against the Firebase emulators (cloud/: npm run test:e2e:cpp).
+add_executable(editor_account_tests
+	unit_account.cpp
+	${PROJECT_SOURCE_DIR}/src/account/crypto.cpp
+	${PROJECT_SOURCE_DIR}/src/account/license.cpp
+	${PROJECT_SOURCE_DIR}/src/account/oauth.cpp
+	${PROJECT_SOURCE_DIR}/src/account/http.cpp
+	${PROJECT_SOURCE_DIR}/src/account/secure_store.cpp
+	${PROJECT_SOURCE_DIR}/src/account/cloud_config.cpp
+	${PROJECT_SOURCE_DIR}/src/account/firebase_api.cpp
+	${PROJECT_SOURCE_DIR}/src/account/account_core.cpp
+	${PROJECT_SOURCE_DIR}/src/account/account_view.cpp
+	${PROJECT_SOURCE_DIR}/src/account/team_workspace.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/routines/routine_model.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_account_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+odin_link_account(editor_account_tests)
+target_link_libraries(editor_account_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_account_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_account_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_account COMMAND editor_account_tests)
+set_tests_properties(unit_account PROPERTIES TIMEOUT 120)

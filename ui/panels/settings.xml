@@ -269,6 +269,86 @@
 					<Button Name="set.remote.clear" Style="Flat">Forget all</Button>
 				</HBox>
 			</VBox>
+			<!-- 10 Privacy (docs/crash-reporting.md) -->
+			<VBox Spacing="10">
+				<Label Class="section">CRASH REPORTS</Label>
+				<Checkbox Style="Switch" Name="set.privacy.send">Help improve Odin: send crash reports automatically</Checkbox>
+				<Label Name="set.privacy.server" Class="muted" FontSize="12" Wrap="true">—</Label>
+				<Label Class="section" Slot.Padding="0,8,0,0">WHAT IS SENT (ONLY WHEN TURNED ON)</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">What happened (the signal or exception) and the stack; the version, the OS, the CPU architecture and the GPU; the last commands run, panels opened and Claude session events (names only); the last lines of odin.log; an anonymous random install id.</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Never: a prompt, an answer, a file's content, your name, e-mail, host name or IP address, environment variables. Home folder paths are written as ~ and tokens (GitLab, GitHub, Anthropic...) are removed before anything is saved or sent.</Label>
+				<Label Class="section" Slot.Padding="0,8,0,0">ON THIS COMPUTER (ALWAYS)</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">A crash writes a text report to the crash reports folder; the next launch offers to view, copy or send it. Nothing leaves the computer unless you send it.</Label>
+				<Label Name="set.privacy.where" Class="dim" FontSize="11" Wrap="true">—</Label>
+				<Label Name="set.privacy.id" Class="dim" FontSize="11"/>
+				<HBox Spacing="8">
+					<Button Name="set.privacy.last" Style="Flat">View Last Report</Button>
+					<Button Name="set.privacy.folder" Style="Flat">Open Crash Reports Folder</Button>
+					<Button Name="set.privacy.report" Style="Flat">Report a Problem…</Button>
+				</HBox>
+			</VBox>
+			<!-- 11 Account (docs/cloud.md): optional, for the company features only -->
+			<VBox Spacing="10">
+				<Label Class="section">ODIN ACCOUNT</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Optional. Odin is free and works offline without an account. An account only unlocks the features for companies (Team Workspace), checked by Odin Cloud.</Label>
+				<Border Name="set.acct.banner" Class="plate" Padding="10,8" Visibility="Collapsed">
+					<Label Name="set.acct.banner.text" Class="t-amber" FontSize="12" Wrap="true"/>
+				</Border>
+				<VBox Name="set.acct.out" Spacing="8">
+					<HBox Spacing="8">
+						<Button Name="set.acct.google" Style="Primary">Continue with Google</Button>
+						<Button Name="set.acct.github" Style="Flat">Continue with GitHub</Button>
+					</HBox>
+					<Label Class="section" Slot.Padding="0,6,0,0">OR WITH YOUR E-MAIL</Label>
+					<HBox Spacing="8">
+						<Label Slot.VAlign="Center" Width="90">E-mail</Label>
+						<TextInput Name="set.acct.email" Placeholder="you@company.com" Slot.Fill="1"/>
+					</HBox>
+					<HBox Spacing="8">
+						<Label Slot.VAlign="Center" Width="90">Password</Label>
+						<TextInput Name="set.acct.password" Placeholder="empty: e-mail me a sign-in link instead" Slot.Fill="1"/>
+					</HBox>
+					<HBox Spacing="8">
+						<Label Width="90"/>
+						<Button Name="set.acct.signin" Style="Primary">Sign In</Button>
+						<Button Name="set.acct.create" Style="Flat">Create Account</Button>
+						<Button Name="set.acct.link" Style="Flat">E-mail Me a Link</Button>
+					</HBox>
+					<HBox Name="set.acct.paste.row" Spacing="8" Visibility="Collapsed">
+						<Label Slot.VAlign="Center" Width="90">Link</Label>
+						<TextInput Name="set.acct.paste" Placeholder="the link didn't come back here? paste it" Slot.Fill="1"/>
+						<Button Name="set.acct.paste.go" Style="Flat">Sign In with Link</Button>
+					</HBox>
+				</VBox>
+				<HBox Name="set.acct.wait" Spacing="10" Visibility="Collapsed">
+					<Border Name="set.acct.code.box" Class="chip-violet" Padding="10,4" Visibility="Collapsed">
+						<Label Name="set.acct.code" Class="t-violet" FontSize="16"/>
+					</Border>
+					<Spacer Slot.Fill="1"/>
+					<Button Name="set.acct.cancel" Style="Flat">Cancel</Button>
+				</HBox>
+				<VBox Name="set.acct.in" Spacing="8" Visibility="Collapsed">
+					<HBox Spacing="8">
+						<Label Name="set.acct.who" FontSize="15" Slot.VAlign="Center" Slot.Fill="1"/>
+						<Button Name="set.acct.signout" Style="Flat">Sign Out</Button>
+					</HBox>
+					<HBox Spacing="8">
+						<Border Name="set.acct.plan.chip" Class="chip-emerald" Padding="8,2">
+							<Label Name="set.acct.plan" Class="t-emerald" FontSize="12"/>
+						</Border>
+						<Label Name="set.acct.planinfo" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/>
+					</HBox>
+					<Label Name="set.acct.licinfo" Class="dim" FontSize="11" Wrap="true"/>
+					<HBox Spacing="8">
+						<Button Name="set.acct.refresh" Style="Flat">Refresh License</Button>
+						<Button Name="set.acct.team" Style="Flat">Open Team Workspace…</Button>
+					</HBox>
+				</VBox>
+				<Label Name="set.acct.message" Class="muted" FontSize="12" Wrap="true"/>
+				<Label Class="section" Slot.Padding="0,8,0,0">WHAT SIGNING IN SENDS</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Your account (e-mail and the sign-in provider's id), your plan and a random install id — to Odin Cloud (Firebase, Google Cloud). Never code, prompts, answers, file names or file contents. The Team Workspace sends only what a team admin chooses to publish (teammates, skills, approval rules, routine templates).</Label>
+				<Label Name="set.acct.store" Class="dim" FontSize="11" Wrap="true"/>
+			</VBox>
 		</Switcher>
 	</HBox>
 	<Separator/>

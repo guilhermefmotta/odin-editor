@@ -468,7 +468,8 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 	for (const Seg& s : segs) {
 		const float size = std::max(8.0f, base + s.size);
 		float w = s.width;
-		if (s.icon != Icon::None && w <= 0.0f) w = size + 2.0f;
+		if ((s.image != R_INVALID_ID || s.image_space) && w <= 0.0f) w = std::round(line_h * s.image_lines) - 2.0f;
+		else if (s.icon != Icon::None && w <= 0.0f) w = size + 2.0f;
 		else if (w <= 0.0f && !s.fill) {
 			// key caps in the interface's font: its ⌘⇧⌥⌃ are drawn as the labels draw them
 			const Rid f = s.keycap && Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : font_;
@@ -505,8 +506,17 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		if (!s.right && x >= x1) continue;
 		if (!s.right && x + w > x1) w = std::max(0.0f, x1 - x);
 		if (s.right && (x < x0 || x < left_end + 4.0f)) continue;
-		const Rgba c = tone_color(s.tone);
+		Rgba c = tone_color(s.tone);
+		if (s.has_rgb) c = Rgba{ static_cast<float>((s.rgb >> 16) & 0xFF) / 255.0f, static_cast<float>((s.rgb >> 8) & 0xFF) / 255.0f,
+						   static_cast<float>(s.rgb & 0xFF) / 255.0f, 1.0f };
 		const float th = size * 1.25f;
+		if (s.image_space) continue;
+		if (s.image != R_INVALID_ID) {
+			const float side = std::min(w, std::round(line_h * s.image_lines) - 2.0f);
+			Rdraw_image(painter, s.image, x + (w - side) * 0.5f, y + 1.0f, side, side, 1.0f, 1.0f, 1.0f, 1.0f);
+			if (!s.tip.empty() || !s.action.empty()) hits_.push_back({ row, x, y, x + w, y + side, s.action, s.tip });
+			continue;
+		}
 		const float ty = y + (line_h - th) * 0.5f;
 		const bool focused = row == selected_ && !s.action.empty() && s.action == focus_action_;
 		if (s.icon != Icon::None) {

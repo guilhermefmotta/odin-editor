@@ -32,6 +32,9 @@ public:
 	void open(int section = -1);
 	static constexpr int kShortcutsSection = 3;
 	static constexpr int kAiSection = 6;
+	static constexpr int kClaudeSection = 7; // Claude Code: its plugin, the approval rules
+	static constexpr int kPrivacySection = 10;
+	static constexpr int kAccountSection = 11; // Odin account (docs/cloud.md)
 
 private:
 	enum Field {
@@ -41,6 +44,8 @@ private:
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
 		kAiDefault, kAiRefresh, kAiEdit, kAiSave,
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
+		kPrivacySend, kPrivacyFolder, kPrivacyLast, kPrivacyReport,
+		kAcctGoogle, kAcctGithub, kAcctSignIn, kAcctCreate, kAcctLink, kAcctPasteGo, kAcctCancel, kAcctSignOut, kAcctRefresh, kAcctTeam,
 	};
 	struct Binding {
 		SettingsModal* self;
@@ -52,6 +57,9 @@ private:
 	void fill_panels();
 	void fill_rules();
 	void fill_remote_hosts(); // Remote: the recent hosts, each forgettable
+	void fill_privacy();      // Privacy: the crash reports' consent, what is sent
+	void fill_account();      // Account: signed out (the ways to sign in), waiting, signed in (plan, license)
+	std::string input_text(const char* name) const;
 	// AI: the default engine, a card per engine (what is found of it), the chosen one's settings
 	void fill_ai();
 	void show_ai_engine(int index);

@@ -1,9 +1,12 @@
 #include "core/raven.hpp"
 
+#include "core/crash.hpp"
+
 #include <algorithm>
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -46,7 +49,15 @@ private:
 				task = std::move(queue_.front());
 				queue_.pop_front();
 			}
-			task();
+			// an exception would end the process (std::terminate): logged and reported instead, the
+			// worker goes on with the next task
+			try {
+				task();
+			} catch (const std::exception& e) {
+				crash::report_exception("worker thread", e.what());
+			} catch (...) {
+				crash::report_exception("worker thread", "an exception of an unknown type");
+			}
 		}
 	}
 	const unsigned threads_;

@@ -1,4 +1,5 @@
 #include "core/environment.hpp"
+#include "core/log.hpp"
 
 #include "core/files.hpp"
 #include "core/process.hpp"
@@ -182,7 +183,7 @@ void prepare() {
 }
 
 void fatal(const std::string& message) {
-	std::fprintf(stderr, "odin-editor: %s\n", message.c_str());
+	log::error_stderr(message);
 #ifdef _WIN32
 	const int n = MultiByteToWideChar(CP_UTF8, 0, message.data(), static_cast<int>(message.size()), nullptr, 0);
 	std::wstring text(static_cast<size_t>(n), L'\0');

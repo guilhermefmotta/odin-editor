@@ -3,6 +3,7 @@
 #include "core/draggable.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "core/log.hpp"
 #include "core/raven.hpp"
 
 #include <algorithm>
@@ -285,6 +286,7 @@ void ModalPanel::open(bool pin) {
 		focus_back_ = contains(focused) ? R_INVALID_ID : focused;
 	}
 	const bool was_visible = visible_;
+	if (!was_visible) log::breadcrumb("panel", title_text_); // what was open before a crash
 	if (pin) set_pinned(true);
 	apply_size();
 	raise();

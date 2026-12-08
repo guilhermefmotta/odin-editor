@@ -48,6 +48,11 @@
 						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
 						<ListView Name="agent.mentions" MinHeight="150" MaxHeight="200"/>
 					</Border>
+					<!-- "/" at the start of the message: the engine's slash commands (claude/slash_picker) -->
+					<Border Name="agent.slash.box" Class="overlay" Padding="4" Visibility="Collapsed"
+						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
+						<ListView Name="agent.slash" MinHeight="150" MaxHeight="240"/>
+					</Border>
 				</Overlay>
 				<!-- what the session does now (claude/activity): its step, and the agents / commands it started.
 				     Hidden when nothing runs and nothing was started. -->
@@ -87,11 +92,12 @@
 					<!-- the session's browser: its page's console errors / failed requests, attached in one click (src/browser) -->
 					<HBox Name="agent.browser.strip" Spacing="6" Visibility="Collapsed"/>
 					<VBox Name="agent.composer" Height="84"/>
+					<!-- images dropped or pasted (Mod+V) and elements picked in the browser: sent with the next
+					     message. A row of their own that wraps: in a narrow chat they never cover Stop / Send -->
+					<WrapBox Name="agent.attachments" Spacing="6" Visibility="Collapsed"/>
 					<HBox Spacing="6">
 						<Button Name="agent.mention" Style="Flat" Tooltip="Mention a file (@path): the list of the workspace's files, the open ones first. Files dropped here are mentioned too; images are attached">@ file</Button>
 						<Button Name="agent.builds" Style="Flat" Tooltip="Builds and tests Claude ran in this session: their errors open the file at the line (Mod+Shift+B: every session)">Builds</Button>
-						<!-- images dropped or pasted (Mod+V) into the composer: sent with the next message (they take the hint's place) -->
-						<HBox Name="agent.attachments" Spacing="6" Visibility="Collapsed" Slot.Fill="1" Slot.VAlign="Center"/>
 						<Label Name="agent.hint" Class="dim" TextAlign="Right" Slot.VAlign="Center" Slot.Fill="1">Enter to send · Shift+Enter new line · Esc stops</Label>
 						<Button Name="agent.stop" Style="Flat" Tooltip="Stop the turn (Esc)">Stop</Button>
 						<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>

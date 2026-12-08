@@ -79,6 +79,8 @@ public:
 	virtual ~Process() = default;
 	virtual bool write(std::string_view data) = 0;
 	virtual void terminate() = 0;
+	// terminate() that cannot be ignored (POSIX: SIGKILL to the tree's group; Windows: the job ends either way)
+	virtual void kill() { terminate(); }
 	virtual bool running() const = 0;
 };
 

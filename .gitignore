@@ -5,3 +5,17 @@
 compile_commands.json
 .cache/
 /dist/
+
+# Sentry: the DSN / organization of a private build (docs/crash-reporting.md), never committed
+/cmake/sentry.local.cmake
+/.sentry.local
+
+# Odin cloud backend (cloud/): deps, build output, local secrets and dev keys
+cloud/**/node_modules
+cloud/functions/lib
+cloud/functions/.secret.local
+cloud/functions/.dev-public-key
+cloud/**/*.pem
+cloud/**/*-debug.log
+cloud/.firebase
+cloud/functions/.env.local

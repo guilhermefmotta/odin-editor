@@ -32,10 +32,12 @@
 namespace ed {
 
 class MentionPicker;
+class SlashPicker;
 
 namespace claude {
 class SubagentViewer;
 class SkillSheet;
+class StatusSheet;
 }
 
 class EditorApp;
@@ -184,6 +186,23 @@ public:
 	// its name edited in place in its header (Enter keeps it, Esc cancels)
 	void begin_rename();
 
+	// ---- slash commands, MCP servers, the engine's sign-in (claude/agent_view_engine.cpp) ----
+	// what the composer's "/name args" does: the editor's UI for an interactive command (true), else
+	// it is sent as typed (false)
+	bool run_slash(const std::string& text);
+	// an MCP server's sign-in: the engine's flow (a browser page; the server reconnects once it is
+	// done), else its CLI in a terminal (then reconnected until it connects)
+	void mcp_authenticate(const std::string& server);
+	void mcp_login_in_terminal(const std::string& server);
+	void mcp_reconnect(const std::string& server);
+	void mcp_toggle(const std::string& server, bool enabled);
+	// the engine's own sign-in: in the session when it can, else its login command in a terminal
+	void engine_login();
+	// the status sheet (/status, /cost, /context): model, context, cost, MCP servers
+	void show_status();
+	// tests: the composer's slash list, the status sheet's text
+	std::string test_engine_dump() const;
+
 private:
 	void build();
 	void send();
@@ -231,6 +250,14 @@ private:
 	std::unique_ptr<AgentSession> session_;
 	std::unique_ptr<ChatView> chat_;
 	std::unique_ptr<MentionPicker> mentions_;
+	std::unique_ptr<SlashPicker> slash_;
+	std::unique_ptr<StatusSheet> status_sheet_;
+	bool status_wanted_ = false;            // the sheet waits for the engine's status answers
+	std::set<std::string> mcp_dismissed_;   // "needs sign-in" notices put off ("Later")
+	void wire_engine();                     // the session's engine callbacks, the slash list (once built)
+	void add_mcp_notice();                  // the chat's "🔑 <server> needs sign-in" on the main bubble
+	bool mcp_notice_action(const std::string& id); // its buttons ("mcp:auth:<server>"...); false: not one
+	std::string status_markdown() const;
 	std::unique_ptr<QuestionDialog> questions_;
 	std::vector<ImageAttachment> attachments_;
 	std::vector<Rid> attachment_buttons_; // their × buttons, in the same order
@@ -306,7 +333,6 @@ private:
 	Rid plan_button_ = R_INVALID_ID, plan_label_ = R_INVALID_ID, plan_box_ = R_INVALID_ID, plan_list_ = R_INVALID_ID;
 	Rid plan_time_ = R_INVALID_ID; // the elapsed time of the step in progress
 	uint32_t plan_revision_ = UINT32_MAX;
-	void open_task(const std::string& tool_use_id);
 	Rid activity_box_ = R_INVALID_ID, activity_spin_ = R_INVALID_ID, activity_text_ = R_INVALID_ID, activity_meta_ = R_INVALID_ID;
 	// the team's presence rows (team/presence): rebuilt when who / what state changes, animated by the activity timer
 	struct PresenceRow {
@@ -374,6 +400,8 @@ public:
 	void stop_stalled();
 	// one background task stops (its ✕, its menu; the inbox, tests): key = its tool_use_id or task id
 	void stop_task(const std::string& key);
+	// one task's own view: an agent in the subagent viewer, a command's output file (the Background panel's Open)
+	void open_task(const std::string& tool_use_id);
 	// ---- a usage limit stopped it (claude/usage_limit) ----
 	bool paused() const { return pause_.has_value(); }
 	// "paused until 20:40" ("paused · usage limit" when it does not go on by itself); "" not paused

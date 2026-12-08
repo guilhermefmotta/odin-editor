@@ -1661,6 +1661,11 @@ bool Conversation::apply(const engine::Event& e) {
 	case Kind::Notice: add_notice(e.text, e.error); return true;
 	case Kind::Ready:
 	case Kind::Title:
+	case Kind::Commands:
+	case Kind::McpStatus:
+	case Kind::AuthUrl:
+	case Kind::Status:
+	case Kind::OpResult:
 	case Kind::Exited: return false; // the session's business, not the conversation's
 	}
 	return false;

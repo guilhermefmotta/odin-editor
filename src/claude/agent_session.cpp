@@ -1,10 +1,12 @@
 #include "claude/agent_session.hpp"
 
 #include "core/files.hpp"
+#include "core/log.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
 
 #include <cstdio>
+#include <map>
 #include <format>
 
 namespace ed::claude {
@@ -152,6 +154,17 @@ static void log_task_event(std::string_view line, const Activity& activity) {
 
 void AgentSession::handle(const engine::Event& event) {
 	using Kind = engine::Event::Kind;
+	// the session's life in the crash reports' breadcrumbs: names and codes, never a prompt, an
+	// answer or a tool's input
+	switch (event.kind) {
+	case Kind::Ready: log::breadcrumb("session", std::format("{} ready ({})", key_.substr(0, 8), engine_id_.empty() ? "claude" : engine_id_)); break;
+	case Kind::ToolStarted: log::breadcrumb("session", std::format("{} tool {}", key_.substr(0, 8), event.name)); break;
+	case Kind::TaskStarted: log::breadcrumb("session", std::format("{} task started{}", key_.substr(0, 8), event.background ? " (background)" : "")); break;
+	case Kind::TaskEnded: log::breadcrumb("session", std::format("{} task ended{}", key_.substr(0, 8), event.error ? " (error)" : "")); break;
+	case Kind::TurnResult: log::breadcrumb("session", std::format("{} turn done{}", key_.substr(0, 8), event.error ? " (error)" : "")); break;
+	case Kind::Exited: log::breadcrumb("session", std::format("{} engine exited ({})", key_.substr(0, 8), event.code)); break;
+	default: break;
+	}
 	if (event.kind == Kind::Ready) {
 		models_.clear();
 		for (const auto& m : event.models) models_.push_back({ m.value, m.label, m.resolved });
@@ -182,6 +195,53 @@ void AgentSession::handle(const engine::Event& event) {
 	}
 	if (event.kind == Kind::Title) {
 		if (on_title) on_title(event.text, event.name);
+		return;
+	}
+	// what the engine offers beyond turns: kept here, the UI hears of it
+	if (event.kind == Kind::Commands) {
+		commands_ = event.commands;
+		if (on_commands) on_commands();
+		return;
+	}
+	if (event.kind == Kind::McpStatus) {
+		// the init line's short list keeps what mcp_status said of a server whose status is the same
+		std::vector<engine::McpServerState> next = event.mcp;
+		for (engine::McpServerState& s : next) {
+			for (const engine::McpServerState& old : mcp_) {
+				if (old.name != s.name || old.status != s.status) continue;
+				if (s.error.empty()) s.error = old.error;
+				if (s.error_code.empty()) s.error_code = old.error_code;
+				if (s.transport.empty()) s.transport = old.transport;
+				if (s.scope.empty()) s.scope = old.scope;
+				if (s.version.empty()) s.version = old.version;
+				if (s.tools.empty() && s.tool_count < 0) s.tools = old.tools;
+			}
+		}
+		mcp_ = std::move(next);
+		mcp_reported_ = true;
+		// a server signed in to (or reconnected) is not watched any more
+		std::erase_if(auth_watches_, [&](const AuthWatch& w) {
+			for (const engine::McpServerState& s : mcp_) {
+				if (s.name == w.server) return s.status == "connected" || s.status == "disabled";
+			}
+			return false;
+		});
+		if (auth_watches_.empty() && auth_timer_) auth_timer_->cancel();
+		if (on_mcp) on_mcp();
+		return;
+	}
+	if (event.kind == Kind::AuthUrl) {
+		if (!event.name.empty()) watch_auth(event.name, false); // Claude Code reconnects it once the browser is done
+		if (on_auth_url) on_auth_url(event.name, event.text);
+		return;
+	}
+	if (event.kind == Kind::OpResult) {
+		if (on_op_result) on_op_result(event);
+		return;
+	}
+	if (event.kind == Kind::Status) {
+		for (const auto& [k, v] : event.json.members()) status_.set(k, v);
+		if (on_status) on_status();
 		return;
 	}
 	if (event.kind == Kind::Notice && event.error) limits_.notice(event.text, static_cast<int64_t>(power::wall_now()), system_zone_offset());
@@ -325,6 +385,79 @@ void AgentSession::answer_questions(size_t index, const std::vector<std::pair<st
 	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);
 	set_state(waiting ? State::Waiting : State::Working);
 	if (on_changed) on_changed();
+}
+
+// ---- what the engine offers beyond turns ----
+
+const std::vector<engine::Command>& AgentSession::commands() const {
+	if (!commands_.empty()) return commands_;
+	// before the engine listed its own: what the editor knows of it
+	static std::map<std::string, std::vector<engine::Command>> known;
+	auto& list = known[engine_id_];
+	if (list.empty()) list = engine::Registry::get().engine(engine_id_).builtin_commands();
+	return list;
+}
+
+engine::Capabilities AgentSession::capabilities() const { return backend_ && backend_->running() ? backend_->capabilities() : engine::Capabilities{}; }
+
+engine::EngineSession* AgentSession::ensure_backend() {
+	if (!running() && !start()) return nullptr;
+	return backend_.get();
+}
+
+void AgentSession::mcp_refresh() {
+	if (auto* b = ensure_backend()) b->mcp_refresh();
+}
+void AgentSession::mcp_authenticate(const std::string& server) {
+	if (auto* b = ensure_backend()) b->mcp_authenticate(server);
+}
+void AgentSession::mcp_reconnect(const std::string& server) {
+	if (auto* b = ensure_backend()) b->mcp_reconnect(server);
+}
+void AgentSession::mcp_toggle(const std::string& server, bool enabled) {
+	if (auto* b = ensure_backend()) b->mcp_toggle(server, enabled);
+}
+void AgentSession::login() {
+	if (auto* b = ensure_backend()) b->login();
+}
+void AgentSession::request_status() {
+	if (auto* b = ensure_backend()) b->request_status();
+}
+
+void AgentSession::watch_auth(const std::string& server, bool reconnect) {
+	constexpr double kWatchSeconds = 10 * 60.0;
+	const double until = power::wall_now() + kWatchSeconds;
+	bool found = false;
+	for (AuthWatch& w : auth_watches_) {
+		if (w.server != server) continue;
+		w.reconnect = w.reconnect || reconnect;
+		w.until = until;
+		found = true;
+	}
+	if (!found) auth_watches_.push_back({ server, reconnect, until });
+	if (!auth_timer_) auth_timer_ = std::make_unique<Timer>();
+	if (!auth_timer_->active()) {
+		std::weak_ptr<bool> alive = alive_;
+		auth_timer_->start(4.0, true, [this, alive] {
+			if (const auto a = alive.lock(); a && *a) poll_auth();
+		});
+	}
+}
+
+void AgentSession::poll_auth() {
+	const double now = power::wall_now();
+	std::erase_if(auth_watches_, [&](const AuthWatch& w) { return w.until <= now; });
+	if (auth_watches_.empty() || !running()) {
+		auth_watches_.clear();
+		if (auth_timer_) auth_timer_->cancel();
+		return;
+	}
+	bool refresh = false;
+	for (const AuthWatch& w : auth_watches_) {
+		if (w.reconnect) backend_->mcp_reconnect(w.server); // its answer asks the status again
+		else refresh = true;
+	}
+	if (refresh) backend_->mcp_refresh();
 }
 
 } // namespace ed::claude

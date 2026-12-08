@@ -563,7 +563,10 @@ public:
 		return done == data.size();
 	}
 	void terminate() override {
-		if (running_ && pid_ > 0) kill(group_ ? -pid_ : pid_, SIGTERM); // a tree: its whole process group
+		if (running_ && pid_ > 0) ::kill(group_ ? -pid_ : pid_, SIGTERM); // a tree: its whole process group
+	}
+	void kill() override {
+		if (running_ && pid_ > 0) ::kill(group_ ? -pid_ : pid_, SIGKILL);
 	}
 	bool running() const override { return running_; }
 

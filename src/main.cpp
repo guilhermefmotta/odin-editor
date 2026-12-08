@@ -1,6 +1,8 @@
 // Odin - a code editor on the Raven GUI library.
 #include "app/editor_app.hpp"
 #include "core/brand.hpp"
+#include "core/crash.hpp"
+#include "core/crash_upload.hpp"
 #include "core/profile.hpp"
 #include "daemon/daemon.hpp"
 #include "daemon/daemon_client.hpp"
@@ -28,8 +30,11 @@ int main(int argc, char** argv) {
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--mcp") == 0) return ed::mcp::run_stdio();
 		if (std::strcmp(argv[i], "--remote-server") == 0) {
+			ed::crash_upload::start_process("server", "odin-server"); // crash reports, <config>/logs/odin-server.log
 			ed::remote::install_host_routines(); // daemon/*: the routines service of this host
-			return ed::remote::run_server_args(argc, argv);
+			const int code = ed::remote::run_server_args(argc, argv);
+			ed::crash_upload::end_process();
+			return code;
 		}
 		if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
 			std::printf(
@@ -53,7 +58,17 @@ int main(int argc, char** argv) {
 			std::printf("odin-editor %s (remote protocol %d)\n", ed::remote::version(), ed::remote::kProtocolVersion);
 			return 0;
 		}
-		if (std::strcmp(argv[i], "--daemon") == 0) return ed::daemon::run();
+		if (std::strcmp(argv[i], "--daemon") == 0) {
+			ed::crash_upload::start_process("daemon", nullptr); // crash reports; its log stays daemon.log
+			const int code = ed::daemon::run();
+			ed::crash_upload::end_process();
+			return code;
+		}
+		// hidden: a deliberate crash, to see the crash report end to end (docs/crash-reporting.md)
+		if (std::strncmp(argv[i], "--crash-test", 12) == 0 && ed::crash::crash_test_allowed()) {
+			ed::crash_upload::start_process("editor", "odin");
+			ed::crash::crash_now(argv[i][12] == '=' ? argv[i] + 13 : "segv");
+		}
 		if (std::strcmp(argv[i], "--daemon-status") == 0) return ed::daemon::print_status();
 		if (std::strcmp(argv[i], "--daemon-stop") == 0) return ed::daemon::stop();
 		if (std::strcmp(argv[i], "--daemon-install") == 0) return ed::daemon::install();
@@ -62,6 +77,13 @@ int main(int argc, char** argv) {
 		if (std::strcmp(argv[i], "--open-inbox") == 0 && i + 1 < argc) {
 			open_inbox = argv[++i];
 			continue;
+		}
+		// odin://auth?... (the browser's way back to a sign-in in progress): handed to the running editor
+		if (std::strncmp(argv[i], "odin://auth", 11) == 0) {
+			std::string error;
+			if (!ed::daemon::editor_call("auth_callback", ed::Json::object({ { "url", std::string(argv[i]) } }), error))
+				std::fprintf(stderr, "odin-editor: no editor is signing in (%s)\n", error.c_str());
+			return 0;
 		}
 		if (const std::string id = ed::daemon::inbox_id_of_url(argv[i]); !id.empty()) {
 			open_inbox = id;
@@ -76,6 +98,13 @@ int main(int argc, char** argv) {
 		ed::brand::set_env("OPEN_INBOX", open_inbox);
 	}
 	rest.push_back(nullptr);
-	ed::EditorApp app;
-	return app.run(static_cast<int>(rest.size()) - 1, rest.data());
+	// crash reports (<config>/logs/crashes), <config>/logs/odin.log, Sentry with consent
+	ed::crash_upload::start_process("editor", "odin");
+	int code = 0;
+	{
+		ed::EditorApp app;
+		code = app.run(static_cast<int>(rest.size()) - 1, rest.data());
+	}
+	ed::crash_upload::end_process();
+	return code;
 }

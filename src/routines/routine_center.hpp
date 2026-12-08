@@ -46,6 +46,8 @@ public:
 	void shutdown() override;
 
 	void open();
+	// routines.toml changed by someone else (a Team Workspace pull): read again
+	void reload() { load(); }
 	const std::vector<routines::Routine>& routines() const { return routines_; }
 	// tests (EDITOR_RUN routine:<name>): runs it now, as if its trigger fired with no event
 	void run_now(const std::string& name);

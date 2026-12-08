@@ -143,8 +143,10 @@ std::function<void(const std::string&)>& blocked_fn() {
 	static std::function<void(const std::string&)> on_blocked;
 	return on_blocked;
 }
+void (*g_observer)(std::string_view id) = nullptr;
 // runs a command unless the gate holds it back
 void run_gated(const Command& command) {
+	if (g_observer) g_observer(command.id);
 	if (const std::string reason = CommandRegistry::blocked(command.id); !reason.empty()) {
 		if (blocked_fn()) blocked_fn()(reason);
 		return;
@@ -152,6 +154,8 @@ void run_gated(const Command& command) {
 	if (command.run) command.run();
 }
 } // namespace
+
+void CommandRegistry::set_observer(void (*observer)(std::string_view id)) { g_observer = observer; }
 
 void CommandRegistry::set_gate(std::function<std::string(std::string_view)> gate, std::function<void(const std::string&)> on_blocked) {
 	gate_fn() = std::move(gate);

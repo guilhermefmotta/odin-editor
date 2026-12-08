@@ -9,11 +9,16 @@
 #include "board/background.hpp"
 #include <ctime>
 #include "routines/routine_center.hpp"
+#include "account/account.hpp"
+#include "account/account_drawer.hpp"
 #include "engine/acp_engine.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
 #include "claude/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
+#include "app/crash_sheet.hpp"
+#include "core/crash.hpp"
+#include "core/log.hpp"
 
 #include "app/layout.hpp"
 #include "app/session.hpp"
@@ -67,6 +72,9 @@ constexpr double kLowDpiScale = 1.15;
 
 void on_raven_error(RError code, RSeverity severity, const char* detail) {
 	std::fprintf(stderr, "[Raven] %s (%s): %s\n", Rerror_to_string(code), Rseverity_to_string(severity), detail);
+	const std::string line = std::string("Raven: ") + Rerror_to_string(code) + ": " + (detail ? detail : "");
+	if (severity == R_SEVERITY_FATAL) crash::note_fatal(line); // a report, in case the process does not survive it
+	else log::write(severity == R_SEVERITY_ERROR ? log::Level::Error : log::Level::Warn, line);
 }
 
 } // namespace
@@ -83,7 +91,10 @@ void EditorApp::status(const std::string& text) {
 void EditorApp::reload_keybindings(bool report) {
 	std::vector<std::string> problems;
 	std::optional<keybindings::Overrides> loaded = keybindings::load(keybindings::file(), &problems);
-	for (const std::string& p : problems) std::fprintf(stderr, "keybindings: %s\n", p.c_str());
+	for (const std::string& p : problems) {
+		std::fprintf(stderr, "keybindings: %s\n", p.c_str());
+		log::warn("keybindings: " + p);
+	}
 	if (report && !problems.empty()) status("keybindings.json: {}", problems.front());
 	if (loaded) commands_.set_overrides(std::move(*loaded));
 }
@@ -452,8 +463,9 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("hub:")) { // the Claude hub at a tab: connectors, skills, memory, packs; hub:skill drafts from the last turn
 				const std::string t(command.substr(4));
 				if (t == "skill") hub_->save_turn_as_skill();
-				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : Hub::Tab::Connectors);
+				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : t == "team" ? Hub::Tab::Team : Hub::Tab::Connectors);
 			}
+			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
 			else if (command.starts_with("engine:")) claude_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
 			else if (command.starts_with("hubsel:")) hub_->test_select(std::atoi(std::string(command.substr(7)).c_str()));
 			else if (command.starts_with("hubact:")) hub_->test_action(std::string(command.substr(7)));
@@ -589,6 +601,12 @@ int EditorApp::run(int argc, char** argv) {
 		return 1;
 	}
 	profile::mark("Raven ready");
+	{
+		// the GPU, for the crash reports
+		char gpu[300] = "";
+		Rvulkan_get_device_name(gpu, sizeof(gpu));
+		crash::set_gpu(gpu);
+	}
 	// the layouts are ours (embedded): no reading of every folder of PATH, the current one and ui/'s
 	// subfolders for *.xml / *.csv to auto-declare (Windows: System32 alone has thousands of files)
 	Rxml_set_auto_load(R_FALSE);
@@ -646,6 +664,8 @@ int EditorApp::run(int argc, char** argv) {
 	run_ = std::make_unique<RunCenter>(*this);
 	containers_ = std::make_unique<ContainersCenter>(*this);
 	ci_ = std::make_unique<CiCenter>(*this);
+	account_ = std::make_unique<Account>(*this); // Odin Cloud (optional): before the hub, its Team tab
+	account_drawer_ = std::make_unique<AccountDrawer>(*this);
 	hub_ = std::make_unique<Hub>(*this);
 	inbox_ = std::make_unique<Inbox>(*this);
 	board_ = std::make_unique<Board>(*this);
@@ -660,10 +680,14 @@ int EditorApp::run(int argc, char** argv) {
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
 		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), claude_.get(),
-		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), background_.get(), session_.get(), panels_.get(), remote_.get() };
+		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), account_.get(), account_drawer_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), background_.get(), session_.get(), panels_.get(), remote_.get() };
 
 	modules_.push_back(browser_.get());
+	crash_sheet_ = std::make_unique<CrashSheet>(*this); // the last crash's sheet, Help: Report a Problem…
+	modules_.push_back(crash_sheet_.get());
 	register_commands();
+	// every command run, in the crash reports' breadcrumbs (its id only)
+	CommandRegistry::set_observer([](std::string_view id) { log::breadcrumb("command", id); });
 	for (Module* module : modules_) {
 		profile::NamedScope init_time("startup.init ", typeid(*module).name());
 		module->init();
@@ -706,6 +730,7 @@ int EditorApp::run(int argc, char** argv) {
 	refresh_chrome();
 	refresh_shortcut_hints();
 	profile::mark("before first frame");
+	crash_sheet_->after_start(); // "Odin closed unexpectedly last time" when it did
 
 	int code = 0;
 	if (const char* frames = std::getenv("EDITOR_FRAMES")) {

@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "core/log.hpp"
 #include "core/brand.hpp"
 #include "remote/remote_routines.hpp"
 #include "team/team.hpp"
@@ -11,6 +12,7 @@
 #include "ci/ci_center.hpp"
 #include "inbox/inbox.hpp"
 #include "routines/routine_center.hpp"
+#include "account/account.hpp"
 #include "run/containers_center.hpp"
 #include "run/run_center.hpp"
 #include "editor/document_manager.hpp"
@@ -164,7 +166,7 @@ void EditorBridge::init() {
 		});
 	}, error);
 	if (!ok) {
-		std::fprintf(stderr, "odin-editor: the MCP bridge is off (%s)\n", error.c_str());
+		log::error_stderr("the MCP bridge is off (" + error + ")");
 		endpoint_.clear();
 		return;
 	}
@@ -219,6 +221,12 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	}
 	if (method == "inbox_remove") {
 		app_.inbox().remove_kept(params["id"].as_string());
+		reply(Json::object({ { "result", Json::object() } }));
+		return;
+	}
+	// odin://auth?... opened by the system (Windows / Linux start a second odin-editor with it): the sign-in in progress
+	if (method == "auth_callback") {
+		app_.account().handle_url(params["url"].as_string());
 		reply(Json::object({ { "result", Json::object() } }));
 		return;
 	}

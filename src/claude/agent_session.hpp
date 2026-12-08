@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+namespace ed {
+class Timer;
+}
+
 namespace ed::claude {
 
 struct ModelChoice {
@@ -110,6 +114,36 @@ public:
 	// the engine named the session: `source` "custom" (a user's name), "ai" (its own, kept), "generated"
 	std::function<void(const std::string& title, const std::string& source)> on_title;
 
+	// ---- what the engine offers beyond turns (engine/engine.hpp: Command, Capabilities) ----
+	// its slash commands: the engine's own list once it gave one, else what the editor knows of it
+	const std::vector<engine::Command>& commands() const;
+	// what it can do now ({} while its process does not run: start() first)
+	engine::Capabilities capabilities() const;
+	// the MCP servers as it reported them last (mcp_status, the init line)
+	const std::vector<engine::McpServerState>& mcp_servers() const { return mcp_; }
+	bool mcp_reported() const { return mcp_reported_; }
+	// these start the process when it does not run (the handshake goes first); the answers come
+	// through the callbacks below
+	void mcp_refresh();
+	void mcp_authenticate(const std::string& server);
+	void mcp_reconnect(const std::string& server);
+	void mcp_toggle(const std::string& server, bool enabled);
+	void login();
+	void request_status();
+	// the status answers merged: {model, context: {...}, cost_text}
+	const Json& status() const { return status_; }
+	// a sign-in finishing elsewhere (the browser, a terminal): the server's status asked again
+	// every few seconds for some minutes, until it is connected; `reconnect`: reconnected each time
+	// too (a token another process stored is read on a reconnect)
+	void watch_auth(const std::string& server, bool reconnect);
+	// UI thread: the servers' status changed; a sign-in URL to open (server "" the engine's own
+	// login); an operation's answer (Event::OpResult); the status arrived; the commands changed
+	std::function<void()> on_mcp;
+	std::function<void(const std::string& server, const std::string& url)> on_auth_url;
+	std::function<void(const engine::Event& result)> on_op_result;
+	std::function<void()> on_status;
+	std::function<void()> on_commands;
+
 private:
 	void on_events(std::vector<engine::Event> events);
 	void handle(const engine::Event& event);
@@ -129,6 +163,19 @@ private:
 	double last_event_ = 0.0;
 	bool in_turn_ = false; // a message was sent and its result has not come
 	bool stopped_by_user_ = false;
+	std::vector<engine::Command> commands_;
+	std::vector<engine::McpServerState> mcp_;
+	bool mcp_reported_ = false;
+	Json status_ = Json::object();
+	struct AuthWatch {
+		std::string server;
+		bool reconnect = false;
+		double until = 0.0;
+	};
+	std::vector<AuthWatch> auth_watches_;
+	std::unique_ptr<Timer> auth_timer_;
+	void poll_auth();
+	engine::EngineSession* ensure_backend(); // started when needed
 	LimitWatch limits_;
 	std::optional<UsageLimit> limit_hit_; // seen in this batch of events
 };
