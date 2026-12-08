@@ -1,0 +1,62 @@
+diff --git a/include/raven/raven_draw.h b/include/raven/raven_draw.h
+index dab9a56..58ec5ef 100644
+--- a/include/raven/raven_draw.h
++++ b/include/raven/raven_draw.h
+@@ -77,6 +77,14 @@ extern "C" {
+ 	RAVEN_API void Rdraw_image(RPainter* painter, Rid texture, float x, float y, float width, float height,
+ 		float r, float g, float b, float a);
+ 
++	/**
++	 * @brief Texture drawn at its own size in device pixels (one texel per pixel), its top-left
++	 * corner at (x, y) moved to the nearest device pixel: never resampled, as sharp as its pixels
++	 * (a picture rendered for this screen: a web page, a remote desktop, a video frame).
++	 */
++	RAVEN_API void Rdraw_image_pixels(RPainter* painter, Rid texture, float x, float y,
++		float r, float g, float b, float a);
++
+ 	/**
+ 	 * @brief Draws UTF-8 text; (x, y) is the top-left corner of the first line.
+ 	 * @param font R_INVALID_ID uses the theme font.
+diff --git a/src/render/draw.c b/src/render/draw.c
+index e57f811..cdd1d91 100644
+--- a/src/render/draw.c
++++ b/src/render/draw.c
+@@ -898,6 +898,38 @@ void Rdraw_image(RPainter* painter, Rid texture, float x, float y, float width,
+ 	rvn_paint_image(painter, rvn_rect(x, y, width, height), texture, NULL, rvn_rgba(r, g, b, a), 0.0f);
+ }
+ 
++void Rdraw_image_pixels(RPainter* painter, Rid texture, float x, float y,
++	float r, float g, float b, float a) {
++	RDrawInstance* instance;
++	rvn_texture_t* object;
++	rvn_color_t tint;
++	rvn_box_t box;
++	if (!painter) return;
++	object = rvn_texture_get(texture);
++	/* a texture still being decoded draws nothing */
++	if (!object || !object->created || object->width <= 0 || object->height <= 0) return;
++	tint = rvn_paint_color(painter, rvn_rgba(r, g, b, a));
++	if (rvn_color_a(tint) == 0) return;
++	/* whole device pixels, the texture's size: every texel lands on one pixel */
++	box.x0 = floorf((painter->ox + x) * painter->scale + 0.5f);
++	box.y0 = floorf((painter->oy + y) * painter->scale + 0.5f);
++	box.x1 = box.x0 + (float)object->width;
++	box.y1 = box.y0 + (float)object->height;
++	instance = rvn_paint_emit(painter, box, texture);
++	if (!instance) return;
++	instance->rect[0] = box.x0;
++	instance->rect[1] = box.y0;
++	instance->rect[2] = box.x1;
++	instance->rect[3] = box.y1;
++	instance->uv[0] = 0.0f;
++	instance->uv[1] = 0.0f;
++	instance->uv[2] = 1.0f;
++	instance->uv[3] = 1.0f;
++	instance->radii[0] = instance->radii[1] = instance->radii[2] = instance->radii[3] = 0.0f;
++	instance->color = tint;
++	instance->flags = R_PRIM_RECT | R_INSTANCE_TEXTURED;
++}
++
+ void Rdraw_text(RPainter* painter, Rid font, float size, float x, float y,
+ 	const char* text, float r, float g, float b, float a) {
+ 	rvn_font_t* resolved;

@@ -72,42 +72,73 @@ size_t CdpDispatcher::pending() const {
 	return pending_.size();
 }
 
-CdpClient::CdpClient() : closed_(std::make_shared<std::function<void()>>()) {}
+CdpClient::CdpClient() = default;
 
 CdpClient::~CdpClient() { close(); }
 
 bool CdpClient::connect(const std::string& ws_url, std::string& error) {
 	close();
-	socket_ = std::make_unique<ws::WebSocket>();
-	socket_->on_message = [this](std::string message) { dispatcher_.handle(message); };
-	auto closed = closed_;
-	socket_->on_closed = [this, closed] {
-		dispatcher_.fail_all("the browser closed the connection");
-		if (*closed) (*closed)();
-	};
-	if (!socket_->connect(ws_url, error)) {
-		socket_.reset();
-		return false;
+	{
+		std::lock_guard lock(closed_->mutex);
+		closed_->off = false;
 	}
+	auto socket = std::make_shared<ws::WebSocket>();
+	// the reader thread holds what it calls, never the client (which may go from its callbacks)
+	socket->on_message = [dispatcher = dispatcher_](std::string message) { dispatcher->handle(message); };
+	socket->on_closed = [dispatcher = dispatcher_, closed = closed_] {
+		dispatcher->fail_all("the browser closed the connection");
+		std::function<void()> handler;
+		{
+			std::lock_guard lock(closed->mutex);
+			if (!closed->off) handler = closed->handler;
+		}
+		if (handler) handler();
+	};
+	if (!socket->connect(ws_url, error)) return false;
+	std::lock_guard lock(mutex_);
+	socket_ = std::move(socket);
 	return true;
 }
 
-void CdpClient::close() {
-	if (!socket_) return;
-	socket_->on_closed = nullptr;
-	socket_->close();
-	socket_.reset();
-	dispatcher_.fail_all("closed");
+bool CdpClient::connected() const {
+	std::lock_guard lock(mutex_);
+	return socket_ && socket_->is_open();
 }
 
-void CdpClient::on_closed(std::function<void()> handler) { *closed_ = std::move(handler); }
+void CdpClient::close() {
+	std::shared_ptr<ws::WebSocket> socket;
+	{
+		std::lock_guard lock(mutex_);
+		socket = std::move(socket_);
+		socket_.reset();
+	}
+	{
+		std::lock_guard lock(closed_->mutex);
+		closed_->off = true;
+	}
+	if (socket) {
+		socket->silence(); // no event after this (one under way on the reader thread ends)
+		socket->close();   // joined (unless this is the reader's callback: it ends by itself)
+	}
+	dispatcher_->fail_all("closed");
+}
+
+void CdpClient::on_closed(std::function<void()> handler) {
+	std::lock_guard lock(closed_->mutex);
+	closed_->handler = std::move(handler);
+}
 
 void CdpClient::send(const std::string& method, Json params, CdpReply reply, const std::string& session) {
 	int id = 0;
-	const std::string line = dispatcher_.request(method, std::move(params), session, reply, &id);
-	if (!socket_ || !socket_->send_text(line)) {
+	const std::string line = dispatcher_->request(method, std::move(params), session, reply, &id);
+	std::shared_ptr<ws::WebSocket> socket;
+	{
+		std::lock_guard lock(mutex_);
+		socket = socket_;
+	}
+	if (!socket || !socket->send_text(line)) {
 		// never sent: its reply says so (the dispatcher forgets it by answering it)
-		dispatcher_.handle(Json::object({ { "id", id }, { "error", Json::object({ { "message", "not connected to the browser" } }) } }).dump());
+		dispatcher_->handle(Json::object({ { "id", id }, { "error", Json::object({ { "message", "not connected to the browser" } }) } }).dump());
 	}
 }
 

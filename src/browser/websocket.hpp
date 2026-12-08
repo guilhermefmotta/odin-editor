@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -71,6 +72,11 @@ bool check_handshake(std::string_view response_head, std::string_view key, std::
 
 // A connection: connect() blocks until the handshake is done (call it off the UI thread);
 // messages arrive on the reader thread through on_message.
+//
+// The reader thread owns a share of the connection (the socket, the callbacks): the WebSocket may
+// be closed or destroyed from any thread, its own reader's callbacks included (it then lets the
+// reader end by itself). The socket is shut down first (that wakes a blocked recv, WinSock too)
+// and closed only once the reader is done with it.
 class WebSocket {
 public:
 	WebSocket() = default;
@@ -86,16 +92,16 @@ public:
 	bool send_text(std::string_view text);
 	// a close frame, then the socket; joins the reader (unless called from it)
 	void close();
-	bool is_open() const { return open_; }
+	// no callback any more (what is under way ends): before letting go of what they use
+	void silence();
+	bool is_open() const;
 
 private:
-	void read_loop(std::string leftover);
-	bool send_frame(Opcode opcode, std::string_view payload);
-	net::socket_t socket_ = net::invalid_socket();
+	struct Conn;
+	static void read_loop(const std::shared_ptr<Conn>& conn, std::string leftover);
+	std::shared_ptr<Conn> conn_;
 	std::thread reader_;
-	std::mutex send_mutex_;
-	std::atomic<bool> open_{ false };
-	std::atomic<bool> closing_{ false };
+	mutable std::mutex mutex_; // conn_ / reader_
 };
 
 } // namespace ed::ws

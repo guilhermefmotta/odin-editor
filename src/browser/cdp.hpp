@@ -42,6 +42,8 @@ private:
 	std::shared_ptr<CdpEvent> events_;
 };
 
+// Closed and destroyed from any thread, its reader's callbacks included: what the reader thread
+// uses (the dispatcher, the handlers) is shared with it, never the client itself.
 class CdpClient {
 public:
 	CdpClient();
@@ -51,20 +53,27 @@ public:
 
 	// blocks for the handshake (off the UI thread)
 	bool connect(const std::string& ws_url, std::string& error);
+	// no event / closed handler is called once it returns (replies pending get "closed")
 	void close();
-	bool connected() const { return socket_ && socket_->is_open(); }
+	bool connected() const;
 
 	void send(const std::string& method, Json params = Json::object(), CdpReply reply = {}, const std::string& session = {});
 	// blocks until the reply (never on the reader thread: a reply's callback must not call it)
 	std::optional<Json> call(const std::string& method, Json params, std::string& error, const std::string& session = {}, int timeout_ms = 15000);
 
-	void on_event(CdpEvent handler) { dispatcher_.set_event_handler(std::move(handler)); }
+	void on_event(CdpEvent handler) { dispatcher_->set_event_handler(std::move(handler)); }
 	void on_closed(std::function<void()> handler);
 
 private:
-	CdpDispatcher dispatcher_;
-	std::unique_ptr<ws::WebSocket> socket_;
-	std::shared_ptr<std::function<void()>> closed_;
+	struct Closed {
+		std::mutex mutex;
+		std::function<void()> handler;
+		bool off = false;
+	};
+	std::shared_ptr<CdpDispatcher> dispatcher_ = std::make_shared<CdpDispatcher>();
+	std::shared_ptr<Closed> closed_ = std::make_shared<Closed>();
+	mutable std::mutex mutex_; // socket_
+	std::shared_ptr<ws::WebSocket> socket_;
 };
 
 } // namespace ed::browser

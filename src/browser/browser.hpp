@@ -10,7 +10,14 @@
 //
 // Chrome starts with the first tab and ends with the last one (and with the editor): one browser
 // process for all tabs, its own profile in <config>/browser-profile, never the user's. Frames
-// stream only while a tab is in front; a static page costs nothing.
+// stream only while a tab is in front; a static page costs nothing. A frame is decoded on a worker
+// (browser/frames.hpp), only the newest one, and acknowledged (Chrome then sends the next) at the
+// display's rate at most, 30 per second when the tab is not the one used: a moving page never
+// costs more than the screen shows.
+//
+// Lifetime: Raven's callbacks get a tab's number, never a pointer (a tab found no more: nothing
+// happens), the socket's thread only reaches the frames' pipes, a tab ends on the UI thread, and
+// Chrome ends on a thread of its own (closing a tab or the editor never waits for it).
 #pragma once
 
 #include "app/module.hpp"
@@ -36,6 +43,8 @@ namespace ed::browser {
 
 class CdpClient;
 class ChromeProcess;
+class FramePipe;
+struct Frame;
 
 // <config>/browser.json
 struct BrowserSettings {
@@ -73,6 +82,7 @@ public:
 
 private:
 	struct Tab;
+	struct Pipes;
 	using TabPtr = std::shared_ptr<Tab>;
 	enum class State { Off, Starting, Ready, Failed };
 
@@ -85,7 +95,17 @@ private:
 	std::map<std::string, std::pair<std::string, double>> offered_; // Run target -> the URL offered, when
 	Timer tick_;                                  // while tabs exist: visibility, strips, sizes
 	Timer reload_timer_;
+	float chrome_scale_ = 0;  // the device scale Chrome was started with (--force-device-scale-factor)
+	Timer restart_timer_;     // the window moved to a screen of another scale: Chrome again at that one
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	bool shut_down_ = false;
+	std::shared_ptr<Pipes> pipes_;                // the tabs' frame pipes by protocol session (the socket's thread)
+	std::shared_ptr<ChromeProcess> starting_;     // the browser being started (cancelled at exit)
+	uint64_t next_tab_id_ = 1;
+
+	// the tabs by number, for Raven's callbacks (UI thread)
+	static std::map<uint64_t, std::weak_ptr<Tab>>& registry();
+	static TabPtr tab_of(void* user_data);
 
 	// Chrome
 	void ensure_started();
@@ -93,7 +113,12 @@ private:
 	void stop_chrome();
 	void attach(const TabPtr& tab);
 	void on_event(const std::string& method, const Json& params, const std::string& session);
-	void on_frame(const std::string& session, std::string data, int frame_session, Json metadata);
+	// the tab's pipe has a picture or acks waiting (browser/frames.hpp)
+	void frame_ready(uint64_t id);
+	void flush_acks(const TabPtr& tab);
+	void show_frame(Tab& tab, const Frame& frame);
+	void free_texture(Tab& tab);
+	void set_session(const TabPtr& tab, const std::string& cdp_session);
 	TabPtr tab_of_session(const std::string& session) const;
 	TabPtr tab_of_target(const std::string& target) const;
 	void send(const TabPtr& tab, const std::string& method, Json params = Json::object(), std::function<void(const Json&, const std::string&)> reply = {});
@@ -101,7 +126,7 @@ private:
 	// tabs
 	TabPtr create_tab(const std::string& session);
 	void build_tab(Tab& tab);
-	void forget(Tab* tab);
+	void forget(uint64_t id);
 	TabPtr active_tab() const;   // the one in front (focused pane first)
 	TabPtr tab_for(const std::string& session) const; // a session's, else the one in front, else any
 	bool shown(const Tab& tab) const;
@@ -112,6 +137,10 @@ private:
 	void tick();
 	void apply_viewport(const TabPtr& tab);
 	void set_streaming(const TabPtr& tab, bool on);
+	void refine(const TabPtr& tab);  // the page's lossless picture once its frames stop
+	float window_scale() const;      // the window's device pixels per logical unit
+	float page_scale() const;        // the screen's pixels per CSS pixel (browser/viewport: device_scale)
+	void restart_chrome();
 	void layout_view(Tab& tab, float width, float height);
 
 	// the view (a Raven Custom widget)

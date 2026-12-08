@@ -3,8 +3,10 @@
 #include "app/editor_app.hpp"
 #include "browser/cdp.hpp"
 #include "browser/chrome.hpp"
+#include "browser/frames.hpp"
 #include "browser/inspect.hpp"
 #include "browser/resolver.hpp"
+#include "browser/viewport.hpp"
 #include "claude/agent_view.hpp"
 #include "claude/attachments.hpp"
 #include "claude/claude_sessions.hpp"
@@ -17,6 +19,7 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -153,7 +156,31 @@ void BrowserSettings::remember(const std::string& url) {
 //  A tab
 // ---------------------------------------------------------------------------
 
+struct Browser::Pipes {
+	std::mutex mutex;
+	std::map<std::string, std::weak_ptr<FramePipe>> by_session;
+	std::shared_ptr<FramePipe> find(const std::string& session) {
+		std::lock_guard lock(mutex);
+		const auto it = by_session.find(session);
+		return it == by_session.end() ? nullptr : it->second.lock();
+	}
+	void set(const std::string& session, const std::shared_ptr<FramePipe>& pipe) {
+		std::lock_guard lock(mutex);
+		if (!session.empty()) by_session[session] = pipe;
+	}
+	void erase(const std::string& session) {
+		std::lock_guard lock(mutex);
+		by_session.erase(session);
+	}
+	void clear() {
+		std::lock_guard lock(mutex);
+		by_session.clear();
+	}
+};
+
 struct Browser::Tab {
+	~Tab();
+	uint64_t id = 0;   // Raven's callbacks get it (registry())
 	Browser* owner = nullptr;
 	std::string session;                // the Claude session it belongs to ("" none)
 	std::string target_id, cdp_session; // the page in Chrome, its protocol session
@@ -171,11 +198,27 @@ struct Browser::Tab {
 	int history_index = 0;
 	// the picture
 	Rid texture = R_INVALID_ID;
+	std::shared_ptr<FramePipe> pipe;                      // frames decoded off the UI thread
 	bool streaming = false;
 	float view_w = 0, view_h = 0;
 	float rect_x = 0, rect_y = 0, rect_w = 0, rect_h = 0; // where the page is painted in the view
 	double css_w = 0, css_h = 0;                          // the page's viewport (CSS pixels)
 	std::string applied;                                  // the metrics last sent
+	int frame_w = 0, frame_h = 0;                         // the texture's size (device pixels)
+	std::vector<int> acks;                                // frames consumed, not acknowledged yet
+	double acked_at = 0;                                  // the last acknowledgement (the pace)
+	Timer ack_timer;
+	Timer idle_timer;                                     // the lossless picture once the page rests
+	double shot_at = -1e9, shot_gap = 1.0;                // the last one asked for, the least time to the next
+	int shot_cast = -1;                                   // the screencast frames shown then
+	Timer held_timer;                                     // a frame held for a late picture: shown anyway
+	Timer hide_timer;                                     // a tab out of sight lets its texture go
+	double input_at = 0;                                  // the last mouse / key in the view
+	double streamed_at = 0;                               // the screencast (re)started then,
+	int received_then = 0;                                // the pipe had received that many screencast frames
+	bool cast_retried = false;                            // (none since: asked once more)
+	int filter = -1;                                      // the texture's RFilterType
+	float dsf = 1.0f;                                     // the page's device scale factor (sent with the size)
 	int device = 0;
 	float zoom = 1.0f;
 	Timer resize_timer;
@@ -217,11 +260,30 @@ struct Browser::Tab {
 	}
 };
 
-Browser::Browser(EditorApp& app) : Module(app) {}
+// a tab ends on the UI thread (the last TabPtr is never let go elsewhere): Raven's objects with it
+Browser::Tab::~Tab() {
+	registry().erase(id);
+	if (pipe) pipe->close();
+	if (texture != R_INVALID_ID && Ris_initialized() && Rtexture_is_valid(texture)) Rtexture_destroy(texture);
+}
+
+std::map<uint64_t, std::weak_ptr<Browser::Tab>>& Browser::registry() {
+	static std::map<uint64_t, std::weak_ptr<Tab>> tabs;
+	return tabs;
+}
+
+Browser::TabPtr Browser::tab_of(void* user_data) {
+	const auto id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(user_data));
+	const auto it = registry().find(id);
+	if (it == registry().end()) return nullptr;
+	TabPtr t = it->second.lock();
+	return t && *t->alive && t->owner && !t->owner->shut_down_ ? t : nullptr;
+}
+
+Browser::Browser(EditorApp& app) : Module(app), pipes_(std::make_shared<Pipes>()) {}
 
 Browser::~Browser() {
-	*alive_ = false;
-	stop_chrome();
+	if (!shut_down_) shutdown();
 }
 
 void Browser::init() {
@@ -250,11 +312,17 @@ void Browser::init() {
 }
 
 void Browser::shutdown() {
+	if (shut_down_) return;
+	shut_down_ = true;
 	set_link_handler(nullptr);
 	tick_.cancel();
+	reload_timer_.cancel();
+	restart_timer_.cancel();
 	for (auto& t : tabs_) {
 		*t->alive = false;
-		// the widgets go with the window (Rshutdown), after the tabs: they must not call back
+		if (t->pipe) t->pipe->close(); // no decode runs past this (Raven's decoder ends with Rshutdown)
+		// the widgets go with the window (Rshutdown), after the tabs: they must not call back (they
+		// would find no tab by their number anyway)
 		if (Ris_initialized() && t->root != R_INVALID_ID && Rwidget_is_valid(t->root)) Rwidget_set_destroy_callback(t->root, nullptr, nullptr);
 		if (Ris_initialized() && t->view != R_INVALID_ID && Rwidget_is_valid(t->view)) {
 			Rcustom_set_paint_callback(t->view, nullptr, nullptr);
@@ -263,6 +331,12 @@ void Browser::shutdown() {
 	}
 	tabs_.clear();
 	stop_chrome();
+	if (starting_) starting_->cancel(); // a browser still starting ends where it is
+	// what was posted to the UI thread meanwhile (it runs during Rshutdown) finds nothing alive
+	*alive_ = false;
+	alive_ = std::make_shared<bool>(false);
+	// the browsers being ended: a bounded wait, so that none outlives the editor
+	ChromeProcess::wait_stopped(4000);
 }
 
 // ---------------------------------------------------------------------------
@@ -276,28 +350,39 @@ void Browser::ensure_started() {
 	for (auto& t : tabs_) update_toolbar(*t);
 	auto chrome = std::make_shared<ChromeProcess>();
 	auto cdp = std::make_shared<CdpClient>();
+	starting_ = chrome;
 	std::weak_ptr<bool> alive = alive_;
 	const std::string configured = settings_.chrome;
-	run_async([this, alive, chrome, cdp, configured] {
+	// Chrome renders at the screen's pixels: its frames are drawn texel for pixel (see browser/viewport.hpp)
+	const float scale = chrome_scale_ = page_scale();
+	run_async([this, alive, chrome, cdp, configured, scale] {
 		std::string error, url;
 		const auto found = find_chrome(configured);
 		if (!found) error = "notfound";
 		else {
 			const fs::path profile = files::config_dir() / "browser-profile";
-			url = chrome->start(*found, profile, error);
-			// another editor holds that profile: one of this process's own
-			if (url.empty()) {
+			url = chrome->start(*found, profile, error, scale);
+			// another editor holds that profile: one of this process's own (removed when it ends)
+			if (url.empty() && !chrome->cancelled()) {
 				error.clear();
-				url = chrome->start(*found, files::config_dir() / std::format("browser-profile-{}", static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count() % 100000)), error);
+				chrome->remove_profile = true;
+				url = chrome->start(*found, files::config_dir() / std::format("browser-profile-{}", static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count() % 100000)), error, scale);
 			}
 			if (!url.empty() && !cdp->connect(url, error)) url.clear();
+		}
+		// the editor is closing (or closed): this browser ends here, never left behind
+		if (alive.expired() || chrome->cancelled()) {
+			cdp->close();
+			chrome->stop();
+			return;
 		}
 		post_ui([this, alive, chrome, cdp, url, error] {
 			if (alive.expired()) {
 				cdp->close();
-				chrome->stop();
+				chrome->stop_later(0);
 				return;
 			}
+			if (starting_ == chrome) starting_.reset();
 			cdp_ = cdp;
 			holder_chrome_ = chrome;
 			on_started(url, error);
@@ -310,30 +395,31 @@ void Browser::on_started(const std::string& ws_url, const std::string& error) {
 		state_ = State::Failed;
 		failure_ = error;
 		cdp_.reset();
-		if (holder_chrome_) holder_chrome_->stop();
+		if (holder_chrome_) holder_chrome_->stop_later(0);
 		holder_chrome_.reset();
 		for (auto& t : tabs_) update_toolbar(*t);
 		return;
 	}
 	state_ = State::Ready;
 	std::weak_ptr<bool> alive = alive_;
-	cdp_->on_event([this, alive](const std::string& method, const Json& params, const std::string& session) {
+	// (the socket's thread: it reaches the frames' pipes, nothing of the Browser but what it posts)
+	cdp_->on_event([this, alive, pipes = pipes_](const std::string& method, const Json& params, const std::string& session) {
 		if (method == "Page.screencastFrame") {
-			// decoded here, on the socket's thread; shown and acknowledged on the UI thread
-			on_frame(session, params["data"].as_string(), params["sessionId"].as_int(), params["metadata"]);
+			// decoded on a worker, shown and acknowledged on the UI thread (browser/frames.hpp)
+			if (auto pipe = pipes->find(session)) pipe->push_frame(params["data"].as_string(), params["sessionId"].as_int());
 			return;
 		}
 		post_ui([this, alive, method, params, session] {
 			if (!alive.expired()) on_event(method, params, session);
 		});
 	});
-	cdp_->on_closed([this, alive] {
-		post_ui([this, alive] {
-			if (alive.expired() || state_ != State::Ready) return;
+	cdp_->on_closed([this, alive, client = cdp_.get()] {
+		post_ui([this, alive, client] {
+			if (alive.expired() || state_ != State::Ready || cdp_.get() != client) return;
 			state_ = State::Failed;
 			failure_ = "The browser closed.";
 			for (auto& t : tabs_) {
-				t->cdp_session.clear();
+				set_session(t, {});
 				t->target_id.clear();
 				t->streaming = false;
 				update_toolbar(*t);
@@ -345,6 +431,15 @@ void Browser::on_started(const std::string& ws_url, const std::string& error) {
 }
 
 void Browser::stop_chrome() {
+	// no frame reaches a tab any more; then the socket (its reader joined: it only hands frames
+	// over, so that is at once), then the browser, on a thread of its own: closed by itself
+	// (Browser.close), else ended (its whole process tree), the UI thread never waiting for it
+	pipes_->clear();
+	for (auto& t : tabs_) {
+		if (t->pipe) t->pipe->reset();
+		t->acks.clear();
+		t->streaming = false;
+	}
 	if (cdp_) {
 		cdp_->send("Browser.close");
 		cdp_->close();
@@ -353,9 +448,17 @@ void Browser::stop_chrome() {
 	if (holder_chrome_) {
 		auto chrome = holder_chrome_;
 		holder_chrome_.reset();
-		chrome->stop(); // the whole process tree; waits a moment for it
+		chrome->stop_later();
 	}
 	state_ = State::Off;
+}
+
+void Browser::set_session(const TabPtr& tab, const std::string& cdp_session) {
+	if (!tab->cdp_session.empty()) pipes_->erase(tab->cdp_session);
+	tab->cdp_session = cdp_session;
+	if (tab->pipe) tab->pipe->reset();
+	tab->acks.clear();
+	if (!cdp_session.empty() && tab->pipe) pipes_->set(cdp_session, tab->pipe);
 }
 
 void Browser::attach(const TabPtr& tab) {
@@ -376,7 +479,7 @@ void Browser::attach(const TabPtr& tab) {
 						return;
 					}
 					t->target_id = target;
-					t->cdp_session = session;
+					set_session(t, session);
 					for (const char* domain : { "Page.enable", "Runtime.enable", "Network.enable", "Log.enable", "DOM.enable", "Overlay.enable" })
 						send(t, domain);
 					send(t, "Page.setInterceptFileChooserDialog", Json::object({ { "enabled", false } }));
@@ -428,26 +531,86 @@ Browser::TabPtr Browser::tab_of_target(const std::string& target) const {
 	return nullptr;
 }
 
-void Browser::on_frame(const std::string& session, std::string data, int frame_session, Json) {
-	auto bytes = claude::base64_decode(data);
-	int w = 0, h = 0;
-	uint8_t* pixels = bytes ? Rimage_decode(bytes->data(), bytes->size(), &w, &h) : nullptr;
-	std::weak_ptr<bool> alive = alive_;
-	post_ui([this, alive, session, frame_session, pixels, w, h] {
-		if (alive.expired()) {
-			if (pixels) Rpixels_free(pixels);
-			return;
-		}
-		TabPtr t = tab_of_session(session);
-		if (t && pixels) {
-			if (t->texture == R_INVALID_ID || !Rtexture_is_valid(t->texture)) t->texture = Rtexture_create_from_pixels(pixels, w, h);
-			else Rtexture_update(t->texture, pixels, w, h);
+// A picture (or acks) waits in the tab's pipe: the newest picture is uploaded (the texture updated
+// in place when its size did not change), the frames consumed are acknowledged at the display's
+// pace (Chrome sends the next one then: nothing queues anywhere).
+void Browser::frame_ready(uint64_t id) {
+	TabPtr t = tab_of(reinterpret_cast<void*>(static_cast<uintptr_t>(id)));
+	if (!t || !t->pipe) return;
+	FramePipe::Out out = t->pipe->take();
+	if (out.frame && t->streaming) {
+		// the decoder's own buffer goes to the texture as it is when nothing else needs it (the
+		// pipe keeps a lossless picture a moment, to recognize Chrome's copy of it): no copy
+		if (out.frame.use_count() == 1 && out.frame->owned && t->texture != R_INVALID_ID && Rtexture_is_valid(t->texture) &&
+			out.frame->w == t->frame_w && out.frame->h == t->frame_h) {
+			auto frame = std::const_pointer_cast<Frame>(out.frame);
+			t->hide_timer.cancel();
+			Rtexture_update_owned(t->texture, frame->owned.release(), frame->w, frame->h);
 			if (t->view != R_INVALID_ID) Rwidget_invalidate(t->view);
+		} else show_frame(*t, *out.frame);
+		if (out.cast) {
+			// the page moved: its lossless picture once it rests (JPEG blurs thin lines and colored
+			// text); a page that never rests long (a caret blinking) gets them less and less often
+			std::weak_ptr<Tab> weak = t;
+			t->idle_timer.start(std::max(0.25, t->shot_at + t->shot_gap - now()), false, [this, weak] {
+				if (TabPtr x = weak.lock()) refine(x);
+			});
 		}
-		if (pixels) Rpixels_free(pixels);
-		// the next frame comes once this one is shown: the display's rate, never more
-		if (t && frame_session >= 0) send(t, "Page.screencastFrameAck", Json::object({ { "sessionId", frame_session } }));
+	}
+	if (out.hold && !t->held_timer.active()) {
+		// a frame came while a picture is taken: shown anyway when the picture is late
+		std::weak_ptr<Tab> weak = t;
+		t->held_timer.start(0.1, false, [weak] {
+			if (TabPtr x = weak.lock(); x && x->pipe) x->pipe->release_held();
+		});
+	}
+	t->acks.insert(t->acks.end(), out.acks.begin(), out.acks.end());
+	flush_acks(t);
+}
+
+void Browser::flush_acks(const TabPtr& t) {
+	if (t->acks.empty() || t->cdp_session.empty()) return;
+	// the display's rate while the page is being used (the window in front, a click, the wheel or
+	// a key in it in the last 2 s: scrolling, typing), 30 frames a second when it is only looked
+	// at, 15 when the editor is not the application in front: each frame costs Chrome a capture
+	// and a JPEG, and the editor a decode, so an animation left on screen costs a fraction of it
+	const bool active = app_.window() != R_INVALID_ID && Rwindow_is_active(app_.window());
+	const bool used = active && now() - t->input_at < 2.0;
+	const double interval = 1.0 / (used ? 60.0 : active ? 30.0 : 15.0);
+	// one acknowledgement per interval (Chrome keeps a few frames in flight: each one acknowledged
+	// lets one more come, so acknowledging them together would let them all come at once)
+	const double wait = t->acked_at + interval - now();
+	if (wait <= 0.001) {
+		t->acked_at = now();
+		send(t, "Page.screencastFrameAck", Json::object({ { "sessionId", t->acks.front() } }));
+		t->acks.erase(t->acks.begin());
+		if (t->acks.empty()) return;
+	}
+	std::weak_ptr<Tab> weak = t;
+	if (!t->ack_timer.active()) t->ack_timer.start(std::max(0.001, t->acked_at + interval - now()), false, [this, weak] {
+		if (TabPtr x = weak.lock()) flush_acks(x);
 	});
+}
+
+void Browser::show_frame(Tab& t, const Frame& f) {
+	t.hide_timer.cancel();
+	if (t.texture != R_INVALID_ID && Rtexture_is_valid(t.texture) && f.w == t.frame_w && f.h == t.frame_h) {
+		Rtexture_update(t.texture, f.pixels(), f.w, f.h); // in place
+	} else {
+		free_texture(t);
+		t.texture = Rtexture_create_from_pixels(f.pixels(), f.w, f.h);
+		t.filter = -1;
+	}
+	t.frame_w = f.w;
+	t.frame_h = f.h;
+	if (t.view != R_INVALID_ID) Rwidget_invalidate(t.view);
+}
+
+void Browser::free_texture(Tab& t) {
+	if (t.texture != R_INVALID_ID && Rtexture_is_valid(t.texture)) Rtexture_destroy(t.texture);
+	t.texture = R_INVALID_ID;
+	t.frame_w = t.frame_h = 0;
+	t.filter = -1;
 }
 
 void Browser::on_event(const std::string& method, const Json& params, const std::string& session) {
@@ -474,7 +637,7 @@ void Browser::on_event(const std::string& method, const Json& params, const std:
 		} else if (method == "Target.targetDestroyed" || method == "Target.detachedFromTarget") {
 			const std::string target = params["targetId"].as_string();
 			if (TabPtr t = tab_of_target(target)) {
-				t->cdp_session.clear();
+				set_session(t, {});
 				t->target_id.clear();
 				t->streaming = false;
 			}
@@ -580,9 +743,31 @@ void Browser::on_event(const std::string& method, const Json& params, const std:
 // ---------------------------------------------------------------------------
 
 Browser::TabPtr Browser::create_tab(const std::string& session) {
+	if (shut_down_) return nullptr;
 	auto tab = std::make_shared<Tab>();
+	tab->id = next_tab_id_++;
 	tab->owner = this;
 	tab->session = session;
+	registry()[tab->id] = tab;
+	FrameHooks hooks;
+	hooks.decode = [](std::string_view base64, Frame& out) {
+		auto bytes = claude::base64_decode(base64);
+		int w = 0, h = 0;
+		uint8_t* pixels = bytes ? Rimage_decode(bytes->data(), bytes->size(), &w, &h) : nullptr;
+		if (!pixels) return false;
+		out.owned = std::unique_ptr<uint8_t, void (*)(uint8_t*)>(pixels, [](uint8_t* p) { Rpixels_free(p); }); // (no copy: see show_frame)
+		out.w = w;
+		out.h = h;
+		return true;
+	};
+	hooks.run = [](std::function<void()> task) { run_async(std::move(task)); };
+	hooks.ready = [this, alive = std::weak_ptr<bool>(alive_), id = tab->id] {
+		post_ui([this, alive, id] {
+			if (!alive.expired()) frame_ready(id);
+		});
+	};
+	hooks.clock = [] { return now(); };
+	tab->pipe = std::make_shared<FramePipe>(std::move(hooks));
 	build_tab(*tab);
 	if (tab->root == R_INVALID_ID) return nullptr;
 	tabs_.push_back(tab);
@@ -623,32 +808,24 @@ void Browser::build_tab(Tab& tab) {
 	tab.download = find_widget(r, "browser.download");
 	tab.retry = find_widget(r, "browser.retry");
 
+	// Raven's callbacks get the tab's number, never a pointer: a tab gone (or the editor closing)
+	// is found no more, and nothing happens, whatever the order things end in
+	void* key = reinterpret_cast<void*>(static_cast<uintptr_t>(tab.id));
 	tab.view = Rwidget_create(R_WIDGET_CUSTOM);
 	Rwidget_set_focusable(tab.view, R_TRUE);
-	Rcustom_set_paint_callback(tab.view, &Browser::on_paint, &tab);
-	Rwidget_set_event_callback(tab.view, &Browser::on_view_event, &tab);
+	Rcustom_set_paint_callback(tab.view, &Browser::on_paint, key);
+	Rwidget_set_event_callback(tab.view, &Browser::on_view_event, key);
 	Rwidget_add_child(find_widget(r, "browser.body"), tab.view);
 	Rslot_set_fill(tab.view, 1.0f);
-	Rwidget_set_destroy_callback(tab.root, &Browser::on_root_destroyed, &tab);
+	Rwidget_set_destroy_callback(tab.root, &Browser::on_root_destroyed, key);
 
-	// the buttons: the tab is their user data (it lives as long as its widgets)
-	auto click = [&tab](Rid button, RButtonClickedCallback cb) {
-		if (button != R_INVALID_ID) Rbutton_set_clicked_callback(button, cb, &tab);
+	auto click = [key](Rid button, RButtonClickedCallback cb) {
+		if (button != R_INVALID_ID) Rbutton_set_clicked_callback(button, cb, key);
 	};
-	auto self_of = [](void* u) -> std::pair<Browser*, TabPtr> {
-		auto* t = static_cast<Tab*>(u);
-		for (const auto& p : t->owner->tabs_)
-			if (p.get() == t) return { t->owner, p };
-		return { t->owner, nullptr };
-	};
-	(void)self_of;
-#define TAB_OF(u)                                                         \
-	auto* raw_ = static_cast<Tab*>(u);                                    \
-	Browser* self = raw_->owner;                                          \
-	TabPtr t;                                                             \
-	for (const auto& p_ : self->tabs_)                                    \
-		if (p_.get() == raw_) t = p_;                                     \
-	if (!t) return
+#define TAB_OF(u)                \
+	TabPtr t = Browser::tab_of(u); \
+	if (!t) return;              \
+	Browser* self = t->owner
 	click(tab.back, [](Rid, void* u) {
 		TAB_OF(u);
 		self->send(t, "Page.goBack");
@@ -714,6 +891,7 @@ void Browser::build_tab(Tab& tab) {
 	});
 	click(tab.external, [](Rid, void* u) {
 		TAB_OF(u);
+		(void)self;
 		if (is_web_url(t->url)) Ropen_url(t->url.c_str());
 	});
 	click(tab.menu_button, [](Rid, void* u) {
@@ -729,11 +907,11 @@ void Browser::build_tab(Tab& tab) {
 		Rtext_input_set_committed_callback(tab.url_input, [](Rid, const char*, void* u) {
 			TAB_OF(u);
 			self->url_committed(*t);
-		}, &tab);
+		}, key);
 		Rtext_input_set_changed_callback(tab.url_input, [](Rid, const char* text, void* u) {
 			TAB_OF(u);
 			self->url_changed(*t, text ? text : "");
-		}, &tab);
+		}, key);
 	}
 	if (tab.suggest != R_INVALID_ID) {
 		Rlist_view_set_activated_callback(tab.suggest, [](Rid, int index, void* u) {
@@ -743,29 +921,42 @@ void Browser::build_tab(Tab& tab) {
 			set_visible(t->suggest_box, false);
 			self->navigate(t, url);
 			Rwidget_focus(t->view);
-		}, &tab);
+		}, key);
 	}
 #undef TAB_OF
 }
 
 void Browser::on_root_destroyed(Rid, void* user_data) {
-	auto* tab = static_cast<Tab*>(user_data);
-	Browser* self = tab->owner;
+	TabPtr tab = tab_of(user_data);
+	if (!tab) return; // gone already (or the editor is closing: Browser::shutdown ended the tabs)
 	tab->root = R_INVALID_ID;
 	tab->view = R_INVALID_ID;
+	tab->url_input = R_INVALID_ID;
+	Browser* self = tab->owner;
+	const uint64_t id = tab->id;
+	// (inside Raven's freeing of the widgets: the rest after it)
 	std::weak_ptr<bool> alive = self->alive_;
-	post_ui([self, tab, alive] {
-		if (!alive.expired()) self->forget(tab);
+	post_ui([self, id, alive] {
+		if (!alive.expired()) self->forget(id);
 	});
 }
 
-void Browser::forget(Tab* tab) {
-	const auto it = std::find_if(tabs_.begin(), tabs_.end(), [tab](const TabPtr& t) { return t.get() == tab; });
+void Browser::forget(uint64_t id) {
+	const auto it = std::find_if(tabs_.begin(), tabs_.end(), [id](const TabPtr& t) { return t->id == id; });
 	if (it == tabs_.end()) return;
 	TabPtr t = *it;
 	*t->alive = false;
+	// no frame for it any more, nothing decoded; its page closed; its timers and texture go with it
+	if (!t->cdp_session.empty()) pipes_->erase(t->cdp_session);
+	if (t->pipe) t->pipe->close();
+	if (t->streaming && cdp_ && !t->cdp_session.empty()) cdp_->send("Page.stopScreencast", Json::object(), {}, t->cdp_session);
 	if (cdp_ && !t->target_id.empty()) cdp_->send("Target.closeTarget", Json::object({ { "targetId", t->target_id } }));
-	if (t->texture != R_INVALID_ID && Rtexture_is_valid(t->texture)) Rtexture_destroy(t->texture);
+	free_texture(*t);
+	t->idle_timer.cancel();
+	t->ack_timer.cancel();
+	t->held_timer.cancel();
+	t->hide_timer.cancel();
+	t->resize_timer.cancel();
 	const std::string session = t->session;
 	tabs_.erase(it);
 	if (!session.empty())
@@ -937,37 +1128,46 @@ void Browser::tick() {
 		// frames only for the tab in front
 		const bool visible = shown(*t);
 		if (visible != t->streaming && !t->cdp_session.empty()) set_streaming(t, visible);
+		// no frame at all since the screencast started: Chrome did not count the page as in front
+		// (headless, several pages): once more
+		if (t->streaming && !t->cast_retried && t->pipe && now() - t->streamed_at > 2.0 && t->pipe->stats().frames == t->received_then) {
+			t->cast_retried = true;
+			set_streaming(t, false);
+			set_streaming(t, true);
+			t->cast_retried = true;
+			t->hide_timer.cancel();
+		}
 		// when the session's agent works (its edits make the dev server reload the page)
 		if (!t->session.empty())
 			if (claude::AgentView* v = app_.claude().session_view(t->session); v && v->busy()) t->agent_busy_at = now();
 	}
 	update_strips();
+	// ODIN_BROWSER_STATS=1: each tab's frames on stderr every 5 s (measurements)
+	static const bool stats = std::getenv("ODIN_BROWSER_STATS") != nullptr;
+	if (stats && static_cast<int>(now() * 2) % 10 == 0) test("stats");
+	if (state_ == State::Ready && chrome_scale_ > 0 && std::fabs(page_scale() - chrome_scale_) > 0.01f) {
+		if (!restart_timer_.active()) restart_timer_.start(1.0, false, [this] {
+			if (state_ == State::Ready && std::fabs(page_scale() - chrome_scale_) > 0.01f) restart_chrome();
+		});
+	} else restart_timer_.cancel();
 }
 
 void Browser::layout_view(Tab& tab, float width, float height) {
 	tab.view_w = width;
 	tab.view_h = height;
 	const Device& d = kDevices[tab.device];
-	if (d.width == 0) {
-		tab.rect_x = 0;
-		tab.rect_y = 0;
-		tab.rect_w = width;
-		tab.rect_h = height;
-		tab.css_w = std::floor(width / tab.zoom);
-		tab.css_h = std::floor(height / tab.zoom);
-	} else {
-		const float margin = 16.0f;
-		const float s = std::min((width - 2 * margin) / d.width, (height - 2 * margin) / d.height) * tab.zoom;
-		tab.rect_w = std::max(1.0f, d.width * s);
-		tab.rect_h = std::max(1.0f, d.height * s);
-		tab.rect_x = std::max(0.0f, (width - tab.rect_w) * 0.5f);
-		tab.rect_y = std::max(0.0f, (height - tab.rect_h) * 0.5f);
-		tab.css_w = d.width;
-		tab.css_h = d.height;
-	}
-	const std::string key = std::format("{}x{}@{}:{}:{}", tab.css_w, tab.css_h, tab.rect_w, tab.rect_h, tab.device);
-	if (key == tab.applied || tab.css_w < 50 || tab.css_h < 50) return;
-	// a resize settles before the page is told (it lays itself out again)
+	const float dsf = chrome_scale_ > 0 ? chrome_scale_ : page_scale();
+	const Viewport v = fit_viewport(width, height, d.width, d.height, tab.zoom, dsf / window_scale());
+	tab.rect_x = v.rect_x;
+	tab.rect_y = v.rect_y;
+	tab.rect_w = v.rect_w;
+	tab.rect_h = v.rect_h;
+	tab.css_w = v.css_w;
+	tab.css_h = v.css_h;
+	// the page is told only when what it is told changes (each time it lays itself out again and
+	// the frames restart: told over and over, the page shakes)
+	if (v.key(tab.device, dsf) == tab.applied || v.css_w < 50 || v.css_h < 50) return;
+	// a resize settles before the page is told
 	std::weak_ptr<Tab> weak;
 	for (const auto& t : tabs_)
 		if (t.get() == &tab) weak = t;
@@ -977,20 +1177,25 @@ void Browser::layout_view(Tab& tab, float width, float height) {
 }
 
 void Browser::apply_viewport(const TabPtr& tab) {
-	if (tab->view_w <= 0) return;
-	if (tab->applied.empty() || true) {
-		// the rect / CSS size for the current zoom and device
-		const float w = tab->view_w, h = tab->view_h;
-		const std::string before = tab->applied;
-		tab->applied = "x"; // layout_view below must not schedule again
-		layout_view(*tab, w, h);
-		tab->applied = before;
-	}
-	const std::string key = std::format("{}x{}@{}:{}:{}", tab->css_w, tab->css_h, tab->rect_w, tab->rect_h, tab->device);
-	if (tab->cdp_session.empty()) return;
+	if (tab->view_w <= 0 || tab->cdp_session.empty()) return;
+	// the rect / CSS size for the current view, zoom and device (no new schedule from here)
+	const Device& d = kDevices[tab->device];
+	// the page renders at Chrome's own scale, always (another deviceScaleFactor makes Chrome resample,
+	// and its screenshots then crop the screencast's frames); a zoom or a device scale the picture
+	const float dsf = chrome_scale_ > 0 ? chrome_scale_ : page_scale();
+	const Viewport v = fit_viewport(tab->view_w, tab->view_h, d.width, d.height, tab->zoom, dsf / window_scale());
+	tab->rect_x = v.rect_x;
+	tab->rect_y = v.rect_y;
+	tab->rect_w = v.rect_w;
+	tab->rect_h = v.rect_h;
+	tab->css_w = v.css_w;
+	tab->css_h = v.css_h;
+	tab->resize_timer.cancel();
+	const std::string key = v.key(tab->device, dsf);
+	if (key == tab->applied || v.css_w < 50 || v.css_h < 50) return;
 	tab->applied = key;
-	const float scale = app_.window() != R_INVALID_ID ? Rwindow_get_scale(app_.window()) : 1.0f;
-	const double dsf = tab->rect_w * scale / std::max(1.0, tab->css_w);
+	tab->dsf = dsf;
+	if (tab->pipe) tab->pipe->set_viewport(tab->css_w, tab->css_h);
 	send(tab, "Emulation.setDeviceMetricsOverride",
 		Json::object({ { "width", static_cast<int>(tab->css_w) }, { "height", static_cast<int>(tab->css_h) }, { "deviceScaleFactor", dsf },
 			{ "mobile", kDevices[tab->device].mobile } }));
@@ -1005,19 +1210,75 @@ void Browser::apply_viewport(const TabPtr& tab) {
 void Browser::set_streaming(const TabPtr& tab, bool on) {
 	if (tab->streaming == on || tab->cdp_session.empty()) return;
 	tab->streaming = on;
+	tab->idle_timer.cancel();
+	tab->held_timer.cancel();
+	tab->ack_timer.cancel();
+	tab->acks.clear();
+	if (tab->pipe) tab->pipe->reset(); // what was on its way is of the screencast before
 	if (!on) {
 		send(tab, "Page.stopScreencast");
+		// out of sight a while: its picture's memory goes (the next frame comes when it is shown)
+		std::weak_ptr<Tab> weak = tab;
+		tab->hide_timer.start(5.0, false, [this, weak] {
+			if (TabPtr t = weak.lock(); t && !t->streaming) free_texture(*t);
+		});
 		return;
 	}
-	const float scale = app_.window() != R_INVALID_ID ? Rwindow_get_scale(app_.window()) : 1.0f;
+	tab->hide_timer.cancel();
+	tab->streamed_at = now();
+	tab->received_then = tab->pipe ? tab->pipe->stats().frames : 0;
+	tab->cast_retried = false;
+	// headless Chrome sends the frames of the page in front only (another tab's page may be)
+	if (cdp_ && !tab->target_id.empty()) cdp_->send("Target.activateTarget", Json::object({ { "targetId", tab->target_id } }));
+	// frames of the page's own pixels (never shrunk: maxWidth / maxHeight are its size at its scale)
 	send(tab, "Page.startScreencast",
-		Json::object({ { "format", "jpeg" }, { "quality", 85 }, { "maxWidth", static_cast<int>(std::ceil(tab->rect_w * scale)) },
-			{ "maxHeight", static_cast<int>(std::ceil(tab->rect_h * scale)) }, { "everyNthFrame", 1 } }));
+		Json::object({ { "format", "jpeg" }, { "quality", 90 }, { "maxWidth", static_cast<int>(std::ceil(tab->css_w * tab->dsf)) },
+			{ "maxHeight", static_cast<int>(std::ceil(tab->css_h * tab->dsf)) }, { "everyNthFrame", 1 } }));
 	// a page that does not change sends no frame: its picture now, once
-	send(tab, "Page.captureScreenshot", Json::object({ { "format", "jpeg" }, { "quality", 85 } }),
-		[this, sess = tab->cdp_session](const Json& r, const std::string&) {
-			if (r["data"].is_string()) on_frame(sess, r["data"].as_string(), -1, Json());
-		});
+	tab->shot_cast = -1;
+	refine(tab);
+}
+
+// The page's lossless picture (PNG: JPEG blurs thin lines and colored text, its color at half
+// resolution): once per rest, only when a frame was shown since the last one, and never more
+// often than shot_gap (doubled while the page keeps changing a little: a caret blinking).
+void Browser::refine(const TabPtr& tab) {
+	tab->idle_timer.cancel();
+	if (!tab->streaming || tab->cdp_session.empty() || !tab->pipe) return;
+	const int cast = tab->pipe->cast_frames();
+	if (cast == tab->shot_cast) return; // nothing changed since the last one
+	const int shot = tab->pipe->begin_shot();
+	if (shot == 0) return; // one on its way
+	const double t = now();
+	tab->shot_gap = t - tab->shot_at > 5.0 ? 1.0 : std::min(4.0, tab->shot_gap * 2.0);
+	tab->shot_at = t;
+	tab->shot_cast = cast;
+	std::weak_ptr<FramePipe> pipe = tab->pipe;
+	send(tab, "Page.captureScreenshot", Json::object({ { "format", "png" }, { "optimizeForSpeed", true } }), [pipe, shot](const Json& r, const std::string&) {
+		// (no picture: the frame held meanwhile is shown)
+		if (auto p = pipe.lock()) p->push_shot(r["data"].as_string(), shot);
+	});
+}
+
+float Browser::window_scale() const { return app_.window() != R_INVALID_ID ? Rwindow_get_scale(app_.window()) : 1.0f; }
+
+float Browser::page_scale() const { return device_scale(window_scale(), Rget_ui_scale()); }
+
+void Browser::restart_chrome() {
+	// the pages open again at the new scale (their URL; what a form held is lost)
+	for (auto& t : tabs_) {
+		if (t->pending_url.empty()) t->pending_url = t->url;
+		t->idle_timer.cancel();
+		t->held_timer.cancel();
+		t->ack_timer.cancel();
+		t->target_id.clear();
+		set_session(t, {});
+		t->attaching = false;
+		t->streaming = false;
+		t->applied.clear();
+	}
+	stop_chrome();
+	ensure_started();
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,8 +1286,7 @@ void Browser::set_streaming(const TabPtr& tab, bool on) {
 // ---------------------------------------------------------------------------
 
 void Browser::on_paint(Rid, RPainter* painter, float width, float height, void* user_data) {
-	auto* tab = static_cast<Tab*>(user_data);
-	tab->owner->paint(*tab, painter, width, height);
+	if (TabPtr tab = tab_of(user_data)) tab->owner->paint(*tab, painter, width, height);
 }
 
 void Browser::paint(Tab& tab, RPainter* painter, float width, float height) {
@@ -1041,7 +1301,17 @@ void Browser::paint(Tab& tab, RPainter* painter, float width, float height) {
 	if (kDevices[tab.device].width != 0) Rdraw_rect(painter, 0, 0, width, height, 0, 0.5f, 0.5f, 0.5f, 0.10f);
 	if (tab.texture != R_INVALID_ID && Rtexture_is_valid(tab.texture)) {
 		if (kDevices[tab.device].width != 0) Rdraw_rect(painter, tab.rect_x - 1, tab.rect_y - 1, tab.rect_w + 2, tab.rect_h + 2, 4, 0.5f, 0.5f, 0.5f, 0.35f);
-		Rdraw_image(painter, tab.texture, tab.rect_x, tab.rect_y, tab.rect_w, tab.rect_h, 1, 1, 1, 1);
+		// rendered for these very pixels: texel for pixel, nothing resampled (else a zoom or a device: scaled)
+		const bool native = tab.device == 0 && std::fabs(tab.zoom - 1.0f) < 0.001f && frame_native(tab.frame_w, tab.frame_h, tab.css_w, tab.css_h, tab.dsf) &&
+			std::fabs(tab.rect_w * window_scale() - tab.css_w * tab.dsf) <= 1.0f;
+		const FrameFilter f = frame_filter(native, tab.frame_w, tab.frame_h, tab.rect_w, tab.rect_h, window_scale());
+		const int filter = f == FrameFilter::Pixels ? R_FILTER_NEAREST : f == FrameFilter::Mipmap ? R_FILTER_MIPMAP : R_FILTER_LINEAR;
+		if (filter != tab.filter) {
+			Rtexture_set_filter(tab.texture, static_cast<RFilterType>(filter));
+			tab.filter = filter;
+		}
+		if (native) Rdraw_image_pixels(painter, tab.texture, tab.rect_x, tab.rect_y, 1, 1, 1, 1);
+		else Rdraw_image(painter, tab.texture, tab.rect_x, tab.rect_y, tab.rect_w, tab.rect_h, 1, 1, 1, 1);
 	} else if (state_ != State::Failed) {
 		Rdraw_rect(painter, tab.rect_x, tab.rect_y, tab.rect_w, tab.rect_h, 0, 1, 1, 1, 1);
 		const char* text = state_ == State::Starting ? "Starting the browser\xE2\x80\xA6" : tab.url.empty() ? "Type a URL above (localhost:4200)" : "Loading\xE2\x80\xA6";
@@ -1052,7 +1322,9 @@ void Browser::paint(Tab& tab, RPainter* painter, float width, float height) {
 }
 
 int Browser::on_view_event(Rid, const REvent* event, void* user_data) {
-	auto* tab = static_cast<Tab*>(user_data);
+	TabPtr tab = tab_of(user_data);
+	if (!tab || !event) return R_FALSE;
+	if (event->type != R_EVENT_MOUSE_MOVE || std::string_view(tab->pressed) != "none") tab->input_at = now();
 	return tab->owner->handle(*tab, *event) ? R_TRUE : R_FALSE;
 }
 
@@ -1688,11 +1960,12 @@ void Browser::update_strip(claude::AgentView& view, const std::string& session) 
 	if (errors && failures) text += " \xC2\xB7 ";
 	if (failures) text += std::format("{} failed request{}", failures, failures == 1 ? "" : "s");
 	if (tab->notified_load == tab->page_load) text += "  \xE2\x80\x94  after the agent's edits";
-	const std::string xml = std::format(R"xml(<HBox Spacing="6">
+	// wraps in a narrow chat (never wider than the composer)
+	const std::string xml = std::format(R"xml(<WrapBox Spacing="6">
 		<Border Class="chip-red" Padding="8,2" Slot.VAlign="Center"><Label FontSize="11" Class="t-red" Wrap="false">{}</Label></Border>
 		<Button Name="strip.attach" Style="Flat" Tooltip="Attach the errors (message, stack, source file:line) to the next message">Attach to Message</Button>
 		<Button Name="strip.show" Style="Flat" Tooltip="Show the browser tab">Show Page</Button>
-	</HBox>)xml",
+	</WrapBox>)xml",
 		text);
 	const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (row == R_INVALID_ID) return;
@@ -1792,11 +2065,13 @@ void Browser::tool_open(const Json& params, std::function<void(Json)> reply) {
 		if (*replied) return;
 		if (!tab) {
 			*replied = true;
+			post_ui([poll] { *poll = nullptr; });
 			return reply(text_reply("The browser tab was closed.", true));
 		}
 		const bool ready = !tab->cdp_session.empty() && !tab->loading && tab->pending_url.empty();
 		if ((ready && tries > 2) || tries > 40) {
 			*replied = true;
+			post_ui([poll] { *poll = nullptr; }); // (the timer and this function held each other)
 			const int errors = tab->errors_now(), failures = tab->failures_now();
 			reply(text_reply(std::format("Opened {} — title \"{}\"{}. {} console error{}, {} failed request{} on this page{}", tab->url, tab->title,
 				tries > 40 ? " (still loading)" : "", errors, errors == 1 ? "" : "s", failures, failures == 1 ? "" : "s",
@@ -1826,10 +2101,15 @@ void Browser::tool(const std::string& method, const Json& params, std::function<
 	if (method == "browser_screenshot") {
 		Json p = Json::object({ { "format", "png" }, { "captureBeyondViewport", params["full_page"].as_bool() } });
 		const std::string selector = params["selector"].as_string();
-		auto take = [this, t, on_ui](Json p) {
-			send(t, "Page.captureScreenshot", std::move(p), [on_ui, url = t->url](const Json& r, const std::string& error) {
-				if (!error.empty()) return on_ui(text_reply("Screenshot failed: " + error, true));
-				on_ui(Json::object({ { "image", r["data"].as_string() }, { "mime", "image/png" }, { "text", "Screenshot of " + url } }));
+		// (a reply runs on the socket's thread: what touches the tab goes back to the UI thread)
+		auto take = [this, weak = std::weak_ptr<Tab>(t), alive, on_ui](Json p) {
+			post_ui([this, weak, alive, on_ui, p = std::move(p)]() mutable {
+				TabPtr x = weak.lock();
+				if (alive.expired() || !x) return on_ui(text_reply("The browser tab was closed.", true));
+				send(x, "Page.captureScreenshot", std::move(p), [on_ui, url = x->url](const Json& r, const std::string& error) {
+					if (!error.empty()) return on_ui(text_reply("Screenshot failed: " + error, true));
+					on_ui(Json::object({ { "image", r["data"].as_string() }, { "mime", "image/png" }, { "text", "Screenshot of " + url } }));
+				});
 			});
 		};
 		if (selector.empty()) return take(std::move(p));
@@ -1898,15 +2178,20 @@ void Browser::tool(const std::string& method, const Json& params, std::function<
 			"); if (!e) return null; e.scrollIntoView({block: 'center'}); const r = e.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()";
 		const bool click = method == "browser_click";
 		const std::string text = params["text"].as_string();
-		send(t, "Runtime.evaluate", Json::object({ { "expression", expr }, { "returnByValue", true } }), [this, t, on_ui, selector, click, text](const Json& r, const std::string&) {
-			const Json& p = r["result"]["value"];
-			if (!p.is_object()) return on_ui(text_reply("No element matches " + selector, true));
-			const double x = p["x"].as_number(), y = p["y"].as_number();
-			for (const char* type : { "mousePressed", "mouseReleased" })
-				send(t, "Input.dispatchMouseEvent", Json::object({ { "type", type }, { "x", x }, { "y", y }, { "button", "left" }, { "clickCount", 1 } }));
-			if (!click) send(t, "Input.insertText", Json::object({ { "text", text } }));
-			on_ui(text_reply(click ? "Clicked " + selector : "Typed into " + selector));
-		});
+		send(t, "Runtime.evaluate", Json::object({ { "expression", expr }, { "returnByValue", true } }),
+			[this, weak = std::weak_ptr<Tab>(t), alive, on_ui, selector, click, text](const Json& r, const std::string&) {
+				const Json p = r["result"]["value"];
+				if (!p.is_object()) return on_ui(text_reply("No element matches " + selector, true));
+				post_ui([this, weak, alive, on_ui, selector, click, text, p] {
+					TabPtr t = weak.lock();
+					if (alive.expired() || !t) return on_ui(text_reply("The browser tab was closed.", true));
+					const double x = p["x"].as_number(), y = p["y"].as_number();
+					for (const char* type : { "mousePressed", "mouseReleased" })
+						send(t, "Input.dispatchMouseEvent", Json::object({ { "type", type }, { "x", x }, { "y", y }, { "button", "left" }, { "clickCount", 1 } }));
+					if (!click) send(t, "Input.insertText", Json::object({ { "text", text } }));
+					on_ui(text_reply(click ? "Clicked " + selector : "Typed into " + selector));
+				});
+			});
 		return;
 	}
 	reply(text_reply("Unknown browser tool: " + method, true));
@@ -1953,11 +2238,15 @@ void Browser::test(const std::string& command) {
 		if (!t) return;
 		if (!t->picker) set_picker(t, true);
 		const std::string expr = "(() => { const e = document.querySelector(" + js_string(arg) + "); if (!e) return null; const r = e.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; })()";
-		send(t, "Runtime.evaluate", Json::object({ { "expression", expr }, { "returnByValue", true } }), [this, t](const Json& r, const std::string&) {
-			const Json& p = r["result"]["value"];
-			if (!p.is_object()) return;
-			send(t, "Input.dispatchMouseEvent", Json::object({ { "type", "mouseMoved" }, { "x", p["x"].as_number() }, { "y", p["y"].as_number() } }));
-		});
+		send(t, "Runtime.evaluate", Json::object({ { "expression", expr }, { "returnByValue", true } }),
+			[this, weak = std::weak_ptr<Tab>(t), alive = std::weak_ptr<bool>(alive_)](const Json& r, const std::string&) {
+				const Json p = r["result"]["value"];
+				if (!p.is_object()) return;
+				post_ui([this, weak, alive, p] {
+					if (TabPtr x = weak.lock(); x && !alive.expired())
+						send(x, "Input.dispatchMouseEvent", Json::object({ { "type", "mouseMoved" }, { "x", p["x"].as_number() }, { "y", p["y"].as_number() } }));
+				});
+			});
 	} else if (what == "device") {
 		if (TabPtr t = active_tab()) {
 			t->device = arg == "mobile" ? 2 : arg == "tablet" ? 1 : 0;
@@ -1966,6 +2255,41 @@ void Browser::test(const std::string& command) {
 		}
 	} else if (what == "errors") {
 		if (TabPtr t = active_tab()) send_errors(t);
+	} else if (what == "close") { // the tab in front closed, as its ✕ does (close:shot: right after asking for its picture)
+		if (TabPtr t = active_tab()) {
+			if (arg == "shot") {
+				t->shot_cast = -1;
+				refine(t);
+			}
+			app_.docs().close_tab(t->root);
+		}
+	} else if (what == "closeall") {
+		std::vector<Rid> roots;
+		for (const auto& t : tabs_) roots.push_back(t->root);
+		for (Rid r : roots)
+			if (r != R_INVALID_ID) app_.docs().close_tab(r);
+	} else if (what == "stats") { // the frames of each tab on stderr
+		for (const auto& t : tabs_) {
+			const FramePipe::Stats st = t->pipe ? t->pipe->stats() : FramePipe::Stats{};
+			std::fprintf(stderr, "[browser-stats] tab %llu received %d decoded %d dropped %d echoes %d delivered %d max_decoding %d held %zu bytes texture %dx%d\n",
+				static_cast<unsigned long long>(t->id), st.received, st.decoded, st.dropped, st.echoes, st.delivered, st.max_decoding, t->pipe ? t->pipe->held_bytes() : 0,
+				t->frame_w, t->frame_h);
+		}
+	} else if (what == "probe") { // the geometry on stderr, the page's own PNG (the reference) in `arg`
+		TabPtr t = active_tab();
+		if (!t) return;
+		const float scale = app_.window() != R_INVALID_ID ? Rwindow_get_scale(app_.window()) : 1.0f;
+		float vx = 0, vy = 0, vw = 0, vh = 0;
+		if (t->view != R_INVALID_ID) Rwidget_get_rect(t->view, &vx, &vy, &vw, &vh);
+		std::fprintf(stderr, "[browser-probe] at %.3f,%.3f scale %.3f view %.2fx%.2f rect %.2f,%.2f %.2fx%.2f css %.0fx%.0f frame %dx%d\n", vx, vy, scale, t->view_w,
+			t->view_h, t->rect_x, t->rect_y, t->rect_w, t->rect_h, t->css_w, t->css_h, t->frame_w, t->frame_h);
+		send(t, "Page.captureScreenshot", Json::object({ { "format", "png" } }), [arg](const Json& r, const std::string&) {
+			if (auto bytes = claude::base64_decode(r["data"].as_string()))
+				if (FILE* f = std::fopen(arg.c_str(), "wb")) {
+					std::fwrite(bytes->data(), 1, bytes->size(), f);
+					std::fclose(f);
+				}
+		});
 	}
 }
 

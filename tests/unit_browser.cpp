@@ -6,26 +6,32 @@
 // headless browser, inspect mode, a click, the element's report, its source in a workspace.
 #include "browser/cdp.hpp"
 #include "browser/chrome.hpp"
+#include "browser/frames.hpp"
 #include "browser/inspect.hpp"
 #include "browser/links.hpp"
 #include "browser/picker.hpp"
 #include "browser/resolver.hpp"
+#include "browser/viewport.hpp"
 #include "browser/websocket.hpp"
+#include "claude/attachments.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "features/text_search.hpp"
 #include "remote/net.hpp"
 #include "workspace/file_index.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 #include <future>
 #include <map>
 #include <mutex>
 #include <string>
+#include <set>
 #include <thread>
 
 namespace {
@@ -171,6 +177,13 @@ void test_chrome_output() {
 		port = port || a == "--remote-debugging-port=0";
 	}
 	CHECK(headless && profile && port && args.front() == "/x/chrome");
+	// the screen's scale: frames of its pixels (headless Chrome sends 1x frames otherwise)
+	CHECK(scale_flag(2.0f) == "--force-device-scale-factor=2");
+	CHECK(scale_flag(1.25f) == "--force-device-scale-factor=1.25");
+	CHECK(scale_flag(1.5f) == "--force-device-scale-factor=1.5");
+	const auto scaled = chrome_args("/x/chrome", "/tmp/profile", 1280, 800, 1.25f);
+	CHECK(std::find(scaled.begin(), scaled.end(), "--force-device-scale-factor=1.25") != scaled.end() && scaled.back() == "about:blank");
+	CHECK(std::none_of(args.begin(), args.end(), [](const std::string& a) { return a.starts_with("--force-device-scale-factor"); }));
 	CHECK(!chrome_locations().empty());
 }
 
@@ -679,7 +692,554 @@ console.error('fixture error', 42);
 	server.reset();
 }
 
+// the view's geometry and which screencast frames belong to the viewport applied (browser/viewport)
+void test_viewport() {
+	using namespace ed::browser;
+	// the view's size: whole CSS pixels painted at their size (a fractional view at 125% on Windows)
+	Viewport v = fit_viewport(1003.6f, 701.2f, 0, 0, 1.0f);
+	CHECK(v.css_w == 1003 && v.css_h == 701);
+	CHECK(v.rect_w == 1003.0f && v.rect_h == 701.0f && v.rect_x == 0 && v.rect_y == 0);
+	v = fit_viewport(1000, 700, 0, 0, 2.0f);
+	CHECK(v.css_w == 500 && v.css_h == 350 && v.rect_w == 1000.0f);
+	// a device fitted in the view, centred on whole pixels
+	v = fit_viewport(857, 606, 390, 844, 1.0f);
+	CHECK(v.css_w == 390 && v.css_h == 844);
+	CHECK(std::fabs(v.rect_h - (606 - 32)) < 0.01f);
+	CHECK(v.rect_x == std::round(v.rect_x) && v.rect_y == std::round(v.rect_y));
+	// the key changes only with what the page is told: the same size twice sends nothing again
+	// (the page told 8 times a second relaid itself out and its frames restarted: it shook)
+	CHECK(fit_viewport(1147, 726, 0, 0, 1).key(0, 2) == fit_viewport(1147.2f, 726.4f, 0, 0, 1).key(0, 2));
+	CHECK(fit_viewport(1147, 726, 0, 0, 1).key(0, 2) != fit_viewport(1147, 726, 0, 0, 1).key(0, 1));
+	CHECK(fit_viewport(1147, 726, 0, 0, 1).key(0, 1) != fit_viewport(1147, 726, 0, 0, 1).key(2, 1));
+	// frames: any scale with the viewport's proportions (1x in headless, 2x, the 1.25x screenshot)
+	CHECK(frame_fits(1147, 726, 1147, 726));
+	CHECK(frame_fits(2294, 1452, 1147, 726));
+	CHECK(frame_fits(1254, 877, 1003, 701));
+	CHECK(frame_fits(530, 1148, 390, 844));
+	// ...not one of the size before a resize, still in flight (it would be stretched: a jump)
+	CHECK(!frame_fits(1147, 726, 857, 606));
+	CHECK(!frame_fits(785, 497, 785, 517));
+	CHECK(!frame_fits(390, 844, 857, 606));
+	CHECK(!frame_fits(0, 0, 857, 606));
+	CHECK(!frame_fits(857, 606, 0, 0));
+
+	// sharpness: the page at the screen's pixels, the editor's UI scale left out (Windows at 100%
+	// with the UI 15% larger: 1, not 1.15; Retina: 2; 125% / 150%)
+	CHECK(device_scale(1.15f, 1.15f) == 1.0f);
+	CHECK(device_scale(2.0f, 1.0f) == 2.0f);
+	CHECK(device_scale(1.25f, 1.0f) == 1.25f && device_scale(1.5f, 1.0f) == 1.5f);
+	CHECK(device_scale(2.3f, 1.15f) == 2.0f);
+	// the view in logical units holds whole CSS pixels of the screen's size: 997.17 units at 1.15
+	// are 1146.75 pixels -> 1146 CSS pixels at 1x, painted in 996.52 units (1146 pixels, no stretch)
+	v = fit_viewport(997.17f, 608.61f, 0, 0, 1.0f, 1.0f / 1.15f);
+	CHECK(v.css_w == 1146 && v.css_h == 699);
+	CHECK(std::fabs(v.rect_w * 1.15f - 1146.0f) < 0.01f && std::fabs(v.rect_h * 1.15f - 699.0f) < 0.01f);
+	v = fit_viewport(1147, 726, 0, 0, 1.0f, 2.0f / 2.0f); // Retina: CSS = logical units
+	CHECK(v.css_w == 1147 && v.rect_w == 1147.0f);
+	// a frame rendered for these pixels: screencast rounds up (1147 x 1.25 = 1433.75 -> 1434),
+	// screenshots to the nearest; one of another scale is not
+	CHECK(frame_native(2294, 1452, 1147, 726, 2.0f));
+	CHECK(frame_native(1434, 908, 1147, 726, 1.25f) && frame_native(1433, 907, 1147, 726, 1.25f));
+	CHECK(frame_native(1721, 1089, 1147, 726, 1.5f));
+	CHECK(!frame_native(1147, 726, 1147, 726, 2.0f)); // the 1x frame of headless Chrome
+	CHECK(!frame_native(1435, 908, 1147, 726, 1.25f));
+	CHECK(!frame_native(0, 0, 1147, 726, 1.0f));
+	// texel for pixel when native; scaled (a zoom, a device) filtered
+	CHECK(frame_filter(true, 2294, 1452, 1147, 726, 2.0f) == FrameFilter::Pixels);
+	CHECK(frame_filter(false, 780, 1688, 265, 574, 2.0f) == FrameFilter::Mipmap); // a phone shrunk
+	CHECK(frame_filter(false, 1147, 726, 1147, 726, 2.0f) == FrameFilter::Linear); // a 1x frame magnified
+	// Chrome's JPEG copy of the lossless picture is the same page; a change (a caret: dark on white) is not
+	std::vector<uint8_t> a(16 * 4, 255), b = a;
+	for (size_t i = 0; i < b.size(); i += 4) b[i + 2] = 230, b[i] = 250;          // JPEG noise (colour)
+	CHECK(same_picture(a.data(), b.data(), 16));
+	b[20] = b[21] = b[22] = 40;                                                     // one dark pixel
+	CHECK(!same_picture(a.data(), b.data(), 16));
+}
+
 } // namespace
+
+
+// ---------------------------------------------------------------------------
+//  The frames' pipe (browser/frames.hpp): one decode at a time, the newest frame only, every frame
+//  acknowledged once (shown or dropped), nothing growing, nothing announced once closed
+// ---------------------------------------------------------------------------
+
+// "W,H,V": a W x H picture of value V (what the fake decoder makes of it)
+std::string fake_frame(int w, int h, int v) { return std::to_string(w) + "," + std::to_string(h) + "," + std::to_string(v); }
+
+struct PipeRig {
+	std::mutex mutex;
+	std::condition_variable cv;
+	int ready_calls = 0;
+	std::atomic<int> decoding{ 0 }, max_decoding{ 0 };
+	std::atomic<int> decode_ms{ 0 };
+	std::vector<std::thread> threads;
+	std::mutex threads_mutex;
+	double clock = 100.0;
+	std::shared_ptr<FramePipe> pipe;
+
+	PipeRig() {
+		FrameHooks h;
+		h.decode = [this](std::string_view text, Frame& out) {
+			const int now = ++decoding;
+			int seen = max_decoding;
+			while (now > seen && !max_decoding.compare_exchange_weak(seen, now)) {
+			}
+			if (decode_ms) std::this_thread::sleep_for(std::chrono::milliseconds(decode_ms.load()));
+			int w = 0, hh = 0, v = 0;
+			const bool ok = std::sscanf(std::string(text).c_str(), "%d,%d,%d", &w, &hh, &v) == 3 && w > 0 && hh > 0;
+			if (ok) {
+				out.w = w;
+				out.h = hh;
+				out.rgba.assign(static_cast<size_t>(w) * hh * 4, static_cast<uint8_t>(v));
+			}
+			--decoding;
+			return ok;
+		};
+		h.run = [this](std::function<void()> task) {
+			std::lock_guard lock(threads_mutex);
+			threads.emplace_back(std::move(task));
+		};
+		h.ready = [this] {
+			std::lock_guard lock(mutex);
+			++ready_calls;
+			cv.notify_all();
+		};
+		h.clock = [this] { return clock; };
+		pipe = std::make_shared<FramePipe>(std::move(h));
+	}
+	~PipeRig() { join(); }
+	void join() {
+		for (;;) {
+			std::vector<std::thread> list;
+			{
+				std::lock_guard lock(threads_mutex);
+				list.swap(threads);
+			}
+			if (list.empty()) return;
+			for (auto& t : list) t.join();
+		}
+	}
+	// waits for a ready() call (true) or `ms`
+	bool wait_ready(int calls, int ms = 2000) {
+		std::unique_lock lock(mutex);
+		return cv.wait_for(lock, std::chrono::milliseconds(ms), [&] { return ready_calls >= calls; });
+	}
+};
+
+void test_frame_pipe() {
+	// a flood: frames come faster than they decode; the UI takes what is ready meanwhile
+	{
+		PipeRig rig;
+		rig.decode_ms = 4;
+		rig.pipe->set_viewport(200, 100);
+		std::atomic<bool> done{ false };
+		std::set<int> acked;
+		int shown = 0;
+		size_t most = 0;
+		std::thread reader([&] {
+			for (int i = 1; i <= 300; ++i) {
+				rig.pipe->push_frame(fake_frame(200, 100, i % 250), i);
+				if (i % 3 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+			done = true;
+		});
+		auto take_all = [&] {
+			FramePipe::Out out = rig.pipe->take();
+			if (out.frame) ++shown;
+			for (int a : out.acks) {
+				CHECK(acked.insert(a).second); // never twice
+			}
+			most = std::max(most, rig.pipe->held_bytes());
+		};
+		while (!done) {
+			take_all();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		reader.join();
+		rig.join();
+		take_all();
+		const FramePipe::Stats st = rig.pipe->stats();
+		CHECK(st.received == 300);
+		CHECK(acked.size() == 300); // every frame acknowledged, shown or dropped
+		CHECK(st.max_decoding == 1 && rig.max_decoding == 1);
+		CHECK(st.decoded < 300 && st.dropped > 0); // the ones that waited were replaced
+		CHECK(shown > 0 && shown <= st.decoded);
+		// never more than a message waiting, a picture ready, one held and one refined
+		CHECK(most <= 4 * 200 * 100 * 4 + 64);
+	}
+	// the copy Chrome sends of a lossless picture is not shown (it would undo it)
+	{
+		PipeRig rig;
+		rig.pipe->set_viewport(200, 100);
+		const int shot = rig.pipe->begin_shot();
+		CHECK(shot == 1);
+		CHECK(rig.pipe->begin_shot() == 0); // one on its way
+		rig.pipe->push_shot(fake_frame(200, 100, 7), shot);
+		CHECK(rig.wait_ready(1));
+		FramePipe::Out out = rig.pipe->take();
+		CHECK(out.frame && !out.cast && out.acks.empty());
+		rig.pipe->push_frame(fake_frame(200, 100, 8), 41); // its JPEG copy (a little off)
+		CHECK(rig.wait_ready(2));
+		out = rig.pipe->take();
+		CHECK(!out.frame && out.acks == std::vector<int>{ 41 });
+		CHECK(rig.pipe->stats().echoes == 1);
+		rig.pipe->push_frame(fake_frame(200, 100, 200), 42); // a change: shown
+		CHECK(rig.wait_ready(3));
+		out = rig.pipe->take();
+		CHECK(out.frame && out.cast && out.frame->rgba[0] == 200 && out.acks == std::vector<int>{ 42 });
+		CHECK(rig.pipe->cast_frames() == 1);
+	}
+	// a frame that comes while the picture is taken waits for it; another picture than the frame:
+	// the frame (the page changed after the picture)
+	{
+		PipeRig rig;
+		rig.pipe->set_viewport(200, 100);
+		const int shot = rig.pipe->begin_shot();
+		rig.pipe->push_frame(fake_frame(200, 100, 90), 5);
+		CHECK(rig.wait_ready(1));
+		FramePipe::Out out = rig.pipe->take();
+		CHECK(!out.frame && out.hold && out.acks == std::vector<int>{ 5 });
+		rig.pipe->push_shot(fake_frame(200, 100, 10), shot);
+		CHECK(rig.wait_ready(2));
+		out = rig.pipe->take();
+		CHECK(out.frame && out.cast && out.frame->rgba[0] == 90);
+		// a late picture: the held frame is shown when asked (the UI's timer)
+		const int again = rig.pipe->begin_shot();
+		CHECK(again == 2);
+		rig.pipe->push_frame(fake_frame(200, 100, 60), 6);
+		CHECK(rig.wait_ready(3));
+		CHECK(rig.pipe->take().hold);
+		rig.pipe->release_held();
+		CHECK(rig.wait_ready(4));
+		out = rig.pipe->take();
+		CHECK(out.frame && out.cast && out.frame->rgba[0] == 60);
+		rig.pipe->push_shot(fake_frame(200, 100, 60), again); // too late: dropped
+		rig.join();
+		CHECK(!rig.pipe->take().frame);
+	}
+	// a picture asked for before the screencast restarted is never shown; a frame of the size
+	// before a resize neither (it would be stretched), but it is acknowledged
+	{
+		PipeRig rig;
+		rig.pipe->set_viewport(200, 100);
+		const int shot = rig.pipe->begin_shot();
+		rig.pipe->reset();
+		rig.pipe->push_shot(fake_frame(200, 100, 1), shot);
+		rig.join();
+		CHECK(!rig.pipe->take().frame);
+		rig.pipe->set_viewport(300, 100);
+		rig.pipe->push_frame(fake_frame(200, 100, 3), 9);
+		CHECK(rig.wait_ready(1));
+		FramePipe::Out out = rig.pipe->take();
+		CHECK(!out.frame && out.acks == std::vector<int>{ 9 });
+		rig.clock += 2.0; // long after the resize: any frame
+		rig.pipe->push_frame(fake_frame(200, 100, 3), 10);
+		CHECK(rig.wait_ready(2));
+		CHECK(rig.pipe->take().frame != nullptr);
+	}
+	// closed while a decode runs: close() waits for it, nothing is announced afterwards
+	{
+		PipeRig rig;
+		rig.decode_ms = 150;
+		rig.pipe->set_viewport(200, 100);
+		rig.pipe->push_frame(fake_frame(200, 100, 1), 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		CHECK(rig.decoding == 1);
+		rig.pipe->close();
+		CHECK(rig.decoding == 0);
+		rig.pipe->push_frame(fake_frame(200, 100, 2), 2);
+		rig.pipe->push_shot(fake_frame(200, 100, 2), 1);
+		rig.join();
+		CHECK(rig.ready_calls == 0);
+		CHECK(rig.pipe->held_bytes() == 0);
+		CHECK(rig.pipe->begin_shot() == 0);
+	}
+	// the pipe outlives its owner while a decode runs (the worker holds it): no use after free
+	{
+		auto rig = std::make_unique<PipeRig>();
+		rig->decode_ms = 50;
+		rig->pipe->set_viewport(200, 100);
+		rig->pipe->push_frame(fake_frame(200, 100, 1), 1);
+		std::weak_ptr<FramePipe> weak = rig->pipe;
+		rig->pipe->close();
+		rig->pipe.reset();
+		rig->join();
+		CHECK(weak.expired());
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  The socket's lifetime: closed or destroyed from any thread, its own reader's callbacks
+//  included, while messages stream (a fake DevTools server)
+// ---------------------------------------------------------------------------
+
+// a WebSocket server on 127.0.0.1 that streams `message` as fast as it can (and answers the first
+// requests' ids 1..`replies` once), until the client goes
+struct StreamServer {
+	net::Listener listener;
+	std::vector<std::thread> threads;
+	std::mutex mutex;
+	std::atomic<bool> stopping{ false };
+	std::string message;
+	int replies = 0;
+	int port = 0;
+	bool start(std::string msg, int answer = 0) {
+		message = std::move(msg);
+		replies = answer;
+		std::string error;
+		if (!listener.start(0, [this](net::socket_t s) {
+				std::lock_guard lock(mutex);
+				threads.emplace_back([this, s] { serve(s); });
+			}, error))
+			return false;
+		port = listener.port();
+		return true;
+	}
+	void serve(net::socket_t s) {
+		std::string head;
+		char buffer[4096];
+		while (head.find("\r\n\r\n") == std::string::npos) {
+			const long n = net::recv_some(s, buffer, sizeof buffer);
+			if (n <= 0) return net::close_socket(s);
+			head.append(buffer, static_cast<size_t>(n));
+		}
+		std::string key;
+		if (const size_t k = head.find("Sec-WebSocket-Key: "); k != std::string::npos) key = head.substr(k + 19, head.find("\r\n", k) - k - 19);
+		net::send_all(s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + ws::accept_key(key) + "\r\n\r\n");
+		const std::string frame = ws::encode_frame(ws::Opcode::Text, message, false, 0);
+		int sent = 0;
+		for (int id = 1; !stopping; ++sent) {
+			if (id <= replies && sent % 5 == 4) {
+				if (!net::send_all(s, ws::encode_frame(ws::Opcode::Text, "{\"id\":" + std::to_string(id++) + ",\"result\":{}}", false, 0))) break;
+			}
+			if (!net::send_all(s, frame)) break;
+			if (sent % 64 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		net::shutdown_both(s);
+		net::close_socket(s);
+	}
+	~StreamServer() {
+		stopping = true;
+		listener.stop();
+		std::lock_guard lock(mutex);
+		for (auto& t : threads) t.join();
+	}
+};
+
+void test_socket_lifetime() {
+	StreamServer server;
+	CHECK(server.start(R"({"method":"Page.screencastFrame","params":{"data":"QUJD","sessionId":3},"sessionId":"S1"})", 3));
+	const std::string url = "ws://127.0.0.1:" + std::to_string(server.port) + "/devtools/browser/x";
+	// closed from another thread while messages stream; a close() racing the reader's end
+	for (int round = 0; round < 20; ++round) {
+		auto socket = std::make_unique<ws::WebSocket>();
+		std::atomic<int> got{ 0 };
+		socket->on_message = [&](std::string) { ++got; };
+		socket->on_closed = [&] { ++got; };
+		std::string error;
+		CHECK(socket->connect(url, error));
+		while (got < 20 + round * 10) std::this_thread::yield();
+		std::thread closer([&] { socket->close(); });
+		socket->close();
+		closer.join();
+		CHECK(!socket->is_open());
+		socket.reset();
+	}
+	// destroyed by its own reader (the last owner let go in a callback)
+	{
+		auto holder = std::make_shared<std::unique_ptr<ws::WebSocket>>(std::make_unique<ws::WebSocket>());
+		std::atomic<bool> gone{ false };
+		std::atomic<int> got{ 0 };
+		(*holder)->on_message = [holder_weak = std::weak_ptr(holder), &gone, &got](std::string) {
+			if (++got == 50)
+				if (auto h = holder_weak.lock()) {
+					h->reset(); // ~WebSocket on the reader thread
+					gone = true;
+				}
+		};
+		std::string error;
+		CHECK((*holder)->connect(url, error));
+		for (int i = 0; i < 500 && !gone; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		CHECK(gone);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50)); // the detached reader ends by itself
+	}
+	// the DevTools client: closed while events stream, replies pending; and its last owner let go
+	// in a reply (its reader's thread)
+	for (int round = 0; round < 10; ++round) {
+		auto cdp = std::make_shared<CdpClient>();
+		std::atomic<int> events{ 0 }, replies{ 0 };
+		cdp->on_event([&](const std::string&, const Json&, const std::string&) { ++events; });
+		std::atomic<bool> closed_called{ false };
+		cdp->on_closed([&] { closed_called = true; });
+		std::string error;
+		CHECK(cdp->connect(url, error));
+		cdp->send("Page.captureScreenshot", Json::object(), [&](const Json&, const std::string&) { ++replies; });
+		while (events < 30) std::this_thread::yield();
+		cdp->close();
+		const int after = events;
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		CHECK(events == after); // no event once close() returned
+		CHECK(!closed_called);  // nor the closed handler
+		CHECK(replies == 1);    // the pending reply was answered (with "closed", or its reply)
+	}
+	{
+		auto cdp = std::make_shared<CdpClient>();
+		std::string error;
+		CHECK(cdp->connect(url, error));
+		std::atomic<bool> released{ false };
+		auto keep = std::make_shared<std::shared_ptr<CdpClient>>(cdp);
+		cdp->send("Runtime.evaluate", Json::object(), [keep, &released](const Json&, const std::string&) {
+			keep->reset(); // the client's last owner: ~CdpClient on its reader's thread
+			released = true;
+		});
+		cdp.reset();
+		keep.reset();
+		for (int i = 0; i < 300 && !released; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		CHECK(released);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+}
+
+// ---------------------------------------------------------------------------
+//  With a real headless browser: frames streaming into a pipe, closed in the middle of them, in
+//  the middle of a capture, its last owner let go on the socket's thread; tabs opened and closed
+//  quickly; the browser ended without the caller waiting (and gone afterwards)
+// ---------------------------------------------------------------------------
+
+void test_chrome_lifetime(const fs::path& dir) {
+	const auto chrome = find_chrome();
+	if (!chrome) {
+		std::printf("chrome lifetime: no Chrome / Edge / Chromium found, skipped\n");
+		return;
+	}
+	const std::string page = "data:text/html,<style>div{width:200px;height:200px;background:linear-gradient(45deg,red,blue);animation:r 1s linear infinite}"
+							 "@keyframes r{to{transform:rotate(360deg)}}</style><div></div><input autofocus>";
+	for (int round = 0; round < 3; ++round) {
+		ChromeProcess browser;
+		std::string error;
+		const std::string ws_url = browser.start(*chrome, dir / ("lifetime-profile-" + std::to_string(round)), error);
+		CHECK(!ws_url.empty());
+		if (ws_url.empty()) {
+			std::fprintf(stderr, "chrome: %s\n", error.c_str());
+			return;
+		}
+		auto cdp = std::make_shared<CdpClient>();
+		CHECK(cdp->connect(ws_url, error));
+		const auto target = cdp->call("Target.createTarget", Json::object({ { "url", "about:blank" } }), error);
+		const auto attached = target ? cdp->call("Target.attachToTarget", Json::object({ { "targetId", (*target)["targetId"].as_string() }, { "flatten", true } }), error) : std::nullopt;
+		const std::string session = attached ? (*attached)["sessionId"].as_string() : std::string();
+		CHECK(!session.empty());
+		cdp->call("Page.enable", Json::object(), error, session);
+		// (as the editor does: the page's size, then its frames)
+		cdp->call("Emulation.setDeviceMetricsOverride", Json::object({ { "width", 600 }, { "height", 400 }, { "deviceScaleFactor", 1 }, { "mobile", false } }), error, session);
+		cdp->call("Page.navigate", Json::object({ { "url", page } }), error, session);
+
+		// the frames: the socket's thread pushes them, this thread takes and acknowledges them
+		FrameHooks hooks;
+		hooks.decode = [](std::string_view base64, Frame& out) {
+			auto bytes = claude::base64_decode(base64);
+			if (!bytes || bytes->size() < 4) return false;
+			out.w = 2;
+			out.h = 1;
+			out.rgba.assign(8, static_cast<uint8_t>(bytes->size() & 0xFF));
+			return true;
+		};
+		std::vector<std::thread> workers;
+		std::mutex workers_mutex;
+		hooks.run = [&](std::function<void()> task) {
+			std::lock_guard lock(workers_mutex);
+			workers.emplace_back(std::move(task));
+		};
+		std::atomic<int> ready{ 0 };
+		hooks.ready = [&] { ++ready; };
+		hooks.clock = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+		auto pipe = std::make_shared<FramePipe>(std::move(hooks));
+		std::weak_ptr<FramePipe> weak_pipe = pipe;
+		cdp->on_event([weak_pipe](const std::string& method, const Json& params, const std::string&) {
+			if (method == "Page.screencastFrame")
+				if (auto p = weak_pipe.lock()) p->push_frame(params["data"].as_string(), params["sessionId"].as_int());
+		});
+		// (headless Chrome sends the frames of the page in front only)
+		cdp->call("Target.activateTarget", Json::object({ { "targetId", (*target)["targetId"].as_string() } }), error);
+		cdp->send("Page.startScreencast", Json::object({ { "format", "jpeg" }, { "quality", 60 }, { "maxWidth", 600 }, { "maxHeight", 400 }, { "everyNthFrame", 1 } }), {}, session);
+		int shown = 0;
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+		auto restarted = std::chrono::steady_clock::now();
+		while (shown < 15 && std::chrono::steady_clock::now() < until) {
+			// (headless Chrome may not count the page as in front yet: asked again)
+			if (pipe->stats().received == 0 && std::chrono::steady_clock::now() - restarted > std::chrono::milliseconds(1500)) {
+				restarted = std::chrono::steady_clock::now();
+				cdp->send("Page.stopScreencast", Json::object(), {}, session);
+				cdp->send("Target.activateTarget", Json::object({ { "targetId", (*target)["targetId"].as_string() } }));
+				cdp->send("Page.bringToFront", Json::object(), {}, session);
+				cdp->send("Page.startScreencast", Json::object({ { "format", "jpeg" }, { "quality", 60 }, { "maxWidth", 600 }, { "maxHeight", 400 }, { "everyNthFrame", 1 } }), {}, session);
+			}
+			FramePipe::Out out = pipe->take();
+			if (out.frame) ++shown;
+			for (int a : out.acks) cdp->send("Page.screencastFrameAck", Json::object({ { "sessionId", a } }), {}, session);
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+		}
+		CHECK(shown >= 15); // the page moves: frames keep coming while they are acknowledged
+		const FramePipe::Stats st = pipe->stats();
+		if (shown < 15 || st.max_decoding != 1)
+			std::fprintf(stderr, "chrome lifetime round %d: shown %d received %d decoded %d max_decoding %d\n", round, shown, st.received, st.decoded, st.max_decoding);
+		CHECK(st.max_decoding == 1);
+
+		// a few more tabs opened and closed at once (their pages' frames never asked for)
+		for (int i = 0; i < 4; ++i) {
+			const auto t = cdp->call("Target.createTarget", Json::object({ { "url", "about:blank" }, { "background", true } }), error);
+			CHECK(t.has_value());
+			if (t) cdp->send("Target.closeTarget", Json::object({ { "targetId", (*t)["targetId"].as_string() } }));
+		}
+		// a capture under way, its reply holding the client's last share; then everything closed
+		// while frames still stream: the reply runs (with an error), nothing after
+		std::atomic<bool> shot_replied{ false };
+		auto keep = std::make_shared<std::shared_ptr<CdpClient>>(cdp);
+		const int shot = pipe->begin_shot();
+		cdp->send("Page.captureScreenshot", Json::object({ { "format", "png" } }), [keep, weak_pipe, shot, &shot_replied](const Json& r, const std::string&) {
+			if (auto p = weak_pipe.lock()) p->push_shot(r["data"].as_string(), shot);
+			keep->reset();
+			shot_replied = true;
+		}, session);
+		const auto t0 = std::chrono::steady_clock::now();
+		if (round == 1) {
+			// the client let go first: the reply's share is the last one (it ends on whichever thread)
+			cdp.reset();
+		} else {
+			cdp->send("Browser.close");
+			cdp->close();
+		}
+		pipe->close();
+		browser.stop_later();
+		const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		CHECK(took < 0.5); // the caller (the UI thread) never waits for the browser to go
+		CHECK(!browser.running());
+		for (int i = 0; i < 300 && !shot_replied; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		if (round == 1 && !shot_replied) {
+			// the reply never came (the browser ended first): the client is released with the reply
+			keep.reset();
+		}
+		{
+			std::lock_guard lock(workers_mutex);
+			for (auto& w : workers) w.join();
+			workers.clear();
+		}
+		const int before = ready;
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		CHECK(ready == before); // closed: nothing announced
+		cdp.reset();
+		keep.reset();
+		CHECK(ChromeProcess::wait_stopped(8000)); // ended, the whole tree
+	}
+	// a start given up (the editor closing while the browser starts)
+	{
+		ChromeProcess browser;
+		browser.cancel();
+		std::string error;
+		CHECK(browser.start(*chrome, dir / "lifetime-profile", error).empty() && error == "cancelled");
+	}
+}
 
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_browser_tests";
@@ -697,7 +1257,11 @@ int main() {
 	test_links();
 	test_markdown();
 	test_resolver();
+	test_viewport();
+	test_frame_pipe();
+	test_socket_lifetime();
 	if (!std::getenv("EDITOR_NO_BROWSER")) test_end_to_end(dir);
+	if (!std::getenv("EDITOR_NO_BROWSER")) test_chrome_lifetime(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

@@ -4,8 +4,17 @@
 #include "core/files.hpp"
 
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <thread>
+
+#ifndef _WIN32
+#include <csignal>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -101,11 +110,23 @@ std::optional<ChromeInfo> find_chrome(const std::string& configured) {
 	return std::nullopt;
 }
 
-std::vector<std::string> chrome_args(const std::string& executable, const fs::path& profile, int width, int height) {
-	return { executable, "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
+std::string scale_flag(float scale) {
+	char text[32];
+	std::snprintf(text, sizeof text, "%.3f", static_cast<double>(scale));
+	std::string value = text;
+	while (value.ends_with('0')) value.pop_back();
+	if (value.ends_with('.')) value.pop_back();
+	return "--force-device-scale-factor=" + value;
+}
+
+std::vector<std::string> chrome_args(const std::string& executable, const fs::path& profile, int width, int height, float scale) {
+	std::vector<std::string> args = { executable, "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
 		"--user-data-dir=" + files::generic(profile), "--no-first-run", "--no-default-browser-check", "--disable-sync",
 		"--disable-extensions", "--disable-component-update", "--disable-background-timer-throttling", "--mute-audio",
-		"--password-store=basic", "--use-mock-keychain", "--window-size=" + std::to_string(width) + "," + std::to_string(height), "about:blank" };
+		"--password-store=basic", "--use-mock-keychain", "--window-size=" + std::to_string(width) + "," + std::to_string(height) };
+	if (scale > 0) args.push_back(scale_flag(scale));
+	args.push_back("about:blank");
+	return args;
 }
 
 std::string devtools_url_from_output(std::string_view output) {
@@ -132,15 +153,20 @@ std::string devtools_url_from_port_file(std::string_view text) {
 
 ChromeProcess::~ChromeProcess() { stop(); }
 
-std::string ChromeProcess::start(const ChromeInfo& chrome, const fs::path& profile, std::string& error, int timeout_ms) {
+std::string ChromeProcess::start(const ChromeInfo& chrome, const fs::path& profile, std::string& error, float scale, int timeout_ms) {
 	stop();
+	if (cancelled_) {
+		error = "cancelled";
+		return {};
+	}
 	profile_ = profile;
 	std::error_code ec;
 	fs::create_directories(profile, ec);
+	reap_orphan(profile); // left by an editor that crashed: it would hold the profile (and a core)
 	fs::remove(profile / "DevToolsActivePort", ec); // a stale one from a browser that crashed
 	shared_ = std::make_shared<Shared>();
 	auto shared = shared_;
-	process_ = Process::spawn_tree(chrome_args(chrome.path, profile), files::home(),
+	process_ = Process::spawn_tree(chrome_args(chrome.path, profile, 1280, 800, scale), files::home(),
 		[shared](std::string_view chunk) {
 			std::lock_guard lock(shared->mutex);
 			if (shared->output.size() < 64 * 1024) shared->output.append(chunk);
@@ -175,22 +201,115 @@ std::string ChromeProcess::start(const ChromeInfo& chrome, const fs::path& profi
 			error = chrome.name + " did not open DevTools in time";
 			break;
 		}
+		if (cancelled_) {
+			error = "cancelled";
+			break;
+		}
 	}
 	stop();
 	return {};
 }
 
-void ChromeProcess::stop() {
+void ChromeProcess::end_tree(Process& process, Shared& shared, int grace_ms) {
+	auto wait = [&shared](int ms) {
+		std::unique_lock lock(shared.mutex);
+		return shared.cv.wait_for(lock, std::chrono::milliseconds(ms), [&shared] { return shared.exited; });
+	};
+	if (grace_ms > 0 && wait(grace_ms)) return; // it closed by itself (Browser.close)
+	process.terminate();
+	if (wait(1500)) return;
+	process.kill(); // a member of the tree ignored SIGTERM
+	wait(3000);
+}
+
+void ChromeProcess::stop(int grace_ms) {
 	if (!process_) return;
-	process_->terminate();
-	// the process (and the whole tree: the pipe closes with its last member) goes; then joined
-	if (shared_) {
-		std::unique_lock lock(shared_->mutex);
-		shared_->cv.wait_for(lock, std::chrono::seconds(5), [this] { return shared_->exited; });
-	}
+	if (shared_) end_tree(*process_, *shared_, grace_ms);
+	else process_->kill();
+	// (the reader is joined: the pipe closed with the last member of the tree)
 	process_.reset();
+	if (remove_profile) {
+		std::error_code ec;
+		fs::remove_all(profile_, ec);
+	}
+}
+
+namespace {
+struct Reapers {
+	std::mutex mutex;
+	std::condition_variable cv;
+	int running = 0;
+};
+// never destroyed: a reaper may still run while the program's statics go
+Reapers& reapers() {
+	static auto* r = new Reapers;
+	return *r;
+}
+} // namespace
+
+void ChromeProcess::stop_later(int grace_ms) {
+	if (!process_) return;
+	std::shared_ptr<Process> process(std::move(process_));
+	auto shared = shared_ ? shared_ : std::make_shared<Shared>();
+	const fs::path remove = remove_profile ? profile_ : fs::path();
+	{
+		std::lock_guard lock(reapers().mutex);
+		++reapers().running;
+	}
+	std::thread([process = std::move(process), shared, remove, grace_ms]() mutable {
+		end_tree(*process, *shared, grace_ms);
+		process.reset();
+		if (!remove.empty()) {
+			std::error_code ec;
+			fs::remove_all(remove, ec);
+		}
+		std::lock_guard lock(reapers().mutex);
+		--reapers().running;
+		reapers().cv.notify_all();
+	}).detach();
+}
+
+bool ChromeProcess::wait_stopped(int timeout_ms) {
+	std::unique_lock lock(reapers().mutex);
+	return reapers().cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [] { return reapers().running == 0; });
 }
 
 bool ChromeProcess::running() const { return process_ && process_->running(); }
+
+bool ChromeProcess::reap_orphan(const fs::path& profile) {
+#ifdef _WIN32
+	(void)profile; // the job of the editor that started it ended it with that editor (KILL_ON_JOB_CLOSE)
+	return false;
+#else
+	// <profile>/SingletonLock -> "host-pid" (a symbolic link Chrome keeps while it runs)
+	std::error_code ec;
+	const fs::path lock = profile / "SingletonLock";
+	const std::string target = fs::read_symlink(lock, ec).string();
+	if (ec || target.empty()) return false;
+	const size_t dash = target.rfind('-');
+	if (dash == std::string::npos) return false;
+	char host[256] = {};
+	if (gethostname(host, sizeof host - 1) != 0 || target.substr(0, dash) != host) return false;
+	const pid_t pid = static_cast<pid_t>(std::atoi(target.c_str() + dash + 1));
+	if (pid <= 1 || ::kill(pid, 0) != 0) return false;
+	// an editor holds it (another window): its browser, not an orphan
+	pid_t parent = -1;
+#ifdef __APPLE__
+	struct proc_bsdinfo info {};
+	if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) == static_cast<int>(sizeof info)) parent = static_cast<pid_t>(info.pbi_ppid);
+#else
+	std::string stat;
+	if (files::read(fs::path("/proc") / std::to_string(pid) / "stat", stat)) {
+		const size_t close = stat.rfind(')');
+		if (close != std::string::npos) std::sscanf(stat.c_str() + close + 1, " %*c %d", &parent);
+	}
+#endif
+	if (parent != 1) return false;
+	::kill(getpgid(pid) == pid ? -pid : pid, SIGKILL);
+	for (int i = 0; i < 50 && ::kill(pid, 0) == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	fs::remove(lock, ec);
+	return true;
+#endif
+}
 
 } // namespace ed::browser

@@ -1,0 +1,99 @@
+--- a/include/raven/raven_resources.h
++++ b/include/raven/raven_resources.h
+@@ -164,6 +164,12 @@
+ 	RAVEN_API void Rtexture_update(Rid texture, const uint8_t* rgba, int width, int height);
+ 
+ 	/**
++	 * @brief Rtexture_update without the copy: takes `rgba` (pixels from Rimage_decode, or
++	 * allocated by Raven), which Raven frees. A video's or a web page's frames, many a second.
++	 */
++	RAVEN_API void Rtexture_update_owned(Rid texture, uint8_t* rgba, int width, int height);
++
++	/**
+ 	 * @brief Decodes an image file held in memory (PNG, JPEG, BMP, TGA) into
+ 	 * tightly packed RGBA8 pixels, without making a texture: for pictures
+ 	 * that arrive one after the other and go to Rtexture_update. Thread-safe,
+--- a/src/render/texture.c
++++ b/src/render/texture.c
+@@ -445,27 +445,19 @@
+ 	return rvn_texture_create_raw(width, height, R_TEXTURE_RGBA8, R_FILTER_LINEAR, copy);
+ }
+ 
+-void Rtexture_update(Rid id, const uint8_t* rgba, int width, int height) {
+-	rvn_texture_t* texture;
+-	uint8_t* copy;
+-	size_t size;
+-	RVN_API_GUARD_VOID();
+-	texture = rvn_texture_get(id);
++/* `pixels` (rvn_alloc'ed, width x height RGBA) go to the texture: taken, freed by Raven */
++static void rvn_texture_update_with(Rid id, uint8_t* pixels, int width, int height, const char* function) {
++	rvn_texture_t* texture = rvn_texture_get(id);
+ 	if (!texture) {
+-		rvn_error(R_ERROR_INVALID_ID, R_SEVERITY_ERROR, "Rtexture_update: invalid texture");
++		rvn_free(pixels);
++		rvn_error(R_ERROR_INVALID_ID, R_SEVERITY_ERROR, "%s: invalid texture", function);
+ 		return;
+ 	}
+ 	if (texture->external || texture->format != R_TEXTURE_RGBA8) {
+-		rvn_error(R_ERROR_INVALID_OPERATION, R_SEVERITY_ERROR, "Rtexture_update: this texture cannot be updated");
+-		return;
+-	}
+-	if (!rgba || width <= 0 || height <= 0 || width > 16384 || height > 16384) {
+-		rvn_error(R_ERROR_INVALID_VALUE, R_SEVERITY_ERROR, "Rtexture_update: invalid arguments");
++		rvn_free(pixels);
++		rvn_error(R_ERROR_INVALID_OPERATION, R_SEVERITY_ERROR, "%s: this texture cannot be updated", function);
+ 		return;
+ 	}
+-	size = (size_t)width * (size_t)height * 4;
+-	copy = (uint8_t*)rvn_alloc(size);
+-	memcpy(copy, rgba, size);
+ 	texture->density = 1.0f;
+ 	texture->svg_auto = R_FALSE;
+ 	/* the pixels come from the application now: the file is no longer what it shows */
+@@ -475,16 +467,43 @@
+ 	texture->source_data = NULL;
+ 	texture->source_size = 0;
+ 	if (texture->created && texture->width == width && texture->height == height) {
+-		rvn_texture_keep_pixels(texture, width, height, copy);
+-		rvn_renderer_update_texture(id, 0, 0, (uint32_t)width, (uint32_t)height, copy);
++		rvn_texture_keep_pixels(texture, width, height, pixels);
++		rvn_renderer_update_texture(id, 0, 0, (uint32_t)width, (uint32_t)height, pixels);
+ 		rvn_repaint_all_windows();
+ 	} else {
+ 		/* widgets sized after the texture must be measured again */
+-		rvn_texture_upload(texture, width, height, copy);
++		rvn_texture_upload(texture, width, height, pixels);
+ 		rvn_invalidate_all_windows();
+ 	}
+ }
+ 
++void Rtexture_update(Rid id, const uint8_t* rgba, int width, int height) {
++	uint8_t* copy;
++	size_t size;
++	RVN_API_GUARD_VOID();
++	if (!rgba || width <= 0 || height <= 0 || width > 16384 || height > 16384) {
++		rvn_error(R_ERROR_INVALID_VALUE, R_SEVERITY_ERROR, "Rtexture_update: invalid arguments");
++		return;
++	}
++	size = (size_t)width * (size_t)height * 4;
++	copy = (uint8_t*)rvn_alloc(size);
++	memcpy(copy, rgba, size);
++	rvn_texture_update_with(id, copy, width, height, "Rtexture_update");
++}
++
++void Rtexture_update_owned(Rid id, uint8_t* rgba, int width, int height) {
++	if (!g_rvn.initialized || !rvn_api_check(__func__)) {
++		rvn_free(rgba);
++		return;
++	}
++	if (!rgba || width <= 0 || height <= 0 || width > 16384 || height > 16384) {
++		rvn_free(rgba);
++		rvn_error(R_ERROR_INVALID_VALUE, R_SEVERITY_ERROR, "Rtexture_update_owned: invalid arguments");
++		return;
++	}
++	rvn_texture_update_with(id, rgba, width, height, "Rtexture_update_owned");
++}
++
+ int Rtexture_is_ready(Rid id) {
+ 	rvn_texture_t* texture = g_rvn.initialized ? rvn_texture_get(id) : NULL;
+ 	return texture ? rvn_atomic_load(&texture->ready) != 0 : R_FALSE;

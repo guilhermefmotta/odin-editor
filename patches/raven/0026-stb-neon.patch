@@ -1,0 +1,16 @@
+diff --git a/src/render/image_decode.c b/src/render/image_decode.c
+index 3e99336..5800091 100644
+--- a/src/render/image_decode.c
++++ b/src/render/image_decode.c
+@@ -18,6 +18,11 @@
+ #define STBI_REALLOC(ptr, size) rvn_realloc(ptr, size)
+ #define STBI_FREE(ptr) rvn_free(ptr)
+ #define STB_IMAGE_IMPLEMENTATION
++/* the JPEG decoder's SIMD paths (IDCT, color conversion, upsampling): SSE2 is on by itself on x86,
++ * NEON must be asked for (twice as fast: a web page's frames, decoded many times a second) */
++#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(STBI_NEON)
++#define STBI_NEON
++#endif
+ 
+ #if defined(__GNUC__) || defined(__clang__)
+ #pragma GCC diagnostic push

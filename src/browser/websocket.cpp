@@ -277,112 +277,136 @@ uint32_t random_u32() {
 }
 } // namespace
 
-WebSocket::~WebSocket() {
-	on_message = nullptr;
-	on_closed = nullptr;
-	close();
+struct WebSocket::Conn {
+	net::socket_t socket = net::invalid_socket();
+	std::mutex send_mutex;
+	std::atomic<bool> open{ false }, closing{ false }, quiet{ false };
+	std::function<void(std::string)> on_message;
+	std::function<void()> on_closed;
+	~Conn() { net::close_socket(socket); } // the last one to let go (the reader, or the owner after it)
+	bool send_frame(Opcode opcode, std::string_view payload) {
+		const std::string frame = encode_frame(opcode, payload, true, random_u32());
+		std::lock_guard lock(send_mutex);
+		if (socket == net::invalid_socket()) return false;
+		return net::send_all(socket, frame);
+	}
+};
+
+WebSocket::~WebSocket() { close(); }
+
+bool WebSocket::is_open() const {
+	std::lock_guard lock(mutex_);
+	return conn_ && conn_->open && !conn_->closing;
 }
 
 bool WebSocket::connect(const std::string& url, std::string& error) {
+	close();
 	const auto parsed = parse_url(url);
 	if (!parsed) {
 		error = "not a ws:// URL: " + url;
 		return false;
 	}
-	socket_ = net::connect_tcp(parsed->host, parsed->port, error);
-	if (socket_ == net::invalid_socket()) return false;
+	auto conn = std::make_shared<Conn>();
+	conn->socket = net::connect_tcp(parsed->host, parsed->port, error);
+	if (conn->socket == net::invalid_socket()) return false;
 	{
 		int one = 1;
-		::setsockopt(socket_, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
+		::setsockopt(conn->socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof(one));
 	}
 	std::string raw_key(16, '\0');
 	for (char& c : raw_key) c = static_cast<char>(random_u32() & 0xFF);
 	const std::string key = claude::base64(raw_key);
-	if (!net::send_all(socket_, handshake_request(*parsed, key))) {
+	if (!net::send_all(conn->socket, handshake_request(*parsed, key))) {
 		error = "cannot send the handshake";
-		net::close_socket(socket_);
-		socket_ = net::invalid_socket();
 		return false;
 	}
 	std::string head;
 	char buffer[4096];
 	size_t end = std::string::npos;
 	while ((end = head.find("\r\n\r\n")) == std::string::npos) {
-		const long n = net::recv_some(socket_, buffer, sizeof(buffer));
+		const long n = net::recv_some(conn->socket, buffer, sizeof(buffer));
 		if (n <= 0 || head.size() > 64 * 1024) {
 			error = "the server closed during the handshake";
-			net::close_socket(socket_);
-			socket_ = net::invalid_socket();
 			return false;
 		}
 		head.append(buffer, static_cast<size_t>(n));
 	}
-	if (!check_handshake(std::string_view(head).substr(0, end + 2), key, error)) {
-		net::close_socket(socket_);
-		socket_ = net::invalid_socket();
-		return false;
-	}
-	open_ = true;
-	closing_ = false;
-	reader_ = std::thread([this, leftover = head.substr(end + 4)]() mutable { read_loop(std::move(leftover)); });
+	if (!check_handshake(std::string_view(head).substr(0, end + 2), key, error)) return false;
+	conn->on_message = on_message;
+	conn->on_closed = on_closed;
+	conn->open = true;
+	std::lock_guard lock(mutex_);
+	conn_ = conn;
+	reader_ = std::thread([conn, leftover = head.substr(end + 4)]() mutable { read_loop(conn, std::move(leftover)); });
 	return true;
 }
 
-void WebSocket::read_loop(std::string leftover) {
+void WebSocket::read_loop(const std::shared_ptr<Conn>& conn, std::string leftover) {
 	FrameParser parser;
 	parser.feed(leftover);
 	std::string buffer(256 * 1024, '\0');
 	bool done = false;
-	while (!done) {
+	while (!done && !conn->quiet) {
 		FrameParser::Message message;
-		while (parser.next(message)) {
+		while (!conn->quiet && parser.next(message)) {
 			switch (message.opcode) {
 			case Opcode::Text:
 			case Opcode::Binary:
-				if (on_message) on_message(std::move(message.payload));
+				if (conn->on_message) conn->on_message(std::move(message.payload));
 				break;
-			case Opcode::Ping: send_frame(Opcode::Pong, message.payload); break;
+			case Opcode::Ping: conn->send_frame(Opcode::Pong, message.payload); break;
 			case Opcode::Close:
-				if (!closing_) send_frame(Opcode::Close, message.payload.substr(0, 2));
+				if (!conn->closing) conn->send_frame(Opcode::Close, message.payload.substr(0, 2));
 				done = true;
 				break;
 			default: break;
 			}
 			if (done) break;
 		}
-		if (done || parser.failed()) break;
-		const long n = net::recv_some(socket_, buffer.data(), buffer.size());
+		if (done || parser.failed() || conn->quiet) break;
+		const long n = net::recv_some(conn->socket, buffer.data(), buffer.size());
 		if (n <= 0) break;
 		parser.feed(std::string_view(buffer.data(), static_cast<size_t>(n)));
 	}
-	open_ = false;
-	if (on_closed) on_closed();
-}
-
-bool WebSocket::send_frame(Opcode opcode, std::string_view payload) {
-	const std::string frame = encode_frame(opcode, payload, true, random_u32());
-	std::lock_guard lock(send_mutex_);
-	if (socket_ == net::invalid_socket()) return false;
-	return net::send_all(socket_, frame);
+	conn->open = false;
+	if (!conn->quiet && conn->on_closed) conn->on_closed();
+	// the callbacks (and what they hold) go with the last share of the connection
 }
 
 bool WebSocket::send_text(std::string_view text) {
-	if (!open_) return false;
-	return send_frame(Opcode::Text, text);
+	std::shared_ptr<Conn> conn;
+	{
+		std::lock_guard lock(mutex_);
+		conn = conn_;
+	}
+	if (!conn || !conn->open || conn->closing) return false;
+	return conn->send_frame(Opcode::Text, text);
+}
+
+void WebSocket::silence() {
+	std::lock_guard lock(mutex_);
+	if (conn_) conn_->quiet = true;
 }
 
 void WebSocket::close() {
-	if (socket_ == net::invalid_socket()) return;
-	if (open_ && !closing_.exchange(true)) send_frame(Opcode::Close, std::string("\x03\xE8", 2)); // 1000: normal
-	net::shutdown_both(socket_);
-	if (reader_.joinable()) {
-		if (reader_.get_id() == std::this_thread::get_id()) reader_.detach();
-		else reader_.join();
+	std::shared_ptr<Conn> conn;
+	std::thread reader;
+	{
+		std::lock_guard lock(mutex_);
+		conn = std::move(conn_);
+		conn_.reset();
+		reader = std::move(reader_);
 	}
-	std::lock_guard lock(send_mutex_);
-	net::close_socket(socket_);
-	socket_ = net::invalid_socket();
-	open_ = false;
+	if (conn) {
+		if (conn->open && !conn->closing.exchange(true)) conn->send_frame(Opcode::Close, std::string("\x03\xE8", 2)); // 1000: normal
+		conn->closing = true;
+		// wakes the reader's recv (WinSock as well); the socket is closed once the reader let go of it
+		net::shutdown_both(conn->socket);
+	}
+	if (reader.joinable()) {
+		if (reader.get_id() == std::this_thread::get_id()) reader.detach(); // its loop ends after this callback
+		else reader.join();
+	}
 }
 
 } // namespace ed::ws
