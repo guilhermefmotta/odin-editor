@@ -110,6 +110,7 @@ struct TurnStats {
 	int turns = 0;
 	double seconds = 0.0, cost_usd = 0.0;
 	int64_t input_tokens = 0, output_tokens = 0;
+	std::string stop_reason; // "end_turn", "max_tokens", "refusal", "cancelled" (ACP's stopReason; Claude's stop_reason)
 };
 
 class Conversation {
@@ -134,6 +135,8 @@ public:
 	// a "result" arrived since the last call (the turn is over)
 	bool take_turn_finished();
 	void add_report(const std::string& tool_use_id, std::string text, bool failed);
+	// a delegated teammate's report (flow/): its speaker and the task line given, not read from the call
+	void add_report(const std::string& tool_use_id, std::string text, bool failed, const std::string& agent, const std::string& task);
 	// the approval block of a control request, -1 when none
 	int approval_index(std::string_view request_id) const;
 	// approvals still waiting for the user (any agent's)

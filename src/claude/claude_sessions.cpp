@@ -2287,7 +2287,10 @@ std::string ClaudeSessions::start_background(const fs::path& cwd, const std::str
 	fresh.prompt = prompt.substr(0, 2000);
 	claude::refresh_title(fresh);
 	fresh.mode = how.mode.empty() || how.mode == "bypassPermissions" ? std::string("default") : how.mode;
-	if (const std::string& id = engine::Registry::get().engine(engine_for(how.agent, {})).id(); id != "claude") fresh.engine = id;
+	if (const std::string& id = engine::Registry::get().engine(engine_for(how.agent, how.engine)).id(); id != "claude") fresh.engine = id;
+	if (!how.model.empty()) fresh.model = how.model;
+	else if (const engine::EngineProfile* p = engine::Registry::get().engine(fresh.engine.empty() ? std::string("claude") : fresh.engine).profile_of(); p && !p->model.empty())
+		fresh.model = p->model;
 	records_.insert(records_.begin(), std::move(fresh));
 	const std::string key = records_.front().key;
 	quiet_.insert(key);

@@ -104,6 +104,8 @@ struct Config {
 	std::string team_orchestrator = "auto";
 	// [team] review_model: the model that reviews the user's setup once (a cheap one)
 	std::string team_review_model = "haiku";
+	// [flows] max_parallel: delegated teammates / flow steps running at once (docs/flows.md); more wait in a queue
+	int flows_max_parallel = 3;
 	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;

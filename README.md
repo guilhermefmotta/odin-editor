@@ -153,6 +153,14 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Agents Board** (`Mod+Alt+B`, ▦ in the toolbar): every agent at work across workspaces and
   engines (subagents, background commands, routine runs, remote sessions) and a reviewable history
   of every task done, with its files, commits, builds, MRs, tokens and outcome; CSV / Markdown export.
+- **Multi-engine orchestration** ([docs/flows.md](docs/flows.md)): Maestro hands work to a teammate
+  on another engine or model with the `delegate` MCP tool (a code reviewer on Codex with model
+  `astra`, say): it runs as its own session there, speaks in your chat as its own bubble with an
+  engine badge and returns its report. Declarative flows in `.odin/flows/*.yml` (steps, `after:`,
+  review loops on the STATUS line, parallel fan-outs in git worktrees merged by you or a judge,
+  approval gates, budgets) run from *Flows: Run…*, `/flow <name> <task>` or Maestro; every
+  delegation, step and agent is a live graph in the Agents Board's **Flow** tab.
+
 - **Background agents** (`⚙ N agents working` in the status bar, `Mod+Alt+G`): every agent working
   out of sight (subagents and teammates, sessions not in front, routines, usage-limit pauses) as a
   card with its face, task, state and current step, live; unfolded, its steps, files, latest message

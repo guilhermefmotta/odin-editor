@@ -1,0 +1,32 @@
+// Git worktrees for the branches of a fan-out: each branch works in a worktree of its own made from
+// the user's CURRENT state (`git stash create` captures their uncommitted tracked changes as a commit
+// without touching their tree, index or stash list), so branches never step on each other nor on
+// the user's checkout. The chosen branch's diff (against that base) is applied to the user's folder
+// with `git apply` (all or nothing: it refuses rather than overwrite). Blocking (runs git): call off
+// the UI thread. Only worktrees under `root_dir` are ever removed.
+#pragma once
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace ed::flow {
+
+namespace fs = std::filesystem;
+
+struct WorktreeResult {
+	std::string path;  // the folder to work in (the worktree, or its subfolder matching `cwd`)
+	std::string top;   // the worktree's top
+	std::string base;  // the commit it starts from
+	std::string error;
+};
+// a worktree of the repository `cwd` is in, at <root_dir>/<name>
+WorktreeResult make_worktree(const fs::path& cwd, const fs::path& root_dir, const std::string& name);
+// what changed in the worktree since `base` (untracked files included), as a binary patch; files relative to its top
+bool diff_worktree(const fs::path& path, const std::string& base, std::string& patch, std::vector<std::string>& files, std::string& error);
+// `patch` applied to the repository `cwd` is in (checked first; nothing changes when it does not apply)
+bool apply_patch(const fs::path& cwd, const std::string& patch, std::string& error);
+// removes a worktree made here (under root_dir) and prunes it; false (and nothing done) for any other folder
+bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir);
+
+} // namespace ed::flow

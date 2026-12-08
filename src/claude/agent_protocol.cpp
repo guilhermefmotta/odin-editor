@@ -220,6 +220,16 @@ void Conversation::add_notice(std::string text, bool error) {
 
 // A teammate's report as a bubble of its own: the agent of the Agent call `tool_use_id`, its
 // text (a later, longer one replaces a summary given first), failed or not.
+void Conversation::add_report(const std::string& tool_use_id, std::string text, bool failed, const std::string& agent, const std::string& task) {
+	add_report(tool_use_id, std::move(text), failed);
+	for (Block& b : blocks_) {
+		if (b.kind != Block::Kind::Text || b.tool_id != "report-" + tool_use_id) continue;
+		if (!agent.empty()) b.agent = agent;
+		if (!task.empty()) b.agent_task = task;
+		++b.revision;
+	}
+}
+
 void Conversation::add_report(const std::string& tool_use_id, std::string text, bool failed) {
 	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
 	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(0, 1);
@@ -611,6 +621,7 @@ void Conversation::apply_result(const Json& line) {
 	s.input_tokens = static_cast<int64_t>(usage["input_tokens"].as_number() + usage["cache_read_input_tokens"].as_number() +
 		usage["cache_creation_input_tokens"].as_number());
 	s.output_tokens = static_cast<int64_t>(usage["output_tokens"].as_number());
+	s.stop_reason = line["stop_reason"].as_string();
 	last_turn_ = s;
 	turn_finished_ = true;
 	// tools still "running" when the turn ended (interrupted): stopped

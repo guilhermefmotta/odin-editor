@@ -1,4 +1,5 @@
 #include "board/background.hpp"
+#include "engine/engine.hpp"
 #include "core/brand.hpp"
 
 #include "app/editor_app.hpp"
@@ -198,7 +199,10 @@ void Background::collect() {
 			info.project = fs::path(at->path).filename().string();
 		} else {
 			info.project = s.cwd().filename().string();
-			if (!s.engine_id().empty() && s.engine_id() != "claude") info.badge = s.engine_id();
+			// its engine and model: another engine's, or a delegated session's (flow/): "Codex · astra"
+			const bool other = !s.engine_id().empty() && s.engine_id() != "claude";
+			if (other || (sessions.is_background(v->key()) && !s.model().empty()))
+				info.badge = engine::Registry::get().short_name(other ? s.engine_id() : std::string("claude")) + (s.model().empty() ? "" : " \xC2\xB7 " + s.model());
 		}
 		const team::Teammate& face = app_.team().who(s.agent());
 		info.who = s.agent().empty() ? std::string("Claude") : face.name;

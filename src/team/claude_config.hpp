@@ -49,5 +49,8 @@ Look assign_look(std::string_view id, const std::vector<Look>& taken);
 // Bounded: long descriptions are cut, very long lists end with "and N more".
 std::string maestro_section(const std::vector<Teammate>& roster, const std::vector<Skill>& skills,
 	const std::vector<std::string>& mcp_servers, std::string_view prefix = {});
+// how Maestro delegates across engines (the `delegate` / `run_flow` tools of the editor), with the
+// teammates that run on another engine; part of maestro_section
+std::string delegation_section(const std::vector<Teammate>& roster, std::string_view prefix = {});
 
 } // namespace ed::team

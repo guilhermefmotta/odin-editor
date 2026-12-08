@@ -1,4 +1,5 @@
 #include "board/board.hpp"
+#include "flow/flow_center.hpp"
 
 #include "app/editor_app.hpp"
 #include "board/board_index.hpp"
@@ -39,7 +40,7 @@ int64_t now_seconds() {
 }
 
 // the buttons of the sheet, by name (their user handle: the index)
-const char* const kButtons[] = { "board.view.board", "board.view.timeline", "board.f.range", "board.f.project", "board.f.agent", "board.f.engine",
+const char* const kButtons[] = { "board.view.board", "board.view.timeline", "board.view.flow", "board.f.range", "board.f.project", "board.f.agent", "board.f.engine",
 	"board.f.outcome", "board.csv", "board.d.tab.summary", "board.d.tab.files", "board.d.tab.steps", "board.d.copy", "board.d.rerun",
 	"board.d.continue", "board.d.open" };
 
@@ -301,6 +302,7 @@ void Board::on_button(Rid button, void* user_data) {
 		const Task* t = self->task(self->selected_);
 		if (name == "board.view.board") self->set_view(View::Board);
 		else if (name == "board.view.timeline") self->set_view(View::Timeline);
+		else if (name == "board.view.flow") self->show_flow();
 		else if (name == "board.f.range") self->open_filter_menu(0);
 		else if (name == "board.f.project") self->open_filter_menu(1);
 		else if (name == "board.f.agent") self->open_filter_menu(2);
@@ -856,12 +858,29 @@ void Board::select(const std::string& id, int list) {
 	show_selected();
 }
 
+void Board::close() {
+	if (modal_) modal_->close();
+}
+
+void Board::show_flow() {
+	if (!is_open()) open();
+	if (view_ != View::Flow) {
+		set_view(View::Flow);
+		app_.flows().show_session({});
+	}
+}
+
 void Board::set_view(View view) {
 	view_ = view;
 	set_class(w("board.view.board"), "active", view == View::Board);
 	set_class(w("board.view.timeline"), "active", view == View::Timeline);
 	set_visible(w("board.columns"), view == View::Board);
 	set_visible(w("board.timeline"), view == View::Timeline);
+	set_class(w("board.view.flow"), "active", view == View::Flow);
+	set_visible(w("board.flow"), view == View::Flow);
+	set_visible(w("board.detail"), view != View::Flow);
+	set_visible(w("board.detail.sep"), view != View::Flow);
+	if (view == View::Flow) app_.flows().build_view(w("board.flow"));
 	if (view == View::Timeline) {
 		timeline_->select_key(selected_);
 		timeline_->focus();
@@ -1386,6 +1405,7 @@ void Board::test(const std::string& what) {
 	if (!is_open()) open();
 	if (what == "view:timeline") set_view(View::Timeline);
 	else if (what == "view:board") set_view(View::Board);
+	else if (what == "view:flow") show_flow();
 	else if (what.starts_with("range:")) {
 		const std::string r = what.substr(6);
 		range_ = r == "today" ? 0 : r == "week" ? 1 : r == "month" ? 2 : 3;

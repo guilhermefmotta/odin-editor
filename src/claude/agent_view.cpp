@@ -1,4 +1,5 @@
 #include "claude/agent_view.hpp"
+#include "flow/flow_center.hpp"
 #include "core/modal_panel.hpp"
 #include "workspace/file_kind_ui.hpp"
 #include "features/find_widget.hpp"
@@ -55,7 +56,7 @@ constexpr const char* kNudge = "The editor saw no activity from you for a while 
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff,
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kFlow, kDiagnose, kAiGroupToggle, kAiGroupDiff,
 	kBadge, kSidePin, kSideClose, kEngine };
 
 // the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
@@ -575,6 +576,7 @@ void AgentView::build() {
 	bind("agent.mention", kMention);
 	bind("agent.builds", kBuilds);
 	bind("agent.clips", kClips);
+	bind("agent.flow", kFlow);
 	clips_button_ = find_widget(root_, "agent.clips");
 	builds_button_ = find_widget(root_, "agent.builds");
 	bind("agent.engine", kEngine);
@@ -1253,6 +1255,7 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kClips:
 		if (self->host_.show_clips) self->host_.show_clips(self->key_);
 		break;
+	case kFlow: self->app_.flows().open(self->key_); break;
 	case kEngine: self->choose_engine(); break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;
@@ -4284,6 +4287,15 @@ void AgentView::edit_resume_message() {
 	std::string text = trim(*edited);
 	pause_->custom = text.empty() ? std::string() : text;
 	app_.status(text.empty() ? "Resume message: the default one." : "Resume message changed for this session.");
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+void AgentView::set_flow_button(bool on) {
+	if (root_ == R_INVALID_ID) return;
+	set_visible(find_widget(root_, "agent.flow"), on);
 }
 
 } // namespace ed::claude

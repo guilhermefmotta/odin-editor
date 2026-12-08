@@ -1,0 +1,113 @@
+// Multi-engine orchestration in the editor (docs/flows.md): the orchestrator (flow/orchestrator)
+// with a host that runs REAL sessions — each delegated teammate / flow step is a background session
+// (claude/claude_sessions' start_background) on its own engine and model, so it gets the approval
+// cards, the approval rules, the inbox, usage-limit auto-resume and stall detection like any session
+// — and the UI around it: the MCP tools' handlers (delegate, delegation_*, run_flow), the delegated
+// teammate's bubble in the caller's chat, the Flow tab of the Agents Board (flow/flow_view), the
+// fan-out comparison sheet, "Flows: Run…", "/flow <name> <task>".
+#pragma once
+
+#include "app/module.hpp"
+#include "core/ipc.hpp"
+#include "core/raven.hpp"
+#include "flow/flow_view.hpp"
+#include "flow/orchestrator.hpp"
+
+#include <Raven.h>
+
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace ed {
+
+class ModalPanel;
+namespace claude {
+class Conversation;
+class ChatView;
+} // namespace claude
+
+class FlowCenter : public Module {
+public:
+	explicit FlowCenter(EditorApp& app);
+	~FlowCenter() override;
+	void init() override;
+	void shutdown() override;
+
+	// the MCP tools (src/app/editor_bridge): true when `method` is one of them (answered through reply)
+	bool dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply);
+
+	// the Flow tab of the Agents Board: built into `parent` once
+	void build_view(Rid parent);
+	// the Flow tab shows this session's graph ("" the session in front)
+	void show_session(const std::string& key);
+	// "Open flow" (a session's header): the Board on its Flow tab
+	void open(const std::string& key);
+	bool has_graph(const std::string& key);
+	// "Flows: Run…" (a picker of the flows, then the task); `preset`: "<flow> <task>" (the chat's /flow)
+	void run_from_palette();
+	// /flow <name> <task> typed in a session's composer: true when it ran (or said why not)
+	bool run_from_chat(const std::string& session, const std::string& args);
+	// every flow: the project's (.odin/flows), the user's (<config>/flows), the templates
+	std::vector<flow::Loaded> flows();
+	flow::Orchestrator& orchestrator() { return *orch_; }
+	// tests / screenshots: "demo" (a 5-node flow with a loop and a fan-out in the Flow tab), "select:<id>", "dump"
+	void test(const std::string& what);
+	// the engine's models (as its sessions listed them, cached in <config>/models.json; `refresh`: asked again)
+	std::vector<flow::ModelOption> models_of(const std::string& engine, bool refresh = false);
+
+private:
+	class AppHost;
+	friend class AppHost;
+	struct Running; // a launched node and its session
+
+	void graph_changed(const std::string& session);
+	void refresh_view();
+	void show_node(const std::string& id);
+	void node_action(const std::string& action);
+	void tick();
+	void watch_activity();
+	void mirror(const std::string& id, const std::string& what, const std::string& text);
+	void open_choice(const flow::Choice& choice, std::function<void(int)> pick);
+	void ask_task(const flow::FlowSpec& spec);
+	std::string start_flow(const flow::FlowSpec& spec, const std::string& input, const std::string& session, std::string& error);
+	std::string session_for_flow();
+	void session_menu();
+
+	std::unique_ptr<AppHost> host_;
+	std::unique_ptr<flow::Orchestrator> orch_;
+	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+	// the Flow tab
+	Rid root_ = R_INVALID_ID, summary_label_ = R_INVALID_ID, session_btn_ = R_INVALID_ID;
+	Rid detail_title_ = R_INVALID_ID, detail_face_ = R_INVALID_ID, menu_ = R_INVALID_ID;
+	std::vector<Rid> detail_buttons_;
+	std::unique_ptr<FlowGraphView> view_;
+	std::unique_ptr<claude::Conversation> detail_conv_;
+	std::unique_ptr<claude::ChatView> detail_;
+	std::string shown_session_, shown_node_;
+	uint64_t shown_revision_ = UINT64_MAX;
+	uint32_t revision_ = 0;
+	Timer tick_timer_, refresh_timer_, activity_timer_;
+	std::vector<std::function<void()>> menu_actions_;
+	// the fan-out comparison sheet
+	std::unique_ptr<ModalPanel> choice_modal_;
+	std::vector<std::unique_ptr<claude::Conversation>> choice_convs_;
+	std::vector<std::unique_ptr<claude::ChatView>> choice_views_;
+	std::function<void(int)> choice_pick_;
+	// what the activity of each session showed last (its side tasks, for the graph)
+	std::map<std::string, std::map<std::string, int>> seen_tasks_;
+	// a long wait of the MCP server (delegation_wait / flow_wait) answered when it ends or times out
+	struct Waiter {
+		std::string id;
+		bool flow = false;
+		ipc::Server::Reply reply;
+		std::unique_ptr<Timer> timer;
+	};
+	std::vector<std::shared_ptr<Waiter>> waiters_;
+	std::map<std::string, std::vector<flow::ModelOption>> models_;
+	bool models_loaded_ = false;
+};
+
+} // namespace ed

@@ -18,6 +18,13 @@ AgentSession::Approver& approver() {
 }
 } // namespace
 
+AgentSession::ModelsObserver& AgentSession::models_observer() {
+	static ModelsObserver observer;
+	return observer;
+}
+
+void AgentSession::set_models_observer(ModelsObserver observer) { models_observer() = std::move(observer); }
+
 void AgentSession::set_approver(Approver a) { approver() = std::move(a); }
 
 AgentSession::AgentSession(std::string key, fs::path cwd, std::string engine)
@@ -168,6 +175,7 @@ void AgentSession::handle(const engine::Event& event) {
 	if (event.kind == Kind::Ready) {
 		models_.clear();
 		for (const auto& m : event.models) models_.push_back({ m.value, m.label, m.resolved });
+		if (models_observer() && !models_.empty()) models_observer()(engine_id_.empty() ? std::string("claude") : engine_id_, models_);
 		if (mode_.empty()) mode_ = event.permission_mode;
 		if (state_ == State::Starting) set_state(State::Idle);
 		if (on_state) on_state();

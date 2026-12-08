@@ -101,6 +101,9 @@ public:
 	};
 	using Approver = std::function<std::optional<AutoAnswer>(const AgentSession& session, const Block& block)>;
 	static void set_approver(Approver approver);
+	// every session's models when its engine lists them (the model pickers' cache: flow/flow_center)
+	using ModelsObserver = std::function<void(const std::string& engine, const std::vector<ModelChoice>& models)>;
+	static void set_models_observer(ModelsObserver observer);
 
 	// UI thread: blocks changed (repaint), the state changed, a turn ended,
 	// a tool wrote files, an approval is waiting
@@ -145,6 +148,7 @@ public:
 	std::function<void()> on_commands;
 
 private:
+	static ModelsObserver& models_observer();
 	void on_events(std::vector<engine::Event> events);
 	void handle(const engine::Event& event);
 	void set_state(State state);

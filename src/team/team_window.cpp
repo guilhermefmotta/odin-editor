@@ -1,6 +1,7 @@
 #include "team/team_window.hpp"
 
 #include "engine/engine.hpp"
+#include "flow/flow_center.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_view.hpp"
@@ -31,6 +32,8 @@ enum Action {
 	kRemove,
 	kTone,
 	kModel,
+	kModelPick,
+	kModelRefresh,
 	kEngine,
 	kScope,
 	kMascot,
@@ -317,12 +320,28 @@ void TeamWindow::on_click(Rid, void* user_data) {
 			break;
 		case kModel:
 			self->editing_.model = value;
+			if (self->f_model_ != R_INVALID_ID) Rtext_input_set_text(self->f_model_, value.c_str());
 			self->update_preview();
 			break;
-		case kEngine:
+		case kModelPick: self->pick_model(); break;
+		case kModelRefresh: {
+			const std::string engine = self->editing_.engine.empty() ? std::string("claude") : self->editing_.engine;
+			self->app_.flows().models_of(engine, true);
+			self->app_.status("Team: asking {} for its models (Models \xE2\x96\xBE lists them once it answers).", engine::Registry::get().short_name(engine));
+			break;
+		}
+		case kEngine: {
+			// another engine: a model of the old one's list is not one of its own
+			const std::string old_engine = self->editing_.engine.empty() ? std::string("claude") : self->editing_.engine;
 			self->editing_.engine = value;
+			const team::Teammate now = self->read_form();
+			const auto old_models = self->app_.flows().models_of(old_engine);
+			for (const auto& m : old_models) {
+				if (!now.model.empty() && (m.value == now.model || m.label == now.model) && self->f_model_ != R_INVALID_ID) Rtext_input_set_text(self->f_model_, "");
+			}
 			self->update_preview();
 			break;
+		}
 		case kScope:
 			self->editing_.scope = value == "project" ? team::Scope::Project : team::Scope::Personal;
 			self->update_preview();
@@ -378,9 +397,11 @@ void TeamWindow::build_form() {
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Color</Label><TextInput Name="f.color" Width="110" Placeholder="#a78bfa"/><Label Class="dim" Slot.VAlign="Center">any color: a swatch above or a #hex</Label></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tone</Label>
 					<Button Name="tone.serious" Style="Flat">serious</Button><Button Name="tone.normal" Style="Flat">normal</Button><Button Name="tone.animated" Style="Flat">animated</Button></HBox>
-				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
-					<Button Name="model." Style="Flat">default</Button><Button Name="model.haiku" Style="Flat">haiku</Button><Button Name="model.sonnet" Style="Flat">sonnet</Button><Button Name="model.opus" Style="Flat">opus</Button></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Engine</Label>{}</HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
+					<TextInput Name="f.model" Width="220" Placeholder="the engine's default"/>
+					<Button Name="f.model.pick" Style="Flat" Tooltip="The models this engine lists (read from its sessions)">Models ▾</Button>
+					<Button Name="f.model.refresh" Style="Flat" Tooltip="Ask the engine for its models again">↻</Button></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Kept</Label>
 					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in the editor's settings">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project (.claude/agents): the whole team shares it">project</Button></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
@@ -437,7 +458,10 @@ void TeamWindow::build_form() {
 			if (const auto c = team::parse_hex(kSwatches[i])) Rlabel_set_color(dot, c->r, c->g, c->b, 1.0f);
 	}
 	for (const char* tone : { "serious", "normal", "animated" }) bind(std::string("tone.") + tone, kTone, tone, &f_tone_btns_);
-	for (const char* model : { "", "haiku", "sonnet", "opus" }) bind(std::string("model.") + model, kModel, model, &f_model_btns_);
+	bind("f.model.pick", kModelPick, {}, nullptr);
+	bind("f.model.refresh", kModelRefresh, {}, nullptr);
+	f_model_ = Rwidget_find(form_, "f.model");
+	if (f_model_ != R_INVALID_ID) Rtext_input_set_changed_callback(f_model_, &TeamWindow::on_text, this);
 	bind("engine.", kEngine, "", &f_engine_btns_);
 	for (const auto& e : engine::Registry::get().all()) bind("engine." + e->id(), kEngine, e->id(), &f_engine_btns_);
 	for (const char* scope : { "personal", "project" }) bind(std::string("scope.") + scope, kScope, scope, &f_scope_btns_);
@@ -492,6 +516,7 @@ void TeamWindow::fill_form(const team::Teammate& t) {
 	Rtext_input_set_text(f_role_, t.role.c_str());
 	Rtext_input_set_text(f_description_, t.description.c_str());
 	Rtext_input_set_text(f_color_, t.color.c_str());
+	if (f_model_ != R_INVALID_ID) Rtext_input_set_text(f_model_, t.model.c_str());
 	Rtext_editor_set_text(f_instructions_, t.instructions.c_str());
 	Rcheckbox_set_checked(f_all_tools_, t.tools.empty() ? R_TRUE : R_FALSE);
 	for (auto& [name, box] : f_tools_)
@@ -508,6 +533,7 @@ team::Teammate TeamWindow::read_form() const {
 	t.name = text(f_name_);
 	t.role = text(f_role_);
 	t.description = text(f_description_);
+	if (f_model_ != R_INVALID_ID) t.model = text(f_model_);
 	const std::string color = text(f_color_);
 	if (team::parse_hex(color)) t.color = color;
 	const char* body = Rtext_editor_get_text(f_instructions_);
@@ -533,7 +559,6 @@ void TeamWindow::update_preview() {
 		for (const auto& [value, button] : group) set_class(button, "active", value == on);
 	};
 	mark(f_tone_btns_, std::string(team::tone_key(t.tone)));
-	mark(f_model_btns_, t.model);
 	mark(f_engine_btns_, t.engine);
 	mark(f_scope_btns_, t.scope == team::Scope::Project ? "project" : "personal");
 	mark(f_mascot_btns_, t.mascot);
@@ -718,4 +743,42 @@ namespace ed {
 namespace {
 void app_toast_error(EditorApp& app, const std::string& text) { app.toast().show(Toast::Kind::Error, text); }
 } // namespace
+} // namespace ed
+
+namespace ed {
+
+// the models of the engine picked above (as its sessions listed them; ↻ asks it again)
+void TeamWindow::pick_model() {
+	const std::string engine = editing_.engine.empty() ? std::string("claude") : editing_.engine;
+	const auto models = app_.flows().models_of(engine);
+	if (model_menu_ != R_INVALID_ID && Rwidget_is_valid(model_menu_)) Rwidget_destroy(model_menu_);
+	model_menu_ = Rwidget_create(R_WIDGET_MENU);
+	model_values_.clear();
+	auto add = [&](const std::string& label, const std::string& value) {
+		const Rid item = Rmenu_add_item(model_menu_, label.c_str());
+		model_values_.push_back(value);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(model_values_.size())));
+		Rmenu_item_set_clicked_callback(item, [](Rid it, void* ud) {
+			auto* self = static_cast<TeamWindow*>(ud);
+			const size_t i = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(it));
+			if (i == 0 || i > self->model_values_.size()) return;
+			const std::string v = self->model_values_[i - 1];
+			post_ui([self, v] {
+				self->editing_.model = v;
+				if (self->f_model_ != R_INVALID_ID) Rtext_input_set_text(self->f_model_, v.c_str());
+				self->update_preview();
+			});
+		}, this);
+	};
+	add(std::format("{}'s default", engine::Registry::get().short_name(engine)), "");
+	if (models.empty()) {
+		const Rid none = Rmenu_add_item(model_menu_, "(no list yet: \xE2\x86\xBB asks the engine, or type the model's id)");
+		Rwidget_set_enabled(none, R_FALSE);
+	}
+	for (const auto& m : models) add(m.label.empty() || m.label == m.value ? m.value : std::format("{}  \xE2\x80\x94 {}", m.value, m.label), m.value);
+	float x = 0, y = 0, w = 0, h = 0;
+	if (const Rid b = Rwidget_find(form_, "f.model.pick"); b != R_INVALID_ID) Rwidget_get_rect(b, &x, &y, &w, &h);
+	Rmenu_open(model_menu_, app_.window(), x, y + h + 4.0f);
+}
+
 } // namespace ed

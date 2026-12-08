@@ -47,6 +47,9 @@ public:
 
 	void open();
 	bool is_open() const;
+	void close();
+	// the Flow tab (a session's execution graph: flow/flow_center)
+	void show_flow();
 	// tests / screenshots: "view:timeline", "range:all", "select:<n>", "tab:files", "csv:<path>", "dump"
 	void test(const std::string& what);
 
@@ -70,7 +73,7 @@ public:
 	};
 
 private:
-	enum class View : uint8_t { Board, Timeline };
+	enum class View : uint8_t { Board, Timeline, Flow };
 	enum class Tab : uint8_t { Summary, Files, Steps };
 	bool build();
 	void schedule_live();
