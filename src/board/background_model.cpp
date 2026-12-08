@@ -20,6 +20,7 @@ const char* kind_icon(BgItem::Kind k) {
 	case BgItem::Kind::Routine: return "\xE2\x9A\x99";      // ⚙
 	case BgItem::Kind::Pause: return "\xE2\x8F\xB8";        // ⏸
 	case BgItem::Kind::Cloud: return "\xE2\x98\x81";        // ☁
+	case BgItem::Kind::Session: return "\xE2\x9C\xA6";      // ✦
 	}
 	return "\xC2\xB7";
 }
@@ -35,6 +36,7 @@ const char* kind_word(BgItem::Kind k) {
 	case BgItem::Kind::Routine: return "routine";
 	case BgItem::Kind::Pause: return "usage limit";
 	case BgItem::Kind::Cloud: return "cloud session";
+	case BgItem::Kind::Session: return "main agent";
 	}
 	return "";
 }
@@ -139,16 +141,271 @@ int exit_code_in(std::string_view text) {
 	return -1;
 }
 
-std::string status_label(const std::vector<BgItem>& items) {
-	size_t running = 0, needs = 0;
-	for (const BgItem& i : items) {
-		running += active(i) ? 1 : 0;
-		needs += i.state == BgItem::State::Permission || i.state == BgItem::State::Stalled ? 1 : 0;
+bool retained(double ended, double now) { return ended <= 0.0 || now - ended <= kKeepEnded; }
+
+bool is_agent(const BgItem& i) {
+	switch (i.kind) {
+	case BgItem::Kind::Agent:
+	case BgItem::Kind::Session:
+	case BgItem::Kind::Routine:
+	case BgItem::Kind::Pause:
+	case BgItem::Kind::Cloud: return true;
+	default: return false;
 	}
-	if (running == 0) return {};
-	std::string s = std::format("\xE2\x9A\x99 {} running", running);
-	if (needs) s += std::format(" \xC2\xB7 {} need{} you", needs, needs == 1 ? "s" : "");
+}
+
+BgItem::State task_state(claude::SideTask::State state, bool asking, bool stalled) {
+	switch (state) {
+	case claude::SideTask::State::Done: return BgItem::State::Done;
+	case claude::SideTask::State::Failed: return BgItem::State::Failed;
+	case claude::SideTask::State::Stopped:
+	case claude::SideTask::State::Unknown: return BgItem::State::Stopped;
+	case claude::SideTask::State::Running: break;
+	}
+	if (asking) return BgItem::State::Permission;
+	if (stalled) return BgItem::State::Stalled;
+	return BgItem::State::Running;
+}
+
+namespace {
+
+std::string first_line(std::string_view text, size_t max = 160) {
+	const size_t nl = text.find('\n');
+	std::string out(text.substr(0, nl));
+	if (out.size() > max) {
+		size_t n = max;
+		while (n > 0 && (static_cast<unsigned char>(out[n]) & 0xC0) == 0x80) --n;
+		out = out.substr(0, n) + "\xE2\x80\xA6";
+	}
+	return out;
+}
+
+constexpr std::string_view kWaitPrefix = "Waiting for your permission: ";
+
+} // namespace
+
+std::string current_line(const BgItem& i) {
+	if (!active(i)) {
+		// how it ended: its report's first line, else its last step
+		if (!i.report.empty()) return first_line(i.report);
+		return i.last_line;
+	}
+	std::string doing = i.last_line;
+	// a permission answered: what it asked is no longer what it does
+	if (i.state != BgItem::State::Permission && doing.starts_with(kWaitPrefix)) doing = doing.substr(kWaitPrefix.size());
+	if (i.state == BgItem::State::Permission && !doing.starts_with("Waiting")) doing = doing.empty() ? std::string("Waiting for your permission") : "Waiting for your permission: " + doing;
+	return doing;
+}
+
+Layout arrange(std::vector<BgItem> items) {
+	Layout out;
+	std::vector<BgItem> shells;
+	for (BgItem& i : items) {
+		if (is_agent(i)) out.agents.push_back({ std::move(i), {} });
+		else if (i.kind == BgItem::Kind::Shell && !i.session_key.empty()) shells.push_back(std::move(i));
+		else out.jobs.push_back(std::move(i));
+	}
+	auto owner = [&](const BgItem& shell) -> AgentCard* {
+		for (AgentCard& c : out.agents) {
+			const BgItem& a = c.agent;
+			if (a.session_key != shell.session_key) continue;
+			if (!shell.parent.empty()) {
+				if (a.kind == BgItem::Kind::Agent &&
+					(shell.parent == a.tool_use_id || shell.parent == a.task_id || shell.parent == a.agent_id))
+					return &c;
+			} else if (a.kind == BgItem::Kind::Session || (a.kind == BgItem::Kind::Routine && !a.session_key.empty())) {
+				return &c; // the main agent's own
+			}
+		}
+		return nullptr;
+	};
+	for (BgItem& s : shells) {
+		if (AgentCard* c = owner(s)) c->shells.push_back(std::move(s));
+		else out.jobs.push_back(std::move(s));
+	}
+	auto weight = [](const BgItem& i) {
+		switch (i.state) {
+		case BgItem::State::Permission:
+		case BgItem::State::Stalled: return 0;
+		case BgItem::State::Running: return 1;
+		case BgItem::State::Paused: return 2;
+		default: return 3;
+		}
+	};
+	std::stable_sort(out.agents.begin(), out.agents.end(), [&](const AgentCard& x, const AgentCard& y) {
+		const BgItem& a = x.agent;
+		const BgItem& b = y.agent;
+		if (weight(a) != weight(b)) return weight(a) < weight(b);
+		if (weight(a) == 3) return a.ended > b.ended;
+		return a.since > 0 && b.since > 0 ? a.since < b.since : false;
+	});
+	for (AgentCard& c : out.agents) {
+		std::stable_sort(c.shells.begin(), c.shells.end(), [](const BgItem& a, const BgItem& b) {
+			if (active(a) != active(b)) return active(a);
+			return a.since < b.since;
+		});
+		const BgItem& a = c.agent;
+		if (!active(a)) ++out.finished;
+		else if (a.state == BgItem::State::Paused) ++out.paused;
+		else {
+			++out.working;
+			if (a.state == BgItem::State::Permission || a.state == BgItem::State::Stalled) ++out.waiting;
+		}
+	}
+	sort_items(out.jobs);
+	for (const BgItem& j : out.jobs) out.jobs_running += active(j) ? 1 : 0;
+	return out;
+}
+
+std::string status_label(const Layout& l) {
+	std::string s;
+	if (l.working) s = std::format("\xE2\x9A\x99 {} agent{} working", l.working, l.working == 1 ? "" : "s");
+	if (l.paused) s += std::format("{}{} paused", s.empty() ? "\xE2\x8F\xB8 " : " \xC2\xB7 ", l.paused);
+	if (l.jobs_running) s += std::format("{}{} job{}", s.empty() ? "\xE2\x9A\x99 " : " \xC2\xB7 ", l.jobs_running, l.jobs_running == 1 ? "" : "s");
 	return s;
+}
+
+std::string status_tooltip(const Layout& l) {
+	std::string s;
+	for (const AgentCard& c : l.agents) {
+		const BgItem& a = c.agent;
+		if (!active(a)) continue;
+		if (!s.empty()) s += '\n';
+		s += std::format("{} \xC2\xB7 {}", a.who.empty() ? std::string("Claude") : a.who, first_line(a.name, 70));
+		if (a.state == BgItem::State::Permission) s += " (waiting for you)";
+		else if (a.state == BgItem::State::Stalled) s += " (stalled)";
+		else if (a.state == BgItem::State::Paused) s += " (paused)";
+	}
+	if (l.jobs_running) s += std::format("{}{} other job{}", s.empty() ? "" : "\n", l.jobs_running, l.jobs_running == 1 ? "" : "s");
+	if (!s.empty()) s += "\nClick: the Background panel (Mod+Alt+G)";
+	return s;
+}
+
+void session_items(const claude::Activity& act, const SessionInfo& ses, const std::function<Face(const std::string&)>& face_of, double now,
+	std::vector<BgItem>& out, std::vector<EndWatchSeen>* seen) {
+	BgItem base;
+	base.group = ses.key;
+	base.session_key = ses.key;
+	base.group_title = ses.title.empty() ? std::string("New session") : ses.title;
+	base.project = ses.project;
+	base.badge = ses.badge;
+	base.who = ses.who.empty() ? std::string("Claude") : ses.who;
+	base.emoji = ses.emoji;
+	base.mascot = ses.mascot;
+	base.color = ses.color;
+	std::set<std::string> ids;
+	for (const claude::SideTask& t : act.tasks()) {
+		const std::string id = ses.key + ":" + (t.tool_use_id.empty() ? t.task_id : t.tool_use_id);
+		if (!ids.insert(id).second) continue;
+		const bool agent = t.kind == claude::SideTask::Kind::Agent;
+		// a foreground shell is the main agent's step, not side work
+		if (!agent && !t.background) continue;
+		BgItem i = base;
+		i.id = id;
+		i.kind = agent ? BgItem::Kind::Agent : t.kind == claude::SideTask::Kind::Bash ? BgItem::Kind::Shell : BgItem::Kind::Task;
+		i.name = !t.description.empty() ? t.description : !t.command.empty() ? claude::compact_step(t.command) : std::string(agent ? "Agent" : "Background task");
+		i.tool_use_id = t.tool_use_id;
+		i.task_id = t.task_id;
+		i.agent_id = t.agent_id;
+		i.agent_type = t.agent_type;
+		i.output_file = t.output_file;
+		i.parent = t.parent;
+		i.target = t.command;
+		i.since = t.started > 0.0 ? t.started : now;
+		i.tokens = t.tokens;
+		i.tool_uses = t.tool_uses;
+		if (agent) {
+			const Face f = face_of ? face_of(t.agent_type) : Face{};
+			i.who = !f.who.empty() ? f.who : t.agent_type.empty() ? std::string("agent") : t.agent_type;
+			i.emoji = f.emoji;
+			i.mascot = f.mascot;
+			i.color = f.color;
+			i.steps = t.steps;
+			i.files = t.files;
+			i.message = t.last_text;
+			i.report = t.report.empty() ? t.summary : t.report;
+		}
+		const bool asking = !t.agent_id.empty() && ses.asking.count(t.agent_id);
+		i.state = task_state(t.state, asking, ses.stalled);
+		if (agent && t.background && seen) {
+			EndWatchSeen e;
+			e.id = id;
+			e.name = i.name;
+			e.who = i.who;
+			e.emoji = i.emoji;
+			e.mascot = i.mascot;
+			e.color = i.color;
+			e.group_title = base.group_title;
+			e.session_key = ses.key;
+			e.state = t.state == claude::SideTask::State::Running ? EndWatchSeen::State::Running
+				: t.state == claude::SideTask::State::Done		  ? EndWatchSeen::State::Done
+				: t.state == claude::SideTask::State::Failed	  ? EndWatchSeen::State::Failed
+																  : EndWatchSeen::State::Stopped;
+			seen->push_back(e);
+		}
+		if (!active(i)) {
+			// what ended a little while ago stays in view, with how it ended (a shell of the main turn's
+			// foreground or an agent whose end is unknown: not news)
+			if ((!agent && !t.background) || t.ended <= 0.0 || !retained(t.ended, now)) continue;
+			i.ended = t.ended;
+			i.exit_code = exit_code_in(t.summary);
+		}
+		if (i.kind == BgItem::Kind::Shell && !i.output_file.empty() && !i.output_file.starts_with("ssh:") && i.output_file.find("://") == std::string::npos)
+			i.last_line = last_line(file_tail(i.output_file, 8192));
+		if (i.last_line.empty()) {
+			if (!active(i)) i.last_line = first_line(t.summary, 200);
+			else if (!t.doing.empty()) i.last_line = t.doing;
+			else if (i.kind == BgItem::Kind::Shell) i.last_line = first_line(t.command, 160);
+			else if (agent) i.last_line = "Starting\xE2\x80\xA6";
+		}
+		out.push_back(std::move(i));
+	}
+	// the main agent, working where nobody looks (another session in front, a routine's run)
+	if (act.phase() != claude::Activity::Phase::Idle && (ses.routine || !ses.focused)) {
+		BgItem i = base;
+		i.id = ses.key + (ses.routine ? ":routine" : ":main");
+		i.kind = ses.routine ? BgItem::Kind::Routine : BgItem::Kind::Session;
+		i.name = base.group_title;
+		i.since = act.turn_since() > 0.0 ? act.turn_since() : now;
+		i.last_line = act.label(now);
+		if (act.phase() == claude::Activity::Phase::Permission) i.state = BgItem::State::Permission;
+		else if (ses.stalled) i.state = BgItem::State::Stalled;
+		if (act.plan_current()) i.message = act.plan_line();
+		out.push_back(std::move(i));
+	}
+	// paused by a usage limit, waiting to go on
+	if (ses.paused) {
+		BgItem i = base;
+		i.id = ses.key + ":pause";
+		i.kind = BgItem::Kind::Pause;
+		i.state = BgItem::State::Paused;
+		i.name = base.group_title;
+		i.paused_until = ses.resume_at;
+		i.since = now - static_cast<double>(std::max<int64_t>(0, ses.paused_for));
+		i.last_line = ses.resume_label.empty() ? std::string("Waiting for the usage limit to reset") : "Usage limit \xC2\xB7 " + ses.resume_label;
+		out.push_back(std::move(i));
+	}
+	// cloud / remote background sessions the CLI reports (read-only)
+	for (const claude::CloudSession& c : act.cloud()) {
+		BgItem i = base;
+		i.id = ses.key + ":cloud:" + c.id;
+		i.kind = BgItem::Kind::Cloud;
+		i.who = "Cloud";
+		i.emoji = "\xE2\x98\x81";
+		i.name = c.title.empty() ? "Cloud session " + c.id : c.title;
+		i.task_id = c.id;
+		i.since = c.since;
+		i.last_line = c.status + (c.detail.empty() ? std::string() : (c.status.empty() ? "" : " \xC2\xB7 ") + first_line(c.detail, 160));
+		const std::string& st = c.status;
+		if (st == "completed" || st == "done" || st == "succeeded") i.state = BgItem::State::Done;
+		else if (st == "failed" || st == "error") i.state = BgItem::State::Failed;
+		else if (st == "cancelled" || st == "stopped" || st == "archived") i.state = BgItem::State::Stopped;
+		if (!active(i)) {
+			i.ended = c.updated;
+			if (!retained(c.updated, now)) continue;
+		}
+		out.push_back(std::move(i));
+	}
 }
 
 std::vector<EndWatch::Ending> EndWatch::update(const std::vector<Seen>& now) {

@@ -1,22 +1,25 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  "Background" (src/board/background.cpp), a drawer from the status bar's ⚙: everything that runs
-  without being in front, grouped by session (shells, agents, builds) then the editor's own
-  (pipelines watched, Run targets, routine runs); the selected one's output below, followed live.
+  "Background" (src/board/background.cpp), a drawer from the status bar's ⚙: the agents working out
+  of sight, one card each (expanding into its trail and the shells it started), the other jobs
+  folded at the bottom; a shell's / job's output below when asked (Log), followed live.
 -->
 <VBox Spacing="8" Slot.Padding="14,6,14,10">
 	<HBox Spacing="8">
 		<Label Name="bg.count" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1"/>
-		<Button Name="bg.board" Style="Flat" Class="pill" Tooltip="Every task, running and done: the Agents Board (Mod+Alt+B)">Agents Board ›</Button>
+		<Button Name="bg.board" Style="Flat" Class="pill" Tooltip="Every agent's task, running and done: the Agents Board (Mod+Alt+B)">Agents Board ›</Button>
 	</HBox>
 	<VBox Name="bg.list" Slot.Fill="3" MinHeight="160"/>
-	<Separator/>
-	<HBox Spacing="8">
-		<Label Name="bg.out.title" Class="caption" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">OUTPUT</Label>
-		<Checkbox Name="bg.follow" Slot.VAlign="Center" Tooltip="Keep the newest line in view">Follow</Checkbox>
-		<Button Name="bg.full" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="The whole output in an editor tab">Open log</Button>
-	</HBox>
-	<Border Class="card" Padding="2" Slot.Fill="2">
-		<VBox Name="bg.out" Slot.Fill="1" MinHeight="120"/>
-	</Border>
+	<VBox Name="bg.outbox" Spacing="6" Slot.Fill="2" Visibility="Collapsed">
+		<Separator/>
+		<HBox Spacing="8">
+			<Label Name="bg.out.title" Class="caption" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">OUTPUT</Label>
+			<Checkbox Name="bg.follow" Slot.VAlign="Center" Tooltip="Keep the newest line in view">Follow</Checkbox>
+			<Button Name="bg.full" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="The whole output in an editor tab">Open log</Button>
+			<Button Name="bg.out.close" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Hide the output">✕</Button>
+		</HBox>
+		<Border Class="card" Padding="2" Slot.Fill="1">
+			<VBox Name="bg.out" Slot.Fill="1" MinHeight="120"/>
+		</Border>
+	</VBox>
 </VBox>

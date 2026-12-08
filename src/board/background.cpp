@@ -60,16 +60,35 @@ std::string one_line(std::string s, size_t max = 120) {
 	return s;
 }
 
-// a subagent's own transcript (<session>/subagents/agent-<id>.jsonl)
-fs::path agent_file(const fs::path& transcript, const std::string& agent_id) {
-	if (transcript.empty() || agent_id.empty()) return {};
-	return transcript.parent_path() / transcript.stem() / "subagents" / ("agent-" + agent_id + ".jsonl");
+enum Do : uintptr_t { kBoard = 1, kFull, kCloseOut };
+
+// "#a78bfa" -> 0xa78bfa (false: not a color)
+bool hex_rgb(std::string_view hex, uint32_t& out) {
+	if (hex.size() != 7 || hex[0] != '#') return false;
+	uint32_t v = 0;
+	for (size_t i = 1; i < 7; ++i) {
+		const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(hex[i])));
+		if (c >= '0' && c <= '9') v = v * 16 + static_cast<uint32_t>(c - '0');
+		else if (c >= 'a' && c <= 'f') v = v * 16 + static_cast<uint32_t>(c - 'a' + 10);
+		else return false;
+	}
+	out = v;
+	return true;
 }
 
-enum Do : uintptr_t { kBoard = 1, kFull };
+std::string tokens_label(int64_t n) {
+	return n >= 1000000 ? std::format("{:.1f}M", static_cast<double>(n) / 1e6) : n >= 1000 ? std::format("{:.1f}k", static_cast<double>(n) / 1e3) : std::to_string(n);
+}
 
-// how long an ended background task stays in view (its exit, its last line)
-constexpr double kKeepEnded = 600.0;
+// where the "Other jobs" fold is remembered
+fs::path prefs_path() { return files::config_dir() / "background.json"; }
+
+// the rows under an expanded card: "<agent id>|<what>"
+std::string sub_key(const std::string& id, const std::string& what) { return id + "|" + what; }
+std::string owner_of(const std::string& key) {
+	const size_t bar = key.find('|');
+	return bar == std::string::npos ? key : key.substr(0, bar);
+}
 
 } // namespace
 
@@ -77,7 +96,11 @@ Background::Background(EditorApp& app) : Module(app) {}
 Background::~Background() { *alive_ = false; }
 
 void Background::init() {
-	app_.commands().add("background.show", "Background... (what runs: shells, agents, builds, pipelines, Run, routines)", "Mod+Alt+G", [this] { open(); });
+	app_.commands().add("background.show", "Background... (the agents working out of sight, and other jobs)", "Mod+Alt+G", [this] { open(); });
+	std::string text;
+	if (files::read(prefs_path(), text)) {
+		if (const auto j = Json::parse(text)) jobs_open_ = (*j)["jobs_open"].as_bool();
+	}
 	auto alive = std::weak_ptr<bool>(alive_);
 	app_.claude().on_activity([this, alive] {
 		if (const auto a = alive.lock(); a && *a) schedule();
@@ -150,101 +173,65 @@ void Background::query_service() {
 
 void Background::collect() {
 	std::vector<BgItem> items;
-	std::vector<board::EndWatch::Seen> seen;
+	std::vector<board::EndWatchSeen> seen;
 	ClaudeSessions& sessions = app_.claude();
 	const double now = claude::Activity::now();
+	auto face_of = [this](const std::string& type) {
+		board::Face f;
+		const team::Teammate& who = app_.team().who(type);
+		if (app_.team().find(type)) f.who = who.name;
+		f.emoji = who.emoji;
+		f.mascot = who.mascot;
+		f.color = who.color;
+		return f;
+	};
+	claude::AgentView* front = sessions.focus_view();
 	for (claude::AgentView* v : sessions.open_views()) {
 		claude::AgentSession& s = v->session();
 		const claude::Conversation& conv = s.conversation();
-		const claude::Activity& act = conv.activity();
 		const claude::SessionRecord* rec = sessions.find_record(v->key());
-		BgItem base;
-		base.group = v->key();
-		base.session_key = v->key();
-		base.group_title = rec && !rec->title.empty() ? rec->title : conv.title();
-		if (base.group_title.empty()) base.group_title = "New session";
+		board::SessionInfo info;
+		info.key = v->key();
+		info.title = rec && !rec->title.empty() ? rec->title : conv.title();
 		if (const auto at = remote::split_path(s.cwd())) {
-			base.badge = at->target.label();
-			base.project = fs::path(at->path).filename().string();
+			info.badge = at->target.label();
+			info.project = fs::path(at->path).filename().string();
 		} else {
-			base.project = s.cwd().filename().string();
-			if (!s.engine_id().empty() && s.engine_id() != "claude") base.badge = s.engine_id();
+			info.project = s.cwd().filename().string();
+			if (!s.engine_id().empty() && s.engine_id() != "claude") info.badge = s.engine_id();
 		}
 		const team::Teammate& face = app_.team().who(s.agent());
-		base.who = s.agent().empty() ? std::string("Claude") : face.name;
-		base.emoji = face.emoji;
-		base.mascot = face.mascot;
-		base.color = face.color;
-		const bool stalled = !v->stalled().empty();
+		info.who = s.agent().empty() ? std::string("Claude") : face.name;
+		info.emoji = face.emoji;
+		info.mascot = face.mascot;
+		info.color = face.color;
+		info.focused = v == front;
+		info.routine = sessions.is_background(v->key());
+		info.stalled = !v->stalled().empty();
+		info.paused = v->paused();
+		if (info.paused) {
+			info.resume_at = v->resume_at();
+			info.paused_for = std::max<int64_t>(0, now_seconds() - v->paused_since());
+			info.resume_label = v->resume_at() > 0 ? "resumes by itself at " + claude::clock_label(v->resume_at(), now_seconds()) : std::string("does not resume by itself");
+		}
 		// the agents that wait for a permission (a prompt of a background agent carries its id)
-		std::set<std::string> asking;
 		for (const claude::Block& b : conv.blocks()) {
-			if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending && !b.agent_id.empty()) asking.insert(b.agent_id);
+			if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending && !b.agent_id.empty()) info.asking.insert(b.agent_id);
 		}
+		const size_t first = items.size();
+		board::session_items(conv.activity(), info, face_of, now, items, &seen);
 		std::set<std::string> sides;
-		for (const claude::SideTask& t : act.tasks()) {
-			const std::string id = v->key() + ":" + (t.tool_use_id.empty() ? t.task_id : t.tool_use_id);
-			if (sides.count(id)) continue;
-			sides.insert(id);
-			if (!t.tool_use_id.empty()) sides.insert(t.tool_use_id);
-			BgItem i = base;
-			i.id = id;
-			i.kind = t.kind == claude::SideTask::Kind::Agent ? BgItem::Kind::Agent : t.kind == claude::SideTask::Kind::Bash ? BgItem::Kind::Shell : BgItem::Kind::Task;
-			i.name = !t.description.empty() ? t.description : !t.command.empty() ? claude::compact_step(t.command) : std::string("Background task");
-			i.tool_use_id = t.tool_use_id;
-			i.task_id = t.task_id;
-			i.agent_id = t.agent_id;
-			i.output_file = t.output_file;
-			if (t.kind == claude::SideTask::Kind::Agent) {
-				const team::Teammate& who = app_.team().who(t.agent_type);
-				i.who = app_.team().find(t.agent_type) ? who.name : (t.agent_type.empty() ? std::string("agent") : t.agent_type);
-				i.emoji = who.emoji;
-				i.mascot = who.mascot;
-				i.color = who.color;
-			}
-			board::EndWatch::Seen e;
-			e.id = id;
-			e.name = i.name;
-			e.who = i.who;
-			e.emoji = i.emoji;
-			e.group_title = base.group_title;
-			e.session_key = v->key();
-			e.state = t.state == claude::SideTask::State::Running ? board::EndWatch::Seen::State::Running
-				: t.state == claude::SideTask::State::Done		  ? board::EndWatch::Seen::State::Done
-				: t.state == claude::SideTask::State::Failed	  ? board::EndWatch::Seen::State::Failed
-																  : board::EndWatch::Seen::State::Stopped;
-			// only what runs on the side is news when it ends (a foreground agent ends with the turn)
-			if (t.background) seen.push_back(e);
-			i.since = t.started > 0.0 ? t.started : now;
-			i.tokens = t.tokens;
-			i.tool_uses = t.tool_uses;
-			if (t.state != claude::SideTask::State::Running) {
-				// what ended on the side a little while ago stays in view, with how it ended
-				if (!t.background || t.ended <= 0.0 || now - t.ended > kKeepEnded) continue;
-				i.ended = t.ended;
-				i.state = t.state == claude::SideTask::State::Done ? BgItem::State::Done
-					: t.state == claude::SideTask::State::Failed  ? BgItem::State::Failed
-																   : BgItem::State::Stopped;
-				i.exit_code = board::exit_code_in(t.summary);
-				if (i.kind == BgItem::Kind::Shell && !i.output_file.empty() && !files::is_remote(i.output_file))
-					i.last_line = board::last_line(board::file_tail(i.output_file, 8192));
-				if (i.last_line.empty()) i.last_line = one_line(t.summary, 200);
-				items.push_back(std::move(i));
-				continue;
-			}
-			if (i.kind == BgItem::Kind::Shell && !i.output_file.empty() && !files::is_remote(i.output_file))
-				i.last_line = board::last_line(board::file_tail(i.output_file, 8192));
-			if (i.last_line.empty()) i.last_line = !t.doing.empty() ? t.doing : i.kind == BgItem::Kind::Shell ? one_line(t.command, 160) : std::string();
-			if (!t.agent_id.empty() && asking.count(t.agent_id)) i.state = BgItem::State::Permission;
-			else if (stalled) i.state = BgItem::State::Stalled;
-			items.push_back(std::move(i));
-		}
-		// the builds and tests it runs (not those already listed as its background shells)
+		for (size_t k = first; k < items.size(); ++k) sides.insert(items[k].tool_use_id);
+		// the builds and tests it runs (not those already listed as its background shells): jobs
 		for (const claude::Build& b : conv.builds().builds()) {
 			if (b.state != claude::Build::State::Running || sides.count(b.tool_use_id)) continue;
-			BgItem i = base;
+			BgItem i;
 			i.group = "builds";
 			i.group_title = "Builds & tests";
+			i.project = info.project;
+			i.session_key = v->key();
+			i.who = info.who;
+			i.emoji = info.emoji;
 			i.id = v->key() + ":" + b.tool_use_id;
 			i.kind = BgItem::Kind::Build;
 			i.name = b.label.empty() ? claude::short_command(b.command, 80) : b.label;
@@ -253,50 +240,7 @@ void Background::collect() {
 			i.since = b.started > 0.0 ? b.started : now;
 			i.last_line = board::last_line(b.output);
 			if (i.last_line.empty() && !b.output_file.empty() && !files::is_remote(b.output_file)) i.last_line = board::last_line(board::file_tail(b.output_file, 8192));
-			if (stalled) i.state = BgItem::State::Stalled;
-			items.push_back(std::move(i));
-		}
-		// cloud / remote background sessions the CLI reports (read-only)
-		for (const claude::CloudSession& c : act.cloud()) {
-			BgItem i = base;
-			i.group = "cloud";
-			i.group_title = "Cloud";
-			i.id = v->key() + ":cloud:" + c.id;
-			i.kind = BgItem::Kind::Cloud;
-			i.name = c.title.empty() ? "Cloud session " + c.id : c.title;
-			i.task_id = c.id;
-			i.since = c.since;
-			i.last_line = (c.status.empty() ? std::string() : c.status) + (c.detail.empty() ? std::string() : (c.status.empty() ? "" : " \xC2\xB7 ") + one_line(c.detail, 160));
-			const std::string st = c.status;
-			if (st == "completed" || st == "done" || st == "succeeded") i.state = BgItem::State::Done;
-			else if (st == "failed" || st == "error") i.state = BgItem::State::Failed;
-			else if (st == "cancelled" || st == "stopped" || st == "archived") i.state = BgItem::State::Stopped;
-			if (!board::active(i)) i.ended = c.updated;
-			if (!board::active(i) && now - c.updated > kKeepEnded) continue;
-			items.push_back(std::move(i));
-		}
-		// paused by a usage limit, waiting to go on
-		if (v->paused()) {
-			BgItem i = base;
-			i.id = v->key() + ":pause";
-			i.kind = BgItem::Kind::Pause;
-			i.state = BgItem::State::Paused;
-			i.name = "Waiting for the usage limit to reset";
-			i.paused_until = v->resume_at();
-			i.since = now - static_cast<double>(std::max<int64_t>(0, now_seconds() - v->paused_since()));
-			i.last_line = v->resume_at() > 0 ? "resumes by itself at " + claude::clock_label(v->resume_at(), now_seconds()) : std::string("does not resume by itself");
-			items.push_back(std::move(i));
-		}
-		// a routine's run (a session nobody looks at)
-		if (sessions.is_background(v->key()) && act.phase() != claude::Activity::Phase::Idle) {
-			BgItem i = base;
-			i.id = v->key() + ":routine";
-			i.kind = BgItem::Kind::Routine;
-			i.name = base.group_title;
-			i.since = act.turn_since() > 0.0 ? act.turn_since() : now;
-			i.last_line = act.label(now);
-			if (act.phase() == claude::Activity::Phase::Permission) i.state = BgItem::State::Permission;
-			else if (stalled) i.state = BgItem::State::Stalled;
+			if (info.stalled) i.state = BgItem::State::Stalled;
 			items.push_back(std::move(i));
 		}
 	}
@@ -332,7 +276,7 @@ void Background::collect() {
 		i.last_line = board::last_line(r.last_line);
 		items.push_back(std::move(i));
 	}
-	// the background service's routine runs
+	// the background service's routine runs (an agent each: a routine's session)
 	for (const auto& [name, key] : service_runs_) {
 		BgItem i;
 		i.group = "routines";
@@ -340,37 +284,47 @@ void Background::collect() {
 		i.id = "routine:" + key;
 		i.kind = BgItem::Kind::Routine;
 		i.name = name;
-		i.who = "service";
+		const team::Teammate& m = app_.team().maestro();
+		i.who = m.name;
+		i.emoji = m.emoji;
+		i.mascot = m.mascot;
+		i.color = m.color;
 		i.target = key;
 		i.last_line = "running in the background service";
 		items.push_back(std::move(i));
 	}
-	board::sort_items(items);
 	items_ = std::move(items);
-	// what ended since the last look
+	layout_ = board::arrange(items_);
+	for (auto it = expanded_.begin(); it != expanded_.end();) it = item(*it) ? std::next(it) : expanded_.erase(it);
+	// the background agents that ended since the last look
 	for (const board::EndWatch::Ending& e : ends_.update(seen)) {
-		const board::EndWatch::Seen t = e.task;
+		const board::EndWatchSeen t = e.task;
 		claude::AgentView* v = app_.claude().session_view(t.session_key);
 		// the session in front sees it in its chat already
 		if (v && app_.claude().focus_view() == v && Rwindow_is_active(app_.window())) continue;
-		const team::Teammate* who = nullptr;
-		for (const team::Teammate& m : app_.team().members()) {
-			if (m.name == t.who) who = &m;
-		}
-		const std::string text = std::format("{} {} \xE2\x80\x9C{}\xE2\x80\x9D in {}", t.who, e.failed ? "failed" : "finished", one_line(t.name, 60), one_line(t.group_title, 40));
-		const std::string key = t.session_key;
-		auto go = [this, key] {
-			if (claude::AgentView* view = app_.claude().session_view(key)) {
-				app_.claude().open_session(key);
-				view->show();
-			}
+		std::string report;
+		if (const BgItem* i = item(t.id); i && !i->report.empty()) report = one_line(i->report.substr(0, i->report.find('\n')), 90);
+		const std::string text = std::format("{} {} \xE2\x80\x9C{}\xE2\x80\x9D in {}{}", t.who, e.failed ? "failed" : "finished", one_line(t.name, 60),
+			one_line(t.group_title, 40), report.empty() ? std::string() : ": " + report);
+		const std::string key = t.session_key, id = t.id;
+		auto go = [this, id] {
+			open();
+			expanded_.insert(id);
+			selected_ = id;
+			fill();
 		};
-		if (who) app_.toast().show_as(app_.team().texture(who->mascot, who->color), e.failed ? Toast::Kind::Error : Toast::Kind::Info, text, "Open", go, 8.0);
-		else app_.toast().show(e.failed ? Toast::Kind::Error : Toast::Kind::Info, text, "Open", go, 8.0);
+		const Rid face = t.mascot.empty() ? R_INVALID_ID : app_.team().texture(t.mascot, t.color);
+		if (face != R_INVALID_ID) app_.toast().show_as(face, e.failed ? Toast::Kind::Error : Toast::Kind::Info, text, "Show", go, 8.0);
+		else app_.toast().show(e.failed ? Toast::Kind::Error : Toast::Kind::Info, text, "Show", go, 8.0);
 		if (!Rwindow_is_active(app_.window())) {
 			const char* quiet = brand::env("NO_NOTIFY");
 			if (!quiet || !*quiet) {
-				const auto argv = claude::notify_argv(std::format("{} {}", t.emoji, t.who), std::format("{}: {}", e.failed ? "Failed" : "Finished", t.name),
+				const team::Teammate* who = nullptr;
+				for (const team::Teammate& m : app_.team().members()) {
+					if (m.name == t.who) who = &m;
+				}
+				const auto argv = claude::notify_argv(std::format("{} {}", t.emoji, t.who),
+					std::format("{}: {}{}", e.failed ? "Failed" : "Finished", t.name, report.empty() ? std::string() : " \xE2\x80\x94 " + report),
 					who ? app_.team().mascot_png(*who) : fs::path());
 				run_async([argv] { Process::run(argv, {}); });
 			}
@@ -381,10 +335,10 @@ void Background::collect() {
 void Background::update_status() {
 	if (status_ == R_INVALID_ID || !Rwidget_is_valid(status_)) status_ = app_.widget("status.background");
 	if (status_ == R_INVALID_ID) return;
-	const std::string label = board::status_label(items_);
-	bool needs = false;
-	for (const BgItem& i : items_) needs = needs || i.state == BgItem::State::Permission || i.state == BgItem::State::Stalled;
+	const std::string label = board::status_label(layout_);
+	const bool needs = layout_.waiting > 0;
 	Rbutton_set_text(status_, label.c_str());
+	Rwidget_set_tooltip(status_, board::status_tooltip(layout_).c_str());
 	set_class(status_, "t-amber", needs);
 	set_class(status_, "t-cyan", !needs);
 	set_visible(status_, !label.empty());
@@ -395,7 +349,7 @@ bool Background::build() {
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
-	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Background", "grid", "bg.content");
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Background agents", "grid", "bg.content");
 	modal_->set_drawer(true);
 	modal_->set_size_policy("background", 0.36f, 1.0f);
 	root_ = Rwidget_create_from_xml_file(files::generic(app_.ui_dir() / "panels" / "background.xml").c_str());
@@ -405,17 +359,19 @@ bool Background::build() {
 	count_ = find_widget(root_, "bg.count");
 	follow_ = find_widget(root_, "bg.follow");
 	out_title_ = find_widget(root_, "bg.out.title");
+	out_box_ = find_widget(root_, "bg.outbox");
 	board_button_ = find_widget(root_, "bg.board");
 	full_button_ = find_widget(root_, "bg.full");
+	close_out_ = find_widget(root_, "bg.out.close");
 	if (follow_ != R_INVALID_ID) Rcheckbox_set_checked(follow_, R_TRUE);
-	for (const auto& [b, what] : { std::pair{ board_button_, kBoard }, std::pair{ full_button_, kFull } }) {
+	for (const auto& [b, what] : { std::pair{ board_button_, kBoard }, std::pair{ full_button_, kFull }, std::pair{ close_out_, kCloseOut } }) {
 		if (b == R_INVALID_ID) continue;
 		Rwidget_set_user_handle(b, reinterpret_cast<void*>(what));
 		Rbutton_set_clicked_callback(b, &Background::on_button, this);
 	}
 	list_ = std::make_unique<RichList>();
 	list_->set_grouped(true);
-	list_->set_empty_text("Nothing runs in the background.");
+	list_->set_empty_text("No agent works in the background.");
 	if (const Rid box = find_widget(root_, "bg.list"); box != R_INVALID_ID) {
 		Rwidget_add_child(box, list_->widget());
 		Rslot_set_fill(list_->widget(), 1.0f);
@@ -424,15 +380,39 @@ bool Background::build() {
 		const RichList::Row* r = list_->selected_row();
 		if (!r || r->header) return;
 		selected_ = r->key;
-		show_output(true);
+	};
+	list_->on_click = [this](int index) {
+		if (index < 0 || static_cast<size_t>(index) >= list_->rows().size()) return;
+		const RichList::Row& r = list_->rows()[static_cast<size_t>(index)];
+		const std::string key = r.key;
+		// a card opens / folds on its trail; a header of "Other jobs" folds them
+		if (key == "hdr:jobs") post_ui([this] { set_jobs_open(!jobs_open_); });
+		else if (const BgItem* i = item(key); i && board::is_agent(*i)) post_ui([this, key] { toggle(key); });
 	};
 	list_->on_activate = [this](int) {
-		if (const RichList::Row* r = list_->selected_row(); r && !r->header) act(r->key, "open");
+		if (const RichList::Row* r = list_->selected_row(); r && !r->header) act(owner_of(r->key), "open");
 	};
 	list_->on_action = [this](int index, const std::string& action) {
 		if (index < 0 || static_cast<size_t>(index) >= list_->rows().size()) return;
-		const std::string id = list_->rows()[static_cast<size_t>(index)].key;
-		post_ui([this, id, action] { act(id, action); });
+		const std::string key = list_->rows()[static_cast<size_t>(index)].key;
+		post_ui([this, key, action] {
+			if (action == "jobs") set_jobs_open(!jobs_open_);
+			else act(owner_of(key), action);
+		});
+	};
+	list_->on_key = [this](const REvent& e) {
+		// Space / → / ← open and fold the selected card
+		const RichList::Row* r = list_->selected_row();
+		if (!r) return false;
+		const std::string id = owner_of(r->key);
+		const BgItem* i = item(id);
+		if (!i || !board::is_agent(*i)) return false;
+		const bool open = expanded_.count(id) > 0;
+		if (e.key == R_KEY_SPACE || (e.key == R_KEY_RIGHT && !open) || (e.key == R_KEY_LEFT && open)) {
+			post_ui([this, id] { toggle(id); });
+			return true;
+		}
+		return false;
 	};
 	out_ = Rtext_editor_create(nullptr);
 	Rtext_editor_set_line_numbers(out_, R_FALSE);
@@ -458,13 +438,14 @@ void Background::open() {
 
 void Background::tick() {
 	// the elapsed times and the output followed: only while the drawer shows something that runs
-	if (!is_open() || items_.empty()) {
+	auto busy = [this] { return layout_.working + layout_.paused + layout_.jobs_running > 0 || !log_.empty(); };
+	if (!is_open() || !busy()) {
 		tick_.cancel();
 		return;
 	}
 	if (tick_.active()) return;
-	tick_.start(1.0, true, [this] {
-		if (!is_open() || items_.empty()) {
+	tick_.start(1.0, true, [this, busy] {
+		if (!is_open() || !busy()) {
 			tick_.cancel();
 			return;
 		}
@@ -481,128 +462,318 @@ const BgItem* Background::item(const std::string& id) const {
 	return nullptr;
 }
 
+void Background::toggle(const std::string& id) {
+	if (!expanded_.erase(id)) expanded_.insert(id);
+	selected_ = id;
+	fill();
+	if (list_) list_->select_key(id);
+}
+
+void Background::set_jobs_open(bool open) {
+	jobs_open_ = open;
+	files::write(prefs_path(), Json::object({ { "jobs_open", Json(open) } }).dump());
+	fill();
+}
+
+namespace {
+
+// the state a card or a shell says, and its tone
+std::pair<std::string, RichList::Tone> state_chip(const BgItem& i) {
+	switch (i.state) {
+	case BgItem::State::Running: return { board::is_agent(i) ? "working" : "running", RichList::Tone::Info };
+	case BgItem::State::Permission: return { "waiting for you", RichList::Tone::Warning };
+	case BgItem::State::Stalled: return { "stalled", RichList::Tone::Danger };
+	case BgItem::State::Paused:
+		return { i.paused_until > 0 ? "paused until " + claude::clock_label(i.paused_until, now_seconds()) : std::string("paused"), RichList::Tone::Warning };
+	case BgItem::State::Done: return { "\xE2\x9C\x93 done", RichList::Tone::Success };
+	case BgItem::State::Failed: return { "\xE2\x9C\x95 failed", RichList::Tone::Danger };
+	case BgItem::State::Stopped: return { "\xE2\x96\xA0 stopped", RichList::Tone::Dim };
+	}
+	return {};
+}
+
+std::string time_of(const BgItem& i, double now) {
+	if (i.ended > 0.0)
+		return std::format("took {} \xC2\xB7 {} ago", claude::Activity::elapsed(std::max(0.0, i.ended - i.since)), claude::Activity::elapsed(std::max(0.0, now - i.ended)));
+	return i.since > 0.0 ? claude::Activity::elapsed(std::max(0.0, now - i.since)) : std::string();
+}
+
+RichList::Seg right(std::string text, RichList::Tone tone, bool chip = false) {
+	RichList::Seg s = seg(std::move(text), tone);
+	s.right = true;
+	s.chip = chip;
+	s.size = -1.0f;
+	return s;
+}
+
+RichList::Seg button(const std::string& action, std::string text, bool main = false, std::string tip = {}) {
+	RichList::Seg b = seg(std::move(text), main ? RichList::Tone::Accent : RichList::Tone::Dim);
+	b.action = action;
+	b.chip = true;
+	b.right = true;
+	b.size = -1.0f;
+	b.tip = std::move(tip);
+	return b;
+}
+
+// a file as its last two components
+std::string short_path(const std::string& path) {
+	const fs::path p(path);
+	const std::string parent = p.parent_path().filename().string();
+	return parent.empty() ? p.filename().string() : parent + "/" + p.filename().string();
+}
+
+} // namespace
+
+void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCard& card, double now) const {
+	const BgItem& a = card.agent;
+	const bool open = expanded_.count(a.id) > 0;
+	// its session above it (the plate's caption)
+	RichList::Row cap;
+	cap.key = "cap:" + a.id;
+	cap.header = true;
+	cap.line1.push_back(seg(one_line(a.group_title, 60), RichList::Tone::Dim));
+	if (!a.project.empty() && a.project != a.group_title) {
+		RichList::Seg p = seg(a.project, RichList::Tone::Faint);
+		p.size = -1.0f;
+		cap.line1.push_back(p);
+	}
+	if (!a.badge.empty()) {
+		RichList::Seg b = seg(a.badge, RichList::Tone::Info);
+		b.chip = true;
+		b.size = -1.0f;
+		cap.line1.push_back(b);
+	}
+	rows.push_back(std::move(cap));
+	// the card: the face, the name in its color, the task; its state and time; the current step
+	RichList::Row r;
+	r.key = a.id;
+	RichList::Seg face;
+	const Rid tex = a.mascot.empty() ? R_INVALID_ID : app_.team().texture(a.mascot, a.color);
+	if (tex != R_INVALID_ID) {
+		face.image = tex;
+		face.image_lines = 2.0f;
+	} else {
+		face = seg(a.who);
+		face.avatar = true;
+	}
+	face.tip = board::kind_word(a.kind);
+	r.line1.push_back(face);
+	RichList::Seg name = seg(a.who.empty() ? std::string("Claude") : a.who, RichList::Tone::Accent);
+	name.bold = true;
+	if (uint32_t rgb = 0; hex_rgb(a.color, rgb)) {
+		name.rgb = rgb;
+		name.has_rgb = true;
+	}
+	r.line1.push_back(name);
+	RichList::Seg task = seg(one_line(a.kind == BgItem::Kind::Session ? std::string("working on this session") : a.kind == BgItem::Kind::Pause ? std::string("waiting for the usage limit") : a.name, 140));
+	task.fill = true;
+	if (a.kind == BgItem::Kind::Agent || a.kind == BgItem::Kind::Cloud) task.tip = a.name;
+	r.line1.push_back(task);
+	const auto [chip, tone] = state_chip(a);
+	r.line1.push_back(right(time_of(a, now), RichList::Tone::Dim));
+	r.line1.push_back(right(chip, tone, true));
+	RichList::Seg space;
+	space.image_space = tex != R_INVALID_ID;
+	space.image_lines = 2.0f;
+	if (!space.image_space) space.width = 1.0f;
+	r.line2.push_back(space);
+	RichList::Seg now_line = seg(one_line(board::current_line(a), 160), a.state == BgItem::State::Permission ? RichList::Tone::Warning : RichList::Tone::Dim);
+	now_line.fill = true;
+	now_line.size = -1.0f;
+	r.line2.push_back(now_line);
+	RichList::Seg chevron = right(open ? "\xE2\x96\xBE" : "\xE2\x96\xB8", RichList::Tone::Dim);
+	chevron.action = "toggle";
+	chevron.tip = open ? "Fold" : "Its steps, its shells, its actions";
+	r.line2.push_back(chevron);
+	std::string meta;
+	if (a.tokens > 0) meta = tokens_label(a.tokens) + " tok";
+	if (a.tool_uses > 0) meta += std::format("{}{} tool{}", meta.empty() ? "" : " \xC2\xB7 ", a.tool_uses, a.tool_uses == 1 ? "" : "s");
+	if (!card.shells.empty()) meta += std::format("{}\xE2\x8C\xA8 {}", meta.empty() ? "" : " \xC2\xB7 ", card.shells.size());
+	if (!meta.empty()) r.line2.push_back(right(meta, RichList::Tone::Faint));
+	rows.push_back(std::move(r));
+	if (!open) return;
+	// its trail
+	const float indent = 44.0f;
+	auto line = [&](const std::string& what, std::vector<RichList::Seg> l1, std::vector<RichList::Seg> l2 = {}) {
+		RichList::Row x;
+		x.key = sub_key(a.id, what);
+		x.indent = indent;
+		x.line1 = std::move(l1);
+		x.line2 = std::move(l2);
+		rows.push_back(std::move(x));
+	};
+	auto text = [&](std::string t, RichList::Tone tone, bool fill = true) {
+		RichList::Seg s = seg(std::move(t), tone);
+		s.fill = fill;
+		s.size = -1.0f;
+		return s;
+	};
+	auto label = [&](const char* t) {
+		RichList::Seg s = text(t, RichList::Tone::Faint, false);
+		s.width = 58.0f;
+		return s;
+	};
+	// the task in full when the card's line cuts it
+	if (a.name.size() > 60 && (a.kind == BgItem::Kind::Agent || a.kind == BgItem::Kind::Cloud)) line("task", { label("Task"), text(one_line(a.name, 300), RichList::Tone::Text) });
+	if (!board::active(a) && !a.report.empty()) {
+		size_t at = 0, n = 0;
+		while (at < a.report.size() && n < 6) {
+			size_t nl = a.report.find('\n', at);
+			if (nl == std::string::npos) nl = a.report.size();
+			line(std::format("report{}", n), { label(n == 0 ? "Report" : ""), text(one_line(a.report.substr(at, nl - at), 200), RichList::Tone::Text) });
+			at = nl + 1;
+			++n;
+		}
+	} else if (!a.message.empty()) {
+		const std::string first = a.message.substr(0, a.message.find('\n'));
+		line("message", { label("Said"), text("\xE2\x80\x9C" + one_line(first, 200) + "\xE2\x80\x9D", RichList::Tone::Text) });
+	}
+	if (!a.steps.empty()) {
+		// a finished one: its last few steps (its report says the rest)
+		const size_t shown = std::min<size_t>(a.steps.size(), board::active(a) ? 10 : 3);
+		const size_t from = a.steps.size() - shown;
+		if (from > 0 || static_cast<int64_t>(a.steps.size()) < a.tool_uses)
+			line("earlier", { text(std::format("\xE2\x80\xA6 {} earlier step{}", std::max<int64_t>(static_cast<int64_t>(from), a.tool_uses - static_cast<int64_t>(shown)),
+									   a.tool_uses - static_cast<int64_t>(shown) == 1 ? "" : "s"),
+								  RichList::Tone::Faint) });
+		for (size_t k = from; k < a.steps.size(); ++k) {
+			const claude::TaskStep& st = a.steps[k];
+			const bool current = k + 1 == a.steps.size() && board::active(a);
+			std::vector<RichList::Seg> l1;
+			l1.push_back(text(current ? "\xE2\x96\xB6" : "\xE2\x9C\x93", current ? RichList::Tone::Info : RichList::Tone::SuccessDim, false));
+			l1.push_back(text(one_line(st.label, 140), current ? RichList::Tone::Text : RichList::Tone::Dim));
+			if (st.at > 0.0) l1.push_back(right(claude::Activity::elapsed(std::max(0.0, now - st.at)) + " ago", RichList::Tone::Faint));
+			line(std::format("step{}", k), std::move(l1));
+		}
+	}
+	if (!a.files.empty()) {
+		std::string list;
+		for (size_t k = 0; k < a.files.size() && k < 4; ++k) list += (k ? ", " : "") + short_path(a.files[k]);
+		if (a.files.size() > 4) list += std::format(" +{}", a.files.size() - 4);
+		line("files", { label("Changed"), text(std::format("{} \xC2\xB7 {} file{}", list, a.files.size(), a.files.size() == 1 ? "" : "s"), RichList::Tone::Accent) });
+	}
+	// the background shells it started
+	for (const BgItem& s : card.shells) {
+		RichList::Row x;
+		x.key = s.id;
+		x.indent = indent;
+		RichList::Seg icon = seg(board::kind_icon(s.kind), RichList::Tone::Dim);
+		icon.width = 18.0f;
+		x.line1.push_back(icon);
+		RichList::Seg cmd = seg(one_line(!s.target.empty() ? claude::short_command(s.target, 120) : s.name, 140));
+		cmd.fill = true;
+		cmd.tip = s.name;
+		x.line1.push_back(cmd);
+		x.line1.push_back(right(time_of(s, now), RichList::Tone::Dim));
+		auto [st, tone] = state_chip(s);
+		if (s.exit_code >= 0) st += std::format(" \xC2\xB7 exit {}", s.exit_code);
+		x.line1.push_back(right(st, tone, true));
+		RichList::Seg pad;
+		pad.width = 18.0f;
+		x.line2.push_back(pad);
+		RichList::Seg out = seg(s.last_line.empty() ? std::string("(no output yet)") : s.last_line, RichList::Tone::Faint);
+		out.fill = true;
+		out.size = -1.0f;
+		x.line2.push_back(out);
+		if (board::active(s)) x.line2.push_back(button("stop", "Stop"));
+		x.line2.push_back(button("log", "Log", true, "Its output below, followed"));
+		rows.push_back(std::move(x));
+	}
+	// what can be done
+	std::vector<RichList::Seg> acts;
+	acts.push_back(text("", RichList::Tone::Faint));
+	if (!a.task_id.empty() || !a.tool_use_id.empty() || !a.agent_id.empty()) acts.push_back(button("copy", "Copy id", false, "Copy its task id"));
+	if (board::active(a) && a.kind != BgItem::Kind::Cloud) {
+		if (a.kind == BgItem::Kind::Pause) acts.push_back(button("stop", "Don't resume"));
+		else if (a.kind == BgItem::Kind::Agent) acts.push_back(button("stop", "Stop agent", false, "Claude Code's stop_task (asks first)"));
+		else if (!a.session_key.empty()) acts.push_back(button("stop", "Interrupt", false, "Interrupt the session's turn"));
+	}
+	acts.push_back(button("open", a.kind == BgItem::Kind::Agent ? "Open" : "Open session", true,
+		a.kind == BgItem::Kind::Agent ? "Its own conversation (the subagent viewer)" : "The session"));
+	line("actions", std::move(acts));
+}
+
 void Background::fill() {
 	if (!list_) return;
 	const double now = claude::Activity::now();
 	std::vector<RichList::Row> rows;
-	std::string group;
-	for (const BgItem& i : items_) {
-		if (i.group != group) {
-			group = i.group;
-			RichList::Row h;
-			h.key = "hdr:" + i.group;
-			h.header = true;
-			h.line1.push_back(seg(one_line(i.group_title, 60)));
-			const bool session = i.group != "ci" && i.group != "run" && i.group != "routines";
-			if (session && !i.project.empty()) h.line1.push_back(seg(i.project, RichList::Tone::Dim));
-			if (session && !i.badge.empty()) {
-				RichList::Seg b = seg(i.badge, RichList::Tone::Info);
-				b.chip = true;
-				b.size = -1.0f;
-				h.line1.push_back(b);
+	const board::Layout& l = layout_;
+	{
+		RichList::Row h;
+		h.key = "hdr:agents";
+		h.header = true;
+		RichList::Seg t = seg("AGENTS", RichList::Tone::Dim);
+		t.bold = true;
+		t.size = -1.0f;
+		h.line1.push_back(t);
+		if (l.agents.empty()) h.line1.push_back(seg("none works in the background right now", RichList::Tone::Faint));
+		rows.push_back(std::move(h));
+	}
+	for (const board::AgentCard& c : l.agents) add_card(rows, c, now);
+	if (!l.jobs.empty()) {
+		RichList::Row h;
+		h.key = "hdr:jobs";
+		h.header = true;
+		RichList::Seg t = seg(std::format("{} OTHER JOBS \xC2\xB7 {}", jobs_open_ ? "\xE2\x96\xBE" : "\xE2\x96\xB8", l.jobs.size()), RichList::Tone::Dim);
+		t.bold = true;
+		t.size = -1.0f;
+		t.action = "jobs";
+		t.tip = "Builds, pipelines, Run targets, shells of the session in front";
+		h.line1.push_back(t);
+		rows.push_back(std::move(h));
+	}
+	if (jobs_open_) {
+		for (const BgItem& i : l.jobs) {
+			RichList::Row r;
+			r.key = i.id;
+			RichList::Seg icon = seg(board::kind_icon(i.kind), RichList::Tone::Dim);
+			icon.width = 20.0f;
+			icon.tip = board::kind_word(i.kind);
+			r.line1.push_back(icon);
+			RichList::Seg name = seg(one_line(i.kind == BgItem::Kind::Shell && !i.target.empty() ? claude::short_command(i.target, 120) : i.name, 120));
+			name.fill = true;
+			r.line1.push_back(name);
+			r.line1.push_back(right(time_of(i, now), RichList::Tone::Dim));
+			if (i.state != BgItem::State::Running) {
+				auto [st, tone] = state_chip(i);
+				if (i.exit_code >= 0) st += std::format(" \xC2\xB7 exit {}", i.exit_code);
+				r.line1.push_back(right(st, tone, true));
 			}
-			rows.push_back(std::move(h));
+			RichList::Seg where = seg(one_line(i.group_title, 40), RichList::Tone::Accent);
+			where.size = -1.0f;
+			r.line2.push_back(where);
+			RichList::Seg out = seg(i.last_line, RichList::Tone::Faint);
+			out.fill = true;
+			out.size = -1.0f;
+			r.line2.push_back(out);
+			if ((!i.session_key.empty() && board::active(i)) || i.kind == BgItem::Kind::Run) r.line2.push_back(button("stop", "Stop"));
+			r.line2.push_back(button("open", "Open"));
+			r.line2.push_back(button("log", "Log", true));
+			rows.push_back(std::move(r));
 		}
-		RichList::Row r;
-		r.key = i.id;
-		RichList::Seg icon = seg(board::kind_icon(i.kind), RichList::Tone::Dim);
-		icon.width = 20.0f;
-		icon.tip = board::kind_word(i.kind);
-		r.line1.push_back(icon);
-		RichList::Seg name = seg(one_line(i.name, 120));
-		name.fill = true;
-		r.line1.push_back(name);
-		std::string time = i.state == BgItem::State::Paused && i.paused_until > 0 ? "until " + claude::clock_label(i.paused_until, now_seconds())
-			: i.ended > 0.0 ? std::format("took {} \xC2\xB7 {} ago", claude::Activity::elapsed(std::max(0.0, i.ended - i.since)), claude::Activity::elapsed(std::max(0.0, now - i.ended)))
-			: i.since > 0.0 ? claude::Activity::elapsed(std::max(0.0, now - i.since))
-							: std::string();
-		if (!time.empty()) {
-			RichList::Seg t = seg(time, RichList::Tone::Dim);
-			t.right = true;
-			t.size = -1.0f;
-			r.line1.push_back(t);
-		}
-		if (!i.who.empty()) {
-			RichList::Seg who = seg((i.emoji.empty() ? std::string() : i.emoji + " ") + i.who, RichList::Tone::Accent);
-			who.size = -1.0f;
-			r.line2.push_back(who);
-		}
-		if (i.state != BgItem::State::Running) {
-			std::string st;
-			RichList::Tone tone = RichList::Tone::Warning;
-			switch (i.state) {
-			case BgItem::State::Permission: st = "waiting for permission"; break;
-			case BgItem::State::Stalled: st = "stalled", tone = RichList::Tone::Danger; break;
-			case BgItem::State::Paused: st = "paused"; break;
-			case BgItem::State::Done: st = "\xE2\x9C\x93 done", tone = RichList::Tone::Success; break;
-			case BgItem::State::Failed: st = "\xE2\x9C\x95 failed", tone = RichList::Tone::Danger; break;
-			default: st = "\xE2\x96\xA0 stopped", tone = RichList::Tone::Dim; break;
-			}
-			if (i.exit_code >= 0) st += std::format(" \xC2\xB7 exit {}", i.exit_code);
-			RichList::Seg c = seg(st, tone);
-			c.chip = true;
-			c.size = -1.0f;
-			r.line2.push_back(c);
-		}
-		std::string meta = i.last_line;
-		if (i.kind == BgItem::Kind::Agent) {
-			if (i.tokens > 0) meta += std::format("{}{} tok", meta.empty() ? "" : " \xC2\xB7 ", i.tokens >= 1000 ? std::format("{:.1f}k", static_cast<double>(i.tokens) / 1000.0) : std::to_string(i.tokens));
-			if (i.tool_uses > 0) meta += std::format("{}{} tool{}", meta.empty() ? "" : " \xC2\xB7 ", i.tool_uses, i.tool_uses == 1 ? "" : "s");
-		}
-		RichList::Seg out = seg(meta, RichList::Tone::Faint);
-		out.fill = true;
-		out.size = -1.0f;
-		r.line2.push_back(out);
-		// the actions, the main one rightmost
-		std::vector<std::pair<std::string, std::string>> acts;
-		const bool in_session = !i.session_key.empty();
-		if (in_session && (!i.tool_use_id.empty() || !i.task_id.empty())) acts.push_back({ "copy", "\xE2\xA7\x89" });
-		const bool stoppable = board::active(i) && i.kind != BgItem::Kind::Cloud && i.kind != BgItem::Kind::Pause;
-		if ((in_session && stoppable) || i.kind == BgItem::Kind::Run) acts.push_back({ "stop", "Stop" });
-		if (i.kind == BgItem::Kind::Pause) acts.push_back({ "stop", "Don't resume" });
-		acts.push_back({ "open", "Open" });
-		acts.push_back({ "log", "Log" });
-		for (size_t k = 0; k < acts.size(); ++k) {
-			RichList::Seg b = seg(acts[k].second, k + 1 == acts.size() ? RichList::Tone::Accent : RichList::Tone::Dim);
-			b.action = acts[k].first;
-			b.chip = true;
-			b.right = true;
-			b.size = -1.0f;
-			if (acts[k].first == "copy") b.tip = "Copy its id";
-			r.line2.push_back(b);
-		}
-		rows.push_back(std::move(r));
 	}
 	list_->set_rows(std::move(rows));
-	if (!selected_.empty() && item(selected_)) list_->select_key(selected_);
+	if (!selected_.empty() && item(owner_of(selected_))) list_->select_key(selected_);
 	else {
-		selected_.clear();
-		for (const RichList::Row& r : list_->rows()) {
-			if (!r.header) {
-				selected_ = r.key;
-				break;
-			}
-		}
-		list_->select_key(selected_);
+		selected_ = l.agents.empty() ? std::string() : l.agents.front().agent.id;
+		if (!selected_.empty()) list_->select_key(selected_);
 	}
-	size_t needs = 0, running = 0, ended = 0;
-	for (const BgItem& i : items_) {
-		needs += i.state == BgItem::State::Permission || i.state == BgItem::State::Stalled ? 1 : 0;
-		running += board::active(i) ? 1 : 0;
-		ended += board::active(i) ? 0 : 1;
-	}
-	std::string count = running == 0 ? std::string("Nothing runs in the background.") : std::format("{} running", running);
-	if (needs) count += std::format(" \xC2\xB7 {} need{} you", needs, needs == 1 ? "s" : "");
-	if (ended) count += std::format(" \xC2\xB7 {} ended in the last {} min", ended, static_cast<int>(kKeepEnded / 60));
+	std::string count = l.working == 0 ? std::string("No agent works in the background.") : std::format("{} agent{} working", l.working, l.working == 1 ? "" : "s");
+	if (l.waiting) count += std::format(" \xC2\xB7 {} wait{} for you", l.waiting, l.waiting == 1 ? "s" : "");
+	if (l.paused) count += std::format(" \xC2\xB7 {} paused", l.paused);
+	if (l.finished) count += std::format(" \xC2\xB7 {} finished in the last {} min", l.finished, static_cast<int>(board::kKeepEnded / 60));
 	set_text(count_, count);
-	modal_->set_badge(running ? std::to_string(running) : std::string());
+	modal_->set_badge(l.working ? std::to_string(l.working) : std::string());
+	if (!log_.empty() && !item(log_)) log_.clear();
+	set_visible(out_box_, !log_.empty());
 	show_output(false);
 	tick();
 }
 
 void Background::show_output(bool force) {
-	if (out_ == R_INVALID_ID) return;
-	const BgItem* i = item(selected_);
+	if (out_ == R_INVALID_ID || log_.empty()) return;
+	const BgItem* i = item(log_);
 	std::string text, title = "OUTPUT";
 	if (i) {
 		title = std::format("OUTPUT \xC2\xB7 {}", one_line(i->name, 50));
@@ -619,23 +790,10 @@ void Background::show_output(bool force) {
 			if (text.empty()) text = "(no output yet)";
 			text = claude::strip_ansi(text);
 			break;
-		case BgItem::Kind::Agent:
-			if (v) {
-				const fs::path file = agent_file(v->transcript_path(), i->agent_id);
-				std::string tail = file.empty() ? std::string() : board::file_tail(file, 128 * 1024);
-				text = tail.empty() ? std::string() : claude::render_transcript(tail, nullptr);
-			}
-			if (text.empty()) text = i->last_line.empty() ? std::string("(the agent's transcript is not written yet)") : i->last_line;
-			break;
-		case BgItem::Kind::Pause:
-			text = v ? v->resume_text() : std::string();
-			text = i->last_line + "\n\nWhat it is told when it goes on:\n\n" + text;
-			break;
 		default:
 			text = i->last_line;
 			if (i->kind == BgItem::Kind::Run) text += "\n\n(Open shows its whole log, followed.)";
 			if (i->kind == BgItem::Kind::Pipeline) text += "\n\n(Open shows the pipeline.)";
-			if (i->kind == BgItem::Kind::Cloud) text += "\n\nA session the CLI runs in the cloud: shown as it reports it (read-only).";
 			break;
 		}
 	}
@@ -655,14 +813,18 @@ void Background::act(const std::string& id, const std::string& action) {
 	const BgItem i = *found;
 	ClaudeSessions& sessions = app_.claude();
 	claude::AgentView* v = i.session_key.empty() ? nullptr : sessions.session_view(i.session_key);
+	if (action == "toggle") {
+		toggle(id);
+		return;
+	}
 	if (action == "log") {
-		selected_ = id;
-		if (list_) list_->select_key(id);
+		log_ = id;
+		fill();
 		show_output(true);
 		return;
 	}
 	if (action == "copy") {
-		const std::string what = !i.task_id.empty() ? i.task_id : !i.tool_use_id.empty() ? i.tool_use_id : i.id;
+		const std::string what = !i.task_id.empty() ? i.task_id : !i.agent_id.empty() ? i.agent_id : !i.tool_use_id.empty() ? i.tool_use_id : i.id;
 		Rclipboard_set_text(what.c_str());
 		app_.status("Copied {}", what);
 		return;
@@ -687,7 +849,11 @@ void Background::act(const std::string& id, const std::string& action) {
 		modal_->close();
 		sessions.open_session(i.session_key);
 		v->show();
-		// the chat at the call that started it
+		// an agent: its own conversation (the subagent viewer); else the chat at the call that started it
+		if (i.kind == BgItem::Kind::Agent && !i.tool_use_id.empty() && !v->transcript_path().empty()) {
+			v->open_task(i.tool_use_id);
+			return;
+		}
 		const auto& blocks = v->session().conversation().blocks();
 		for (size_t b = blocks.size(); b-- > 0;) {
 			if (!i.tool_use_id.empty() && blocks[b].tool_id == i.tool_use_id) {
@@ -703,7 +869,7 @@ void Background::act(const std::string& id, const std::string& action) {
 			if (const run::Target* t = app_.run_center().resolve(i.target, error)) app_.status("{}", app_.run_center().stop(*t));
 		} else if (i.kind == BgItem::Kind::Pause) {
 			if (v) v->cancel_auto_resume();
-		} else if (i.kind == BgItem::Kind::Routine) {
+		} else if (i.kind == BgItem::Kind::Routine || i.kind == BgItem::Kind::Session) {
 			if (v) v->session().interrupt();
 		} else if (v) {
 			// the existing paths: Claude Code's stop_task, else the command killed (an agent asks first)
@@ -722,20 +888,16 @@ void Background::on_button(Rid button, void* user_data) {
 			self->app_.board().open();
 			return;
 		}
-		const BgItem* i = self->item(self->selected_);
+		if (what == kCloseOut) {
+			self->log_.clear();
+			self->fill();
+			return;
+		}
+		const BgItem* i = self->item(self->log_);
 		if (!i) return;
 		if ((i->kind == BgItem::Kind::Shell || i->kind == BgItem::Kind::Build) && !i->output_file.empty()) {
 			self->modal_->close();
 			self->app_.docs().open(fs::path(i->output_file));
-		} else if (i->kind == BgItem::Kind::Agent) {
-			if (claude::AgentView* v = self->app_.claude().session_view(i->session_key)) {
-				const fs::path file = agent_file(v->transcript_path(), i->agent_id);
-				std::error_code error;
-				if (!file.empty() && fs::exists(file, error)) {
-					self->modal_->close();
-					self->app_.docs().open(file);
-				}
-			}
 		} else {
 			self->act(i->id, "open");
 		}
@@ -744,19 +906,26 @@ void Background::on_button(Rid button, void* user_data) {
 
 void Background::test(const std::string& what) {
 	if (what == "open") open();
-	else if (what.starts_with("select:")) {
+	else if (what == "jobs") {
 		if (!is_open()) open();
-		size_t n = static_cast<size_t>(std::atoi(what.c_str() + 7));
-		if (n < items_.size()) {
-			selected_ = items_[n].id;
-			fill();
-			show_output(true);
-		}
+		set_jobs_open(!jobs_open_);
+	} else if (what.starts_with("expand:")) {
+		if (!is_open()) open();
+		const size_t n = static_cast<size_t>(std::atoi(what.c_str() + 7));
+		if (n < layout_.agents.size()) toggle(layout_.agents[n].agent.id);
+	} else if (what.starts_with("log:")) {
+		if (!is_open()) open();
+		const size_t n = static_cast<size_t>(std::atoi(what.c_str() + 4));
+		if (n < items_.size()) act(items_[n].id, "log");
 	} else if (what == "dump") {
-		std::fprintf(stderr, "background: %zu items, status \"%s\"\n", items_.size(), board::status_label(items_).c_str());
-		for (const BgItem& i : items_)
-			std::fprintf(stderr, "bg %s %s state=%d who=%s | %s | %s\n", board::kind_word(i.kind), i.group_title.c_str(), static_cast<int>(i.state), i.who.c_str(),
-				i.name.c_str(), i.last_line.c_str());
+		std::fprintf(stderr, "background: %zu agents, %zu jobs, status \"%s\"\n", layout_.agents.size(), layout_.jobs.size(), board::status_label(layout_).c_str());
+		for (const board::AgentCard& c : layout_.agents) {
+			const BgItem& i = c.agent;
+			std::fprintf(stderr, "agent %s %s state=%d who=%s | %s | %s | steps=%zu shells=%zu\n", board::kind_word(i.kind), i.group_title.c_str(), static_cast<int>(i.state),
+				i.who.c_str(), i.name.c_str(), board::current_line(i).c_str(), i.steps.size(), c.shells.size());
+			for (const BgItem& s : c.shells) std::fprintf(stderr, "  shell %s | %s\n", s.name.c_str(), s.last_line.c_str());
+		}
+		for (const BgItem& i : layout_.jobs) std::fprintf(stderr, "job %s %s | %s\n", board::kind_word(i.kind), i.name.c_str(), i.last_line.c_str());
 	}
 }
 

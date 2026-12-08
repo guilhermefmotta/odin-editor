@@ -418,8 +418,7 @@ void test_background() {
 	std::string order;
 	for (const BgItem& i : items) order += i.id;
 	CHECK(order == "dcabp");
-	CHECK(status_label(items) == "\xE2\x9A\x99 5 running \xC2\xB7 1 needs you");
-	CHECK(status_label({}).empty());
+	CHECK(status_label(arrange({})).empty());
 
 	// endings: only what was seen running, done or failed (stopped by the user: no news)
 	EndWatch w;
@@ -444,7 +443,8 @@ void test_background() {
 	std::vector<BgItem> mixed(2);
 	mixed[1].state = BgItem::State::Failed;
 	CHECK(!active(mixed[1]) && active(mixed[0]));
-	CHECK(status_label(mixed) == "\xE2\x9A\x99 1 running");
+	mixed[0].kind = mixed[1].kind = BgItem::Kind::Build;
+	CHECK(status_label(arrange(mixed)) == "\xE2\x9A\x99 1 job"); // no agent: only the jobs
 
 	// the activity: a background shell's output file, a cloud session the CLI reports
 	ed::claude::Activity act;
@@ -456,6 +456,163 @@ void test_background() {
 	CHECK(act.cloud().size() == 1 && act.cloud()[0].title == "Refactor the parser" && act.cloud()[0].status == "completed" && act.cloud()[0].detail == "PR opened");
 }
 
+
+// ---- the Background panel, agent first: a fake Claude Code stream (the shapes 2.1.x sends) ----
+double g_now = 1000.0;
+double fake_clock() { return g_now; }
+
+void feed(ed::claude::Activity& act, const char* line) {
+	const auto json = Json::parse(line);
+	CHECK(json.has_value());
+	if (json) act.apply(*json);
+}
+
+const AgentCard* card(const Layout& l, const std::string& suffix) {
+	for (const AgentCard& c : l.agents) {
+		if (c.agent.id.ends_with(suffix)) return &c;
+	}
+	return nullptr;
+}
+
+void test_agents() {
+	using ed::claude::Activity;
+	Activity::set_clock(&fake_clock);
+	g_now = 1000.0;
+	Activity act;
+	// Revi, in the background: edits a file, starts a background shell of its own, says something
+	feed(act, R"({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_a","name":"Agent","input":{"description":"Audit the error messages","prompt":"...","subagent_type":"revi","run_in_background":true}}]}})");
+	feed(act, R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"Async agent launched successfully.\nagentId: agA"}]}})");
+	feed(act, R"({"type":"system","subtype":"task_started","task_id":"agA","tool_use_id":"toolu_a","description":"Audit the error messages","task_type":"local_agent"})");
+	g_now += 5;
+	feed(act, R"({"type":"assistant","parent_tool_use_id":"toolu_a","message":{"id":"s1","content":[{"type":"tool_use","id":"toolu_e","name":"Edit","input":{"file_path":"/work/sample-app/src/x.go","old_string":"a","new_string":"b"}}]}})");
+	feed(act, R"({"type":"assistant","parent_tool_use_id":"toolu_a","message":{"id":"s2","content":[{"type":"tool_use","id":"toolu_sh","name":"Bash","input":{"command":"go test ./...","run_in_background":true}}]}})");
+	feed(act, R"({"type":"user","parent_tool_use_id":"toolu_a","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_sh","content":"Command running in background with ID: shA. Output is being written to: /nonexistent/bgx/shA.output"}]}})");
+	feed(act, R"({"type":"assistant","parent_tool_use_id":"toolu_a","message":{"id":"s3","content":[{"type":"text","text":"Found 3 issues so far."}]}})");
+	feed(act, R"({"type":"system","subtype":"task_progress","task_id":"agA","tool_use_id":"toolu_a","description":"Audit the error messages","usage":{"total_tokens":8200,"tool_uses":5}})");
+	// Fixo, in the background: asks for a permission
+	feed(act, R"({"type":"assistant","message":{"id":"m2","content":[{"type":"tool_use","id":"toolu_b","name":"Agent","input":{"description":"Fix the flaky upload test","prompt":"...","subagent_type":"fixo","run_in_background":true}}]}})");
+	feed(act, R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_b","content":"Async agent launched successfully.\nagentId: agB"}]}})");
+	feed(act, R"({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"git push origin main","description":"Push the fix"},"agent_id":"agB"}})");
+	// a general-purpose agent that runs, then finishes with a report
+	feed(act, R"({"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"toolu_c","name":"Agent","input":{"description":"Summarize the API","prompt":"...","subagent_type":"general-purpose","run_in_background":true}}]}})");
+	feed(act, R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_c","content":"Async agent launched successfully.\nagentId: agC"}]}})");
+	// the main agent's own background shell, and its current step
+	feed(act, R"({"type":"assistant","message":{"id":"m4","content":[{"type":"tool_use","id":"toolu_m","name":"Bash","input":{"command":"npm run dev","run_in_background":true}}]}})");
+	feed(act, R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_m","content":"Command running in background with ID: shM. Output is being written to: /nonexistent/bgx/shM.output"}]}})");
+	feed(act, R"({"type":"assistant","message":{"id":"m5","content":[{"type":"tool_use","id":"toolu_r","name":"Read","input":{"file_path":"/work/sample-app/README.md"}}]}})");
+
+	// the trail: steps, files changed, latest message; the nested shell knows its agent
+	const ed::claude::SideTask* a = nullptr;
+	const ed::claude::SideTask* sh = nullptr;
+	for (const auto& t : act.tasks()) {
+		if (t.tool_use_id == "toolu_a") a = &t;
+		if (t.tool_use_id == "toolu_sh") sh = &t;
+	}
+	CHECK(a && a->steps.size() >= 2 && a->steps[0].label.starts_with("Editing") && a->steps[0].edit);
+	CHECK(a && a->files.size() == 1 && a->files[0] == "/work/sample-app/src/x.go");
+	CHECK(a && a->last_text == "Found 3 issues so far.");
+	CHECK(sh && sh->parent == "toolu_a" && sh->task_id == "shA" && sh->output_file == "/nonexistent/bgx/shA.output");
+
+	auto face = [](const std::string& type) {
+		Face f;
+		if (type == "revi") f = { "Revi", "R", "revi", "#f59e0b" };
+		if (type == "fixo") f = { "Fixo", "F", "fixo", "#22c55e" };
+		return f;
+	};
+	SessionInfo ses;
+	ses.key = "s1";
+	ses.title = "Upload retries";
+	ses.focused = true;
+	ses.asking = { "agB" };
+	std::vector<EndWatchSeen> seen;
+	std::vector<BgItem> items;
+	session_items(act, ses, face, g_now, items, &seen);
+	EndWatch ends;
+	CHECK(ends.update(seen).empty()); // the first look tells nothing
+	Layout l = arrange(items);
+	CHECK_EQ(l.agents.size(), size_t{ 3 });
+	CHECK_EQ(l.working, size_t{ 3 });
+	CHECK_EQ(l.waiting, size_t{ 1 });
+	// needing the user first; the shells under the agent that started them, the main agent's a job (its session in front)
+	CHECK(!l.agents.empty() && l.agents[0].agent.who == "Fixo" && l.agents[0].agent.state == BgItem::State::Permission);
+	CHECK(current_line(l.agents[0].agent).starts_with("Waiting for your permission"));
+	const AgentCard* revi = card(l, ":toolu_a");
+	CHECK(revi && revi->agent.who == "Revi" && revi->agent.color == "#f59e0b" && revi->shells.size() == 1 && revi->shells[0].task_id == "shA");
+	CHECK(revi && revi->agent.message == "Found 3 issues so far." && revi->agent.tokens == 8200 && revi->agent.tool_uses == 5);
+	CHECK(revi && revi->agent.name == "Audit the error messages");
+	const AgentCard* gp = card(l, ":toolu_c");
+	CHECK(gp && gp->agent.who == "general-purpose" && gp->shells.empty());
+	CHECK(l.jobs.size() == 1 && l.jobs[0].task_id == "shM");
+	CHECK(status_label(l) == "\xE2\x9A\x99 3 agents working \xC2\xB7 1 job");
+	CHECK(status_tooltip(l).find("Fixo \xC2\xB7 Fix the flaky upload test (waiting for you)") != std::string::npos);
+
+	// another session in front: its main agent is a card too, its shell nested under it
+	ses.focused = false;
+	items.clear();
+	session_items(act, ses, face, g_now, items);
+	l = arrange(items);
+	const AgentCard* main = card(l, ":main");
+	CHECK(l.agents.size() == 4 && main && main->agent.kind == BgItem::Kind::Session && main->shells.size() == 1 && l.jobs.empty());
+	CHECK(main && main->agent.last_line.find("README") != std::string::npos);
+	CHECK(status_label(l) == "\xE2\x9A\x99 4 agents working");
+
+	// the general-purpose one ends: done ✓ with its report's first lines, told once
+	g_now += 30;
+	feed(act, R"J({"type":"system","subtype":"task_notification","task_id":"agC","tool_use_id":"toolu_c","status":"completed","summary":"Agent \"Summarize the API\" completed","result":"The API has 12 endpoints.\n\n3 are deprecated.\nagentId: agC (use SendMessage to continue)"})J");
+	ses.focused = true;
+	items.clear();
+	seen.clear();
+	session_items(act, ses, face, g_now, items, &seen);
+	const auto told = ends.update(seen);
+	CHECK(told.size() == 1 && told[0].task.who == "general-purpose" && !told[0].failed);
+	l = arrange(items);
+	gp = card(l, ":toolu_c");
+	CHECK(gp && gp->agent.state == BgItem::State::Done && gp->agent.report == "The API has 12 endpoints.\n3 are deprecated.");
+	CHECK(gp && current_line(gp->agent) == "The API has 12 endpoints.");
+	CHECK(!l.agents.empty() && l.agents.back().agent.id.ends_with(":toolu_c")); // the finished last
+	CHECK(l.working == 2 && l.finished == 1);
+	CHECK(status_label(l) == "\xE2\x9A\x99 2 agents working \xC2\xB7 1 job");
+
+	// a permission answered: Fixo works again (what it asked is no longer its line)
+	ses.asking.clear();
+	items.clear();
+	session_items(act, ses, face, g_now, items);
+	l = arrange(items);
+	const AgentCard* fixo = card(l, ":toolu_b");
+	CHECK(fixo && fixo->agent.state == BgItem::State::Running && !current_line(fixo->agent).starts_with("Waiting"));
+
+	// finished ones stay 10 minutes, then the Agents Board has them
+	CHECK(retained(0.0, 1e9) && retained(100.0, 100.0 + kKeepEnded) && !retained(100.0, 100.5 + kKeepEnded));
+	g_now += kKeepEnded + 1.0;
+	items.clear();
+	session_items(act, ses, face, g_now, items);
+	l = arrange(items);
+	CHECK(l.agents.size() == 2 && !card(l, ":toolu_c"));
+
+	// the state a card says
+	using TS = ed::claude::SideTask::State;
+	CHECK(task_state(TS::Running, false, false) == BgItem::State::Running);
+	CHECK(task_state(TS::Running, true, true) == BgItem::State::Permission);
+	CHECK(task_state(TS::Running, false, true) == BgItem::State::Stalled);
+	CHECK(task_state(TS::Failed, true, false) == BgItem::State::Failed);
+	CHECK(task_state(TS::Unknown, false, false) == BgItem::State::Stopped);
+	// a paused session is an agent card ("paused until"), counted apart
+	SessionInfo paused;
+	paused.key = "s2";
+	paused.title = "Nightly refactor";
+	paused.focused = true;
+	paused.paused = true;
+	paused.resume_at = 1900000000;
+	paused.resume_label = "resumes by itself at 14:05";
+	Activity idle;
+	items.clear();
+	session_items(idle, paused, face, g_now, items);
+	l = arrange(items);
+	CHECK(l.agents.size() == 1 && l.agents[0].agent.state == BgItem::State::Paused && l.paused == 1 && l.working == 0);
+	CHECK(status_label(l) == "\xE2\x8F\xB8 1 paused");
+	Activity::set_clock(nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -463,6 +620,7 @@ int main() {
 	test_extract();
 	test_index();
 	test_background();
+	test_agents();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
 }

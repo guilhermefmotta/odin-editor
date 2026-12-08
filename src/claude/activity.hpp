@@ -23,6 +23,14 @@
 
 namespace ed::claude {
 
+// one step an agent took (a tool call, condensed like the live bubble's line)
+struct TaskStep {
+	std::string label; // "Editing src/x.go", "Running go test ./..."
+	std::string file;  // the file it read / edited / wrote ("" none)
+	bool edit = false; // it changed that file
+	double at = 0.0;   // clock seconds
+};
+
 struct SideTask {
 	enum class Kind : uint8_t { Agent, Bash, Other };
 	enum class State : uint8_t { Running, Done, Failed, Stopped, Unknown };
@@ -38,6 +46,14 @@ struct SideTask {
 	std::string doing;       // its current step: "Bash: npm test", "Thinking"
 	std::string summary;     // what it reported when it ended
 	std::string output_file;
+	// the agent that started it (its Agent call's tool_use_id or task id); "" the session's main agent
+	std::string parent;
+	// an agent's own trail: its steps (the newest last, at most kMaxSteps), the files it changed (once
+	// each, in order), its latest message and its final report (the result it returned)
+	std::vector<TaskStep> steps;
+	std::vector<std::string> files;
+	std::string last_text, report;
+	static constexpr size_t kMaxSteps = 40;
 	int64_t tokens = -1, tool_uses = -1, duration_ms = -1;
 	double started = 0.0, ended = 0.0, doing_since = 0.0; // clock seconds, 0 unknown
 };
@@ -121,6 +137,8 @@ private:
 	SideTask* merge_into(SideTask& keep, std::string_view id); // keep's address after it
 	SideTask& find_or_add(std::string_view tool_use_id, std::string_view task_id);
 	void apply_sub(const std::string& parent, const Json& line);
+	static void add_step(SideTask& task, std::string label, std::string file, bool edit);
+	static void apply_bash_result(SideTask& task, const std::string& text, bool failed);
 	bool apply_system(const Json& line);
 	bool apply_live_set(const Json& live);
 	void apply_note(std::string_view text);
