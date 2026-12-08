@@ -1,0 +1,26 @@
+{
+  "name": "odin-cloud",
+  "private": true,
+  "description": "Odin cloud backend tooling: emulator tests, admin CLI, license key generation. Functions live in ./functions.",
+  "type": "module",
+  "scripts": {
+    "setup": "npm install && npm --prefix functions install",
+    "build": "npm --prefix functions run build",
+    "keygen": "node scripts/keygen.mjs",
+    "admin": "tsx scripts/admin.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "emulators": "node scripts/keygen.mjs --if-missing && npm run build && firebase emulators:start --project demo-odin-editor-app --only auth,functions,firestore",
+    "test": "node scripts/keygen.mjs --if-missing && npm run build && firebase emulators:exec --project demo-odin-editor-app --only auth,functions,firestore \"mocha\"",
+    "test:e2e:cpp": "node scripts/keygen.mjs --if-missing && npm run build && firebase emulators:exec --project demo-odin-editor-app --only auth,functions,firestore \"node scripts/e2e-cpp.mjs\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.0.0",
+    "firebase": "^13.0.0",
+    "firebase-admin": "^13.4.0",
+    "mocha": "^11.7.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}

@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Account" (src/account/account_drawer.cpp), a drawer from the toolbar's avatar: who is signed in
+  (a big avatar, the name, the e-mail, the plan, the provider), the license, the team, the premium
+  features with what each plan includes; signed out, the sign-in options and why there is no need
+  to. The footer: Account Settings, Sign Out.
+-->
+<VBox Spacing="0">
+	<ScrollBox Slot.Fill="1">
+		<VBox Spacing="12" Slot.Padding="16,10,16,14">
+			<!-- who: the avatar, the name, the e-mail, the plan and the provider -->
+			<VBox Spacing="5" Slot.Padding="0,6,0,2">
+				<Overlay Width="72" Height="72" Slot.HAlign="Center">
+					<Border Name="acct.d.glyphbox" Class="chip" Width="72" Height="72" CornerRadius="36" Padding="0">
+						<Image Name="acct.d.glyph" Source="../icons/person.svg" TintText="true" Width="44" Height="44" Slot.HAlign="Center" Slot.VAlign="Center"/>
+					</Border>
+					<Border Name="acct.d.initials" Width="72" Height="72" CornerRadius="36" Padding="0" Visibility="Collapsed">
+						<Label Name="acct.d.letters" Color="#FFFFFF" FontSize="27" Slot.HAlign="Center" Slot.VAlign="Center"/>
+					</Border>
+					<Image Name="acct.d.photo" Width="72" Height="72" Visibility="Collapsed"/>
+					<Border Name="acct.d.dot" Width="16" Height="16" CornerRadius="8" Padding="0" Visibility="Collapsed" Slot.HAlign="Right" Slot.VAlign="Bottom"/>
+				</Overlay>
+				<Label Name="acct.d.name" Class="drawer-title" Slot.HAlign="Center" Wrap="false" Slot.Padding="0,4,0,0"/>
+				<Label Name="acct.d.email" Class="muted" Slot.HAlign="Center" Wrap="false"/>
+				<HBox Name="acct.d.badges" Spacing="6" Slot.HAlign="Center" Slot.Padding="0,2,0,0">
+					<Border Name="acct.d.plan.chip" Class="chip-cyan" Padding="9,1" Slot.VAlign="Center">
+						<Label Name="acct.d.plan" Class="t-cyan" FontSize="11"/>
+					</Border>
+					<Label Name="acct.d.provider" Class="dim" Slot.VAlign="Center"/>
+				</HBox>
+			</VBox>
+
+			<!-- signed out: the editor needs no account; the sign-in for the company features -->
+			<VBox Name="acct.d.out" Spacing="8">
+				<Border Class="group" Padding="14,12">
+					<VBox Spacing="8">
+						<Label FontSize="13" Wrap="true">Odin is free and works offline without an account.</Label>
+						<Label Class="muted" FontSize="12" Wrap="true">Signing in is optional: it only unlocks the features for companies (Team Workspace), checked by Odin Cloud. Nothing of your code, prompts or files is sent.</Label>
+					</VBox>
+				</Border>
+				<Label Class="group-title" Slot.Padding="4,4,0,0">SIGN IN</Label>
+				<Border Class="group" Padding="14,12">
+					<VBox Spacing="8">
+						<Button Name="acct.d.google" Style="Primary">Continue with Google</Button>
+						<Button Name="acct.d.github">Continue with GitHub</Button>
+						<Button Name="acct.d.email.signin" Style="Flat">Sign in with E-mail…</Button>
+						<HBox Name="acct.d.wait" Spacing="8" Visibility="Collapsed">
+							<Border Name="acct.d.code.box" Class="chip-violet" Padding="10,3" Visibility="Collapsed" Slot.VAlign="Center">
+								<Label Name="acct.d.code" Class="t-violet" FontSize="15"/>
+							</Border>
+							<Spacer Slot.Fill="1"/>
+							<Button Name="acct.d.cancel" Style="Flat">Cancel</Button>
+						</HBox>
+						<Label Name="acct.d.message" Class="muted" FontSize="12" Wrap="true" Visibility="Collapsed"/>
+					</VBox>
+				</Border>
+			</VBox>
+
+			<!-- signed in -->
+			<VBox Name="acct.d.in" Spacing="8" Visibility="Collapsed">
+				<Border Name="acct.d.banner" Class="chip-amber" Padding="10,7" Visibility="Collapsed">
+					<Label Name="acct.d.banner.text" FontSize="12" Wrap="true"/>
+				</Border>
+
+				<Label Class="group-title" Slot.Padding="4,2,0,0">LICENSE</Label>
+				<Border Class="group" Padding="14,8">
+					<VBox Spacing="7">
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96" Slot.VAlign="Center">Status</Label>
+							<Border Name="acct.d.lic.dot" Width="8" Height="8" CornerRadius="4" Padding="0" Slot.VAlign="Center"/>
+							<Label Name="acct.d.lic.status" Slot.Fill="1" Slot.VAlign="Center" Wrap="true"/>
+						</HBox>
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Valid until</Label>
+							<Label Name="acct.d.lic.until" Slot.Fill="1"/>
+						</HBox>
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Last check</Label>
+							<Label Name="acct.d.lic.checked" Slot.Fill="1"/>
+						</HBox>
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Install ID</Label>
+							<Label Name="acct.d.lic.install" Slot.Fill="1"/>
+						</HBox>
+						<Separator/>
+						<HBox Spacing="8">
+							<Label Name="acct.d.lic.note" Class="dim" Slot.Fill="1" Slot.VAlign="Center" Wrap="true">Renewed every few days while you are signed in; works offline until then.</Label>
+							<Button Name="acct.d.refresh" Slot.VAlign="Center">Refresh License</Button>
+						</HBox>
+					</VBox>
+				</Border>
+
+				<Label Name="acct.d.team.title" Class="group-title" Slot.Padding="4,6,0,0">TEAM</Label>
+				<Border Name="acct.d.team" Class="group" Padding="14,8">
+					<VBox Spacing="7">
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Team</Label>
+							<Label Name="acct.d.team.name" Slot.Fill="1"/>
+						</HBox>
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Your role</Label>
+							<Label Name="acct.d.team.role" Slot.Fill="1"/>
+						</HBox>
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Seats</Label>
+							<Label Name="acct.d.team.seats" Slot.Fill="1"/>
+						</HBox>
+						<HBox Name="acct.d.team.members.row" Spacing="8">
+							<Label Class="muted" Width="96" Slot.VAlign="Center">Members</Label>
+							<HBox Name="acct.d.team.members" Spacing="4" Slot.Fill="1" Slot.VAlign="Center"/>
+						</HBox>
+						<Label Name="acct.d.team.note" Class="dim" Wrap="true" Visibility="Collapsed"/>
+						<Separator/>
+						<HBox Spacing="8">
+							<Spacer Slot.Fill="1"/>
+							<Button Name="acct.d.team.open">Open Team Workspace</Button>
+						</HBox>
+					</VBox>
+				</Border>
+
+				<Label Class="group-title" Slot.Padding="4,6,0,0">PREMIUM FEATURES</Label>
+				<Border Class="group" Padding="6,4">
+					<VBox Name="acct.d.features" Spacing="0"/>
+				</Border>
+				<HBox Spacing="6" Slot.Padding="4,0,0,0">
+					<Label Name="acct.d.plans.note" Class="dim" Slot.Fill="1" Slot.VAlign="Center" Wrap="true">Free: the whole editor, offline. Pro and Team add the features above.</Label>
+					<Button Name="acct.d.upgrade" Style="Flat" Slot.VAlign="Center">Upgrade / Contact Sales ↗</Button>
+				</HBox>
+			</VBox>
+		</VBox>
+	</ScrollBox>
+	<Separator/>
+	<HBox Spacing="8" Slot.Padding="14,8,14,6">
+		<Button Name="acct.d.settings" Style="Flat">Account Settings…</Button>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="acct.d.signout" Class="danger">Sign Out</Button>
+	</HBox>
+</VBox>

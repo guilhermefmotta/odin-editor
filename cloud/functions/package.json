@@ -1,0 +1,21 @@
+{
+  "name": "odin-cloud-functions",
+  "private": true,
+  "description": "Odin cloud backend: licenses, team workspace, billing webhook (Firebase Cloud Functions v2).",
+  "main": "lib/index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:watch": "tsc -p tsconfig.json --watch"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.4.0",
+    "firebase-functions": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

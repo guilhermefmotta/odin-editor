@@ -1,0 +1,25 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "assets",
+      "fieldPath": "content",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "versions",
+      "fieldPath": "content",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "assets",
+      "fieldPath": "files",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "versions",
+      "fieldPath": "files",
+      "indexes": []
+    }
+  ]
+}

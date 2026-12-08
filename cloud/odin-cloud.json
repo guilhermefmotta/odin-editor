@@ -1,0 +1,17 @@
+{
+	"_comment": "Odin Cloud: public values only, built into the editor (docs/cloud.md). apiKey is the Firebase Web API key (an identifier, not a secret). licensePublicKey: the raw Ed25519 public key (Base64) printed by `npm run keygen` in cloud/. google.clientId / clientSecret: a Google OAuth client of type Desktop app (its secret is not confidential: RFC 8252). github.clientId: a GitHub OAuth app with Device Flow enabled. Empty values: that sign-in is off in this build.",
+	"projectId": "odin-editor-app",
+	"apiKey": "",
+	"functionsRegion": "us-central1",
+	"functionsUrl": "https://us-central1-odin-editor-app.cloudfunctions.net",
+	"licensePublicKey": "",
+	"google": { "clientId": "", "clientSecret": "" },
+	"github": { "clientId": "" },
+	"upgradeUrl": "",
+	"emulator": {
+		"projectId": "demo-odin-editor-app",
+		"apiKey": "fake-api-key",
+		"authHost": "127.0.0.1:9099",
+		"functionsUrl": "http://127.0.0.1:5001/demo-odin-editor-app/us-central1"
+	}
+}

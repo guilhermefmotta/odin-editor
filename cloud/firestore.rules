@@ -1,0 +1,28 @@
+rules_version = '2';
+
+// Odin cloud. Clients only ever read their own users/{uid} document; everything
+// else goes through Cloud Functions (Admin SDK, which bypasses these rules).
+// Writes are reserved to operators holding the odinAdmin custom claim
+// (scripts/admin.ts grant-admin-claim), and only for users/ and teams/.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOdinAdmin() {
+      return request.auth != null && request.auth.token.odinAdmin == true;
+    }
+
+    match /users/{uid} {
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow write: if isOdinAdmin();
+    }
+
+    match /teams/{teamId} {
+      allow read: if false;
+      allow write: if isOdinAdmin();
+    }
+
+    // assets, versions, licenses, rateLimits, billingEvents and anything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
