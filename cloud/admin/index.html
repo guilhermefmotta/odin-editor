@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- Odin Cloud admin (docs/cloud.md, "Admin page"): operators with the odinAdmin custom claim
+     search accounts, see plan, team, devices, last seen and abuse flags, block / unblock an
+     account and revoke / block a device. Static: Firebase Auth + Firestore from the browser,
+     guarded by firestore.rules (admin-only). On localhost it talks to the emulators. -->
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="robots" content="noindex, nofollow">
+	<title>Odin Cloud Admin</title>
+	<link rel="stylesheet" href="admin.css">
+	<script type="module" src="admin.js"></script>
+</head>
+<body>
+	<header class="toolbar">
+		<div class="brand">
+			<span class="logo" aria-hidden="true">◆</span>
+			<span class="title">Odin Cloud Admin</span>
+			<span id="env" class="pill" hidden></span>
+		</div>
+		<div class="who">
+			<span id="who" class="muted"></span>
+			<button id="signout" class="btn" hidden>Sign Out</button>
+		</div>
+	</header>
+
+	<main>
+		<!-- signed out / not an operator -->
+		<section id="login" class="card narrow" hidden>
+			<h1>Sign in</h1>
+			<p class="muted">Operators only: your account needs the <code>odinAdmin</code> claim
+				(<code>npm run admin -- grant-admin-claim you@company.com</code>).</p>
+			<form id="login-form">
+				<label>E-mail <input id="login-email" type="email" autocomplete="username" required></label>
+				<label>Password <input id="login-password" type="password" autocomplete="current-password" required></label>
+				<div class="row">
+					<button type="submit" class="btn primary">Sign In</button>
+					<button type="button" id="login-google" class="btn">Continue with Google</button>
+				</div>
+			</form>
+			<p id="login-error" class="error" hidden></p>
+		</section>
+
+		<div id="app" hidden>
+			<section class="card">
+				<form id="search-form" class="search">
+					<input id="search" type="search" placeholder="Search by e-mail (prefix) or uid" autocomplete="off" spellcheck="false">
+					<button type="submit" class="btn primary">Search</button>
+				</form>
+				<p id="search-status" class="muted small"></p>
+				<table id="results" class="table" hidden>
+					<thead><tr><th>E-mail</th><th>Plan</th><th>Team</th><th>Devices</th><th>Last seen</th><th>Status</th></tr></thead>
+					<tbody></tbody>
+				</table>
+			</section>
+
+			<section id="detail" class="card" hidden>
+				<div class="detail-head">
+					<div>
+						<h2 id="d-email"></h2>
+						<p id="d-uid" class="muted small mono"></p>
+					</div>
+					<div class="row">
+						<span id="d-status" class="pill"></span>
+						<button id="d-block" class="btn danger"></button>
+					</div>
+				</div>
+				<dl class="grid">
+					<dt>Plan</dt><dd id="d-plan"></dd>
+					<dt>Team</dt><dd id="d-team"></dd>
+					<dt>Seats</dt><dd id="d-seats"></dd>
+					<dt>Last seen</dt><dd id="d-last"></dd>
+				</dl>
+				<h3>Devices <span id="d-count" class="muted small"></span></h3>
+				<table id="d-devices" class="table">
+					<thead><tr><th>Name</th><th>OS</th><th>Version</th><th>Last seen</th><th>Country</th><th>State</th><th></th></tr></thead>
+					<tbody></tbody>
+				</table>
+				<h3>Flags</h3>
+				<ul id="d-flags" class="flags"></ul>
+			</section>
+
+			<div class="columns">
+				<section class="card">
+					<h3>Open flags</h3>
+					<ul id="flags" class="flags"></ul>
+				</section>
+				<section class="card">
+					<h3>Kill switch <span class="muted small">(config/app · change it with <code>admin -- kill-switch</code>)</span></h3>
+					<dl class="grid" id="killswitch"></dl>
+				</section>
+			</div>
+		</div>
+		<p id="toast" class="toast" hidden></p>
+	</main>
+</body>
+</html>

@@ -48,6 +48,19 @@ private:
 	Rid w(const char* name) const;
 	static void on_button(Rid button, void* user_data);
 
+	// the device-limit dialog (a sheet): the account's devices, each with Sign Out
+	void open_device_limit();
+	void fill_device_limit();
+	struct LimitRow {
+		AccountDrawer* self;
+		std::string hash;
+	};
+	std::unique_ptr<ModalPanel> limit_modal_;
+	Rid limit_root_ = R_INVALID_ID;
+	std::vector<std::unique_ptr<LimitRow>> limit_rows_;
+	int limit_serial_ = 0;
+	std::string limit_busy_; // the device being signed out
+
 	std::unique_ptr<ModalPanel> modal_;
 	Rid root_ = R_INVALID_ID;
 	Rid photo_texture_ = R_INVALID_ID;

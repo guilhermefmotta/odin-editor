@@ -12,6 +12,7 @@
 #include "account/account_view.hpp"
 #include "account/cloud_config.hpp"
 #include "account/crypto.hpp"
+#include "account/device.hpp"
 #include "account/http.hpp"
 #include "account/license.hpp"
 #include "account/oauth.hpp"
@@ -28,6 +29,8 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <algorithm>
+#include <map>
 #include <set>
 #include <string>
 
@@ -339,9 +342,24 @@ void test_config() {
 
 struct FakeCloud {
 	Signer key;
-	int refreshes = 0, licenses = 0;
+	int refreshes = 0, licenses = 0, revokes = 0;
 	bool blocked = false, revoke = false, offline = false;
+	// what Odin Cloud says about the device: "" ok, "device_limit", "device_revoked", "device_blocked", "version_unsupported"
+	std::string device_refusal;
+	Json last_license_request;
+	std::vector<std::string> revoked_hashes;
 	int64_t now = kNow;
+	Json devices_json() const {
+		Json list = Json::array();
+		for (const char* h : { "b", "c", "d" }) {
+			const std::string hash(64, h[0]);
+			const bool gone = std::find(revoked_hashes.begin(), revoked_hashes.end(), hash) != revoked_hashes.end();
+			list.push(Json::object({ { "hash", hash }, { "name", std::string("Computer ") + h }, { "os", "windows" }, { "version", "v1.5.0" },
+				{ "lastSeen", static_cast<double>((now - 3600) * 1000) }, { "firstSeen", static_cast<double>((now - 86400) * 1000) }, { "revoked", gone },
+				{ "active", !gone }, { "current", false }, { "lastIpCountry", "BR" } }));
+		}
+		return list;
+	}
 	HttpResponse operator()(const HttpRequest& r) {
 		if (offline) return { 0, "", "Could not resolve host" };
 		const auto body = Json::parse(r.body);
@@ -361,9 +379,33 @@ struct FakeCloud {
 			for (const auto& [k, v] : r.headers) authed |= k == "Authorization" && v.starts_with("Bearer id-");
 			if (!authed) return { 401, R"({"error":{"status":"UNAUTHENTICATED","message":"no token"}})", "" };
 			if (blocked) return { 403, R"({"error":{"status":"PERMISSION_DENIED","message":"account blocked","details":{"reason":"blocked"}}})", "" };
+			last_license_request = (*body)["data"];
 			Json p = payload("u1", now - 60);
 			p.set("installId", (*body)["data"]["installId"].as_string());
+			p.set("deviceHash", (*body)["data"]["device"]["hash"].as_string());
+			p.set("status", "ok");
+			p.set("statusMessage", "");
+			if (device_refusal == "device_limit" && revoked_hashes.empty()) {
+				const Json details = Json::object({ { "reason", "device_limit" }, { "limit", 3 }, { "devices", devices_json() } });
+				return { 400, Json::object({ { "error", Json::object({ { "status", "FAILED_PRECONDITION" }, { "message", "device limit reached" }, { "details", details } }) } }).dump(), "" };
+			}
+			if (device_refusal == "device_revoked" || device_refusal == "device_blocked")
+				return { 403, Json::object({ { "error", Json::object({ { "status", "PERMISSION_DENIED" }, { "message", "no" }, { "details", Json::object({ { "reason", device_refusal } }) } }) } }).dump(), "" };
+			if (device_refusal == "version_unsupported") {
+				p.set("features", Json::array());
+				p.set("status", "version_unsupported");
+				p.set("statusMessage", "Odin 1.4.0 has a bug: update.");
+				const Json details = Json::object({ { "reason", "version_unsupported" }, { "license", key.sign(p) } });
+				return { 400, Json::object({ { "error", Json::object({ { "status", "FAILED_PRECONDITION" }, { "message", "Odin 1.4.0 has a bug: update." }, { "details", details } }) } }).dump(), "" };
+			}
 			return { 200, Json::object({ { "result", Json::object({ { "license", key.sign(p) } }) } }).dump(), "" };
+		}
+		if (r.url.ends_with("/listDevices") || r.url.ends_with("/revokeDevice")) {
+			if (r.url.ends_with("/revokeDevice")) {
+				++revokes;
+				revoked_hashes.push_back((*body)["data"]["deviceHash"].as_string());
+			}
+			return { 200, Json::object({ { "result", Json::object({ { "limit", 3 }, { "active", 3 - static_cast<int>(revoked_hashes.size()) }, { "enforced", true }, { "devices", devices_json() } }) } }).dump(), "" };
 		}
 		return { 404, "{}", "" };
 	}
@@ -578,6 +620,13 @@ void test_emulator(const fs::path& dir) {
 	CHECK(s.verified.license.email_hash == sha256_hex("e2e@odin.test"));
 	const auto cache = load_license_cache(paths.license_file);
 	CHECK(cache && verify_license(cache->token, config.public_key, "another-installation-0000", now).check == LicenseCheck::WrongInstall);
+	// the license is bound to this device; listDevices marks it
+	CHECK(s.verified.license.device_hash == core.device().hash && s.verified.license.status == "ok");
+	CHECK(cache && verify_license(cache->token, config.public_key, core.install_id(), now, std::string(64, '0')).check == LicenseCheck::WrongDevice);
+	DeviceList devices;
+	CHECK(core.list_devices(devices, error));
+	CHECK(devices.limit == 3 && devices.enforced && devices.active >= 1);
+	CHECK(!devices.devices.empty() && devices.devices[0].current && devices.devices[0].hash == core.device().hash);
 	// a bad install id is refused by the backend
 	CallResult bad = core.call("issueLicense", Json::object({ { "installId", "x" } }));
 	CHECK(!bad.ok && bad.status == "INVALID_ARGUMENT");
@@ -614,6 +663,220 @@ void test_emulator(const fs::path& dir) {
 	CHECK(read(local.teammates_dir / "e2e-revi.md") == a.content);
 	core.sign_out();
 	CHECK(!core.signed_in());
+}
+
+// ------------------------------------------------------------------ devices
+
+void test_device(const fs::path& dir) {
+	// the machine id per OS, from fakes (never the real one here)
+	MachineIdSource src;
+	src.mac_platform_uuid = [] { return std::string("  4C4C4544-0042-3510-8051-B7C04F565431\n"); };
+	src.windows_machine_guid = [] { return std::string("{4c4c4544-0042-3510-8051-b7c04f565431}"); };
+	std::map<std::string, std::string> fake_files;
+	src.read_file = [&fake_files](const fs::path& file, std::string& out) {
+		const auto it = fake_files.find(file.generic_string());
+		if (it == fake_files.end()) return false;
+		out = it->second;
+		return true;
+	};
+	const std::string id = "4c4c4544-0042-3510-8051-b7c04f565431";
+	CHECK(machine_id(HostOs::MacOS, src) == id);
+	CHECK(machine_id(HostOs::Windows, src) == id); // braces and case do not matter
+	CHECK(machine_id(HostOs::Linux, src).empty());  // neither file
+	fake_files["/var/lib/dbus/machine-id"] = "0123456789abcdef0123456789abcdef\n";
+	CHECK(machine_id(HostOs::Linux, src) == "0123456789abcdef0123456789abcdef"); // the D-Bus copy
+	fake_files["/etc/machine-id"] = "fedcba9876543210fedcba9876543210\n";
+	CHECK(machine_id(HostOs::Linux, src) == "fedcba9876543210fedcba9876543210"); // /etc/machine-id first
+	fake_files["/etc/machine-id"] = "uninitialized\n";                         // systemd's first boot
+	CHECK(machine_id(HostOs::Linux, src) == "0123456789abcdef0123456789abcdef");
+	CHECK(normalize_machine_id("00000000-0000-0000-0000-000000000000").empty());
+	CHECK(normalize_machine_id("").empty() && normalize_machine_id("abc").empty() && normalize_machine_id("not-hex-at-all!").empty());
+	// the hash: SHA-256 of the documented salt and the id (the same as `printf 'odin-device-id-v1:<id>' | shasum -a 256`)
+	CHECK(kDeviceSalt == "odin-device-id-v1:");
+	CHECK(device_hash_of(id) == "2f5d8acdd2380d18f3d6f2097ea8b5bbacb3138ac013d23bcb35ef0f4b9a3765");
+	CHECK(device_hash(HostOs::MacOS, src, kInstall) == device_hash_of(id));
+	CHECK(device_hash(HostOs::MacOS, src, kInstall).find(id) == std::string::npos);
+	// no machine id: the install id stands in
+	MachineIdSource none;
+	CHECK(device_hash(HostOs::MacOS, none, kInstall) == "52785514e903deaed913d90663e20ad8028271aa0e56f28f10c6f7a2e36555bb");
+	CHECK(device_hash(HostOs::Windows, none, kInstall) == device_hash(HostOs::Linux, none, kInstall));
+	// this computer, for real: a hash (never the id), lowercase hex
+	const std::string here = device_hash(host_os(), system_machine_id_source(), kInstall);
+	CHECK(here.size() == 64 && here.find_first_not_of("0123456789abcdef") == std::string::npos);
+	CHECK(!os_id(host_os()).empty() && !host_arch().empty());
+
+	// the name
+	CHECK(clean_device_name("  Dana's\tMacBook\n Pro  ") == "Dana's MacBook Pro");
+	CHECK(clean_device_name(std::string(100, 'x')).size() == 64);
+	CHECK(clean_device_name(std::string(70, 'x') + "\xC3\xA9").size() == 64);
+	const std::string accents = std::string(63, 'x') + "\xC3\xA9\xC3\xA9";
+	CHECK(clean_device_name(accents) == std::string(63, 'x') + "\xC3\xA9"); // never half a character
+	CHECK(!default_device_name().empty() && default_device_name().find('.') == std::string::npos);
+	const fs::path file = dir / "device" / "device.json";
+	CHECK(load_device_name(file).empty());
+	CHECK(save_device_name(file, " Studio\nMac "));
+	CHECK(load_device_name(file) == "Studio Mac");
+	const DeviceInfo info{ here, "Studio Mac", "macos", "arm64", "v1.5.0" };
+	CHECK(info.to_json()["hash"].as_string() == here && info.to_json()["name"].as_string() == "Studio Mac" && info.to_json().size() == 5);
+
+	// the list from Odin Cloud, and how it reads
+	const auto j = Json::parse(R"({"limit":3,"active":2,"enforced":true,"devices":[
+		{"hash":"aa","name":"Mac","os":"macos","version":"v1.5.0","lastSeen":1800000000000,"firstSeen":1790000000000,"current":true,"active":true,"lastIpCountry":"BR"},
+		{"hash":"bb","name":"PC","os":"windows","version":"v1.4.2","lastSeen":1799989200000,"active":true},
+		{"hash":"cc","name":"Old","os":"linux","lastSeen":1790000000000,"revoked":true,"active":false},
+		{"name":"no hash"}]})");
+	const DeviceList list = parse_device_list(*j);
+	CHECK(list.known && list.limit == 3 && list.active == 2 && list.enforced && list.devices.size() == 3);
+	CHECK(list.devices[0].current && list.devices[0].last_seen == 1800000000 && list.devices[0].country == "BR");
+	CHECK(list.devices[2].revoked && !list.devices[2].active);
+	CHECK(device_count_text(list) == "2 of 3 devices");
+	DeviceList free_list = list;
+	free_list.enforced = false;
+	CHECK(device_count_text(free_list) == "2 devices");
+	free_list.active = 1;
+	CHECK(device_count_text(free_list) == "1 device");
+	CHECK(device_detail(list.devices[0], kNow) == "macOS \xC2\xB7 v1.5.0 \xC2\xB7 in use now \xC2\xB7 BR");
+	CHECK(device_detail(list.devices[1], kNow) == "Windows \xC2\xB7 v1.4.2 \xC2\xB7 last seen 3 h ago");
+	CHECK(os_label("linux") == "Linux" && os_label("") == "Unknown OS");
+	CHECK(ago_text(0, kNow) == "never" && ago_text(kNow - 30, kNow) == "just now" && ago_text(kNow - 600, kNow) == "10 min ago");
+	CHECK(ago_text(kNow - 86400, kNow) == "1 day ago" && ago_text(kNow - 5 * 86400, kNow) == "5 days ago");
+	CHECK(!parse_device_list(Json()).known);
+}
+
+// the license bound to a device, the refusals and the kill switch as the editor sees them
+void test_device_license(const fs::path& dir) {
+	Signer key;
+	const std::string mine(64, 'a'), other(64, 'b');
+	Json p = payload();
+	p.set("deviceHash", mine);
+	p.set("status", "ok");
+	p.set("statusMessage", "");
+	const std::string token = key.sign(p);
+	CHECK(verify_license(token, key.pub(), kInstall, kNow, mine).check == LicenseCheck::Valid);
+	CHECK(verify_license(token, key.pub(), kInstall, kNow, other).check == LicenseCheck::WrongDevice); // copied to another computer
+	CHECK(verify_license(token, key.pub(), kInstall, kNow).license.device_hash == mine);
+	CHECK(check_name(LicenseCheck::WrongDevice) == "another computer");
+	// a license without a device (an older backend) does not pass on a device-bound editor
+	CHECK(verify_license(key.sign(payload()), key.pub(), kInstall, kNow, mine).check == LicenseCheck::WrongDevice);
+
+	const fs::path file = dir / "device-license.json";
+	auto state = [&](const std::string& tok, const std::string& refusal, int64_t now = kNow) {
+		save_license_cache(file, { tok, kNow - 60, false, "u1", refusal });
+		return evaluate(load_license_cache(file), key.pub(), kInstall, "u1", now, mine);
+	};
+	LicenseState s = state(token, "");
+	CHECK(s.entitlement == Entitlement::Active && s.notice == Notice::None && s.allows("team_workspace"));
+	CHECK(load_license_cache(file)->refusal.empty());
+	// another computer's license: ignored
+	CHECK(evaluate(load_license_cache(file), key.pub(), kInstall, "u1", kNow, other).entitlement == Entitlement::Invalid);
+	// revoked from another device: still on until exp + grace, with the banner; then off
+	s = state(token, "device_revoked");
+	CHECK(s.entitlement == Entitlement::Active && s.notice == Notice::DeviceRevoked && s.allows("team_workspace"));
+	CHECK(s.message.find("sign in again") != std::string::npos);
+	CHECK(load_license_cache(file)->refusal == "device_revoked");
+	s = state(token, "device_revoked", kNow + 15 * 86400);
+	CHECK(s.entitlement == Entitlement::Grace && s.notice == Notice::DeviceRevoked && s.allows("team_workspace"));
+	s = state(token, "device_revoked", kNow + 18 * 86400);
+	CHECK(s.entitlement == Entitlement::Expired && s.notice == Notice::DeviceRevoked && !s.allows("team_workspace"));
+	CHECK(s.message.find("off here") != std::string::npos);
+	// blocked by an operator: off now
+	s = state(token, "device_blocked");
+	CHECK(s.entitlement == Entitlement::Blocked && s.notice == Notice::DeviceBlocked && !s.allows("team_workspace"));
+	// the device limit on a new computer (no license yet)
+	s = state("", "device_limit");
+	CHECK(s.entitlement == Entitlement::None && s.notice == Notice::DeviceLimit && s.message.find("Device limit reached") == 0);
+	CHECK(needs_refresh(load_license_cache(file), s, kNow));
+	// the kill switch: a signed status, no features, its message
+	Json k = p;
+	k.set("features", Json::array());
+	k.set("status", "version_unsupported");
+	k.set("statusMessage", "Odin 1.4.0 has a bug: update.");
+	s = state(key.sign(k), "");
+	CHECK(s.entitlement == Entitlement::Active && s.notice == Notice::VersionUnsupported && !s.allows("team_workspace"));
+	CHECK(s.message == "Odin 1.4.0 has a bug: update.");
+	CHECK(needs_refresh(load_license_cache(file), s, kNow)); // asked again: the update shows up
+	// a status that says no, even with features left in: nothing allowed
+	k.set("features", Json::array({ Json("team_workspace") }));
+	CHECK(!state(key.sign(k), "").allows("team_workspace"));
+	k.set("statusMessage", "");
+	CHECK(state(key.sign(k), "").message.find("no longer supported") != std::string::npos);
+	CHECK(notice_name(Notice::DeviceLimit) == "device limit");
+}
+
+// the account core with devices: the device sent (a hash, never the id), the limit, revoke, retry
+void test_core_devices(const fs::path& dir) {
+	auto cloud = std::make_shared<FakeCloud>();
+	CloudConfig config;
+	config.api_key = "k";
+	config.functions_url = "https://f";
+	config.identity_url = "https://id";
+	config.securetoken_url = "https://st";
+	config.public_key = cloud->key.pub();
+	const AccountPaths paths = AccountPaths::in(dir / "core-devices");
+	AccountCore core(FirebaseApi(config, [cloud](const HttpRequest& r) { return (*cloud)(r); }), std::make_unique<MemoryStore>(), paths, [cloud] { return cloud->now; });
+	CHECK(paths.device_file == dir / "core-devices" / "device.json");
+	// without a machine id the install id's hash stands in
+	CHECK(core.device().hash == device_hash_of("install:" + core.install_id()));
+	const std::string mine = device_hash_of("4c4c4544-0042-3510-8051-b7c04f565431");
+	core.set_device({ mine, "Studio Mac", "macos", "arm64", "v1.5.0" });
+	CHECK(core.device().hash == mine && core.device().name == "Studio Mac");
+
+	std::string error;
+	AuthResult ok = core.api().sign_in_password("a@b.c", "pw", kNow);
+	CHECK(core.adopt(ok.session, error));
+	// the 4th device: refused with the account's devices, no license here
+	cloud->device_refusal = "device_limit";
+	LicenseState s = core.refresh_license(true, error);
+	CHECK(s.notice == Notice::DeviceLimit && s.entitlement == Entitlement::None && error.find("Device limit") == 0);
+	const Json& sent = cloud->last_license_request;
+	CHECK(sent["device"]["hash"].as_string() == mine && sent["device"]["name"].as_string() == "Studio Mac" && sent["device"]["os"].as_string() == "macos");
+	CHECK(sent["device"]["version"].as_string() == "v1.5.0" && sent["installId"].as_string() == core.install_id());
+	CHECK(sent["reactivate"].as_bool()); // a sign-in just happened here
+	CHECK(sent.dump().find("4c4c4544") == std::string::npos); // the raw id never goes out
+	DeviceList limit = core.device_limit();
+	CHECK(limit.devices.size() == 3 && limit.limit == 3 && limit.enforced && limit.devices[0].name == "Computer b");
+	CHECK(core.license().notice == Notice::DeviceLimit); // remembered across a restart (license.json)
+	// sign one out, then the license for this computer
+	DeviceList after;
+	error.clear();
+	CHECK(core.revoke_device(std::string(64, 'b'), after, error) && error.empty());
+	CHECK(cloud->revokes == 1 && after.devices[0].revoked && after.active == 2);
+	CHECK(core.device_limit().devices.size() == 2);
+	s = core.refresh_license(true, error);
+	CHECK(s.entitlement == Entitlement::Active && s.notice == Notice::None && s.allows("team_workspace"));
+	CHECK(s.verified.license.device_hash == mine);
+	CHECK(core.device_limit().devices.empty());
+	CHECK(cloud->last_license_request["reactivate"].as_bool()); // the first license since the sign-in
+	// listDevices
+	DeviceList listed;
+	CHECK(core.list_devices(listed, error) && listed.devices.size() == 3 && listed.enforced);
+	// this computer signed out from another one: the license stays until it runs out, with the notice
+	cloud->device_refusal = "device_revoked";
+	error.clear();
+	s = core.refresh_license(true, error);
+	CHECK(!cloud->last_license_request.has("reactivate")); // only until a license came after the sign-in
+	CHECK(s.entitlement == Entitlement::Active && s.notice == Notice::DeviceRevoked && s.allows("team_workspace") && !error.empty());
+	cloud->now = kNow + 18 * 86400;
+	CHECK(core.license().entitlement == Entitlement::Expired && !core.license().allows("team_workspace"));
+	cloud->now = kNow;
+	// blocked by an operator: off now
+	cloud->device_refusal = "device_blocked";
+	s = core.refresh_license(true, error);
+	CHECK(s.entitlement == Entitlement::Blocked && s.notice == Notice::DeviceBlocked && !s.allows("team_workspace"));
+	// the kill switch: the signed status replaces the license (premium off now, the message)
+	cloud->device_refusal = "version_unsupported";
+	error.clear();
+	s = core.refresh_license(true, error);
+	CHECK(s.notice == Notice::VersionUnsupported && !s.allows("team_workspace") && s.message == "Odin 1.4.0 has a bug: update." && error == s.message);
+	// back to normal
+	cloud->device_refusal.clear();
+	s = core.refresh_license(true, error);
+	CHECK(s.entitlement == Entitlement::Active && s.notice == Notice::None && s.allows("team_workspace"));
+	// another computer's id: the cached license does not pass there
+	core.set_device({ std::string(64, 'f'), "Other", "linux", "x64", "v1.5.0" });
+	CHECK(core.license().entitlement == Entitlement::Invalid);
+	core.sign_out();
+	CHECK(core.device_limit().devices.empty());
 }
 
 } // namespace
@@ -677,6 +940,29 @@ void test_view(const fs::path& dir) {
 	CHECK(status_text(true, state(Entitlement::Active, kNow + 2 * day + 10), kNow, false) == "Active \xC2\xB7 expires in 2 days");
 	CHECK(status_text(true, state(Entitlement::Blocked, 0), kNow, false) == "Blocked");
 	CHECK(status_text(false, state(Entitlement::None, 0), kNow, false) == "Signed out");
+	// what Odin Cloud said about this device
+	auto noticed = [&](Entitlement e, Notice n, int64_t exp, std::vector<std::string> features = { "team_workspace" }) {
+		LicenseState l = state(e, exp, std::move(features), "team");
+		l.notice = n;
+		return l;
+	};
+	CHECK(status_dot(true, noticed(Entitlement::None, Notice::DeviceLimit, 0), kNow, false) == StatusDot::Red);
+	CHECK(status_dot(true, noticed(Entitlement::Active, Notice::DeviceLimit, kNow + 10 * day), kNow, false) == StatusDot::Amber);
+	CHECK(status_dot(true, noticed(Entitlement::Active, Notice::DeviceRevoked, kNow + 10 * day), kNow, false) == StatusDot::Amber);
+	CHECK(status_dot(true, noticed(Entitlement::Expired, Notice::DeviceRevoked, kNow - 9 * day), kNow, false) == StatusDot::Red);
+	CHECK(status_dot(true, noticed(Entitlement::Active, Notice::VersionUnsupported, kNow + 10 * day), kNow, false) == StatusDot::Red);
+	CHECK(status_dot(true, noticed(Entitlement::Blocked, Notice::DeviceBlocked, 0), kNow, false) == StatusDot::Red);
+	CHECK(status_text(true, noticed(Entitlement::None, Notice::DeviceLimit, 0), kNow, false) == "Device limit reached");
+	CHECK(status_text(true, noticed(Entitlement::Active, Notice::DeviceRevoked, kNow + 2 * day), kNow, false) == "Signed out from another device \xC2\xB7 on for 5 days");
+	CHECK(status_text(true, noticed(Entitlement::Expired, Notice::DeviceRevoked, kNow - 9 * day), kNow, false) == "Signed out from another device");
+	CHECK(status_text(true, noticed(Entitlement::Active, Notice::VersionUnsupported, kNow + day), kNow, false).find("update Odin") != std::string::npos);
+	CHECK(status_text(true, noticed(Entitlement::Blocked, Notice::DeviceBlocked, 0), kNow, false) == "This computer is blocked");
+	CHECK(plan_of(noticed(Entitlement::Blocked, Notice::DeviceBlocked, kNow + day)) == Plan::Free);
+	{
+		LicenseState killed = noticed(Entitlement::Active, Notice::VersionUnsupported, kNow + day, {});
+		killed.verified.license.status = "version_unsupported";
+		CHECK(plan_of(killed) == Plan::Team); // the plan is still the account's, the features are not
+	}
 
 	// the plan: only a usable license gives one
 	CHECK(plan_of(state(Entitlement::Active, kNow + day, {}, "team")) == Plan::Team);
@@ -747,6 +1033,9 @@ int main() {
 	test_store(dir);
 	test_config();
 	test_core(dir);
+	test_device(dir);
+	test_device_license(dir);
+	test_core_devices(dir);
 	test_team(dir);
 	test_view(dir);
 	if (const char* mode = std::getenv("ODIN_CLOUD"); mode && std::strcmp(mode, "emulator") == 0) test_emulator(dir);

@@ -7,6 +7,7 @@
 // Signing in is optional: signed out, the editor is the whole free editor, offline.
 #pragma once
 
+#include "account/device.hpp"
 #include "account/firebase_api.hpp"
 #include "account/license.hpp"
 #include "account/secure_store.hpp"
@@ -26,6 +27,7 @@ struct AccountPaths {
 	fs::path account_file;    // <config>/account.json: uid, e-mail, provider (no secret)
 	fs::path license_file;    // <config>/license.json: the signed license
 	fs::path install_id_file; // <config>/install-id: this installation's random id (kept across sign-outs)
+	fs::path device_file;     // <config>/device.json: this computer's name as the user set it
 	static AccountPaths in(const fs::path& config_dir);
 };
 
@@ -57,10 +59,21 @@ public:
 	// a callable function with a fresh token (once more after a refresh when it says UNAUTHENTICATED)
 	CallResult call(const std::string& name, const Json& data);
 
+	// this computer (account/device.hpp): its hash, name, OS, architecture, the editor's version;
+	// without a hash the install id's stands in
+	void set_device(DeviceInfo device);
+	DeviceInfo device() const;
+
 	LicenseState license() const;
-	// asks issueLicense for a new license (blocked: remembered); `force` false: only when due
+	// asks issueLicense for a new license (blocked, a device refusal: remembered); `force` false: only when due
 	LicenseState refresh_license(bool force, std::string& error);
 	bool license_due() const;
+	// the account's devices from the last device_limit refusal (empty when there was none)
+	DeviceList device_limit() const;
+
+	// listDevices / revokeDevice (`out`: the account's devices after it); false: `error` says why
+	bool list_devices(DeviceList& out, std::string& error);
+	bool revoke_device(const std::string& hash, DeviceList& out, std::string& error);
 
 private:
 	void save_account_locked();
@@ -75,6 +88,11 @@ private:
 	Clock clock_;
 	Session session_;
 	std::string install_id_;
+	DeviceInfo device_;
+	DeviceList device_limit_;
+	// a sign-in just happened here: the next issueLicense may bring back this device if it was revoked
+	bool fresh_sign_in_ = false;
+	DeviceInfo device_locked();
 };
 
 } // namespace ed::account

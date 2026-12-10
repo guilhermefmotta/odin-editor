@@ -169,6 +169,7 @@ void AccountDrawer::open() {
 	fill();
 	modal_->open();
 	request_team(); // the team as it is now (one call per opening, no polling)
+	app_.account().load_devices(); // and the devices ("2 of 3 devices")
 }
 
 void AccountDrawer::toggle() {
@@ -220,6 +221,105 @@ void AccountDrawer::changed() {
 	load_photo(a.signed_in() ? s.photo_url : std::string());
 	update_toolbar();
 	if (is_open()) fill();
+	// the device limit: the dialog once per time it is reached; closed once it is lifted
+	if (a.device_limit_serial() != limit_serial_) {
+		limit_serial_ = a.device_limit_serial();
+		if (!a.device_limit().devices.empty()) open_device_limit();
+	}
+	if (limit_modal_ && limit_modal_->visible()) {
+		if (a.device_limit().devices.empty() || !a.signed_in()) {
+			limit_busy_.clear();
+			limit_modal_->close();
+		} else {
+			if (a.message_is_error()) limit_busy_.clear(); // the sign-out failed: the buttons again
+			fill_device_limit();
+		}
+	}
+}
+
+void AccountDrawer::open_device_limit() {
+	if (!limit_modal_) {
+		const Rid find = app_.widget("findwidget");
+		const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+		if (overlay == R_INVALID_ID) return;
+		limit_modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Device limit reached", "lock", "acct.limit.content");
+		limit_modal_->set_size_policy("sheet.device_limit", 0.42f, 0.44f);
+		static const char kXml[] = R"xml(<Border Padding="18,14,18,14"><VBox Spacing="12">
+			<Label Name="limit.title" FontSize="17">Sign out another device</Label>
+			<Label Name="limit.text" Class="muted" Wrap="true"/>
+			<VBox Name="limit.list" Spacing="6"/>
+			<Label Name="limit.status" Class="dim" FontSize="11" Wrap="true"/>
+			<Spacer Slot.Fill="1"/>
+			<HBox Spacing="8">
+				<Label Class="dim" FontSize="11" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">The editor works on every computer, signed in or not: only the company features count devices.</Label>
+				<Button Name="limit.later" Style="Flat">Not Now</Button>
+			</HBox>
+		</VBox></Border>)xml";
+		limit_root_ = Rwidget_create_from_xml(kXml, sizeof(kXml) - 1);
+		if (limit_root_ == R_INVALID_ID) return;
+		Rwidget_add_child(limit_modal_->content(), limit_root_);
+		Rslot_set_fill(limit_root_, 1.0f);
+		Rbutton_set_clicked_callback(find_widget(limit_root_, "limit.later"), [](Rid, void* u) {
+			auto* self = static_cast<AccountDrawer*>(u);
+			post_ui([self] {
+				self->limit_modal_->close();
+				self->app_.account().dismiss_device_limit();
+			});
+		}, this);
+	}
+	limit_busy_.clear();
+	fill_device_limit();
+	limit_modal_->open();
+}
+
+void AccountDrawer::fill_device_limit() {
+	if (limit_root_ == R_INVALID_ID) return;
+	const Account& a = app_.account();
+	const DeviceList& list = a.device_limit();
+	const int limit = list.limit > 0 ? list.limit : 3;
+	set_text(find_widget(limit_root_, "limit.text"),
+		std::format("Your plan includes the company features on {} computers, and your account already uses them on {}. Sign out one of them to use them on "
+					"this computer ({}). A computer signed out gets them back when you sign in on it again.",
+			limit, list.devices.size(), a.device_name().empty() ? std::string("this one") : a.device_name()));
+	set_text(find_widget(limit_root_, "limit.status"), limit_busy_.empty() ? (a.message_is_error() ? a.message() : std::string()) : "Signing out " + limit_busy_ + "\xE2\x80\xA6");
+	const Rid box = find_widget(limit_root_, "limit.list");
+	if (box == R_INVALID_ID) return;
+	Rwidget_clear_children(box);
+	limit_rows_.clear();
+	const int64_t now = now_seconds();
+	for (const DeviceEntry& d : list.devices) {
+		const std::string xml = std::format(
+			R"xml(<Border Class="card" Padding="12,8,8,8"><HBox Spacing="10">
+				<Image Name="os" Width="18" Height="18" Slot.VAlign="Center"/>
+				<VBox Spacing="1" Slot.Fill="1">
+					<Label Class="name" FontSize="13">{}</Label>
+					<Label Class="dim" FontSize="11">{}</Label>
+				</VBox>
+				<Button Name="out" Slot.VAlign="Center">Sign Out</Button>
+			</HBox></Border>)xml",
+			escape(d.name), escape(device_detail(d, now)));
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(box, row);
+		if (const Rid icon = find_widget(row, "os"); icon != R_INVALID_ID) {
+			Rimage_set_texture(icon, app_.icons().get(d.os == "macos" ? "laptop" : "monitor"));
+			Rimage_set_tint_text(icon, R_TRUE);
+		}
+		const Rid out = find_widget(row, "out");
+		Rwidget_set_enabled(out, limit_busy_.empty());
+		limit_rows_.push_back(std::make_unique<LimitRow>(LimitRow{ this, d.hash }));
+		Rbutton_set_clicked_callback(out, [](Rid, void* u) {
+			auto* r = static_cast<LimitRow*>(u);
+			AccountDrawer* self = r->self;
+			const std::string hash = r->hash;
+			post_ui([self, hash] {
+				for (const DeviceEntry& d : self->app_.account().device_limit().devices)
+					if (d.hash == hash) self->limit_busy_ = d.name;
+				self->fill_device_limit();
+				self->app_.account().revoke_device(hash);
+			});
+		}, limit_rows_.back().get());
+	}
 }
 
 void AccountDrawer::request_team() {
@@ -393,6 +493,8 @@ void AccountDrawer::fill() {
 		set_text(w("acct.d.lic.until"), lic.expires_at > 0 ? date_time(lic.expires_at) : std::string("\xE2\x80\x94"));
 		set_text(w("acct.d.lic.checked"), l.fetched_at > 0 ? ago(l.fetched_at, now) + " \xC2\xB7 " + date_time(l.fetched_at) : std::string("never"));
 		set_text(w("acct.d.lic.install"), short_id(a.install_id()));
+		const DeviceList& devices = a.devices();
+		set_text(w("acct.d.lic.devices"), devices.known ? device_count_text(devices) : (a.devices_loading() ? std::string("\xE2\x80\xA6") : std::string("\xE2\x80\x94")));
 		const Rid refresh = w("acct.d.refresh");
 		if (refresh != R_INVALID_ID) {
 			Rbutton_set_text(refresh, a.refreshing() ? "Refreshing\xE2\x80\xA6" : "Refresh License");
@@ -400,7 +502,8 @@ void AccountDrawer::fill() {
 		}
 		set_visible(w("acct.d.banner"), !l.message.empty());
 		set_text(w("acct.d.banner.text"), l.message);
-		const bool red = l.entitlement == Entitlement::Blocked || l.entitlement == Entitlement::Expired || l.entitlement == Entitlement::Invalid;
+		const bool red = l.entitlement == Entitlement::Blocked || l.entitlement == Entitlement::Expired || l.entitlement == Entitlement::Invalid ||
+			l.notice == Notice::VersionUnsupported || l.notice == Notice::DeviceLimit;
 		set_class(w("acct.d.banner"), "chip-red", red);
 		set_class(w("acct.d.banner"), "chip-amber", !red);
 		fill_team();

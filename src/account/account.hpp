@@ -68,6 +68,25 @@ public:
 	void sign_out();
 	void refresh_license();
 
+	// this computer and the account's devices (docs/cloud.md, "Devices")
+	std::string device_name() const { return device_name_; }
+	// renamed in Settings › Account: kept in <config>/device.json, sent with the next license
+	void set_device_name(const std::string& name);
+	const account::DeviceList& devices() const { return devices_; }
+	bool devices_loading() const { return devices_loading_; }
+	const std::string& devices_error() const { return devices_error_; }
+	// listDevices (one call; results through on_changed)
+	void load_devices();
+	// load_devices() once per signed-in account (Settings › Account, when shown)
+	void ensure_devices();
+	// revokeDevice, then the license again when the device limit was in the way
+	void revoke_device(const std::string& hash);
+	// the device limit was reached here: the devices to choose from (empty: not reached)
+	const account::DeviceList& device_limit() const { return device_limit_; }
+	// grows each time a renewal hits the device limit (the dialog opens once per time)
+	int device_limit_serial() const { return device_limit_serial_; }
+	void dismiss_device_limit();
+
 	// the Team Workspace's calls (results on the UI thread)
 	void team_info(std::function<void(account::CallResult, account::TeamInfo)> done);
 	void team_pull(std::function<void(account::CallResult, account::ApplyReport)> done);
@@ -91,6 +110,13 @@ private:
 	void reload_license();
 	void open_browser(const std::string& url);
 	void check_license_due();
+	void after_license(bool manual); // the device limit, the devices list, after a renewal (UI thread)
+	void refresh(bool manual);
+	account::DeviceList devices_, device_limit_;
+	bool devices_loading_ = false;
+	std::string devices_error_, devices_uid_;
+	std::string device_name_;
+	int device_limit_serial_ = 0;
 
 	std::shared_ptr<account::AccountCore> core_;
 	Phase phase_ = Phase::SignedOut;

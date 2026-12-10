@@ -8,7 +8,7 @@
 namespace ed::account {
 
 AccountPaths AccountPaths::in(const fs::path& config_dir) {
-	return { config_dir / "account.json", config_dir / "license.json", config_dir / "install-id" };
+	return { config_dir / "account.json", config_dir / "license.json", config_dir / "install-id", config_dir / "device.json" };
 }
 
 int64_t AccountCore::default_now() {
@@ -87,6 +87,8 @@ bool AccountCore::adopt(const Session& session, std::string& error) {
 		fs::remove(paths_.license_file, ec);
 	}
 	session_ = session;
+	fresh_sign_in_ = true;
+	device_limit_ = {};
 	save_account_locked();
 	return true;
 }
@@ -98,6 +100,8 @@ void AccountCore::sign_out() {
 	fs::remove(paths_.account_file, ec);
 	fs::remove(paths_.license_file, ec);
 	session_ = {};
+	fresh_sign_in_ = false;
+	device_limit_ = {};
 }
 
 bool AccountCore::ensure_token(std::string& error) {
@@ -154,8 +158,35 @@ CallResult AccountCore::call(const std::string& name, const Json& data) {
 	return {};
 }
 
+void AccountCore::set_device(DeviceInfo device) {
+	std::lock_guard lock(mutex_);
+	device_ = std::move(device);
+}
+
+DeviceInfo AccountCore::device() const {
+	const_cast<AccountCore*>(this)->install_id();
+	std::lock_guard lock(mutex_);
+	return const_cast<AccountCore*>(this)->device_locked();
+}
+
+DeviceInfo AccountCore::device_locked() {
+	DeviceInfo d = device_;
+	if (d.hash.empty() && !install_id_.empty()) d.hash = device_hash_of("install:" + install_id_);
+	if (d.name.empty()) d.name = "Computer";
+	if (d.os.empty()) d.os = std::string(os_id(host_os()));
+	if (d.arch.empty()) d.arch = host_arch();
+	if (d.version.empty()) d.version = "dev";
+	return d;
+}
+
+DeviceList AccountCore::device_limit() const {
+	std::lock_guard lock(mutex_);
+	return device_limit_;
+}
+
 LicenseState AccountCore::license_locked() const {
-	return evaluate(load_license_cache(paths_.license_file), api_.config().public_key, install_id_, session_.uid, now());
+	const std::string hash = const_cast<AccountCore*>(this)->device_locked().hash;
+	return evaluate(load_license_cache(paths_.license_file), api_.config().public_key, install_id_, session_.uid, now(), hash);
 }
 
 LicenseState AccountCore::license() const {
@@ -174,7 +205,16 @@ bool AccountCore::license_due() const {
 LicenseState AccountCore::refresh_license(bool force, std::string& error) {
 	const std::string install = install_id();
 	if (!force && !license_due()) return license();
-	const CallResult r = call("issueLicense", Json::object({ { "installId", install } }));
+	DeviceInfo device;
+	bool reactivate = false;
+	{
+		std::lock_guard lock(mutex_);
+		device = device_locked();
+		reactivate = fresh_sign_in_;
+	}
+	Json data = Json::object({ { "installId", install }, { "device", device.to_json() } });
+	if (reactivate) data.set("reactivate", true);
+	const CallResult r = call("issueLicense", data);
 	std::string uid;
 	{
 		std::lock_guard lock(mutex_);
@@ -184,22 +224,75 @@ LicenseState AccountCore::refresh_license(bool force, std::string& error) {
 		error = r.message.empty() ? "Not signed in." : r.message;
 		return license();
 	}
+	// what was cached stays (a refusal is remembered next to it)
+	const auto previous = load_license_cache(paths_.license_file);
+	const std::string kept = previous && previous->uid == uid ? previous->token : std::string();
+	auto remember = [&](std::string token, std::string refusal) {
+		save_license_cache(paths_.license_file, { std::move(token), now(), false, uid, std::move(refusal) });
+	};
+	const std::string reason = r.reason();
 	if (r.ok) {
 		const std::string token = r.result["license"].as_string();
-		const Verified v = verify_license(token, api_.config().public_key, install, now());
+		const Verified v = verify_license(token, api_.config().public_key, install, now(), device.hash);
 		if (v.check != LicenseCheck::Valid || v.license.uid != uid) {
 			// signed by another key than the one built in: an editor too old for the backend's key
 			error = "Odin Cloud sent a license this editor cannot verify (" + std::string(check_name(v.check)) + "): update Odin.";
 			return license();
 		}
-		save_license_cache(paths_.license_file, { token, now(), false, uid });
-	} else if (r.status == "PERMISSION_DENIED" && r.reason() == "blocked") {
-		save_license_cache(paths_.license_file, { "", now(), true, uid });
+		remember(token, "");
+		std::lock_guard lock(mutex_);
+		fresh_sign_in_ = false;
+		device_limit_ = {};
+	} else if (r.status == "PERMISSION_DENIED" && reason == "blocked") {
+		save_license_cache(paths_.license_file, { "", now(), true, uid, "" });
 		error = "This account is blocked.";
+	} else if (r.status == "FAILED_PRECONDITION" && reason == "version_unsupported") {
+		// the kill switch: a signed license without features says so (premium off now, the banner)
+		const std::string token = r.details["license"].as_string();
+		const Verified v = verify_license(token, api_.config().public_key, install, now(), device.hash);
+		if (v.check == LicenseCheck::Valid && v.license.uid == uid && v.license.status != "ok") remember(token, "");
+		error = r.message.empty() ? "This version of Odin is no longer supported for premium features: update Odin." : r.message;
+	} else if (r.status == "FAILED_PRECONDITION" && reason == "device_limit") {
+		DeviceList list = parse_device_list(r.details);
+		if (list.limit <= 0) list.limit = r.details["limit"].as_int(3);
+		list.enforced = true;
+		list.active = static_cast<int>(list.devices.size());
+		remember(kept, "device_limit");
+		std::lock_guard lock(mutex_);
+		device_limit_ = std::move(list);
+		error = "Device limit reached: sign out another device to use the company features here.";
+	} else if (r.status == "PERMISSION_DENIED" && (reason == "device_revoked" || reason == "device_blocked")) {
+		remember(kept, reason);
+		error = reason == "device_blocked" ? "This computer was blocked by Odin Cloud." : "This computer was signed out of your account from another device.";
 	} else {
 		error = r.message.empty() ? "The license could not be renewed (" + r.status + ")." : r.message;
 	}
 	return license();
+}
+
+bool AccountCore::list_devices(DeviceList& out, std::string& error) {
+	const std::string hash = device().hash;
+	const CallResult r = call("listDevices", Json::object({ { "deviceHash", hash } }));
+	if (!r.ok) {
+		error = r.message.empty() ? "The devices could not be read (" + r.status + ")." : r.message;
+		return false;
+	}
+	out = parse_device_list(r.result);
+	return true;
+}
+
+bool AccountCore::revoke_device(const std::string& hash, DeviceList& out, std::string& error) {
+	const std::string current = device().hash;
+	const CallResult r = call("revokeDevice", Json::object({ { "deviceHash", hash }, { "currentHash", current } }));
+	if (!r.ok) {
+		error = r.message.empty() ? "The device could not be signed out (" + r.status + ")." : r.message;
+		return false;
+	}
+	out = parse_device_list(r.result);
+	std::lock_guard lock(mutex_);
+	if (device_limit_.known || !device_limit_.devices.empty())
+		std::erase_if(device_limit_.devices, [&](const DeviceEntry& d) { return d.hash == hash; });
+	return true;
 }
 
 } // namespace ed::account

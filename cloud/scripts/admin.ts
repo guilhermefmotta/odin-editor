@@ -19,8 +19,19 @@
 //   remove-member <teamId> <email|uid>
 //   set-billing <teamId> active|trialing|past_due|canceled|unpaid
 //   set-seats <teamId> N [--force]
-//   grant-admin-claim <email|uid>          sets the odinAdmin custom claim
+//   grant-admin-claim <email|uid>          sets the odinAdmin custom claim (the admin page, cloud/admin/)
 //   revoke-admin-claim <email|uid>
+//   devices <email|uid>                    the account's devices (devices/{uid}/items)
+//   revoke-device <email|uid> <hash-prefix>   signs it out (a new sign-in on it brings it back)
+//   block-device <email|uid> <hash-prefix>    revoked for good (until unblock-device)
+//   unblock-device <email|uid> <hash-prefix>
+//   kill-switch [show]                     config/app
+//   kill-switch disable <version> | enable <version>
+//   kill-switch min <version|none>         minVersionForPremium
+//   kill-switch unknown on|off             refuse unparsable versions ("dev") too
+//   kill-switch message "<text>"|none      what the editor shows
+//   flags [--all]                          abuse signals (adminFlags), unresolved unless --all
+//   resolve-flag <flagId>
 import { initializeApp, applicationDefault } from "firebase-admin/app";
 import { getAuth, UserRecord } from "firebase-admin/auth";
 import { getFirestore, FieldValue, Transaction } from "firebase-admin/firestore";
@@ -155,6 +166,8 @@ async function show(id?: string) {
     team,
     teamEntitled: entitled,
     effectivePlan: user?.blocked ? "blocked" : entitled ? "team" : user?.plan === "pro" ? "pro" : "free",
+    devices: (await listDevicesOf(who.uid)).map((d) => deviceRow(d.id, d.data)),
+    flags: (await db.collection("adminFlags").where("uid", "==", who.uid).get()).docs.map((d) => ({ id: d.id, ...d.data() })),
   });
 }
 
@@ -266,6 +279,116 @@ async function setSeats(teamId: string | undefined, n: string | undefined) {
   console.log(`seats of ${teamId} = ${seats} (${used} used)`);
 }
 
+// ---- devices ------------------------------------------------------------------
+const devicesCol = (uid: string) => db.collection("devices").doc(uid).collection("items");
+const DAY_MS = 86400 * 1000;
+
+function deviceRow(hash: string, d: any) {
+  const active = d.revoked !== true && typeof d.lastSeen === "number" && Date.now() - d.lastSeen < 30 * DAY_MS;
+  return {
+    hash: hash.slice(0, 12),
+    name: d.name,
+    os: `${d.os ?? "?"}/${d.arch ?? "?"}`,
+    version: d.version,
+    firstSeen: d.firstSeen ? new Date(d.firstSeen).toISOString() : null,
+    lastSeen: d.lastSeen ? new Date(d.lastSeen).toISOString() : null,
+    country: d.lastIpCountry || "",
+    state: d.blockedByAdmin ? "blocked" : d.revoked ? "revoked" : active ? "active" : "inactive",
+  };
+}
+
+async function listDevicesOf(uid: string) {
+  const snap = await devicesCol(uid).get();
+  return snap.docs
+    .map((d) => ({ id: d.id, data: d.data() }))
+    .sort((a, b) => (b.data.lastSeen ?? 0) - (a.data.lastSeen ?? 0));
+}
+
+async function devices(id?: string) {
+  const who = await resolveUser(id);
+  const list = await listDevicesOf(who.uid);
+  if (list.length === 0) console.log(`${who.email || who.uid}: no devices`);
+  else console.table(list.map((d) => deviceRow(d.id, d.data)));
+}
+
+async function findDevice(uid: string, prefix: string | undefined) {
+  if (!prefix || !/^[a-f0-9]{4,64}$/.test(prefix)) die("give the device hash or its first 4+ hex characters (see: devices <email|uid>)");
+  const matches = (await listDevicesOf(uid)).filter((d) => d.id.startsWith(prefix));
+  if (matches.length === 0) die(`no device ${prefix}… on this account`);
+  if (matches.length > 1) die(`${prefix}… matches ${matches.length} devices; give more characters`);
+  return matches[0];
+}
+
+async function setDeviceState(id: string | undefined, prefix: string | undefined, what: "revoke" | "block" | "unblock") {
+  const who = await resolveUser(id);
+  const d = await findDevice(who.uid, prefix);
+  const ref = devicesCol(who.uid).doc(d.id);
+  if (what === "unblock") await ref.update({ revoked: false, blockedByAdmin: false });
+  else await ref.update({ revoked: true, revokedAt: Date.now(), revokedBy: "admin-cli", blockedByAdmin: what === "block" });
+  const verb = what === "revoke" ? "revoked" : what === "block" ? "blocked" : "unblocked";
+  console.log(`${verb} device ${d.id.slice(0, 12)} (${d.data.name ?? "?"}) of ${who.email || who.uid}` +
+    (what === "revoke" ? " (its license is not renewed; a new sign-in on it brings it back)" : what === "block" ? " (refused until unblock-device)" : ""));
+}
+
+// ---- kill switch ----------------------------------------------------------------
+async function killSwitch(sub: string | undefined, value: string | undefined) {
+  const ref = db.collection("config").doc("app");
+  const current = (await ref.get()).data() ?? {};
+  switch (sub ?? "show") {
+    case "show":
+      break;
+    case "disable":
+      if (!value) usage();
+      await ref.set({ disabledVersions: FieldValue.arrayUnion(value), updatedAt: now() }, { merge: true });
+      break;
+    case "enable":
+      if (!value) usage();
+      await ref.set({ disabledVersions: FieldValue.arrayRemove(value), updatedAt: now() }, { merge: true });
+      break;
+    case "min":
+      if (!value) usage();
+      if (value !== "none" && !/^v?\d+\.\d+(\.\d+)?$/.test(value)) die("min wants X.Y.Z or none");
+      await ref.set({ minVersionForPremium: value === "none" ? "" : value.replace(/^v/, ""), updatedAt: now() }, { merge: true });
+      break;
+    case "unknown":
+      if (value !== "on" && value !== "off") die("unknown on|off");
+      await ref.set({ blockUnknownVersions: value === "on", updatedAt: now() }, { merge: true });
+      break;
+    case "message":
+      if (!value) usage();
+      await ref.set({ message: value === "none" ? "" : value, updatedAt: now() }, { merge: true });
+      break;
+    default:
+      usage();
+  }
+  const after = sub && sub !== "show" ? ((await ref.get()).data() ?? {}) : current;
+  print({ "config/app": { disabledVersions: after.disabledVersions ?? [], minVersionForPremium: after.minVersionForPremium ?? "", blockUnknownVersions: after.blockUnknownVersions === true, message: after.message ?? "" } });
+}
+
+// ---- abuse flags ------------------------------------------------------------------
+async function flags() {
+  let q: FirebaseFirestore.Query = db.collection("adminFlags");
+  if (!opts.all) q = q.where("resolved", "==", false);
+  const snap = await q.get();
+  if (snap.empty) {
+    console.log(opts.all ? "no flags" : "no unresolved flags");
+    return;
+  }
+  const rows = snap.docs.map((d) => {
+    const f = d.data();
+    return { id: d.id, uid: f.uid, kind: f.kind, detail: f.detail ?? "", at: f.at ? new Date(f.at).toISOString() : "", resolved: f.resolved === true };
+  });
+  console.table(rows.sort((a, b) => b.at.localeCompare(a.at)));
+}
+
+async function resolveFlag(id: string | undefined) {
+  if (!id) usage();
+  const ref = db.collection("adminFlags").doc(id);
+  if (!(await ref.get()).exists) die(`no flag ${id}`);
+  await ref.update({ resolved: true, resolvedAt: Date.now(), resolvedBy: "admin-cli" });
+  console.log(`resolved ${id}`);
+}
+
 async function adminClaim(id: string | undefined, grant: boolean) {
   const who = await resolveUser(id);
   if (!who.record) die("custom claims need a Firebase Auth user");
@@ -285,7 +408,11 @@ async function adminClaim(id: string | undefined, grant: boolean) {
   remove-member <teamId> <email|uid> [--force]
   set-billing <teamId> active|trialing|past_due|canceled|unpaid
   set-seats <teamId> N [--force]
-  grant-admin-claim <email|uid> | revoke-admin-claim <email|uid>`;
+  grant-admin-claim <email|uid> | revoke-admin-claim <email|uid>
+  devices <email|uid>
+  revoke-device | block-device | unblock-device <email|uid> <hash-prefix>
+  kill-switch [show] | disable <version> | enable <version> | min <version|none> | unknown on|off | message "<text>"|none
+  flags [--all] | resolve-flag <flagId>`;
 
 async function main() {
   const [cmd, a, b] = positional;
@@ -302,6 +429,13 @@ async function main() {
     case "set-seats": return setSeats(a, b);
     case "grant-admin-claim": return adminClaim(a, true);
     case "revoke-admin-claim": return adminClaim(a, false);
+    case "devices": return devices(a);
+    case "revoke-device": return setDeviceState(a, b, "revoke");
+    case "block-device": return setDeviceState(a, b, "block");
+    case "unblock-device": return setDeviceState(a, b, "unblock");
+    case "kill-switch": return killSwitch(a, b);
+    case "flags": return flags();
+    case "resolve-flag": return resolveFlag(a);
     default: usage();
   }
 }

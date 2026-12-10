@@ -35,6 +35,14 @@ std::string_view dot_name(StatusDot dot) {
 
 StatusDot status_dot(bool signed_in, const LicenseState& state, int64_t now, bool revalidation_pending) {
 	if (!signed_in) return StatusDot::None;
+	// what Odin Cloud said about this device: off (red) or on until it runs out (amber)
+	switch (state.notice) {
+	case Notice::DeviceBlocked:
+	case Notice::VersionUnsupported: return StatusDot::Red;
+	case Notice::DeviceLimit: return usable(state.entitlement) ? StatusDot::Amber : StatusDot::Red;
+	case Notice::DeviceRevoked: return usable(state.entitlement) ? StatusDot::Amber : StatusDot::Red;
+	case Notice::None: break;
+	}
 	switch (state.entitlement) {
 	case Entitlement::Blocked:
 	case Entitlement::Expired:
@@ -52,6 +60,15 @@ StatusDot status_dot(bool signed_in, const LicenseState& state, int64_t now, boo
 std::string status_text(bool signed_in, const LicenseState& state, int64_t now, bool revalidation_pending) {
 	if (!signed_in) return "Signed out";
 	const int64_t exp = state.verified.license.expires_at;
+	switch (state.notice) {
+	case Notice::DeviceBlocked: return "This computer is blocked";
+	case Notice::VersionUnsupported: return "This version is not supported \xE2\x80\x94 update Odin";
+	case Notice::DeviceLimit: return "Device limit reached";
+	case Notice::DeviceRevoked:
+		return usable(state.entitlement) && exp > now ? "Signed out from another device \xC2\xB7 on for " + in_time(exp + kLicenseGraceSeconds - now)
+													  : "Signed out from another device";
+	case Notice::None: break;
+	}
 	switch (state.entitlement) {
 	case Entitlement::None: return revalidation_pending ? "Not obtained yet (Odin Cloud not reached)" : "Getting your license\xE2\x80\xA6";
 	case Entitlement::Blocked: return "Blocked";
@@ -66,7 +83,7 @@ std::string status_text(bool signed_in, const LicenseState& state, int64_t now, 
 }
 
 Plan plan_of(const LicenseState& state) {
-	if (!usable(state.entitlement)) return Plan::Free;
+	if (!usable(state.entitlement) || state.notice == Notice::DeviceBlocked) return Plan::Free;
 	const std::string& plan = state.verified.license.plan;
 	if (plan == "team") return Plan::Team;
 	if (plan == "pro") return Plan::Pro;

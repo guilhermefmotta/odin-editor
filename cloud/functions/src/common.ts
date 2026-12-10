@@ -76,6 +76,8 @@ export const RATE_LIMITS: Record<string, number> = {
   teamInfo: 120,
   teamPull: 120,
   teamPush: 30,
+  listDevices: 120,
+  revokeDevice: 30,
 };
 const WINDOW_MS = 60 * 60 * 1000;
 

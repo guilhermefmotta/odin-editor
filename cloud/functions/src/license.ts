@@ -6,6 +6,8 @@ import { createHash, createPrivateKey, createPublicKey, sign, KeyObject } from "
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { defineSecret } from "firebase-functions/params";
 import { CALLABLE_OPTS, db, enforceRateLimit, loadEntitlement, requireUid, blockedError } from "./common";
+import { parseDevice, registerDevice, recordUse, requestCountry, requestIp } from "./devices";
+import { loadAppConfig, unsupportedReason } from "./versions";
 
 export const ODIN_LICENSE_KEY = defineSecret("ODIN_LICENSE_KEY");
 
@@ -25,6 +27,11 @@ export interface LicensePayload {
   iat: number;
   exp: number;
   installId: string;
+  /** SHA-256 of the salt and the computer's id (devices.ts): the license works on that device only. */
+  deviceHash: string;
+  /** "ok", or "version_unsupported" (the kill switch: no features, `statusMessage` for the banner). */
+  status: "ok" | "version_unsupported";
+  statusMessage: string;
 }
 
 export function sha256Hex(data: string | Buffer): string {
@@ -73,15 +80,26 @@ function signingKey(): SigningKey {
   return cachedKey;
 }
 
+function signLicense(payload: LicensePayload, key: SigningKey): string {
+  const payloadB64 = b64url(Buffer.from(JSON.stringify(payload), "utf8"));
+  const sig = sign(null, Buffer.from(payloadB64, "ascii"), key.privateKey);
+  return `${payloadB64}.${b64url(sig)}`;
+}
+
+// issueLicense({installId, device: {hash, name, os, arch, version}, reactivate?})
+//   -> {license, payload, publicKeyId, devices: {limit, active, enforced}}
+// Refusals (HttpsError details.reason): blocked, version_unsupported (with a signed status
+// license in details.license), device_blocked, device_revoked, device_limit (details.devices).
 export const issueLicense = onCall(
   { ...CALLABLE_OPTS, secrets: [ODIN_LICENSE_KEY] },
   async (req) => {
     const uid = requireUid(req);
-    const data = (req.data ?? {}) as { installId?: unknown };
+    const data = (req.data ?? {}) as { installId?: unknown; device?: unknown; reactivate?: unknown };
     const installId = data.installId;
     if (typeof installId !== "string" || !INSTALL_ID_RE.test(installId)) {
       throw new HttpsError("invalid-argument", "installId must match ^[A-Za-z0-9_-]{16,128}$");
     }
+    const device = parseDevice(data.device);
     await enforceRateLimit(uid, "issueLicense");
 
     const ent = await loadEntitlement(uid);
@@ -109,21 +127,38 @@ export const issueLicense = onCall(
       iat,
       exp: iat + LICENSE_TTL_SECONDS,
       installId,
+      deviceHash: device.hash,
+      status: "ok",
+      statusMessage: "",
     };
-    const payloadB64 = b64url(Buffer.from(JSON.stringify(payload), "utf8"));
-    const sig = sign(null, Buffer.from(payloadB64, "ascii"), key.privateKey);
-    const license = `${payloadB64}.${b64url(sig)}`;
 
+    // the kill switch: this version gets no premium features, and a signed word of it
+    const unsupported = unsupportedReason(device.version, await loadAppConfig());
+    if (unsupported) {
+      const status: LicensePayload = { ...payload, features: [], status: "version_unsupported", statusMessage: unsupported };
+      throw new HttpsError("failed-precondition", unsupported, {
+        reason: "version_unsupported",
+        license: signLicense(status, key),
+      });
+    }
+
+    const country = requestCountry(req);
+    const authTime = Number(req.auth?.token?.auth_time ?? 0);
+    const devices = await registerDevice(uid, ent, device, installId, country, data.reactivate === true, authTime);
+    await recordUse(uid, requestIp(req), country);
+
+    const license = signLicense(payload, key);
     await db.collection("licenses").add({
       uid,
       plan: payload.plan,
       teamId: payload.teamId,
       installIdHash: sha256Hex(installId),
+      deviceHash: device.hash,
       iat,
       exp: payload.exp,
       kid: key.kid,
     });
 
-    return { license, payload, publicKeyId: key.kid };
+    return { license, payload, publicKeyId: key.kid, devices };
   },
 );

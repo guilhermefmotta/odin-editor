@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { initializeApp, getApps } from "firebase-admin/app";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 
@@ -53,14 +53,42 @@ export async function signUp(email = `${uniq("u")}@odin.test`): Promise<TestUser
   return { uid: j.localId, email, idToken: j.idToken };
 }
 
+export async function signIn(email: string): Promise<TestUser> {
+  const r = await fetch(`${AUTH_BASE}/accounts:signInWithPassword?key=fake`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password: "test-password-1", returnSecureToken: true }),
+  });
+  const j = (await r.json()) as { localId: string; idToken: string };
+  if (!r.ok) throw new Error(`signIn failed: ${JSON.stringify(j)}`);
+  return { uid: j.localId, email, idToken: j.idToken };
+}
+
+/** A device as the editor sends it: hash = sha256("odin-device-id-v1:" + id). */
+export function testDevice(id: string, extra: Record<string, unknown> = {}) {
+  return {
+    hash: createHash("sha256").update(`odin-device-id-v1:${id}`).digest("hex"),
+    name: `Computer ${id}`,
+    os: "macos",
+    arch: "arm64",
+    version: "1.5.0",
+    ...extra,
+  };
+}
+
 export interface CallResult {
   status: number;
   result?: any;
   error?: { status: string; message: string; details?: any };
 }
 
-export async function call(name: string, data: unknown, idToken?: string): Promise<CallResult> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+export async function call(
+  name: string,
+  data: unknown,
+  idToken?: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<CallResult> {
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...extraHeaders };
   if (idToken) headers.Authorization = `Bearer ${idToken}`;
   const r = await fetch(`${FUNCTIONS_BASE}/${name}`, {
     method: "POST",

@@ -82,6 +82,10 @@
 							<Label Class="muted" Width="96">Install ID</Label>
 							<Label Name="acct.d.lic.install" Slot.Fill="1"/>
 						</HBox>
+						<HBox Spacing="8">
+							<Label Class="muted" Width="96">Devices</Label>
+							<Label Name="acct.d.lic.devices" Slot.Fill="1"/>
+						</HBox>
 						<Separator/>
 						<HBox Spacing="8">
 							<Label Name="acct.d.lic.note" Class="dim" Slot.Fill="1" Slot.VAlign="Center" Wrap="true">Renewed every few days while you are signed in; works offline until then.</Label>

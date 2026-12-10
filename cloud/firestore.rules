@@ -2,25 +2,45 @@ rules_version = '2';
 
 // Odin cloud. Clients only ever read their own users/{uid} document; everything
 // else goes through Cloud Functions (Admin SDK, which bypasses these rules).
-// Writes are reserved to operators holding the odinAdmin custom claim
-// (scripts/admin.ts grant-admin-claim), and only for users/ and teams/.
+// Operators holding the odinAdmin custom claim (scripts/admin.ts grant-admin-claim)
+// use the admin page (cloud/admin/): they read users, teams, devices, flags and the
+// app config, and may change only what the page changes.
 service cloud.firestore {
   match /databases/{database}/documents {
     function isOdinAdmin() {
       return request.auth != null && request.auth.token.odinAdmin == true;
     }
+    function onlyChanges(keys) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys);
+    }
 
     match /users/{uid} {
-      allow read: if request.auth != null && request.auth.uid == uid;
+      allow read: if (request.auth != null && request.auth.uid == uid) || isOdinAdmin();
       allow write: if isOdinAdmin();
     }
 
     match /teams/{teamId} {
-      allow read: if false;
-      allow write: if isOdinAdmin();
+      allow read, write: if isOdinAdmin();
     }
 
-    // assets, versions, licenses, rateLimits, billingEvents and anything else.
+    // devices/{uid}/items/{deviceHash}: operators revoke, block and unblock a device
+    match /devices/{uid}/items/{deviceHash} {
+      allow read: if isOdinAdmin();
+      allow update: if isOdinAdmin() && onlyChanges(['revoked', 'revokedAt', 'revokedBy', 'blockedByAdmin']);
+    }
+
+    // abuse signals (never a block): operators read them and mark them resolved
+    match /adminFlags/{flagId} {
+      allow read: if isOdinAdmin();
+      allow update: if isOdinAdmin() && onlyChanges(['resolved', 'resolvedAt', 'resolvedBy']);
+    }
+
+    // config/app: the kill switch
+    match /config/{docId} {
+      allow read, write: if isOdinAdmin();
+    }
+
+    // assets, versions, licenses, rateLimits, billingEvents, usage, ipLog and anything else.
     match /{document=**} {
       allow read, write: if false;
     }

@@ -5,7 +5,10 @@
 //
 // Token: "<payload>.<signature>", both Base64url without padding; the signature is over the
 // ASCII bytes of <payload>; <payload> decodes to the JSON
-//   { v, kid, uid, emailHash, plan, teamId, role, features[], blocked, iat, exp, installId }
+//   { v, kid, uid, emailHash, plan, teamId, role, features[], blocked, iat, exp, installId,
+//     deviceHash, status, statusMessage }
+// deviceHash binds it to this computer (account/device.hpp); status "version_unsupported" is the
+// kill switch (no features, statusMessage for the banner).
 // A license is valid until `exp` (14 days after it was issued); the editor asks for a new one
 // every few days while signed in, and keeps using the last one for a grace period past `exp`
 // when the backend cannot be reached. Pure code: no network, no window.
@@ -25,6 +28,8 @@ namespace fs = std::filesystem;
 struct License {
 	int version = 0;
 	std::string kid, uid, email_hash, plan = "free", team_id, role, install_id;
+	std::string device_hash;              // the computer it was issued to (account/device.hpp)
+	std::string status = "ok", status_message; // "version_unsupported": the kill switch
 	std::vector<std::string> features;
 	bool blocked = false;
 	int64_t issued_at = 0, expires_at = 0;
@@ -36,6 +41,7 @@ enum class LicenseCheck : uint8_t {
 	Malformed,    // not a token / not JSON / fields missing
 	BadSignature, // tampered with, or signed by another key
 	WrongInstall, // issued to another installation (copied from another computer)
+	WrongDevice,  // issued to another computer (its device hash)
 	NotYetValid,  // issued in the future (a clock far off)
 	Expired,      // past exp (see evaluate() for the grace period)
 };
@@ -47,8 +53,9 @@ struct Verified {
 };
 
 // The token checked against the raw 32-byte public key, the install id and the time (Unix seconds).
-// `install_id` empty: not checked. Clock skew of up to 10 minutes is tolerated for iat.
-Verified verify_license(std::string_view token, std::string_view public_key, std::string_view install_id, int64_t now);
+// `install_id` / `device_hash` empty: not checked. Clock skew of up to 10 minutes is tolerated for iat.
+Verified verify_license(std::string_view token, std::string_view public_key, std::string_view install_id, int64_t now,
+	std::string_view device_hash = {});
 
 // "QUJD..." (standard or url Base64 of the 32 raw bytes) -> the key; empty when it is not one
 std::string decode_public_key(std::string_view base64);
@@ -67,8 +74,19 @@ std::string_view entitlement_name(Entitlement e);
 constexpr int64_t kLicenseGraceSeconds = 3 * 86400;    // after exp
 constexpr int64_t kLicenseRefreshSeconds = 3 * 86400;  // a new license is asked for after this age
 
+// Why Odin Cloud did not renew the license, or what the license says, for this device (the banners)
+enum class Notice : uint8_t {
+	None,
+	DeviceLimit,        // the account has its 3 devices: sign out another one (the device-limit dialog)
+	DeviceRevoked,      // signed out from another device: on until exp + grace, a new sign-in here brings it back
+	DeviceBlocked,      // blocked by Odin's operators: premium features off on this device
+	VersionUnsupported, // the kill switch: this version gets no premium features, update
+};
+std::string_view notice_name(Notice notice);
+
 struct LicenseState {
 	Entitlement entitlement = Entitlement::None;
+	Notice notice = Notice::None;
 	Verified verified;
 	// for the banner: why premium features are off / why there is a notice ("" none)
 	std::string message;
@@ -83,12 +101,14 @@ struct LicenseCache {
 	int64_t fetched_at = 0;
 	bool blocked = false;   // the backend refused: the account is blocked
 	std::string uid;        // the account it belongs to (a cache of another account is ignored)
+	// the last renewal's refusal for this device: "device_limit", "device_revoked", "device_blocked" ("" none)
+	std::string refusal;
 };
 std::optional<LicenseCache> load_license_cache(const fs::path& file);
 bool save_license_cache(const fs::path& file, const LicenseCache& cache);
 
 LicenseState evaluate(const std::optional<LicenseCache>& cache, std::string_view public_key, std::string_view install_id,
-	std::string_view signed_in_uid, int64_t now);
+	std::string_view signed_in_uid, int64_t now, std::string_view device_hash = {});
 // whether the editor should ask the backend for a new license now
 bool needs_refresh(const std::optional<LicenseCache>& cache, const LicenseState& state, int64_t now);
 

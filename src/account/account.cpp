@@ -4,6 +4,7 @@
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "core/brand.hpp"
+#include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/log.hpp"
 #include "core/process.hpp"
@@ -78,13 +79,24 @@ void Account::init() {
 	c.add("account.sign_out", "Account: Sign Out", "", [this] { sign_out(); });
 	c.add("account.refresh_license", "Account: Refresh License", "", [this] { refresh_license(); });
 
-	// the saved session, read off the UI thread (the Keychain / secret-tool can take a moment); no network
+	// the saved session, read off the UI thread (the Keychain / secret-tool can take a moment); no network.
+	// This computer too: its id's hash (the id itself never leaves the process), its name, OS, version.
 	auto core = core_;
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, core, alive] {
+	run_async([this, core, alive, device_file = dir / "device.json"] {
+		DeviceInfo device;
+		device.hash = device_hash(host_os(), system_machine_id_source(), core->install_id());
+		device.name = load_device_name(device_file);
+		if (device.name.empty()) device.name = default_device_name();
+		device.os = std::string(os_id(host_os()));
+		device.arch = host_arch();
+		device.version = crash::version();
+		const std::string name = device.name;
+		core->set_device(std::move(device));
 		const bool in = core->load();
-		post_ui([this, in, alive] {
+		post_ui([this, in, alive, name] {
 			if (alive.expired()) return;
+			device_name_ = name;
 			phase_ = in ? Phase::SignedIn : Phase::SignedOut;
 			reload_license();
 			changed();
@@ -142,28 +154,31 @@ void Account::check_license_due() {
 	run_async([this, core, alive = std::weak_ptr<bool>(alive_)] {
 		if (!core->license_due()) return;
 		post_ui([this, alive] {
-			if (!alive.expired()) refresh_license();
+			if (!alive.expired()) refresh(false);
 		});
 	});
 }
 
-void Account::refresh_license() {
+void Account::refresh_license() { refresh(true); }
+
+void Account::refresh(bool manual) {
 	if (phase_ != Phase::SignedIn || !core_ || fake_session_ || refreshing_) return;
 	last_license_attempt_ = now_seconds();
 	refreshing_ = true;
 	changed();
 	auto core = core_;
-	run_async_slow([this, core, alive = std::weak_ptr<bool>(alive_)] {
+	run_async_slow([this, core, manual, alive = std::weak_ptr<bool>(alive_)] {
 		std::string error;
 		core->refresh_license(true, error);
 		const bool still_in = core->signed_in();
-		post_ui([this, error, still_in, alive] {
+		post_ui([this, error, still_in, alive, manual] {
 			if (alive.expired()) return;
 			refreshing_ = false;
 			if (!still_in) phase_ = Phase::SignedOut;
 			reload_license();
+			after_license(manual);
 			// not reached (offline, a 5xx): the license in hand stays, with an amber dot until it is renewed
-			license_pending_ = still_in && !error.empty() && license_.entitlement != Entitlement::Blocked;
+			license_pending_ = still_in && !error.empty() && license_.entitlement != Entitlement::Blocked && license_.notice == Notice::None;
 			if (!error.empty()) set_message(error, true);
 			else changed();
 		});
@@ -197,7 +212,10 @@ void Account::finish(AuthResult result) {
 		pending_email_.clear();
 		stop_loopback();
 		phase_ = kept ? Phase::SignedIn : Phase::SignedOut;
+		devices_ = {};
+		devices_uid_.clear();
 		reload_license();
+		if (kept) after_license(true);
 		if (!kept) set_message(error, true);
 		else if (!license_error.empty()) set_message("Signed in as " + email + ". " + license_error, true);
 		else set_message("Signed in as " + email + ".", false);
@@ -446,8 +464,138 @@ void Account::sign_out() {
 			license_pending_ = false;
 			fake_session_.reset();
 			fake_team_.reset();
+			devices_ = {};
+			device_limit_ = {};
+			devices_uid_.clear();
+			devices_error_.clear();
 			reload_license();
 			set_message("Signed out. The editor works as before; only the company features need an account.", false);
+		});
+	});
+}
+
+void Account::after_license(bool manual) {
+	if (!core_ || fake_session_) return;
+	if (license_.notice == Notice::DeviceLimit) {
+		DeviceList limit = core_->device_limit();
+		// the dialog: when the user asked, or the first time it happens (not at every hourly retry)
+		const bool fresh = device_limit_.devices.empty();
+		if (!limit.devices.empty()) {
+			device_limit_ = std::move(limit);
+			if (manual || fresh) ++device_limit_serial_;
+		}
+	} else device_limit_ = {};
+	// the devices shown are stale after a renewal (this one's last seen, its name)
+	if (!devices_uid_.empty()) load_devices();
+}
+
+void Account::dismiss_device_limit() {
+	device_limit_ = {};
+	changed();
+}
+
+void Account::ensure_devices() {
+	if (phase_ != Phase::SignedIn) return;
+	const std::string uid = session().uid;
+	if (uid.empty() || uid == devices_uid_) return;
+	devices_uid_ = uid;
+	load_devices();
+}
+
+void Account::load_devices() {
+	if (fake_session_) {
+		changed();
+		return;
+	}
+	if (phase_ != Phase::SignedIn || !core_ || devices_loading_) return;
+	devices_uid_ = session().uid;
+	devices_loading_ = true;
+	changed();
+	auto core = core_;
+	run_async_slow([this, core, alive = std::weak_ptr<bool>(alive_)] {
+		DeviceList list;
+		std::string error;
+		const bool ok = core->list_devices(list, error);
+		post_ui([this, ok, list = std::move(list), error, alive] {
+			if (alive.expired()) return;
+			devices_loading_ = false;
+			if (ok) {
+				devices_ = list;
+				devices_error_.clear();
+			} else devices_error_ = error;
+			changed();
+		});
+	});
+}
+
+void Account::revoke_device(const std::string& hash) {
+	if (fake_session_) {
+		// screenshots: the device goes away in memory, the limit lifts
+		std::string name;
+		for (const DeviceEntry& d : devices_.devices)
+			if (d.hash == hash) name = d.name;
+		for (const DeviceEntry& d : device_limit_.devices)
+			if (d.hash == hash) name = d.name;
+		std::erase_if(devices_.devices, [&](const DeviceEntry& d) { return d.hash == hash; });
+		devices_.active = static_cast<int>(devices_.devices.size());
+		if (!device_limit_.devices.empty()) {
+			device_limit_ = {};
+			license_.notice = Notice::None;
+			license_.message.clear();
+			license_.entitlement = Entitlement::Active;
+		}
+		set_message(name + " was signed out of your account.", false);
+		return;
+	}
+	if (phase_ != Phase::SignedIn || !core_) return;
+	auto core = core_;
+	run_async_slow([this, core, hash, alive = std::weak_ptr<bool>(alive_)] {
+		DeviceList list;
+		std::string error;
+		const bool ok = core->revoke_device(hash, list, error);
+		post_ui([this, ok, list = std::move(list), error, hash, alive] {
+			if (alive.expired()) return;
+			if (!ok) {
+				set_message(error, true);
+				return;
+			}
+			std::string name = "The device";
+			for (const DeviceEntry& d : list.devices)
+				if (d.hash == hash) name = d.name;
+			devices_ = list;
+			std::erase_if(device_limit_.devices, [&](const DeviceEntry& d) { return d.hash == hash; });
+			// the limit was in the way: this computer's license now
+			if (license_.notice == Notice::DeviceLimit) {
+				set_message(name + " was signed out of your account. Getting the license for this computer\xE2\x80\xA6", false);
+				refresh(true);
+			} else set_message(name + " was signed out of your account. Its company features stop at its next license renewal.", false);
+		});
+	});
+}
+
+void Account::set_device_name(const std::string& name) {
+	std::string clean = clean_device_name(name);
+	if (clean.empty()) clean = default_device_name();
+	if (clean == device_name_) return;
+	device_name_ = clean;
+	if (fake_session_) {
+		for (DeviceEntry& d : devices_.devices)
+			if (d.current) d.name = clean;
+		changed();
+		return;
+	}
+	if (!core_) return;
+	auto core = core_;
+	run_async([this, core, clean, alive = std::weak_ptr<bool>(alive_)] {
+		save_device_name(files::config_dir() / "device.json", clean);
+		DeviceInfo d = core->device();
+		d.name = clean;
+		core->set_device(std::move(d));
+		post_ui([this, alive] {
+			if (alive.expired()) return;
+			// the name goes to Odin Cloud with the next license: now
+			if (phase_ == Phase::SignedIn) refresh(false);
+			changed();
 		});
 	});
 }
@@ -532,8 +680,9 @@ void Account::test(const std::string& command) {
 	else if (command == "license") refresh_license();
 	else if (command.starts_with("fake:")) fake(command.substr(5));
 	else if (command == "dump")
-		std::fprintf(stderr, "account phase=%d entitlement=%s plan=%s team=%s message=\"%s\"\n", static_cast<int>(phase_),
-			std::string(entitlement_name(license_.entitlement)).c_str(), license_.verified.license.plan.c_str(), license_.verified.license.team_id.c_str(),
+		std::fprintf(stderr, "account phase=%d entitlement=%s notice=%s plan=%s team=%s devices=%zu limit=%zu message=\"%s\"\n", static_cast<int>(phase_),
+			std::string(entitlement_name(license_.entitlement)).c_str(), std::string(notice_name(license_.notice)).c_str(),
+			license_.verified.license.plan.c_str(), license_.verified.license.team_id.c_str(), devices_.devices.size(), device_limit_.devices.size(),
 			message_.c_str());
 }
 
@@ -542,6 +691,8 @@ void Account::fake(const std::string& kind) {
 	if (kind == "out") {
 		fake_session_.reset();
 		fake_team_.reset();
+		devices_ = {};
+		device_limit_ = {};
 		phase_ = core_ && core_->signed_in() ? Phase::SignedIn : Phase::SignedOut;
 		license_pending_ = false;
 		reload_license();
@@ -551,9 +702,11 @@ void Account::fake(const std::string& kind) {
 	const int64_t now = now_seconds();
 	account::Session s;
 	s.uid = "fake-" + kind + "-uid";
-	s.email = kind == "team" ? "dana@acme.dev" : "leo.martins@gmail.com";
-	s.display_name = kind == "team" ? "Dana Reyes" : "Leo Martins";
-	s.provider = kind == "team" ? "google.com" : "github.com";
+	// limit / revoked / killed: the team account, with what Odin Cloud said about this device
+	const bool teamish = kind == "team" || kind == "limit" || kind == "revoked" || kind == "killed";
+	s.email = teamish ? "dana@acme.dev" : "leo.martins@gmail.com";
+	s.display_name = teamish ? "Dana Reyes" : "Leo Martins";
+	s.provider = teamish ? "google.com" : "github.com";
 	if (const char* photo = std::getenv("ODIN_FAKE_PHOTO_URL"); photo && *photo) s.photo_url = photo;
 	fake_session_ = s;
 	LicenseState l;
@@ -561,12 +714,12 @@ void Account::fake(const std::string& kind) {
 	l.verified.check = LicenseCheck::Valid;
 	License& lic = l.verified.license;
 	lic.uid = s.uid;
-	lic.plan = kind == "team" ? "team" : "free";
+	lic.plan = teamish ? "team" : "free";
 	lic.issued_at = now - 2 * 3600;
 	lic.expires_at = kind == "grace" ? now - 3600 : now + 14 * 86400 - 2 * 3600;
 	lic.install_id = install_id();
 	l.fetched_at = now - 2 * 3600;
-	if (kind == "team") {
+	if (teamish) {
 		lic.team_id = "acme";
 		lic.role = "admin";
 		lic.features = { "team_workspace" };
@@ -584,6 +737,57 @@ void Account::fake(const std::string& kind) {
 			t.members.push_back({ std::string("uid-") + e, e, std::string(e) == "dana@acme.dev" ? "admin" : "member" });
 		fake_team_ = t;
 	} else fake_team_.reset();
+	// the devices: this Mac and a Windows desktop (team: 2 of 3)
+	auto entry = [&](const char* hash, const char* name, const char* os, const char* version, int64_t seen, bool current, const char* country) {
+		DeviceEntry e;
+		e.hash = std::string(64, hash[0]);
+		e.name = name;
+		e.os = os;
+		e.arch = std::string(os) == "macos" ? "arm64" : "x64";
+		e.version = version;
+		e.first_seen = now - 90 * 86400;
+		e.last_seen = seen;
+		e.current = current;
+		e.country = country;
+		return e;
+	};
+	devices_ = {};
+	devices_.known = true;
+	devices_.limit = 3;
+	devices_.enforced = teamish;
+	devices_.devices = { entry("a", device_name_.empty() ? "Dana's MacBook Pro" : device_name_.c_str(), "macos", "v1.5.0", now, true, "BR"),
+		entry("b", "Studio Desktop", "windows", "v1.5.0", now - 3 * 3600, false, "BR") };
+	devices_.active = 2;
+	device_limit_ = {};
+	if (kind == "limit") {
+		// a new laptop, the account's 3 devices elsewhere: no license here yet, the dialog
+		l.entitlement = Entitlement::None;
+		l.notice = Notice::DeviceLimit;
+		l.message = "Device limit reached: your plan allows 3 devices. Sign out another device to use the company features on this computer.";
+		device_limit_.known = true;
+		device_limit_.limit = 3;
+		device_limit_.enforced = true;
+		device_limit_.devices = { entry("b", "Studio Desktop", "windows", "v1.5.0", now - 3 * 3600, false, "BR"),
+			entry("c", "Office MacBook", "macos", "v1.5.0", now - 26 * 3600, false, "BR"),
+			entry("d", "ThinkPad (Linux)", "linux", "v1.4.2", now - 9 * 86400, false, "PT") };
+		device_limit_.active = 3;
+		devices_.devices = device_limit_.devices;
+		devices_.devices.insert(devices_.devices.begin(), entry("e", device_name_.empty() ? "New MacBook Air" : device_name_.c_str(), "macos", "v1.5.0", 0, true, ""));
+		devices_.devices.front().active = false;
+		devices_.active = 3;
+		++device_limit_serial_;
+	}
+	if (kind == "revoked") {
+		l.notice = Notice::DeviceRevoked;
+		l.message = "This computer was signed out of your account from another device. The company features stay on here until the license runs out; "
+					"to keep them, sign out and sign in again on this computer.";
+	}
+	if (kind == "killed") {
+		l.notice = Notice::VersionUnsupported;
+		lic.status = "version_unsupported";
+		lic.features.clear();
+		l.message = "This version of Odin is no longer supported for premium features: update Odin. The editor itself keeps working.";
+	}
 	if (kind == "blocked") l.message = "This account is blocked: the company features are off. The editor works as usual.";
 	if (kind == "grace") l.message = "Odin Cloud could not be reached to renew the license: the company features stay on for a few more days.";
 	phase_ = Phase::SignedIn;

@@ -20,6 +20,12 @@
       "collectionGroup": "versions",
       "fieldPath": "files",
       "indexes": []
+    },
+    {
+      "collectionGroup": "ipLog",
+      "fieldPath": "expireAt",
+      "ttl": true,
+      "indexes": []
     }
   ]
 }
