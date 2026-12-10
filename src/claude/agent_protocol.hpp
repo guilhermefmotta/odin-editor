@@ -77,6 +77,13 @@ struct Block {
 	// its requested_schema; Allow accepts, Deny declines)
 	std::string request_kind;
 	Answer answer = Answer::Pending;
+	// an ACP agent's request offering allow_always: "Always allow…" (once the editor's rule is kept)
+	// answers it with that option, not allow_once
+	bool acp_always = false;
+	// a prompt of ANOTHER session shown here (a delegated teammate's, in its caller's chat inside its
+	// bubble: flow/flow_center): that session's key and the prompt's request id there. Answering it
+	// answers that one (AgentSession's forwarder); its state follows that one's.
+	std::string forward_key, forward_id;
 	// streaming bookkeeping
 	std::string message_id;
 	bool streamed = false; // filled by deltas, waiting for its whole message
@@ -139,8 +146,13 @@ public:
 	void add_report(const std::string& tool_use_id, std::string text, bool failed, const std::string& agent, const std::string& task);
 	// the approval block of a control request, -1 when none
 	int approval_index(std::string_view request_id) const;
-	// approvals still waiting for the user (any agent's)
-	size_t pending_approvals() const;
+	// approvals still waiting for the user (any agent's); a prompt shown for another session
+	// (forward_key) counts there, not here, unless `forwarded`
+	size_t pending_approvals(bool forwarded = false) const;
+	// the block showing another session's prompt (forward_key / forward_id), -1 when none
+	int forwarded_index(std::string_view key, std::string_view request_id) const;
+	// another session's prompt, shown here: a copy of `approval` (its answer buttons answer it there)
+	size_t add_forwarded(Block approval);
 	// files the session wrote (Edit / Write / MultiEdit / NotebookEdit), in order, with counts
 	const std::vector<std::pair<std::string, int>>& edited() const { return edited_; }
 	// folders shell commands moved to or ran git in (cd X, git -C X), as written
@@ -207,6 +219,23 @@ private:
 };
 
 // ---- lines the host writes on stdin ----
+// A delegated session's prompts in its caller's chat (flow/flow_center): every approval of `callee`
+// still pending gets a card in `caller` (once), speaking as `agent` (the teammate) with `task` on it
+// ("on Antigravity · gemini-…") and `agent_id` (the delegation's task: its bubble, its Background
+// card); a card whose prompt was answered / withdrawn there follows. True when `caller` changed.
+struct ForwardFace {
+	std::string key;      // the callee session's key
+	std::string agent;    // the teammate's id
+	std::string agent_id; // the caller's task of the delegation ("dlg-d1")
+	std::string task;     // "on Antigravity · gemini-3-flash"
+};
+// what an edit an approval asks for changes (Edit: old_string / new_string; MultiEdit: its edits;
+// Write: content): "- old line" / "+ new line", at most `max_lines` ("… N more lines"); "" none
+std::string approval_diff(std::string_view tool, std::string_view input_json, size_t max_lines = 12);
+bool sync_forwarded(const Conversation& callee, Conversation& caller, const ForwardFace& face);
+// the delegation is over: its cards still pending in the caller expire. True when one did.
+bool expire_forwarded(Conversation& caller, std::string_view key);
+
 std::string user_message_line(std::string_view text);
 // with images: content blocks, the images first, then the text
 std::string user_message_line(std::string_view text, const std::vector<ImageAttachment>& images);

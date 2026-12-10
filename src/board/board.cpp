@@ -453,6 +453,7 @@ void Board::collect_live() {
 		for (size_t i = 0; i < blocks.size(); ++i) {
 			const claude::Block& b = blocks[i];
 			if (b.kind != claude::Block::Kind::Approval || b.answer != claude::Block::Answer::Pending) continue;
+			if (!b.forward_key.empty()) continue; // another session's prompt: that session's card
 			Live p = base;
 			p.id = std::format("prompt:{}:{}", v->key(), i);
 			p.state = Live::State::Waiting;

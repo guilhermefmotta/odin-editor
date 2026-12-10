@@ -3640,6 +3640,7 @@ void AgentView::update_presence(double now) {
 		}
 		return nullptr;
 	};
+	std::string main_waits; // the main one's "waiting for Revi"
 	// the main session first (its bubble leads), then the tasks
 	for (int pass = 0; pass < 2; ++pass) {
 		for (const auto& p : rows) {
@@ -3654,8 +3655,12 @@ void AgentView::update_presence(double now) {
 					const size_t dots = text.find("\xE2\x80\xA6");
 					if (dots != std::string::npos) text.replace(dots, 3, std::string(static_cast<size_t>(spin_ % 3 + 1), '.'));
 				}
-				// "waiting for its background work": the lines under it say it better
-				if (p.state == S::WaitingOthers) text.clear();
+				// "waiting for its background work": the lines under it say it better (when it has any:
+				// a teammate's delegated work is in that teammate's bubble, so it keeps its words)
+				if (p.state == S::WaitingOthers) {
+					main_waits = text;
+					text.clear();
+				}
 				// the step with its icon: "🛠 running cmake", "📖 reading x.cpp", "🔎 searching", "✏️ editing x.cpp"
 				static const std::pair<const char*, const char*> kSteps[] = { { "Running ", "\xF0\x9F\x9B\xA0 running " },
 					{ "Reading ", "\xF0\x9F\x93\x96 reading " }, { "Searching", "\xF0\x9F\x94\x8E searching" },
@@ -3675,6 +3680,12 @@ void AgentView::update_presence(double now) {
 			sub.key = p.task;
 			sub.status = p.state == S::WaitingYou ? 4 : 1;
 			const SideTask* t = task_of(p.task);
+			// a delegated teammate's prompts (shown here for its session) go inside this bubble
+			r.prompt_keys.push_back(p.task);
+			if (t) {
+				if (!t->task_id.empty()) r.prompt_keys.push_back(t->task_id);
+				if (!t->agent_id.empty()) r.prompt_keys.push_back(t->agent_id);
+			}
 			// a running task with a task id can be stopped alone (Claude Code's stop_task; else asked of the model)
 			sub.stoppable = t && t->state == SideTask::State::Running && (!t->task_id.empty() || !t->tool_use_id.empty());
 			if (sub.stoppable) {
@@ -3731,7 +3742,8 @@ void AgentView::update_presence(double now) {
 	for (auto& r : live_rows_) {
 		if (!r.line.empty()) continue;
 		const size_t running = static_cast<size_t>(std::count_if(r.subs.begin(), r.subs.end(), [](const auto& x) { return x.status == 1 || x.status == 4; }));
-		if (running > 1 || r.main) r.line = std::format("{} {} task{}", r.main || running > 1 ? "waiting for" : "working on", running, running == 1 ? "" : "s");
+		if (r.main && running == 0 && !main_waits.empty()) r.line = shorten(main_waits, 120); // its teammates' bubbles say the rest
+		else if (running > 1 || r.main) r.line = std::format("{} {} task{}", r.main || running > 1 ? "waiting for" : "working on", running, running == 1 ? "" : "s");
 		else if (running == 1) {
 			// one task: its line is the bubble's line
 			for (auto it = r.subs.begin(); it != r.subs.end(); ++it) {

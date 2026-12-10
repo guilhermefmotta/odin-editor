@@ -104,6 +104,13 @@ public:
 	// every session's models when its engine lists them (the model pickers' cache: flow/flow_center)
 	using ModelsObserver = std::function<void(const std::string& engine, const std::vector<ModelChoice>& models)>;
 	static void set_models_observer(ModelsObserver observer);
+	// Another session's prompt shown here (Block::forward_key: a delegated teammate's, in its
+	// caller's chat): its answer goes to that session (flow/flow_center finds it and answers there)
+	struct Forwarder {
+		std::function<void(const std::string& key, const std::string& request_id, Block::Answer answer)> answer;
+		std::function<void(const std::string& key, const std::string& request_id, const std::vector<std::pair<std::string, std::string>>& answers)> questions;
+	};
+	static void set_forwarder(Forwarder forwarder);
 
 	// UI thread: blocks changed (repaint), the state changed, a turn ended,
 	// a tool wrote files, an approval is waiting

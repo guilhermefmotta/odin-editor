@@ -50,6 +50,12 @@ public:
 	// editor's looks.json; its own file rewritten only with `write_definition` (the user confirmed;
 	// never a plugin's)
 	bool save(const team::Teammate& t, std::string& error, bool write_definition = true);
+	// its engine and model (the Team window's quick switch): the editor's own teammates saved in their
+	// file; an agent the editor did not make (the user's, a project's, a plugin's) gets an override in
+	// the editor's looks.json, its own file untouched
+	bool set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error);
+	// an agent the editor did not make whose engine / model the editor overrides
+	bool overridden(const std::string& id) const;
 	// in Maestro's roster or not (an agent the editor did not make: its file untouched)
 	bool set_enabled(const std::string& id, bool enabled, std::string& error);
 	// the editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha) on or off
@@ -136,6 +142,7 @@ private:
 		std::string mascot, color, emoji, tone;
 		bool enabled = true;
 		std::string engine; // the engine its sessions run on ("" the default)
+		std::string model;  // the model the editor runs it with ("" its file's)
 	};
 	std::map<std::string, LookEntry> looks_;
 	std::optional<team::WorkflowProfile> profile_;

@@ -125,6 +125,9 @@ void test_map_tool() {
 	CHECK(other.name == "web_search" && other.input["q"].as_string() == "acp");
 	auto shell = map_tool(*Json::parse(R"({"kind":"other","title":"shell","rawInput":{"command":"ls -la"}})"));
 	CHECK(shell.name == "Bash" && shell.input["command"].as_string() == "ls -la");
+	// Antigravity's call of an MCP tool: mcp__<server>__<tool> with its arguments (not "Bash: MCP Tool delegate")
+	auto mcp = map_tool(*Json::parse(R"({"kind":"execute","title":"MCP Tool delegate","rawInput":{"ServerName":"odin","ToolName":"delegate","Arguments":{"teammate":"fixo","wait":true}}})"));
+	CHECK(mcp.name == "mcp__odin__delegate" && mcp.input["teammate"].as_string() == "fixo" && !mcp.input.has("command"));
 }
 
 void test_turn() {
@@ -434,6 +437,80 @@ void test_kiro(const fs::path& dir) {
 
 } // namespace
 
+// an agent that gives both lists (Antigravity: the "model" option is the family, `models` its variants)
+void test_model_variants() {
+	Harness h;
+	engine::acp::Options o;
+	o.cwd = "/proj";
+	o.model = "gemini-4-hydrogen-low";
+	Out out;
+	h.client.begin(o, out);
+	h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{}})")));
+	auto o2 = h.feed(result(1, *Json::parse(R"J({"sessionId":"g-1",
+		"models":{"availableModels":[{"modelId":"gemini-4-hydrogen-high","name":"Gemini 4 Hydrogen (High)"},{"modelId":"gemini-4-hydrogen-low","name":"Gemini 4 Hydrogen (Low)"}],"currentModelId":"gemini-4-hydrogen-high"},
+		"configOptions":[{"id":"model","category":"model","type":"select","currentValue":"gemini-4-hydrogen","options":[{"value":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]},
+			{"id":"thought_level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]})J")));
+	size_t listed = 0;
+	for (const auto& e : h.events)
+		if (e.kind == engine::Event::Kind::Ready) listed = e.models.size();
+	CHECK(listed == 2);
+	auto set = find_method(sent(o2), "session/set_model");
+	CHECK(set && (*set)["params"]["modelId"].as_string() == "gemini-4-hydrogen-low");
+	CHECK(!find_method(sent(o2), "session/set_config_option").has_value());
+}
+
+// session/request_permission: the user's choice -> the option of its exact kind (never more than said);
+// the response's outcome {selected, optionId} / {cancelled}; the card knows whether "always" is offered
+void test_permission_options() {
+	using engine::acp::choose_permission_option;
+	const Json all = *Json::parse(R"([{"optionId":"a1","name":"Allow","kind":"allow_once"},{"optionId":"a2","name":"Always","kind":"allow_always"},
+		{"optionId":"r1","name":"Reject","kind":"reject_once"},{"optionId":"r2","name":"Never","kind":"reject_always"}])");
+	CHECK(choose_permission_option(all, true, false) == "a1");
+	CHECK(choose_permission_option(all, true, true) == "a2");
+	CHECK(choose_permission_option(all, false, false) == "r1");
+	CHECK(choose_permission_option(all, false, true) == "r1"); // "always deny" is not a choice of the card: once
+	// an agent without allow_once: "Allow once" never becomes allow_always (cancelled); always falls back to once
+	const Json only_always = *Json::parse(R"([{"optionId":"a2","kind":"allow_always"},{"optionId":"r2","kind":"reject_always"}])");
+	CHECK(choose_permission_option(only_always, true, false).empty());
+	CHECK(choose_permission_option(only_always, false, false) == "r2");
+	const Json only_once = *Json::parse(R"([{"optionId":"a1","kind":"allow_once"}])");
+	CHECK(choose_permission_option(only_once, true, true) == "a1");
+	CHECK(choose_permission_option(only_once, false, false).empty());
+	const Json sel = engine::acp::permission_outcome("a1");
+	CHECK(sel["outcome"]["outcome"].as_string() == "selected" && sel["outcome"]["optionId"].as_string() == "a1");
+	const Json cancel = engine::acp::permission_outcome({});
+	CHECK(cancel["outcome"]["outcome"].as_string() == "cancelled" && !cancel["outcome"].has("optionId"));
+	// through the client: the request's card (acp_always), Always -> allow_always, Deny -> reject_once
+	Harness h;
+	engine::acp::Options o;
+	o.cwd = "/proj";
+	Out out;
+	h.client.begin(o, out);
+	h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{}})")));
+	h.feed(result(1, *Json::parse(R"({"sessionId":"s-9"})")));
+	Out p;
+	h.client.prompt("Go", {}, p);
+	auto ask = [&](int id, const std::string& options) {
+		auto o2 = h.feed(std::format(R"({{"jsonrpc":"2.0","id":{},"method":"session/request_permission","params":{{"sessionId":"s-9","toolCall":{{"toolCallId":"c{}","title":"ls","kind":"execute","rawInput":{{"command":"ls"}}}},"options":{}}}}})", id, id, options));
+		std::string rid;
+		for (const auto& e : o2.events)
+			if (e.kind == engine::Event::Kind::ApprovalRequest) rid = e.json["request_id"].as_string();
+		return rid;
+	};
+	const std::string r1 = ask(21, all.dump());
+	const int at = h.chat.approval_index(r1);
+	CHECK(at >= 0 && h.chat.blocks()[static_cast<size_t>(at)].acp_always && h.chat.blocks()[static_cast<size_t>(at)].tool_name == "Bash");
+	Out a1;
+	h.client.answer_permission(r1, true, true, a1);
+	CHECK(sent(a1).size() == 1 && sent(a1)[0]["id"].as_int() == 21 && sent(a1)[0]["result"]["outcome"]["optionId"].as_string() == "a2");
+	const std::string r2 = ask(22, only_once.dump());
+	const int at2 = h.chat.approval_index(r2);
+	CHECK(at2 >= 0 && !h.chat.blocks()[static_cast<size_t>(at2)].acp_always);
+	Out a2;
+	h.client.answer_permission(r2, false, false, a2);
+	CHECK(sent(a2).size() == 1 && sent(a2)[0]["result"]["outcome"]["outcome"].as_string() == "cancelled");
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_acp_tests";
 	std::error_code error;
@@ -443,6 +520,8 @@ int main() {
 	test_map_tool();
 	test_turn();
 	test_resume();
+	test_model_variants();
+	test_permission_options();
 	test_client_fs();
 	test_kiro(dir);
 	fs::remove_all(dir, error);

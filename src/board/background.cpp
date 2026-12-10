@@ -20,6 +20,7 @@
 #include "core/toast.hpp"
 #include "daemon/daemon_client.hpp"
 #include "editor/document_manager.hpp"
+#include "flow/flow_center.hpp"
 #include "remote/target.hpp"
 #include "routines/routine_center.hpp"
 #include "run/run_center.hpp"
@@ -212,6 +213,7 @@ void Background::collect() {
 		info.color = face.color;
 		info.focused = v == front;
 		info.routine = sessions.is_background(v->key());
+		info.mirrored = info.routine && app_.flows().shown_in_caller(v->key());
 		info.stalled = !v->stalled().empty();
 		info.paused = v->paused();
 		if (info.paused) {
@@ -698,7 +700,8 @@ void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCa
 		else if (a.kind == BgItem::Kind::Agent) acts.push_back(button("stop", "Stop agent", false, "Claude Code's stop_task (asks first)"));
 		else if (!a.session_key.empty()) acts.push_back(button("stop", "Interrupt", false, "Interrupt the session's turn"));
 	}
-	acts.push_back(button("open", a.kind == BgItem::Kind::Agent ? "Open" : "Open session", true,
+	if (a.state == BgItem::State::Permission) acts.push_back(button("answer", "Answer\xE2\x80\xA6", true, "It waits for your permission: its card in the chat"));
+	acts.push_back(button("open", a.kind == BgItem::Kind::Agent ? "Open" : "Open session", a.state != BgItem::State::Permission,
 		a.kind == BgItem::Kind::Agent ? "Its own conversation (the subagent viewer)" : "The session"));
 	line("actions", std::move(acts));
 }
@@ -837,6 +840,13 @@ void Background::act(const std::string& id, const std::string& action) {
 		log_ = id;
 		fill();
 		show_output(true);
+		return;
+	}
+	if (action == "answer") {
+		// its prompt's card: in the caller's chat for a delegated teammate (inside its bubble), else in its session
+		modal_->close();
+		if (!app_.flows().jump_to_prompt(i.session_key, i.kind == BgItem::Kind::Agent ? (i.agent_id.empty() ? i.task_id : i.agent_id) : std::string()))
+			act(id, "open");
 		return;
 	}
 	if (action == "copy") {

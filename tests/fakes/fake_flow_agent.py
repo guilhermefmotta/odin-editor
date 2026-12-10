@@ -16,6 +16,8 @@ Directives found in the prompt drive a turn:
   [stop:<reason>]         ACP: the prompt answers with this stopReason (max_tokens, refusal...)
   [background]            Claude: a background task starts and ends after the turn's result
   [sleep:<s>]             waits before answering
+  [perm]                  ACP: asks session/request_permission (to run `ls -la`, the four option kinds) and
+                          waits for the answer; the report says the outcome ("permission: selected allow-once")
 Every prompt is appended to $FAKE_FLOW_LOG (one JSON line: mode, cwd, prompt)."""
 import json, os, re, sys, time
 
@@ -88,6 +90,36 @@ def answer(prompt):
     return text, files, stop, "[background]" in prompt
 
 
+def ask_permission():
+    """session/request_permission for `ls -la` (as Antigravity asks before a command); the answer's outcome"""
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {
+        "sessionUpdate": "tool_call", "toolCallId": "perm-1", "title": "ls -la", "kind": "execute", "status": "pending",
+        "rawInput": {"command": "ls -la"}}}})
+    send({"jsonrpc": "2.0", "id": 900, "method": "session/request_permission", "params": {"sessionId": session,
+          "toolCall": {"toolCallId": "perm-1", "title": "ls -la", "kind": "execute", "rawInput": {"command": "ls -la"}},
+          "options": [{"optionId": "allow-once", "name": "Allow", "kind": "allow_once"},
+                      {"optionId": "allow-always", "name": "Always allow", "kind": "allow_always"},
+                      {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"},
+                      {"optionId": "reject-always", "name": "Always reject", "kind": "reject_always"}]}})
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return "eof"
+        reply = json.loads(line)
+        if reply.get("id") == 900 and "method" not in reply:
+            out = (reply.get("result") or {}).get("outcome") or {}
+            if log_path:
+                with open(log_path, "a") as f:
+                    f.write(json.dumps({"mode": "acp", "permission": out}) + "\n")
+            ran = out.get("outcome") == "selected" and str(out.get("optionId", "")).startswith("allow")
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {
+                "sessionUpdate": "tool_call_update", "toolCallId": "perm-1", "status": "completed" if ran else "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "total 0" if ran else "rejected"}}]}}})
+            return "%s %s" % (out.get("outcome"), out.get("optionId", ""))
+        if reply.get("method") == "session/cancel":
+            return "cancelled by the client"
+
+
 def run_acp():
     global session
     while True:
@@ -107,7 +139,10 @@ def run_acp():
                                      "options": [{"value": "gpt-5", "name": "GPT-5"}, {"value": "astra", "name": "Astra"}]}]}})
         elif method == "session/prompt":
             prompt = " ".join(b.get("text", "") for b in msg["params"].get("prompt", []) if isinstance(b, dict))
+            outcome = ask_permission() if "[perm]" in prompt else None
             text, files, stop, _ = answer(prompt)
+            if outcome is not None:
+                text = "permission: %s\n%s" % (outcome, text)
             for f in files:
                 send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {
                     "sessionUpdate": "tool_call", "toolCallId": "w-" + f, "title": "Edit " + f, "kind": "edit", "status": "completed",

@@ -142,6 +142,7 @@ void Team::reload() {
 				e.tone = v["tone"].as_string();
 				e.enabled = !v["enabled"].is_bool() || v["enabled"].as_bool();
 				e.engine = v["engine"].as_string();
+				e.model = v["model"].as_string();
 				looks_[id] = e;
 			}
 		}
@@ -159,6 +160,7 @@ void Team::reload() {
 			if (!it->second.tone.empty()) t.tone = team::tone_from(it->second.tone);
 			t.enabled = it->second.enabled;
 			if (!it->second.engine.empty()) t.engine = it->second.engine;
+			if (!it->second.model.empty()) t.model = it->second.model;
 		} else if (!own_keys) {
 			const team::Look look = team::assign_look(t.id, taken);
 			t.mascot = look.mascot;
@@ -206,7 +208,8 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 	team::Teammate t = in;
 	if (!team::editor_own(t) && !(t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end())) {
 		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a plugin's)
-		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, t.engine };
+		const std::string kept_model = looks_.count(t.id) ? looks_[t.id].model : std::string(); // an override of the quick switch stays
+		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, t.engine, kept_model };
 		save_looks();
 		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
 			if (!files::write(t.file, team::to_markdown(t, false))) {
@@ -239,6 +242,34 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 	if (!in.file.empty() && !files::same_path(in.file, file) && in.scope != team::Scope::BuiltIn) fs::remove(in.file, ec);
 	reload();
 	return true;
+}
+
+bool Team::set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error) {
+	const team::Teammate* found = find(id);
+	if (!found) {
+		error = "no teammate " + id;
+		return false;
+	}
+	team::Teammate t = *found;
+	const bool own = team::editor_own(t) || (t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end());
+	if (own) {
+		t.engine = engine == "claude" ? std::string() : engine;
+		t.model = model;
+		return save(t, error);
+	}
+	// the user's / a project's / a plugin's agent: Odin's override, never its file
+	auto it = looks_.find(t.id);
+	if (it == looks_.end()) it = looks_.emplace(t.id, LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled }).first;
+	it->second.engine = engine == "claude" ? std::string() : engine;
+	it->second.model = model;
+	save_looks();
+	reload();
+	return true;
+}
+
+bool Team::overridden(const std::string& id) const {
+	const auto it = looks_.find(id);
+	return it != looks_.end() && (!it->second.engine.empty() || !it->second.model.empty());
 }
 
 bool Team::remove(const std::string& id, std::string& error) {
@@ -337,6 +368,7 @@ void Team::save_looks() const {
 	for (const auto& [id, e] : looks_) {
 		Json entry = Json::object({ { "mascot", e.mascot }, { "color", e.color }, { "emoji", e.emoji }, { "tone", e.tone }, { "enabled", e.enabled } });
 		if (!e.engine.empty()) entry.set("engine", Json(e.engine));
+		if (!e.model.empty()) entry.set("model", Json(e.model));
 		agents.set(id, std::move(entry));
 	}
 	std::error_code ec;

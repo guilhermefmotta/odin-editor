@@ -13,6 +13,7 @@
 #include "flow/orchestrator.hpp"
 #include "flow/worktrees.hpp"
 #include "mcp/mcp_server.hpp"
+#include "team/teammate.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -1241,6 +1242,66 @@ steps:
 
 } // namespace
 
+// A delegated session's prompts in its caller's chat (claude::sync_forwarded): each pending one gets
+// a card once, speaking as the teammate inside its bubble (the delegation's task id); not counted as
+// the caller's own (the inbox / status bar count the callee's); answered there or here, both follow;
+// the delegation over: what still waits expires. Plus the edit preview and the engine · model chip.
+void test_prompt_routing() {
+	claude::Conversation callee, caller;
+	auto ask = [&](const std::string& rid, const std::string& tool, const std::string& input) {
+		callee.apply(*Json::parse(std::format(R"({{"type":"control_request","request_id":"{}","request":{{"subtype":"can_use_tool","tool_name":"{}","input":{},"tool_use_id":"t-{}","acp_options":[{{"optionId":"a","kind":"allow_once"}},{{"optionId":"b","kind":"allow_always"}}]}}}})", rid, tool, input, rid)));
+	};
+	// the caller's bubble of the delegation (as flow_center's mirror makes it)
+	caller.apply(*Json::parse(R"({"type":"system","subtype":"task_started","task_id":"dlg-d1","tool_use_id":"toolu_1","description":"on Antigravity","subagent_type":"revi","is_backgrounded":true,"task_type":"local_agent"})"));
+	ask("acp-perm-7", "Bash", R"({"command":"ls -la"})");
+	claude::ForwardFace face{ "callee-1", "revi", "dlg-d1", "on Antigravity \xC2\xB7 gemini-3-flash" };
+	CHECK(claude::sync_forwarded(callee, caller, face));
+	CHECK(!claude::sync_forwarded(callee, caller, face)); // once
+	const int at = caller.forwarded_index("callee-1", "acp-perm-7");
+	CHECK(at >= 0);
+	if (at >= 0) {
+		const claude::Block& b = caller.blocks()[static_cast<size_t>(at)];
+		CHECK(b.kind == claude::Block::Kind::Approval && b.agent == "revi" && b.agent_id == "dlg-d1" && b.tool_name == "Bash" && b.tool_arg == "ls -la");
+		CHECK(b.agent_task == "on Antigravity \xC2\xB7 gemini-3-flash" && b.acp_always && b.request_id != "acp-perm-7");
+	}
+	CHECK(caller.pending_approvals() == 0 && caller.pending_approvals(true) == 1 && callee.pending_approvals() == 1);
+	// the caller's turn ends: the card stays (the callee says when it is over)
+	caller.apply(*Json::parse(R"({"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01})"));
+	CHECK(caller.pending_approvals(true) == 1);
+	// answered in the callee (the inbox, its own tab, a rule): the card follows
+	const int own = callee.approval_index("acp-perm-7");
+	CHECK(own >= 0);
+	callee.block(static_cast<size_t>(own)).answer = claude::Block::Answer::Allowed;
+	CHECK(claude::sync_forwarded(callee, caller, face));
+	CHECK(at >= 0 && caller.blocks()[static_cast<size_t>(at)].answer == claude::Block::Answer::Allowed && caller.pending_approvals(true) == 0);
+	// an answered prompt never shows up later; a new one does; the end expires it
+	ask("acp-perm-8", "Edit", R"({"file_path":"/p/a.py","old_string":"x = 1","new_string":"x = 2\ny = 3"})");
+	CHECK(claude::sync_forwarded(callee, caller, face) && caller.pending_approvals(true) == 1);
+	CHECK(claude::expire_forwarded(caller, "callee-1") && caller.pending_approvals(true) == 0);
+	CHECK(!claude::expire_forwarded(caller, "callee-1"));
+	// the edit's preview on its card
+	CHECK(claude::approval_diff("Edit", R"({"old_string":"x = 1","new_string":"x = 2\ny = 3"})") == "- x = 1\n+ x = 2\n+ y = 3");
+	CHECK(claude::approval_diff("Write", R"({"content":"a\nb\nc"})", 2) == "+ a\n+ b\n\xE2\x80\xA6 1 more lines");
+	CHECK(claude::approval_diff("Bash", R"({"command":"ls"})").empty());
+	// nested (A -> B -> C): C's prompt shown in B's chat, then from B's chat in A's: still C asking,
+	// "through B", inside B's bubble in A (A's delegation task id); answered at the top, it reaches C
+	{
+		claude::Conversation c_conv, b_conv, a_conv;
+		c_conv.apply(*Json::parse(R"({"type":"control_request","request_id":"acp-perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"sh test.sh"},"tool_use_id":"t-1"}})"));
+		CHECK(claude::sync_forwarded(c_conv, b_conv, claude::ForwardFace{ "c-key", "testa", "dlg-d3", "on Antigravity" }));
+		CHECK(claude::sync_forwarded(b_conv, a_conv, claude::ForwardFace{ "b-key", "fixo", "dlg-d2", "on Claude \xC2\xB7 haiku" }));
+		const int top = a_conv.forwarded_index("b-key", b_conv.blocks().back().request_id);
+		CHECK(top >= 0);
+		if (top >= 0) {
+			const claude::Block& t = a_conv.blocks()[static_cast<size_t>(top)];
+			CHECK(t.agent == "testa" && t.agent_id == "dlg-d2" && t.agent_task == "on Antigravity \xC2\xB7 through fixo" && t.tool_arg == "sh test.sh");
+		}
+	}
+	// the teammate's chip
+	CHECK(team::engine_model_badge("Claude Code", "haiku") == "Claude Code \xC2\xB7 haiku");
+	CHECK(team::engine_model_badge("Codex", "") == "Codex \xC2\xB7 default model");
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_flow_tests";
 	std::error_code error;
@@ -1253,6 +1314,7 @@ int main() {
 	test_package();
 	test_done_signals();
 	test_models();
+	test_prompt_routing();
 	test_orchestrator_script(dir);
 	test_keepalive();
 	test_processes(dir);

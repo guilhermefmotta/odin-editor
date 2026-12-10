@@ -14,6 +14,7 @@
 #include "engine/engine.hpp"
 #include "flow/worktrees.hpp"
 #include "inbox/inbox.hpp"
+#include "app/status_bar.hpp"
 #include "team/team.hpp"
 #include "team/workflow.hpp"
 #include "workspace/workspace.hpp"
@@ -93,6 +94,8 @@ struct FlowCenter::Running {
 	int64_t tokens = 0;
 	std::string last_step;
 	std::unique_ptr<Timer> timeout;
+	// a flow step's bubble in the caller's chat (its task id there, "flw-<n>"; "" none: a delegation has its own)
+	std::string mirror_id;
 };
 
 class FlowCenter::AppHost : public flow::Host {
@@ -155,7 +158,13 @@ public:
 				if (const auto a = alive.lock(); a && *a) stop(key, "timed out");
 			});
 		}
+		// a flow's step: its own bubble in the chat of the session that runs the flow (as a delegation has)
+		if (const flow::Graph* g = c_.orch_->graph(r.session); g && r.caller != key && !r.caller.empty()) {
+			if (const flow::Node* n = g->node(r.node_id); n && n->kind == "step") run->mirror_id = std::format("flw-{}", ++c_.mirror_seq_);
+		}
+		Running& placed = *run;
 		running_[key] = std::move(run);
+		if (!placed.mirror_id.empty()) c_.mirror_step(placed, "started", {});
 		c_.activity_timer_.start(20.0, true, [this] {
 			for (auto& [k, rr] : running_) evaluate(k);
 			if (running_.empty()) c_.activity_timer_.cancel();
@@ -343,7 +352,10 @@ public:
 		s.on_changed = [this, alive, key, changed] {
 			if (changed) changed();
 			const auto a = alive.lock();
-			if (a && *a && running_.count(key)) progress(key);
+			if (a && *a && running_.count(key)) {
+				progress(key);
+				c_.sync_prompts(key); // a prompt answered / withdrawn here: its card in the caller's chat follows
+			}
 		};
 		auto state = s.on_state;
 		s.on_state = [this, alive, key, state] {
@@ -359,7 +371,10 @@ public:
 		s.on_approval = [this, alive, key, approval] {
 			if (approval) approval();
 			const auto a = alive.lock();
-			if (a && *a) evaluate(key);
+			if (!a || !*a) return;
+			// its prompt, as a card in the caller's chat (inside the teammate's bubble); the inbox lists it too
+			c_.sync_prompts(key);
+			evaluate(key);
 		};
 	}
 
@@ -460,6 +475,7 @@ public:
 	void finish(const std::string& key, flow::LaunchResult res) {
 		auto it = running_.find(key);
 		if (it == running_.end()) return;
+		c_.sync_prompts(key, true); // its cards still waiting in the caller's chat: over
 		std::unique_ptr<Running> r = std::move(it->second);
 		running_.erase(it);
 		if (claude::AgentView* v = app_.claude().session_view(key)) {
@@ -474,6 +490,7 @@ public:
 				if (std::find(res.files.begin(), res.files.end(), f) == res.files.end()) res.files.push_back(f);
 			}
 		}
+		if (!r->mirror_id.empty()) c_.mirror_step(*r, res.failed || res.stopped ? "failed" : "ended", res.report.empty() ? res.error : res.report);
 		if (r->done) r->done(std::move(res));
 	}
 
@@ -552,11 +569,33 @@ void FlowCenter::init() {
 		files::write(files::config_dir() / "models.json", all.dump());
 	});
 	app_.claude().on_activity([this] { watch_activity(); });
+	// a delegated teammate's prompt answered in its caller's chat: answered in its own session
+	claude::AgentSession::Forwarder fw;
+	fw.answer = [this, alive = std::weak_ptr<bool>(alive_)](const std::string& key, const std::string& id, claude::Block::Answer answer) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		claude::AgentView* v = app_.claude().session_view(key);
+		const int at = v ? v->session().conversation().approval_index(id) : -1;
+		if (at < 0) return;
+		v->session().answer(static_cast<size_t>(at), answer);
+		app_.claude().activity_changed();
+	};
+	fw.questions = [this, alive = std::weak_ptr<bool>(alive_)](const std::string& key, const std::string& id, const std::vector<std::pair<std::string, std::string>>& answers) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		claude::AgentView* v = app_.claude().session_view(key);
+		const int at = v ? v->session().conversation().approval_index(id) : -1;
+		if (at < 0) return;
+		v->session().answer_questions(static_cast<size_t>(at), answers);
+		app_.claude().activity_changed();
+	};
+	claude::AgentSession::set_forwarder(std::move(fw));
 }
 
 void FlowCenter::shutdown() {
 	*alive_ = false;
 	claude::AgentSession::set_models_observer({});
+	claude::AgentSession::set_forwarder({});
 	for (auto& w : waiters_) {
 		if (w->reply) w->reply(Json::object({ { "result", Json::object({ { "done", false }, { "text", "the editor is closing" } }) } }));
 	}
@@ -880,6 +919,101 @@ bool FlowCenter::run_from_chat(const std::string& session, const std::string& ar
 //  The caller's chat: the delegated teammate's bubble
 // ---------------------------------------------------------------------------
 
+void FlowCenter::sync_prompts(const std::string& key, bool ended) {
+	const auto it = host_->running_.find(key);
+	if (it == host_->running_.end()) return;
+	const Running& r = *it->second;
+	claude::AgentView* callee = app_.claude().session_view(key);
+	claude::AgentView* caller = r.request.caller.empty() || r.request.caller == key ? nullptr : app_.claude().session_view(r.request.caller);
+	if (!callee || !caller) return;
+	claude::ForwardFace face;
+	face.key = key;
+	face.agent = r.request.teammate;
+	const flow::Delegation* d = orch_->delegation_of_session(key);
+	if (d) face.agent_id = "dlg-" + d->id; // its bubble's task: the Background card says it waits
+	else if (!r.mirror_id.empty()) face.agent_id = r.mirror_id; // a flow step's bubble
+	const std::string engine = r.request.engine.empty() ? std::string("claude") : r.request.engine;
+	const std::string model = callee->session().model().empty() ? r.request.model : callee->session().model();
+	face.task = "on " + (engine_known(engine) ? engine::Registry::get().short_name(engine) : engine) + (model.empty() ? "" : " \xC2\xB7 " + model);
+	if (!d && !r.request.title.empty()) face.task += " \xC2\xB7 " + one_line(r.request.title, 60); // a flow's step
+	claude::Conversation& conv = caller->session().conversation();
+	bool changed = claude::sync_forwarded(callee->session().conversation(), conv, face);
+	if (ended) changed = claude::expire_forwarded(conv, key) || changed;
+	if (!changed) return;
+	if (caller->session().on_changed) caller->session().on_changed();
+	app_.claude().activity_changed();
+}
+
+bool FlowCenter::busy_now() {
+	if (!orch_) return false;
+	if (orch_->running()) return true;
+	for (const auto& r : orch_->runs()) {
+		if (!flow::finished(r.state)) return true;
+	}
+	for (int i = 1; i < 200; ++i) {
+		const flow::Delegation* d = orch_->delegation(std::format("d{}", i));
+		if (!d) break;
+		if (!d->done) return true;
+	}
+	return false;
+}
+
+bool FlowCenter::shown_in_caller(const std::string& key) {
+	if (const auto it = host_ ? host_->running_.find(key) : decltype(host_->running_.end()){}; host_ && it != host_->running_.end() && !it->second->mirror_id.empty())
+		return app_.claude().session_view(it->second->request.caller) != nullptr; // a flow step's bubble
+	const flow::Delegation* d = orch_ ? orch_->delegation_of_session(key) : nullptr;
+	return d && !d->done && !d->caller.empty() && d->caller != key && app_.claude().session_view(d->caller) != nullptr;
+}
+
+bool FlowCenter::jump_to_prompt(const std::string& key, const std::string& agent_id) {
+	// a delegated session's prompt: its card in the caller's chat (the teammate's bubble), else its own
+	// chat; a session's agent (`agent_id`, a delegation's "dlg-d1"): that agent's card
+	std::string caller;
+	if (const auto it = host_->running_.find(key); it != host_->running_.end() && it->second->request.caller != key) caller = it->second->request.caller;
+	for (const std::string& where : { caller, key }) {
+		if (where.empty()) continue;
+		claude::AgentView* v = app_.claude().session_view(where);
+		if (!v) continue;
+		const claude::Conversation& conv = v->session().conversation();
+		for (size_t i = 0; i < conv.size(); ++i) {
+			const claude::Block& b = conv.blocks()[i];
+			if (b.kind != claude::Block::Kind::Approval || b.answer != claude::Block::Answer::Pending) continue;
+			if (where == caller ? b.forward_key != key : !agent_id.empty() && b.agent_id != agent_id) continue;
+			if (app_.board().is_open()) app_.board().close();
+			app_.claude().open_session(where);
+			v->jump_to_block(static_cast<int>(i), {});
+			return true;
+		}
+	}
+	return false;
+}
+
+void FlowCenter::mirror_step(const Running& r, const std::string& what, const std::string& text) {
+	claude::AgentView* v = app_.claude().session_view(r.request.caller);
+	if (!v) return;
+	claude::Conversation& conv = v->session().conversation();
+	const std::string engine = r.request.engine.empty() ? std::string("claude") : r.request.engine;
+	const std::string badge = "on " + (engine_known(engine) ? engine::Registry::get().short_name(engine) : engine) +
+		(r.request.model.empty() ? "" : " \xC2\xB7 " + r.request.model) + " \xC2\xB7 " + one_line(r.request.title, 60);
+	engine::Event e;
+	e.id = r.mirror_id;
+	e.tool_id = r.mirror_id;
+	if (what == "started") {
+		e.kind = engine::Event::Kind::TaskStarted;
+		e.name = badge;
+		e.agent_type = r.request.teammate;
+		e.background = true;
+	} else {
+		e.kind = engine::Event::Kind::TaskEnded;
+		e.error = what == "failed";
+		e.text = one_line(text, 300);
+	}
+	conv.apply(e);
+	if (what != "started") conv.add_report(r.mirror_id, text, what == "failed", r.request.teammate, badge);
+	if (v->session().on_changed) v->session().on_changed();
+	app_.claude().activity_changed();
+}
+
 void FlowCenter::mirror(const std::string& id, const std::string& what, const std::string& text) {
 	const flow::Delegation* d = orch_->delegation(id);
 	if (!d) return;
@@ -931,7 +1065,7 @@ void FlowCenter::watch_activity() {
 			for (const claude::SideTask& t : conv.activity().tasks()) {
 				if (t.kind != claude::SideTask::Kind::Agent) continue;
 				const std::string id = t.tool_use_id.empty() ? t.task_id : t.tool_use_id;
-				if (id.empty() || t.task_id.starts_with("dlg-")) continue; // a delegation's own card: its node is there already
+				if (id.empty() || t.task_id.starts_with("dlg-") || t.task_id.starts_with("flw-")) continue; // a delegation's / flow step's own card: its node is there already
 				const int state = static_cast<int>(t.state);
 				auto it = seen.find(id);
 				if (it != seen.end() && it->second == state) continue;
@@ -1005,6 +1139,7 @@ void FlowCenter::build_view(Rid parent) {
 				<Label Name="flow.d.title" Class="sheet-title" Wrap="true" Slot.Fill="1">Select a node</Label>
 			</HBox>
 			<HBox Spacing="6">
+				<Button Name="flow.d.answer" Style="Flat" Tooltip="It waits for your permission: its card in the chat">Answer…</Button>
 				<Button Name="flow.d.open" Style="Flat" Tooltip="Its session (its whole transcript)">Open session</Button>
 				<Button Name="flow.d.stop" Style="Flat" Tooltip="Stop it">Stop</Button>
 				<Button Name="flow.d.stoprun" Style="Flat" Tooltip="Stop the whole flow">Stop the flow</Button>
@@ -1048,7 +1183,7 @@ void FlowCenter::build_view(Rid parent) {
 		Rwidget_add_child(body, detail_->widget());
 		Rslot_set_fill(detail_->widget(), 1.0f);
 	}
-	static const char* const names[] = { "flow.session", "flow.fit", "flow.run", "flow.d.open", "flow.d.stop", "flow.d.stoprun" };
+	static const char* const names[] = { "flow.session", "flow.fit", "flow.run", "flow.d.open", "flow.d.stop", "flow.d.stoprun", "flow.d.answer" };
 	for (size_t i = 0; i < std::size(names); ++i) {
 		const Rid b = Rwidget_find(root_, names[i]);
 		if (b == R_INVALID_ID) continue;
@@ -1064,6 +1199,7 @@ void FlowCenter::build_view(Rid parent) {
 				case 3: self->node_action("open"); break;
 				case 4: self->node_action("stop"); break;
 				case 5: self->node_action("stoprun"); break;
+				case 6: self->node_action("answer"); break;
 				default: break;
 				}
 			});
@@ -1202,6 +1338,7 @@ void FlowCenter::show_node(const std::string& id) {
 	set_visible(detail_buttons_.size() > 3 ? detail_buttons_[3] : R_INVALID_ID, n && !n->session.empty());
 	set_visible(detail_buttons_.size() > 4 ? detail_buttons_[4] : R_INVALID_ID, n && !flow::finished(n->state) && n->kind != "session" && n->kind != "flow");
 	set_visible(detail_buttons_.size() > 5 ? detail_buttons_[5] : R_INVALID_ID, n && !n->flow_run.empty() && orch_->run_info(n->flow_run) && !flow::finished(orch_->run_info(n->flow_run)->state));
+	set_visible(detail_buttons_.size() > 6 ? detail_buttons_[6] : R_INVALID_ID, n && node_waits_for_prompt(*n));
 	detail_conv_->clear();
 	Json content = Json::array();
 	content.push(Json::object({ { "type", "text" }, { "text", md } }));
@@ -1213,10 +1350,20 @@ void FlowCenter::show_node(const std::string& id) {
 	shown_node_ = id;
 }
 
+bool FlowCenter::node_waits_for_prompt(const flow::Node& n) {
+	if (n.session.empty() || flow::finished(n.state)) return false;
+	claude::AgentView* v = app_.claude().session_view(n.session);
+	return v && v->session().pending_approvals() > 0;
+}
+
 void FlowCenter::node_action(const std::string& action) {
 	const flow::Graph* g = shown_session_.empty() ? nullptr : orch_->graph(shown_session_);
 	const flow::Node* n = g && view_ ? g->node(view_->selected()) : nullptr;
 	if (!n) return;
+	if (action == "answer") {
+		if (!jump_to_prompt(n->session)) app_.status("Nothing of {} waits for you any more.", n->teammate);
+		return;
+	}
 	if (action == "open") {
 		if (!n->session.empty()) {
 			app_.board().close();
@@ -1422,6 +1569,134 @@ void FlowCenter::test(const std::string& what) {
 		}
 		open(session);
 		view_->select("review", true);
+		return;
+	}
+	if (what.starts_with("delegate:")) {
+		// delegate:<teammate>|<task>, from the session in front (as its MCP call would)
+		const std::string spec = what.substr(9);
+		const size_t bar = spec.find('|');
+		claude::AgentView* v = app_.claude().focus_view();
+		Json params = Json::object({ { "teammate", Json(spec.substr(0, bar)) }, { "task", Json(bar == std::string::npos ? std::string("say hello") : spec.substr(bar + 1)) },
+			{ "session", Json(v ? v->key() : std::string()) }, { "cwd", Json(v ? files::generic(v->session().cwd()) : std::string()) } });
+		dispatch("delegate", params, [](Json r) { std::fprintf(stderr, "[test] delegate: %s\n", r.dump().c_str()); });
+		return;
+	}
+	if (what == "prompts") {
+		// every session's prompts (own / shown for another), the inbox, the status bar, the delegations
+		for (claude::AgentView* v : app_.claude().open_views()) {
+			const claude::Conversation& c = v->session().conversation();
+			std::fprintf(stderr, "[test] session %s engine=%s bg=%d state=%d pending=%zu forwarded=%zu\n", v->key().c_str(), v->session().engine_id().c_str(),
+				app_.claude().is_background(v->key()) ? 1 : 0, static_cast<int>(v->session().state()), c.pending_approvals(), c.pending_approvals(true) - c.pending_approvals());
+			for (size_t i = 0; i < c.size(); ++i) {
+				const claude::Block& b = c.blocks()[i];
+				if (b.kind != claude::Block::Kind::Approval) continue;
+				std::fprintf(stderr, "[test]   card %zu tool=%s arg=\"%s\" answer=%d agent=%s agent_id=%s task=\"%s\" forward=%s/%s acp_always=%d\n", i, b.tool_name.c_str(),
+					one_line(b.tool_arg, 80).c_str(), static_cast<int>(b.answer), b.agent.c_str(), b.agent_id.c_str(), b.agent_task.c_str(), b.forward_key.c_str(),
+					b.forward_id.c_str(), b.acp_always ? 1 : 0);
+			}
+		}
+		for (const inbox::Item& it : app_.inbox().items()) std::fprintf(stderr, "[test] inbox %s kind=%s who=%s title=\"%s\"\n", it.id.c_str(), it.kind.c_str(), it.who.c_str(), it.title.c_str());
+		std::fprintf(stderr, "[test] statusbar \"%s\"\n", app_.status_bar().claude_text().c_str());
+		for (int i = 1; i < 100; ++i) {
+			const flow::Delegation* d = orch_->delegation(std::format("d{}", i));
+			if (!d) break;
+			std::fprintf(stderr, "[test] delegation %s done=%d state=%s step=\"%s\" callee=%s\n", d->id.c_str(), d->done ? 1 : 0, flow::state_key(d->outcome.state),
+				one_line(d->step, 100).c_str(), d->callee.c_str());
+			if (d->done) std::fprintf(stderr, "[test] report %s:\n%s\n", d->id.c_str(), flow::outcome_text(d->outcome).c_str());
+		}
+		return;
+	}
+	if (what.starts_with("answer:")) {
+		// answer:<allow|always|deny>: the first card waiting in the session in front (a delegated
+		// teammate's, shown in its bubble, first), as its button would
+		const std::string how = what.substr(7);
+		const claude::Block::Answer a = how == "deny" ? claude::Block::Answer::Denied : how == "always" ? claude::Block::Answer::AlwaysAllowed : claude::Block::Answer::Allowed;
+		claude::AgentView* v = app_.claude().focus_view();
+		if (!v) return;
+		const claude::Conversation& c = v->session().conversation();
+		int pick = -1;
+		for (size_t i = 0; i < c.size() && pick < 0; ++i) {
+			const claude::Block& b = c.blocks()[i];
+			if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending && !b.forward_key.empty()) pick = static_cast<int>(i);
+		}
+		for (size_t i = 0; i < c.size() && pick < 0; ++i) {
+			const claude::Block& b = c.blocks()[i];
+			if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) pick = static_cast<int>(i);
+		}
+		std::fprintf(stderr, "[test] answer %s card %d\n", how.c_str(), pick);
+		if (pick >= 0) {
+			const claude::Block& b = c.blocks()[static_cast<size_t>(pick)];
+			// "Always allow…" confirmed in the rule editor: an ACP agent's allow_always
+			v->session().answer(static_cast<size_t>(pick), a == claude::Block::Answer::AlwaysAllowed && !b.acp_always ? claude::Block::Answer::Allowed : a);
+		}
+		return;
+	}
+	if (what.starts_with("run:")) {
+		// run:<flow>|<task>, from the session in front (as "/flow <flow> <task>" in its composer)
+		std::string spec = what.substr(4);
+		// run:<flow>|@<file>: the task read from that file (commas and all)
+		if (const size_t at = spec.find("|@"); at != std::string::npos) {
+			std::string task;
+			if (files::read(spec.substr(at + 2), task)) spec = spec.substr(0, at + 1) + one_line(task, 2000);
+		}
+		const size_t bar = spec.find('|');
+		claude::AgentView* v = app_.claude().focus_view();
+		std::fprintf(stderr, "[test] run %s\n", spec.c_str());
+		if (v) run_from_chat(v->key(), spec.substr(0, bar) + " " + (bar == std::string::npos ? std::string() : spec.substr(bar + 1)));
+		return;
+	}
+	if (what == "focus") {
+		// the first session the user opened (not a background one) in front, its chat at the bottom
+		for (claude::AgentView* v : app_.claude().open_views()) {
+			if (app_.claude().is_background(v->key())) continue;
+			if (app_.board().is_open()) app_.board().close();
+			app_.claude().open_session(v->key());
+			break;
+		}
+		return;
+	}
+	if (what.starts_with("sendfile:")) {
+		// sendfile:<path>, the file's text as a message from the user to the session in front (commas and all)
+		std::string text;
+		claude::AgentView* v = app_.claude().focus_view();
+		if (v && files::read(what.substr(9), text)) v->session().send(text);
+		return;
+	}
+	if (what.starts_with("send:")) {
+		// send:<text>, a message from the user to the session in front
+		if (claude::AgentView* v = app_.claude().focus_view()) v->session().send(what.substr(5));
+		return;
+	}
+	if (what == "auto") {
+		// every 3 s: answer what waits ("allow"), a delegated teammate's card in its caller's chat first
+		std::weak_ptr<bool> alive = alive_;
+		auto_seen_busy_ = false; // flowwait waits for what starts from here
+		auto_timer_.start(3.0, true, [this, alive] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (busy_now()) auto_seen_busy_ = true;
+			bool done = false;
+			for (int pass = 0; pass < 2 && !done; ++pass) {
+				for (claude::AgentView* v : app_.claude().open_views()) {
+					const claude::Conversation& c = v->session().conversation();
+					for (size_t i = 0; i < c.size(); ++i) {
+						const claude::Block& b = c.blocks()[i];
+						if (b.kind != claude::Block::Kind::Approval || b.answer != claude::Block::Answer::Pending) continue;
+						if ((pass == 0) == b.forward_key.empty()) continue;
+						std::fprintf(stderr, "[auto] %ld allow %s \"%s\" in %s (%s) agent=%s forwarded_from=%s\n", static_cast<long>(std::time(nullptr)), b.tool_name.c_str(),
+							one_line(b.tool_arg, 100).c_str(), v->key().c_str(), v->session().engine_id().c_str(), b.agent.c_str(), b.forward_key.c_str());
+						v->session().answer(i, claude::Block::Answer::Allowed);
+						done = true;
+						break;
+					}
+					if (done) break;
+				}
+			}
+		});
+		return;
+	}
+	if (what.starts_with("jump:")) {
+		std::fprintf(stderr, "[test] jump %s -> %d\n", what.substr(5).c_str(), jump_to_prompt(what.substr(5)) ? 1 : 0);
 		return;
 	}
 	if (what.starts_with("select:") && view_) view_->select(what.substr(7), true);

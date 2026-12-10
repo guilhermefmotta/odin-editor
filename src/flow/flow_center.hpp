@@ -55,6 +55,14 @@ public:
 	flow::Orchestrator& orchestrator() { return *orch_; }
 	// tests / screenshots: "demo" (a 5-node flow with a loop and a fan-out in the Flow tab), "select:<id>", "dump"
 	void test(const std::string& what);
+	// the chat card of a prompt that waits in `key` (a delegated session: its card in the caller's
+	// chat; `agent_id`: the prompt of that agent of the session), opened and scrolled to; false: none
+	bool jump_to_prompt(const std::string& key, const std::string& agent_id = {});
+	// a delegated session whose caller's chat is open: the caller lists it (its bubble, its Background
+	// card "on Antigravity · …", its prompts), so it is not listed a second time as a session of its own
+	bool shown_in_caller(const std::string& key);
+	// tests: a flow or delegation ran and none runs any more ("flowwait:<s>" in EDITOR_RUN waits for it)
+	bool test_idle() { return auto_seen_busy_ && !busy_now(); }
 	// the engine's models (as its sessions listed them, cached in <config>/models.json; `refresh`: asked again)
 	std::vector<flow::ModelOption> models_of(const std::string& engine, bool refresh = false);
 
@@ -67,9 +75,15 @@ private:
 	void refresh_view();
 	void show_node(const std::string& id);
 	void node_action(const std::string& action);
+	bool node_waits_for_prompt(const flow::Node& n);
 	void tick();
 	void watch_activity();
 	void mirror(const std::string& id, const std::string& what, const std::string& text);
+	// a flow step's bubble in the caller's chat: "started", "ended" / "failed" with its report
+	void mirror_step(const Running& r, const std::string& what, const std::string& text);
+	int mirror_seq_ = 0;
+	// a launched session's prompts as cards in its caller's chat (claude::sync_forwarded); `ended`: the rest expire
+	void sync_prompts(const std::string& key, bool ended = false);
 	void open_choice(const flow::Choice& choice, std::function<void(int)> pick);
 	void ask_task(const flow::FlowSpec& spec);
 	std::string start_flow(const flow::FlowSpec& spec, const std::string& input, const std::string& session, std::string& error);
@@ -90,6 +104,11 @@ private:
 	uint64_t shown_revision_ = UINT64_MAX;
 	uint32_t revision_ = 0;
 	Timer tick_timer_, refresh_timer_, activity_timer_;
+	// tests ("flow:auto"): every prompt answered "allow" a few seconds after it shows (the caller's card
+	// of a delegated teammate first), and whether a run / delegation was seen and all are over
+	Timer auto_timer_;
+	bool auto_seen_busy_ = false;
+	bool busy_now();
 	std::vector<std::function<void()>> menu_actions_;
 	// the fan-out comparison sheet
 	std::unique_ptr<ModalPanel> choice_modal_;

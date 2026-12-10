@@ -21,6 +21,7 @@ public:
 	void refresh_position();
 	void set_lsp(const std::string& text, bool ok);
 	void set_claude(const std::string& text);
+	const std::string& claude_text() const { return claude_text_; }
 
 private:
 	Rid header_crumbs_{}, header_file_{}, badge_lsp_{};
@@ -28,6 +29,7 @@ private:
 	Rid branch_{}, position_{}, lsp_{}, message_{}, claude_{}, language_{}, indent_{};
 	Rid last_editor_ = R_INVALID_ID;
 	int last_line_ = -1, last_column_ = -1;
+	std::string claude_text_;
 };
 
 } // namespace ed

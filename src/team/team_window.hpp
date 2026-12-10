@@ -65,6 +65,9 @@ private:
 	Rid f_all_tools_ = R_INVALID_ID, f_model_ = R_INVALID_ID, model_menu_ = R_INVALID_ID;
 	std::vector<std::string> model_values_;
 	void pick_model();
+	// a card's Engine ▾ (`engines`) / Model ▾ quick switch
+	void quick_switch(const std::string& id, bool engines);
+	std::string quick_id_;
 	std::vector<std::pair<std::string, Rid>> f_tools_;     // tool, checkbox
 	std::vector<std::pair<std::string, Rid>> f_tone_btns_, f_model_btns_, f_engine_btns_, f_scope_btns_, f_mascot_btns_;
 	team::Teammate editing_;

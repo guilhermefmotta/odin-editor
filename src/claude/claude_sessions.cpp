@@ -312,7 +312,12 @@ void ClaudeSessions::always_allow(const std::string& key, size_t block) {
 	approvals_->open_editor(v->session(), block, [this, alive, key, block](bool allowed) {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
-		if (claude::AgentView* view = view_of(key)) view->session().answer(block, allowed ? claude::Block::Answer::Allowed : claude::Block::Answer::Denied);
+		claude::AgentView* view = view_of(key);
+		if (!view || block >= view->session().conversation().size()) return;
+		// the rule is the editor's; an ACP agent that offers allow_always gets that option too (Claude
+		// Code's suggestions would write its own settings: it gets "allow" and the editor's rule answers next time)
+		const bool acp_always = view->session().conversation().blocks()[block].acp_always;
+		view->session().answer(block, !allowed ? claude::Block::Answer::Denied : acp_always ? claude::Block::Answer::AlwaysAllowed : claude::Block::Answer::Allowed);
 	});
 }
 
@@ -2192,6 +2197,7 @@ std::vector<ClaudeSessions::Waiting> ClaudeSessions::waiting_items() {
 		for (size_t i = 0; i < blocks.size(); ++i) {
 			const claude::Block& b = blocks[i];
 			if (b.kind != claude::Block::Kind::Approval || b.answer != claude::Block::Answer::Pending) continue;
+			if (!b.forward_key.empty()) continue; // another session's prompt: listed as that session's
 			Waiting::Prompt p;
 			p.block = i;
 			p.tool = b.tool_name;

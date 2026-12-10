@@ -48,6 +48,8 @@ public:
 	void add(inbox::Item item, bool notify = true);
 	// how many wait (the badge)
 	size_t count() const { return count_; }
+	// what is shown (tests)
+	const std::vector<inbox::Item>& items() const { return items_; }
 	// a kept item gone (the background service answered or dropped it)
 	void remove_kept(const std::string& id);
 	// the modal on one item (a notification of the background service was clicked)

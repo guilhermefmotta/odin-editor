@@ -146,6 +146,7 @@ private:
 	static void on_frame(double delta_seconds, void* user_data);
 	static int on_window_event(Rid window, const REvent* event, void* user_data);
 	int run_automated(int frames);
+	void save_capture(const std::string& path);
 
 	Rid window_ = R_INVALID_ID;
 	bool window_active_ = true;
@@ -185,6 +186,7 @@ private:
 	std::unique_ptr<Inbox> inbox_;
 	std::unique_ptr<Board> board_;
 	std::unique_ptr<Background> background_;
+	bool wait_flows_ = false; // EDITOR_RUN's flowwait: the list waits for the flows to end
 	std::unique_ptr<FlowCenter> flows_; // multi-engine orchestration (src/flow)
 	std::unique_ptr<AgentMessages> agentmsg_; // agent-to-agent messages and queues (src/agentmsg)
 	std::unique_ptr<RoutineCenter> routines_;

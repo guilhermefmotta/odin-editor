@@ -333,6 +333,19 @@ void EditorApp::on_frame(double, void* user_data) {
 	app->window_active_ = active;
 }
 
+// the window as it is now, as a PPM (EDITOR_CAPTURE, "shot:<path>" in EDITOR_RUN)
+void EditorApp::save_capture(const std::string& path) {
+	int width = 0, height = 0;
+	if (uint8_t* pixels = Rwindow_capture(window_, &width, &height)) {
+		if (FILE* file = std::fopen(path.c_str(), "wb")) {
+			std::fprintf(file, "P6\n%d %d\n255\n", width, height);
+			for (int p = 0; p < width * height; ++p) std::fwrite(pixels + p * 4, 1, 3, file);
+			std::fclose(file);
+		}
+		Rpixels_free(pixels);
+	}
+}
+
 // EDITOR_FRAMES=N [EDITOR_CAPTURE=shot.ppm]: renders N frames, saves the last, exits (CI, screenshots).
 int EditorApp::run_automated(int frames) {
 	// EDITOR_RUN="cmd.a,cmd.b": commands run halfway through (tests drive the UI this way);
@@ -345,6 +358,11 @@ int EditorApp::run_automated(int frames) {
 	// the network do meanwhile: remote tests change files on the "remote" and wait for the push)
 	auto pause_until = std::chrono::steady_clock::now();
 	for (int i = 0; i < frames && Ris_running(); ++i) {
+		if (wait_flows_ && flows_->test_idle()) {
+			wait_flows_ = false;
+			pause_until = std::chrono::steady_clock::now();
+			std::fprintf(stderr, "[test] flows idle\n");
+		}
 		if (std::chrono::steady_clock::now() < pause_until) {
 			Rwindow_request_redraw(window_);
 			Rwait_frame(0.02);
@@ -372,6 +390,11 @@ int EditorApp::run_automated(int frames) {
 				wheel_frames_ = times == std::string::npos ? 1 : std::atoi(args.c_str() + times + 1);
 			}
 			else if (command == "stats") frame_samples_.clear(); // the frame timings from here on
+			else if (command.starts_with("flowwait:")) { // flowwait:<s>: holds the list until the flows / delegations are over (at most s)
+				pause_until = std::chrono::steady_clock::now() + std::chrono::seconds(std::atoi(std::string(command.substr(9)).c_str()));
+				wait_flows_ = true;
+			}
+			else if (command.starts_with("shot:")) save_capture(std::string(command.substr(5))); // a capture now (several in one run)
 			else if (command.starts_with("settings:")) layout_->open_settings(std::atoi(std::string(command.substr(9)).c_str())); // a page of Settings (screenshots)
 			else if (command.starts_with("remote:")) remote_->test(std::string(command.substr(7))); // remote:connect:host, remote:open:ssh://host/path...
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
@@ -552,17 +575,7 @@ int EditorApp::run_automated(int frames) {
 		std::fprintf(stderr, "[profile] frames %zu: layout+paint avg %.2f ms, p95 %.2f ms, max %.2f ms\n", sorted.size(),
 			sum / sorted.size(), sorted[sorted.size() * 95 / 100], sorted.back());
 	}
-	if (const char* capture = std::getenv("EDITOR_CAPTURE")) {
-		int width = 0, height = 0;
-		if (uint8_t* pixels = Rwindow_capture(window_, &width, &height)) {
-			if (FILE* file = std::fopen(capture, "wb")) {
-				std::fprintf(file, "P6\n%d %d\n255\n", width, height);
-				for (int p = 0; p < width * height; ++p) std::fwrite(pixels + p * 4, 1, 3, file);
-				std::fclose(file);
-			}
-			Rpixels_free(pixels);
-		}
-	}
+	if (const char* capture = std::getenv("EDITOR_CAPTURE")) save_capture(capture);
 	RFrameStats stats{};
 	Rwindow_get_frame_stats(window_, &stats);
 	std::printf("last frame: %u widgets, %u draw calls, paint %.2f ms, render %.2f ms\n", stats.widget_count, stats.draw_call_count,
