@@ -1273,7 +1273,9 @@ void test_prompt_routing() {
 	CHECK(own >= 0);
 	callee.block(static_cast<size_t>(own)).answer = claude::Block::Answer::Allowed;
 	CHECK(claude::sync_forwarded(callee, caller, face));
-	CHECK(at >= 0 && caller.blocks()[static_cast<size_t>(at)].answer == claude::Block::Answer::Allowed && caller.pending_approvals(true) == 0);
+	// (the turn's end moved the pending card to the chat's end: look it up again)
+	const int moved = caller.forwarded_index("callee-1", "acp-perm-7");
+	CHECK(moved >= 0 && caller.blocks()[static_cast<size_t>(moved)].answer == claude::Block::Answer::Allowed && caller.pending_approvals(true) == 0);
 	// an answered prompt never shows up later; a new one does; the end expires it
 	ask("acp-perm-8", "Edit", R"({"file_path":"/p/a.py","old_string":"x = 1","new_string":"x = 2\ny = 3"})");
 	CHECK(claude::sync_forwarded(callee, caller, face) && caller.pending_approvals(true) == 1);
