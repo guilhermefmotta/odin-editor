@@ -175,6 +175,9 @@ private:
 	// a pending approval asked by a background agent (or a teammate) that still runs: it outlives
 	// the main agent's turn
 	bool outlives_turn(const Block& approval) const;
+	// the prompts still pending, moved under the blocks after them (at a turn's end)
+	void keep_prompts_last();
+	uint32_t moved_revision_ = 0x80000000u; // the revisions of moved blocks: never one a view saw
 	void note_edit(const std::string& name, const Json& input);
 	// the cards of Agent / Bash calls that run in the background follow their task
 	void sync_side_cards();
@@ -208,6 +211,10 @@ std::string user_message_line(std::string_view text);
 // with images: content blocks, the images first, then the text
 std::string user_message_line(std::string_view text, const std::vector<ImageAttachment>& images);
 std::string control_request_line(std::string_view request_id, Json request);
+// a control line (control_request / control_response / control_cancel_request, either way) in one
+// line for the application log: its subtype, request id, tool, asking agent, answer; never a
+// prompt, an input or a reason's words. "" for any other line. direction: "in" / "out"
+std::string control_log_line(std::string_view direction, const Json& line);
 // the answer to can_use_tool
 // the answer to an MCP elicitation (control request "elicitation"): accept with the content built
 // from its requested_schema (each property's default; a boolean false, an enum its first value),
