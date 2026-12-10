@@ -277,6 +277,8 @@
 				<Label Class="section" Slot.Padding="0,8,0,0">WHAT IS SENT (ONLY WHEN TURNED ON)</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">What happened (the signal or exception) and the stack; the version, the OS, the CPU architecture and the GPU; the last commands run, panels opened and Claude session events (names only); the last lines of odin.log; an anonymous random install id.</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">Never: a prompt, an answer, a file's content, your name, e-mail, host name or IP address, environment variables. Home folder paths are written as ~ and tokens (GitLab, GitHub, Anthropic...) are removed before anything is saved or sent.</Label>
+				<Label Class="section" Slot.Padding="0,8,0,0">ODIN ACCOUNT (ONLY WHEN SIGNED IN)</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Signed out, nothing is sent. Signed in, the license renewal (every few days) sends a random install id and this computer's device: a one-way SHA-256 hash of the OS's machine id with an Odin salt (never the id itself), the name you give it (Settings › Account), the OS, the CPU type and Odin's version. Odin Cloud keeps a coarse country per device and the full IP address for 7 days at most, against abuse.</Label>
 				<Label Class="section" Slot.Padding="0,8,0,0">ON THIS COMPUTER (ALWAYS)</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">A crash writes a text report to the crash reports folder; the next launch offers to view, copy or send it. Nothing leaves the computer unless you send it.</Label>
 				<Label Name="set.privacy.where" Class="dim" FontSize="11" Wrap="true">—</Label>
@@ -343,10 +345,23 @@
 						<Button Name="set.acct.refresh" Style="Flat">Refresh License</Button>
 						<Button Name="set.acct.team" Style="Flat">Open Team Workspace…</Button>
 					</HBox>
+					<Label Class="section" Slot.Padding="0,8,0,0">THIS COMPUTER</Label>
+					<HBox Spacing="8">
+						<Label Slot.VAlign="Center" Width="90">Name</Label>
+						<TextInput Name="set.acct.device.name" Placeholder="the name in your devices list" Slot.Fill="1"/>
+					</HBox>
+					<Label Class="dim" FontSize="11" Wrap="true">Shown in your devices list. Odin Cloud gets a one-way hash of this computer's id, never the id itself.</Label>
+					<HBox Spacing="8" Slot.Padding="0,8,0,0">
+						<Label Class="section" Slot.VAlign="Center">YOUR DEVICES</Label>
+						<Label Name="set.acct.devices.count" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1"/>
+						<Button Name="set.acct.devices.refresh" Style="Flat">Refresh</Button>
+					</HBox>
+					<VBox Name="set.acct.devices" Spacing="6"/>
+					<Label Class="dim" FontSize="11" Wrap="true">A paid plan works on up to 3 computers. Signing one out turns its company features off at its next license renewal; signing in on it again brings it back. The editor itself works on every computer, signed in or not.</Label>
 				</VBox>
 				<Label Name="set.acct.message" Class="muted" FontSize="12" Wrap="true"/>
 				<Label Class="section" Slot.Padding="0,8,0,0">WHAT SIGNING IN SENDS</Label>
-				<Label Class="muted" FontSize="12" Wrap="true">Your account (e-mail and the sign-in provider's id), your plan and a random install id — to Odin Cloud (Firebase, Google Cloud). Never code, prompts, answers, file names or file contents. The Team Workspace sends only what a team admin chooses to publish (teammates, skills, approval rules, routine templates).</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Your account (e-mail and the sign-in provider's id), your plan, a random install id and this computer: a one-way hash (SHA-256) of its id, its name, OS, CPU type and Odin's version — to Odin Cloud (Firebase, Google Cloud). The raw computer id never leaves it. Odin Cloud derives a coarse country from your IP address for the devices list; the full IP address is kept 7 days at most, against abuse. Never code, prompts, answers, file names or file contents. The Team Workspace sends only what a team admin chooses to publish (teammates, skills, approval rules, routine templates).</Label>
 				<Label Name="set.acct.store" Class="dim" FontSize="11" Wrap="true"/>
 			</VBox>
 		</Switcher>

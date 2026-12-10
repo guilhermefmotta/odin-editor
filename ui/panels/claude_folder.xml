@@ -18,6 +18,7 @@
 	<HBox Spacing="6">
 		<TextInput Name="folder.filter" Placeholder="Filter folders..." Slot.Fill="1"/>
 		<Button Name="folder.browse" Style="Flat" Tooltip="Pick any folder">Browse…</Button>
+		<Button Name="folder.clone" Style="Flat" Tooltip="Clone a repository (a git URL, or yours on GitHub / GitLab), then start the session in it">Clone…</Button>
 	</HBox>
 	<ListView Name="folder.list" Slot.Fill="1" MinHeight="160"/>
 	<Label Name="folder.path" Class="dim" FontSize="11" Wrap="true">—</Label>

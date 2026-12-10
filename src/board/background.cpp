@@ -3,6 +3,7 @@
 
 #include "app/editor_app.hpp"
 #include "board/board.hpp"
+#include "board/jobs.hpp"
 #include "ci/ci_center.hpp"
 #include "claude/activity.hpp"
 #include "claude/agent_protocol.hpp"
@@ -119,6 +120,9 @@ void Background::init() {
 		if (!a || !*a) return;
 		query_service();
 		schedule();
+	});
+	jobs::on_change([this, alive] {
+		if (const auto a = alive.lock(); a && *a) schedule();
 	});
 	query_service();
 	schedule();
@@ -274,6 +278,26 @@ void Background::collect() {
 		i.who = r.state;
 		i.target = r.id;
 		i.last_line = board::last_line(r.last_line);
+		items.push_back(std::move(i));
+	}
+	// the editor's own jobs (a clone, …)
+	for (const jobs::Job& j : jobs::list(board::kKeepEnded)) {
+		BgItem i;
+		i.group = "jobs";
+		i.group_title = j.group_title.empty() ? std::string("Jobs") : j.group_title;
+		i.id = "job:" + j.id;
+		i.kind = BgItem::Kind::Job;
+		i.name = j.name;
+		i.project = j.project;
+		i.badge = j.badge;
+		i.who = "You";
+		i.target = j.id;
+		i.since = j.since > 0.0 ? now - std::max(0.0, wall - j.since) : now;
+		if (j.ended > 0.0) {
+			i.ended = now - std::max(0.0, wall - j.ended);
+			i.state = j.stopped ? BgItem::State::Stopped : j.failed ? BgItem::State::Failed : BgItem::State::Done;
+		}
+		i.last_line = j.last_line;
 		items.push_back(std::move(i));
 	}
 	// the background service's routine runs (an agent each: a routine's session)
@@ -747,7 +771,9 @@ void Background::fill() {
 			out.fill = true;
 			out.size = -1.0f;
 			r.line2.push_back(out);
-			if ((!i.session_key.empty() && board::active(i)) || i.kind == BgItem::Kind::Run) r.line2.push_back(button("stop", "Stop"));
+			const jobs::Job* job = i.kind == BgItem::Kind::Job ? jobs::find(i.target) : nullptr;
+			if ((!i.session_key.empty() && board::active(i)) || i.kind == BgItem::Kind::Run || (job && job->stop && board::active(i)))
+				r.line2.push_back(button("stop", "Stop"));
 			r.line2.push_back(button("open", "Open"));
 			r.line2.push_back(button("log", "Log", true));
 			rows.push_back(std::move(r));
@@ -840,6 +866,14 @@ void Background::act(const std::string& id, const std::string& action) {
 			app_.run_center().open(i.target);
 			return;
 		}
+		if (i.kind == BgItem::Kind::Job) {
+			if (const jobs::Job* j = jobs::find(i.target); j && j->open) {
+				auto open_it = j->open;
+				modal_->close();
+				open_it();
+			}
+			return;
+		}
 		if (i.group == "routines") {
 			modal_->close();
 			app_.routines().open();
@@ -864,7 +898,12 @@ void Background::act(const std::string& id, const std::string& action) {
 		return;
 	}
 	if (action == "stop") {
-		if (i.kind == BgItem::Kind::Run) {
+		if (i.kind == BgItem::Kind::Job) {
+			if (const jobs::Job* j = jobs::find(i.target); j && j->stop) {
+				auto stop_it = j->stop;
+				stop_it();
+			}
+		} else if (i.kind == BgItem::Kind::Run) {
 			std::string error;
 			if (const run::Target* t = app_.run_center().resolve(i.target, error)) app_.status("{}", app_.run_center().stop(*t));
 		} else if (i.kind == BgItem::Kind::Pause) {

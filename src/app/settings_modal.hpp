@@ -46,6 +46,7 @@ private:
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
 		kPrivacySend, kPrivacyFolder, kPrivacyLast, kPrivacyReport,
 		kAcctGoogle, kAcctGithub, kAcctSignIn, kAcctCreate, kAcctLink, kAcctPasteGo, kAcctCancel, kAcctSignOut, kAcctRefresh, kAcctTeam,
+		kAcctDeviceName, kAcctDevicesRefresh,
 	};
 	struct Binding {
 		SettingsModal* self;
@@ -59,6 +60,13 @@ private:
 	void fill_remote_hosts(); // Remote: the recent hosts, each forgettable
 	void fill_privacy();      // Privacy: the crash reports' consent, what is sent
 	void fill_account();      // Account: signed out (the ways to sign in), waiting, signed in (plan, license)
+	void fill_devices();      // Account: this computer's name, the account's devices (each with Sign Out)
+	struct DeviceRow {
+		SettingsModal* self;
+		std::string hash, name;
+	};
+	std::vector<std::unique_ptr<DeviceRow>> device_rows_;
+	std::string devices_shown_; // what the list shows (rebuilt only when it changed)
 	std::string input_text(const char* name) const;
 	// AI: the default engine, a card per engine (what is found of it), the chosen one's settings
 	void fill_ai();

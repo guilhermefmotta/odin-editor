@@ -26,6 +26,7 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 
@@ -183,6 +184,8 @@ bool SettingsModal::build() {
 	bind_button("set.acct.signout", kAcctSignOut);
 	bind_button("set.acct.refresh", kAcctRefresh);
 	bind_button("set.acct.team", kAcctTeam);
+	bind_button("set.acct.devices.refresh", kAcctDevicesRefresh);
+	bind_text("set.acct.device.name", kAcctDeviceName);
 	if (const Rid pw = find("set.acct.password"); pw != R_INVALID_ID) Rtext_input_set_password(pw, R_TRUE);
 	app_.account().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
 		if (const auto a = alive.lock(); a && *a) fill_account();
@@ -232,6 +235,11 @@ void SettingsModal::on_text_committed(Rid, const char* raw, void* user_data) {
 	std::string value = raw ? raw : "";
 	while (!value.empty() && (value.back() == ' ' || value.back() == '\n')) value.pop_back();
 	while (!value.empty() && value.front() == ' ') value.erase(0, 1);
+	if (b->field == kAcctDeviceName) {
+		self->app_.account().set_device_name(value);
+		self->app_.status("Account: this computer is now called \"{}\"", self->app_.account().device_name());
+		return;
+	}
 	Config& c = self->app_.config();
 	switch (b->field) {
 	case kRemoteSsh:
@@ -812,6 +820,7 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	case kAcctCancel: app_.account().cancel(); break;
 	case kAcctSignOut: app_.account().sign_out(); break;
 	case kAcctRefresh: app_.account().refresh_license(); break;
+	case kAcctDevicesRefresh: app_.account().load_devices(); break;
 	case kAcctTeam:
 		modal_->close();
 		app_.hub().open(Hub::Tab::Team);
@@ -892,6 +901,91 @@ void SettingsModal::fill_account() {
 	set_text(msg, message);
 	set_class(msg, "t-red", a.message_is_error());
 	set_text(find("set.acct.store"), "Sign-in token kept in: " + a.store_name() + "   \xC2\xB7   install id: " + a.install_id().substr(0, 8) + "\xE2\x80\xA6");
+	// the banner's color: amber while the features are on, red when they are off
+	const bool off = l.entitlement == account::Entitlement::Blocked || l.entitlement == account::Entitlement::Expired ||
+		l.notice == account::Notice::VersionUnsupported || l.notice == account::Notice::DeviceLimit;
+	set_class(find("set.acct.banner.text"), "t-red", off);
+	set_class(find("set.acct.banner.text"), "t-amber", !off);
+	fill_devices();
+}
+
+void SettingsModal::fill_devices() {
+	Account& a = app_.account();
+	if (a.phase() != Account::Phase::SignedIn) {
+		devices_shown_.clear();
+		return;
+	}
+	a.ensure_devices();
+	// the name field (not while it is being typed in)
+	const Rid name = find("set.acct.device.name");
+	if (name != R_INVALID_ID && Rwindow_get_focused_widget(app_.window()) != name) {
+		const char* raw = Rtext_input_get_text(name);
+		if (!raw || a.device_name() != raw) {
+			const bool was = filling_;
+			filling_ = true;
+			Rtext_input_set_text(name, a.device_name().c_str());
+			filling_ = was;
+		}
+	}
+	const account::DeviceList& list = a.devices();
+	const int64_t now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	std::string count = list.known ? account::device_count_text(list) : std::string();
+	if (a.devices_loading()) count += count.empty() ? "Loading\xE2\x80\xA6" : "  \xC2\xB7  refreshing\xE2\x80\xA6";
+	else if (!a.devices_error().empty()) count = a.devices_error();
+	set_text(find("set.acct.devices.count"), count);
+
+	const Rid box = find("set.acct.devices");
+	if (box == R_INVALID_ID) return;
+	// one row per device: the name, "This computer", the OS · version · last seen, Sign Out
+	std::string key;
+	for (const account::DeviceEntry& d : list.devices)
+		key += std::format("{}|{}|{}|{}|{}|{}|{}\n", d.hash, d.name, d.revoked, d.blocked, d.current, d.last_seen / 60, d.version);
+	if (key == devices_shown_ && Rwidget_get_child_count(box) > 0) return;
+	devices_shown_ = key;
+	Rwidget_clear_children(box);
+	device_rows_.clear();
+	auto esc = [](std::string_view text) {
+		std::string out;
+		for (char ch : text) out += ch == '<' ? std::string("&lt;") : ch == '>' ? std::string("&gt;") : ch == '&' ? std::string("&amp;") : ch == '"' ? std::string("&quot;") : std::string(1, ch);
+		return out;
+	};
+	if (list.devices.empty()) {
+		const std::string none = list.known ? R"(<Label Class="dim" FontSize="12">No devices yet: this computer is added with its next license.</Label>)" : R"(<Label Class="dim" FontSize="12">—</Label>)";
+		if (const Rid l = Rwidget_create_from_xml(none.c_str(), none.size()); l != R_INVALID_ID) Rwidget_add_child(box, l);
+		return;
+	}
+	for (const account::DeviceEntry& d : list.devices) {
+		std::string chip;
+		if (d.current) chip = R"(<Border Class="chip-cyan" Padding="6,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="10">This computer</Label></Border>)";
+		else if (d.blocked) chip = R"(<Border Class="chip-red" Padding="6,0" Slot.VAlign="Center"><Label Class="t-red" FontSize="10">Blocked</Label></Border>)";
+		else if (d.revoked) chip = R"(<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Class="dim" FontSize="10">Signed out</Label></Border>)";
+		else if (!d.active) chip = R"(<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Class="dim" FontSize="10">Inactive</Label></Border>)";
+		const bool can_revoke = !d.current && !d.revoked && !d.blocked;
+		const std::string xml = std::format(
+			R"xml(<Border Class="card" Padding="10,6,6,6"><HBox Spacing="10">
+				<Image Name="os" Width="16" Height="16" Slot.VAlign="Center"/>
+				<VBox Spacing="1" Slot.Fill="1">
+					<HBox Spacing="6"><Label Class="name" Slot.VAlign="Center">{}</Label>{}</HBox>
+					<Label Class="dim" FontSize="11">{}</Label>
+				</VBox>{}
+			</HBox></Border>)xml",
+			esc(d.name), chip, esc(account::device_detail(d, now)), can_revoke ? R"(<Button Name="revoke" Class="pill" Slot.VAlign="Center">Sign Out</Button>)" : "");
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(box, row);
+		if (const Rid icon = find_widget(row, "os"); icon != R_INVALID_ID) {
+			Rimage_set_texture(icon, app_.icons().get(d.os == "windows" || d.os == "linux" ? "monitor" : "laptop"));
+			Rimage_set_tint_text(icon, R_TRUE);
+		}
+		if (!can_revoke) continue;
+		device_rows_.push_back(std::make_unique<DeviceRow>(DeviceRow{ this, d.hash, d.name }));
+		Rbutton_set_clicked_callback(find_widget(row, "revoke"), [](Rid, void* u) {
+			auto* r = static_cast<DeviceRow*>(u);
+			SettingsModal* self = r->self;
+			const std::string hash = r->hash;
+			post_ui([self, hash] { self->app_.account().revoke_device(hash); });
+		}, device_rows_.back().get());
+	}
 }
 
 void SettingsModal::fill_privacy() {

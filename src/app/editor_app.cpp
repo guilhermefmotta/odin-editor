@@ -16,6 +16,7 @@
 #include "team/team.hpp"
 #include "claude/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
+#include "app/clone_sheet.hpp"
 #include "app/crash_sheet.hpp"
 #include "core/crash.hpp"
 #include "core/log.hpp"
@@ -685,6 +686,8 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(browser_.get());
 	crash_sheet_ = std::make_unique<CrashSheet>(*this); // the last crash's sheet, Help: Report a Problem…
 	modules_.push_back(crash_sheet_.get());
+	clone_sheet_ = std::make_unique<CloneSheet>(*this); // Clone a Repository… (a workspace from a git URL)
+	modules_.push_back(clone_sheet_.get());
 	register_commands();
 	// every command run, in the crash reports' breadcrumbs (its id only)
 	CommandRegistry::set_observer([](std::string_view id) { log::breadcrumb("command", id); });

@@ -21,6 +21,7 @@ const char* kind_icon(BgItem::Kind k) {
 	case BgItem::Kind::Pause: return "\xE2\x8F\xB8";        // ⏸
 	case BgItem::Kind::Cloud: return "\xE2\x98\x81";        // ☁
 	case BgItem::Kind::Session: return "\xE2\x9C\xA6";      // ✦
+	case BgItem::Kind::Job: return "\xE2\xA4\x93";          // ⤓
 	}
 	return "\xC2\xB7";
 }
@@ -37,6 +38,7 @@ const char* kind_word(BgItem::Kind k) {
 	case BgItem::Kind::Pause: return "usage limit";
 	case BgItem::Kind::Cloud: return "cloud session";
 	case BgItem::Kind::Session: return "main agent";
+	case BgItem::Kind::Job: return "job";
 	}
 	return "";
 }

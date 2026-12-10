@@ -444,8 +444,12 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
   the editor's config folder (see [Configuration](#configuration)).
 - **The account is optional.** Odin works fully offline without signing in. Signing in
   (Settings › Account) is only for the company features (Team Workspace) and sends only your
-  account (e-mail, the sign-in provider's id), your plan and a random install id to Odin Cloud
-  (Firebase) — never code, prompts, answers, file names or files. The refresh token is kept in the
+  account (e-mail, the sign-in provider's id), your plan, a random install id and this computer
+  (a one-way SHA-256 hash of the OS's machine id with an Odin salt — never the id itself — plus
+  the name you give it, the OS, the CPU type and Odin's version) to Odin Cloud (Firebase) — never
+  code, prompts, answers, file names or files. A paid plan works on up to 3 computers. Odin Cloud
+  keeps a coarse country per device and the full IP address for 7 days at most, against abuse.
+  The refresh token is kept in the
   OS secure store (Keychain, Credential Manager, Secret Service; else a 0600 file). The Team
   Workspace uploads only what a team admin chooses to publish. See [docs/cloud.md](docs/cloud.md).
 

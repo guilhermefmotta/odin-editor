@@ -36,6 +36,7 @@ class ClaudeSessions;
 class Team;
 class EditorBridge;
 class CrashSheet;
+class CloneSheet;
 class LspManager;
 class Debugger;
 class RunCenter;
@@ -105,6 +106,7 @@ public:
 	ExternalPanels& panels() { return *panels_; }
 	EditorBridge& bridge() { return *bridge_; }
 	Toast& toast() { return *toast_; }
+	CloneSheet& clone_sheet() { return *clone_sheet_; }
 	RemoteUi& remote() { return *remote_; }
 	browser::Browser& browser() { return *browser_; }
 
@@ -189,6 +191,7 @@ private:
 	std::unique_ptr<browser::Browser> browser_; // the embedded browser (src/browser)
 	std::unique_ptr<EditorBridge> bridge_;
 	std::unique_ptr<CrashSheet> crash_sheet_;
+	std::unique_ptr<CloneSheet> clone_sheet_;
 
 	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)
 	float wheel_ = 0.0f;

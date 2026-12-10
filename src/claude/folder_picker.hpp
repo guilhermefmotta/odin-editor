@@ -61,6 +61,7 @@ private:
 	static void on_activated(Rid list, int index, void* user_data);
 	static void on_selection(Rid list, int index, void* user_data);
 	static void on_browse(Rid button, void* user_data);
+	static void on_clone(Rid button, void* user_data);
 
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> panel_;

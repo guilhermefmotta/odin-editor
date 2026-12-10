@@ -25,7 +25,7 @@ namespace fs = std::filesystem;
 struct BgItem {
 	// Agent: a subagent / teammate; Session: a session's main agent working out of sight; Routine: a
 	// routine's session (or the service's routine); Pause: a session waiting for a usage limit
-	enum class Kind : uint8_t { Shell, Agent, Task, Build, Pipeline, Run, Routine, Pause, Cloud, Session };
+	enum class Kind : uint8_t { Shell, Agent, Task, Build, Pipeline, Run, Routine, Pause, Cloud, Session, Job };
 	// Done / Failed / Stopped: ended a little while ago (kept in view a few minutes, with its exit)
 	enum class State : uint8_t { Running, Permission, Stalled, Paused, Done, Failed, Stopped };
 	std::string id;          // stable across looks ("<session>:<tool_use_id>", "ci:<dir>:<ref>", "run:<target>")

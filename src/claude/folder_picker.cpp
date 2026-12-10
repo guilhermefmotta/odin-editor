@@ -1,5 +1,6 @@
 #include "claude/folder_picker.hpp"
 
+#include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
 #include "claude/claude_model.hpp"
 #include "core/files.hpp"
@@ -59,6 +60,7 @@ bool FolderPicker::build() {
 	Rlist_view_set_activated_callback(list_, &FolderPicker::on_activated, this);
 	Rlist_view_set_selection_changed_callback(list_, &FolderPicker::on_selection, this);
 	if (browse_ != R_INVALID_ID) Rbutton_set_clicked_callback(browse_, &FolderPicker::on_browse, this);
+	if (const Rid clone = find_widget(page, "folder.clone"); clone != R_INVALID_ID) Rbutton_set_clicked_callback(clone, &FolderPicker::on_clone, this);
 	panel_->on_open = [this] {
 		Rwidget_focus(filter_);
 		Rtext_input_select_all(filter_);
@@ -238,6 +240,21 @@ void FolderPicker::on_browse(Rid, void* user_data) {
 	self->app_.workspace().ask_path(Workspace::Ask::Folder, "Start the session in", [chosen, engine](fs::path folder) {
 		if (chosen && !folder.empty()) chosen(folder, engine);
 	});
+}
+
+void FolderPicker::on_clone(Rid, void* user_data) {
+	auto* self = static_cast<FolderPicker*>(user_data);
+	self->panel_->close();
+	auto chosen = self->chosen_;
+	const std::string engine = self->engines_.selected_id();
+	CloneSheet::Request request;
+	request.title = "Clone, then Start a Session";
+	request.engine = engine;
+	request.on_cloned = [chosen, engine](const fs::path& folder) {
+		if (chosen && !folder.empty()) chosen(folder, engine);
+	};
+	EditorApp& app = self->app_;
+	post_ui([&app, request] { app.clone_sheet().open(request); });
 }
 
 } // namespace ed::claude

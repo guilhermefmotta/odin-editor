@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Clone a Repository…" (src/app/clone_sheet.cpp), a sheet over the editor: where the repository comes
+  from (a URL typed or pasted, or one of yours on GitHub / GitLab through gh / glab), where it lands
+  (Clone into + the folder's name, the branch), the options (shallow, submodules), what happens after
+  (open it as the workspace, add it to this one, start an AI session in it), then git clone's progress.
+  Closing the sheet leaves a running clone going (the Background panel's Other jobs has it).
+-->
+<VBox Spacing="10" Slot.Padding="16,8,16,12">
+	<HBox Spacing="8">
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Name="clone.tab.url" Style="Flat" Class="seg active" Tooltip="A git URL: https, ssh (git@host:group/repo) or a local path">URL</Button>
+				<Button Name="clone.tab.github" Style="Flat" Class="seg" Tooltip="Your GitHub repositories (gh)">GitHub</Button>
+				<Button Name="clone.tab.gitlab" Style="Flat" Class="seg" Tooltip="Your GitLab projects (glab)">GitLab</Button>
+			</HBox>
+		</Border>
+		<Spacer Slot.Fill="1"/>
+		<Label Name="clone.where" Class="muted" FontSize="12" Slot.VAlign="Center" Wrap="false">On this Mac</Label>
+	</HBox>
+
+	<!-- a URL -->
+	<VBox Name="clone.url.page" Spacing="6">
+		<Label Class="caption">REPOSITORY URL</Label>
+		<TextInput Name="clone.url" Placeholder="https://github.com/owner/repo.git  ·  git@gitlab.com:group/repo.git"/>
+		<Label Name="clone.url.hint" Class="dim" FontSize="11" Wrap="true"> </Label>
+	</VBox>
+
+	<!-- yours, on GitHub / GitLab -->
+	<VBox Name="clone.list.page" Spacing="6" Visibility="Collapsed">
+		<HBox Spacing="6">
+			<TextInput Name="clone.search" Placeholder="Search your repositories…" Slot.Fill="1"/>
+			<ComboBox Name="clone.owner" Width="190" Slot.VAlign="Center" Tooltip="An organization / a group"/>
+			<Button Name="clone.refresh" Style="Flat" Slot.VAlign="Center" Tooltip="List them again"><Image Source="../icons/refresh.svg" TintText="true" Width="14" Height="14"/></Button>
+		</HBox>
+		<Border Class="group" Padding="2" Height="210"><VBox Name="clone.repos" Slot.Fill="1"/></Border>
+		<Label Name="clone.list.status" Class="dim" FontSize="11" Wrap="true">—</Label>
+	</VBox>
+
+	<!-- git clone's progress -->
+	<Border Name="clone.progress.box" Class="card" Padding="12,9" Visibility="Collapsed">
+		<VBox Spacing="6">
+			<HBox Spacing="8">
+				<Label Name="clone.phase" Slot.Fill="1" Wrap="false">Cloning…</Label>
+				<Label Name="clone.percent" Class="muted" FontSize="12" Slot.VAlign="Center">0%</Label>
+			</HBox>
+			<ProgressBar Name="clone.bar" Value="0" Height="6"/>
+			<Label Name="clone.detail" Class="dim" FontSize="11" Wrap="false"> </Label>
+		</VBox>
+	</Border>
+	<Border Name="clone.error.box" Class="chip-red" Padding="10,6" Visibility="Collapsed">
+		<Label Name="clone.error" Class="t-red" Wrap="true"/>
+	</Border>
+
+
+	<Separator/>
+
+	<HBox Spacing="8">
+		<Label Class="dim" Width="96" Slot.VAlign="Center">Clone into</Label>
+		<TextInput Name="clone.parent" Slot.Fill="1" Placeholder="~/dev" Tooltip="The folder the repository's folder is made in (remembered)"/>
+		<Button Name="clone.browse" Style="Flat" Slot.VAlign="Center">Choose…</Button>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Class="dim" Width="96" Slot.VAlign="Center">Folder name</Label>
+		<TextInput Name="clone.name" Slot.Fill="1" Placeholder="the repository's name"/>
+	</HBox>
+	<HBox Spacing="8">
+		<Label Class="dim" Width="96" Slot.VAlign="Center">Branch</Label>
+		<TextInput Name="clone.branch" Slot.Fill="1" Placeholder="the default branch"/>
+		<ComboBox Name="clone.branches" Width="190" Slot.VAlign="Center" Tooltip="The repository's branches (git ls-remote)"/>
+	</HBox>
+	<Label Name="clone.dest" Class="dim" FontSize="11" Wrap="true"> </Label>
+
+	<HBox Spacing="18">
+		<VBox Spacing="6" Slot.Fill="1">
+			<Checkbox Name="clone.shallow" Style="Switch" Tooltip="git clone --depth 1: the latest commit only, much faster for a big history">Shallow clone (latest commit only)</Checkbox>
+			<Checkbox Name="clone.submodules" Style="Switch" Tooltip="git clone --recurse-submodules">Include submodules</Checkbox>
+		</VBox>
+		<VBox Spacing="6" Slot.Fill="1">
+			<Border Class="segmented" Padding="2">
+				<HBox Spacing="2">
+					<Button Name="clone.after.open" Style="Flat" Class="seg active" Tooltip="The new folder becomes the workspace">Open as Workspace</Button>
+					<Button Name="clone.after.add" Style="Flat" Class="seg" Tooltip="The new folder joins the workspace open now">Add to Workspace</Button>
+					<Button Name="clone.after.none" Style="Flat" Class="seg" Tooltip="Only clone it">Just Clone</Button>
+				</HBox>
+			</Border>
+			<Checkbox Name="clone.ai" Style="Switch" Tooltip="A new AI session (the default engine) in the new folder, once it is cloned">Start a new AI session in it</Checkbox>
+		</VBox>
+	</HBox>
+
+	<Spacer Slot.Fill="1"/>
+	<HBox Spacing="8">
+		<Label Name="clone.status" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"> </Label>
+		<Button Name="clone.cancel" Style="Flat">Cancel</Button>
+		<Button Name="clone.go" Style="Primary" Tooltip="git clone (Enter)">Clone</Button>
+	</HBox>
+</VBox>

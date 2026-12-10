@@ -291,6 +291,44 @@ if(MSVC)
 endif()
 add_test(NAME unit_mr COMMAND editor_mr_tests)
 
+# "Clone a repository…" without a window (src/git/clone): URLs, folder names, git's progress, the
+# errors, glab / gh repository lists (a fake script answers as both) and real clones of a local bare
+# repository into a temporary folder, directly and through the fake gh's `repo clone`
+add_executable(editor_clone_tests
+	unit_clone.cpp
+	${PROJECT_SOURCE_DIR}/src/git/clone.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/claude_model.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/claude/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_clone_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_clone_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
+target_link_libraries(editor_clone_tests PRIVATE raven::raven Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_clone_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_clone_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_clone COMMAND editor_clone_tests)
+set_tests_properties(unit_clone PROPERTIES TIMEOUT 120)
+
 # Remote development (src/remote, docs/remote.md): frames, the channel and the server in one process,
 # URIs and path mapping, ssh config / WSL parsing, the Hosts, and the whole connection path through a
 # local "sh -c" transport with another HOME (the slim server is installed by the bootstrap)
@@ -596,6 +634,7 @@ add_executable(editor_account_tests
 	${PROJECT_SOURCE_DIR}/src/account/firebase_api.cpp
 	${PROJECT_SOURCE_DIR}/src/account/account_core.cpp
 	${PROJECT_SOURCE_DIR}/src/account/account_view.cpp
+	${PROJECT_SOURCE_DIR}/src/account/device.cpp
 	${PROJECT_SOURCE_DIR}/src/account/team_workspace.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/approval_rules.cpp
 	${PROJECT_SOURCE_DIR}/src/routines/routine_model.cpp

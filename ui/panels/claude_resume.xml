@@ -9,6 +9,7 @@
 	<HBox Spacing="6">
 		<Button Name="resume.new" Style="Primary" Tooltip="A new Claude session in a folder you pick: the workspace is built around it (what it touches, its places)">New Workspace… (Claude session)</Button>
 		<Button Name="resume.folder" Style="Flat" Tooltip="Open a folder or .ced-workspace without a Claude session (project mode)">Open Folder (no Claude)…</Button>
+		<Button Name="resume.clone" Style="Flat" Tooltip="A workspace straight from a git URL, or one of your GitHub / GitLab repositories">Clone Repository…</Button>
 		<Button Name="resume.project" Style="Flat" Tooltip="The last project opened">Back to Project</Button>
 		<Spacer Slot.Fill="1"/>
 	</HBox>

@@ -9,6 +9,7 @@
 #include "claude/session_index.hpp"
 #include "claude/session_workspace.hpp"
 
+#include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
 #include "app/editor_bridge.hpp"
 #include "app/layout.hpp"
@@ -1497,6 +1498,7 @@ void ClaudeSessions::ensure_picker() {
 	host.resume = [this](const claude::PastSession& session, bool terminal) { resume_past(session, terminal); };
 	host.new_session = [this] { choose_new_session(); };
 	host.open_folder = [this] { app_.workspace().choose_folder(); };
+	host.clone = [this] { app_.clone_sheet().open(); };
 	host.back_to_project = [this] { app_.commands().run("context.back_to_project"); };
 	picker_ = std::make_unique<claude::ResumePicker>(app_, std::move(host));
 }

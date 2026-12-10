@@ -2,6 +2,7 @@
 #include "core/brand.hpp"
 #include "core/ipc.hpp"
 
+#include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
@@ -738,6 +739,18 @@ bool RemoteUi::build_picker() {
 		self->list_folder(remote::parent_posix(self->picker_dir_));
 	}, this);
 	Rbutton_set_clicked_callback(find_widget(page, "rfolder.open"), [](Rid, void* user_data) { static_cast<RemoteUi*>(user_data)->picker_open(); }, this);
+	// Clone…: a repository cloned into the folder shown, on this host (git runs there), then opened
+	if (const Rid clone = find_widget(page, "rfolder.clone"); clone != R_INVALID_ID)
+		Rbutton_set_clicked_callback(clone, [](Rid, void* user_data) {
+			auto* self = static_cast<RemoteUi*>(user_data);
+			CloneSheet::Request request;
+			request.title = "Clone on " + self->target_.label();
+			request.parent = fs::path(remote::join(self->target_, self->picker_dir_.empty() ? std::string("/") : self->picker_dir_));
+			request.after = CloneSheet::After::Open;
+			self->picker_panel_->close();
+			EditorApp& app = self->app_;
+			post_ui([&app, request] { app.clone_sheet().open(request); });
+		}, this);
 	picker_panel_->on_open = [this] { Rwidget_focus(path_input_); };
 	return true;
 }

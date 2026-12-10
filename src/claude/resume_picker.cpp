@@ -75,7 +75,8 @@ bool ResumePicker::build() {
 	new_ = find_widget(page, "resume.new");
 	folder_ = find_widget(page, "resume.folder");
 	project_ = find_widget(page, "resume.project");
-	for (Rid b : { new_, folder_, project_ }) {
+	clone_ = find_widget(page, "resume.clone");
+	for (Rid b : { new_, folder_, project_, clone_ }) {
 		if (b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &ResumePicker::on_button, this);
 	}
 	panel_->on_open = [this] {
@@ -88,7 +89,7 @@ bool ResumePicker::build() {
 void ResumePicker::on_button(Rid button, void* user_data) {
 	auto* self = static_cast<ResumePicker*>(user_data);
 	std::function<void()> action = button == self->new_ ? self->host_.new_session
-		: button == self->folder_ ? self->host_.open_folder : self->host_.back_to_project;
+		: button == self->folder_ ? self->host_.open_folder : button == self->clone_ ? self->host_.clone : self->host_.back_to_project;
 	self->panel_->close();
 	// after the modal is gone (the next one may open in its place)
 	if (action) post_ui([action] { action(); });

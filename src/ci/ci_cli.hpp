@@ -20,5 +20,7 @@ std::string forge_error(const ProcessResult& r, const CiCenter::Repo& repo);
 std::vector<std::string> gh_repo_args(const CiCenter::Repo& repo);
 // the repository of a folder (the folder or the nearest one above with .git), its forge
 std::optional<CiCenter::Repo> repo_at(const fs::path& dir);
+// the hosts of glab's (GitLab) / gh's (GitHub) configuration on this machine, GITLAB_HOST too
+std::vector<std::string> forge_hosts(Forge forge);
 
 } // namespace ed::ci

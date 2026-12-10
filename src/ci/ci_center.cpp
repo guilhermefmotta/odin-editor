@@ -583,6 +583,15 @@ ProcessResult ci::forge_run(const CiCenter::Repo& repo, std::vector<std::string>
 std::string ci::forge_error(const ProcessResult& r, const CiCenter::Repo& repo) { return cli_error(r, repo); }
 std::vector<std::string> ci::gh_repo_args(const CiCenter::Repo& repo) { return gh_repo(repo); }
 std::optional<CiCenter::Repo> ci::repo_at(const fs::path& dir) { return read_repo(dir); }
+std::vector<std::string> ci::forge_hosts(Forge forge) {
+	read_hosts();
+	std::lock_guard lock(g_hosts_mutex);
+	std::vector<std::string> out;
+	for (const std::string& h : forge == Forge::GitLab ? g_gitlab_hosts : g_github_hosts) {
+		if (!h.empty() && std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
+	}
+	return out;
+}
 
 // ---------------------------------------------------------------------------
 

@@ -8,6 +8,7 @@
 	<HBox Spacing="6">
 		<Button Name="rfolder.up" Style="Flat" Tooltip="The parent folder" Slot.VAlign="Center"><Image Source="../icons/up.svg" TintText="true" Width="15" Height="15"/></Button>
 		<TextInput Name="rfolder.path" Placeholder="/home/alice/acme" Slot.Fill="1"/>
+		<Button Name="rfolder.clone" Style="Flat" Tooltip="Clone a repository into this folder, on this host, and open it">Clone…</Button>
 		<Button Name="rfolder.open" Style="Primary" Tooltip="Open this folder as the workspace">Open</Button>
 	</HBox>
 	<Border Class="group" Padding="2" Slot.Fill="1" MinHeight="240"><ListView Name="rfolder.list" Slot.Fill="1"/></Border>
