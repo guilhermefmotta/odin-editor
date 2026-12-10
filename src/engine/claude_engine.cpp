@@ -4,6 +4,7 @@
 #include "claude/attachments.hpp"
 #include "claude/claude_model.hpp"
 #include "core/files.hpp"
+#include "core/log.hpp"
 #include "core/process.hpp"
 #include "remote/host.hpp"
 #include "core/raven.hpp"
@@ -58,7 +59,13 @@ struct ClaudeEngineSession::Impl {
 	}
 	void control_answer(const std::string& subtype, const std::string& server, const Json& response, std::vector<Event>& out);
 	void write(const std::string& line) {
-		if (process) process->write(line);
+		if (!process) return;
+		// what the editor sends Claude Code's control channel: in the log, to diagnose a lost prompt
+		if (line.starts_with("{\"type\":\"control_")) {
+			if (const auto value = Json::parse(line); value)
+				if (const std::string text = claude::control_log_line("out", *value); !text.empty()) log::info(text);
+		}
+		process->write(line);
 	}
 	void drain();
 	void handle(std::string_view text, std::vector<Event>& out);
@@ -189,6 +196,8 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 	if (!value || !value->is_object()) return;
 	const Json& line = *value;
 	const std::string& type = line["type"].as_string();
+	// what Claude Code's control channel brings (a prompt, its withdrawal, an answer): in the log
+	if (type.starts_with("control_")) log::info(claude::control_log_line("in", line));
 	if (type == "control_response") {
 		const Json& response = line["response"];
 		// a title asked for (generate_session_title): {"title": "..."}; an error: no title

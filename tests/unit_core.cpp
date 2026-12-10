@@ -3566,9 +3566,9 @@ void test_background_permissions() {
 	// the main turn ends: its own prompt and the foreground subagent's expire; Backend's still waits
 	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":9000,"total_cost_usd":0.1,"usage":{"input_tokens":10,"output_tokens":5}})");
 	CHECK(c.take_turn_finished());
-	CHECK(c.blocks()[static_cast<size_t>(bg)].answer == Block::Answer::Pending);
-	CHECK(c.blocks()[static_cast<size_t>(fg)].answer == Block::Answer::Expired);
-	CHECK(c.blocks()[static_cast<size_t>(main)].answer == Block::Answer::Expired);
+	CHECK(c.blocks()[static_cast<size_t>(c.approval_index("p-bg"))].answer == Block::Answer::Pending);
+	CHECK(c.blocks()[static_cast<size_t>(c.approval_index("p-fg"))].answer == Block::Answer::Expired);
+	CHECK(c.blocks()[static_cast<size_t>(c.approval_index("p-main"))].answer == Block::Answer::Expired);
 	CHECK(c.pending_approvals() == 1);
 	// a teammate the activity does not know asks after the turn: pending too
 	c.apply_line(R"({"type":"control_request","request_id":"p-tm","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"C:/w/b.ts"},"tool_use_id":"toolu_tm","agent_id":"qa@team"}})");
@@ -3578,7 +3578,7 @@ void test_background_permissions() {
 	CHECK(c.blocks()[static_cast<size_t>(c.approval_index("p-tm"))].answer == Block::Answer::Expired && c.pending_approvals() == 1);
 	// another turn of the main agent ends while Backend still runs: its prompt survives again
 	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":100,"total_cost_usd":0.0,"usage":{"input_tokens":1,"output_tokens":1}})");
-	CHECK(c.blocks()[static_cast<size_t>(bg)].answer == Block::Answer::Pending);
+	CHECK(c.blocks()[static_cast<size_t>(c.approval_index("p-bg"))].answer == Block::Answer::Pending);
 	// an MCP server asks for input
 	c.apply_line(R"({"type":"control_request","request_id":"e1","request":{"subtype":"elicitation","mcp_server_name":"jira","message":"Which project?","mode":"form","requested_schema":{"type":"object","properties":{"project":{"type":"string","enum":["WEB","API"]},"notify":{"type":"boolean"},"note":{"type":"string","default":"from the editor"}},"required":["project"]}}})");
 	const int el = c.approval_index("e1");
@@ -3593,11 +3593,79 @@ void test_background_permissions() {
 	const auto decline = ed::Json::parse(elicitation_response_line("e1", false, "{}"));
 	CHECK(decline && (*decline)["response"]["response"]["action"].as_string() == "decline" && (*decline)["response"]["response"]["content"].is_null());
 	// Backend's answer goes back with its own request id and input
-	const auto allow = ed::Json::parse(permission_response_line("p-bg", true, c.blocks()[static_cast<size_t>(bg)].input_json, "", false));
+	const auto allow = ed::Json::parse(permission_response_line("p-bg", true, c.blocks()[static_cast<size_t>(c.approval_index("p-bg"))].input_json, "", false));
 	CHECK(allow && (*allow)["response"]["response"]["updatedInput"]["command"].as_string() == "cd C:\\Users\\dev\\app && npm test");
 	// the process ends: nothing asks any more
 	c.settle();
 	CHECK(c.pending_approvals() == 0);
+}
+
+// A background agent's prompt between turns, as Claude Code 2.1.337 sends it (captured from a real
+// `claude -p` run): the main turn has ended ("LAUNCHED"), then the agent's can_use_tool (agent_id)
+// comes. Later turns (the other agent's notification, the user's message) must not bury it: after
+// each one it is the last block of the chat, still pending, and answered by its request id. The
+// control lines go to the log as subtype / id / tool / agent only.
+void test_background_prompt_stays_in_sight() {
+	using namespace ed::claude;
+	Conversation c;
+	c.apply_line(R"({"type":"system","subtype":"init","cwd":"/private/tmp/bgp/proj","session_id":"14748563-3380-4eb2-9a79-7b931df25585","model":"claude-haiku-5-5","permissionMode":"default"})");
+	c.add_user("Launch exactly one background agent");
+	c.apply_line(R"({"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_011Cht2","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_01Q9UpcecpEKS7fkL5ZkE9qT","name":"Agent","input":{"description":"Touch marker file","subagent_type":"general-purpose","run_in_background":true,"prompt":"Run this exact Bash command and nothing else: touch /tmp/bgp/proj/made.txt"}}]},"parent_tool_use_id":null,"session_id":"14748563-3380-4eb2-9a79-7b931df25585"})");
+	c.apply_line(R"({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"abc1534234df7ff53","run_id":"0mxhj07rc-e0283027","task_type":"local_agent","subagent_type":"general-purpose","description":"Touch marker file","start_time":1796905274000}]})");
+	c.apply_line(R"({"type":"system","subtype":"task_started","task_id":"abc1534234df7ff53","run_id":"0mxhj07rc-e0283027","tool_use_id":"toolu_01Q9UpcecpEKS7fkL5ZkE9qT","description":"Touch marker file","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,"task_type":"local_agent"})");
+	c.apply_line(R"j({"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01Q9UpcecpEKS7fkL5ZkE9qT","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully.\nagentId: abc1534234df7ff53 (internal ID - do not mention to user.)"}]}]},"parent_tool_use_id":null})j");
+	c.apply_line(R"({"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","content":[{"type":"text","text":"LAUNCHED"}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":2,"duration_ms":3105,"total_cost_usd":0.005,"usage":{"input_tokens":4,"output_tokens":259},"result":"LAUNCHED"})");
+	CHECK(c.take_turn_finished());
+	// the agent's prompt, 0.6 s after the result (the captured frame)
+	const auto frame = ed::Json::parse(R"({"type":"control_request","request_id":"89abe1a8-d9f2-487a-a774-ac3f758b47c7","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"touch /tmp/bgp/proj/made.txt","description":"Create empty file made.txt in /tmp/bgp/proj"},"description":"Create empty file made.txt in /tmp/bgp/proj","permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch /tmp/bgp/proj/made.txt"}],"behavior":"allow","destination":"localSettings"},{"type":"addDirectories","directories":["/tmp/bgp/proj"],"destination":"session"},{"type":"setMode","mode":"acceptEdits","destination":"session"}],"blocked_path":"/tmp/bgp/proj/made.txt","tool_use_id":"toolu_01XRfbnWZ4NvyFn6g1Np1RgU","agent_id":"abc1534234df7ff53"}})");
+	CHECK(frame.has_value());
+	c.apply(*frame);
+	const std::string id = "89abe1a8-d9f2-487a-a774-ac3f758b47c7";
+	CHECK(c.pending_approvals() == 1 && c.approval_index(id) == static_cast<int>(c.size()) - 1);
+	{
+		const Block& b = c.blocks()[static_cast<size_t>(c.approval_index(id))];
+		CHECK(b.agent_id == "abc1534234df7ff53" && b.agent == "general-purpose" && b.tool_name == "Bash");
+	}
+	// what the log says of it: no command, no description
+	const std::string logged = control_log_line("in", *frame);
+	CHECK(logged == "claude control in: control_request can_use_tool request=" + id + " tool=Bash agent=abc1534234df7ff53");
+	CHECK(logged.find("touch") == std::string::npos);
+	CHECK(control_log_line("in", *ed::Json::parse(R"({"type":"assistant","message":{}})")).empty());
+	// another background agent's notification starts a turn of the main agent; its answer streams in
+	c.apply_line(R"({"type":"system","subtype":"task_notification","task_id":"zz9","tool_use_id":"toolu_other","status":"completed","summary":"Other work done"})");
+	c.apply_line(R"({"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_3"}},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"The other agent finished."}},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"assistant","message":{"id":"msg_3","type":"message","role":"assistant","content":[{"type":"text","text":"The other agent finished."}]},"parent_tool_use_id":null})");
+	CHECK(c.approval_index(id) < static_cast<int>(c.size()) - 1); // under it while the turn runs
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":7000,"total_cost_usd":0.009,"usage":{"input_tokens":2,"output_tokens":71}})");
+	CHECK(c.take_turn_finished());
+	// the turn over: the prompt is at the bottom again, still waiting, its card laid out anew
+	const int at = c.approval_index(id);
+	CHECK(at == static_cast<int>(c.size()) - 1 && c.pending_approvals() == 1);
+	CHECK(c.blocks()[static_cast<size_t>(at)].answer == Block::Answer::Pending && c.blocks()[static_cast<size_t>(at)].revision >= 0x80000000u);
+	CHECK(c.blocks()[static_cast<size_t>(at) - 1].kind == Block::Kind::Result);
+	// the text that was under it keeps its words (the move kept the blocks, only their order changed)
+	bool text_kept = false;
+	for (const Block& b : c.blocks()) text_kept = text_kept || (b.kind == Block::Kind::Text && b.text == "The other agent finished.");
+	CHECK(text_kept);
+	// the user's next turn: the same
+	c.add_user("and now?");
+	c.apply_line(R"({"type":"assistant","message":{"id":"msg_4","type":"message","role":"assistant","content":[{"type":"text","text":"Still waiting."}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":900,"total_cost_usd":0.001,"usage":{"input_tokens":2,"output_tokens":3}})");
+	CHECK(c.approval_index(id) == static_cast<int>(c.size()) - 1);
+	// the answer goes back by its request id, as Claude Code took it in the captured run
+	const auto allow = ed::Json::parse(permission_response_line(id, true, c.blocks()[static_cast<size_t>(c.approval_index(id))].input_json, "", false));
+	CHECK(allow && (*allow)["response"]["request_id"].as_string() == id && (*allow)["response"]["response"]["behavior"].as_string() == "allow");
+	CHECK(allow && (*allow)["response"]["response"]["updatedInput"]["command"].as_string() == "touch /tmp/bgp/proj/made.txt");
+	CHECK(control_log_line("out", *allow) == "claude control out: control_response success request=" + id + " behavior=allow");
+	// nothing pending: nothing moves
+	c.block(static_cast<size_t>(c.approval_index(id))).answer = Block::Answer::Allowed;
+	const size_t before = c.size();
+	c.apply_line(R"({"type":"assistant","message":{"id":"msg_5","type":"message","role":"assistant","content":[{"type":"text","text":"Done."}]},"parent_tool_use_id":null})");
+	c.apply_line(R"({"type":"result","subtype":"success","is_error":false,"num_turns":1,"duration_ms":900,"total_cost_usd":0.001,"usage":{"input_tokens":2,"output_tokens":3}})");
+	CHECK(c.approval_index(id) < static_cast<int>(before));
 }
 
 // The configuration folder of before the rename (custom_editor) copied once into odin's
@@ -3742,6 +3810,7 @@ int main() {
 	test_activity_no_duplicate();
 	test_activity_live_set();
 	test_background_permissions();
+	test_background_prompt_stays_in_sight();
 	test_markdown_tables();
 	test_activity_no_phantom();
 	test_agent_summary();
