@@ -363,7 +363,7 @@ void session_items(const claude::Activity& act, const SessionInfo& ses, const st
 		out.push_back(std::move(i));
 	}
 	// the main agent, working where nobody looks (another session in front, a routine's run)
-	if (act.phase() != claude::Activity::Phase::Idle && (ses.routine || !ses.focused)) {
+	if (act.phase() != claude::Activity::Phase::Idle && (ses.routine || !ses.focused) && !ses.mirrored) {
 		BgItem i = base;
 		i.id = ses.key + (ses.routine ? ":routine" : ":main");
 		i.kind = ses.routine ? BgItem::Kind::Routine : BgItem::Kind::Session;

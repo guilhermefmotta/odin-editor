@@ -1,9 +1,11 @@
 #include "board/background.hpp"
+#include "engine/engine.hpp"
 #include "core/brand.hpp"
 
 #include "app/editor_app.hpp"
 #include "board/board.hpp"
 #include "board/jobs.hpp"
+#include "agentmsg/agentmsg_center.hpp"
 #include "ci/ci_center.hpp"
 #include "claude/activity.hpp"
 #include "claude/agent_protocol.hpp"
@@ -19,6 +21,7 @@
 #include "core/toast.hpp"
 #include "daemon/daemon_client.hpp"
 #include "editor/document_manager.hpp"
+#include "flow/flow_center.hpp"
 #include "remote/target.hpp"
 #include "routines/routine_center.hpp"
 #include "run/run_center.hpp"
@@ -61,7 +64,7 @@ std::string one_line(std::string s, size_t max = 120) {
 	return s;
 }
 
-enum Do : uintptr_t { kBoard = 1, kFull, kCloseOut };
+enum Do : uintptr_t { kBoard = 1, kFull, kCloseOut, kQueue };
 
 // "#a78bfa" -> 0xa78bfa (false: not a color)
 bool hex_rgb(std::string_view hex, uint32_t& out) {
@@ -202,7 +205,10 @@ void Background::collect() {
 			info.project = fs::path(at->path).filename().string();
 		} else {
 			info.project = s.cwd().filename().string();
-			if (!s.engine_id().empty() && s.engine_id() != "claude") info.badge = s.engine_id();
+			// its engine and model: another engine's, or a delegated session's (flow/): "Codex · astra"
+			const bool other = !s.engine_id().empty() && s.engine_id() != "claude";
+			if (other || (sessions.is_background(v->key()) && !s.model().empty()))
+				info.badge = engine::Registry::get().short_name(other ? s.engine_id() : std::string("claude")) + (s.model().empty() ? "" : " \xC2\xB7 " + s.model());
 		}
 		const team::Teammate& face = app_.team().who(s.agent());
 		info.who = s.agent().empty() ? std::string("Claude") : face.name;
@@ -211,6 +217,7 @@ void Background::collect() {
 		info.color = face.color;
 		info.focused = v == front;
 		info.routine = sessions.is_background(v->key());
+		info.mirrored = info.routine && app_.flows().shown_in_caller(v->key());
 		info.stalled = !v->stalled().empty();
 		info.paused = v->paused();
 		if (info.paused) {
@@ -388,7 +395,11 @@ bool Background::build() {
 	full_button_ = find_widget(root_, "bg.full");
 	close_out_ = find_widget(root_, "bg.out.close");
 	if (follow_ != R_INVALID_ID) Rcheckbox_set_checked(follow_, R_TRUE);
-	for (const auto& [b, what] : { std::pair{ board_button_, kBoard }, std::pair{ full_button_, kFull }, std::pair{ close_out_, kCloseOut } }) {
+	queue_button_ = find_widget(root_, "bg.queue");
+	app_.agentmsg().listen([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) update_queue_button();
+	});
+	for (const auto& [b, what] : { std::pair{ board_button_, kBoard }, std::pair{ full_button_, kFull }, std::pair{ close_out_, kCloseOut }, std::pair{ queue_button_, kQueue } }) {
 		if (b == R_INVALID_ID) continue;
 		Rwidget_set_user_handle(b, reinterpret_cast<void*>(what));
 		Rbutton_set_clicked_callback(b, &Background::on_button, this);
@@ -713,7 +724,8 @@ void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCa
 		else if (a.kind == BgItem::Kind::Agent) acts.push_back(button("stop", "Stop agent", false, "Claude Code's stop_task (asks first)"));
 		else if (!a.session_key.empty()) acts.push_back(button("stop", "Interrupt", false, "Interrupt the session's turn"));
 	}
-	acts.push_back(button("open", a.kind == BgItem::Kind::Agent ? "Open" : "Open session", true,
+	if (a.state == BgItem::State::Permission) acts.push_back(button("answer", "Answer\xE2\x80\xA6", true, "It waits for your permission: its card in the chat"));
+	acts.push_back(button("open", a.kind == BgItem::Kind::Agent ? "Open" : "Open session", a.state != BgItem::State::Permission,
 		a.kind == BgItem::Kind::Agent ? "Its own conversation (the subagent viewer)" : "The session"));
 	line("actions", std::move(acts));
 }
@@ -791,10 +803,17 @@ void Background::fill() {
 	if (l.finished) count += std::format(" \xC2\xB7 {} finished in the last {} min", l.finished, static_cast<int>(board::kKeepEnded / 60));
 	set_text(count_, count);
 	modal_->set_badge(l.working ? std::to_string(l.working) : std::string());
+	update_queue_button();
 	if (!log_.empty() && !item(log_)) log_.clear();
 	set_visible(out_box_, !log_.empty());
 	show_output(false);
 	tick();
+}
+
+void Background::update_queue_button() {
+	if (queue_button_ == R_INVALID_ID || !Rwidget_is_valid(queue_button_)) return;
+	const size_t n = app_.agentmsg().pending_total();
+	Rbutton_set_text(queue_button_, n ? std::format("Queue \xC2\xB7 {} \xE2\x80\xBA", n).c_str() : "Queue \xE2\x80\xBA");
 }
 
 void Background::show_output(bool force) {
@@ -847,6 +866,13 @@ void Background::act(const std::string& id, const std::string& action) {
 		log_ = id;
 		fill();
 		show_output(true);
+		return;
+	}
+	if (action == "answer") {
+		// its prompt's card: in the caller's chat for a delegated teammate (inside its bubble), else in its session
+		modal_->close();
+		if (!app_.flows().jump_to_prompt(i.session_key, i.kind == BgItem::Kind::Agent ? (i.agent_id.empty() ? i.task_id : i.agent_id) : std::string()))
+			act(id, "open");
 		return;
 	}
 	if (action == "copy") {
@@ -922,6 +948,11 @@ void Background::on_button(Rid button, void* user_data) {
 	auto* self = static_cast<Background*>(user_data);
 	const uintptr_t what = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(button));
 	post_ui([self, what] {
+		if (what == kQueue) {
+			self->modal_->close();
+			self->app_.agentmsg().open_queue({});
+			return;
+		}
 		if (what == kBoard) {
 			self->modal_->close();
 			self->app_.board().open();

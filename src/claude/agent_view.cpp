@@ -1,4 +1,5 @@
 #include "claude/agent_view.hpp"
+#include "flow/flow_center.hpp"
 #include "core/modal_panel.hpp"
 #include "workspace/file_kind_ui.hpp"
 #include "features/find_widget.hpp"
@@ -55,7 +56,7 @@ constexpr const char* kNudge = "The editor saw no activity from you for a while 
 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kDiagnose, kAiGroupToggle, kAiGroupDiff,
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kFlow, kDiagnose, kAiGroupToggle, kAiGroupDiff,
 	kBadge, kSidePin, kSideClose, kEngine };
 
 // the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
@@ -575,6 +576,7 @@ void AgentView::build() {
 	bind("agent.mention", kMention);
 	bind("agent.builds", kBuilds);
 	bind("agent.clips", kClips);
+	bind("agent.flow", kFlow);
 	clips_button_ = find_widget(root_, "agent.clips");
 	builds_button_ = find_widget(root_, "agent.builds");
 	bind("agent.engine", kEngine);
@@ -1253,6 +1255,7 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kClips:
 		if (self->host_.show_clips) self->host_.show_clips(self->key_);
 		break;
+	case kFlow: self->app_.flows().open(self->key_); break;
 	case kEngine: self->choose_engine(); break;
 	case kModel: self->choose_model(); break;
 	case kMode: self->choose_mode(); break;
@@ -3637,6 +3640,7 @@ void AgentView::update_presence(double now) {
 		}
 		return nullptr;
 	};
+	std::string main_waits; // the main one's "waiting for Revi"
 	// the main session first (its bubble leads), then the tasks
 	for (int pass = 0; pass < 2; ++pass) {
 		for (const auto& p : rows) {
@@ -3651,8 +3655,12 @@ void AgentView::update_presence(double now) {
 					const size_t dots = text.find("\xE2\x80\xA6");
 					if (dots != std::string::npos) text.replace(dots, 3, std::string(static_cast<size_t>(spin_ % 3 + 1), '.'));
 				}
-				// "waiting for its background work": the lines under it say it better
-				if (p.state == S::WaitingOthers) text.clear();
+				// "waiting for its background work": the lines under it say it better (when it has any:
+				// a teammate's delegated work is in that teammate's bubble, so it keeps its words)
+				if (p.state == S::WaitingOthers) {
+					main_waits = text;
+					text.clear();
+				}
 				// the step with its icon: "🛠 running cmake", "📖 reading x.cpp", "🔎 searching", "✏️ editing x.cpp"
 				static const std::pair<const char*, const char*> kSteps[] = { { "Running ", "\xF0\x9F\x9B\xA0 running " },
 					{ "Reading ", "\xF0\x9F\x93\x96 reading " }, { "Searching", "\xF0\x9F\x94\x8E searching" },
@@ -3672,6 +3680,12 @@ void AgentView::update_presence(double now) {
 			sub.key = p.task;
 			sub.status = p.state == S::WaitingYou ? 4 : 1;
 			const SideTask* t = task_of(p.task);
+			// a delegated teammate's prompts (shown here for its session) go inside this bubble
+			r.prompt_keys.push_back(p.task);
+			if (t) {
+				if (!t->task_id.empty()) r.prompt_keys.push_back(t->task_id);
+				if (!t->agent_id.empty()) r.prompt_keys.push_back(t->agent_id);
+			}
 			// a running task with a task id can be stopped alone (Claude Code's stop_task; else asked of the model)
 			sub.stoppable = t && t->state == SideTask::State::Running && (!t->task_id.empty() || !t->tool_use_id.empty());
 			if (sub.stoppable) {
@@ -3728,7 +3742,8 @@ void AgentView::update_presence(double now) {
 	for (auto& r : live_rows_) {
 		if (!r.line.empty()) continue;
 		const size_t running = static_cast<size_t>(std::count_if(r.subs.begin(), r.subs.end(), [](const auto& x) { return x.status == 1 || x.status == 4; }));
-		if (running > 1 || r.main) r.line = std::format("{} {} task{}", r.main || running > 1 ? "waiting for" : "working on", running, running == 1 ? "" : "s");
+		if (r.main && running == 0 && !main_waits.empty()) r.line = shorten(main_waits, 120); // its teammates' bubbles say the rest
+		else if (running > 1 || r.main) r.line = std::format("{} {} task{}", r.main || running > 1 ? "waiting for" : "working on", running, running == 1 ? "" : "s");
 		else if (running == 1) {
 			// one task: its line is the bubble's line
 			for (auto it = r.subs.begin(); it != r.subs.end(); ++it) {
@@ -4284,6 +4299,15 @@ void AgentView::edit_resume_message() {
 	std::string text = trim(*edited);
 	pause_->custom = text.empty() ? std::string() : text;
 	app_.status(text.empty() ? "Resume message: the default one." : "Resume message changed for this session.");
+}
+
+} // namespace ed::claude
+
+namespace ed::claude {
+
+void AgentView::set_flow_button(bool on) {
+	if (root_ == R_INVALID_ID) return;
+	set_visible(find_widget(root_, "agent.flow"), on);
 }
 
 } // namespace ed::claude

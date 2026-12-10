@@ -49,7 +49,10 @@ void StatusBar::set_lsp(const std::string& text, bool ok) {
 	set_text(badge_lsp_, (ok ? "● " : "○ ") + badge);
 }
 
-void StatusBar::set_claude(const std::string& text) { set_text(claude_, text); }
+void StatusBar::set_claude(const std::string& text) {
+	claude_text_ = text;
+	set_text(claude_, text);
+}
 
 void StatusBar::refresh() {
 	profile::Scope time("statusbar.refresh");

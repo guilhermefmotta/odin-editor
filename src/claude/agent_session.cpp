@@ -16,7 +16,20 @@ AgentSession::Approver& approver() {
 	static AgentSession::Approver a;
 	return a;
 }
+AgentSession::Forwarder& forwarder() {
+	static AgentSession::Forwarder f;
+	return f;
+}
 } // namespace
+
+void AgentSession::set_forwarder(Forwarder f) { forwarder() = std::move(f); }
+
+AgentSession::ModelsObserver& AgentSession::models_observer() {
+	static ModelsObserver observer;
+	return observer;
+}
+
+void AgentSession::set_models_observer(ModelsObserver observer) { models_observer() = std::move(observer); }
 
 void AgentSession::set_approver(Approver a) { approver() = std::move(a); }
 
@@ -168,6 +181,7 @@ void AgentSession::handle(const engine::Event& event) {
 	if (event.kind == Kind::Ready) {
 		models_.clear();
 		for (const auto& m : event.models) models_.push_back({ m.value, m.label, m.resolved });
+		if (models_observer() && !models_.empty()) models_observer()(engine_id_.empty() ? std::string("claude") : engine_id_, models_);
 		if (mode_.empty()) mode_ = event.permission_mode;
 		if (state_ == State::Starting) set_state(State::Idle);
 		if (on_state) on_state();
@@ -350,6 +364,13 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 	b.answer = answer;
 	++b.revision;
 	const bool allow = answer == Block::Answer::Allowed || answer == Block::Answer::AlwaysAllowed;
+	if (!b.forward_key.empty()) {
+		// another session's prompt: answered there (this session's state does not wait on it)
+		const std::string key = b.forward_key, id = b.forward_id;
+		if (forwarder().answer) forwarder().answer(key, id, answer);
+		if (on_changed) on_changed();
+		return;
+	}
 	if (b.request_kind == "elicitation") {
 		if (answer == Block::Answer::AlwaysAllowed) b.answer = Block::Answer::Allowed; // no rule to keep
 		if (backend_) backend_->answer_elicitation(b.request_id, allow, b.input_json);
@@ -379,6 +400,12 @@ void AgentSession::answer_questions(size_t index, const std::vector<std::pair<st
 		b.result += question + " \xE2\x86\x92 " + answer;
 	}
 	++b.revision;
+	if (!b.forward_key.empty()) {
+		const std::string key = b.forward_key, id = b.forward_id;
+		if (forwarder().questions) forwarder().questions(key, id, answers);
+		if (on_changed) on_changed();
+		return;
+	}
 	if (backend_) backend_->answer_questions(b.request_id, b.input_json, answers);
 	conversation_.activity().permission_answered();
 	bool waiting = false;

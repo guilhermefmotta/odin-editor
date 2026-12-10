@@ -12,6 +12,7 @@
 
 #include "core/json.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,9 +34,14 @@ public:
 	std::optional<std::string> handle(std::string_view line);
 	// the tool definitions (tools/list)
 	static Json tools();
+	// a notification line to write now (progress of a long call: delegate's keepalive); unset: none sent
+	std::function<void(const std::string& line)> notify;
 
 private:
-	Json call_tool(const std::string& name, const Json& arguments);
+	Json call_tool(const std::string& name, const Json& arguments, const Json& progress_token = {});
+	// delegate / delegation_result / run_flow with wait: asks the editor in slices until it is done,
+	// a progress notification after each slice (the client's timeout does not run out)
+	Json wait_for(const std::string& method, const std::string& id, int timeout_s, const Json& progress_token, const Json& base_params);
 
 	EditorLink& editor_;
 	std::string session_key_, cwd_;

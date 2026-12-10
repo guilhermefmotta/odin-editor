@@ -85,6 +85,8 @@ private:
 	std::unique_ptr<ModalPanel> modal_;
 	std::unique_ptr<RichList> list_;
 	Rid root_ = R_INVALID_ID, out_ = R_INVALID_ID, follow_ = R_INVALID_ID, out_title_ = R_INVALID_ID, count_ = R_INVALID_ID;
+	Rid queue_button_ = R_INVALID_ID; // the teammates' queues (src/agentmsg), with their count
+	void update_queue_button();
 	Rid board_button_ = R_INVALID_ID, full_button_ = R_INVALID_ID, status_ = R_INVALID_ID, out_box_ = R_INVALID_ID, close_out_ = R_INVALID_ID;
 };
 

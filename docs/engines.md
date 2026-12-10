@@ -60,6 +60,38 @@ Tested with a scripted adapter of the same shape (`tests/fakes/fake_codex_acp.py
 `tests/unit_engines.cpp` with any python 3, Unix and Windows); not yet against the real adapter. The UI (session tab, chat, AI CHANGES, Builds, the team,
 the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not to a CLI.
 
+## Models (per teammate, per step)
+
+A teammate has an `engine:` and a `model:` (its frontmatter; for an agent of Claude Code `model:` is
+Claude's own field). The teammate form asks for the **Engine** first, then **Models ▾** lists the
+models that engine advertises — Claude Code's handshake (`claude-opus-5-5`, `claude-fable-5-2`…),
+an ACP agent's `model` config option or `models` (Codex: `gpt-5`, `astra`…) — read from its sessions
+and cached in `<config>/models.json`; **↻** asks the engine again (a session started for its
+handshake only, no prompt). A model can be typed too. Flow steps and `delegate` take `engine:` /
+`model:` the same way (docs/flows.md). A model is matched to the engine's list in any case, by
+value, label or a word of it (`astra`, `fable`); one the engine does not offer to your account is
+an error that lists what it offers. Nothing is hard-coded: an engine's own list is the truth.
+
+## Adding a custom ACP engine
+
+Any agent that speaks the Agent Client Protocol is an engine with a few lines of `editor.toml`
+(Settings › AI › *Configure* writes the same):
+
+```toml
+[ai.engines.myagent]
+name = "My Agent"                       # how the UI names it
+command = "my-agent"                    # its program (on the PATH, or a full path)
+args = ["--acp"]                        # what makes it speak ACP on stdin / stdout
+env = ["MY_AGENT_TOKEN=..."]            # extra environment (optional)
+model = "my-model"                      # the model its sessions start with (optional)
+client_fs = false                       # let it read / write files through the editor (optional)
+```
+
+Its id (`myagent`) is then usable everywhere: the new-session sheet, a teammate's `engine:`, a flow
+step's `engine:`, `delegate`'s `engine`. An id nobody configured is reported with this snippet
+(flow validation, `delegate`), never a crash. A *model* of an existing engine is not an engine:
+`engine: codex` + `model: astra`, not `engine: astra`.
+
 ## The interfaces
 
 | Interface | What it does | Claude Code |

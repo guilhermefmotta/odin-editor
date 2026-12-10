@@ -104,6 +104,9 @@ struct SessionInfo {
 	int64_t resume_at = 0, paused_for = 0; // epoch seconds; seconds paused so far
 	std::string resume_label; // "resumes by itself at 14:05"
 	std::set<std::string> asking; // agent ids with a permission pending
+	// a delegated teammate's session: its caller lists it as one of its tasks (with its prompts), so
+	// its main agent is not listed (nor counted) a second time
+	bool mirrored = false;
 };
 struct Face {
 	std::string who, emoji, mascot, color;

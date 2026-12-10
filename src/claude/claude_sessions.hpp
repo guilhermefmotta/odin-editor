@@ -272,6 +272,8 @@ public:
 		std::string agent;        // the teammate ("maestro")
 		std::string mode = "default"; // its permission mode (never bypass)
 		bool draft = false;       // it proposes, never edits (claude/approvals)
+		std::string engine;       // its engine ("" the teammate's own, else the default one): a delegation's (flow/)
+		std::string model;        // its model ("" the engine's default)
 	};
 	// started in `cwd` with `prompt`, not in front (its tab opens from AI SESSIONS / the inbox);
 	// `done` when its turn ends: its last words and whether it failed. "" when it could not start.

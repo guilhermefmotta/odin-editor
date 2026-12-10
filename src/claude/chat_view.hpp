@@ -142,6 +142,10 @@ public:
 		std::string plan_title;
 		// the pipelines its tasks wait on (ci::Card): stages, what runs, the downstream pipelines
 		std::vector<ci::Card> cards;
+		// its tasks' ids ("dlg-d1", a tool_use id): a delegated teammate's prompts (approval blocks of the
+		// conversation shown for another session, Block::forward_key, with one of these agent_ids) are
+		// painted INSIDE this bubble, under its lines, instead of as cards of their own
+		std::vector<std::string> prompt_keys;
 		// an amber line under its words ("no activity for 12m · may be stalled") with Resume / Stop
 		std::string notice;
 		// the notice's buttons, left to right (empty: Resume / Stop, a stall's); its sign ("" ⚠)
@@ -220,6 +224,7 @@ private:
 		float thumbs_h = 0.0f;            // a user message's pictures, above its bubble
 		float bubble_y = 0.0f;            // the top of the bubble (under the name and time)
 		bool stacked = false;             // a further message of the same speaker: close under the one before
+		float indent = 0.0f;              // laid out inside a live bubble (a delegated teammate's prompt)
 		// a question's options, drawn as buttons in its bubble
 		struct Choice {
 			float x = 0, y = 0, w = 0, h = 0;
@@ -332,6 +337,11 @@ private:
 	std::vector<LiveRow> live_;          // asked at each layout
 	float live_top_ = 0.0f;
 	std::vector<float> live_heights_;
+	// a delegated teammate's prompts painted inside its live bubble: block -> the bubble (live_ index),
+	// and the block's top inside it (from the bubble's top)
+	std::unordered_map<size_t, size_t> embed_row_;
+	std::unordered_map<size_t, float> embed_y_;
+	float indent_of(size_t block) const;
 	std::vector<std::string> live_keys_; // the tasks the live lines open (Hit::index)
 	std::vector<std::string> notice_ids_; // the notice buttons painted (Hit::index of Action::Stall)
 	// pipeline cards: the ones of the history after their block (by block), their tops this layout

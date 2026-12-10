@@ -60,6 +60,13 @@ struct MappedTool {
 };
 MappedTool map_tool(const Json& call);
 
+// The answer to a session/request_permission: the optionId of the option the user's choice maps to
+// (Allow once -> allow_once; Always allow -> allow_always, else allow_once; Deny -> reject_once, else
+// reject_always), "" when the agent offers none of those (answered "cancelled")
+std::string choose_permission_option(const Json& options, bool allow, bool always);
+// the RequestPermissionResponse's result: {outcome: {outcome: "selected", optionId}} / {outcome: {outcome: "cancelled"}}
+Json permission_outcome(const std::string& option_id);
+
 class Client {
 public:
 	// reads a file for a diff's place in it and for fs/read_text_file (nullopt: cannot)

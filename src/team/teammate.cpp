@@ -515,4 +515,8 @@ std::string make_id(std::string_view name) {
 	return out.empty() ? std::string("teammate") : out;
 }
 
+std::string engine_model_badge(std::string_view engine_name, std::string_view model) {
+	return std::string(engine_name.empty() ? std::string_view("Claude Code") : engine_name) + " \xC2\xB7 " + (model.empty() ? std::string("default model") : std::string(model));
+}
+
 } // namespace ed::team

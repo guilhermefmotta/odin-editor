@@ -28,6 +28,14 @@
 namespace ed {
 
 namespace {
+
+// a teammate's engine / model badge (TEAM rows): "Codex · astra", "Claude · fable"; "" on the session's engine with its default model
+std::string runs_on(const team::Teammate& t) {
+	if (t.engine.empty() && t.model.empty()) return {};
+	std::string out = t.engine.empty() ? std::string() : engine::Registry::get().short_name(t.engine);
+	if (!t.model.empty()) out += (out.empty() ? "" : " \xC2\xB7 ") + t.model;
+	return out;
+}
 // whose configuration the team reads: the default engine when it has one of its own (Claude Code,
 // Kiro), else Claude Code's (Codex, Gemini, OpenCode: the user's Claude agents stay the team)
 engine::Engine& config_engine() {
@@ -134,6 +142,7 @@ void Team::reload() {
 				e.tone = v["tone"].as_string();
 				e.enabled = !v["enabled"].is_bool() || v["enabled"].as_bool();
 				e.engine = v["engine"].as_string();
+				e.model = v["model"].as_string();
 				looks_[id] = e;
 			}
 		}
@@ -151,6 +160,7 @@ void Team::reload() {
 			if (!it->second.tone.empty()) t.tone = team::tone_from(it->second.tone);
 			t.enabled = it->second.enabled;
 			if (!it->second.engine.empty()) t.engine = it->second.engine;
+			if (!it->second.model.empty()) t.model = it->second.model;
 		} else if (!own_keys) {
 			const team::Look look = team::assign_look(t.id, taken);
 			t.mascot = look.mascot;
@@ -198,7 +208,8 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 	team::Teammate t = in;
 	if (!team::editor_own(t) && !(t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end())) {
 		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a plugin's)
-		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, t.engine };
+		const std::string kept_model = looks_.count(t.id) ? looks_[t.id].model : std::string(); // an override of the quick switch stays
+		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, t.engine, kept_model };
 		save_looks();
 		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
 			if (!files::write(t.file, team::to_markdown(t, false))) {
@@ -231,6 +242,34 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 	if (!in.file.empty() && !files::same_path(in.file, file) && in.scope != team::Scope::BuiltIn) fs::remove(in.file, ec);
 	reload();
 	return true;
+}
+
+bool Team::set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error) {
+	const team::Teammate* found = find(id);
+	if (!found) {
+		error = "no teammate " + id;
+		return false;
+	}
+	team::Teammate t = *found;
+	const bool own = team::editor_own(t) || (t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end());
+	if (own) {
+		t.engine = engine == "claude" ? std::string() : engine;
+		t.model = model;
+		return save(t, error);
+	}
+	// the user's / a project's / a plugin's agent: Odin's override, never its file
+	auto it = looks_.find(t.id);
+	if (it == looks_.end()) it = looks_.emplace(t.id, LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled }).first;
+	it->second.engine = engine == "claude" ? std::string() : engine;
+	it->second.model = model;
+	save_looks();
+	reload();
+	return true;
+}
+
+bool Team::overridden(const std::string& id) const {
+	const auto it = looks_.find(id);
+	return it != looks_.end() && (!it->second.engine.empty() || !it->second.model.empty());
 }
 
 bool Team::remove(const std::string& id, std::string& error) {
@@ -329,6 +368,7 @@ void Team::save_looks() const {
 	for (const auto& [id, e] : looks_) {
 		Json entry = Json::object({ { "mascot", e.mascot }, { "color", e.color }, { "emoji", e.emoji }, { "tone", e.tone }, { "enabled", e.enabled } });
 		if (!e.engine.empty()) entry.set("engine", Json(e.engine));
+		if (!e.model.empty()) entry.set("model", Json(e.model));
 		agents.set(id, std::move(entry));
 	}
 	std::error_code ec;
@@ -459,6 +499,7 @@ void Team::refresh_strip() {
 	strip_states_.clear();
 	strip_marks_.clear();
 	strip_texts_.clear();
+	strip_queues_.clear();
 	for (const auto& t : members_) {
 		if (!t.enabled || rows == R_INVALID_ID) continue;
 		const std::string xml = std::format(
@@ -468,10 +509,12 @@ void Team::refresh_strip() {
 					<Label FontSize="12" Wrap="false">{1}</Label>
 					<Label Name="state" Class="dim" FontSize="10" Wrap="false">{3}</Label>
 				</VBox>
+				<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{5}"><Label Class="t-cyan" FontSize="9">{4}</Label></Border>
+				<Border Name="qbox" Class="chip-amber" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue: Agents Board › Queue"><Label Name="q" Class="t-amber" FontSize="9"></Label></Border>
 				<Label Name="word" Class="dim" FontSize="10" Slot.VAlign="Center">idle</Label>
 				<Label Name="dot" Class="t-emerald" FontSize="9" Slot.VAlign="Center" Visibility="Collapsed">●</Label>
 			</HBox></Button>)",
-			t.id, esc(t.name), esc(t.role), esc(t.role));
+			t.id, esc(t.name), esc(t.role), esc(t.role), esc(runs_on(t)), runs_on(t).empty() ? "Collapsed" : "Visible");
 		const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (r == R_INVALID_ID) continue;
 		Rwidget_add_child(rows, r);
@@ -481,9 +524,21 @@ void Team::refresh_strip() {
 		strip_ids_.push_back(t.id);
 		strip_states_.emplace_back(Rwidget_find(r, "state"), t.role);
 		strip_marks_.emplace_back(Rwidget_find(r, "dot"), Rwidget_find(r, "word"));
+		strip_queues_.emplace_back(Rwidget_find(r, "qbox"), Rwidget_find(r, "q"));
 		Rbutton_set_clicked_callback(r, &Team::on_strip_click, this);
 	}
 	strip_lines_ = R_INVALID_ID; // what each one does shows in its own row
+	set_queue_counts(queue_counts_);
+}
+
+void Team::set_queue_counts(std::map<std::string, size_t> counts) {
+	queue_counts_ = std::move(counts);
+	for (size_t i = 0; i < strip_ids_.size() && i < strip_queues_.size(); ++i) {
+		const auto& [box, label] = strip_queues_[i];
+		const size_t n = queue_count(strip_ids_[i]);
+		set_visible(box, n > 0);
+		if (n > 0) set_text(label, std::format("{} queued", n));
+	}
 }
 
 void Team::on_strip_click(Rid, void* user_data) {

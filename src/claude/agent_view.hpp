@@ -392,6 +392,8 @@ private:
 public:
 	// a routine's session: an approval it waits for does not bring its tab forward (the inbox has it)
 	void set_background(bool on) { background_ = on; }
+	// the header's "⇶ flow" button: the session delegated or ran a flow (src/flow)
+	void set_flow_button(bool on);
 	bool background() const { return background_; }
 	// "" or "no activity for 12m · may be stalled" (the inbox)
 	std::string stalled() const { return stall_notice(); }

@@ -50,6 +50,12 @@ public:
 	// editor's looks.json; its own file rewritten only with `write_definition` (the user confirmed;
 	// never a plugin's)
 	bool save(const team::Teammate& t, std::string& error, bool write_definition = true);
+	// its engine and model (the Team window's quick switch): the editor's own teammates saved in their
+	// file; an agent the editor did not make (the user's, a project's, a plugin's) gets an override in
+	// the editor's looks.json, its own file untouched
+	bool set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error);
+	// an agent the editor did not make whose engine / model the editor overrides
+	bool overridden(const std::string& id) const;
 	// in Maestro's roster or not (an agent the editor did not make: its file untouched)
 	bool set_enabled(const std::string& id, bool enabled, std::string& error);
 	// the editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha) on or off
@@ -82,6 +88,12 @@ public:
 	void refresh_strip();
 	// the sidebar's TEAM rows fitted to its width again (called every frame; cheap when unchanged)
 	void refit_strip();
+	// each teammate's queued tasks (agentmsg): a count on its TEAM row (none: hidden)
+	void set_queue_counts(std::map<std::string, size_t> counts);
+	size_t queue_count(const std::string& id) const {
+		auto it = queue_counts_.find(id);
+		return it == queue_counts_.end() ? 0 : it->second;
+	}
 
 	// ---- the user's own workflow (team/workflow) ----
 	// the profile of their setup: reviewed once per setup (a cheap model, in the background), a
@@ -115,6 +127,8 @@ private:
 	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
 	std::vector<std::pair<Rid, Rid>> strip_marks_; // a row's state dot and its word ("idle", "waiting")
 	std::vector<std::string> strip_texts_; // what each row's second line says, before fitting
+	std::map<std::string, size_t> queue_counts_;            // a teammate -> its queued tasks (agentmsg)
+	std::vector<std::pair<Rid, Rid>> strip_queues_;          // a row's queue chip and its label
 	float strip_width_ = 0.0f;
 	std::string fit_strip_text(const std::string& text);
 	std::string agents_path_;
@@ -128,6 +142,7 @@ private:
 		std::string mascot, color, emoji, tone;
 		bool enabled = true;
 		std::string engine; // the engine its sessions run on ("" the default)
+		std::string model;  // the model the editor runs it with ("" its file's)
 	};
 	std::map<std::string, LookEntry> looks_;
 	std::optional<team::WorkflowProfile> profile_;

@@ -39,6 +39,8 @@
 			<HBox Spacing="2">
 				<Button Name="board.view.board" Style="Flat" Class="seg active" Tooltip="Columns: running, waiting for you, done, failed / stopped">Board</Button>
 				<Button Name="board.view.timeline" Style="Flat" Class="seg" Tooltip="Every task, grouped by day">Timeline</Button>
+				<Button Name="board.view.flow" Style="Flat" Class="seg" Tooltip="A session's delegations, flow steps and agents as a graph (src/flow)">Flow</Button>
+				<Button Name="board.view.queue" Style="Flat" Class="seg" Tooltip="Each teammate's queue of tasks: reorder, pause, reassign (src/agentmsg)">Queue</Button>
 			</HBox>
 		</Border>
 		<TextInput Name="board.search" Placeholder="Search tasks, files, commits…" Width="230" Slot.VAlign="Center"/>
@@ -75,8 +77,12 @@
 			</HBox>
 			<!-- Timeline: one list, a header per day -->
 			<VBox Name="board.timeline" Visibility="Collapsed" Slot.Fill="1" Slot.Padding="12,8,10,8"/>
+			<!-- Flow: the execution graph of a session (flow/flow_center builds it) -->
+			<VBox Name="board.flow" Visibility="Collapsed" Slot.Fill="1"/>
+			<!-- Queue: every teammate's queue (agentmsg/agentmsg_center builds it) -->
+			<VBox Name="board.queue" Visibility="Collapsed" Slot.Fill="1"/>
 		</VBox>
-		<Separator/>
+		<Separator Name="board.detail.sep"/>
 		<!-- the selected task -->
 		<VBox Name="board.detail" Spacing="8" Width="420" Slot.Padding="14,10,14,8">
 			<HBox Spacing="10">

@@ -220,6 +220,16 @@ void Conversation::add_notice(std::string text, bool error) {
 
 // A teammate's report as a bubble of its own: the agent of the Agent call `tool_use_id`, its
 // text (a later, longer one replaces a summary given first), failed or not.
+void Conversation::add_report(const std::string& tool_use_id, std::string text, bool failed, const std::string& agent, const std::string& task) {
+	add_report(tool_use_id, std::move(text), failed);
+	for (Block& b : blocks_) {
+		if (b.kind != Block::Kind::Text || b.tool_id != "report-" + tool_use_id) continue;
+		if (!agent.empty()) b.agent = agent;
+		if (!task.empty()) b.agent_task = task;
+		++b.revision;
+	}
+}
+
 void Conversation::add_report(const std::string& tool_use_id, std::string text, bool failed) {
 	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
 	while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.erase(0, 1);
@@ -611,6 +621,7 @@ void Conversation::apply_result(const Json& line) {
 	s.input_tokens = static_cast<int64_t>(usage["input_tokens"].as_number() + usage["cache_read_input_tokens"].as_number() +
 		usage["cache_creation_input_tokens"].as_number());
 	s.output_tokens = static_cast<int64_t>(usage["output_tokens"].as_number());
+	s.stop_reason = line["stop_reason"].as_string();
 	last_turn_ = s;
 	turn_finished_ = true;
 	// tools still "running" when the turn ended (interrupted): stopped
@@ -643,6 +654,7 @@ void Conversation::apply_result(const Json& line) {
 }
 
 bool Conversation::outlives_turn(const Block& b) const {
+	if (!b.forward_key.empty()) return true; // another session's prompt: that session says when it is over
 	if (b.agent_id.empty()) return false; // the main agent's own
 	for (const SideTask& t : activity_.tasks()) {
 		if (t.task_id == b.agent_id || t.agent_id == b.agent_id)
@@ -651,10 +663,111 @@ bool Conversation::outlives_turn(const Block& b) const {
 	return true; // an agent the activity does not know (a teammate): Claude Code withdraws it when it is over
 }
 
-size_t Conversation::pending_approvals() const {
+size_t Conversation::pending_approvals(bool forwarded) const {
 	size_t n = 0;
-	for (const Block& b : blocks_) n += b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending ? 1 : 0;
+	for (const Block& b : blocks_) n += b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending && (forwarded || b.forward_key.empty()) ? 1 : 0;
 	return n;
+}
+
+int Conversation::forwarded_index(std::string_view key, std::string_view request_id) const {
+	for (size_t i = blocks_.size(); i-- > 0;) {
+		const Block& b = blocks_[i];
+		if (b.kind == Block::Kind::Approval && b.forward_key == key && b.forward_id == request_id) return static_cast<int>(i);
+	}
+	return -1;
+}
+
+size_t Conversation::add_forwarded(Block approval) {
+	approval.kind = Block::Kind::Approval;
+	approval.collapsed = false;
+	if (approval.when == 0) approval.when = static_cast<int64_t>(std::time(nullptr));
+	blocks_.push_back(std::move(approval));
+	++blocks_.back().revision;
+	return blocks_.size() - 1;
+}
+
+std::string approval_diff(std::string_view tool, std::string_view input_json, size_t max_lines) {
+	if (tool != "Edit" && tool != "MultiEdit" && tool != "Write") return {};
+	const auto input = Json::parse(input_json);
+	if (!input) return {};
+	std::vector<std::string> lines;
+	auto add = [&](std::string_view text, char sign) {
+		if (text.empty()) return;
+		size_t at = 0;
+		while (at <= text.size()) {
+			const size_t nl = text.find('\n', at);
+			const std::string_view line = text.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at);
+			if (nl == std::string_view::npos && line.empty()) break;
+			lines.push_back(std::string(1, sign) + " " + std::string(line));
+			if (nl == std::string_view::npos) break;
+			at = nl + 1;
+		}
+	};
+	if (tool == "Write") add((*input)["content"].as_string(), '+');
+	else if (tool == "Edit") {
+		add((*input)["old_string"].as_string(), '-');
+		add((*input)["new_string"].as_string(), '+');
+	} else {
+		for (const Json& e : (*input)["edits"].items()) {
+			add(e["old_string"].as_string(), '-');
+			add(e["new_string"].as_string(), '+');
+		}
+	}
+	if (lines.empty()) return {};
+	std::string out;
+	for (size_t i = 0; i < lines.size() && i < max_lines; ++i) out += (i ? "\n" : "") + lines[i];
+	if (lines.size() > max_lines) out += std::format("\n\xE2\x80\xA6 {} more lines", lines.size() - max_lines);
+	return out;
+}
+
+bool sync_forwarded(const Conversation& callee, Conversation& caller, const ForwardFace& face) {
+	bool changed = false;
+	const auto& blocks = callee.blocks();
+	for (const Block& b : blocks) {
+		if (b.kind != Block::Kind::Approval || b.request_id.empty()) continue;
+		const int at = caller.forwarded_index(face.key, b.request_id);
+		if (at < 0) {
+			if (b.answer != Block::Answer::Pending) continue; // answered before it was ever shown here
+			Block copy = b;
+			copy.forward_key = face.key;
+			copy.forward_id = b.request_id;
+			copy.request_id = "fwd:" + face.key + ":" + b.request_id;
+			// who asks: the teammate (a subagent of its own: named in the task line); a prompt it shows for
+			// a teammate it delegated to (nested): still that one, asking through it
+			if (!b.forward_key.empty() && !b.agent.empty()) {
+				copy.agent_task = b.agent_task + " \xC2\xB7 through " + face.agent;
+			} else {
+				copy.agent_task = face.task + (b.agent.empty() || b.agent == face.agent ? std::string() : " \xC2\xB7 its " + b.agent + " agent");
+				copy.agent = face.agent;
+			}
+			copy.agent_id = face.agent_id;
+			copy.revision = 0;
+			caller.add_forwarded(std::move(copy));
+			changed = true;
+			continue;
+		}
+		Block& mine = caller.block(static_cast<size_t>(at));
+		if (mine.answer != b.answer || (mine.result != b.result && !b.result.empty())) {
+			mine.answer = b.answer;
+			if (!b.result.empty()) mine.result = b.result;
+			++mine.revision;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+bool expire_forwarded(Conversation& caller, std::string_view key) {
+	bool changed = false;
+	for (size_t i = 0; i < caller.size(); ++i) {
+		Block& b = caller.block(i);
+		if (b.kind == Block::Kind::Approval && b.forward_key == key && b.answer == Block::Answer::Pending) {
+			b.answer = Block::Answer::Expired;
+			++b.revision;
+			changed = true;
+		}
+	}
+	return changed;
 }
 
 // can_use_tool (a tool to allow: the main agent's, a subagent's, a background agent's: agent_id)
@@ -686,6 +799,8 @@ void Conversation::apply_control_request(const Json& line) {
 	b.tool_arg = argument(b.tool_name, request["input"]);
 	b.input_json = request["input"].dump();
 	b.suggestions_json = request["permission_suggestions"].is_array() ? request["permission_suggestions"].dump() : "";
+	// an ACP agent's options: "always" only when it offers allow_always
+	for (const Json& o : request["acp_options"].items()) b.acp_always = b.acp_always || o["kind"].as_string() == "allow_always";
 	b.tool_id = request["tool_use_id"].as_string();
 	// who asks: a subagent, a background agent, a teammate (its subagent_type when its task is known)
 	b.agent_id = request["agent_id"].as_string();

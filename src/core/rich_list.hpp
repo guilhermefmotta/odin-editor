@@ -93,6 +93,11 @@ public:
 	std::function<void()> on_more;
 	// a key the list does not use itself (Left / Right...): true when handled
 	std::function<bool(const REvent& event)> on_key;
+	// rows dragged to another place (agentmsg's Queue view): set can_drag to allow it (a row may
+	// be picked up when it says so); on_reorder gets the row and where it was dropped: the index of
+	// the row it goes before (size(): at the end). The list does not move rows itself.
+	std::function<bool(int index)> can_drag;
+	std::function<void(int from, int to)> on_reorder;
 
 private:
 	struct Hit {
@@ -125,6 +130,10 @@ private:
 	bool cards_ = false;
 	bool grouped_ = false;
 	void paint_grouped_row(RPainter* painter, size_t index, float y, float width);
+	// a row being dragged (can_drag): the row pressed, where, whether it moved enough, the drop
+	int press_row_ = -1, drop_at_ = -1;
+	float press_y_ = 0.0f;
+	bool dragging_ = false;
 };
 
 } // namespace ed

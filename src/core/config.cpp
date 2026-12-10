@@ -154,6 +154,14 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "team") {
 			if (key == "orchestrator" && (value == "auto" || value == "claude-md" || value == "maestro")) team_orchestrator = value;
 			else if (key == "review_model" && !value.empty()) team_review_model = value;
+		} else if (section == "flows") {
+			if (key == "max_parallel") flows_max_parallel = std::clamp(std::atoi(value.c_str()), 1, 16);
+		} else if (section == "agents") {
+			if (key == "queue_concurrency") agents_queue_concurrency = std::clamp(std::atoi(value.c_str()), 1, 16);
+			else if (key == "max_depth") agents_max_depth = std::clamp(std::atoi(value.c_str()), 1, 20);
+			else if (key == "messages_per_thread") agents_per_thread = std::clamp(std::atoi(value.c_str()), 2, 1000);
+			else if (key == "messages_per_minute") agents_per_minute = std::clamp(std::atoi(value.c_str()), 1, 600);
+			else if (key == "ping_pong") agents_ping_pong = std::clamp(std::atoi(value.c_str()), 2, 1000);
 		} else if (section == "routines") {
 			if (key == "background") routines_background = as_bool(value);
 		} else if (section == "performance") {

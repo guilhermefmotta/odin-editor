@@ -109,4 +109,8 @@ const Mascot* mascot(std::string_view id);
 // "Revi" -> "revi" (a Claude Code agent name: lower case, digits, dashes)
 std::string make_id(std::string_view name);
 
+// the engine · model chip of a teammate (the Team window's cards, "Now, in the session in front"):
+// "Claude Code · haiku", "Antigravity · gemini-3-flash", "Codex · default model"
+std::string engine_model_badge(std::string_view engine_name, std::string_view model);
+
 } // namespace ed::team

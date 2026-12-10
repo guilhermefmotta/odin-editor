@@ -254,6 +254,23 @@ say when to look again; the elapsed times move once a second only while the draw
 ![Background drawer, light](images/background-light.png)
 ![Background drawer, dark](images/background-dark.png)
 
+## Multi-engine orchestration (delegation, flows, fan-out)
+
+The full guide is [flows.md](flows.md). In short:
+
+- **`delegate`** (MCP tool): Maestro (or any session, on any engine) hands a task to a teammate that
+  runs on its own engine and model (`engine: codex`, `model: astra` in its frontmatter or the
+  teammate form: Engine first, then Models ▾ from that engine's own list). It appears in the
+  caller's chat as that teammate's bubble with an engine / model badge, in the Background panel
+  and the graph; its report (files, cost, STATUS) is the tool's result.
+- **Flows** (`.odin/flows/*.yml`, `<config>/flows/*.yml`, templates `feature`, `compare-plans`,
+  `dual-review`, `bugfix`): steps with `after:`, loops on the STATUS line (`loop_until`, `on:`,
+  `max_rounds`), parallel fan-outs (`parallel:` with `merge: user | judge | all`, `worktrees:`),
+  approval gates in the inbox, budgets. *Flows: Run…*, `/flow <name> <task>`, `run_flow`.
+- **Flow tab** of the Agents Board (and the **⇶ flow** button of a session's header): the session's
+  delegations, steps and agents as a live left-to-right graph, each node with its handoff package
+  ("Context sent").
+
 ## Routines in the background
 
 Routines (`Routines...` in the command palette) are teammates that run by themselves: on a

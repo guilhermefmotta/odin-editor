@@ -1,6 +1,8 @@
 #include "team/team_window.hpp"
 
 #include "engine/engine.hpp"
+#include "flow/flow_center.hpp"
+#include "agentmsg/agentmsg_center.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_view.hpp"
@@ -31,6 +33,8 @@ enum Action {
 	kRemove,
 	kTone,
 	kModel,
+	kModelPick,
+	kModelRefresh,
 	kEngine,
 	kScope,
 	kMascot,
@@ -44,6 +48,9 @@ enum Action {
 	kWfReview,
 	kWfSave,
 	kWfCancel,
+	kQueue, // the teammate's queue (agentmsg): the Agents Board's Queue tab
+	kCardEngine, // a card's Engine ▾ / Model ▾ quick switch
+	kCardModel,
 };
 
 void app_toast_error(EditorApp& app, const std::string& text);
@@ -195,9 +202,12 @@ void TeamWindow::fill_roster() {
 	for (const team::Teammate* tp : group.list) {
 		const team::Teammate& t = *tp;
 		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
-		std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), t.model.empty() ? "default model" : t.model, tools,
-			scope_name(t.scope));
-		if (!t.engine.empty()) meta += " \xC2\xB7 on " + engine::Registry::get().engine(t.engine).name();
+		std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), tools, scope_name(t.scope));
+		// engine · model as a chip, with the quick switch beside it (an agent the editor did not make: an override for Odin)
+		const bool own = team::editor_own(t);
+		const std::string badge = team::engine_model_badge(engine::Registry::get().engine(t.engine.empty() ? std::string("claude") : t.engine).name(), t.model) +
+			(!own && team.overridden(t.id) ? "  (Odin override)" : "");
+		const std::string switch_tip = own ? "Saved in its file" : "Override for Odin: kept in Odin's settings, its own file stays as it is";
 		// only the editor's own go (or back to how they come); the user's, a project's or a plugin's agents are disabled instead
 		const bool removable = team::editor_own(t) && !t.file.empty() && !(t.orchestrator && t.scope == team::Scope::BuiltIn);
 		const std::string xml = std::format(
@@ -206,10 +216,20 @@ void TeamWindow::fill_roster() {
 				<VBox Spacing="2" Slot.Fill="1">
 					<HBox Spacing="6"><Label FontSize="14">{}{}</Label><Label Class="dim" Slot.VAlign="Center">{}</Label><Label Class="chip" FontSize="10" Slot.VAlign="Center">{}</Label></HBox>
 					<Label Class="dim" Wrap="true">{}</Label>
-					<Label Class="muted" FontSize="11">{}</Label>
+					<HBox Spacing="6">
+						<Border Class="chip-amber" Padding="6,1" Slot.VAlign="Center"><Label Name="c.badge" FontSize="11"/></Border>
+						<Button Name="c.engine" Style="Flat" Slot.VAlign="Center">Engine ▾</Button>
+						<Button Name="c.model" Style="Flat" Slot.VAlign="Center">Model ▾</Button>
+					</HBox>
+					<Label Class="muted" FontSize="11" Wrap="true">{}</Label>
+					<HBox Name="c.queue.box" Spacing="6" Visibility="Collapsed">
+						<Border Class="chip-amber" Padding="6,0" Slot.VAlign="Center"><Label Name="c.queue.count" Class="t-amber" FontSize="10"/></Border>
+						<Label Name="c.queue.next" Class="dim" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
+					</HBox>
 				</VBox>
 				<VBox Spacing="2">
 					<Button Name="c.edit" Style="Flat">Edit...</Button>
+					<Button Name="c.queue" Style="Flat" Tooltip="Its queue of tasks: reorder, pause, reassign">Queue</Button>
 					<Button Name="c.dup" Style="Flat">Duplicate</Button>
 					<Button Name="c.toggle" Style="Flat" Visibility="{}">{}</Button>
 					<Button Name="c.remove" Style="Flat" Visibility="{}">{}</Button>
@@ -222,11 +242,33 @@ void TeamWindow::fill_roster() {
 		if (card == R_INVALID_ID) continue;
 		Rwidget_add_child(cards_, card);
 		if (const Rid img = Rwidget_find(card, "c.img"); img != R_INVALID_ID) Rimage_set_texture(img, team.texture(t.mascot, t.color));
+		set_text(Rwidget_find(card, "c.badge"), badge);
+		for (const char* b : { "c.engine", "c.model" }) {
+			if (const Rid w = Rwidget_find(card, b); w != R_INVALID_ID) Rwidget_set_tooltip(w, switch_tip.c_str());
+		}
 		auto bind = [&](const char* name, int action) {
 			bindings_.push_back({ this, action, t.id });
 			if (const Rid b = Rwidget_find(card, name); b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &TeamWindow::on_click, &bindings_.back());
 		};
 		bind("c.edit", kEdit);
+		bind("c.queue", kQueue);
+		bind("c.engine", kCardEngine);
+		bind("c.model", kCardModel);
+		// its queue: how many tasks wait, the next one
+		if (const size_t n = app_.agentmsg().pending(t.id); n > 0) {
+			std::string next;
+			if (const agentmsg::QueueFile* q = app_.agentmsg().router().store().find_queue(t.id)) {
+				for (const auto& i : q->items) {
+					if (agentmsg::finished(i.state) || i.archived) continue;
+					next = std::string(i.state == agentmsg::ItemState::Running ? "now: " : "next: ") + i.task.substr(0, i.task.find('\n'));
+					break;
+				}
+			}
+			set_visible(Rwidget_find(card, "c.queue.box"), true);
+			set_text(Rwidget_find(card, "c.queue.count"), std::format("QUEUE \xC2\xB7 {}", n));
+			set_text(Rwidget_find(card, "c.queue.next"), cut(next, 90));
+			if (const Rid b = Rwidget_find(card, "c.queue"); b != R_INVALID_ID) Rbutton_set_text(b, std::format("Queue ({})", n).c_str());
+		}
 		bind("c.dup", kDuplicate);
 		bind("c.toggle", kToggle);
 		bind("c.remove", kRemove);
@@ -257,7 +299,16 @@ void TeamWindow::fill_roster() {
 			if (const Rid i = Rwidget_find(r, "i"); i != R_INVALID_ID) Rimage_set_texture(i, team.texture(who->mascot, who->color));
 	};
 	if (rows.empty()) line(now_, nullptr, view ? "Nobody is working right now." : "No session in front.", 0);
-	for (size_t i = 0; i < rows.size(); ++i) line(now_, rows[i].who, claude::compact_step(rows[i].text), i == 0 ? 0 : 18); // the main one, then whom it handed work to
+	for (size_t i = 0; i < rows.size(); ++i) {
+		// the main one (the session's engine and model), then whom it handed work to (its own)
+		std::string engine = rows[i].who ? rows[i].who->engine : std::string(), model = rows[i].who ? rows[i].who->model : std::string();
+		if (i == 0 && view) {
+			engine = view->session().engine_id();
+			model = view->session().model();
+		}
+		const std::string badge = team::engine_model_badge(engine::Registry::get().engine(engine.empty() ? std::string("claude") : engine).name(), model);
+		line(now_, rows[i].who, claude::compact_step(rows[i].text) + "  [" + badge + "]", i == 0 ? 0 : 18);
+	}
 	if (decisions.empty()) line(decisions_, nullptr, "No decision written yet (teammates write them as \"Decision: …\").", 0);
 	for (const auto& [who, d] : decisions) line(decisions_, who, d, 0);
 }
@@ -293,6 +344,12 @@ void TeamWindow::on_click(Rid, void* user_data) {
 			break;
 		}
 		case kEdit: self->edit(value); break;
+		case kCardEngine: self->quick_switch(value, true); break;
+		case kCardModel: self->quick_switch(value, false); break;
+		case kQueue:
+			if (self->roster_modal_) self->roster_modal_->close();
+			self->app_.agentmsg().open_queue(value);
+			break;
 		case kDuplicate:
 			if (const team::Teammate* t = team.find(value)) self->edit_new(t);
 			break;
@@ -317,12 +374,28 @@ void TeamWindow::on_click(Rid, void* user_data) {
 			break;
 		case kModel:
 			self->editing_.model = value;
+			if (self->f_model_ != R_INVALID_ID) Rtext_input_set_text(self->f_model_, value.c_str());
 			self->update_preview();
 			break;
-		case kEngine:
+		case kModelPick: self->pick_model(); break;
+		case kModelRefresh: {
+			const std::string engine = self->editing_.engine.empty() ? std::string("claude") : self->editing_.engine;
+			self->app_.flows().models_of(engine, true);
+			self->app_.status("Team: asking {} for its models (Models \xE2\x96\xBE lists them once it answers).", engine::Registry::get().short_name(engine));
+			break;
+		}
+		case kEngine: {
+			// another engine: a model of the old one's list is not one of its own
+			const std::string old_engine = self->editing_.engine.empty() ? std::string("claude") : self->editing_.engine;
 			self->editing_.engine = value;
+			const team::Teammate now = self->read_form();
+			const auto old_models = self->app_.flows().models_of(old_engine);
+			for (const auto& m : old_models) {
+				if (!now.model.empty() && (m.value == now.model || m.label == now.model) && self->f_model_ != R_INVALID_ID) Rtext_input_set_text(self->f_model_, "");
+			}
 			self->update_preview();
 			break;
+		}
 		case kScope:
 			self->editing_.scope = value == "project" ? team::Scope::Project : team::Scope::Personal;
 			self->update_preview();
@@ -378,9 +451,11 @@ void TeamWindow::build_form() {
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Color</Label><TextInput Name="f.color" Width="110" Placeholder="#a78bfa"/><Label Class="dim" Slot.VAlign="Center">any color: a swatch above or a #hex</Label></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tone</Label>
 					<Button Name="tone.serious" Style="Flat">serious</Button><Button Name="tone.normal" Style="Flat">normal</Button><Button Name="tone.animated" Style="Flat">animated</Button></HBox>
-				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
-					<Button Name="model." Style="Flat">default</Button><Button Name="model.haiku" Style="Flat">haiku</Button><Button Name="model.sonnet" Style="Flat">sonnet</Button><Button Name="model.opus" Style="Flat">opus</Button></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Engine</Label>{}</HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
+					<TextInput Name="f.model" Width="220" Placeholder="the engine's default"/>
+					<Button Name="f.model.pick" Style="Flat" Tooltip="The models this engine lists (read from its sessions)">Models ▾</Button>
+					<Button Name="f.model.refresh" Style="Flat" Tooltip="Ask the engine for its models again">↻</Button></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Kept</Label>
 					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in the editor's settings">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project (.claude/agents): the whole team shares it">project</Button></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
@@ -437,7 +512,10 @@ void TeamWindow::build_form() {
 			if (const auto c = team::parse_hex(kSwatches[i])) Rlabel_set_color(dot, c->r, c->g, c->b, 1.0f);
 	}
 	for (const char* tone : { "serious", "normal", "animated" }) bind(std::string("tone.") + tone, kTone, tone, &f_tone_btns_);
-	for (const char* model : { "", "haiku", "sonnet", "opus" }) bind(std::string("model.") + model, kModel, model, &f_model_btns_);
+	bind("f.model.pick", kModelPick, {}, nullptr);
+	bind("f.model.refresh", kModelRefresh, {}, nullptr);
+	f_model_ = Rwidget_find(form_, "f.model");
+	if (f_model_ != R_INVALID_ID) Rtext_input_set_changed_callback(f_model_, &TeamWindow::on_text, this);
 	bind("engine.", kEngine, "", &f_engine_btns_);
 	for (const auto& e : engine::Registry::get().all()) bind("engine." + e->id(), kEngine, e->id(), &f_engine_btns_);
 	for (const char* scope : { "personal", "project" }) bind(std::string("scope.") + scope, kScope, scope, &f_scope_btns_);
@@ -492,6 +570,7 @@ void TeamWindow::fill_form(const team::Teammate& t) {
 	Rtext_input_set_text(f_role_, t.role.c_str());
 	Rtext_input_set_text(f_description_, t.description.c_str());
 	Rtext_input_set_text(f_color_, t.color.c_str());
+	if (f_model_ != R_INVALID_ID) Rtext_input_set_text(f_model_, t.model.c_str());
 	Rtext_editor_set_text(f_instructions_, t.instructions.c_str());
 	Rcheckbox_set_checked(f_all_tools_, t.tools.empty() ? R_TRUE : R_FALSE);
 	for (auto& [name, box] : f_tools_)
@@ -508,6 +587,7 @@ team::Teammate TeamWindow::read_form() const {
 	t.name = text(f_name_);
 	t.role = text(f_role_);
 	t.description = text(f_description_);
+	if (f_model_ != R_INVALID_ID) t.model = text(f_model_);
 	const std::string color = text(f_color_);
 	if (team::parse_hex(color)) t.color = color;
 	const char* body = Rtext_editor_get_text(f_instructions_);
@@ -533,7 +613,6 @@ void TeamWindow::update_preview() {
 		for (const auto& [value, button] : group) set_class(button, "active", value == on);
 	};
 	mark(f_tone_btns_, std::string(team::tone_key(t.tone)));
-	mark(f_model_btns_, t.model);
 	mark(f_engine_btns_, t.engine);
 	mark(f_scope_btns_, t.scope == team::Scope::Project ? "project" : "personal");
 	mark(f_mascot_btns_, t.mascot);
@@ -718,4 +797,109 @@ namespace ed {
 namespace {
 void app_toast_error(EditorApp& app, const std::string& text) { app.toast().show(Toast::Kind::Error, text); }
 } // namespace
+} // namespace ed
+
+namespace ed {
+
+// the models of the engine picked above (as its sessions listed them; ↻ asks it again)
+void TeamWindow::pick_model() {
+	const std::string engine = editing_.engine.empty() ? std::string("claude") : editing_.engine;
+	const auto models = app_.flows().models_of(engine);
+	if (model_menu_ != R_INVALID_ID && Rwidget_is_valid(model_menu_)) Rwidget_destroy(model_menu_);
+	model_menu_ = Rwidget_create(R_WIDGET_MENU);
+	model_values_.clear();
+	auto add = [&](const std::string& label, const std::string& value) {
+		const Rid item = Rmenu_add_item(model_menu_, label.c_str());
+		model_values_.push_back(value);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(model_values_.size())));
+		Rmenu_item_set_clicked_callback(item, [](Rid it, void* ud) {
+			auto* self = static_cast<TeamWindow*>(ud);
+			const size_t i = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(it));
+			if (i == 0 || i > self->model_values_.size()) return;
+			const std::string v = self->model_values_[i - 1];
+			post_ui([self, v] {
+				self->editing_.model = v;
+				if (self->f_model_ != R_INVALID_ID) Rtext_input_set_text(self->f_model_, v.c_str());
+				self->update_preview();
+			});
+		}, this);
+	};
+	add(std::format("{}'s default", engine::Registry::get().short_name(engine)), "");
+	if (models.empty()) {
+		const Rid none = Rmenu_add_item(model_menu_, "(no list yet: \xE2\x86\xBB asks the engine, or type the model's id)");
+		Rwidget_set_enabled(none, R_FALSE);
+	}
+	for (const auto& m : models) add(m.label.empty() || m.label == m.value ? m.value : std::format("{}  \xE2\x80\x94 {}", m.value, m.label), m.value);
+	float x = 0, y = 0, w = 0, h = 0;
+	if (const Rid b = Rwidget_find(form_, "f.model.pick"); b != R_INVALID_ID) Rwidget_get_rect(b, &x, &y, &w, &h);
+	Rmenu_open(model_menu_, app_.window(), x, y + h + 4.0f);
+}
+
+// a card's Engine ▾ / Model ▾: the engines, or the models of its engine (as its sessions listed them)
+void TeamWindow::quick_switch(const std::string& id, bool engines) {
+	const team::Teammate* t = team_.find(id);
+	if (!t) return;
+	const bool own = team::editor_own(*t);
+	const std::string engine = t->engine.empty() ? std::string("claude") : t->engine;
+	if (model_menu_ != R_INVALID_ID && Rwidget_is_valid(model_menu_)) Rwidget_destroy(model_menu_);
+	model_menu_ = Rwidget_create(R_WIDGET_MENU);
+	model_values_.clear();
+	quick_id_ = id;
+	auto add = [&](const std::string& label, const std::string& value, bool checked) {
+		const Rid item = Rmenu_add_item(model_menu_, label.c_str());
+		Rmenu_item_set_checkable(item, R_TRUE);
+		Rmenu_item_set_checked(item, checked ? R_TRUE : R_FALSE);
+		model_values_.push_back(value);
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(model_values_.size())));
+		Rmenu_item_set_clicked_callback(item, [](Rid it, void* ud) {
+			auto* self = static_cast<TeamWindow*>(ud);
+			const size_t i = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(it));
+			if (i == 0 || i > self->model_values_.size()) return;
+			const std::string v = self->model_values_[i - 1];
+			const std::string who = self->quick_id_;
+			post_ui([self, v, who] {
+				const team::Teammate* cur = self->team_.find(who);
+				if (!cur) return;
+				std::string engine = cur->engine, model = cur->model, error;
+				if (v.starts_with("engine:")) {
+					engine = v.substr(7);
+					if (engine != (cur->engine.empty() ? std::string("claude") : cur->engine)) model.clear(); // another engine: its default model
+				} else if (v == "reset") {
+					engine.clear();
+					model.clear();
+				} else model = v.substr(6); // "model:<id>"
+				if (!self->team_.set_engine_model(who, engine, model, error)) self->app_.status("Team: {}", error);
+				else {
+					const team::Teammate* now = self->team_.find(who);
+					self->app_.status("Team: {} runs on {}{}", now ? now->name : who,
+						team::engine_model_badge(engine::Registry::get().engine(now && !now->engine.empty() ? now->engine : std::string("claude")).name(), now ? now->model : std::string()),
+						now && !team::editor_own(*now) ? " (override for Odin; its file is unchanged)" : "");
+				}
+				self->fill_roster();
+			});
+		}, this);
+	};
+	if (!own) {
+		const Rid note = Rmenu_add_item(model_menu_, "Override for Odin (its own file stays as it is)");
+		Rwidget_set_enabled(note, R_FALSE);
+	}
+	if (engines) {
+		for (const auto& e : engine::Registry::get().all())
+			add(e->available() ? e->name() : e->name() + "  (not installed)", "engine:" + e->id(), e->id() == engine);
+	} else {
+		const auto models = app_.flows().models_of(engine);
+		add(std::format("{}'s default", engine::Registry::get().short_name(engine)), "model:", t->model.empty());
+		for (const auto& m : models)
+			add(m.label.empty() || m.label == m.value ? m.value : std::format("{}  \xE2\x80\x94 {}", m.value, m.label), "model:" + m.value, m.value == t->model);
+		if (models.empty()) {
+			const Rid none = Rmenu_add_item(model_menu_, "(no list yet: the engine lists its models once a session of it runs; Edit\xE2\x80\xA6 to type one)");
+			Rwidget_set_enabled(none, R_FALSE);
+		}
+	}
+	if (!own && team_.overridden(id)) add("Use its own file's (remove Odin's override)", "reset", false);
+	float x = 0, y = 0;
+	Rwindow_get_mouse_position(app_.window(), &x, &y);
+	Rmenu_open(model_menu_, app_.window(), x, y + 4.0f);
+}
+
 } // namespace ed

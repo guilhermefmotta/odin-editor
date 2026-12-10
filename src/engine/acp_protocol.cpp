@@ -151,6 +151,15 @@ MappedTool map_tool(const Json& call) {
 		if (!value.empty()) input.set(key, Json(std::move(value)));
 	};
 	const std::string path = first_location(call);
+	// an MCP tool of the agent (Antigravity: rawInput {ServerName, ToolName, Arguments}, kind "execute",
+	// title "MCP Tool delegate"): Claude Code's name for it, mcp__<server>__<tool>, with its arguments, so
+	// the card names it and the approval rules written for it ("mcp__odin__delegate") answer it
+	if (const std::string server = raw["ServerName"].as_string(), tool = raw["ToolName"].as_string(); !server.empty() && !tool.empty()) {
+		m.name = "mcp__" + server + "__" + tool;
+		m.input = raw["Arguments"].is_object() ? raw["Arguments"] : Json::object();
+		if (!title.empty() && !m.input.has("description")) m.input.set("description", Json(title));
+		return m;
+	}
 	if (const Json* d = first_diff(call); d || kind == "edit") {
 		if (d && !(*d)["oldText"].is_string() && kind != "delete") {
 			m.name = "Write";
@@ -416,6 +425,12 @@ void Client::session_ready(const Json& result, Out& out) {
 		}
 		break;
 	}
+	// an agent may give both: the older `models` is the one to use when it lists more (Antigravity's
+	// "model" option has one entry, the family; its `models` has every variant: gemini-…-low/-high)
+	if (!models_.empty() && result["models"]["availableModels"].items().size() > models_.size()) {
+		models_.clear();
+		model_by_config_ = false;
+	}
 	if (models_.empty()) {
 		const Json& m = result["models"];
 		current_model = m["currentModelId"].as_string();
@@ -530,7 +545,7 @@ void Client::turn_ended(const Json& result, bool error, std::string_view message
 }
 
 void Client::cancel(Out& out) {
-	for (auto& [rid, ask] : asks_) respond(ask.id, Json::object({ { "outcome", Json::object({ { "outcome", "cancelled" } }) } }), out);
+	for (auto& [rid, ask] : asks_) respond(ask.id, permission_outcome({}), out);
 	asks_.clear();
 	queued_.clear();
 	if (acp_session_.empty() || !busy()) return;
@@ -538,35 +553,32 @@ void Client::cancel(Out& out) {
 		{ "params", Json::object({ { "sessionId", Json(acp_session_) } }) } })));
 }
 
+std::string choose_permission_option(const Json& options, bool allow, bool always) {
+	// ACP's PermissionOptionKind: allow_once, allow_always, reject_once, reject_always. Never more
+	// than the user said: "Allow once" never picks allow_always (an agent offering no allow_once is
+	// answered "cancelled"); "Always allow" falls back to allow_once; a denial to reject_always.
+	std::vector<std::string_view> order;
+	if (allow) order = always ? std::vector<std::string_view>{ "allow_always", "allow_once" } : std::vector<std::string_view>{ "allow_once" };
+	else order = { "reject_once", "reject_always" };
+	for (std::string_view kind : order) {
+		for (const Json& o : options.items()) {
+			if (o["kind"].as_string() == kind && !o["optionId"].as_string().empty()) return o["optionId"].as_string();
+		}
+	}
+	return {};
+}
+
+Json permission_outcome(const std::string& option_id) {
+	if (option_id.empty()) return Json::object({ { "outcome", Json::object({ { "outcome", "cancelled" } }) } });
+	return Json::object({ { "outcome", Json::object({ { "outcome", "selected" }, { "optionId", Json(option_id) } }) } });
+}
+
 void Client::answer_permission(const std::string& request_id, bool allow, bool always, Out& out) {
 	const auto it = asks_.find(request_id);
 	if (it == asks_.end()) return;
 	const Ask ask = it->second;
 	asks_.erase(it);
-	std::vector<std::string_view> order;
-	if (allow) order = always ? std::vector<std::string_view>{ "allow_always", "allow_once" } : std::vector<std::string_view>{ "allow_once", "allow_always" };
-	else order = { "reject_once", "reject_always" };
-	std::string chosen;
-	for (std::string_view kind : order) {
-		for (const Json& o : ask.options.items()) {
-			if (o["kind"].as_string() == kind) {
-				chosen = o["optionId"].as_string();
-				break;
-			}
-		}
-		if (!chosen.empty()) break;
-	}
-	if (chosen.empty()) {
-		// no option of a known kind: the first whose kind says yes / no
-		for (const Json& o : ask.options.items()) {
-			if (o["kind"].as_string().starts_with(allow ? "allow" : "reject")) {
-				chosen = o["optionId"].as_string();
-				break;
-			}
-		}
-	}
-	if (chosen.empty()) respond(ask.id, Json::object({ { "outcome", Json::object({ { "outcome", "cancelled" } }) } }), out);
-	else respond(ask.id, Json::object({ { "outcome", Json::object({ { "outcome", "selected" }, { "optionId", Json(chosen) } }) } }), out);
+	respond(ask.id, permission_outcome(choose_permission_option(ask.options, allow, always)), out);
 }
 
 void Client::set_model(const std::string& model, Out& out) {
@@ -603,7 +615,8 @@ void Client::on_request(const Json& msg, Out& out) {
 		bool can_always = false;
 		for (const Json& o : params["options"].items()) can_always = can_always || o["kind"].as_string() == "allow_always";
 		Json request_body = Json::object({ { "subtype", "can_use_tool" }, { "tool_name", Json(m.name) }, { "input", m.input },
-			{ "tool_use_id", Json(shown_id) }, { "decision_reason", Json(merged["title"].as_string()) } });
+			{ "tool_use_id", Json(shown_id) }, { "decision_reason", Json(merged["title"].as_string()) },
+			{ "acp_options", params["options"].is_array() ? params["options"] : Json::array() } });
 		if (can_always) request_body.set("permission_suggestions", Json::array({ Json::object({ { "type", "acp" }, { "kind", "allow_always" } }) }));
 		Event e;
 		e.kind = Event::Kind::ApprovalRequest;

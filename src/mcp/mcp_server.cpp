@@ -1,9 +1,13 @@
 #include "mcp/mcp_server.hpp"
+#include "agentmsg/agentmsg_tools.hpp"
 #include "core/brand.hpp"
 
 #include "core/ipc.hpp"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <format>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -229,15 +233,78 @@ Json Server::tools() {
 	list.push(tool("browser_type", "Browser: type",
 		"Click an element and type text into it (only when the user let agents control the browser).",
 		schema({ { "selector", prop("string", "A CSS selector (an input)") }, { "text", prop("string", "The text") } }, { "selector", "text" }), false));
+	// multi-engine orchestration (src/flow, docs/flows.md)
+	{
+		Json files = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", "Files the teammate should start from" } });
+		list.push(tool("delegate", "Delegate to a teammate",
+			"Hand a task to a teammate that runs as its own headless session on ITS engine and model (its `engine:` / `model:`: Codex, "
+			"Gemini, Claude...), in your working folder (or the worktree given). Its progress shows in the user's chat as that "
+			"teammate's bubble, in the Background panel and the flow graph; its permissions go through the user's approval rules and "
+			"inbox. Returns its final report (with the files it changed, its cost and its STATUS line). For a teammate on your own "
+			"engine prefer your native Agent tool; use delegate for another engine or model. wait=false returns an id at once "
+			"(then delegation_status / delegation_result).",
+			schema({ { "teammate", prop("string", "The teammate's id (\"revi\", an agent of the user's)") }, { "task", prop("string", "What to do, self-contained") },
+					   { "context", prop("string", "What it needs to know: decisions so far, constraints (a summary, not the transcript)") },
+					   { "files", std::move(files) }, { "wait", prop("boolean", "Wait for the report (default true)") },
+					   { "timeout_s", prop("integer", "Seconds to wait at most (default 3600); it keeps running after") },
+					   { "engine", prop("string", "Override the teammate's engine (\"codex\")") }, { "model", prop("string", "Override its model (\"astra\")") },
+					   { "worktree", prop("string", "A worktree / folder to work in instead of yours") } },
+				{ "teammate", "task" }),
+			false));
+	}
+	list.push(tool("delegation_status", "Delegation status", "Where a delegation (delegate with wait=false) is: running / done, its current step, elapsed time.",
+		schema({ { "id", prop("string", "The delegation id (\"d3\")") } }, { "id" }), true));
+	list.push(tool("delegation_result", "Delegation result",
+		"The report of a delegation; waits for it to end (default), or says it still runs with wait=false.",
+		schema({ { "id", prop("string", "The delegation id") }, { "wait", prop("boolean", "Wait until it ends (default true)") },
+				   { "timeout_s", prop("integer", "Seconds to wait at most (default 3600)") } },
+			{ "id" }),
+		true));
+	list.push(tool("delegation_cancel", "Cancel a delegation", "Stop a delegation that runs (its session is stopped).",
+		schema({ { "id", prop("string", "The delegation id") } }, { "id" }), false));
+	list.push(tool("run_flow", "Run a flow",
+		"Run one of the user's declarative flows (.odin/flows/*.yml, their own and the built-in templates: feature, compare-plans, "
+		"dual-review, bugfix) on a task: steps on several teammates / engines, review loops, parallel fan-outs, approval gates. "
+		"Without a name: the list of flows.",
+		schema({ { "flow", prop("string", "The flow's name") }, { "input", prop("string", "The task / input of the flow") },
+				   { "wait", prop("boolean", "Wait until the flow ends (default false: its id at once; the graph shows it)") },
+				   { "timeout_s", prop("integer", "Seconds to wait at most with wait (default 7200)") } },
+			{}),
+		false));
+	agentmsg::add_tools(list); // agent-to-agent messages and queues (src/agentmsg)
 	return Json::object({ { "tools", std::move(list) } });
 }
 
-Json Server::call_tool(const std::string& name, const Json& arguments) {
-	static const std::array<const char*, 29> known = { "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+Json Server::wait_for(const std::string& method, const std::string& id, int timeout_s, const Json& progress_token, const Json& base) {
+	const auto start = std::chrono::steady_clock::now();
+	for (int round = 1;; ++round) {
+		Json params = base;
+		params.set("id", id);
+		params.set("timeout_s", 25);
+		std::string error;
+		const auto r = editor_.call(method, params, error);
+		if (!r) return text_result("Odin: " + (error.empty() ? std::string("no answer") : error), true);
+		if ((*r)["done"].as_bool()) return text_result((*r)["text"].as_string(), (*r)["is_error"].as_bool());
+		const auto waited = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count();
+		if (waited >= timeout_s)
+			return text_result(std::format("{} still runs after {}s ({}). It goes on: ask delegation_result / delegation_status with id {} later.", id, waited,
+								   (*r)["text"].as_string(), id),
+				false);
+		// a keepalive: the client sees progress (and resets its timeout when it does)
+		if (notify && !progress_token.is_null()) {
+			Json p = Json::object({ { "progressToken", progress_token }, { "progress", round } });
+			if (const std::string& step = (*r)["text"].as_string(); !step.empty()) p.set("message", step);
+			notify(Json::object({ { "jsonrpc", "2.0" }, { "method", "notifications/progress" }, { "params", std::move(p) } }).dump());
+		}
+	}
+}
+
+Json Server::call_tool(const std::string& name, const Json& arguments, const Json& progress_token) {
+	static const std::array<const char*, 34> known = { "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
 		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };
-	bool found = false;
+	bool found = agentmsg::is_tool(name);
 	for (const char* k : known) found = found || name == k;
 	if (!found) return text_result("Unknown tool: " + name, true);
 	Json params = arguments.is_object() ? arguments : Json::object();
@@ -245,8 +312,27 @@ Json Server::call_tool(const std::string& name, const Json& arguments) {
 	if (!session_key_.empty()) params.set("session", session_key_);
 	if (!cwd_.empty()) params.set("cwd", cwd_);
 	std::string error;
+	if (name == "delegation_result") {
+		const int timeout = std::clamp(params["timeout_s"].as_int(3600), 1, 24 * 3600);
+		if (!params["wait"].as_bool(true)) {
+			Json p = params;
+			p.set("timeout_s", 0);
+			const auto r = editor_.call("delegation_wait", p, error);
+			if (!r) return text_result("Odin: " + (error.empty() ? std::string("no answer") : error), true);
+			return text_result((*r)["text"].as_string(), (*r)["is_error"].as_bool());
+		}
+		return wait_for("delegation_wait", params["id"].as_string(), timeout, progress_token, params);
+	}
 	const auto result = editor_.call(name, params, error);
 	if (!result) return text_result("Odin: " + (error.empty() ? std::string("no answer") : error), true);
+	// delegate / run_flow: started; with wait, the report when it ends
+	if ((name == "delegate" && params["wait"].as_bool(true)) || (name == "run_flow" && params["wait"].as_bool(false))) {
+		const std::string id = (*result)["id"].as_string();
+		if (!id.empty()) {
+			const int timeout = std::clamp(params["timeout_s"].as_int(name == "delegate" ? 3600 : 7200), 1, 24 * 3600);
+			return wait_for(name == "delegate" ? "delegation_wait" : "flow_wait", id, timeout, progress_token, params);
+		}
+	}
 	// a picture (browser_screenshot): an image block, its caption after it
 	if ((*result)["image"].is_string()) {
 		Json content = Json::array({ Json::object({ { "type", "image" }, { "data", (*result)["image"].as_string() },
@@ -284,7 +370,7 @@ std::optional<std::string> Server::handle(std::string_view line) {
 	if (method == "tools/list") return response(id, tools()).dump();
 	if (method == "tools/call") {
 		if (!params["name"].is_string()) return error_response(id, -32602, "tools/call needs a tool name").dump();
-		return response(id, call_tool(params["name"].as_string(), params["arguments"])).dump();
+		return response(id, call_tool(params["name"].as_string(), params["arguments"], params["_meta"]["progressToken"])).dump();
 	}
 	return error_response(id, -32601, "Method not found: " + method).dump();
 }
@@ -323,6 +409,11 @@ int run_stdio() {
 	std::error_code error;
 	const std::string cwd = std::filesystem::current_path(error).generic_string();
 	Server server(link, session, error ? std::string() : cwd);
+	server.notify = [](const std::string& line) {
+		std::fwrite(line.data(), 1, line.size(), stdout);
+		std::fputc('\n', stdout);
+		std::fflush(stdout);
+	};
 	std::string line;
 	while (std::getline(std::cin, line)) {
 		if (!line.empty() && line.back() == '\r') line.pop_back();

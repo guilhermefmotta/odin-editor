@@ -223,7 +223,11 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		out += std::format("\n### {}\n", g.title);
 		for (const Teammate* t : g.list) {
 			const std::string name = editor_own(*t) ? std::string(prefix) + t->id : t->id;
-			out += std::format("- `{}` {}{}: {}\n", name, t->emoji.empty() ? "" : t->emoji + " ", t->name, cut(t->description, kDescription));
+			std::string runs;
+			if (!t->engine.empty() || !t->model.empty())
+				runs = std::format(" [{}{}{}]", t->engine.empty() ? std::string() : "engine: " + t->engine, !t->engine.empty() && !t->model.empty() ? ", " : "",
+					t->model.empty() ? std::string() : "model: " + t->model);
+			out += std::format("- `{}` {}{}{}: {}\n", name, t->emoji.empty() ? "" : t->emoji + " ", t->name, runs, cut(t->description, kDescription));
 		}
 	}
 	if (listed == 0) out += "\n(no agent yet besides you: do the work yourself and offer to draft teammates for the recurring parts)\n";
@@ -239,8 +243,40 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		for (const auto& m : mcp_servers) names += (names.empty() ? "" : ", ") + m;
 		out += names + "\n";
 	}
+	out += delegation_section(roster, prefix);
 	out += "\nThe user's CLAUDE.md files, permissions and output style are Claude Code's own settings, already in effect: follow them; "
 		   "they are not repeated here.\n";
+	return out;
+}
+
+std::string delegation_section(const std::vector<Teammate>& roster, std::string_view prefix) {
+	std::vector<const Teammate*> other;
+	for (const Teammate& t : roster) {
+		if (t.enabled && !t.orchestrator && !t.engine.empty() && t.engine != "claude") other.push_back(&t);
+	}
+	std::string out = "\n## Delegating across engines (the editor's MCP tools)\n"
+					  "- Same engine as you (Claude Code): prefer your native Agent tool; it is cheaper and shares your context.\n"
+					  "- Another engine or model (a teammate marked [engine: ...], or the user asks for Codex, Gemini, a model like astra): call "
+					  "`delegate` {teammate, task, context?, files?, wait?, engine?, model?}. The teammate runs as its own headless session on its "
+					  "engine in your folder, the user sees it as that teammate's bubble and in the flow graph, and you get its report back "
+					  "(files changed, cost, its STATUS line). Give it a self-contained task and a short context (decisions, constraints), "
+					  "never your whole transcript; it reads the code itself. wait=false returns an id: delegation_status / delegation_result / "
+					  "delegation_cancel.\n"
+					  "- Several engines on the same task (two plans, a dual review): delegate to each (wait=false), then compare the reports; or "
+					  "`run_flow` a flow the user has (.odin/flows/*.yml; run_flow without a name lists them: feature, compare-plans, dual-review, bugfix).\n"
+					  "- Read the STATUS line of each report and act on it as the user's workflow says.\n"
+					  "- Talking to a teammate (a question, a file to look at) or lining work up for it: `message_agent` {to, text, "
+					  "expect_reply?} (its running session gets it, else its queue starts one), `reply` {message_id, text}, `inbox_agent`; "
+					  "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n";
+	if (!other.empty()) {
+		out += "Teammates on other engines:";
+		for (size_t i = 0; i < other.size() && i < 20; ++i) {
+			const Teammate* t = other[i];
+			const std::string name = editor_own(*t) ? std::string(prefix) + t->id : t->id;
+			out += std::format(" `{}` ({}{}){}", name, t->engine, t->model.empty() ? "" : ", " + t->model, i + 1 < other.size() && i + 1 < 20 ? ";" : ".");
+		}
+		out += "\n";
+	}
 	return out;
 }
 
