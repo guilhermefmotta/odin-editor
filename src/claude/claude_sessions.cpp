@@ -699,13 +699,19 @@ void ClaudeSessions::attention(const std::string& key) {
 	// a question (AskUserQuestion) or a tool to allow; who asks (a subagent / background agent: itself)
 	bool question = false;
 	std::string asker = v->session().agent();
+	std::string tool;
 	for (const claude::Block& b : v->session().conversation().blocks()) {
 		if (b.kind == claude::Block::Kind::Approval && b.answer == claude::Block::Answer::Pending) {
 			question = b.tool_name == claude::kAskTool;
 			asker = b.agent.empty() ? v->session().agent() : b.agent;
+			tool = b.tool_name;
 		}
 	}
-	const std::string asks = std::format("{} {}", app_.team().who(asker).name, question ? "asks you a question" : "asks for your permission");
+	// an agent that is no teammate (general-purpose...) speaks as itself, not as the session's
+	// orchestrator (which is idle, and was named instead: the prompt looked like its own)
+	const std::string asker_name = asker != v->session().agent() && !app_.team().find(asker) ? "Agent " + asker : app_.team().who(asker).name;
+	const std::string asks = question ? asker_name + " asks you a question"
+									  : std::format("{} asks for your permission{}", asker_name, tool.empty() ? std::string() : " to use " + tool);
 	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
 		waiting ? asks : claude::shown_title(*r));

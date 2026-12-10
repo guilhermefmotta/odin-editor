@@ -640,6 +640,39 @@ void Conversation::apply_result(const Json& line) {
 	b.text = format_turn(s);
 	if (s.error && !line["result"].as_string().empty()) b.text += "\n" + line["result"].as_string();
 	else if (s.error && !line["errors"].items().empty()) b.text += "\n" + line["errors"][size_t{ 0 }].as_string();
+	keep_prompts_last();
+}
+
+// The prompts still pending after a turn (a background agent's: Claude Code waits for them for
+// hours) go to the bottom of the chat, under what the turn added. Left where they came, the later
+// turns buried them out of sight while the agent waited. Their order is kept; every block that
+// moves gets a revision never used before (the views lay out by index and revision).
+void Conversation::keep_prompts_last() {
+	const size_t n = blocks_.size();
+	auto pending = [&](size_t i) { return blocks_[i].kind == Block::Kind::Approval && blocks_[i].answer == Block::Answer::Pending; };
+	size_t tail = n; // the pending ones already at the end stay
+	while (tail > 0 && pending(tail - 1)) --tail;
+	std::vector<size_t> order; // new index -> old index
+	order.reserve(n);
+	for (size_t i = 0; i < tail; ++i) {
+		if (!pending(i)) order.push_back(i);
+	}
+	if (order.size() == tail) return; // none above the end
+	for (size_t i = 0; i < tail; ++i) {
+		if (pending(i)) order.push_back(i);
+	}
+	for (size_t i = tail; i < n; ++i) order.push_back(i);
+	std::vector<size_t> moved_to(n);
+	std::vector<Block> moved;
+	moved.reserve(n);
+	for (size_t at = 0; at < n; ++at) {
+		moved_to[order[at]] = at;
+		moved.push_back(std::move(blocks_[order[at]]));
+		if (order[at] != at) moved.back().revision = ++moved_revision_;
+	}
+	blocks_ = std::move(moved);
+	for (auto& [content, index] : stream_blocks_) index = index < n ? moved_to[index] : index;
+	for (auto& [agent, index] : skill_waiting_) index = index < n ? moved_to[index] : index;
 }
 
 bool Conversation::outlives_turn(const Block& b) const {
@@ -733,6 +766,29 @@ std::string user_message_line(std::string_view text, const std::vector<ImageAtta
 		{ "message", Json::object({ { "role", "user" }, { "content", std::move(content) } }) },
 		{ "parent_tool_use_id", Json() } });
 	return line.dump() + "\n";
+}
+
+std::string control_log_line(std::string_view direction, const Json& line) {
+	const std::string& type = line["type"].as_string();
+	if (!type.starts_with("control_")) return {};
+	std::string out = std::format("claude control {}: {}", direction, type);
+	if (type == "control_request") {
+		const Json& request = line["request"];
+		out += " " + request["subtype"].as_string() + " request=" + line["request_id"].as_string();
+		if (const std::string& tool = request["tool_name"].as_string(); !tool.empty()) out += " tool=" + tool;
+		if (const std::string& agent = request["agent_id"].as_string(); !agent.empty()) out += " agent=" + agent;
+		if (const std::string& why = request["decision_reason_type"].as_string(); !why.empty()) out += " reason=" + why;
+	} else if (type == "control_response") {
+		const Json& response = line["response"];
+		out += " " + response["subtype"].as_string() + " request=" + response["request_id"].as_string();
+		if (const std::string& behavior = response["response"]["behavior"].as_string(); !behavior.empty()) out += " behavior=" + behavior;
+		for (const char* list : { "pending_permission_requests", "pending_elicitation_requests" }) {
+			if (const size_t n = response[list].items().size(); n > 0) out += std::format(" {}={}", list, n);
+		}
+	} else {
+		out += " request=" + line["request_id"].as_string(); // control_cancel_request
+	}
+	return out;
 }
 
 std::string control_request_line(std::string_view request_id, Json request) {
