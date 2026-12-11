@@ -3,8 +3,8 @@
 // environment, a fallback command when that one is not installed), how it is installed and
 // logged into, its default model and how the editor's permission modes map onto its own.
 //
-//   built in     Claude Code (its own protocol), Codex (through the ACP adapter), Gemini CLI,
-//                OpenCode and Kiro (the Agent Client Protocol)
+//   built in     Claude Code (its own protocol), Codex (through the ACP adapter), Antigravity
+//                (Google's `agy acp`), OpenCode, Kiro and the legacy Gemini CLI (the Agent Client Protocol)
 //   configured   [ai.engines.<id>] in editor.toml: changes a built-in one (command, args, env,
 //                model, client_fs) or adds an ACP agent of the user's
 //
@@ -51,6 +51,17 @@ struct EngineProfile {
 	std::vector<std::string> credential_files;
 	std::vector<std::string> credential_env;
 	std::string docs;       // where its integration is described
+	// an engine kept for those who still have it ("legacy — use Antigravity"): listed only when installed
+	// (or configured), its note shown next to it; "" a current one
+	std::string legacy;
+	// run after a throwaway session (the model pickers' probe) to delete the conversation the agent kept
+	// for it ("{session}" its id); {} nothing to delete
+	std::vector<std::string> forget_session;
+	// how a session runs as one of the engine's own agents (a bot's native persona, team/persona.hpp):
+	// arguments added to its command line ("{agent}" its name: Antigravity's {"--agent", "{agent}"}), or
+	// the agent as the session's ACP mode (OpenCode's and Kiro's agents are their modes)
+	std::vector<std::string> agent_args;
+	bool agent_as_mode = false;
 	bool builtin = false;   // one of the editor's own profiles
 	bool configured = false; // [ai.engines.<id>] changes / adds it
 };
@@ -62,7 +73,7 @@ struct EngineOverride {
 	bool has_args = false, has_env = false, has_client_fs = false, client_fs = false;
 };
 
-// Claude Code, Codex, Gemini CLI, OpenCode, Kiro
+// Claude Code, Codex, Antigravity, OpenCode, Kiro, Gemini CLI (legacy)
 std::vector<EngineProfile> builtin_profiles();
 // the built-in profiles with the configured changes, then the user's own agents (an override
 // without a command and of no built-in id is left out: nothing to run)
@@ -79,6 +90,10 @@ std::string editor_mode(const EngineProfile& p, std::string_view agent_mode);
 // the command line a session runs: command + args, else the fallback, else {} (nothing found).
 // `which`: a program's full path on the PATH ("" not found)
 std::vector<std::string> launch_argv(const EngineProfile& p, const std::function<std::string(const std::string&)>& which);
+
+// a session as the engine's own agent `agent`: its arguments added to `argv` (after the command's
+// own), or `mode` set to it; false: the engine cannot run one of its agents
+bool apply_native_agent(const EngineProfile& p, const std::string& agent, std::vector<std::string>& argv, std::string& mode);
 
 // ---- what is found on this machine ----
 struct Detection {

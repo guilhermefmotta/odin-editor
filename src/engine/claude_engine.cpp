@@ -102,7 +102,33 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 			if (const auto a = alive.lock(); a && *a) impl->drain();
 		});
 	};
-	std::vector<std::string> argv = claude::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file, params.agent);
+	std::vector<std::string> argv = claude::agent_argv(params.resume_id, params.model, params.permission_mode, params.agents_file,
+		params.native_agent.empty() ? params.agent : params.native_agent); // a bot run as another Claude Code agent (its persona)
+	if (!params.system_prompt.empty()) {
+		argv.push_back("--append-system-prompt");
+		argv.push_back(params.system_prompt);
+	}
+	std::vector<std::string> disallowed = params.disallowed_tools;
+	if (!params.mcp_config.empty()) {
+		argv.push_back("--mcp-config");
+		argv.push_back(params.mcp_config);
+	} else if (!params.extra_env.empty() && !is_remote_cwd(params.cwd)) {
+		// the editor's plugin is installed but its MCP server is another copy of the program or an
+		// older version (its tool list is not this editor's): this editor's own server, as "odin",
+		// and the plugin's tools hidden (the same tools twice, the older ones answering wrong)
+		const panels::IntegrationState state = panels::load_integration_state();
+		if (state.installed && !panels::integration_serves(state, files::executable_path())) {
+			argv.push_back("--mcp-config");
+			argv.push_back(panels::mcp_json(files::executable_path(), "odin", {}));
+			disallowed.push_back(panels::kPluginToolsPrefix);
+		}
+	}
+	if (!disallowed.empty()) {
+		std::string list;
+		for (const std::string& t : disallowed) list += (list.empty() ? "" : ",") + t;
+		argv.push_back("--disallowedTools");
+		argv.push_back(list);
+	}
 	// on a remote (docs/remote.md, phase 2): the editor's MCP server is the remote server's own
 	// `--mcp` (its calls come back over the connection), the team file goes inline (it is this
 	// computer's), the process runs there through the routing of Process::spawn

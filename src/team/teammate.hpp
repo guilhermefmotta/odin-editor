@@ -35,6 +35,9 @@ struct Teammate {
 	// "codex", "gemini"... (frontmatter `engine:`, an editor key). A teammate Claude Code delegates
 	// to inside a session (the Agent tool) still runs in that session's engine.
 	std::string engine;
+	// who it is on an engine other than Claude Code (team/persona.hpp): "" auto (the engine's own agent of
+	// its name, else its definition carried), "carry", "native:<the engine's agent>" (frontmatter `persona:`)
+	std::string persona;
 	std::string mascot = "maestro"; // ui/icons/mascots/<mascot>.svg
 	std::string color = "#a78bfa";  // its body color (any "#rrggbb")
 	Tone tone = Tone::Animated;

@@ -64,19 +64,22 @@ std::vector<EngineProfile> builtin_profiles() {
 		out.push_back(std::move(p));
 	}
 	{
+		// Google's agent (it replaced the Gemini CLI for individual accounts): `agy acp` speaks ACP and
+		// lists its models (gemini-4-…-low/-high) on session/new; each session/new is a saved
+		// conversation of its own, so the model probe deletes the one it made
 		EngineProfile p;
-		p.id = "gemini";
-		p.name = "Gemini CLI";
-		p.short_name = "Gemini";
-		p.command = "gemini";
-		p.args = { "--acp" };
-		p.modes = { { "manual", "default" }, { "plan", "plan" }, { "acceptEdits", "auto_edit|autoEdit" }, { "auto", "auto_edit|autoEdit" },
-			{ "bypassPermissions", "yolo" } };
-		p.install = "npm install -g @google/gemini-cli";
-		p.login = "gemini  (sign in once in a terminal, or GEMINI_API_KEY)";
-		p.credential_files = { ".gemini/oauth_creds.json" };
-		p.credential_env = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI" };
-		p.docs = "https://geminicli.com/docs/cli/acp-mode/";
+		p.id = "agy";
+		p.name = "Antigravity";
+		p.command = "agy";
+		p.args = { "acp" };
+		p.modes = { { "manual", "default" }, { "plan", "plan" }, { "acceptEdits", "accept-edits" }, { "auto", "auto" }, { "bypassPermissions", "auto" } };
+		p.install = "https://antigravity.google (installs the agy CLI)";
+		p.login = "agy  (sign in once in a terminal)";
+		p.docs = "https://antigravity.google";
+		p.forget_session = { "agy", "conversations", "clean", "-y", "{session}" };
+		// its custom agents (.agents/agents/<name>.md, ~/.gemini/config/agents): `agy acp --agent <name>`
+		// (session/new lists no agents among its modes or config options)
+		p.agent_args = { "--agent", "{agent}" };
 		p.builtin = true;
 		out.push_back(std::move(p));
 	}
@@ -92,6 +95,7 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.login = "opencode auth login";
 		p.credential_files = { ".local/share/opencode/auth.json" };
 		p.docs = "https://opencode.ai/docs/acp";
+		p.agent_as_mode = true; // its agents are its ACP modes
 		p.builtin = true;
 		out.push_back(std::move(p));
 	}
@@ -102,9 +106,30 @@ std::vector<EngineProfile> builtin_profiles() {
 		p.command = "kiro-cli";
 		p.args = { "acp" };
 		p.kiro = true;
+		p.agent_as_mode = true; // its agents are its ACP modes
 		p.install = "curl -fsSL https://cli.kiro.dev/install | bash";
 		p.login = "kiro-cli login";
 		p.docs = "https://kiro.dev/docs/cli/";
+		p.builtin = true;
+		out.push_back(std::move(p));
+	}
+	{
+		// Google moved individual accounts to Antigravity: session/new answers "This client is no longer
+		// supported" for them. Kept for Cloud / Enterprise accounts (GOOGLE_CLOUD_PROJECT), listed when installed
+		EngineProfile p;
+		p.id = "gemini";
+		p.name = "Gemini CLI (legacy)";
+		p.legacy = "legacy \xE2\x80\x94 use Antigravity";
+		p.short_name = "Gemini";
+		p.command = "gemini";
+		p.args = { "--acp" };
+		p.modes = { { "manual", "default" }, { "plan", "plan" }, { "acceptEdits", "auto_edit|autoEdit" }, { "auto", "auto_edit|autoEdit" },
+			{ "bypassPermissions", "yolo" } };
+		p.install = "npm install -g @google/gemini-cli";
+		p.login = "gemini  (sign in once in a terminal, or GEMINI_API_KEY)";
+		p.credential_files = { ".gemini/oauth_creds.json" };
+		p.credential_env = { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI" };
+		p.docs = "https://geminicli.com/docs/cli/acp-mode/";
 		p.builtin = true;
 		out.push_back(std::move(p));
 	}
@@ -169,6 +194,19 @@ std::string editor_mode(const EngineProfile& p, std::string_view agent) {
 		}
 	}
 	return {};
+}
+
+bool apply_native_agent(const EngineProfile& p, const std::string& agent, std::vector<std::string>& argv, std::string& mode) {
+	if (agent.empty()) return false;
+	if (!p.agent_args.empty()) {
+		for (const std::string& a : p.agent_args) argv.push_back(a == "{agent}" ? agent : a);
+		return true;
+	}
+	if (p.agent_as_mode) {
+		mode = agent;
+		return true;
+	}
+	return false;
 }
 
 std::vector<std::string> launch_argv(const EngineProfile& p, const std::function<std::string(const std::string&)>& which) {

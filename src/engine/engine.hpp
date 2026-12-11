@@ -124,7 +124,16 @@ struct StartParams {
 	fs::path cwd;
 	std::string resume_id, model, permission_mode;
 	std::string agents_file, agent; // the team the session can delegate to, the agent it runs as
+	// the engine's own agent the session runs as (a bot's native persona, team/persona.hpp): Claude Code's
+	// --agent instead of `agent`; an ACP engine's profile says how (agy --agent, the ACP mode)
+	std::string native_agent;
 	std::vector<std::string> extra_env; // NAME=value (the editor's MCP endpoint, the session key)
+	// added to the engine's own system prompt (Claude Code: --append-system-prompt; the Odin Assistant)
+	std::string system_prompt;
+	// MCP servers given to this session only ({"mcpServers": {...}}; Claude Code: --mcp-config)
+	std::string mcp_config;
+	// tools the session must not have (Claude Code: --disallowedTools; "mcp__server" = all of a server's)
+	std::vector<std::string> disallowed_tools;
 };
 
 class EngineSession {
