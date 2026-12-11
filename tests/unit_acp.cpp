@@ -10,6 +10,7 @@
 #include "engine/kiro_model.hpp"
 
 #include <cstdio>
+#include <format>
 #include <fstream>
 #include <map>
 #include <string>

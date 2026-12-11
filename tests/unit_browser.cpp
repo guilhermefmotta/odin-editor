@@ -20,6 +20,8 @@
 #include "remote/net.hpp"
 #include "workspace/file_index.hpp"
 
+#include <cmath>
+#include <format>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
