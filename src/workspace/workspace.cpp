@@ -22,12 +22,18 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <iterator>
 #include <optional>
 
 namespace ed {
 
 
 bool Workspace::skipped_dir(std::string_view name) { return file_index::skipped_dir(name); }
+
+namespace {
+// a Claude project's entries: absolute paths ("/abs/x", "C:/x"), outside the search scope's rules
+bool is_absolute_shown(std::string_view p) { return (!p.empty() && p[0] == '/') || (p.size() > 1 && p[1] == ':'); }
+} // namespace
 
 bool Workspace::remote() const { return !roots_.empty() && remote::is_remote_path(roots_.primary()); }
 
@@ -90,7 +96,8 @@ void Workspace::reindex() {
 	// screen replaces it at its end (no tree emptying and refilling under the user)
 	const bool try_cache = entries_.empty();
 	auto alive = generation_alive_;
-	run_async([this, alive, generation, scan_roots = std::move(scan_roots), max, cache, try_cache] {
+	scope_scans_ = 0; // a subtree being read is part of this scan
+	run_async([this, alive, generation, scan_roots = std::move(scan_roots), max, cache, try_cache, scope = scope_] {
 		auto current = [&] { return alive->load() == generation; };
 		bool from_cache = false;
 		const bool stream = try_cache; // else: replaced at the end
@@ -109,7 +116,9 @@ void Workspace::reindex() {
 		// the whole result, for the cache and (cache shown) the final swap
 		auto all = std::make_shared<std::vector<IndexEntry>>();
 		all->reserve(std::min<size_t>(max, 1u << 16));
-		file_index::scan(scan_roots, max, &Workspace::skipped_dir, [&](std::vector<IndexEntry>&& batch) {
+		// the folders out of the search scope: their row, nothing inside read
+		const auto out_of_scope = [&scope](std::string_view shown) { return scope.active() && !is_absolute_shown(shown) && !scope.walk(shown); };
+		file_index::scan(scan_roots, max, &Workspace::skipped_dir, out_of_scope, [&](std::vector<IndexEntry>&& batch) {
 			if (!current()) return false; // a newer scan replaced this one
 			all->insert(all->end(), batch.begin(), batch.end());
 			// a cached index stays on screen until the scan is over; else the tree fills in batch by batch
@@ -292,6 +301,7 @@ void Workspace::append_files(size_t first) {
 	for (size_t i = first; i < entries_.size(); ++i) {
 		const IndexEntry& e = entries_[i];
 		if (e.is_dir) continue;
+		if (!in_search_scope(e)) continue;
 		if (scoped ? in_place_scope(e) : (e.root >= 0 ? folders : claude)) files_.push_back(&e);
 	}
 }
@@ -302,6 +312,132 @@ void Workspace::set_place_scope(const fs::path& folder) {
 	place_scope_ = folder;
 	place_scope_key_ = std::move(key);
 	rebuild_files(); // a filter of the index: no rescan
+}
+
+// ---------------------------------------------------------------------------
+//  The search scope (workspace/search_scope)
+// ---------------------------------------------------------------------------
+
+void Workspace::load_scope() {
+	const std::string key = roots_.empty() ? std::string() : files::generic(this->key());
+	if (key == scope_key_) return;
+	scope_key_ = key;
+	scope_ = key.empty() ? scope::SearchScope{} : scope::load(scope::file_for(files::config_dir(), key));
+	for (auto& listener : scope_listeners_) listener();
+}
+
+std::vector<std::string> Workspace::index_folders() const {
+	std::vector<std::string> out;
+	if (roots_.multi()) {
+		for (const WorkspaceRoot& r : roots_.list()) out.push_back(r.name);
+	}
+	for (const IndexEntry& e : entries_) {
+		if (e.is_dir && e.root >= 0) out.push_back(e.path);
+	}
+	std::sort(out.begin(), out.end());
+	out.erase(std::unique(out.begin(), out.end()), out.end());
+	return out;
+}
+
+std::vector<std::string> Workspace::top_folders() const {
+	std::vector<std::string> out;
+	if (roots_.multi()) {
+		for (const WorkspaceRoot& r : roots_.list()) out.push_back(r.name);
+		return out;
+	}
+	for (const IndexEntry& e : entries_) {
+		if (e.is_dir && e.root >= 0 && e.depth == 0) out.push_back(e.path);
+	}
+	return out;
+}
+
+void Workspace::set_search_scope(scope::SearchScope next) {
+	if (next == scope_) return;
+	const scope::SearchScope before = std::move(scope_);
+	scope_ = std::move(next);
+	if (!roots_.empty()) scope::save(scope::file_for(files::config_dir(), files::generic(key())), scope_);
+	if (roots_.empty() || remote()) {
+		// a remote's index is its server's (it walks everything): the scope filters what is searched
+		rebuild_files();
+	} else if (indexing_ || scope_scans_ > 0) {
+		reindex(); // a scan in progress read with the old scope: read again with the new one
+	} else {
+		// what went out: dropped from the index (a folder walked before and not now: what is
+		// inside it; walking is monotone upward, so an entry stays when its folder is walked)
+		const auto walked = [&](const IndexEntry& e) {
+			if (e.root < 0) return true;
+			const size_t slash = e.path.rfind('/');
+			return scope_.walk(slash == std::string::npos ? std::string_view() : std::string_view(e.path).substr(0, slash));
+		};
+		std::vector<std::string> back_in;
+		const bool any_out = std::any_of(entries_.begin(), entries_.end(), [&](const IndexEntry& e) { return !walked(e); });
+		if (any_out) {
+			std::vector<IndexEntry> kept;
+			kept.reserve(std::max(entries_.size(), max_entries()));
+			for (IndexEntry& e : entries_) {
+				if (walked(e)) kept.push_back(std::move(e));
+			}
+			entries_ = std::move(kept);
+			++index_revision_;
+		}
+		// what came back: the folders walked now that were not (their content was never read)
+		for (const IndexEntry& e : entries_) {
+			if (e.is_dir && e.root >= 0 && !skipped_dir(e.path.substr(e.path.rfind('/') + 1)) && scope_.walk(e.path) && !before.walk(e.path))
+				back_in.push_back(e.path);
+		}
+		// several roots: a root that came back
+		if (roots_.multi()) {
+			for (const WorkspaceRoot& r : roots_.list()) {
+				if (scope_.walk(r.name) && !before.walk(r.name)) back_in.push_back(r.name);
+			}
+		}
+		rebuild_files();
+		for (auto& listener : listeners_) listener();
+		if (!back_in.empty()) scan_subtrees(std::move(back_in));
+		else if (any_out) file_index::save(file_index::cache_file(key()), entries_);
+	}
+	for (auto& listener : scope_listeners_) listener();
+	app_.status("{}", scope_.active() ? scope_.chip_text() : std::string("Search scope: every folder"));
+}
+
+void Workspace::scan_subtrees(std::vector<std::string> folders) {
+	std::vector<file_index::ScanRoot> scan_roots;
+	for (const std::string& f : folders) {
+		int root = 0;
+		if (roots_.multi()) {
+			root = -1;
+			const std::string name = f.substr(0, f.find('/'));
+			for (size_t i = 0; i < roots_.size(); ++i) {
+				if (roots_.list()[i].name == name) root = static_cast<int>(i);
+			}
+		}
+		if (root < 0) continue;
+		// its children's depth: one more than its slashes (a root of several, "api": 1)
+		int depth = 1;
+		for (char c : f) depth += c == '/';
+		scan_roots.push_back({ absolute(f), f + "/", root, "", depth });
+	}
+	if (scan_roots.empty()) return;
+	++scope_scans_;
+	const int generation = generation_;
+	auto alive = generation_alive_;
+	const size_t room = max_entries() > entries_.size() ? max_entries() - entries_.size() : 0;
+	run_async([this, alive, generation, scan_roots = std::move(scan_roots), room, scope = scope_] {
+		const auto out_of_scope = [&scope](std::string_view shown) { return scope.active() && !is_absolute_shown(shown) && !scope.walk(shown); };
+		auto all = std::make_shared<std::vector<IndexEntry>>();
+		file_index::scan(scan_roots, room, &Workspace::skipped_dir, out_of_scope, [&](std::vector<IndexEntry>&& batch) {
+			if (alive->load() != generation) return false;
+			all->insert(all->end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
+			return true;
+		});
+		post_ui([this, alive, generation, all] {
+			if (alive->load() != generation || scope_scans_ == 0) return; // a full scan took over
+			--scope_scans_;
+			apply_index(std::move(*all), false, false);
+			if (scope_scans_ == 0) file_index::save(file_index::cache_file(key()), entries_);
+			app_.status("{} · {} files searched", scope_.active() ? scope_.chip_text() : std::string("Search scope: every folder"), files_.size());
+		});
+	});
 }
 
 void Workspace::set_searched(Scope scope, bool included) {
@@ -512,6 +648,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 		app_.docs().apply_options();
 		app_.keymap().set_mode(app_.config().keymap);
 	}
+	load_scope(); // this workspace's search scope (before the scan: it skips what is out)
 	++generation_; // a scan of the old roots is dropped
 	generation_alive_->store(generation_);
 	entries_.clear();

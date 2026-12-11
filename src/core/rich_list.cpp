@@ -1,5 +1,6 @@
 #include "core/rich_list.hpp"
 #include "core/avatar.hpp"
+#include "core/layout_check.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -48,6 +49,14 @@ float measure(Rid font, float size, const std::string& text) {
 	float w = 0.0f, h = 0.0f;
 	Rfont_measure_text(font, size, text.c_str(), &w, &h);
 	return w;
+}
+
+// the height of a line of text in that font: ascent + descent + gap, at any scale (Segoe UI's lines
+// are taller than San Francisco's: a height guessed from the size alone runs one row into the next)
+float text_height(Rid font, float size) {
+	float w = 0.0f, h = 0.0f;
+	Rfont_measure_text(font, size, "Ag", &w, &h);
+	return h > 0.0f ? h : size * 1.25f;
 }
 
 // the text cut (at a code point) with "…" to fit `width`
@@ -157,6 +166,12 @@ float RichList::font_size() const {
 	return s > 0.0f ? s : 13.0f;
 }
 
+float RichList::line_height() const {
+	const float fs = font_size();
+	// the design's 1.45 × the size, never less than the font's own line and a little air
+	return std::max(std::round(fs * 1.45f), std::ceil(text_height(font_, fs)) + 2.0f);
+}
+
 void RichList::set_cards(bool on) {
 	if (cards_ == on) return;
 	cards_ = on;
@@ -174,7 +189,7 @@ void RichList::set_grouped(bool on) {
 void RichList::layout() {
 	const float fs = font_size();
 	laid_font_ = fs;
-	const float line = std::round(fs * 1.45f);
+	const float line = line_height();
 	tops_.assign(rows_.size() + 1, 0.0f);
 	float y = 0.0f;
 	for (size_t i = 0; i < rows_.size(); ++i) {
@@ -359,8 +374,7 @@ void RichList::paint(Rid, RPainter* painter, float width, float height, void* us
 
 void RichList::paint_grouped_row(RPainter* painter, size_t index, float y, float width) {
 	const Row& row = rows_[index];
-	const float fs = font_size();
-	const float line = std::round(fs * 1.45f);
+	const float line = line_height();
 	const float px = 4.0f, pw = width - 14.0f; // the plate
 	const float h = tops_[index + 1] - tops_[index];
 	if (row.header) {
@@ -425,8 +439,7 @@ void RichList::paint_row(RPainter* painter, size_t index, float y, float width) 
 			}
 			Rdraw_rect_outline(painter, cx, y, cw, h, 10.0f, 1.0f, border.r, border.g, border.b, 1.0f);
 		}
-		const float fs = font_size();
-		const float line = std::round(fs * 1.45f);
+		const float line = line_height();
 		const float x0 = 16.0f + row.indent, x1 = width - 22.0f;
 		if (row.line2.empty()) {
 			paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 7.0f, line);
@@ -448,8 +461,7 @@ void RichList::paint_row(RPainter* painter, size_t index, float y, float width) 
 		const Rgba s = theme(R_COLOR_ROW_HOVERED);
 		Rdraw_rect(painter, 2.0f, y + 1.0f, width - 8.0f, h - 2.0f, 5.0f, s.r, s.g, s.b, std::max(0.25f, s.a));
 	}
-	const float fs = font_size();
-	const float line = std::round(fs * 1.45f);
+	const float line = line_height();
 	const float x0 = 10.0f + row.indent, x1 = width - 12.0f;
 	if (row.line2.empty()) {
 		paint_line(painter, static_cast<int>(index), row.line1, x0, x1, y + 4.0f, line);
@@ -480,6 +492,7 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		float w = s.width;
 		if ((s.image != R_INVALID_ID || s.image_space) && w <= 0.0f) w = std::round(line_h * s.image_lines) - 2.0f;
 		else if (s.icon != Icon::None && w <= 0.0f) w = size + 2.0f;
+		else if (s.toggle && w <= 0.0f) w = 30.0f;
 		else if (w <= 0.0f && !s.fill) {
 			// key caps in the interface's font: its ⌘⇧⌥⌃ are drawn as the labels draw them
 			const Rid f = s.keycap && Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : font_;
@@ -519,7 +532,8 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 		Rgba c = tone_color(s.tone);
 		if (s.has_rgb) c = Rgba{ static_cast<float>((s.rgb >> 16) & 0xFF) / 255.0f, static_cast<float>((s.rgb >> 8) & 0xFF) / 255.0f,
 						   static_cast<float>(s.rgb & 0xFF) / 255.0f, 1.0f };
-		const float th = size * 1.25f;
+		const float th = text_height(s.keycap && Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : font_, size);
+		if (layout_check::enabled() && !s.text.empty()) layout_check::text_fits("rich_list", font_, size, line_h);
 		if (s.image_space) continue;
 		if (s.image != R_INVALID_ID) {
 			const float side = std::min(w, std::round(line_h * s.image_lines) - 2.0f);
@@ -543,6 +557,30 @@ void RichList::paint_line(RPainter* painter, int row, const std::vector<Seg>& se
 			}
 			draw_icon(painter, s.icon, cx, cy, r, hot);
 			if (!s.action.empty() || !s.tip.empty()) hits_.push_back({ row, x - 2.0f, y, x + w + 2.0f, y + line_h, s.action, s.tip });
+			continue;
+		}
+		if (s.toggle) {
+			// a switch: the track (the accent when on, the control's color with a hairline when off), its knob
+			const float tw = 28.0f, th2 = 16.0f;
+			const float tx = x + (w - tw) * 0.5f, tyy = y + (line_h - th2) * 0.5f;
+			const bool hot = !s.action.empty() && hover_action_row_ == row && hover_action_ == s.action;
+			if (s.on) {
+				const Rgba track = theme(R_COLOR_SWITCH);
+				Rdraw_rect(painter, tx, tyy, tw, th2, th2 * 0.5f, track.r, track.g, track.b, 1.0f);
+			} else {
+				// off: a faint fill of the text's color (light and dark themes alike), the knob stands out
+				const Rgba ink = tone_color(Tone::Text);
+				Rdraw_rect(painter, tx, tyy, tw, th2, th2 * 0.5f, ink.r, ink.g, ink.b, hot ? 0.26f : 0.18f);
+			}
+			const float k = th2 - 4.0f;
+			const float kx = s.on ? tx + tw - 2.0f - k : tx + 2.0f;
+			Rdraw_circle(painter, kx + k * 0.5f, tyy + th2 * 0.5f + 0.5f, k * 0.5f + 0.5f, 0.0f, 0.0f, 0.0f, 0.12f);
+			Rdraw_circle(painter, kx + k * 0.5f, tyy + th2 * 0.5f, k * 0.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+			if (focused) {
+				const Rgba a = theme(R_COLOR_ACCENT);
+				Rdraw_rect_outline(painter, tx - 2.0f, tyy - 2.0f, tw + 4.0f, th2 + 4.0f, th2 * 0.5f + 2.0f, 1.5f, a.r, a.g, a.b, 1.0f);
+			}
+			if (!s.action.empty() || !s.tip.empty()) hits_.push_back({ row, tx - 2.0f, y, tx + tw + 2.0f, y + line_h, s.action, s.tip });
 			continue;
 		}
 		if (s.avatar) {
@@ -640,7 +678,7 @@ int RichList::event(Rid widget, const REvent* e, void* user_data) {
 	};
 	switch (e->type) {
 	case R_EVENT_MOUSE_WHEEL:
-		self->scroll_ += -e->wheel_y * (e->wheel_precise ? 48.0f : 3.0f * std::round(self->font_size() * 1.45f + 8.0f));
+		self->scroll_ += -e->wheel_y * (e->wheel_precise ? 48.0f : 3.0f * (self->line_height() + 8.0f));
 		self->clamp_scroll();
 		Rwidget_invalidate(widget);
 		return R_TRUE;
@@ -726,7 +764,7 @@ int RichList::event(Rid widget, const REvent* e, void* user_data) {
 	case R_EVENT_KEY_DOWN: {
 		if (self->on_key && self->on_key(*e)) return R_TRUE;
 		if (count == 0) return R_FALSE;
-		const int page = std::max(1, static_cast<int>(self->view_height_ / (self->font_size() * 1.45f + 8.0f)) - 1);
+		const int page = std::max(1, static_cast<int>(self->view_height_ / (self->line_height() + 8.0f)) - 1);
 		switch (e->key) {
 		case R_KEY_UP: self->select(self->selected_ < 0 ? 0 : std::max(0, self->selected_ - 1), true); return R_TRUE;
 		case R_KEY_DOWN: self->select(std::min(count - 1, self->selected_ + 1), true); return R_TRUE;

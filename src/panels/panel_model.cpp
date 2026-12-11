@@ -154,9 +154,32 @@ ActionOutcome classify_action(bool started, int exit_code, const std::string& ou
 	return outcome;
 }
 
-PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions) {
+long long parse_utc(std::string_view t) {
+	// YYYY-MM-DDTHH:MM:SSZ
+	if (t.size() != 20 || t[4] != '-' || t[7] != '-' || t[10] != 'T' || t[13] != ':' || t[16] != ':' || t[19] != 'Z') return -1;
+	auto num = [&](size_t at, size_t n) {
+		long long v = 0;
+		for (size_t i = at; i < at + n; ++i) {
+			if (t[i] < '0' || t[i] > '9') return -1LL;
+			v = v * 10 + (t[i] - '0');
+		}
+		return v;
+	};
+	const long long y = num(0, 4), mo = num(5, 2), d = num(8, 2), h = num(11, 2), mi = num(14, 2), se = num(17, 2);
+	if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > 31 || h < 0 || h > 23 || mi < 0 || mi > 59 || se < 0 || se > 60) return -1;
+	// days from the civil date (Howard Hinnant's algorithm)
+	const long long yy = y - (mo <= 2 ? 1 : 0);
+	const long long era = (yy >= 0 ? yy : yy - 399) / 400;
+	const long long yoe = yy - era * 400;
+	const long long doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	const long long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	const long long days = era * 146097 + doe - 719468;
+	return days * 86400 + h * 3600 + mi * 60 + se;
+}
+
+PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions, long long now, long long max_age) {
 	struct Session {
-		std::string id, cwd, last_event, time, message;
+		std::string id, cwd, last_event, time, message, engine;
 		size_t order = 0; // the line of its last event
 	};
 	std::map<std::string, Session> sessions;
@@ -177,26 +200,35 @@ PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions) {
 		s.last_event = string_of((*v)["event"]);
 		s.time = string_of((*v)["time"]);
 		if (const std::string m = string_of((*v)["message"]); !m.empty()) s.message = m;
+		if (const std::string e = string_of((*v)["engine"]); !e.empty()) s.engine = e;
 		s.order = line_no;
 	}
 	std::vector<const Session*> list;
-	for (const auto& [id, s] : sessions) list.push_back(&s);
+	for (const auto& [id, s] : sessions) {
+		// over: its last event is older than max_age
+		if (max_age > 0 && now > 0) {
+			const long long at = parse_utc(s.time);
+			if (at >= 0 && now - at > max_age) continue;
+		}
+		list.push_back(&s);
+	}
 	std::sort(list.begin(), list.end(), [](const Session* a, const Session* b) { return a->order > b->order; });
 	if (list.size() > max_sessions) list.resize(max_sessions);
 	PanelState panel;
 	panel.status = PanelState::Status::Ok;
 	panel.version = kSupportedVersion;
-	panel.title = "Claude";
+	panel.title = "Live Bots";
 	for (const Session* s : list) {
 		Item item;
 		item.id = s->id;
 		item.label = s->cwd.empty() ? s->id.substr(0, 8) : files::name_of(s->cwd);
 		item.subtitle = s->cwd;
 		item.updated_at = s->time;
+		item.badge = s->engine.empty() ? std::string("claude") : s->engine;
 		// Notification: Claude waits for an answer (a permission, an idle prompt); Stop: the turn ended
 		if (s->last_event == "Notification") {
 			item.state = ItemState::Attention;
-			item.message = s->message.empty() ? std::string("Claude is waiting for you") : s->message;
+			item.message = s->message.empty() ? std::string("Waiting for you") : s->message;
 			item.detail = "waiting for you";
 		} else if (s->last_event == "SubagentStop") {
 			item.state = ItemState::Running;

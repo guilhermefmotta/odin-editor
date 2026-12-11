@@ -11,10 +11,12 @@
 #include "panels/claude_integration.hpp"
 #include "remote/host.hpp"
 #include "workspace/explorer.hpp"
+#include "workspace/sidebar_layout.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <format>
 #include <string>
 
@@ -23,6 +25,8 @@ namespace ed {
 namespace {
 
 constexpr double kDebounce = 0.2;
+// LIVE AGENTS: a session whose last turn is older is over (not shown)
+constexpr long long kLiveMaxAge = 12 * 60 * 60;
 
 const char* state_class(panels::ItemState state) {
 	switch (state) {
@@ -58,10 +62,23 @@ void ExternalPanels::init() {
 	status_button_ = app_.widget("status.panels"); // its click runs panels.next_attention (the XML)
 	const Config& c = app_.config();
 	if (c.claude_integration_panel) {
-		PanelConfig claude;
-		claude.id = "claude";
-		claude.title = "Claude";
-		add_panel(std::move(claude), true);
+		PanelConfig live;
+		live.id = "claude"; // its command stays panels.toggle.claude
+		live.title = "Live Bots";
+		add_panel(std::move(live), true);
+		// the integration is offered in the panel only where Claude Code is installed
+		std::weak_ptr<bool> alive = alive_;
+		run_async([this, alive] {
+			const bool has_claude = !Process::which("claude").empty();
+			post_ui([this, alive, has_claude] {
+				const auto a = alive.lock();
+				if (!a || !*a || !has_claude) return;
+				claude_cli_ = true;
+				for (size_t i = 0; i < panels_.size(); ++i) {
+					if (panels_[i]->claude && panels_[i]->active) rebuild(i);
+				}
+			});
+		});
 	}
 	for (const PanelConfig& p : c.panels) {
 		if (p.id.empty() || p.id == "claude") continue;
@@ -89,6 +106,26 @@ void ExternalPanels::shutdown() {
 	}
 }
 
+std::string ExternalPanels::section_of(const Panel& p) { return p.claude ? std::string(sidebar::kLive) : sidebar::external_id(p.config.id); }
+
+void ExternalPanels::set_active(const std::string& section, bool active) {
+	for (size_t i = 0; i < panels_.size(); ++i) {
+		Panel& p = *panels_[i];
+		if (section_of(p) != section || p.active == active) continue;
+		p.active = active;
+		if (active) {
+			p.read_once = false; // drawn again from what is read now
+			watch(i);
+			schedule_read(i);
+		} else {
+			p.watcher.stop();
+			p.debounce.cancel();
+			++p.generation; // a read under way is dropped
+		}
+		update_counts();
+	}
+}
+
 std::string ExternalPanels::source_of(const Panel& p) const {
 	return p.claude ? files::generic(panels::events_log()) : p.config.source;
 }
@@ -106,13 +143,18 @@ void ExternalPanels::add_panel(PanelConfig config, bool claude) {
 	std::string title = panel->config.title;
 	std::transform(title.begin(), title.end(), title.begin(), [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
 	const std::string toggle = "panels.toggle." + panel->config.id;
-	app_.explorer().add_section("panel." + panel->config.id, title, panel->content, toggle);
-	const std::string id = panel->config.id;
-	app_.commands().add(toggle, std::format("Panels: Toggle {}", panel->config.title), panel->config.shortcut, [this, id] {
+	const std::string section = section_of(*panel);
+	app_.explorer().add_section(section, title, panel->content, toggle);
+	app_.commands().add(toggle, std::format("Panels: Toggle {}", panel->config.title), panel->config.shortcut, [this, section] {
 		Explorer& ex = app_.explorer();
-		ex.set_section_collapsed("panel." + id, !ex.section_collapsed("panel." + id));
+		if (!ex.panel_shown(section)) ex.set_panel_hidden(section, false); // hidden: shown (open) again
+		else ex.set_section_collapsed(section, !ex.section_collapsed(section));
 	});
+	// hidden by the user (Settings › Sidebar): neither watched nor read until it shows
+	panel->active = app_.explorer().panel_shown(section);
+	const bool active = panel->active;
 	panels_.push_back(std::move(panel));
+	if (!active) return;
 	watch(index);
 	schedule_read(index);
 }
@@ -141,6 +183,7 @@ void ExternalPanels::schedule_read(size_t index) {
 
 void ExternalPanels::refresh_all() {
 	for (size_t i = 0; i < panels_.size(); ++i) {
+		if (!panels_[i]->active) continue;
 		// a folder created after the start can be watched now
 		if (!panels_[i]->watcher.watching()) watch(i);
 		read(i);
@@ -149,6 +192,7 @@ void ExternalPanels::refresh_all() {
 
 void ExternalPanels::read(size_t index) {
 	Panel& p = *panels_[index];
+	if (!p.active) return;
 	const std::string source = source_of(p);
 	const int generation = ++p.generation;
 	std::weak_ptr<bool> alive = alive_;
@@ -174,7 +218,9 @@ void ExternalPanels::apply(size_t index, std::string text) {
 		p.state = {};
 		p.state.status = panels::PanelState::Status::Missing;
 	} else if (p.claude) {
-		p.state = panels::claude_events_panel(p.text);
+		p.state = panels::claude_events_panel(p.text, 50, static_cast<long long>(std::time(nullptr)), kLiveMaxAge);
+		// the sessions of this workspace are in AI SESSIONS already (with their state): not twice
+		std::erase_if(p.state.items, [this](const panels::Item& item) { return app_.claude().find_record(item.id) != nullptr; });
 	} else {
 		p.state = panels::parse_panel(p.text);
 	}
@@ -192,7 +238,7 @@ void ExternalPanels::apply(size_t index, std::string text) {
 
 int ExternalPanels::attention_total() const {
 	int total = 0;
-	for (const auto& p : panels_) total += p->state.attention();
+	for (const auto& p : panels_) total += p->active ? p->state.attention() : 0;
 	return total;
 }
 
@@ -200,7 +246,7 @@ void ExternalPanels::update_counts() {
 	for (const auto& p : panels_) {
 		const int n = p->state.attention();
 		const size_t items = p->state.items.size();
-		app_.explorer().set_section_count("panel." + p->config.id,
+		app_.explorer().set_section_count(section_of(*p),
 			n > 0 ? std::format("\xE2\x97\x86 {}", n) : items > 0 ? std::to_string(items) : std::string());
 	}
 	const int total = attention_total();
@@ -228,11 +274,12 @@ void ExternalPanels::rebuild(size_t index) {
 		Rwidget_add_child(p.list, l);
 	};
 	const panels::PanelState& st = p.state;
-	// the Claude panel stays out of the way while it has nothing (its header in the strip), and
+	// LIVE AGENTS stays out of the way while it has nothing (its header in the strip), and
 	// opens by itself with the first activity (unless the user opened / closed it meanwhile)
-	if (p.claude && panels::load_integration_state().installed) {
+	const bool integrated = p.claude && panels::load_integration_state().installed;
+	if (integrated) {
 		Explorer& ex = app_.explorer();
-		const std::string section = "panel." + p.config.id;
+		const std::string section = section_of(p);
 		const bool empty = st.status == panels::PanelState::Status::Missing || st.items.empty();
 		if (empty && !p.auto_collapsed && !ex.section_collapsed(section)) {
 			p.auto_collapsed = true;
@@ -242,19 +289,24 @@ void ExternalPanels::rebuild(size_t index) {
 			if (ex.section_collapsed(section)) ex.set_section_collapsed(section, false);
 		}
 	}
-	if (st.status == panels::PanelState::Status::Missing) {
-		if (p.claude) {
-			const panels::IntegrationState is = panels::load_integration_state();
-			note(is.installed ? "No activity yet \xE2\x80\x94 sessions show up here when they finish or need you." : "The Claude Code integration is not installed.", "muted");
-			if (!is.installed) {
-				const Rid b = make(R"(<Button Style="Flat" Slot.HAlign="Left" Slot.Padding="6,0"/>)");
-				Rbutton_set_text(b, "Install integration");
-				Rwidget_add_child(p.list, b);
-				bind(b, kInstall, {}, 0);
-			}
-		} else {
-			note(std::format("No state ({} not found)", p.config.source.empty() ? std::string("no source") : files::name_of(p.config.source)), "muted");
+	// LIVE AGENTS: the Claude Code integration, one small row only while it matters (Claude Code
+	// is installed, its sessions in a terminal would not show without it)
+	if (p.claude && !integrated && claude_cli_) {
+		const Rid row = make(R"(<HBox Spacing="4" Slot.Padding="8,2,4,2">
+				<Label Name="t" Class="dim" FontSize="11" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">Claude Code integration not installed</Label>
+				<Button Name="b" Style="Flat" Slot.VAlign="Center" Tooltip="The editor's plugin for Claude Code: its sessions in a terminal show here, and Claude gets the editor's tools">Install</Button>
+			</HBox>)");
+		if (row != R_INVALID_ID) {
+			Rwidget_add_child(p.list, row);
+			bind(Rwidget_find(row, "b"), kInstall, {}, 0);
 		}
+	}
+	if (p.claude && (st.status == panels::PanelState::Status::Missing || (st.status == panels::PanelState::Status::Ok && st.items.empty()))) {
+		note("No bots at work outside this window \xE2\x80\x94 sessions in a terminal or another window (any engine) show up here when they finish or need you.", "muted");
+		return;
+	}
+	if (st.status == panels::PanelState::Status::Missing) {
+		note(std::format("No state ({} not found)", p.config.source.empty() ? std::string("no source") : files::name_of(p.config.source)), "muted");
 		return;
 	}
 	if (st.status == panels::PanelState::Status::Invalid) {
@@ -269,7 +321,10 @@ void ExternalPanels::rebuild(size_t index) {
 				<HBox Spacing="6">
 					<Label Name="g" Slot.VAlign="Top"/>
 					<VBox Slot.Fill="1" Spacing="1">
-						<Label Name="l" Wrap="true"/>
+						<HBox Spacing="6">
+							<Label Name="l" Wrap="true" Slot.Fill="1"/>
+							<Border Name="eb" Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed"><Label Name="e" Class="t-cyan" FontSize="9"/></Border>
+						</HBox>
 						<Label Name="s" Class="dim" FontSize="11" Wrap="true"/>
 					</VBox>
 					<Label Name="d" Class="dim" FontSize="11" Slot.VAlign="Top"/>
@@ -280,6 +335,12 @@ void ExternalPanels::rebuild(size_t index) {
 		set_text(glyph, state_glyph(item.state));
 		set_class(glyph, state_class(item.state), true);
 		set_text(Rwidget_find(row, "l"), item.label);
+		// the engine it runs on (LIVE AGENTS)
+		if (!item.badge.empty()) {
+			engine::Engine& eng = engine::Registry::get().engine(item.badge);
+			set_text(Rwidget_find(row, "e"), eng.id() == item.badge ? eng.name() : item.badge);
+			set_visible(Rwidget_find(row, "eb"), true);
+		}
 		set_text(Rwidget_find(row, "s"), item.subtitle);
 		set_visible(Rwidget_find(row, "s"), !item.subtitle.empty());
 		set_text(Rwidget_find(row, "d"), item.detail);
@@ -426,7 +487,7 @@ void ExternalPanels::show_output(const std::string& title, const std::string& te
 
 void ExternalPanels::run_action(size_t index, const panels::Item& item, const panels::ItemAction& action) {
 	Panel& p = *panels_[index];
-	// the Claude panel's own action: the session's tab
+	// LIVE AGENTS' own action: the session's tab
 	if (p.claude) {
 		if (action.id == "focus") app_.claude().focus_session(item.id, item.scope_paths.empty() ? fs::path() : fs::path(item.scope_paths.front()));
 		return;
@@ -462,7 +523,7 @@ void ExternalPanels::run_action(size_t index, const panels::Item& item, const pa
 			case panels::ActionOutcome::Kind::Conversation:
 				// "needs a conversation": the Claude session of that folder, with the text in its prompt
 				app_.claude().prompt_in(scope.empty() ? fs::path() : fs::path(scope), outcome.text);
-				app_.toast().show(Toast::Kind::Info, label + ": the prompt is ready in the Claude session");
+				app_.toast().show(Toast::Kind::Info, label + ": the prompt is ready in the AI session");
 				break;
 			case panels::ActionOutcome::Kind::Failed: {
 				const std::string full = std::format("{} (exit {})\n\n--- stdout ---\n{}\n--- stderr ---\n{}", label, r.started ? r.exit_code : -1, r.out, r.err);
@@ -479,10 +540,11 @@ void ExternalPanels::run_action(size_t index, const panels::Item& item, const pa
 void ExternalPanels::next_attention() {
 	for (size_t i = 0; i < panels_.size(); ++i) {
 		Panel& p = *panels_[i];
+		if (!p.active) continue; // hidden by the user
 		for (const auto& item : p.state.items) {
 			if (item.state != panels::ItemState::Attention || p.expanded.count(item.id)) continue;
 			p.expanded.insert(item.id);
-			app_.explorer().set_section_collapsed("panel." + p.config.id, false);
+			app_.explorer().set_section_collapsed(section_of(p), false);
 			rebuild(i);
 			app_.status("{}: {}", p.config.title, item.label);
 			return;
@@ -503,7 +565,7 @@ void ExternalPanels::install_integration() {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			integration_busy_ = false;
-			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed: Claude gets the editor's tools (review, status, questions), and sessions that end or wait for you show in the Claude panel.");
+			if (ok) app_.toast().show(Toast::Kind::Info, "Claude integration installed: Claude gets the editor's tools (review, status, questions), and its sessions in a terminal that end or wait for you show in Live Bots.");
 			else app_.toast().show(Toast::Kind::Error, "Claude integration: install failed", "View output", [this, log] { show_output("claude plugin install", log); });
 			refresh_all();
 			for (size_t i = 0; i < panels_.size(); ++i) {
@@ -589,7 +651,7 @@ void ExternalPanels::offer_remote_integration(const std::string& key) {
 			panels::save_integration_state(s, f);
 			const std::shared_ptr<remote::Host> h = remote::host_by_key(key);
 			app_.toast().show(Toast::Kind::Info,
-				std::format("Claude Code on {}: install the editor's plugin there too (its hooks and teammates, in that host's ~/.claude)?",
+				std::format("Claude Code on {}: install the editor's plugin there too (its hooks and bots, in that host's ~/.claude)?",
 					h ? h->target().label() : key),
 				"Install", [this, key] { install_remote_integration(key, false); }, 15.0);
 		});
@@ -657,7 +719,7 @@ void ExternalPanels::offer_integration() {
 			panels::IntegrationState s = panels::load_integration_state();
 			s.offered = true;
 			panels::save_integration_state(s);
-			app_.toast().show(Toast::Kind::Info, "Show Claude Code sessions that end or wait for you in a sidebar panel?", "Install",
+			app_.toast().show(Toast::Kind::Info, "Show the Claude Code sessions of your terminals that end or wait for you in the sidebar (Live Bots)?", "Install",
 				[this] { install_integration(); }, 15.0);
 		});
 	});

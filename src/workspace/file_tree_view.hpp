@@ -34,6 +34,9 @@ struct TreeRow {
 	int kind = 0;               // for the source (what the row is)
 	int tag = -1;               // for the source (an index of its own)
 	std::vector<TreeRow> children; // given at once (filter results): shown open
+	int check = -1;             // a checkbox before the icon: -1 none, 0 off, 1 on, 2 mixed (the search scope)
+	bool dim = false;           // drawn faded (a folder out of the search scope)
+	std::string pill;           // a gray pill at the right end ("excluded"); folders only (files have git's)
 };
 
 class TreeSource {
@@ -65,6 +68,14 @@ public:
 	static void restyle_all();
 	void collapse_all();
 	const TreeRow* selected() const;
+	// Several rows can be selected (Mod+click toggles one, Shift+click a range)
+	void set_multi_select(bool on);
+	// these rows (keys) selected, the first as the primary (tests, the explorer's reveal of several)
+	void select_keys(const std::vector<std::string>& keys);
+	// the selected rows, top to bottom (one: the selection)
+	std::vector<const TreeRow*> selection() const;
+	// every row's check / dim / tag again from `fix`, without asking the source (the scope changed)
+	void update_rows(const std::function<void(TreeRow&)>& fix);
 	// opens every folder of the chain of keys and selects the last one
 	void reveal(const std::vector<std::string>& keys);
 	// the open file's chain of keys (its folders, then itself): drawn in the accent, the file as
@@ -75,6 +86,8 @@ public:
 	std::function<void(const TreeRow&)> on_open;                       // a file activated
 	std::function<void()> on_select;                                    // the selection changed
 	std::function<void(const TreeRow* row, float x, float y)> on_context; // right click (row may be null)
+	std::function<void(const TreeRow& row)> on_check;                    // a row's checkbox clicked
+	std::function<bool(const REvent& event)> on_key;                     // a key on the tree, before it: true takes it
 
 private:
 	struct Node {
@@ -94,6 +107,7 @@ private:
 	static void on_activated(Rid tree, Rid item, void* user_data);
 	static void on_selected(Rid tree, Rid item, void* user_data);
 	static void on_context_cb(Rid tree, Rid item, float x, float y, void* user_data);
+	static void on_check_cb(Rid tree, Rid item, void* user_data);
 	static int on_event(Rid tree, const REvent* event, void* user_data);
 
 	EditorApp& app_;

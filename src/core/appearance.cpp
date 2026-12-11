@@ -64,6 +64,12 @@ Rid system_ui_font() {
 	tried = true;
 	// tests: EDITOR_UI_FONT=bundled leaves the system's font (the bundled Inter is used)
 	if (const char* forced = std::getenv("EDITOR_UI_FONT"); forced && std::strcmp(forced, "bundled") == 0) return font;
+	// tests: EDITOR_UI_FONT=<path>, another font as the interface's (one with Segoe UI's taller
+	// metrics, e.g. Arial Unicode, shows on macOS what Windows draws)
+	if (const char* forced = std::getenv("EDITOR_UI_FONT"); forced && *forced && std::filesystem::exists(forced)) {
+		font = Rfont_create_from_file(forced);
+		if (font != R_INVALID_ID) return font;
+	}
 	std::error_code error;
 	const char* const files[] = {
 #if defined(__APPLE__)

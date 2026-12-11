@@ -43,6 +43,8 @@ public:
 		bool image_space = false; // the room of such a picture, left empty (the line under it)
 		uint32_t rgb = 0;    // 0xRRGGBB: the text's own color (a teammate's) instead of its tone's; used when has_rgb
 		bool has_rgb = false;
+		bool toggle = false; // a switch (macOS' small one), on when `on`; its `action` toggles it
+		bool on = false;
 	};
 	struct Row {
 		std::string key; // the selection follows it across set_rows
@@ -77,6 +79,9 @@ public:
 	int first_visible() const;
 	int last_visible() const;
 	void set_empty_text(std::string text);
+	// a line's height: the font's own (ascent + descent) at the current scale and a little air, at
+	// least 1.45 × its size; a one-line row is that + 8
+	float line_height() const;
 	// more rows can come: on_more when the end comes into view (once until set_rows)
 	void set_more(bool more);
 	void focus();

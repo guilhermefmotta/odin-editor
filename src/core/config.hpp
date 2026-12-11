@@ -119,8 +119,11 @@ struct Config {
 	bool routines_background = true;
 	std::vector<LspServerConfig> lsp_servers;
 	std::vector<PanelConfig> panels;
-	// [claude] integration_panel: the "Claude" panel fed by the editor's Claude Code plugin
+	// [claude] integration_panel: the LIVE AGENTS panel fed by the editor's Claude Code plugin (and its own sessions)
 	bool claude_integration_panel = true;
+	// [sidebar] order / hidden: the sidebar's panels, in the user's order, and the ones hidden
+	// (workspace/sidebar_layout.hpp; Settings › Sidebar)
+	std::vector<std::string> sidebar_order, sidebar_hidden;
 
 	void load_file(const fs::path& path); // lays the file over the current values
 	static fs::path user_file();

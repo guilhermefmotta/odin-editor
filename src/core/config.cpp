@@ -110,6 +110,9 @@ void Config::load_file(const fs::path& path) {
 			// (auto_link_roots of an older version is ignored)
 			if (key == "show_in_explorer") claude_show_in_explorer = as_bool(value);
 			else if (key == "integration_panel") claude_integration_panel = as_bool(value);
+		} else if (section == "sidebar") {
+			if (key == "order") sidebar_order = array(raw);
+			else if (key == "hidden") sidebar_hidden = array(raw);
 		} else if (section == "review") {
 			if (key == "base_branches") {
 				std::vector<std::string> list = array(raw);
