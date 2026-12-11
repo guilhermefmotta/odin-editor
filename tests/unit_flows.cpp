@@ -1219,6 +1219,15 @@ steps:
 		const std::string list = Process::run({ "git", "-C", repo.string(), "worktree", "list" }, repo).out;
 		CHECK(std::count(list.begin(), list.end(), '\n') == 1);
 		std::error_code e2;
+#ifdef _WIN32
+		// Windows keeps the folder while the fake agent still runs in it: end them, then the
+		// leftover goes on the next try
+		for (auto& [k, p] : host.procs) {
+			(void)k;
+			if (p->process) p->process->terminate();
+		}
+		for (int i = 0; i < 50 && flow::retry_leftover_worktrees() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+#endif
 		CHECK(!fs::exists(host.worktrees / (id + "-change-claude"), e2));
 		// a choice that does not apply (the user changed the same line meanwhile): kept, with a note
 		git(repo, { "checkout", "-q", "--", "app.txt" });

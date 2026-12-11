@@ -5,6 +5,8 @@
 
 #include <chrono>
 #include <format>
+#include <mutex>
+#include <vector>
 #include <thread>
 
 namespace ed::flow {
@@ -128,20 +130,48 @@ bool apply_patch(const fs::path& cwd, const std::string& patch, std::string& err
 	return true;
 }
 
-bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir) {
-	if (!under(path, root_dir)) return false;
-	const ProcessResult top = git(cwd, { "rev-parse", "--show-toplevel" });
-	const fs::path repo = top.exit_code == 0 ? fs::path(trimmed(top.out)) : cwd;
-	const ProcessResult rm = git(repo, { "worktree", "remove", "--force", files::generic(path) });
+namespace {
+// folders git could not delete yet (Windows: a live agent still has its working directory there);
+// every later removal tries them again
+std::mutex g_leftovers_mutex;
+std::vector<fs::path> g_leftovers;
+
+bool delete_folder(const fs::path& path) {
 	std::error_code ec;
-	// On Windows a folder stays locked for a moment after the agent that ran in it exits (its working
-	// directory), so git can leave it behind: retry a few times before giving up.
-	for (int attempt = 0; attempt < 20 && fs::exists(path, ec); ++attempt) {
+	for (int attempt = 0; attempt < 5 && fs::exists(path, ec); ++attempt) {
 		if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		ec.clear();
 		fs::remove_all(path, ec);
 	}
-	(void)rm;
+	return !fs::exists(path, ec);
+}
+} // namespace
+
+size_t retry_leftover_worktrees() {
+	std::vector<fs::path> list;
+	{
+		std::lock_guard lock(g_leftovers_mutex);
+		list.swap(g_leftovers);
+	}
+	std::vector<fs::path> still;
+	for (const fs::path& p : list) {
+		if (!delete_folder(p)) still.push_back(p);
+	}
+	std::lock_guard lock(g_leftovers_mutex);
+	g_leftovers.insert(g_leftovers.end(), still.begin(), still.end());
+	return g_leftovers.size();
+}
+
+bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir) {
+	if (!under(path, root_dir)) return false;
+	retry_leftover_worktrees();
+	const ProcessResult top = git(cwd, { "rev-parse", "--show-toplevel" });
+	const fs::path repo = top.exit_code == 0 ? fs::path(trimmed(top.out)) : cwd;
+	git(repo, { "worktree", "remove", "--force", files::generic(path) });
+	if (!delete_folder(path)) {
+		std::lock_guard lock(g_leftovers_mutex);
+		g_leftovers.push_back(path);
+	}
 	git(repo, { "worktree", "prune" });
 	return true;
 }

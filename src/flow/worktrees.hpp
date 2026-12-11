@@ -27,6 +27,10 @@ bool diff_worktree(const fs::path& path, const std::string& base, std::string& p
 // `patch` applied to the repository `cwd` is in (checked first; nothing changes when it does not apply)
 bool apply_patch(const fs::path& cwd, const std::string& patch, std::string& error);
 // removes a worktree made here (under root_dir) and prunes it; false (and nothing done) for any other folder
+// Removal can leave a folder behind while an agent still runs in it (Windows locks a process's
+// working directory); it is kept and tried again by every later removal and by this call.
+// Returns how many folders are still left.
+size_t retry_leftover_worktrees();
 bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir);
 
 } // namespace ed::flow

@@ -30,6 +30,10 @@ foreach(how segv abort terminate)
 		list(APPEND expect "abort()") # the CRT's abort hook reports it, not a signal
 	elseif(how STREQUAL "abort")
 		list(APPEND expect "SIGABRT")
+	elseif(CMAKE_HOST_WIN32)
+		# MSVC keeps std::set_terminate per thread: an uncaught exception on another thread ends in
+		# abort(), which the report still records with its stack
+		list(APPEND expect "abort()")
 	else()
 		list(APPEND expect "std::terminate" "deliberate crash test (an uncaught exception)")
 	endif()
