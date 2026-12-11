@@ -66,11 +66,17 @@ void test_rules() {
 	CHECK(spec_matches("Bash", "mvn * verify", bash("mvn -q verify"), {}));
 	CHECK(spec_matches("WebFetch", "domain:example.com", Json::object({ { "url", "https://docs.example.com/x" } }), {}));
 	CHECK(!spec_matches("WebFetch", "domain:example.com", Json::object({ { "url", "https://example.org/" } }), {}));
-	const fs::path root = "/w/proj";
-	CHECK(spec_matches("Edit", "src/**", Json::object({ { "file_path", "/w/proj/src/a/b.go" } }), root));
-	CHECK(!spec_matches("Edit", "src/**", Json::object({ { "file_path", "/w/proj/docs/a.md" } }), root));
-	CHECK(spec_matches("Edit", "src/*.go", Json::object({ { "file_path", "/w/proj/src/main.go" } }), root));
-	CHECK(!spec_matches("Edit", "src/*.go", Json::object({ { "file_path", "/w/proj/src/x/main.go" } }), root));
+	// an absolute path of the platform: "/w/proj" has no drive on Windows, so it is not absolute there
+#ifdef _WIN32
+	const std::string w = "C:/w/proj";
+#else
+	const std::string w = "/w/proj";
+#endif
+	const fs::path root = w;
+	CHECK(spec_matches("Edit", "src/**", Json::object({ { "file_path", w + "/src/a/b.go" } }), root));
+	CHECK(!spec_matches("Edit", "src/**", Json::object({ { "file_path", w + "/docs/a.md" } }), root));
+	CHECK(spec_matches("Edit", "src/*.go", Json::object({ { "file_path", w + "/src/main.go" } }), root));
+	CHECK(!spec_matches("Edit", "src/*.go", Json::object({ { "file_path", w + "/src/x/main.go" } }), root));
 
 	const auto parts = command_parts("cd a && go test './x;y' | tee out; echo \"a && b\"");
 	CHECK(parts.size() == 4);

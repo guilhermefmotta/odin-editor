@@ -238,7 +238,8 @@ void test_targets() {
 	ConnectOptions o;
 	auto ssh = Connection::create(*Target::parse("alice@example.com:2222"), o);
 	const std::vector<std::string> argv = ssh->transport_argv(false);
-	CHECK(argv.front() == "ssh" && std::find(argv.begin(), argv.end(), "BatchMode=yes") != argv.end());
+	// "ssh", or Windows's own C:/Windows/System32/OpenSSH/ssh.exe
+	CHECK(fs::path(argv.front()).stem() == "ssh" && std::find(argv.begin(), argv.end(), "BatchMode=yes") != argv.end());
 	CHECK(std::find(argv.begin(), argv.end(), "2222") != argv.end());
 	CHECK(argv.size() >= 3 && argv[argv.size() - 3] == "--" && argv[argv.size() - 2] == "alice@example.com");
 	CHECK(argv.back().rfind("sh -c '", 0) == 0 && argv.back().back() == '\'');
@@ -822,7 +823,7 @@ void test_connection(const fs::path& dir) {
 	nossh->connect();
 	CHECK(wait_until([&] { return nossh->state() == Connection::State::Error; }, 10000ms));
 	ConnectOptions silent = local_transport(remote_home, binary);
-	silent.transport = { "sh", "-c", "sleep 30", "--" };
+	silent.transport = { "sh", "-c", "exec sleep 30", "--" }; // one process, as ssh is (dash keeps a child)
 	silent.connect_timeout = 500ms;
 	auto mute = Connection::create(*Target::parse("acme-dev"), silent);
 	mute->connect();

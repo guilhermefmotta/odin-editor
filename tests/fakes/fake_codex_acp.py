@@ -69,7 +69,7 @@ def turn(pid):
     answer = wait_response(rid)
     outcome = answer.get("result", {}).get("outcome", {})
     if outcome.get("optionId") in ("approved", "approved-for-session"):
-        with open(path, "w") as f:
+        with open(path, "w", newline="\n") as f:
             f.write(new)
         update({"sessionUpdate": "tool_call_update", "toolCallId": "call_edit", "status": "completed",
                 "content": [{"type": "diff", "path": path, "oldText": old, "newText": new}]})

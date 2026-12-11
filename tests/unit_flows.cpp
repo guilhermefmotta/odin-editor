@@ -285,7 +285,7 @@ void test_graph() {
 	g.upsert("x").state = NodeState::Running;
 	const Graph back = graph_from_json(to_json(g));
 	CHECK(back.nodes.size() == g.nodes.size() && back.edges.size() == g.edges.size());
-	CHECK(back.node("sa:toolu_1")->report == na->report && back.node("x")->state == NodeState::Stopped);
+	CHECK(back.node("sa:toolu_1")->report == g.node("sa:toolu_1")->report && back.node("x")->state == NodeState::Stopped); // (not `na`: upsert may move the nodes)
 	CHECK(graph_file("/tmp/f", "17-2/x") == fs::path("/tmp/f/17-2_x.json"));
 	// layout: root | toolu_1, x | toolu_2; the review-of edge goes back
 	const Layout l = layout(g, 200, 80, 60, 20);

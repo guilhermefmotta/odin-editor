@@ -130,7 +130,7 @@ def turn(prompt):
         before = open(readme).read()
         lines = before.splitlines()
         after = before + "Edited on the remote by Claude.\n"
-        open(readme, "w").write(after)
+        open(readme, "w", newline="\n").write(after)
         use = {"type": "assistant", "message": {"id": "msg_edit", "role": "assistant", "model": "claude-opus-5-5", "content": [
             {"type": "tool_use", "id": "toolu_edit_1", "name": "Edit", "input": {"file_path": readme, "old_string": lines[-1] if lines else "",
                                                                                  "new_string": "Edited on the remote by Claude."}}]}}

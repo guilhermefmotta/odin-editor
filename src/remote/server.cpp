@@ -1094,6 +1094,12 @@ struct Stdio {
 	std::function<bool(std::string_view)> write;
 };
 
+#ifndef _WIN32
+// SIGTERM / SIGHUP seen (take_stdio): a relay blocked in recv() ends on the EINTR that follows (on
+// Linux close(0) does not wake a thread blocked reading it)
+volatile std::sig_atomic_t g_transport_ended = 0;
+#endif
+
 Stdio take_stdio() {
 #ifdef _WIN32
 	_setmode(_fileno(stdin), _O_BINARY);
@@ -1116,7 +1122,10 @@ Stdio take_stdio() {
 	// protocol loop instead of the process: stop_all() then ends what was started here (programs,
 	// in process groups of their own, would otherwise outlive the server)
 	struct sigaction ending {};
-	ending.sa_handler = [](int) { ::close(0); }; // the read loop sees the end (async-signal-safe)
+	ending.sa_handler = [](int) { // the read loop sees the end (async-signal-safe)
+		g_transport_ended = 1;
+		::close(0);
+	};
 	sigemptyset(&ending.sa_mask);
 	ending.sa_flags = 0;
 	sigaction(SIGTERM, &ending, nullptr);
@@ -1260,7 +1269,7 @@ int run_persistent(int keep_minutes) {
 	std::string buffer(256 * 1024, '\0');
 	for (;;) {
 		const ssize_t n = ::recv(fd, buffer.data(), buffer.size(), 0);
-		if (n < 0 && errno == EINTR) continue;
+		if (n < 0 && errno == EINTR && !g_transport_ended) continue;
 		if (n <= 0 || !io.write(std::string_view(buffer.data(), static_cast<size_t>(n)))) break;
 	}
 	::shutdown(fd, SHUT_RDWR);

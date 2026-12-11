@@ -44,7 +44,7 @@ def next_in_seq(key, words):
     n = 0
     if os.path.exists(path):
         n = int(open(path).read() or "0")
-    with open(path, "w") as f:
+    with open(path, "w", newline="\n") as f:
         f.write(str(n + 1))
     return words[min(n, len(words) - 1)]
 
@@ -64,7 +64,7 @@ def answer(prompt):
         d = os.path.dirname(path)
         if d:
             os.makedirs(d, exist_ok=True)
-        with open(path, "a") as f:
+        with open(path, "a", newline="\n") as f:
             f.write(m.group(2) + "\n")
         files.append(m.group(1))
     if "did not end with a STATUS line" in prompt:

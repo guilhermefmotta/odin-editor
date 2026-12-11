@@ -69,12 +69,14 @@ Sig sig_of(const fs::path& p) {
 	s.exists = true;
 	s.dir = S_ISDIR(st.st_mode);
 #if defined(__APPLE__)
-	s.mtime = static_cast<int64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
-	s.mtime ^= static_cast<int64_t>(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
+	const uint64_t m = static_cast<uint64_t>(st.st_mtimespec.tv_sec) * 1000000000 + st.st_mtimespec.tv_nsec;
+	const uint64_t c = static_cast<uint64_t>(st.st_ctimespec.tv_sec) * 1000000000 + st.st_ctimespec.tv_nsec;
 #else
-	s.mtime = static_cast<int64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
-	s.mtime ^= static_cast<int64_t>(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
+	const uint64_t m = static_cast<uint64_t>(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+	const uint64_t c = static_cast<uint64_t>(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
 #endif
+	// both times, not m ^ c: equal ones (a file just written, a folder just changed) would cancel to 0
+	s.mtime = static_cast<int64_t>(m * 0x9E3779B97F4A7C15ull ^ c);
 	s.size = static_cast<int64_t>(st.st_size);
 #endif
 	return s;

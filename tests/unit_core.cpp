@@ -1545,7 +1545,12 @@ void test_ai_changes() {
 	log.apply_line(ai_use("t7", "Bash", ""));
 	CHECK(log.ran_commands());
 	CHECK(log.files().size() == 4);
+#ifdef _WIN32
+	// "/w/a.txt" is MSYS's spelling of W:\a.txt there: the log keeps the Windows path
+	CHECK(log.files()[0].path == ed::files::generic(ed::fs::path(ed::files::windows_path(a))) && log.files()[0].steps.size() == 2);
+#else
 	CHECK(log.files()[0].path == a && log.files()[0].steps.size() == 2);
+#endif
 	const AiBaseline ba = ai_baseline(log.files()[0], std::string("one\nTWO\n3\n"));
 	CHECK(ba.known && !ba.absent && ba.text == "one\ntwo\nthree\n");
 	const AiBaseline bb = ai_baseline(log.files()[1], std::string("new\nfile\n"));

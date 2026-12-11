@@ -571,7 +571,9 @@ void Conversation::apply_user(const Json& line) {
 			if (hidden_user_text(text)) note_slash(text);
 			if (!line["isMeta"].as_bool() && !hidden_user_text(text)) {
 				// the composer's own "[image: name]" lines (older editors): the pictures stand for them
-				add_user(images.empty() ? text : without_image_lines(text), std::exchange(images, {}));
+				// (the text first: the arguments' order of evaluation is the compiler's)
+				std::string shown = images.empty() ? text : without_image_lines(text);
+				add_user(std::move(shown), std::exchange(images, {}));
 			}
 		} else if (kind == "tool_result") {
 			const int at = find_tool(item["tool_use_id"].as_string());

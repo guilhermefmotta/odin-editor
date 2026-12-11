@@ -130,7 +130,7 @@ def agents_turn(n):
 
     # the main agent: a dev server of its own (another job), its tests in front
     dev_file = os.path.join(out_dir, "dev%d-%d.output" % (os.getpid(), n))
-    with open(dev_file, "w") as f:
+    with open(dev_file, "w", newline="\n") as f:
         f.write("> sample-app@1.0.0 dev\n  VITE ready in 312 ms\n  Local: http://localhost:5173/\n")
     call("msg_dev%d" % n, "toolu_dev_%d" % n, "Bash", {"command": "npm run dev -- --port 5173", "description": "Start the dev server", "run_in_background": True})
     result("toolu_dev_%d" % n, "Command running in background with ID: dev%d. Output is being written to: %s" % (n, dev_file))
@@ -188,7 +188,7 @@ def turn(prompt, n):
              "input": {"command": "npm run lint", "description": "Lint the upload module", "run_in_background": True}}]}}
         send(lint)
         lint_file = os.path.join(out_dir, "lint%d-%d.output" % (os.getpid(), n))
-        with open(lint_file, "w") as f:
+        with open(lint_file, "w", newline="\n") as f:
             f.write("> eslint src/upload\n\nsrc/upload/retry.ts\n  41:7  error  'attempt' is assigned a value but never used  no-unused-vars\n\n\u2716 1 problem (1 error, 0 warnings)\n")
         send({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_lint_%d" % n,
               "content": "Command running in background with ID: lint%d. Output is being written to: %s" % (n, lint_file)}]}})

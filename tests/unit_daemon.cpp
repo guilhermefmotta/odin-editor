@@ -252,7 +252,7 @@ void test_files(const fs::path& tmp) {
 	CHECK(text.find("<key>RunAtLoad</key>") != std::string::npos);
 #elif !defined(_WIN32)
 	CHECK(text.find("Restart=on-failure") != std::string::npos);
-	CHECK(text.find("ExecStart=\"/Applications/Odin/odin-editor\" --daemon") != std::string::npos);
+	CHECK(text.find("ExecStart=/Applications/Odin/odin-editor --daemon") != std::string::npos); // quoted only with a space
 #endif
 	CHECK(autostart::uninstall(error));
 	CHECK(!autostart::status().installed);

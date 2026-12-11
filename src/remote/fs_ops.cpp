@@ -60,7 +60,15 @@ FileStat::Type type_from(std::string_view s) {
 	return FileStat::Type::None;
 }
 
-int64_t to_ns(fs::file_time_type t) { return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count(); }
+// nanoseconds since 1970: file_clock's own epoch is 1970 in libc++ only (2174 in libstdc++, 1601 in
+// MSVC). The offset between the clocks, whole seconds, is measured once (clock_cast / to_sys are not
+// everywhere), so the same file time always gives the same number.
+int64_t to_ns(fs::file_time_type t) {
+	using namespace std::chrono;
+	// in the clocks' own units first: nanoseconds since 1601 do not fit in 64 bits
+	static const seconds offset = round<seconds>(system_clock::now().time_since_epoch() - fs::file_time_type::clock::now().time_since_epoch());
+	return duration_cast<nanoseconds>(t.time_since_epoch() + offset).count();
+}
 
 fs::path os(std::string_view path) { return files::os_path(fs::path(std::string(path))); }
 
