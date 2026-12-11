@@ -48,6 +48,11 @@ bool remote_entries(const fs::path& folder, std::vector<RemoteEntry>& out);
 // a part of a remote file (worker threads)
 bool remote_read_range(const fs::path& path, uint64_t offset, size_t length, std::string& out);
 void set_remote_routing(RemoteFileRouting routing);
+// Windows: the C runtime's narrow strings are UTF-8 (setlocale ".UTF-8"), as the manifest makes the
+// ANSI code page: fs::path from a std::string of the editor's (UTF-8 everywhere) decodes accents
+// instead of failing (MinGW's libstdc++ throws length_error on them in the "C" locale). First thing
+// in every main(); elsewhere nothing.
+void utf8_process();
 fs::path home();
 fs::path executable_dir();
 // this program's own file (symlinks resolved)

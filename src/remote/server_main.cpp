@@ -2,6 +2,7 @@
 // without the interface (no Raven, no X11 / Vulkan): what dist/remote/<os>-<arch>/odin-server is
 // on a headless machine. Started as `odin-editor --remote-server`, like the editor itself.
 #include "core/crash.hpp"
+#include "core/files.hpp"
 #include "core/crash_upload.hpp"
 #include "daemon/daemon.hpp"
 #include "mcp/mcp_server.hpp"
@@ -13,6 +14,7 @@
 #include <cstring>
 
 int main(int argc, char** argv) {
+	ed::files::utf8_process(); // Windows: paths with accents (core/files)
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--remote-server") == 0) {
 			// crash reports in this host's <config>/logs/crashes, its log odin-server.log; Sentry only

@@ -2,6 +2,7 @@
 #include "app/editor_app.hpp"
 #include "core/brand.hpp"
 #include "core/crash.hpp"
+#include "core/files.hpp"
 #include "core/crash_upload.hpp"
 #include "core/profile.hpp"
 #include "daemon/daemon.hpp"
@@ -19,6 +20,7 @@
 #include <vector>
 
 int main(int argc, char** argv) {
+	ed::files::utf8_process(); // Windows: paths with accents (core/files)
 	ed::profile::process_start(); // the clock of EDITOR_PROFILE's startup marks
 	// `odin-editor --mcp`: the MCP server Claude Code starts (no window, no Raven)
 	// `odin-editor --daemon`: the routines' background service (no window); --daemon-status /

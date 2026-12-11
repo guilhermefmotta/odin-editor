@@ -3873,8 +3873,31 @@ void test_stage_engine_model() {
 	CHECK(stage_overrides_prompt(none).empty());
 }
 
+// a path with accents from a UTF-8 std::string (as every path of the editor is): Windows decoded it
+// with the C locale and MinGW's libstdc++ threw length_error (opening such a Claude session crashed)
+void test_utf8_paths(const ed::fs::path& dir) {
+	const std::string folder = ed::files::generic(dir) + "/proje\xC3\xA7\xC3\xA3o \xE2\x9C\x93";
+	ed::fs::path p;
+	bool threw = false;
+	try {
+		p = ed::fs::path(folder);
+	} catch (...) {
+		threw = true;
+	}
+	CHECK(!threw);
+	CHECK(ed::files::generic(p) == folder);
+	std::error_code ec;
+	ed::fs::create_directories(p, ec);
+	CHECK(!ec && ed::fs::is_directory(p));
+	CHECK(ed::files::write(p / "a.txt", "ok"));
+	std::string text;
+	CHECK(ed::files::read(ed::fs::path(folder + "/a.txt"), text) && text == "ok");
+}
+
 int main() {
+	ed::files::utf8_process();
 	const ed::fs::path dir = temp_dir();
+	test_utf8_paths(dir);
 	test_config_migration(dir);
 	test_brand_env();
 	test_stage_engine_model();
