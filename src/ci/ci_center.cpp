@@ -1528,8 +1528,7 @@ void CiCenter::fill_popover() {
 		for (const Node& j : node->children) job_row(j, 0.0f);
 	}
 	set_text(pop_title_, title);
-	const float fs = std::max(10.0f, Rtheme_get_metric(R_METRIC_FONT_SIZE));
-	const float row_h = std::round(fs * 1.45f) + 8.0f;
+	const float row_h = pop_list_->line_height() + 8.0f; // the list's own rows (its font's metrics)
 	const float height = std::clamp(row_h * static_cast<float>(rows.size()) + 6.0f, row_h + 6.0f, 460.0f);
 	Rwidget_set_size(pop_box_, 420.0f, height);
 	const int keep = pop_list_->selected();
@@ -1884,7 +1883,7 @@ void CiCenter::show_selected_node(bool force) {
 	if (!failed.empty()) {
 		text = "Failed: ";
 		for (size_t i = 0; i < failed.size() && i < 12; ++i) text += (i ? ", " : "") + failed[i]->name;
-		text += "\n\nSelect a job for its log; Send to agent drafts its errors for a teammate.";
+		text += "\n\nSelect a job for its log; To Bot drafts its errors for a bot.";
 	} else {
 		size_t jobs = 0;
 		ci::walk(*n, [&](const Node& x, int) { jobs += x.kind == Node::Kind::Job; });
@@ -3592,7 +3591,7 @@ void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<s
 		}
 		std::string xml = std::format(R"X(<Border Class="{}" Padding="14,10,14,10"><VBox Spacing="10">
 			<HBox Spacing="8">{}{}<Spacer Slot.Fill="1"/><Label Class="dim" Slot.VAlign="Center">{}</Label>
-			<Button Name="send" Style="Flat" Class="ai" Tooltip="Draft this thread to the teammate below (not sent)">To Agent</Button></HBox>
+			<Button Name="send" Style="Flat" Class="ai" Tooltip="Draft this thread to the bot below (not sent)">To Agent</Button></HBox>
 			<VBox Name="notes" Spacing="12"/>)X",
 			card_class, state, where, t.notes.size() > 1 ? std::format("{} repl{}", t.notes.size() - 1, t.notes.size() == 2 ? "y" : "ies") : std::string());
 		if (!t.id.empty())

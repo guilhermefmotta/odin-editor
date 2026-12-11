@@ -135,12 +135,12 @@ std::vector<FeatureRow> feature_rows(bool signed_in, const LicenseState& state) 
 		bool soon;
 	};
 	static constexpr Def kDefs[] = {
-		{ "team_workspace", "Team Workspace", "Your team's teammates, skills, approval rules and routine templates, shared and versioned.", "Team", false },
+		{ "team_workspace", "Team Workspace", "Your team's bots, skills, approval rules and routine templates, shared and versioned.", "Team", false },
 		{ "shared_policies", "Shared policies", "Approval and tool policies an admin sets once for the whole team.", "Team", true },
 		{ "audit_log", "Audit log", "Who ran what, approved what and published what, for compliance.", "Team", true },
 		{ "cost_dashboard", "Cost dashboard", "The team's AI usage and spend by person, project and engine.", "Team", true },
 		{ "cloud_routines", "Cloud routines", "Routines that keep running in Odin Cloud while your computer sleeps.", "Pro \xC2\xB7 Team", true },
-		{ "settings_sync", "Settings sync", "Your settings, keymap and teammates on every computer you sign in to.", "Pro \xC2\xB7 Team", true },
+		{ "settings_sync", "Settings sync", "Your settings, keymap and bots on every computer you sign in to.", "Pro \xC2\xB7 Team", true },
 	};
 	std::vector<FeatureRow> rows;
 	rows.reserve(std::size(kDefs));

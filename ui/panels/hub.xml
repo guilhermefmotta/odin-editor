@@ -10,10 +10,10 @@
 	<HBox Spacing="6">
 		<Button Name="hub.tab.connectors" Style="Flat" Class="active" Tooltip="The MCP servers of your Claude Code">Connectors</Button>
 		<Button Name="hub.tab.skills" Style="Flat" Tooltip="Every skill: yours, the projects', the plugins', the editor's">Skills</Button>
-		<Button Name="hub.tab.memory" Style="Flat" Tooltip="What each teammate learned (its notes, the remember tool)">Memory</Button>
-		<Button Name="hub.tab.packs" Style="Flat" Tooltip="Templates, and teammates / skills to share">Packs &amp; templates</Button>
+		<Button Name="hub.tab.memory" Style="Flat" Tooltip="What each bot learned (its notes, the remember tool)">Memory</Button>
+		<Button Name="hub.tab.packs" Style="Flat" Tooltip="Templates, and bots / skills to share">Packs &amp; templates</Button>
 		<Button Name="hub.tab.kiro" Style="Flat" Tooltip="Kiro: the specs of your projects (a task handed to an agent), steering files, Kiro agents">Kiro</Button>
-		<Button Name="hub.tab.team" Style="Flat" Tooltip="Team Workspace: your company's shared teammates, skills, approval rules and routine templates">Team Workspace</Button>
+		<Button Name="hub.tab.team" Style="Flat" Tooltip="Team Workspace: your company's shared bots, skills, approval rules and routine templates">Team Workspace</Button>
 		<TextInput Name="hub.filter" Placeholder="Filter…" Slot.Fill="1"/>
 		<Button Name="hub.refresh" Style="Flat" Tooltip="Read the files again">↻</Button>
 	</HBox>

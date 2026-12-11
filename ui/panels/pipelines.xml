@@ -73,7 +73,7 @@
 						<Button Name="ci.job.retry" Class="pill" Tooltip="Retry this job">Retry</Button>
 						<Button Name="ci.job.play" Class="pill" Tooltip="Run this manual job">Play</Button>
 						<Button Name="ci.job.open" Style="Flat" Tooltip="Open the job in the browser">Open</Button>
-						<Button Name="ci.job.send" Class="pill ai" Tooltip="Draft its errors and the end of its log to the teammate below (not sent)">To Agent</Button>
+						<Button Name="ci.job.send" Class="pill ai" Tooltip="Draft its errors and the end of its log to the bot below (not sent)">To Bot</Button>
 					</HBox>
 					<Label Name="ci.hint" Class="dim" FontSize="11" Wrap="false"/>
 					<ListView Name="ci.errors" MaxHeight="120" Visibility="Collapsed"/>
@@ -131,7 +131,7 @@
 						<Button Name="ci.mr.ready" Class="pill" Tooltip="Mark as ready (no longer a draft)">Mark Ready</Button>
 						<Button Name="ci.mr.create" Class="pill" Tooltip="A draft merge request of the current branch: the New Merge Request sheet, Draft on">Draft MR</Button>
 						<Button Name="ci.mr.pipeline" Class="pill" Visibility="Collapsed" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
-						<Button Name="ci.mr.send" Class="pill ai" Tooltip="Draft its unresolved threads (or its conflicts) to the teammate below (not sent)">To Agent</Button>
+						<Button Name="ci.mr.send" Class="pill ai" Tooltip="Draft its unresolved threads (or its conflicts) to the bot below (not sent)">To Bot</Button>
 					</HBox>
 				</VBox>
 			</Border>
@@ -145,7 +145,7 @@
 					<HBox Spacing="8">
 						<Button Name="ci.thread.open" Style="Flat" Tooltip="Open the file at the line, in the worktree">Open file</Button>
 						<Button Name="ci.thread.reply" Style="Flat" Tooltip="Reply in the thread">Reply</Button>
-						<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the teammate below (not sent)">Thread to agent</Button>
+						<Button Name="ci.thread.send" Style="Flat" Tooltip="Draft this thread to the bot below (not sent)">Thread to bot</Button>
 					</HBox>
 				</VBox>
 			</VBox>
@@ -162,7 +162,7 @@
 		<Label Name="ci.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 		<Spacer Slot.Fill="1"/>
 		<Label Class="muted" FontSize="12" Slot.VAlign="Center">Send to</Label>
-		<ComboBox Name="ci.agent" Width="200" Tooltip="The teammate a draft is for (Maestro: the session decides)"/>
+		<ComboBox Name="ci.agent" Width="200" Tooltip="The bot a draft is for (Maestro: the session decides)"/>
 		<Label Name="ci.keys" Class="dim" FontSize="11" Slot.VAlign="Center">Click a stage for its jobs · ← → walk the stages, Enter opens one · Esc</Label>
 	</HBox>
 </VBox>

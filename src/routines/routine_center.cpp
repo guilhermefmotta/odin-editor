@@ -91,7 +91,7 @@ RoutineCenter::~RoutineCenter() { *alive_ = false; }
 
 void RoutineCenter::init() {
 	auto& c = app_.commands();
-	c.add("routines.show", "Routines... (teammates that run by themselves: on a failed pipeline, a comment, a schedule)", "", [this] { open(); });
+	c.add("routines.show", "Routines... (bots that run by themselves: on a failed pipeline, a comment, a schedule)", "", [this] { open(); });
 	// the background service: routines go on with the editor closed (daemon/)
 	// TODO(settings): a switch in Settings › Claude for these (the XML is being redesigned)
 	c.add("routines.background.keep", "Routines: Keep Running After the Editor Closes (the default: a background service the editor starts)", "",
@@ -487,7 +487,7 @@ std::string RoutineCenter::agent_for(const Routine& r, std::string& note) const 
 	const std::string id = r.teammate.empty() ? std::string("maestro") : r.teammate;
 	const team::Teammate* t = app_.team().find(id);
 	if (t && (t->enabled || t->orchestrator)) return t->id;
-	note = std::format("teammate {} is off: Maestro ran it", id);
+	note = std::format("bot {} is off: Maestro ran it", id);
 	return "maestro";
 }
 
@@ -1043,7 +1043,7 @@ void RoutineCenter::save_form() {
 	form_to(r);
 	std::string problem;
 	if (r.name.empty()) problem = "A name, please.";
-	else if (r.prompt.empty()) problem = "A prompt, please: what the teammate should do.";
+	else if (r.prompt.empty()) problem = "A prompt, please: what the bot should do.";
 	else if (r.trigger == "schedule" && !routines::parse_schedule(r.when)) problem = "The time: \"mon 09:00\", \"weekdays 18:30\", \"daily 08:00\" or \"every 30m\" (5 minutes at least).";
 	for (const Routine& o : routines_) {
 		if (o.name == r.name && o.source == r.source && o.key() != old_key) problem = "Another routine there has this name.";

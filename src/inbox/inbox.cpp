@@ -194,7 +194,7 @@ void Inbox::refresh() {
 				face(it, w.agent);
 				it.who += " (" + p.agent + ")";
 			}
-			if (!p.agent.empty()) it.body += std::format("\n\nAsked by the {} agent, not the main one.", p.agent);
+			if (!p.agent.empty()) it.body += std::format("\n\nAsked by the {} bot, not the main session.", p.agent);
 			if (app_.claude().is_background(w.key)) background_prompts.insert(it.id);
 			list.push_back(std::move(it));
 		}
@@ -379,10 +379,10 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 	else if (k == "stalled") out = { { "open", "Open session" }, { "stop", "Stop" }, { "resume", "Resume" } };
 	else if (k == "paused") out = { { "open", "Open session" }, { "limit:cancel", "Don't resume" }, { "limit:resume", "Resume now" } };
 	else if (k == "conflict") out = { { "dismiss", "Dismiss" }, { "open", "Open session" }, { "resolve", "Resolve" } };
-	else if (k == "pipeline") out = { { "dismiss", "Dismiss" }, { "send", "Send to agent" }, { "pipeline", "Open" } };
+	else if (k == "pipeline") out = { { "dismiss", "Dismiss" }, { "send", "Send to bot" }, { "pipeline", "Open" } };
 	else if (k == "draft") {
 		if (it.data["type"].as_string() == "mr_reply") out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "post", "Post reply" } };
-		else out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "send", "Send to agent" } };
+		else out = { { "discard", "Discard" }, { "open", "Open session" }, { "copy", "Copy" }, { "send", "Send to bot" } };
 	} else out = { { "dismiss", "Dismiss" }, { "open", "Open session" } };
 	// a run of the background service: its Claude session resumes here
 	if (it.session.empty() && it.data["claude_id"].as_string().empty()) std::erase_if(out, [](const auto& a) { return a.first == "open"; });

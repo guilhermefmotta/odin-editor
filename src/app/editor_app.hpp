@@ -45,6 +45,7 @@ class CiCenter;
 class Hub;
 class Account;
 class AccountDrawer;
+class Assistant;
 class Inbox;
 class Board;
 class Background;
@@ -99,6 +100,7 @@ public:
 	ContainersCenter& containers() { return *containers_; }
 	CiCenter& ci() { return *ci_; }
 	Hub& hub() { return *hub_; }
+	Assistant& assistant() { return *assistant_; }
 	Account& account() { return *account_; }
 	Inbox& inbox() { return *inbox_; }
 	Board& board() { return *board_; }
@@ -185,6 +187,7 @@ private:
 	std::unique_ptr<Hub> hub_;
 	std::unique_ptr<Account> account_;
 	std::unique_ptr<AccountDrawer> account_drawer_; // the toolbar's avatar and the Account drawer
+	std::unique_ptr<Assistant> assistant_; // the Odin Assistant: a chat about the app (src/assistant)
 	std::unique_ptr<Inbox> inbox_;
 	std::unique_ptr<Board> board_;
 	std::unique_ptr<Background> background_;

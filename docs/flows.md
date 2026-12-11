@@ -1,11 +1,11 @@
 # Multi-engine orchestration: delegation, flows, fan-out
 
-Odin runs teammates on **different engines and models** and connects their work: Maestro (on Claude
-Code) hands a review to a teammate on Codex with the model `astra`, a flow file chains plan →
+Odin runs bots on **different engines and models** and connects their work: Maestro (on Claude
+Code) hands a review to a bot on Codex with the model `astra`, a flow file chains plan →
 implement → review with a loop, two engines plan the same task side by side and you pick one (or a
-judge merges them). Everything shows as a graph in the Agents Board.
+judge merges them). Everything shows as a graph in the Bots Board.
 
-Agents also message each other and have a queue each: §5 (`src/agentmsg/`).
+Bots also message each other and have a queue each: §5 (`src/agentmsg/`).
 
 Code: `src/flow/` — `flow_yaml` (the YAML reader), `flow_model` (specs, validation, graph, layout,
 STATUS, handoff package, done signals, models), `orchestrator` (delegations, flow runs, fan-outs,
@@ -14,6 +14,14 @@ budgets; no UI, no processes), `worktrees` (git), `flow_center` (the editor's ho
 
 ![The Flow tab](images/flow-graph-dark.png)
 
+Each card's title is what the node does (a subagent's task, a step's title, the session's name);
+the small line under it says who: `general-purpose · background bot`, `Revi · Antigravity ·
+gemini-low`, the session's `Claude · opus`. On top, the **team strip** has every bot of the team
+(Maestro first): dimmed when it has no node in the graph, lit when it has one, ringed with a dot
+while one of its nodes works. Click a bot to find its nodes (again: the next one), double-click to
+open its form; `▾ TEAM` folds the strip to one line (remembered). Screenshots:
+`EDITOR_RUN=flow:demo-subagents` / `flow:demo-bots`, `flow:strip:<bot>|fold|unfold|dump`.
+
 ## 1. Delegation across engines (`delegate`)
 
 The editor's MCP server (the `odin` plugin for Claude Code; the same server goes to every ACP
@@ -21,14 +29,14 @@ engine in `session/new`) has:
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `delegate` | `teammate`, `task`, `context?`, `files?`, `wait?` (true), `timeout_s?` (3600), `engine?`, `model?`, `worktree?` | starts the teammate as a headless session on **its** engine / model, in the caller's folder (or the worktree given), with a compact handoff prompt; returns its report |
+| `delegate` | `teammate`, `task`, `context?`, `files?`, `wait?` (true), `timeout_s?` (3600), `engine?`, `model?`, `worktree?`, `report?` (`auto` / `full` / `light`) | starts the bot as a headless session on **its** engine / model, in the caller's folder (or the worktree given), with a compact handoff prompt; returns its report |
 | `delegation_status` | `id` | running / done, its current step, elapsed |
 | `delegation_result` | `id`, `wait?` (true), `timeout_s?` | the report (waits by default) |
 | `delegation_cancel` | `id` | stops it |
 | `run_flow` | `flow?`, `input?`, `wait?` (false) | runs a flow (below); without a name, lists them |
 
-**Which engine and model.** The `engine:` / `model:` given in the call, else the teammate's own
-(its frontmatter, or the teammate form), else the caller session's engine. A model is matched
+**Which engine and model.** The `engine:` / `model:` given in the call, else the bot's own
+(its frontmatter, or the bot form), else the caller session's engine. A model is matched
 against the engine's own list (read from its sessions, cached in `<config>/models.json`): any case,
 by value, label or a word of it (`astra` → the adapter's `astra`; `fable` → `claude-fable-5-2`). A
 model the engine does not offer (with your account) fails with the list it has. An engine id
@@ -37,37 +45,47 @@ nobody configured fails with how to add it (see docs/engines.md, "Adding a custo
 **What the user sees.** The delegated session is a background session of the editor (its tab opens
 from AI SESSIONS, the Background panel lists it with its `Codex · astra` badge), so its permission
 requests go through the approval cards, the approval rules and the inbox, a usage limit pauses it
-and it resumes by itself, a stall is reported. In the caller's chat the teammate appears as its own
+and it resumes by itself, a stall is reported. In the caller's chat the bot appears as its own
 bubble — mascot, color, "via Maestro · on Codex · astra · <task>", its STATUS word — and its live
 step on the agent card. The graph records it.
 
-![A delegated teammate's bubble](images/delegated-bubble-dark.png)
+The report contract adapts: a question with no files and no worktree (`report: auto`) gets the
+light one (a natural answer, the sections only when they apply, then the `STATUS:` line); code work
+gets the full one (Summary / Files changed / Risks / Open questions + `STATUS:`). The caller always
+receives the whole report; the user's bubble, the Background card and the Flow node show it
+friendly (`flow_model`'s `friendly_report` / `report_view`): the answer, then "▸ details" with chips
+("2 files · 1 risk · 1 question"); the chevron (a click, Enter / Space on the bubble, the menu's
+*Show Details*) opens in place the files changed with their diff links, the risks, the questions and
+the raw report, and "▾" folds them again (kept per bubble / per node while the editor runs). Sections
+that say "none" are left out; the STATUS is the header's badge. *Copy Raw Report* is in the menu.
+
+![A delegated bot's bubble](images/delegated-bubble-dark.png)
 
 **Waiting.** With `wait` (default) the MCP server asks the editor in 25-second slices and sends
-`notifications/progress` (with the teammate's current step) between them when the client gave a
+`notifications/progress` (with the bot's current step) between them when the client gave a
 `progressToken`, so the client's timeout does not run out; after `timeout_s` it returns "still
-running, ask delegation_result later" (the teammate goes on). `wait=false` returns the id at once.
+running, ask delegation_result later" (the bot goes on). `wait=false` returns the id at once.
 
-**Limits.** `[flows] max_parallel` (default 3) teammates run at once, the others are queued (shown
-on their node). Delegations nest (a delegated teammate may delegate) up to 3 levels. Stop: the
+**Limits.** `[flows] max_parallel` (default 3) bots run at once, the others are queued (shown
+on their node). Delegations nest (a delegated bot may delegate) up to 3 levels. Stop: the
 node's Stop in the Flow tab, the session's Stop, or `delegation_cancel`.
 
 **Maestro** gets a "Delegating across engines" section in its prompt (team/claude_config's
-`delegation_section`), with every teammate's `[engine: …, model: …]` in its roster: same engine →
+`delegation_section`), with every bot's `[engine: …, model: …]` in its roster: same engine →
 the native Agent tool; another engine or model → `delegate`; several engines on one task →
 `delegate` with `wait=false` to each, or `run_flow`. With the user's own CLAUDE.md orchestration
 (adaptive Maestro) the tools are listed and their workflow decides.
 
-## 2. The execution graph (Agents Board › Flow)
+## 2. The execution graph (Bots Board › Flow)
 
 Every delegation, flow step, fan-out branch, judge, subagent (the Agent tool) and background agent
-of a session is a **node** {id, parent, kind, teammate, engine, model, task, start, end, state,
+of a session is a **node** {id, parent, kind, bot, engine, model, task, start, end, state,
 STATUS word, files, tokens, cost, rounds, session, report, context sent}; **edges** are
 `spawned-by`, `handoff-after` and `review-of` (a loop going back, with its count). A delegated
 session's own subagents and delegations land in the caller's graph, under its node. The graph is
 kept per session in `<config>/flows/<session>.json` and updated live.
 
-The **Flow** tab of the Agents Board (Mod+Alt+B, then Flow; or the **⇶ flow** button a session's
+The **Flow** tab of the Bots Board (Mod+Alt+B, then Flow; or the **⇶ flow** button a session's
 header shows once it delegated or ran a flow; or "Flows: Show the Flow Graph") draws it left to
 right in layers: cards with the mascot, the engine / model badge, a state stripe and color (blue
 running, amber waiting / stalled, green done, red failed, gray queued / skipped), elapsed and cost,
@@ -119,7 +137,7 @@ steps:
 | `name`, `description`, `inputs` | `inputs` as a mapping (or a list); the first one is what follows `/flow <name>`; `required`, `default` |
 | `budget` | `max_cost_usd`, `max_tokens`, `max_steps` (default 50; a loop's rounds count): the run stops when one is passed |
 | `steps[].id`, `title` | letters, digits, `-`, `_` |
-| `teammate`, `engine`, `model` | who runs it; engine / model override the teammate's |
+| `teammate`, `engine`, `model` | who runs it; engine / model override the bot's |
 | `prompt` (or `task`) | `{{input}}`, `{{input.<name>}}`, `{{steps.<id>.report|files|status}}`, `{{previous.report}}` / `{{feedback}}` (the report that sent the flow back here) |
 | `after` | the steps it waits for (they must be done, and approved when `approve:`) |
 | `loop_until` | the STATUS that lets the flow go on; any other goes back to `on[STATUS]`, else to its first `after` step; the target and every step after it run again |
@@ -127,15 +145,15 @@ steps:
 | `on` | `STATUS: <step>` / `stop` / `continue`; an error STATUS (ERROR…) with no rule stops the run |
 | `approve` | `true`: an approval card ("Continue" / Decline) in the inbox after the step |
 | `parallel` | a fan-out: a list of branches `{ label, teammate, engine, model }` running the same prompt at once |
-| `merge` | `user` (side by side, you pick, or ask the judge), `judge` (the `judge:` teammate decides), `all` (the reports together; the STATUS every branch agrees on, else the worst one) |
-| `judge` | a teammate (`judge: revi` or `{ teammate, engine, model }`) |
+| `merge` | `user` (side by side, you pick, or ask the judge), `judge` (the `judge:` bot decides), `all` (the reports together; the STATUS every branch agrees on, else the worst one) |
+| `judge` | a bot (`judge: revi` or `{ teammate, engine, model }`) |
 | `worktrees` | `true`: each branch in its own git worktree (code changes compared as diffs) |
 | `cwd`, `timeout_s` | a folder relative to the flow's; a step's time limit |
 
 **Validation** happens when flows are listed (palette, `run_flow`) and before a run, with the file
 and line: an unknown key ("did you mean `prompt`?"), an `after:` / `on:` naming no step ("did you
 mean `plan`?"), a cycle in `after:`, a loop with nothing to go back to, `merge: judge` without a
-judge, an unknown teammate, an engine nobody configured (with the setup it needs), `max_rounds`
+judge, an unknown bot, an engine nobody configured (with the setup it needs), `max_rounds`
 out of 1–20. An invalid flow is listed with ⚠ and opens in the editor.
 
 **Templates**: `feature` (plan → implement → review loop), `compare-plans` (two plans, Codex and
@@ -143,8 +161,8 @@ Claude, side by side, then implement the chosen one), `dual-review` (implement, 
 and Codex/Astra review in parallel; it goes on only when both approve, else back to the
 implementation with both reviews), `bugfix` (triage → fix → verify; a blocked fix goes back).
 
-A typical setup: Maestro on Claude Code; a code-review teammate (`revi`) with `engine: codex` and
-`model: astra` (the teammate form: Engine first, then Models ▾ lists that engine's models; ↻ asks
+A typical setup: Maestro on Claude Code; a code-review bot (`revi`) with `engine: codex` and
+`model: astra` (the bot form: Engine first, then Models ▾ lists that engine's models; ↻ asks
 the engine again). Then `delegate` or the `dual-review` flow.
 
 ## 4. Fan-out and merge
@@ -159,35 +177,35 @@ checkout. When they end, each branch's diff against that base (`git add -A` in t
 Then the merge: **user** opens "Compare results" — the branches side by side (report as markdown,
 the diff, files; engine / model and STATUS on top) with *Use this*, *Ask the judge*, *Stop the flow*
 — and puts the same choice in the inbox (the first answer wins). **judge** gives every report and
-diff to the judge teammate (read-only mode): for code it must end with `CHOICE: <letter>`; for plans
+diff to the judge bot (read-only mode): for code it must end with `CHOICE: <letter>`; for plans
 its synthesis is the result. The chosen branch's patch is applied to the flow's folder with
 `git apply` (checked first: all or nothing; it refuses rather than overwrite your edits), its
 report goes on as `{{steps.<id>.report}}`, and the worktrees are removed. When a patch does not
 apply, nothing is changed, the run fails with the reason and **the worktrees are kept** (their paths
 on the flow's node). Only folders under `<config>/worktrees/` are ever removed.
 
-## 5. Agent messages & queues
+## 5. Bot messages & queues
 
-Teammates also talk to each other directly and each one has a **queue** of work. Code:
+Bots also talk to each other directly and each one has a **queue** of work. Code:
 `src/agentmsg/` — `agent_queue` (the per-teammate FIFO and its files), `messages` (the router: routing,
 replies, the inbox, loop protection; no UI, no processes), `agentmsg_tools.hpp` (the MCP tools'
 definitions), `agentmsg_center` (the editor's host and UI). Tests: `tests/unit_agentmsg.cpp`.
 
-![A thread between teammates in the chat](images/agentmsg-thread-dark.png)
+![A thread between bots in the chat](images/agentmsg-thread-dark.png)
 
 | Tool | Arguments | What it does |
 |---|---|---|
-| `message_agent` | `to`, `text`, `files?`, `expect_reply?` (false) | a message to a teammate (by id, agent type or name) |
+| `message_agent` | `to`, `text`, `files?`, `expect_reply?` (false) | a message to a bot (by id, agent type or name) |
 | `reply` | `message_id`, `text` | the answer to a message you got (only its addressee answers) |
 | `inbox_agent` | — | your messages: the ones waiting for your reply first, then the newest others, with ids |
-| `queue_task` | `to`, `task`, `priority?` (`low` / `normal` / `high` / `urgent`), `after?` (a task id) | a task in the teammate's queue; its id (`q4`) |
+| `queue_task` | `to`, `task`, `priority?` (`low` / `normal` / `high` / `urgent`), `after?` (a task id) | a task in the bot's queue; its id (`q4`) |
 | `queue_status` | `teammate?` | what runs and waits in the queues (ids, priority, who queued it, the owner, results) |
 
-**Routing.** A message goes to the target teammate's **running session** when it has one: as a turn
+**Routing.** A message goes to the target bot's **running session** when it has one: as a turn
 of that session, headed `✉ Message m3 from Revi (revi) — thread m1` (with the files and how to
 answer). A session in the middle of a turn (or waiting for a permission, paused by a usage limit,
 or still being judged as a delegation) gets it when that turn ends ("held"). With no running
-session, the message waits in the teammate's **queue** as a task; when the teammate is free the
+session, the message waits in the bot's **queue** as a task; when the bot is free the
 queue starts a session for it through the delegation path (§1): **its** engine and model (Claude,
 Codex, Gemini…), a background session with the approval cards, the approval rules and the inbox,
 its bubble in the sender's chat and a node in the flow graph. An answer (`reply`) goes back to the
@@ -195,18 +213,18 @@ sender's session the same way (or to its queue, first in line, when that session
 sent with `expect_reply` whose queued task ends without a `reply` gets the task's report as its
 answer, so an engine that never calls the tool still answers.
 
-**In the chat**, a conversation between teammates is one compact card in every session it touches
+**In the chat**, a conversation between bots is one compact card in every session it touches
 — the sender's mascot, "✉ Revi → Backend: …", each message with its time, whether it was delivered,
 waits, is queued, answered or refused — updated in place; the message itself is the receiving
 session's turn.
 
-**Queues.** One FIFO per teammate, persisted in `<config>/queues/<teammate>.json` (`<config>` is
+**Queues.** One FIFO per bot, persisted in `<config>/queues/<teammate>.json` (`<config>` is
 `~/.config/odin`, `%APPDATA%\odin`), the messages in `<config>/queues/messages.json`. Each task has
-`id`, `from` (a teammate, or `user`), `task`, `priority`, `created`, `state` (`queued` / `running` /
-`paused` / `done` / `failed` / `cancelled`), `owner` (the teammate whose queue it is in), `after`,
+`id`, `from` (a bot, or `user`), `task`, `priority`, `created`, `state` (`queued` / `running` /
+`paused` / `done` / `failed` / `cancelled`), `owner` (the bot whose queue it is in), `after`,
 the thread and depth, the session that ran it and its result. Order: a new task goes after the last
 unfinished one of the same or a higher priority (FIFO among equals; never ahead of one that runs);
-a drag overrides it. One task runs per teammate at a time (`[agents] queue_concurrency`, or a
+a drag overrides it. One task runs per bot at a time (`[agents] queue_concurrency`, or a
 queue's own `concurrency` in its file); a paused task or a paused queue is skipped; `after` holds a
 task until the one it names is done (it fails when that one failed or was cancelled).
 
@@ -217,12 +235,12 @@ never deleted, and the other queues load. A task that was running when the edito
 back **paused** with a note ("interrupted…"): Resume runs it again, so nothing is done twice without
 you seeing it. A message waiting for a session of before goes to the queue.
 
-**The Queue view** (the Agents Board's **Queue** tab; *Agents: Show the Queues*; the Background
-panel's **Queue ›**; a teammate's **Queue** button in the Team window): a group per teammate (its
+**The Queue view** (the Bots Board's **Queue** tab; *Bots: Show the Queues*; the Background
+panel's **Queue ›**; a bot's **Queue** button in the Team window): a group per bot (its
 engine / model badge, the count, Pause / Resume queue, + Task), its tasks with their state, priority,
 who queued them and the owner, the note or the result; **drag** a task to reorder it, onto another
-teammate's group to reassign it; Pause / Resume / Cancel / Reassign ▾ / Retry / Archive / Open;
-*Clear finished* archives the finished ones. TEAM in the sidebar shows "N queued" on a teammate's row,
+bot's group to reassign it; Pause / Resume / Cancel / Reassign ▾ / Retry / Archive / Open;
+*Clear finished* archives the finished ones. TEAM in the sidebar shows "N queued" on a bot's row,
 the Team window's card its count and next task.
 
 ![The Queue view](images/agentmsg-queue-dark.png)
@@ -232,19 +250,19 @@ a session that is handling a message, or a task it queues, belongs to that messa
 
 | Limit | Default (`[agents]`) | Then |
 |---|---|---|
-| chain depth (hops of agents messaging agents) | `max_depth = 4` | refused: "finish your part and report" |
+| chain depth (hops of bots messaging bots) | `max_depth = 4` | refused: "finish your part and report" |
 | messages + tasks in one conversation | `messages_per_thread = 24` | refused, and an inbox card asks you: *Let them go on* (24 more) / *Stop* |
 | back-and-forth between the same two in a row | `ping_pong = 10` | the same card |
-| messages / tasks a minute from one teammate | `messages_per_minute = 12` | refused for now |
+| messages / tasks a minute from one bot | `messages_per_minute = 12` | refused for now |
 | a message to oneself | — | refused |
 
-A refused message is kept in the thread (the card shows it as not sent, with why); the agent gets
+A refused message is kept in the thread (the card shows it as not sent, with why); the bot gets
 the reason as a tool error. A queued task's own delegation also counts toward flow's nesting limit
 (3 levels).
 
 ```toml
 [agents]
-queue_concurrency = 1     # queued tasks at once per teammate
+queue_concurrency = 1     # queued tasks at once per bot
 max_depth = 4
 messages_per_thread = 24
 messages_per_minute = 12
@@ -257,7 +275,7 @@ files read back (a running task paused), a stray `.tmp` ignored, a corrupt file 
 atomic write; routing to an idle / busy / ended session or the queue, the delegation it starts, the
 report as the reply, failures and retry, the inbox; depth, budget (asked, declined), ping-pong
 (asked, allowed), rate, self; the MCP tools' schemas and calls; and cross-engine with the fake
-engines behind flow's orchestrator: a Claude session messages a Codex teammate (queued, started on
+engines behind flow's orchestrator: a Claude session messages a Codex bot (queued, started on
 ACP, its report back in the Claude session), a second message goes into Codex's running session and
 is answered with `reply`, then a task queued from the Codex session runs on Gemini.
 
@@ -317,7 +335,7 @@ contract with your STATUS words.
 
 ```toml
 [flows]
-max_parallel = 3   # delegated teammates / flow steps at once
+max_parallel = 3   # delegated bots / flow steps at once
 ```
 
 ## What is tested, what is not

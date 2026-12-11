@@ -681,7 +681,7 @@ std::vector<ImportItem> plan_import(const Pack& pack, const std::map<std::string
 			item.action = it->second == a.text ? ImportItem::Action::Same : ImportItem::Action::Replace;
 			item.note = item.action == ImportItem::Action::Same ? "already there" : "replaces yours (" + diff_summary(it->second, a.text) + ")";
 		} else {
-			item.note = "new teammate";
+			item.note = "new bot";
 		}
 		if (const auto t = team::parse_markdown(a.text); t && (t->tools.empty() || std::find(t->tools.begin(), t->tools.end(), "Bash") != t->tools.end()))
 			item.note += t->tools.empty() ? " · every tool" : " · runs shell commands";

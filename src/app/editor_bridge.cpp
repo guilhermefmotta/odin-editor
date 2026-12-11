@@ -20,6 +20,15 @@
 #include "editor/document_manager.hpp"
 #include "remote/host.hpp"
 #include "workspace/workspace.hpp"
+#include "app/layout.hpp"
+#include "app/settings_modal.hpp"
+#include "assistant/assistant.hpp"
+#include "assistant/assistant_model.hpp"
+#include "assistant/team_store.hpp"
+#include "assistant/team_tools.hpp"
+#include "git/git.hpp"
+#include "git/status_engine.hpp"
+#include "git/repo_files.hpp"
 
 #include <algorithm>
 #include <format>
@@ -104,13 +113,18 @@ bool remote_allowed(const std::string& method) {
 		"set_status", "ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads",
 		"run_start", "run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type", "delegate", "delegation_wait", "delegation_status",
-		"delegation_cancel", "run_flow", "flow_wait", "message_agent", "reply", "inbox_agent", "queue_task", "queue_status" };
+		"delegation_cancel", "run_flow", "flow_wait", "message_agent", "reply", "inbox_agent", "queue_task", "queue_status", "search_scope_get",
+		"search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "team_list", "engines_list", "workflow_get",
+		"teammate_set", "teammate_create", "workflow_set" };
 	for (const char* t : tools)
 		if (method == t) return true;
 	return false;
 }
 
 } // namespace
+
+EditorBridge::EditorBridge(EditorApp& app) : Module(app) {}
+EditorBridge::~EditorBridge() = default;
 
 void EditorBridge::init() {
 	// the MCP server of a Claude running on a remote reaches this editor over the connection
@@ -336,8 +350,19 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 			});
 		return;
 	}
+	if (method == "run_editor_command") {
+		run_editor_command(params, std::move(reply));
+		return;
+	}
+	if (team_tool(method, params, reply)) return;
 	Json result;
 	if (method == "run_targets") result = run_targets();
+	else if (method == "search_scope_get") result = search_scope_get();
+	else if (method == "search_scope_set") result = search_scope_set(params);
+	else if (method == "editor_commands") result = editor_commands(params);
+	else if (method == "open_git") result = open_git(params);
+	else if (method == "open_view") result = open_view(params);
+	else if (method == "open_workspace") result = open_workspace(params);
 	else if (method == "run_start" || method == "run_stop" || method == "run_restart") result = run_action(method, params);
 	else if (method == "editor_state") result = editor_state(params);
 	else if (method == "open_file") result = open_file(params);
@@ -368,13 +393,448 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	else if (method == "remember") {
 		const std::string id = params["teammate"].as_string();
 		const std::string note = params["text"].as_string();
-		result = app_.team().remember(id, note) ? text("Noted for " + id + ".") : text("No teammate named " + id + ", or an empty note.", true);
+		result = app_.team().remember(id, note) ? text("Noted for " + id + ".") : text("No bot named " + id + ", or an empty note.", true);
 	}
 	else {
 		reply(Json::object({ { "error", "unknown method: " + method } }));
 		return;
 	}
 	reply(Json::object({ { "result", std::move(result) } }));
+}
+
+// ---------------------------------------------------------------------------
+//  The Odin Assistant's tools (src/assistant, docs/features.md)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// a string or an array of strings
+std::vector<std::string> strings_of(const Json& v) {
+	std::vector<std::string> out;
+	if (v.is_string() && !v.as_string().empty()) out.push_back(v.as_string());
+	for (const Json& s : v.items()) {
+		if (s.is_string() && !s.as_string().empty()) out.push_back(s.as_string());
+	}
+	return out;
+}
+
+std::string join(const std::vector<std::string>& list, size_t at_most = 12) {
+	std::string out;
+	for (size_t i = 0; i < list.size() && i < at_most; ++i) out += (i ? ", " : "") + list[i];
+	if (list.size() > at_most) out += std::format(" … (+{})", list.size() - at_most);
+	return out;
+}
+
+} // namespace
+
+Json EditorBridge::search_scope_get() {
+	const Workspace& ws = app_.workspace();
+	if (!ws.has_folder()) return text("No folder is open.", true);
+	const scope::SearchScope& sc = ws.search_scope();
+	Json rules = Json::array();
+	for (const scope::Rule& r : sc.rules()) rules.push(Json::object({ { "path", r.path.empty() ? std::string("(everything)") : r.path }, { "include", r.include } }));
+	Json in = Json::array(), out = Json::array();
+	const std::vector<std::string> tops = ws.top_folders();
+	for (const std::string& f : tops) (sc.state(f) == scope::State::Out ? out : in).push(f);
+	Json result = Json::object({ { "workspace", files::generic(ws.folder()) }, { "active", sc.active() },
+		{ "summary", sc.active() ? std::format("{} · {} of {} top folders in scope", sc.chip_text(), sc.count_in(tops), tops.size())
+								 : std::format("Every folder is searched ({} top folders)", tops.size()) },
+		{ "rules", std::move(rules) }, { "top_in_scope", std::move(in) }, { "top_excluded", std::move(out) } });
+	return text(result.dump());
+}
+
+Json EditorBridge::search_scope_set(const Json& params) {
+	Workspace& ws = app_.workspace();
+	if (!ws.has_folder()) return text("No folder is open.", true);
+	const std::vector<std::string> folders = ws.index_folders();
+	std::vector<std::string> unmatched;
+	// a pattern -> the folders it names (index paths)
+	auto resolve = [&](const std::vector<std::string>& patterns) {
+		std::vector<std::string> out;
+		for (std::string p : patterns) {
+			if (p.size() > 1 && p[0] == '~' && p[1] == '/') p = files::generic(files::home()) + p.substr(1);
+			if (fs::path(p).is_absolute()) {
+				const std::string rel = ws.relative(fs::path(p));
+				// the workspace's root itself: everything
+				if (rel.empty() || files::same_path(fs::path(p), ws.folder())) {
+					out.push_back("");
+					continue;
+				}
+				p = rel;
+			}
+			std::vector<std::string> hits = scope::match_folders(folders, p);
+			if (hits.empty()) unmatched.push_back(p);
+			out.insert(out.end(), hits.begin(), hits.end());
+		}
+		return out;
+	};
+	const std::vector<std::string> only_p = strings_of(params["only"]), include_p = strings_of(params["include"]), exclude_p = strings_of(params["exclude"]);
+	const bool reset = params["reset"].as_bool();
+	if (!reset && only_p.empty() && include_p.empty() && exclude_p.empty())
+		return text("search_scope_set needs include, exclude, only (folder names, paths or globs) or reset: true.", true);
+	const std::vector<std::string> only = resolve(only_p), include = resolve(include_p), exclude = resolve(exclude_p);
+	if (!unmatched.empty())
+		return text(std::format("No folder of the workspace matches {} (nothing changed). search_scope_get lists the top folders.", join(unmatched)), true);
+	const scope::SearchScope before = ws.search_scope();
+	scope::SearchScope next = before;
+	if (reset) next.reset();
+	if (!only_p.empty()) next.only(only);
+	if (!exclude.empty()) next.exclude(exclude);
+	if (!include.empty()) next.include(include);
+	ws.set_search_scope(next);
+	// the card: what was asked, how many folders it named
+	const std::string op = !only_p.empty() ? "only" : !exclude_p.empty() && include_p.empty() ? "exclude" : !include_p.empty() ? "include" : "reset";
+	const std::vector<std::string>& patterns = !only_p.empty() ? only_p : !exclude_p.empty() && include_p.empty() ? exclude_p : include_p;
+	const size_t named = !only_p.empty() ? only.size() : op == "exclude" ? exclude.size() : include.size();
+	const std::string card = assistant::scope_card(op, patterns, named);
+	app_.assistant().record(params["session"].as_string(), card, before);
+	const std::vector<std::string> tops = ws.top_folders();
+	std::vector<std::string> named_list = !only_p.empty() ? only : op == "exclude" ? exclude : include;
+	return text(std::format("{}: {}. Now: {} ({} of {} top folders in scope). The user can undo it.", card, join(named_list),
+		next.active() ? next.chip_text() : std::string("every folder searched"), next.count_in(tops), tops.size()));
+}
+
+Json EditorBridge::editor_commands(const Json& params) {
+	const std::string query = scope::fold(params["query"].as_string());
+	Json list = Json::array();
+	size_t count = 0;
+	for (const auto& c : app_.commands().all()) {
+		if (c->title.empty() || (c->available && !c->available())) continue;
+		if (!query.empty() && scope::fold(c->id + " " + c->title).find(query) == std::string::npos) continue;
+		if (++count > 300) break;
+		Json one = Json::object({ { "id", c->id }, { "title", c->title } });
+		if (!c->keys.empty()) one.set("keys", CommandRegistry::display(c->keys));
+		if (assistant::dangerous_command(c->id, c->title)) one.set("asks_first", true);
+		list.push(std::move(one));
+	}
+	return text(Json::object({ { "commands", std::move(list) },
+							   { "note", "run_editor_command {id} runs one (commands take no arguments; those with asks_first ask the user)" } })
+			.dump());
+}
+
+void EditorBridge::run_editor_command(const Json& params, ipc::Server::Reply reply) {
+	const std::string id = params["id"].as_string();
+	const Command* c = app_.commands().find(id);
+	auto answer = [reply](const std::string& message, bool error) { reply(Json::object({ { "result", text(message, error) } })); };
+	if (!c) return answer("No command " + id + ": editor_commands lists them.", true);
+	if (c->available && !c->available()) return answer(id + " is not available now.", true);
+	if (const std::string why = CommandRegistry::blocked(id); !why.empty()) return answer(why, true);
+	if (id.starts_with("assistant.")) return answer("The assistant's own commands are the user's.", true);
+	const std::string session = params["session"].as_string();
+	const std::string title = c->title.empty() ? id : c->title;
+	auto run = [this, id, title, session, answer](bool yes) {
+		if (!yes) return answer("The user did not let " + title + " run.", false);
+		app_.assistant().record(session, "Ran " + title);
+		app_.commands().run(id);
+		answer("Ran " + title + ".", false);
+	};
+	if (!assistant::dangerous_command(id, c->title)) return run(true);
+	// it quits, deletes, resets...: the user's word first (a card in the assistant, else the inbox)
+	if (app_.assistant().confirm(session, "Run “" + title + "”?", run)) return;
+	Inbox::Approval a;
+	a.session = app_.claude().resolve_session(session, fs::path(params["cwd"].as_string()));
+	a.title = "Run the editor command “" + title + "”?";
+	a.body = "An AI session asks to run `" + id + "` in the editor.";
+	a.actions = { "Run" };
+	a.timeout_s = 600;
+	a.reply = [run](Json r) { run(r["result"]["text"].as_string() == "The user chose: Run"); };
+	app_.inbox().request_approval(std::move(a));
+}
+
+bool EditorBridge::team_tool(const std::string& method, const Json& params, ipc::Server::Reply& reply) {
+	static constexpr std::string_view kTools[] = { "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set" };
+	if (std::find(std::begin(kTools), std::end(kTools), method) == std::end(kTools)) return false;
+	if (!team_store_) team_store_ = assistant::app_team_store(app_);
+	auto answer = [reply](const std::string& message, bool error) { reply(Json::object({ { "result", text(message, error) } })); };
+	if (method == "team_list" || method == "engines_list" || method == "workflow_get") {
+		const Json r = method == "team_list" ? assistant::team_list(*team_store_)
+			: method == "engines_list"       ? assistant::engines_list(*team_store_, params)
+											 : assistant::workflow_get(*team_store_);
+		if (r["error"].is_string()) answer(r["error"].as_string(), true);
+		else answer(r.dump(), false);
+		return true;
+	}
+	assistant::Change c = method == "teammate_set" ? assistant::teammate_set(*team_store_, params)
+		: method == "teammate_create"            ? assistant::teammate_create(*team_store_, params)
+												 : assistant::workflow_set(*team_store_, params);
+	if (!c.apply) {
+		answer(c.error.empty() ? c.done : c.error, !c.error.empty());
+		return true;
+	}
+	// the user's word first, with the diff: a card in the assistant's drawer (another session: the inbox)
+	const std::string session = params["session"].as_string();
+	auto change = std::make_shared<assistant::Change>(std::move(c));
+	std::weak_ptr<bool> alive = alive_;
+	auto run = [this, alive, change, session, answer](bool yes) {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		if (!yes) return answer("The user did not apply it: nothing changed (" + change->title + ").", false);
+		std::string error;
+		if (!change->apply(error)) {
+			app_.assistant().record(session, change->card + " \xE2\x80\x94 failed: " + error, std::nullopt, false);
+			return answer("Could not apply it: " + error, true);
+		}
+		app_.assistant().record_change(session, change->card, change->undo, change->diff);
+		std::string done = change->done;
+		if (!change->notes.empty()) {
+			done += "\nNotes:";
+			for (const std::string& n : change->notes) done += "\n- " + n;
+		}
+		answer(done, false);
+	};
+	std::vector<std::string> detail = change->diff;
+	for (const std::string& n : change->notes) detail.push_back("\xE2\x9A\xA0 " + n);
+	if (app_.assistant().confirm(session, change->title, run, detail, "Apply")) return true;
+	Inbox::Approval a;
+	a.session = app_.claude().resolve_session(session, fs::path(params["cwd"].as_string()));
+	a.title = change->title;
+	for (const std::string& line : detail) a.body += "- " + line + "\n";
+	a.actions = { "Apply" };
+	a.timeout_s = 600;
+	a.reply = [run](Json r) { run(r["result"]["text"].as_string() == "The user chose: Apply"); };
+	app_.inbox().request_approval(std::move(a));
+	return true;
+}
+
+namespace {
+
+// the workspaces the editor knows (the repository index's roots, the last project): open_git and
+// open_workspace find one there with no folder open (local folders that still exist; a test's
+// temporary ones left out)
+std::vector<gitstatus::IndexedRoot> known_workspaces(const fs::path& last_project) {
+	std::vector<gitstatus::IndexedRoot> known = gitstatus::load_all_indexes(files::config_dir());
+	std::error_code error;
+	const std::string temp = files::generic(fs::temp_directory_path(error));
+	std::erase_if(known, [&](const gitstatus::IndexedRoot& w) {
+		std::error_code e;
+		const std::string path = files::generic(w.root);
+		return remote::is_remote_path(w.root) || !fs::is_directory(w.root, e) || (!temp.empty() && path.starts_with(temp)) ||
+			path.starts_with("/tmp/") || path.starts_with("/private/var/folders/") || path.starts_with("/var/folders/");
+	});
+	if (!last_project.empty() && !remote::is_remote_path(last_project) &&
+		std::none_of(known.begin(), known.end(), [&](const gitstatus::IndexedRoot& w) { return files::same_path(w.root, last_project); }))
+		known.push_back({ last_project, {} });
+	return known;
+}
+
+// a repository from its files: the branch checked out (HEAD), a merge in progress, a local branch
+assistant::RepoCandidate candidate_of(const gitstatus::RepoInfo& repo, const std::string& branch) {
+	assistant::RepoCandidate c;
+	c.root = files::generic(repo.root);
+	std::string head;
+	if (files::read(repo.git_dir / "HEAD", head) && head.starts_with("ref: refs/heads/")) {
+		c.branch = head.substr(16);
+		while (!c.branch.empty() && (c.branch.back() == '\n' || c.branch.back() == '\r' || c.branch.back() == ' ')) c.branch.pop_back();
+	}
+	std::error_code error;
+	c.busy = fs::exists(repo.git_dir / "MERGE_HEAD", error);
+	if (!branch.empty() && c.branch != branch) {
+		const fs::path common = repo.common_dir.empty() ? repo.root / ".git" : repo.common_dir;
+		std::string packed;
+		c.has_branch = fs::exists(common / "refs" / "heads" / fs::path(branch), error) ||
+			(files::read(common / "packed-refs", packed) && packed.find(" refs/heads/" + branch + "\n") != std::string::npos);
+	}
+	return c;
+}
+
+} // namespace
+
+bool EditorBridge::switch_workspace(const fs::path& folder) {
+	Workspace& ws = app_.workspace();
+	ws.open_folder(folder);
+	const auto& roots = ws.roots().list();
+	return std::any_of(roots.begin(), roots.end(), [&](const WorkspaceRoot& r) { return files::same_path(r.path, folder); }) ||
+		(!ws.file().empty() && files::same_path(ws.file(), folder));
+}
+
+Json EditorBridge::open_git(const Json& params) {
+	const std::string view = params["view"].as_string_or("studio");
+	if (view != "merge" && view != "studio" && view != "conflicts" && view != "history")
+		return text("open_git view is merge, studio, conflicts or history.", true);
+	const std::string branch = params["branch"].as_string(), repo = params["repo"].as_string();
+	Workspace& ws = app_.workspace();
+	// the workspace's repositories as the status engine knows them
+	std::vector<assistant::RepoCandidate> candidates;
+	std::vector<fs::path> roots;
+	for (const auto& [key, snap] : app_.git().repo_statuses()) {
+		if (!snap) continue;
+		assistant::RepoCandidate c = candidate_of(snap->repo, branch);
+		c.branch = snap->status.branch;
+		c.busy = snap->status.count_conflicts() > 0 || c.busy;
+		candidates.push_back(std::move(c));
+		roots.push_back(snap->repo.root);
+	}
+	const bool asked = !repo.empty() || !branch.empty();
+	assistant::RepoPick pick = assistant::pick_repo(candidates, repo, branch);
+	fs::path where, open_first; // open_first: the workspace to open before (the repository is not in this one)
+	std::string current;
+	auto list_choices = [&](const assistant::RepoPick& p, const std::vector<assistant::RepoCandidate>& list) {
+		std::vector<std::string> names;
+		for (int i : p.choices) {
+			const auto& c = list[static_cast<size_t>(i)];
+			names.push_back(std::format("{} ({}{})", files::name_of(c.root), c.root, c.branch.empty() ? std::string() : ", " + c.branch));
+		}
+		return text(p.error + (names.empty() ? std::string() : " " + join(names, 20)), true);
+	};
+	if (pick.index >= 0) {
+		where = roots[static_cast<size_t>(pick.index)];
+		current = candidates[static_cast<size_t>(pick.index)].branch;
+	} else if (!pick.choices.empty()) {
+		return list_choices(pick, candidates);
+	} else if (!asked && !app_.git().repo_root().empty()) {
+		where = app_.git().repo_root();
+		current = app_.git().branch();
+	} else {
+		// not in this workspace (or no folder open): a path, else every workspace the editor knows
+		const std::vector<gitstatus::IndexedRoot> known = known_workspaces(ws.last_project());
+		std::vector<std::string> folders;
+		for (const auto& w : known) folders.push_back(files::generic(w.root));
+		std::error_code error;
+		if (!repo.empty() && fs::path(repo).is_absolute() && fs::is_directory(repo, error)) {
+			const std::optional<gitstatus::RepoInfo> info = gitfiles::locate(fs::path(repo));
+			if (!info) return text(repo + " is not in a git repository.", true);
+			where = info->root;
+			current = candidate_of(*info, branch).branch;
+		} else {
+			std::vector<assistant::RepoCandidate> others;
+			std::vector<fs::path> other_roots;
+			for (const auto& w : known) {
+				for (const gitstatus::RepoInfo& r : w.repos) {
+					if (std::any_of(other_roots.begin(), other_roots.end(), [&](const fs::path& p) { return files::same_path(p, r.root); })) continue;
+					if (!fs::is_directory(r.root, error)) continue;
+					others.push_back(candidate_of(r, branch));
+					other_roots.push_back(r.root);
+				}
+			}
+			if (!asked) {
+				std::vector<std::string> names;
+				for (const auto& c : others) names.push_back(files::name_of(c.root));
+				return text(ws.has_folder() ? std::string("This workspace has no git repository: name one with repo.") +
+							(names.empty() ? std::string() : " Known: " + join(names, 30))
+						: std::string("No folder is open: name the repository with repo (or branch), or open a workspace with open_workspace.") +
+							(names.empty() ? std::string() : " Known repositories: " + join(names, 30)),
+					true);
+			}
+			const assistant::RepoPick other = assistant::pick_repo(others, repo, branch);
+			if (!other.choices.empty()) return list_choices(other, others);
+			if (other.index < 0) {
+				std::vector<std::string> names;
+				for (const auto& c : others) names.push_back(files::name_of(c.root));
+				return text((ws.has_folder() ? pick.error : other.error) + " (looked in this workspace and in the " +
+								std::to_string(known.size()) + " known ones" + (names.empty() ? std::string(")") : "; known repositories: " + join(names, 30) + ")"),
+					true);
+			}
+			where = other_roots[static_cast<size_t>(other.index)];
+			current = others[static_cast<size_t>(other.index)].branch;
+		}
+		// the workspace it belongs to (the deepest known one that holds it), else the repository itself
+		const int w = assistant::workspace_of(folders, files::generic(where));
+		open_first = w >= 0 ? known[static_cast<size_t>(w)].root : where;
+		const auto& open_roots = ws.roots().list();
+		const bool inside = std::any_of(open_roots.begin(), open_roots.end(), [&](const WorkspaceRoot& r) {
+			const std::string root = files::generic(r.path), path = files::generic(where);
+			return path == root || (path.size() > root.size() && path.starts_with(root) && path[root.size()] == '/');
+		});
+		if (inside) open_first.clear();
+	}
+	if (where.empty()) return text("No repository is open: name one with repo or branch.", true);
+	const std::string name = where.filename().string();
+	if (!open_first.empty() && !switch_workspace(open_first))
+		return text(std::format("{} is in the workspace {}, which did not open (unsaved files kept?).", name, files::generic(open_first)), true);
+	std::string note;
+	if (!branch.empty() && branch != current)
+		note = std::format(" ({} is not checked out there: {} is; Git Studio shows the repository, its branch picker switches)", branch, current);
+	if (!open_first.empty()) note += std::format(" (opened the workspace {} first)", files::generic(open_first));
+	app_.git().show_repo(where, [this, view, name] {
+		Git& git = app_.git();
+		const int conflicts = git.status().count_conflicts();
+		if ((view == "merge" || view == "conflicts") && conflicts > 0) {
+			if (view == "conflicts") git.show_conflicts();
+			else git.resolve();
+		} else if (view == "history") {
+			app_.commands().run("git.history");
+		} else {
+			app_.layout().open_panel(ToolPanel::Git);
+			if (view == "merge" || view == "conflicts") app_.status("{}: no merge in progress, no conflict: Git Studio shows the repository.", name);
+		}
+	});
+	app_.assistant().record(params["session"].as_string(), std::format("Git: {} of {}{}", view, name, branch.empty() ? std::string() : " · " + branch));
+	return text(std::format("Opening git's {} view for {} ({}){}.", view, name, files::generic(where), note));
+}
+
+Json EditorBridge::open_workspace(const Json& params) {
+	const std::string path = params["path"].as_string(), name = params["name"].as_string();
+	Workspace& ws = app_.workspace();
+	fs::path target;
+	if (!path.empty()) {
+		std::error_code error;
+		target = fs::path(path);
+		if (remote::is_remote_path(target)) return text("open_workspace opens local folders (a remote one: Open Recent).", true);
+		if (!fs::exists(target, error)) return text("No such folder: " + path, true);
+	} else {
+		const std::vector<gitstatus::IndexedRoot> known = known_workspaces(ws.last_project());
+		std::vector<std::string> folders;
+		for (const auto& w : known) folders.push_back(files::generic(w.root));
+		const assistant::WorkspacePick pick = assistant::pick_workspace(folders, name);
+		if (pick.index < 0) {
+			std::vector<std::string> names;
+			const bool all = pick.choices.empty();
+			for (size_t i = 0; i < folders.size(); ++i) {
+				if (all || std::find(pick.choices.begin(), pick.choices.end(), static_cast<int>(i)) != pick.choices.end())
+					names.push_back(std::format("{} ({})", files::name_of(folders[i]), folders[i]));
+			}
+			if (name.empty()) return text(names.empty() ? "No known workspace yet: give a path." : "Known workspaces: " + join(names, 40) + ".");
+			return text(pick.error + (names.empty() ? std::string() : (pick.choices.empty() ? " Known: " : " ") + join(names, 40)), true);
+		}
+		target = known[static_cast<size_t>(pick.index)].root;
+	}
+	if (ws.has_folder() && ws.roots().list().size() == 1 && files::same_path(ws.roots().list().front().path, target))
+		return text(files::generic(target) + " is already open.");
+	if (!switch_workspace(target)) return text(std::format("{} did not open (unsaved files kept, or not a folder).", files::generic(target)), true);
+	app_.assistant().record(params["session"].as_string(), "Opened the workspace " + files::name_of(files::generic(target)));
+	return text(std::format("Opened the workspace {}.", files::generic(target)));
+}
+
+Json EditorBridge::open_view(const Json& params) {
+	std::string name = scope::fold(params["name"].as_string());
+	if (name.empty()) return text("open_view needs a name: " + join(assistant::view_names(), 40), true);
+	auto open = [&](const char* command, const std::string& title) {
+		app_.commands().run(command);
+		app_.assistant().record(params["session"].as_string(), "Opened " + title);
+		return text("Opened " + title + ".");
+	};
+	if (name.starts_with("settings")) {
+		static const std::pair<const char*, int> sections[] = { { "editor", 0 }, { "appearance", 1 }, { "theme", 1 }, { "keymap", 2 },
+			{ "shortcuts", 3 }, { "keyboard", 3 }, { "files", 4 }, { "search", 4 }, { "git", 5 }, { "review", 5 }, { "ai", 6 }, { "engines", 6 },
+			{ "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "remote", 9 }, { "privacy", 10 }, { "account", 11 } };
+		const std::string section = name.size() > 9 ? name.substr(9) : std::string();
+		int index = -1;
+		for (const auto& [key, i] : sections) {
+			if (!section.empty() && section.starts_with(key)) {
+				index = i;
+				break;
+			}
+		}
+		if (!section.empty() && index < 0) return text("No Settings section " + section + ": editor, appearance, keymap, shortcuts, files, git, ai, claude, panels, remote, privacy, account.", true);
+		app_.layout().open_settings(index);
+		app_.assistant().record(params["session"].as_string(), section.empty() ? "Opened Settings" : "Opened Settings \xE2\x80\xBA " + section);
+		return text(section.empty() ? "Opened Settings." : "Opened Settings at " + section + ".");
+	}
+	static const std::pair<const char*, std::pair<const char*, const char*>> views[] = {
+		{ "pipelines", { "ci.show", "Pipelines & MRs" } }, { "merge_requests", { "ci.mrs", "Merge Requests" } }, { "mrs", { "ci.mrs", "Merge Requests" } },
+		{ "containers", { "containers.show", "Containers" } }, { "run", { "run.show", "Run" } }, { "board", { "board.show", "the Bots Board" } },
+		{ "background", { "background.show", "Background" } }, { "inbox", { "inbox.show", "Waiting for You" } }, { "routines", { "routines.show", "Routines" } },
+		{ "team", { "team.show", "Team" } }, { "flows", { "flows.show", "the flow graph" } }, { "hub", { "claude.connectors", "the Claude hub" } }, { "connectors", { "claude.connectors", "Connectors (MCP servers)" } }, { "skills", { "claude.skills", "Skills" } },
+		{ "search", { "search.show", "Search in Files" } }, { "explorer", { "sidebar.explorer", "the File Explorer" } }, { "git", { "git.studio", "Git Studio" } },
+		{ "terminal", { "terminal.toggle", "the terminal" } }, { "sessions", { "claude.sessions", "the AI sessions" } },
+		{ "shortcuts", { "settings.shortcuts", "Keyboard Shortcuts" } } };
+	for (const auto& [key, what] : views) {
+		if (name == key) {
+			if (!app_.commands().find(what.first)) break;
+			return open(what.first, what.second);
+		}
+	}
+	return text("No view " + name + ". Views: " + join(assistant::view_names(), 40), true);
 }
 
 Json EditorBridge::editor_state(const Json& params) {

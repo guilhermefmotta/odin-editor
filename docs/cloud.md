@@ -22,7 +22,7 @@ the role in Firebase. The license the editor caches only decides what the interf
 - **Signing in:** the e-mail and password you type go to Firebase Auth; with Google or GitHub, only that provider's token is sent.
 - **License:** the install id (a random id stored in `<config>/install-id`) and this computer's device are sent to `issueLicense`. The device is a one-way hash of the OS's machine id (see [Devices](#devices); never the id itself), the name you give the computer, the OS, the CPU type and Odin's version. The license that comes back holds your uid, a SHA-256 of your e-mail, your plan, your team id and role, the features, the dates, the install id and the device hash.
 - **On Odin Cloud's side:** each device keeps its name, OS, version, first and last renewal and a coarse country (from the request's IP address, when the front end provides one). The full IP address goes only into a log that Firestore deletes after 7 days (abuse checks).
-- **Team Workspace:** only what an admin ticks and publishes is uploaded: teammate `.md` files, skill folders (text), approval rules and routine templates.
+- **Team Workspace:** only what an admin ticks and publishes is uploaded: bot `.md` files, skill folders (text), approval rules and routine templates.
 - **Never sent:** code, prompts, answers, file names or file contents of your projects.
 - **Signed out:** nothing in `src/account` touches the network.
 
@@ -139,7 +139,7 @@ The backend functions are `teamInfo`, `teamPull` and `teamPush`. All of them are
 
 | Kind | Destination |
 |---|---|
-| teammate | `<config>/teammates/<name>.md` |
+| bot | `<config>/teammates/<name>.md` |
 | skill | `<config>/skills/<name>/` (paths are checked) |
 | approval_rules | Merged into `<config>/approval-rules.json`. Your own rules are never removed. |
 | routine | Added to `<config>/routines.toml`, turned off (a template) |

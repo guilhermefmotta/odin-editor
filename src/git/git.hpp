@@ -66,6 +66,9 @@ public:
 	bool open_if_conflicted(const fs::path& file);
 	// shows the repository of `folder` (a worktree of the session...) and resolves its conflicts
 	void resolve_in(const fs::path& folder);
+	// the repository of `folder` (one of the workspace's, below a root too) shown by Git Studio and
+	// the resolver; `then` runs once its status was read (open_git: the merge, the history...)
+	void show_repo(const fs::path& folder, std::function<void()> then);
 	// continue / abort the operation in progress (merge, rebase, cherry-pick, revert)
 	void operation_continue();
 	void operation_abort();
@@ -145,6 +148,7 @@ private:
 	Timer watch_timer_;
 	std::string toasted_; // the operation a toast was shown for
 	bool resolve_after_refresh_ = false;
+	std::function<void()> after_refresh_; // show_repo's
 	void update_operation_ui();
 	std::vector<gitmodel::Commit> commits_;
 	std::deque<Job> queue_;

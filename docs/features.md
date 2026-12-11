@@ -6,10 +6,24 @@ The long version of the [README](../README.md). `Mod` is **Cmd** on macOS and **
 
 **Sessions first.** A workspace is a Claude Code session: "New Workspace" starts one (with
 Maestro) or resumes one from any project (`Mod+Shift+R`). The sidebar shows the session's
-TEAM, its PLACES (the repositories and worktrees it works in; picking one scopes the file
-tree, the changes and search to it), the AI SESSIONS and the file tree.
+TEAM, the file tree, the AI SESSIONS, LIVE BOTS (sessions of any engine running outside
+this window) and the current file's symbols. Settings › Sidebar switches each panel off (a
+hidden panel does no work) and orders them by dragging; a right click on a panel's header
+hides it, "+ Panels…" at the bottom brings it back (`[sidebar] order / hidden` in
+editor.toml). Each panel keeps its rows inside its own height and scrolls them (a long team,
+a 1x screen at the 1.15 scale Odin starts with there).
 
-**A chat that reads like a messenger.** Each teammate speaks with its mascot, name and its own
+**Session places.** At the top of the FILE EXPLORER, a collapsible "SESSION PLACES" group
+lists the repositories and worktrees the session works in (added by themselves as it edits,
+creates a worktree or runs git, or by hand), each with its branch, a "principal" badge on the
+main checkout and its +/− counts. A click on one searches only there (the search scope's
+"Search Only Here" on its folder), shows it in the tree and groups GIT CHANGES / AI CHANGES on
+it; "All places" brings back the scope it replaced. A right click opens it in a terminal,
+reveals it, diffs it, keeps it, forgets it (removes it from the workspace) or removes a
+worktree. It shows with two places or more. (Older versions had a separate PLACES panel: an
+editor.toml whose `[sidebar]` lists still name "places" is read without it.)
+
+**A chat that reads like a messenger.** Each bot speaks with its mascot, name and its own
 color. While one works, its live bubble says what it is doing ("🛠 running go test · 12s",
 "📖 reading PlanService.java"), shows Maestro's plan as a checklist, and lists the
 background tasks it waits on. When the turn ends, the steps fold into a footer under the
@@ -36,7 +50,7 @@ message box and are previewed.
   a "Problems" toggle; the selected one's log followed live with clickable stack frames (mapped
   to the host through its mounts), CPU / memory while it shows, its ports as links, and stop /
   start / restart / remove / a shell tab / inspect. What a session starts (`docker compose up`,
-  `docker run`, `docker start`) shows as started by its teammate, with one toast once it settles.
+  `docker run`, `docker start`) shows as started by its bot, with one toast once it settles.
   Docker builds show in Builds with their step ("step 7/15 · cached 4"), the failing step, its
   error and the Dockerfile line. Claude reads them with `docker_containers` and `run_logs
   "container:<name>"`.
@@ -47,12 +61,12 @@ message box and are previewed.
   job's log, live while it runs, with its `file:line` errors opened in the worktree. ▶ Run
   pipeline (ref, variables; GitHub: workflow and inputs), run again, retry failed / a job, play a
   manual job, cancel. What a session's agent starts (`git push`, `glab ci run`, `gh workflow run`)
-  and what you run is watched, then a toast and a desktop notification with the teammate's
+  and what you run is watched, then a toast and a desktop notification with the bot's
   face ("✕ pipeline #123 failed in unit · 12m"). Merge requests (the repository's, mine, to
   review) with draft / approvals / unresolved threads / conflicts / pipeline / behind badges;
   threads opened at the file:line, reply, mark ready, create a draft MR, resolve conflicts
-  locally in the 3-way resolver. "To agent" drafts an MR's threads, a thread, a failing job or
-  the conflicts into the Claude composer for the teammate you pick. Claude reads it with the
+  locally in the 3-way resolver. "To bot" drafts an MR's threads, a thread, a failing job or
+  the conflicts into the Claude composer for the bot you pick. Claude reads it with the
   read-only `pipeline_status`, `job_log`, `mr_list`, `mr_detail` and `mr_threads`.
 
 **Git.** Git Studio (`Mod+Shift+G`), and merge / rebase / cherry-pick conflicts resolved in
@@ -71,9 +85,9 @@ computed again only when its git files or top-level entries moved (`tests/bench_
 keymaps, Fira Code with ligatures, color emoji, image files opened as pictures, and a Settings
 window (`Mod+,`).
 
-## Teammates and Maestro
+## Bots and Maestro
 
-A **teammate** is a Claude Code agent with a face: the same Markdown file Claude Code uses
+A **bot** is a Claude Code agent with a face: the same Markdown file Claude Code uses
 (`name`, `description`, `tools`, `model`, instructions), plus a mascot, a color and a tone
 the editor keeps.
 
@@ -84,12 +98,24 @@ the editor keeps.
 | Yours | `~/.claude/agents/*.md` (or `$CLAUDE_CONFIG_DIR/agents`) |
 | The project's | `<repository>/.claude/agents/*.md` |
 | Your plugins' | the enabled Claude Code plugins, as `plugin:agent` |
-| The editor's | personal teammates in `<config>/teammates/*.md` |
+| The editor's | personal bots in `<config>/teammates/*.md` |
 
 When names collide, the project wins over yours, which wins over a plugin's (Claude Code's
-own order). Each one gets a mascot and a color you can change in the Team window
-(`Mod+Shift+T`); editing one of your own agents writes its `.md` back only after you confirm,
-and plugin agents are read-only (Duplicate makes an editable copy).
+own order). The Team window (`Mod+Shift+T`) shows them as cards: **New Bot…**, the starter pack
+switch, and each card's **Edit…** (or a click on it) opens **the same bot form** used to create one —
+name, role, what it is for, mascot and color, tone, engine → model, **persona** (who it is on an
+engine other than Claude Code: one of that engine's own agents, or its definition carried in the
+first prompt — see [engines.md](engines.md#persona-who-a-bot-is-on-another-engine)), where it is kept,
+tools, instructions, checks and **Draft with Claude**. For your own agent files, a project's or a
+plugin's, the definition fields are read-only and greyed ("Defined in ~/.claude/agents/x.md —
+Open file"): Odin never edits those files; their look, engine, model and persona are Odin's
+override (`<config>/teammates/looks.json`). The card's **Runs on ▾** is a shortcut for engine and model.
+
+**Your workflow stays under the hood.** Maestro reads how you work (your CLAUDE.md, your bots:
+which bot does which step, loops, the words reports end with, git rules) on its own, refreshed
+when your setup changes, and adapts to it; there is nothing to fill in. The Odin Assistant can
+show or change it when you ask in chat (`workflow_get` / `workflow_set`), and *Developer: Show
+Maestro's workflow profile* opens a read-only copy for debugging.
 
 **Maestro is generated, not hand-maintained.** At every session start the editor writes its
 instructions from what your Claude Code has right now: every enabled agent with its
@@ -97,11 +123,11 @@ description, your skills and your MCP servers. Maestro plans, gives each step to
 whose description fits (yours first), runs independent steps in parallel, checks results,
 records decisions and asks you only what is yours to decide. Add an agent or a skill and the
 next session uses it, without touching Maestro. A good `description` is what makes an agent
-get picked: the New Teammate form lints it (one responsibility, a clear description, few tools).
+get picked: the New Bot form lints it (one responsibility, a clear description, few tools).
 
 **A starter pack** (Revi reviews, Fixo fixes builds, Nó resolves conflicts, Bugsy reproduces
 bugs, Testa writes tests, Lancha prepares releases) can be turned on in the Team window; it is
-off by default. A personal teammate looks like this:
+off by default. A personal bot looks like this:
 
 ```markdown
 ---
@@ -120,14 +146,14 @@ tone: animated
 You are Gito. Your only job is to commit and push finished work...
 ```
 
-Teammates remember: each has a notes file it updates with the `remember` tool, read back in
+Bots remember: each has a notes file it updates with the `remember` tool, read back in
 its next session.
 
 ## Session names
 
 Sessions are named after what they are about, never after the folder they run in. The name is
 the same everywhere: the session tab and its header, AI SESSIONS and the CLAUDE list, the session
-switcher (Mod+Shift+R), the Agents Board, the inbox, toasts and desktop notifications.
+switcher (Mod+Shift+R), the Bots Board, the inbox, toasts and desktop notifications.
 
 | Light | Dark |
 |---|---|
@@ -166,17 +192,17 @@ editor never edits transcript files. Clearing a name is editor-side only (Claude
 empty name): its last name stays in the transcript but the editor no longer shows it. ACP engines
 keep no names: their names are editor-side only.
 
-## Agents Board
+## Bots Board
 
-`Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & AGENTS in the sidebar) opens a large sheet with
-every agent at work and every task they did.
+`Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & BOTS in the sidebar) opens a large sheet with
+every bot at work and every task they did.
 
-![Agents Board, light](images/board-light.png)
-![Agents Board, dark](images/board-dark.png)
+![Bots Board, light](images/board-light.png)
+![Bots Board, dark](images/board-dark.png)
 
 **Live.** Every open session of every workspace and engine: its main agent, the subagents and
 background commands it started, routine runs (a `routine` badge), remote sessions (a host badge).
-Each card says who (the teammate), what it does now (the current step from the session's activity),
+Each card says who (the bot), what it does now (the current step from the session's activity),
 for how long, the tokens its task used so far, and its state: working, waiting for you (each
 permission prompt is its own card, with **Allow / Deny** on it), paused until HH:MM (a usage limit,
 **Resume**), stalled (**Resume / Stop**). **Open** shows the session, **Stop** interrupts it (or stops
@@ -184,7 +210,7 @@ that one subagent / command).
 
 **Board / Timeline.** Board: four columns, Running · Waiting for you · Done · Failed / Stopped.
 Timeline: what runs now on top, then every task grouped by day. Filters: when (today, 7 days,
-30 days, all time), project, agent / teammate, engine, outcome and a search over titles, summaries,
+30 days, all time), project, bot, engine, outcome and a search over titles, summaries,
 files, branches and commit hashes.
 
 **History.** A task is one prompt and what the main agent did for it, a subagent's job, or a
@@ -200,7 +226,7 @@ transcripts carry no cost, and nothing is estimated.
 
 **The selected task.** Summary (its final words, then files, commits, builds, pipelines, MRs, the
 prompt), **Files** (each with its review box, the same state as the session's GIT CHANGES, a
-⚑ when the agent asked for a review, and **Diff**: the session's own diff when its tab is open,
+⚑ when the bot asked for a review, and **Diff**: the session's own diff when its tab is open,
 else Claude's steps on that file from the transcript), **Steps** (every tool call, condensed, read
 on demand). **Open session** opens it at that task, **Continue…** opens it with "continue this
 task" drafted in the composer, **Re-run…** drafts its prompt in a session in the same folder
@@ -210,7 +236,7 @@ task" drafted in the composer, **Re-run…** drafts its prompt in a session in t
 ![Files of a task](images/board-files-dark.png)
 
 **Stats.** Tasks today and this week, the success rate of the tasks shown (done vs failed, stopped
-or limit), tokens, the cost where known, lines added / removed, commits, and tasks per agent.
+or limit), tokens, the cost where known, lines added / removed, commits, and tasks per bot.
 
 **Performance.** The history is an index in `<config>/board/index.json`, keyed by each
 transcript's size and write time: it shows at once, and a worker reads only new or changed
@@ -219,33 +245,33 @@ part follows the sessions' activity signal (coalesced); the elapsed times tick o
 while the sheet is open and something runs; nothing polls when it is closed. The lists are
 virtualized. Remote hosts' and ACP engines' sessions show live; their history is not indexed.
 
-### Background agents (`⚙ N agents working`)
+### Background bots (`⚙ N bots working`)
 
-The agents working out of sight are always in sight. The status bar's **⚙ N agents working** (plus
-`· M jobs` only when other jobs run; amber when an agent waits for you; its tooltip names them)
-counts, across every open session of every workspace: the subagents and teammates an `Agent` call
-started (in the background, or while their parent turn goes on), Maestro's delegated teammates,
+The bots working out of sight are always in sight. The status bar's **⚙ N bots working** (plus
+`· M jobs` only when other jobs run; amber when a bot waits for you; its tooltip names them)
+counts, across every open session of every workspace: the subagents and bots an `Agent` call
+started (in the background, or while their parent turn goes on), Maestro's delegated bots,
 the main agent of a session working while another one is in front, routine sessions, sessions
 paused by a usage limit and cloud sessions the CLI reports.
 
-A click (or `Mod+Alt+G`) opens the **Background agents** drawer: one card per agent, under its
-session's title, with its mascot and color, its name (the teammate's, else the `subagent_type`), the
+A click (or `Mod+Alt+G`) opens the **Background bots** drawer: one card per bot, under its
+session's title, with its mascot and color, its name (the bot's, else the `subagent_type`), the
 task it was given, elapsed time, tokens and tool calls, its state (working, waiting for your
 permission, stalled, paused until HH:MM, ✓ done, ✕ failed) and its current step as the live bubble
 says it ("Editing src/x.go", "Running go test ./..."), moved by the stream's own events. A click on
 a card (or Space / →) unfolds its trail: the steps it took (the newest ten, with the files touched),
 its latest message (or, once finished, the first lines of its report), the background shells **it**
 started nested under it (command, last output line, exit code, Stop / Log), and **Open** (its own
-conversation in the subagent viewer, else the session), **Stop agent** (Claude Code's `stop_task`;
+conversation in the subagent viewer, else the session), **Stop bot** (Claude Code's `stop_task`;
 asks first) and **Copy id**. (Steering a running subagent is not offered: Claude Code 2.1 rejects
-`send_task_message` from a stream-json host.) A finished agent stays 10 minutes with ✓ / ✕ and its
-report, then the **Agents Board ›** has it.
+`send_task_message` from a stream-json host.) A finished bot stays 10 minutes with ✓ / ✕ and its
+report, then the **Bots Board ›** has it.
 
-What is no agent (a shell of the session in front, builds and tests, pipelines watched, Run targets,
+What is no bot (a shell of the session in front, builds and tests, pipelines watched, Run targets,
 the service's routines) is under **Other jobs** at the bottom, folded by default (the fold is
 remembered); **Log** shows a job's output below, followed.
 
-A background agent that finishes or fails while its session is not in front says so: a toast with
+A background bot that finishes or fails while its session is not in front says so: a toast with
 its face and its report's first line and, when the editor is not in front, a desktop notification
 (`ODIN_NO_NOTIFY` turns them off); its permission prompts are told by the session like the main
 agent's. Nothing polls: the sessions' activity, CI's watches, Run's states and the routines' runs
@@ -258,22 +284,22 @@ say when to look again; the elapsed times move once a second only while the draw
 
 The full guide is [flows.md](flows.md). In short:
 
-- **`delegate`** (MCP tool): Maestro (or any session, on any engine) hands a task to a teammate that
+- **`delegate`** (MCP tool): Maestro (or any session, on any engine) hands a task to a bot that
   runs on its own engine and model (`engine: codex`, `model: astra` in its frontmatter or the
-  teammate form: Engine first, then Models ▾ from that engine's own list). It appears in the
-  caller's chat as that teammate's bubble with an engine / model badge, in the Background panel
+  bot form: Engine first, then Models ▾ from that engine's own list). It appears in the
+  caller's chat as that bot's bubble with an engine / model badge, in the Background panel
   and the graph; its report (files, cost, STATUS) is the tool's result.
 - **Flows** (`.odin/flows/*.yml`, `<config>/flows/*.yml`, templates `feature`, `compare-plans`,
   `dual-review`, `bugfix`): steps with `after:`, loops on the STATUS line (`loop_until`, `on:`,
   `max_rounds`), parallel fan-outs (`parallel:` with `merge: user | judge | all`, `worktrees:`),
   approval gates in the inbox, budgets. *Flows: Run…*, `/flow <name> <task>`, `run_flow`.
-- **Flow tab** of the Agents Board (and the **⇶ flow** button of a session's header): the session's
-  delegations, steps and agents as a live left-to-right graph, each node with its handoff package
+- **Flow tab** of the Bots Board (and the **⇶ flow** button of a session's header): the session's
+  delegations, steps and bots as a live left-to-right graph, each node with its handoff package
   ("Context sent").
 
 ## Routines in the background
 
-Routines (`Routines...` in the command palette) are teammates that run by themselves: on a
+Routines (`Routines...` in the command palette) are bots that run by themselves: on a
 schedule, a failed pipeline, a merge request comment, a container that stopped. They run in a
 background service, `odin-editor --daemon`, so they **keep working after the editor is closed**.
 
@@ -316,7 +342,7 @@ and the other way round.
 **Skills in the chat.** A skill Claude loads (the `Skill` tool, a subagent's too, or your own
 `/name`) is a compact card in the speaker's flow, not a tool row nor the injected text: 🧩
 "Using skill *name*", its source as a badge (user, project, plugin *x*, editor, built-in), its
-description, its arguments, loading → loaded / failed, a subagent's in its teammate's color. The
+description, its arguments, loading → loaded / failed, a subagent's in its bot's color. The
 skill's body stays in the session (Mod+F finds it and opens it under the card); a click opens
 its sheet: folder, SKILL.md rendered, the files beside it, allowed tools, Open SKILL.md, Copy
 name, Open in Skills browser. A skill not on this machine shows what the stream said. The turn's
@@ -343,15 +369,16 @@ The plugin brings:
   | `ask_user` | a question in a dialog; waits for the answer |
   | `add_place` | adds a repository / worktree to the session |
   | `run_targets`, `run_logs`, `run_start`, `run_stop`, `run_restart` | the Run targets and their logs |
-  | `remember` | a line in the calling teammate's notes |
+  | `remember` | a line in the calling bot's notes |
 
-- **Hooks** (Stop, SubagentStop, Notification, SessionStart) that feed the "Claude" panel
-  with sessions that ended or wait for you, and tell Claude at session start that the editor
-  is attached.
-- **Maestro and the editor's teammates as agents**, so they also exist in a terminal `claude`
+- **Hooks** (Stop, SubagentStop, Notification, SessionStart) that feed the sidebar's LIVE BOTS
+  panel with sessions that ended or wait for you (with the editor's own sessions of every engine
+  in other windows, each with its engine as a badge; this workspace's are in AI SESSIONS), and
+  tell Claude at session start that the editor is attached.
+- **Maestro and the editor's bots as agents**, so they also exist in a terminal `claude`
   (as `odin:maestro`…).
 
-Desktop notifications say which teammate finished or needs you (with its mascot on Windows
+Desktop notifications say which bot finished or needs you (with its mascot on Windows
 and Linux).
 
 **Auto-resume after a usage limit.** When a session hits a limit (the 5-hour or weekly window,
@@ -367,11 +394,11 @@ gave up retrying), the editor pauses it and goes on by itself once the limit res
 - **The card.** In the chat: "⏸ Usage limit reached — resumes automatically at 20:40 (in 1h
   12m)" with **Resume now**, **Don't resume** and **Edit message**. The tab, AI SESSIONS, the TEAM
   row and the status bar say "paused until 20:40"; "Waiting for you" has it too.
-- **What it remembers.** The session, the background agents and commands that were running, the
+- **What it remembers.** The session, the background bots and commands that were running, the
   last request. At the reset (plus 75 s and a little jitter) it sends "The usage limit has
   reset. Continue exactly where you stopped; check the state of any background work first.",
   followed by what was in progress. A process still running gets it on stdin; one that ended is
-  started again with `--resume <session>`. Teammates and background agents belong to the same
+  started again with `--resume <session>`. Bots and background bots belong to the same
   session: the message covers them.
 - **The user decides.** One resume per limit; a resume that hits the limit again is rescheduled
   (at most 8 times in a row). A session the user stopped (Stop, Esc, Stop on a stall), or one
@@ -473,7 +500,7 @@ approval rules and the inbox, stall detection, keep-awake and notifications work
   the Kiro agents; Kiro's MCP servers (`~/.kiro/settings/mcp.json`, `.kiro/settings/mcp.json`)
   show in Connectors.
 - **The team in Kiro:** "Kiro: Publish the Team as Kiro Agents" writes Maestro and your enabled
-  teammates as `~/.kiro/agents/odin-<id>.json` (those files only; "Remove the Team's
+  bots as `~/.kiro/agents/odin-<id>.json` (those files only; "Remove the Team's
   Kiro Agents" deletes them). A Kiro session started as Maestro then asks for that agent.
 
 Another ACP agent, in `editor.toml`:
@@ -491,3 +518,110 @@ command = "C:/Users/me/AppData/Local/Kiro/kiro-cli.exe"
 args = ["acp"]
 ```
 
+
+## Search scope
+
+With a workspace of ~90 repositories (`~/dev`), searching everything is noise. Every folder row
+of the FILE EXPLORER has a checkbox: checked folders are searched, unchecked ones are not —
+quick open (`Mod+P`), Search in Files (`Mod+Shift+F`), symbol search, `@file` mentions in the
+composer and the explorer's filter all skip them. An excluded folder stays in the tree, dimmed
+with an `excluded` pill, so it is one click to bring it back; a folder that is partly in (a
+folder included inside an excluded one) shows a mixed checkbox. The top of the tree says
+"87 of 90 folders in scope" with **Include All**.
+
+- **Several at once:** `Mod+click` (Cmd on macOS) toggles a row's selection, `Shift+click`
+  selects a range; `Space` toggles every selected folder (all in → all out, else all in).
+- **Context menu:** Include in Search · Exclude from Search · Only These (exclude everything
+  else) · Search Only Here · Include All.
+- **Chips:** quick open and Search in Files show the active scope ("Scope: 3 folders · Clear").
+- **Kept per workspace** in `<config>/scope/<hash of the workspace>.json`.
+- **Fast:** the index never walks an excluded folder (its row is listed, nothing inside it is
+  read). Changing the scope drops what went out and reads only the folders that came back in —
+  no full rescan. `.gitignore` and the always-skipped folders work as before. On a remote
+  workspace the server's index walks everything; the scope filters what is searched.
+
+AI sessions change it too, through Odin's MCP tools: `search_scope_get` and `search_scope_set`
+`{only?, include?, exclude?, reset?}` — folder paths (relative or absolute), globs (`"*-worker"`)
+or a word that matches every folder whose name holds it, accents and case ignored
+(`"apuracao"` matches `apuracao-api` and `Apuração`).
+
+| | |
+|---|---|
+| ![Search scope, light](images/search-scope-explorer-light.png) | ![Search scope, dark](images/search-scope-explorer-dark.png) |
+| ![Scope chip in quick open, light](images/search-scope-quick-open-light.png) | ![Scope chip in quick open, dark](images/search-scope-quick-open-dark.png) |
+
+## Odin Assistant
+
+A chat about the APP itself: the sparkle beside the Settings gear (palette "Ask Odin…",
+`Mod+Alt+A` — `Mod+Shift+A` is Show Open Tabs) opens it in a drawer. It runs one session of
+its own on your default engine (Settings › AI; Claude Code unless changed) in the workspace's
+root, with a system prompt that explains Odin and tells it to act through Odin's MCP tools. It
+is not one of your AI SESSIONS (never listed, never restored with them); **New Chat** starts over.
+
+- "filtra no file explorer só as pastas da apuração" → `search_scope_set {"only": ["apuracao"]}`
+- "abre o git merge da branch feature/x" → `open_git {"view": "merge", "branch": "feature/x"}`:
+  the repository is found among the workspace's by its branch (checked out first, else a local
+  branch) or its name; the conflict resolver opens when a merge is in progress, Git Studio otherwise
+- "abre os pipelines" → `open_view {"name": "pipelines"}`; "where do I set the default engine?" →
+  `open_view {"name": "settings:ai"}`
+- anything else of the palette: `editor_commands {query?}` then `run_editor_command {id}`
+- "abre o projeto billing e o git studio" → `open_workspace {"name": "billing"}` then `open_git`.
+  With no folder open, `open_git {repo}` looks among every workspace Odin knows (its repository
+  index) and opens that workspace first; several fit: it lists them and the assistant asks
+
+Its tools always come from the RUNNING editor: the session gets its own MCP server
+(`--mcp-config`, server `odin-assistant`: this program's `--mcp` with this editor's IPC endpoint),
+whatever Claude Code plugin is installed, and the plugin's `mcp__plugin_odin_odin__*` tools are
+hidden (`--disallowedTools`): an installed plugin may run another, older copy of Odin without the
+app's tools. A self-check runs when the drawer opens (the session's MCP status, then each turn's
+init line): when Odin's tools are missing, an amber card "Odin tools unavailable … · Reconnect"
+shows above the composer. Plain AI sessions do the same when the plugin's server is not this
+program at this version (another build, an older plugin): this editor's server as `odin`, the
+plugin's tools hidden; the plugin version is raised with the tool list, so the quiet update at
+startup reinstalls it.
+
+Its permission mode is the default one: tools that change something show an approval card in
+its chat; Odin's tools that only read or show something (`editor_state`, `editor_commands`,
+`search_scope_get`, `open_file`, `open_view`, `open_git`, the CI / run / container readers) are
+allowed by rule. A palette command that quits, deletes, resets or discards asks again with a
+**Run / Cancel** card (from another session: a card in Waiting for You). What its tools did
+shows under the chat as compact cards — "✓ Search scope: only 4 folders matching 'apuracao' ·
+Undo" — and Undo puts the previous scope back.
+
+| | |
+|---|---|
+| ![Odin Assistant, light](images/odin-assistant-light.png) | ![Odin Assistant, dark](images/odin-assistant-dark.png) |
+
+### The team and the workflow, in words
+
+The assistant also configures the TEAM and, when you ask, Maestro's reading of your WORKFLOW
+(otherwise kept under the hood):
+
+- "mostra como está o time" → `team_list` (who, from where, on / off, the engine and model each
+  runs on) and `workflow_get` (the stages in order, where each one runs)
+- "põe o Maestro no Opus 5.5" → `teammate_set {"id": "maestro", "engine": "claude", "model": "Opus 5.5"}`
+- "substitui o Revi pelo agy com o modelo gemini-4-hydrogen-low no review" → `workflow_set {"ops":
+  [{"op": "replace_agent", "stage": "review", "agent": "revi", "engine": "agy", "model": "gemini-4-hydrogen-low"}]}`
+- "cria um bot de testes no Codex astra" → `teammate_create {name, role, description, engine, model, tools}`
+- "adiciona uma etapa de review dupla: Claude Fable e Codex astra" → two `add_stage` ops (a stage runs on one engine)
+
+Names are matched tolerantly: a bot by its id or name ("o Revi"), an engine by its id, name
+or command ("agy", "antigravity"), a model against the engine's own list (`engines_list`, from the
+models cache; `refresh` asks the engines again in the background) — "gemini 4 hydrogen low",
+"gemini low" and "Opus 5.5" find `gemini-4-hydrogen-low` and `opus`; when several fit, the tool
+returns the candidates and the assistant asks. `workflow_set` takes `ops` (`replace_agent`,
+`add_agent`, `remove_agent`, `add_stage`, `remove_stage`, `rename_stage`, `move_stage`, `set_stage`,
+`set_vocab`, `set`: all or none) or the whole list of `stages`.
+
+A change is never silent: the tool shows a card in the drawer with its diff ("~ stage "review":
+runs on each bot's own engine → Antigravity · gemini-4-hydrogen-low") and waits for **Apply /
+Cancel**; applied, the card keeps the diff with **Undo**. It saves through the Team window's own
+paths: Odin's bots (and the built-in ones) in `<config>/teammates/<id>.md`; the user's,
+a project's or a plugin's agents get Odin's override in `looks.json`, their own file untouched
+(its description / tools only with `write_file` after the user said yes; a plugin's never). The
+Team window shows the change at once.
+
+| | |
+|---|---|
+| ![Team change approval, light](images/odin-assistant-team-card-light.png) | ![Team change approval, dark](images/odin-assistant-team-card-dark.png) |
+| ![Team change applied, light](images/odin-assistant-team-result-light.png) | ![Team change applied, dark](images/odin-assistant-team-result-dark.png) |

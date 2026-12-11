@@ -1,6 +1,7 @@
 #include "hub/hub.hpp"
 #include "account/account.hpp"
 #include "app/layout.hpp"
+#include "app/settings_modal.hpp"
 #include "core/brand.hpp"
 #include "claude/skill_use.hpp"
 
@@ -142,9 +143,9 @@ void Hub::init() {
 	c.add("claude.connectors", "Claude: Connectors (MCP servers, their status)...", "", [this] { open(Tab::Connectors); });
 	c.add("claude.skills", "Claude: Skills...", "", [this] { open(Tab::Skills); });
 	c.add("claude.save_skill", "Claude: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
-	c.add("team.memory", "Team: Teammates' Memory (notes)...", "", [this] { open(Tab::Memory); });
+	c.add("team.memory", "Team: Bots' Memory (notes)...", "", [this] { open(Tab::Memory); });
 	c.add("team.packs", "Team: Packs & Templates (export, import, templates)...", "", [this] { open(Tab::Packs); });
-	c.add("team.workspace", "Team: Team Workspace (shared teammates, skills, rules, routines)...", "", [this] { open(Tab::Team); });
+	c.add("team.workspace", "Team: Team Workspace (shared bots, skills, rules, routines)...", "", [this] { open(Tab::Team); });
 	c.add("team.pull", "Team: Pull Team Assets", "", [this] { pull_team(); });
 	c.add("kiro.specs", "Kiro: Specs, Steering & Agents...", "", [this] { open(Tab::Kiro); });
 	c.add("kiro.publish", "Kiro: Publish the Team as Kiro Agents", "", [this] { publish_kiro_team(true); });
@@ -422,7 +423,7 @@ void Hub::fill_connectors() {
 	// remote's): listed too, under what the session said
 	for (const auto& [name, l] : live) {
 		const bool known = std::any_of(servers_.begin(), servers_.end(), [&](const hub::McpServer& s) { return s.name == name; });
-		if (known || name == "odin") continue;
+		if (known || name == "odin" || name == "odin-assistant") continue;
 		hub::McpServer m;
 		m.name = name;
 		m.scope = "session";
@@ -558,7 +559,7 @@ void Hub::mcp_detail(size_t index) {
 	if (!users.empty()) {
 		std::string names;
 		for (const auto& n : users) names += (names.empty() ? "" : ", ") + n;
-		md += "| Teammates naming its tools | " + names + " |\n";
+		md += "| Bots naming its tools | " + names + " |\n";
 	}
 	md += "\n";
 	if (s.scope.starts_with("kiro")) {
@@ -874,9 +875,9 @@ void Hub::fill_memory() {
 		rows.push_back(std::move(r));
 		shown_.push_back(i);
 	}
-	list_->set_empty_text("No teammate matches.");
+	list_->set_empty_text("No bot matches.");
 	list_->set_rows(std::move(rows));
-	set_status("What each teammate keeps between sessions: lines it saved (the remember tool) and yours. It is added to its instructions.");
+	set_status("What each bot keeps between sessions: lines it saved (the remember tool) and yours. It is added to its instructions.");
 	global_actions_ = {};
 	if (list_->selected() < 0 && !shown_.empty()) list_->select(0);
 	select_changed();
@@ -932,7 +933,7 @@ void Hub::fill_packs() {
 	std::vector<RichList::Row> rows;
 	shown_.clear();
 	if (exporting_) {
-		rows.push_back(header_row("h-agents", "TEAMMATES TO EXPORT"));
+		rows.push_back(header_row("h-agents", "BOTS TO EXPORT"));
 		shown_.push_back(kHeader);
 		for (size_t i = 0; i < export_agents_.size(); ++i) {
 			const team::Teammate* t = app_.team().find(export_agents_[i].first);
@@ -969,7 +970,7 @@ void Hub::fill_packs() {
 		for (const auto& a : export_agents_) n += a.second;
 		for (const auto& s : export_skills_) n += s.second;
 		set_status(std::format("{} ticked \xC2\xB7 a click on the box ticks it", n));
-		show_markdown("Export", "Tick the teammates (with their mascot, color and tone) and skills to put in the pack.\n\n"
+		show_markdown("Export", "Tick the bots (with their mascot, color and tone) and skills to put in the pack.\n\n"
 								"- **Save pack\xE2\x80\xA6**: one `.cedpack` file (JSON, text only) to send or keep.\n"
 								"- **Into the project**: the agents into `.claude/agents` and the skills into `.claude/skills` of the project, "
 								"so everyone who clones it has them (commit them).");
@@ -1023,7 +1024,7 @@ void Hub::fill_packs() {
 	list_->set_rows(std::move(rows));
 	set_status("Templates are off until you add one. A pack is text only: importing never runs anything.");
 	global_actions_ = {
-		{ "Export\xE2\x80\xA6", "Teammates and skills to a .cedpack file or into the project", [this] {
+		{ "Export\xE2\x80\xA6", "Bots and skills to a .cedpack file or into the project", [this] {
 			 exporting_ = true;
 			 export_agents_.clear();
 			 export_skills_.clear();
@@ -1046,7 +1047,7 @@ void Hub::template_detail(size_t index) {
 		const bool on = app_.team().starter_pack();
 		show_markdown("Starter pack", "Six specialists that come with the editor, each doing one thing: **Revi** reviews, **Fixo** fixes builds, "
 									  "**N\xC3\xB3** resolves conflicts, **Bugsy** investigates, **Testa** writes tests, **Lancha** prepares releases.\n\n"
-									  "Off by default: your own agents and Maestro are the team until you turn it on.");
+									  "Off by default: your own bots and Maestro are the team until you turn it on.");
 		set_actions({ { on ? "Turn off" : "Turn on", "", [this, on] {
 						  app_.team().set_starter_pack(!on);
 						  fill();
@@ -1066,7 +1067,7 @@ void Hub::template_detail(size_t index) {
 				return s;
 			}() + "\n\n---\n\n" +
 			tpl.teammate.instructions);
-	set_actions({ { added ? "Added" : "Add to my team", "A personal teammate (<config>/teammates): edit it in Team afterwards", [this, tpl, added] {
+	set_actions({ { added ? "Added" : "Add to my team", "A personal bot (<config>/teammates): edit it in Team afterwards", [this, tpl, added] {
 					  if (added) return;
 					  std::string error;
 					  team::Teammate t = tpl.teammate;
@@ -1100,7 +1101,7 @@ void Hub::export_pack(bool into_project) {
 		if (!s.files.empty() && s.files.front().first == "SKILL.md") pack.skills.push_back(std::move(s));
 	}
 	if (pack.agents.empty() && pack.skills.empty()) {
-		set_status("Tick at least one teammate or skill.");
+		set_status("Tick at least one bot or skill.");
 		return;
 	}
 	if (into_project) {
@@ -1146,7 +1147,7 @@ void Hub::export_pack(bool into_project) {
 	}
 	exporting_ = false;
 	fill();
-	app_.toast().show(Toast::Kind::Info, std::format("Pack saved: {} teammate(s), {} skill(s).", pack.agents.size(), pack.skills.size()), {}, {}, 6.0);
+	app_.toast().show(Toast::Kind::Info, std::format("Pack saved: {} bot(s), {} skill(s).", pack.agents.size(), pack.skills.size()), {}, {}, 6.0);
 }
 
 void Hub::import_from_file() {
@@ -1263,7 +1264,7 @@ void Hub::fill_import() {
 		n += include_[i];
 	}
 	list_->set_rows(std::move(rows));
-	set_status(std::format("{} of {} ticked \xC2\xB7 teammates go to your personal ones, skills to the editor's (published with its plugin). Nothing is run.", n, plan_.size()));
+	set_status(std::format("{} of {} ticked \xC2\xB7 bots go to your personal ones, skills to the editor's (published with its plugin). Nothing is run.", n, plan_.size()));
 	if (list_->selected() < 1 && shown_.size() > 1) list_->select(1);
 	select_changed();
 	set_actions({ { "Import ticked", "Write them (asks first)", [this] { apply_import(); }, true },
@@ -1286,7 +1287,7 @@ void Hub::apply_import() {
 		return;
 	}
 	if (!ask("Import",
-			std::format("Import {} teammate(s) and {} skill(s){}? Nothing of the pack is run.", agents, skills,
+			std::format("Import {} bot(s) and {} skill(s){}? Nothing of the pack is run.", agents, skills,
 				replaced ? std::format(" ({} replace yours)", replaced) : std::string())))
 		return;
 	std::error_code ec;
@@ -1308,7 +1309,7 @@ void Hub::apply_import() {
 	importing_ = false;
 	app_.team().reload();
 	fill();
-	app_.toast().show(Toast::Kind::Info, std::format("Imported {} teammate(s) and {} skill(s).", agents, skills), skills ? "Publish skills" : "",
+	app_.toast().show(Toast::Kind::Info, std::format("Imported {} bot(s) and {} skill(s).", agents, skills), skills ? "Publish skills" : "",
 		skills ? std::function<void()>([this] { app_.commands().run("claude.integration.install"); }) : std::function<void()>(), 10.0);
 }
 
@@ -1434,7 +1435,7 @@ void Hub::fill_kiro() {
 			 app_.commands().run("ai.new.kiro");
 		 } },
 		{ published.empty() ? "Publish team to Kiro" : "Update team in Kiro",
-			"Your teammates (Maestro and the others) as Kiro agents: odin-*.json in ~/.kiro/agents (only those files)",
+			"Your bots (Maestro and the others) as Kiro agents: odin-*.json in ~/.kiro/agents (only those files)",
 			[this] { publish_kiro_team(true); } },
 	};
 	if (!published.empty())
@@ -1554,7 +1555,7 @@ void Hub::publish_kiro_team(bool publish) {
 		}
 	}
 	app_.toast().show(Toast::Kind::Info,
-		std::format("{} teammate{} published to Kiro ({}); a Kiro session as Maestro uses odin-maestro", written, written == 1 ? "" : "s", files::generic(dir)), {}, {}, 6.0);
+		std::format("{} bot{} published to Kiro ({}); a Kiro session as Maestro uses odin-maestro", written, written == 1 ? "" : "s", files::generic(dir)), {}, {}, 6.0);
 	if (modal_ && modal_->visible() && tab_ == Tab::Kiro) fill();
 }
 
@@ -1566,8 +1567,8 @@ namespace {
 constexpr size_t kTeamRow = 2000000, kMemberRow = 3000000, kAssetRow = 4000000, kLocalRow = 5000000;
 
 const char* kTeamUpsell =
-	"**Team Workspace** is for companies: one place for your team's shared setup, so every developer starts with the same agents and guardrails.\n\n"
-	"- **Teammates**: the agents (their instructions, mascot, color and tone)\n"
+	"**Team Workspace** is for companies: one place for your team's shared setup, so every developer starts with the same bots and guardrails.\n\n"
+	"- **Bots**: their instructions, mascot, color and tone\n"
 	"- **Skills**: the team's SKILL.md folders\n"
 	"- **Approval rules**: what Claude may run without asking, the same for everyone\n"
 	"- **Routine templates**: the routines the team relies on (they arrive turned off)\n\n"
@@ -1663,7 +1664,7 @@ void Hub::fill_team() {
 	shown_.clear();
 	auto account_action = Action{ "Account\xE2\x80\xA6", "Settings \xE2\x80\xBA Account", [this] {
 									 modal_->close();
-									 app_.layout().open_settings(11);
+									 app_.layout().open_settings(SettingsModal::kAccountSection);
 								 } };
 	// not for this account: what it is, and nothing else (no nagging elsewhere)
 	if (!acct.entitled("team_workspace")) {
@@ -1791,7 +1792,7 @@ void Hub::fill_team() {
 	for (bool t : team_ticks_) ticked += t;
 	set_status(team_busy_ ? std::string("Working\xE2\x80\xA6")
 						  : std::format("{} shared item{}{}", live, live == 1 ? "" : "s", team_.admin() ? std::format(" \xC2\xB7 {} ticked to publish", ticked) : std::string()));
-	std::vector<Action> global = { { "Pull Team Assets", "Teammates, skills, approval rules and routine templates of the team, onto this computer", [this] { pull_team(); }, true } };
+	std::vector<Action> global = { { "Pull Team Assets", "Bots, skills, approval rules and routine templates of the team, onto this computer", [this] { pull_team(); }, true } };
 	if (team_.admin()) global.push_back({ "Publish Ticked", "The ticked items, as a new version in the Team Workspace", [this] { publish_team(); } });
 	global.push_back({ "Refresh", "Read the team again", [this] {
 						  team_local_.clear();
@@ -1807,10 +1808,10 @@ void Hub::team_detail(size_t index) {
 	if (index == kTeamRow || index == kHeader) {
 		std::string md = "**" + team_.name + "** \xC2\xB7 Team plan \xC2\xB7 " + std::format("{} of {} seats used", team_.seats_used, team_.seats) + "\n\n";
 		if (team_.billing_status == "past_due") md += "> The team's payment is due: the workspace stays on for now. Your admin can fix it in billing.\n\n";
-		md += team_.admin() ? "As an **admin**, tick teammates, skills, approval rules or routines under *Publish from this computer*, then **Publish Ticked**. "
+		md += team_.admin() ? "As an **admin**, tick bots, skills, approval rules or routines under *Publish from this computer*, then **Publish Ticked**. "
 							  "Each publish is a new version; older ones are kept.\n\n"
 							: "As a **member**, **Pull Team Assets** brings what your admins published onto this computer.\n\n";
-		md += "Pulled items go where yours are: teammates into the team, skills into the editor's skills, approval rules added to yours (never removing any), "
+		md += "Pulled items go where yours are: bots into the team, skills into the editor's skills, approval rules added to yours (never removing any), "
 			  "routines as templates turned off. What a pull replaces is backed up first.";
 		if (!team_note_.empty()) md += "\n\n---\n\n" + team_note_;
 		show_markdown("Team Workspace", md);

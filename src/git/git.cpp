@@ -116,6 +116,18 @@ fs::path Git::target_folder() const {
 	for (const WorkspaceRoot& r : roots.list()) {
 		if (!pinned_.empty() && files::same_path(r.path, pinned_)) return r.path;
 	}
+	// a repository below a root (~/dev/billing), chosen by show_repo
+	if (!pinned_.empty()) {
+		for (const auto& [key, snap] : repos_) {
+			if (snap && files::same_path(snap->repo.root, pinned_)) return snap->repo.root;
+		}
+		// below a root but not found by the status engine yet (a workspace that just opened: open_git)
+		const std::string pin = files::generic(pinned_);
+		for (const WorkspaceRoot& r : roots.list()) {
+			const std::string root = files::generic(r.path);
+			if (pin.size() > root.size() && pin.starts_with(root) && pin[root.size()] == '/') return pinned_;
+		}
+	}
 	const fs::path& root = app_.workspace().current_root();
 	// a folder above several repositories (~/dev): the repository of the current file, as the
 	// status engine found it below the folder
@@ -583,6 +595,12 @@ void Git::resolve_in(const fs::path& folder) {
 	refresh();
 }
 
+void Git::show_repo(const fs::path& folder, std::function<void()> then) {
+	pinned_ = folder;
+	after_refresh_ = std::move(then);
+	refresh();
+}
+
 void Git::ask_claude() {
 	std::vector<std::string> list;
 	for (const auto& e : status_.entries) {
@@ -619,6 +637,11 @@ void Git::update_operation_ui() {
 	if (resolve_after_refresh_) {
 		resolve_after_refresh_ = false;
 		resolve();
+	}
+	if (after_refresh_) {
+		auto then = std::move(after_refresh_);
+		after_refresh_ = nullptr;
+		then();
 	}
 	// git changes its own folder (index, MERGE_HEAD, rebase-merge/) without touching the work tree:
 	// watched, so a merge started in a terminal shows at once

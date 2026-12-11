@@ -5,7 +5,7 @@
 
 # Odin
 
-**A native code editor built around Claude Code sessions and a team of agents.**
+**A native code editor built around Claude Code sessions and a team of bots.**
 
 > Formerly **Custom Editor**. The program is now `odin-editor` (not `odin`: that is the Odin
 > language's compiler); the repository keeps its name. On its first start Odin copies the old
@@ -14,9 +14,9 @@
 > `CUSTOM_EDITOR_*` variables keep working through the change (see
 > [Renamed from Custom Editor](docs/reference.md#renamed-from-custom-editor)).
 
-You talk to **Maestro**, an orchestrator that knows every agent, skill and MCP server your
+You talk to **Maestro**, an orchestrator that knows every bot, skill and MCP server your
 Claude Code already has (and follows your own `CLAUDE.md` workflow when you have one). It hands
-each step to the agent made for it, while the editor shows who is doing what, what changed, what
+each step to the bot made for it, while the editor shows who is doing what, what changed, what
 was built, which pipeline failed and what is waiting for you.
 
 It is a single native executable written in C++20 on [Raven](https://github.com/oscar-soirey/Raven)
@@ -55,18 +55,18 @@ idle CPU is zero, and a 170k-file repository opens from a cached index.
   <img src="docs/images/pipelines-light.png" alt="Pipelines & MRs: GitLab-style stages, the failed job's tree">
 </picture>
 </td>
-<td width="50%"><b>Agents Board</b><br>
+<td width="50%"><b>Bots Board</b><br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.png">
-  <img src="docs/images/board-light.png" alt="Agents Board: what runs now and every task done today">
+  <img src="docs/images/board-light.png" alt="Bots Board: what runs now and every task done today">
 </picture>
 </td>
 </tr>
 <tr>
-<td width="50%"><b>Background agents</b><br>
+<td width="50%"><b>Background bots</b><br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/background-dark.png">
-  <img src="docs/images/background-light.png" alt="Background agents: Fixo waits for permission, Revi works with its own test shell, Testa is done">
+  <img src="docs/images/background-light.png" alt="Background bots: Fixo waits for permission, Revi works with its own test shell, Testa is done">
 </picture>
 </td>
 <td width="50%"><b>Embedded browser + element picker</b><br>
@@ -129,18 +129,21 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Sessions first.** A workspace is a Claude Code session: start one with Maestro or resume any
   session of any project (`Mod+Shift+R`). Sessions started in a terminal resume in the editor and
   the other way round.
-- **A chat that reads like a messenger.** Each teammate speaks with its mascot, name and color;
+- **A chat that reads like a messenger.** Each bot speaks with its mascot, name and color;
   its live bubble says what it does ("running go test · 12s"), Maestro's plan shows as a
   checklist, and a finished turn folds its steps into a footer (steps, thinking time, cost).
   Questions and permission prompts are answered with buttons in the chat.
-- **Sessions have names.** A session is named after what it is about (the name you gave it, else Claude Code's own title, else one made from the first prompt), the same in the tabs, AI SESSIONS, the switcher, the Agents Board, the inbox and notifications; rename it in place (double-click, F2 or the header title).
+- **Sessions have names.** A session is named after what it is about (the name you gave it, else Claude Code's own title, else one made from the first prompt), the same in the tabs, AI SESSIONS, the switcher, the Bots Board, the inbox and notifications; rename it in place (double-click, F2 or the header title).
 - **Auto-resume after a usage limit.** A session that hits the 5-hour or weekly limit pauses and continues by itself when the limit resets (`[ai] auto_resume`).
 - **Your agents are the team.** `~/.claude/agents`, the project's `.claude/agents`, your plugins'
-  agents and the editor's own teammates, read without being changed. Maestro's instructions are
+  agents and the editor's own bots, read without being changed. Maestro's instructions are
   regenerated at every session start from what your Claude Code has right now.
 - **Maestro adapts to your workflow.** When your `CLAUDE.md` already defines an orchestration,
   the editor follows it instead of imposing its own (`[team] orchestrator`).
-- **Teammates remember** (a notes file per teammate, written with the `remember` tool), and a
+- **A bot keeps its persona on any engine.** On Antigravity, OpenCode or Kiro it runs as that
+  engine's own agent of its name (or the one you pick); elsewhere its definition (instructions,
+  purpose, tools) is carried in the session's first prompt.
+- **Bots remember** (a notes file per bot, written with the `remember` tool), and a
   starter pack (reviewer, build fixer, conflict resolver, test writer...) can be turned on.
 
 ### What changed, and what waits for you
@@ -150,29 +153,29 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   (what git sees against the branch's base), with review checkboxes and diffs.
 - **Waiting for you** (`Mod+Alt+W`): every permission prompt, review request, stalled session,
   conflict, failed pipeline, routine draft and approval in one inbox, with desktop notifications.
-- **Agents Board** (`Mod+Alt+B`, ▦ in the toolbar): every agent at work across workspaces and
+- **Bots Board** (`Mod+Alt+B`, ▦ in the toolbar): every bot at work across workspaces and
   engines (subagents, background commands, routine runs, remote sessions) and a reviewable history
   of every task done, with its files, commits, builds, MRs, tokens and outcome; CSV / Markdown export.
-- **Multi-engine orchestration** ([docs/flows.md](docs/flows.md)): Maestro hands work to a teammate
+- **Multi-engine orchestration** ([docs/flows.md](docs/flows.md)): Maestro hands work to a bot
   on another engine or model with the `delegate` MCP tool (a code reviewer on Codex with model
   `astra`, say): it runs as its own session there, speaks in your chat as its own bubble with an
   engine badge and returns its report. Declarative flows in `.odin/flows/*.yml` (steps, `after:`,
   review loops on the STATUS line, parallel fan-outs in git worktrees merged by you or a judge,
   approval gates, budgets) run from *Flows: Run…*, `/flow <name> <task>` or Maestro; every
-  delegation, step and agent is a live graph in the Agents Board's **Flow** tab.
-- **Agent messages and queues** ([docs/flows.md](docs/flows.md#5-agent-messages--queues)): teammates
+  delegation, step and bot is a live graph in the Bots Board's **Flow** tab.
+- **Bot messages and queues** ([docs/flows.md](docs/flows.md#5-bot-messages--queues)): bots
   talk to each other with the `message_agent` / `reply` MCP tools (Claude ↔ Codex ↔ Gemini): a
-  message goes into the teammate's running session, else into its **queue**, which starts a session
+  message goes into the bot's running session, else into its **queue**, which starts a session
   for it on its own engine and model when it is free. Threads show in the chat as one compact card
-  ("Revi → Backend: …"); each teammate's FIFO queue (`queue_task`, priorities, `after:`) is
-  persisted crash-safe and controlled from the Agents Board's **Queue** tab (drag to reorder,
+  ("Revi → Backend: …"); each bot's FIFO queue (`queue_task`, priorities, `after:`) is
+  persisted crash-safe and controlled from the Bots Board's **Queue** tab (drag to reorder,
   pause / resume / cancel / reassign / archive), with counts in TEAM; chain depth, a budget per
-  conversation, ping-pong detection and a rate limit stop agents from looping.
+  conversation, ping-pong detection and a rate limit stop bots from looping.
 
-- **Background agents** (`⚙ N agents working` in the status bar, `Mod+Alt+G`): every agent working
-  out of sight (subagents and teammates, sessions not in front, routines, usage-limit pauses) as a
+- **Background bots** (`⚙ N bots working` in the status bar, `Mod+Alt+G`): every bot working
+  out of sight (subagents and bots, sessions not in front, routines, usage-limit pauses) as a
   card with its face, task, state and current step, live; unfolded, its steps, files, latest message
-  or report, and the shells it started; Open / Stop agent / Copy id, a toast when one ends. Builds,
+  or report, and the shells it started; Open / Stop bot / Copy id, a toast when one ends. Builds,
   pipelines and Run targets sit folded under "Other jobs".
 - **Approval rules:** "Always allow..." opens a rule editor; the editor answers matching prompts
   for you. Dangerous commands are never allowed by a rule.
@@ -186,7 +189,7 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Pipelines & MRs** (`Mod+Alt+I`): GitLab (`glab`, self-hosted included) and GitHub (`gh`)
   through the CLIs you are already logged in with. Pipelines as a tree with downstream / child
   pipelines nested under their trigger jobs, live job logs with clickable `file:line`, run /
-  retry / cancel / play manual jobs, merge requests with badges and threads. "To agent" drafts
+  retry / cancel / play manual jobs, merge requests with badges and threads. "To bot" drafts
   a failing job or an MR's threads into the composer.
 - **Containers** (`Mod+Alt+D`): Docker containers grouped by compose project, problems first,
   live logs with stack frames mapped to the host, stats, actions.
@@ -202,11 +205,11 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 
 ### Keyboard first
 
-Everything is a command in the palette (`Mod+Shift+P`) and most have a key: `Mod+Shift+R` switch session, `Mod+Alt+K` the session's changes, `Mod+Alt+W` waiting for you, `Mod+Alt+B` Agents Board, `Mod+Alt+G` Background, `Mod+Shift+G` Git Studio, `Mod+Alt+I` Pipelines & MRs, `Mod+Alt+D` Containers, `Mod+Alt+R` Run. Every key can be rebound ([docs/reference.md](docs/reference.md#keys)).
+Everything is a command in the palette (`Mod+Shift+P`) and most have a key: `Mod+Shift+R` switch session, `Mod+Alt+K` the session's changes, `Mod+Alt+W` waiting for you, `Mod+Alt+B` Bots Board, `Mod+Alt+G` Background, `Mod+Shift+G` Git Studio, `Mod+Alt+I` Pipelines & MRs, `Mod+Alt+D` Containers, `Mod+Alt+R` Run. Every key can be rebound ([docs/reference.md](docs/reference.md#keys)).
 
 ### Routines in the background
 
-Teammates that run by themselves: on a schedule, a failed pipeline, an MR comment, an unhealthy
+Bots that run by themselves: on a schedule, a failed pipeline, an MR comment, an unhealthy
 container. They run in a detached background service (`odin-editor --daemon`) that keeps going
 after the editor closes, can start at login, and stops itself when idle. Results, drafts and
 approval requests go to the inbox.
@@ -246,7 +249,7 @@ Dracula, Gruvbox Dark and Handmade Hero.
 - **A Claude Code plugin.** "Claude: Install Integration" writes a local marketplace in the
   editor's config folder and installs the `odin` plugin with `claude plugin ...` (an install from before the rename, `custom-editor-events`, is replaced the same way):
   the MCP server, hooks (Stop, SubagentStop, Notification, SessionStart) and Maestro and the
-  teammates as agents, so they also exist in a terminal `claude`. "Uninstall Integration" removes
+  bots as agents, so they also exist in a terminal `claude`. "Uninstall Integration" removes
   it.
 - **Engines.** The UI talks to engine interfaces, not to a CLI: Claude Code is one engine; Codex,
   Gemini CLI, OpenCode, Kiro and any Agent Client Protocol agent are others, picked in Settings › AI,
@@ -351,7 +354,7 @@ The most used keys:
 | `[ai] engine` | `"claude"` | the engine of new sessions: `claude`, `codex`, `gemini`, `opencode`, `kiro` or an `[ai.engines.<id>]` (Settings › AI) |
 | `[ai] keep_awake`, `stall_minutes` | true, 10 | keep the computer awake while a session works; stall detection |
 | `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
-| `[agents] queue_concurrency`, `max_depth`, `messages_per_thread`, `messages_per_minute`, `ping_pong` | 1, 4, 24, 12, 10 | agent messages and queues: tasks at once per teammate, loop protection |
+| `[agents] queue_concurrency`, `max_depth`, `messages_per_thread`, `messages_per_minute`, `ping_pong` | 1, 4, 24, 12, 10 | bot messages and queues: tasks at once per bot, loop protection |
 | `[routines] background` | true | routines run in the background service |
 | `[builds] patterns` | built-in list | the commands Builds tracks |
 | `[remote] ssh`, `ssh_args`, `server_dir` | "", [], "" | the ssh program and extra options; where the server goes on a host (`~/.odin-server`) |
@@ -412,7 +415,7 @@ The chat, the plan, AI CHANGES (from the diffs the agent reports), permissions w
 rules and the inbox, stall detection and notifications work the same on every engine. The
 editor's MCP server is passed to every ACP session, and the editor's permission modes map onto
 the agent's own (Codex: read-only / auto / full access; Gemini: default / auto_edit / yolo / plan).
-A teammate can have an engine of its own (`engine:` in its file, or the teammate form). How
+A bot can have an engine of its own (`engine:` in its file, or the bot form). How
 engines plug in, and how to add one: [docs/engines.md](docs/engines.md).
 
 ## Remote development
@@ -457,7 +460,7 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
   `mr_threads` only read. Running pipelines, replying or merging are actions you take in the UI.
 - **ACP agents stay in their folder.** With `client_fs = true`, writes through the editor are
   refused outside the session's folder.
-- **Local data only.** Sessions, teammates, inbox, logs and the routines service's files live in
+- **Local data only.** Sessions, bots, inbox, logs and the routines service's files live in
   the editor's config folder (see [Configuration](#configuration)).
 - **The account is optional.** Odin works fully offline without signing in. Signing in
   (Settings › Account) is only for the company features (Team Workspace) and sends only your
