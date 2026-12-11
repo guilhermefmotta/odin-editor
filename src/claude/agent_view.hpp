@@ -146,6 +146,7 @@ public:
 	void refresh_ai();
 	const std::vector<AiRow>& ai_rows() const { return ai_rows_; }
 	void show_ai_diff(const std::string& path);
+	void show_ai_diff_text(const std::string& key, const std::string& title, const std::string& text, const fs::path& dir, const std::string& path);
 	void show_ai_all(const std::string& only_root = {});
 	// AI CHANGES: a repository's header (its files under it)
 	void add_ai_group_header(const std::string& root, int added, int removed, int files_count);

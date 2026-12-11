@@ -3258,16 +3258,20 @@ void AgentView::show_ai_diff(const std::string& path) {
 		const fs::path dir = fs::path(path).parent_path();
 		post_ui([this, alive, text, key, title, dir, path] {
 			const auto a = alive.lock();
-			if (!a || !*a) return;
-			if (text->empty()) {
-				// never a click that does nothing: open the file itself, and say why there is no diff
-				if (fs::exists(fs::path(path))) app_.docs().open(fs::path(path));
-				app_.toast().show(Toast::Kind::Info, "No diff to show: the file is as it was when the session started, or its start is unknown. Opened the file.");
-				return;
-			}
-			app_.git().diffs().show(key, title, *text, dir);
+			if (a && *a) show_ai_diff_text(key, title, *text, dir, path);
 		});
 	});
+}
+
+// out of the nested lambdas above: MSVC 14.5x crashes (C1001) compiling this body inside them
+void AgentView::show_ai_diff_text(const std::string& key, const std::string& title, const std::string& text, const fs::path& dir, const std::string& path) {
+	if (text.empty()) {
+		// never a click that does nothing: open the file itself, and say why there is no diff
+		if (fs::exists(fs::path(path))) app_.docs().open(fs::path(path));
+		app_.toast().show(Toast::Kind::Info, "No diff to show: the file is as it was when the session started, or its start is unknown. Opened the file.");
+		return;
+	}
+	app_.git().diffs().show(key, title, text, dir);
 }
 
 // a macOS inset group under a section title: a rounded container whose rows are split by hairlines
