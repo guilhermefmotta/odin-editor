@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <clocale>
 #include <format>
 #include <cctype>
 #include <cstdlib>
@@ -163,6 +164,12 @@ bool write(const fs::path& path, std::string_view data) {
 		return static_cast<bool>(file);
 	}
 	return true;
+}
+
+void utf8_process() {
+#ifdef _WIN32
+	std::setlocale(LC_CTYPE, ".UTF-8");
+#endif
 }
 
 fs::path home() {
