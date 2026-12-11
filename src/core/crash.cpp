@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,7 +42,13 @@
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
+#include <mach/mach.h>
+#include <pthread.h>
 #include <sys/sysctl.h>
+#else
+#ifndef _WIN32
+#include <pthread.h>
+#endif
 #endif
 
 #ifndef EDITOR_VERSION
@@ -1013,6 +1021,264 @@ bool crash_test_allowed() {
 	volatile int* nowhere = nullptr;
 	*nowhere = 42;
 	std::abort();
+}
+
+// --- the UI thread not answering ---------------------------------------------------------
+namespace {
+
+std::atomic<int64_t> g_beat_ms{ 0 };
+std::atomic<int> g_ui_waits{ 0 };
+std::atomic<bool> g_watch_stop{ false };
+std::atomic<bool> g_watching{ false };
+unsigned g_ui_number = 0;
+char g_hang_detail[160];
+
+int64_t mono_ms() {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+#if defined(_WIN32) && (defined(_M_X64) || defined(__x86_64__))
+HANDLE g_ui_thread = nullptr;
+uint64_t g_ui_stack_low = 0, g_ui_stack_high = 0;
+unsigned char g_stack_copy[512 * 1024];
+
+void remember_ui_thread() {
+	DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_ui_thread,
+		THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
+	const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+	g_ui_stack_low = reinterpret_cast<uint64_t>(tib->StackLimit);
+	g_ui_stack_high = reinterpret_cast<uint64_t>(tib->StackBase);
+}
+
+// The thread is suspended only to copy its registers and its stack (no lock is taken while it is:
+// the unwinder's lookups could wait on one it holds); the copy is unwound after it runs again.
+int capture_ui(uint64_t* pcs, int max) {
+	if (!g_ui_thread) return 0;
+	CONTEXT ctx{};
+	ctx.ContextFlags = CONTEXT_FULL;
+	if (SuspendThread(g_ui_thread) == static_cast<DWORD>(-1)) return 0;
+	uint64_t rsp = 0;
+	size_t size = 0;
+	if (GetThreadContext(g_ui_thread, &ctx)) {
+		rsp = ctx.Rsp;
+		if (rsp >= g_ui_stack_low && rsp < g_ui_stack_high) {
+			size = std::min<size_t>(static_cast<size_t>(g_ui_stack_high - rsp), sizeof(g_stack_copy));
+			std::memcpy(g_stack_copy, reinterpret_cast<const void*>(rsp), size);
+		}
+	}
+	ResumeThread(g_ui_thread);
+	if (size == 0) return 0;
+	const uint64_t lo = reinterpret_cast<uint64_t>(g_stack_copy), hi = lo + size;
+	auto rebase = [&](uint64_t v) { return v >= rsp && v < rsp + size ? v - rsp + lo : v; };
+	for (size_t at = 0; at + 8 <= size; at += 8) {
+		uint64_t v;
+		std::memcpy(&v, g_stack_copy + at, 8);
+		const uint64_t r = rebase(v);
+		if (r != v) std::memcpy(g_stack_copy + at, &r, 8);
+	}
+	ctx.Rsp = rebase(ctx.Rsp);
+	ctx.Rbp = rebase(ctx.Rbp);
+	ctx.Rbx = rebase(ctx.Rbx);
+	ctx.Rsi = rebase(ctx.Rsi);
+	ctx.Rdi = rebase(ctx.Rdi);
+	ctx.R12 = rebase(ctx.R12);
+	ctx.R13 = rebase(ctx.R13);
+	ctx.R14 = rebase(ctx.R14);
+	ctx.R15 = rebase(ctx.R15);
+	int n = 0;
+	while (n < max) {
+		pcs[n++] = ctx.Rip;
+		DWORD64 image = 0;
+		PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx.Rip, &image, nullptr);
+		if (!entry) {
+			// a leaf: its return address on top of the stack
+			if (ctx.Rsp < lo || ctx.Rsp + 8 > hi) break;
+			std::memcpy(&ctx.Rip, reinterpret_cast<const void*>(ctx.Rsp), 8);
+			ctx.Rsp += 8;
+		} else {
+			PVOID handler_data = nullptr;
+			DWORD64 establisher = 0;
+			RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx.Rip, entry, &ctx, &handler_data, &establisher, nullptr);
+		}
+		if (ctx.Rip == 0 || ctx.Rsp < lo || ctx.Rsp >= hi) break;
+	}
+	return n;
+}
+#elif defined(__APPLE__)
+mach_port_t g_ui_port = MACH_PORT_NULL;
+uintptr_t g_ui_stack_low = 0, g_ui_stack_high = 0;
+
+void remember_ui_thread() {
+	pthread_t self = pthread_self();
+	g_ui_port = pthread_mach_thread_np(self);
+	g_ui_stack_high = reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(self));
+	g_ui_stack_low = g_ui_stack_high - pthread_get_stacksize_np(self);
+}
+
+// suspended while its frame-pointer chain is read (plain loads of its stack: no lock is taken)
+int capture_ui(uint64_t* pcs, int max) {
+	if (g_ui_port == MACH_PORT_NULL || thread_suspend(g_ui_port) != KERN_SUCCESS) return 0;
+	int n = 0;
+	uintptr_t fp = 0;
+#if defined(__arm64__) || defined(__aarch64__)
+	arm_thread_state64_t st{};
+	mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(g_ui_port, ARM_THREAD_STATE64, reinterpret_cast<thread_state_t>(&st), &count) == KERN_SUCCESS) {
+		pcs[n++] = arm_thread_state64_get_pc(st);
+		if (n < max) pcs[n++] = arm_thread_state64_get_lr(st); // the caller of a leaf (a trap)
+		fp = arm_thread_state64_get_fp(st);
+	}
+#else
+	x86_thread_state64_t st{};
+	mach_msg_type_number_t count = x86_THREAD_STATE64_COUNT;
+	if (thread_get_state(g_ui_port, x86_THREAD_STATE64, reinterpret_cast<thread_state_t>(&st), &count) == KERN_SUCCESS) {
+		pcs[n++] = st.__rip;
+		fp = st.__rbp;
+	}
+#endif
+	while (n < max && fp >= g_ui_stack_low && fp + 16 <= g_ui_stack_high && (fp & 7) == 0) {
+		const uintptr_t next = reinterpret_cast<const uintptr_t*>(fp)[0];
+		const uintptr_t ret = reinterpret_cast<const uintptr_t*>(fp)[1];
+		if (ret == 0) break;
+		pcs[n++] = ret;
+		if (next <= fp) break;
+		fp = next;
+	}
+	thread_resume(g_ui_port);
+	return n;
+}
+#elif !defined(_WIN32)
+pthread_t g_ui_pthread{};
+std::atomic<int> g_signal_frames{ -1 };
+void* g_signal_pcs[64];
+int g_capture_signal = 0;
+
+void on_capture_signal(int) {
+	const int saved = errno;
+	g_signal_frames.store(backtrace(g_signal_pcs, 64));
+	errno = saved;
+}
+
+void remember_ui_thread() {
+	g_ui_pthread = pthread_self();
+	g_capture_signal = SIGRTMIN + 5;
+	void* warm[2];
+	backtrace(warm, 2); // loads what backtrace() needs before a handler calls it
+	struct sigaction sa{};
+	sa.sa_handler = &on_capture_signal;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESTART;
+	sigaction(g_capture_signal, &sa, nullptr);
+}
+
+// the thread records its own stack in a signal handler
+int capture_ui(uint64_t* pcs, int max) {
+	if (!g_capture_signal) return 0;
+	g_signal_frames.store(-1);
+	if (pthread_kill(g_ui_pthread, g_capture_signal) != 0) return 0;
+	for (int i = 0; i < 100 && g_signal_frames.load() < 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	const int got = g_signal_frames.load();
+	int n = 0;
+	for (int i = 2; i < got && n < max; ++i) pcs[n++] = reinterpret_cast<uint64_t>(g_signal_pcs[i]); // the handler's own frames skipped
+	return n;
+}
+#else
+void remember_ui_thread() {}
+int capture_ui(uint64_t*, int) { return 0; }
+#endif
+
+// the report: header, the UI thread's stack, the tail (breadcrumbs, the log's last lines)
+fs::path write_hang_report(int64_t stalled_ms) {
+	uint64_t pcs[64];
+	const int n = capture_ui(pcs, 64);
+	Fault fault = fault_now("not responding", "");
+	fault.thread = g_ui_number;
+	std::snprintf(g_hang_detail, sizeof(g_hang_detail), "the UI thread has not answered for %lld s", static_cast<long long>(stalled_ms / 1000));
+	fault.detail = g_hang_detail;
+	char name[128];
+	report_name(name, sizeof(name), fault.unix_seconds, "hang", fault.pid);
+	auto body = [&](Writer& out) {
+		write_header(out, fault);
+		out.str("\nUI thread stack\n---------------\n");
+		if (n == 0) out.str("(could not be read)\n");
+#ifdef _WIN32
+		sym_init();
+#endif
+		for (int i = 0; i < n; ++i) {
+			Frame f;
+#ifdef _WIN32
+			resolve(pcs[i], i, f);
+#else
+			resolve(reinterpret_cast<void*>(pcs[i]), f);
+#endif
+			write_frame(out, i, f);
+		}
+		write_tail(out);
+	};
+#ifdef _WIN32
+	const HANDLE file = create_in_dir(name, L"");
+	if (file == INVALID_HANDLE_VALUE) return {};
+	{
+		Writer out(sink_handle, file);
+		body(out);
+	}
+	CloseHandle(file);
+#else
+	const int fd = create_in_dir(name);
+	if (fd < 0) return {};
+	{
+		Writer out(sink_fd, reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
+		body(out);
+	}
+	::close(fd);
+#endif
+	return crashes_dir() / name;
+}
+
+} // namespace
+
+void ui_beat() { g_beat_ms.store(mono_ms()); }
+
+UiWait::UiWait() { g_ui_waits.fetch_add(1); }
+UiWait::~UiWait() {
+	ui_beat();
+	g_ui_waits.fetch_sub(1);
+}
+
+void watch_ui(double seconds, std::function<void(const fs::path&)> on_hang) {
+	if (g_watching.exchange(true)) return;
+	remember_ui_thread();
+	g_ui_number = log::thread_number();
+	ui_beat();
+	g_watch_stop.store(false);
+	const int64_t limit = static_cast<int64_t>(seconds * 1000.0);
+	// detached: an early return of the app never leaves a joinable thread behind; stop_watch_ui()
+	// tells it to end
+	std::thread([limit, on_hang] {
+		bool reported = false;
+		int64_t last = mono_ms();
+		while (!g_watch_stop.load()) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(250));
+			const int64_t now = mono_ms();
+			// the watchdog itself stood still (the machine slept): not the UI's stall
+			if (now - last > 3000 || g_ui_waits.load() > 0) ui_beat();
+			last = now;
+			const int64_t stalled = now - g_beat_ms.load();
+			if (stalled < limit) {
+				reported = false;
+				continue;
+			}
+			if (reported) continue;
+			reported = true;
+			log::write(log::Level::Error, std::format("the UI thread has not answered for {} s: its stack goes to a hang report", stalled / 1000));
+			const fs::path report = write_hang_report(stalled);
+			if (!report.empty() && on_hang && !g_watch_stop.load()) on_hang(report);
+		}
+	}).detach();
+}
+
+void stop_watch_ui() {
+	g_watch_stop.store(true);
 }
 
 } // namespace ed::crash

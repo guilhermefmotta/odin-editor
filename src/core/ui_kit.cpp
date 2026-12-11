@@ -1,3 +1,4 @@
+#include "core/crash.hpp"
 #include "core/ui_kit.hpp"
 
 #include "core/draggable.hpp"
@@ -72,6 +73,7 @@ std::optional<std::string> prompt_text(Rid window, std::string_view title, std::
 	}, &capture);
 	Raction_bind(cancel.c_str(), close_cancel, nullptr);
 	const Draggable drag(Draggable::Kind::Dialog, content, { content }); // by its frame and title
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	const int result = Rdialog_run(window, content);
 	Raction_unbind(ok.c_str());
 	Raction_unbind(cancel.c_str());
@@ -82,6 +84,7 @@ std::optional<std::string> prompt_text(Rid window, std::string_view title, std::
 
 bool confirm(Rid window, std::string_view title, std::string_view text) {
 	const std::string t(title), m(text);
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	return Rmessage_box(window, t.c_str(), m.c_str(), R_MESSAGE_OK_CANCEL) == R_MESSAGE_RESULT_OK;
 }
 

@@ -12,6 +12,7 @@
 #include "claude/claude_model.hpp"
 #include "claude/claude_sessions.hpp"
 #include "claude/usage_limit.hpp"
+#include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/rich_list.hpp"
@@ -1378,6 +1379,7 @@ void Board::export_csv(const std::string& to) {
 		desc.default_extension = "csv";
 		desc.filters = &filter;
 		desc.filter_count = 1;
+		const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 		const char* chosen = Rfile_dialog_save(&desc);
 		if (!chosen) return;
 		path = chosen;

@@ -2,6 +2,7 @@
 #include "account/account.hpp"
 #include "app/layout.hpp"
 #include "app/settings_modal.hpp"
+#include "core/crash.hpp"
 #include "core/brand.hpp"
 #include "claude/skill_use.hpp"
 
@@ -1139,6 +1140,7 @@ void Hub::export_pack(bool into_project) {
 	static const RFileFilter filter{ "Odin pack", "*.cedpack" };
 	desc.filters = &filter;
 	desc.filter_count = 1;
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	const char* chosen = test_export_path_.empty() ? Rfile_dialog_save(&desc) : test_export_path_.c_str();
 	if (!chosen) return;
 	if (!files::write(chosen, hub::pack_to_json(pack))) {
@@ -1157,6 +1159,7 @@ void Hub::import_from_file() {
 	static const RFileFilter filter{ "Odin pack", "*.cedpack;*.json" };
 	desc.filters = &filter;
 	desc.filter_count = 1;
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	const char* chosen = Rfile_dialog_open(&desc);
 	if (!chosen) return;
 	std::string text, error;

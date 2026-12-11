@@ -1,6 +1,7 @@
 #include "remote/devcontainer_ui.hpp"
 
 #include "app/editor_app.hpp"
+#include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/raven.hpp"
@@ -303,6 +304,7 @@ void DevContainers::run(std::shared_ptr<Plan> plan) {
 			if (!failure.empty()) {
 				app_.status("Dev Containers: {}", failure.substr(0, failure.find('\n')));
 				app_.toast().show(Toast::Kind::Error, "Dev Containers: " + failure, details.empty() ? std::string() : "Details", [this, details] {
+					const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 					Rmessage_box(app_.window(), "Dev Containers", details.substr(0, 6000).c_str(), R_MESSAGE_OK);
 				}, 15.0);
 				return;

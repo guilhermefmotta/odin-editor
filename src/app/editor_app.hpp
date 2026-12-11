@@ -1,6 +1,7 @@
 // The application: Raven, the workspace window and the modules that fill it.
 #pragma once
 
+#include "core/raven.hpp"
 #include "core/command_registry.hpp"
 #include "core/config.hpp"
 #include "core/file_watcher.hpp"
@@ -141,6 +142,7 @@ private:
 	void refresh_shortcut_hints();
 	std::map<Rid, std::pair<std::string, std::string>> tooltip_bases_; // widget -> its text without keys, the tooltip set last
 	std::unique_ptr<FileWatcher> keybindings_watcher_;
+	Timer hang_beat_; // the UI thread's heartbeat for the hang watchdog (core/crash watch_ui)
 	void find_paths();
 	void load_theme_and_fonts();
 	void follow_system_appearance();
