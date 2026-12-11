@@ -7,20 +7,26 @@
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "app/session.hpp"
+#include "app/settings_modal.hpp"
 #include "claude/claude_sessions.hpp"
 #include "core/profile.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
+#include "core/toml_edit.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
 #include "features/global_search.hpp"
+#include "features/outline.hpp"
 #include "git/git.hpp"
 #include "lsp/lsp_manager.hpp"
+#include "panels/panels.hpp"
+#include "team/team.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
@@ -129,6 +135,7 @@ private:
 		row.label = leaf_of(e.path);
 		row.is_dir = e.is_dir;
 		row.path = app_.workspace().absolute(e.path);
+		row.kind = e.root; // < 0: a Claude project's (no search scope checkbox)
 		// a root of a multi-folder workspace: its own row, never merged with its child
 		const bool root = app_.workspace().roots().multi() && e.path.find('/') == std::string::npos;
 		if (e.is_dir && !root && !Workspace::skipped_dir(row.label)) {
@@ -148,6 +155,7 @@ private:
 			const auto it = children_.find(row.key);
 			row.lazy = it != children_.end() && !it->second.empty();
 		}
+		explorer_.scope_look(row);
 		return row;
 	}
 
@@ -170,7 +178,7 @@ private:
 			const IndexEntry* e = &entry; // every file of the folders, searched or not
 			const std::string& scope = app_.workspace().place_scope_key();
 			if (e->is_dir || (e->root < 0 && scope.empty()) || !Workspace::place_in_scope(scope, e->path) ||
-				!contains_ci(e->path, explorer_.filter_text_))
+				!app_.workspace().in_search_scope(*e) || !contains_ci(e->path, explorer_.filter_text_))
 				continue;
 			std::vector<TreeRow>* level = &top;
 			size_t start = scope.empty() ? 0 : scope.size() + 1; // the folders below the place
@@ -227,11 +235,28 @@ void Explorer::init() {
 		if (!row.path.empty()) app_.docs().open(row.path);
 	};
 	files_->on_select = [this] { last_focus_ = files_.get(); };
+	// the search scope: several folders selected (Mod+click, Shift+click), each one's checkbox, Space
+	files_->set_multi_select(true);
+	files_->on_check = [this](const TreeRow& row) {
+		if (row.is_dir && row.kind >= 0) scope_op(ScopeOp::Toggle, { row.key });
+	};
+	files_->on_key = [this](const REvent& event) {
+		if (event.key != R_KEY_SPACE || event.modifiers != 0) return false;
+		std::vector<std::string> folders = selected_folders();
+		if (folders.empty()) return false;
+		scope_op(ScopeOp::Toggle, std::move(folders));
+		return true;
+	};
+	scope_box_ = app_.widget("explorer.scope.box");
+	scope_label_ = app_.widget("explorer.scope");
+	scope_all_ = app_.widget("explorer.scope.all");
+	app_.workspace().on_scope_changed([this] { scope_changed(); });
 	files_->on_context = [this](const TreeRow*, float x, float y) {
 		last_focus_ = files_.get();
 		open_context_menu(x, y);
 	};
 	build_sections();
+	apply_layout();
 	app_.workspace().on_indexed([this] { rebuild(); });
 
 	auto& c = app_.commands();
@@ -250,7 +275,7 @@ void Explorer::init() {
 			app_.claude().new_session(fs::is_directory(r->path, error) ? r->path : r->path.parent_path());
 		}
 	});
-	c.add("explorer.send_to_claude", "Send Selection to Claude", "", [this] {
+	c.add("explorer.send_to_claude", "Send Selection to the AI Session", "", [this] {
 		if (const TreeRow* r = selected(); r && !r->path.empty()) app_.claude().send_paths({ r->path });
 	});
 	c.add("explorer.copy_relative", "Copy Relative Path", "", [this] {
@@ -264,10 +289,20 @@ void Explorer::init() {
 		}
 	});
 	c.add("explorer.search_here", "Search in Folder", "", [this] { app_.commands().run("search.show"); });
+	// the search scope (docs/features.md "Search scope"): what the selection's folders do
+	c.add("explorer.scope.include", "Search Scope: Include Selected Folders in Search", "", [this] { scope_op(ScopeOp::Include, selected_folders()); });
+	c.add("explorer.scope.exclude", "Search Scope: Exclude Selected Folders from Search", "", [this] { scope_op(ScopeOp::Exclude, selected_folders()); });
+	c.add("explorer.scope.only", "Search Scope: Only the Selected Folders (exclude everything else)", "", [this] { scope_op(ScopeOp::Only, selected_folders()); });
+	c.add("explorer.scope.search_only_here", "Search Scope: Search Only Here", "", [this] {
+		std::vector<std::string> folders = selected_folders();
+		if (folders.size() > 1) folders.resize(1);
+		scope_op(ScopeOp::Only, std::move(folders));
+	});
+	c.add("explorer.scope.include_all", "Search Scope: Include All Folders (clear the scope)", "", [this] { scope_op(ScopeOp::IncludeAll, {}); });
 
 	// sections
 	c.add("explorer.section.files", "Explorer: Toggle File Explorer Section", "", [this] { set_collapsed(kFiles, !sections_[kFiles].collapsed, true); });
-	c.add("explorer.section.places", "Explorer: Toggle Touched Section", "", [this] { set_collapsed(kPlaces, !sections_[kPlaces].collapsed, true); });
+	c.add("explorer.section.places", "Explorer: Toggle Session Places", "", [this] { set_collapsed(kPlaces, !sections_[kPlaces].collapsed, true); });
 	c.add("explorer.section.ai", "Explorer: Toggle AI Sessions Section", "", [this] { set_collapsed(kAi, !sections_[kAi].collapsed, true); });
 	c.add("explorer.section.outline", "Explorer: Toggle Outline Section", "", [this] {
 		set_collapsed(kOutline, !sections_[kOutline].collapsed, true);
@@ -307,6 +342,33 @@ void Explorer::init() {
 	c.add("explorer.ai_keep", "Places: Keep in Workspace", "", [this, project] {
 		if (const auto* p = project(); p && !p->root.empty()) app_.claude().keep_project(*p);
 	});
+	// tests and screenshots (EDITOR_RUN): a SESSION PLACES row clicked; "all" the scope back
+	for (size_t i = 0; i < 9; ++i) {
+		c.add(std::format("explorer.places.select.{}", i + 1), "", "", [this, i] {
+			static RowBinding b;
+			b = { this, i, {} };
+			on_place_clicked(R_INVALID_ID, &b);
+		});
+	}
+	c.add("explorer.places.select.all", "", "", [this] {
+		static RowBinding b;
+		b = { this, kAllPlaces, {} };
+		on_place_clicked(R_INVALID_ID, &b);
+	});
+	c.add("explorer.ai_forget", "Places: Forget Place", "", [this, project] {
+		const auto* p = project();
+		if (!p || p->root.empty()) return;
+		const auto& roots = app_.workspace().roots().list();
+		for (size_t i = 0; i < roots.size(); ++i) {
+			if (files::same_path(roots[i].path, p->root)) {
+				if (roots.size() < 2) break;
+				const size_t at = i;
+				post_ui([this, at] { app_.workspace().remove_folder(at); });
+				return;
+			}
+		}
+		app_.status("This place is not one of the workspace's folders (its session's own place).");
+	});
 	c.add("explorer.ai_remove_worktree", "Places: Remove Worktree...", "", [this, project] {
 		if (const auto* p = project(); p && p->worktree) app_.claude().remove_worktree(*p);
 	});
@@ -339,8 +401,26 @@ void Explorer::build_sections() {
 			}, this);
 		}
 	}
-	// PLACES and AI SESSIONS start closed until a session works somewhere
-	sections_[kPlaces].collapsed = true;
+	// a right click on a header: hide it, show a hidden one, Settings › Sidebar
+	for (const SectionUi& s : sections_) {
+		bind_header(s.head, s.id);
+		bind_header(s.strip_head, s.id);
+	}
+	team_pane_ = app_.widget("sec.team");
+	bind_header(team_pane_, sidebar::kTeam);
+	hidden_row_ = app_.widget("sidebar.hidden");
+	hidden_label_ = app_.widget("sidebar.hidden.label");
+	auto& c = app_.commands();
+	c.add("sidebar.settings", "Sidebar: Panels... (show, hide, reorder)", "", [this] { app_.layout().open_settings(SettingsModal::kSidebarSection); });
+	c.add("sidebar.reset", "Sidebar: Reset Panels to Default", "", [this] { reset_layout(); });
+	c.add("sidebar.hidden_menu", "Sidebar: Show a Hidden Panel...", "", [this] {
+		float x = 0, y = 0, w = 0, h = 0;
+		const Rid at = app_.widget("sidebar.hidden.button");
+		if (at != R_INVALID_ID && Rwidget_get_visibility(hidden_row_) == R_VISIBLE) Rwidget_get_rect(at, &x, &y, &w, &h);
+		else Rwidget_get_rect(splitter_, &x, &y, &w, &h);
+		open_panel_menu({}, x + 8.0f, y + h);
+	});
+	// AI SESSIONS starts closed until a session works somewhere (SESSION PLACES shows once there are two)
 	sections_[kAi].collapsed = true;
 	update_headers();
 }
@@ -425,8 +505,19 @@ void Explorer::update_headers() {
 	bool any_open = false;
 	for (int i = 0; i < kSections; ++i) {
 		SectionUi& s = sections_[static_cast<size_t>(i)];
-		// PLACES: only with two places or more (one is the tree itself)
-		const bool hidden = ((i == kAi || i == kPlaces) && !ai_enabled) || (i == kPlaces && places_count_ < 2);
+		if (i == kPlaces) {
+			// SESSION PLACES: a group at the top of the FILE EXPLORER (not a panel of its own), with
+			// two places or more (one is the tree itself); collapsed, its header alone
+			const bool shown = ai_enabled && places_count_ >= 2;
+			set_visible(s.pane, shown);
+			set_visible(app_.widget("places.scroll"), shown && !s.collapsed);
+			set_text(app_.widget("sec.places.label"), std::format("{}  {}", s.collapsed ? "\xE2\x96\xB8" : "\xE2\x96\xBE", s.title));
+			const Rid label = app_.widget("sec.places.count");
+			set_text(label, s.count);
+			if (label != R_INVALID_ID) set_visible(Rwidget_get_parent(label), !s.count.empty());
+			continue;
+		}
+		const bool hidden = (i == kAi && !ai_enabled) || layout_.is_hidden(s.id);
 		const bool open = !hidden && !s.collapsed;
 		any_open = any_open || open;
 		set_visible(s.pane, open);
@@ -441,9 +532,10 @@ void Explorer::update_headers() {
 		}
 	}
 	for (ExtraSection& x : extras_) {
-		any_open = any_open || !x.collapsed;
-		set_visible(x.pane, !x.collapsed);
-		set_visible(x.strip_head, x.collapsed);
+		const bool off = layout_.is_hidden(x.id);
+		any_open = any_open || (!off && !x.collapsed);
+		set_visible(x.pane, !off && !x.collapsed);
+		set_visible(x.strip_head, !off && x.collapsed);
 		set_text(x.label, std::format("\xE2\x96\xBE  {}", x.title));
 		set_text(x.label2, std::format("\xE2\x96\xB8  {}", x.title));
 		set_text(x.count_label, x.count);
@@ -451,6 +543,15 @@ void Explorer::update_headers() {
 		if (x.count_label != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label), !x.count.empty());
 		if (x.count_label2 != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label2), !x.count.empty());
 	}
+	// TEAM & AGENTS: open, or hidden by the user
+	const bool team = !layout_.is_hidden(sidebar::kTeam);
+	set_visible(team_pane_, team);
+	any_open = any_open || team;
+	// the panels the user hid: "+ Panels… (n hidden)" brings them back
+	size_t hidden_count = 0;
+	for (const std::string& id : panel_ids()) hidden_count += layout_.is_hidden(id) ? 1 : 0;
+	set_visible(hidden_row_, hidden_count > 0);
+	set_text(hidden_label_, std::format("+  Panels\xE2\x80\xA6  ({} hidden)", hidden_count));
 	// every section collapsed: the strip of headers is all there is
 	set_visible(splitter_, any_open);
 	balance_panes();
@@ -461,6 +562,64 @@ void Explorer::update_headers() {
 			if (box != R_INVALID_ID && Rcheckbox_is_checked(box) != on) Rcheckbox_set_checked(box, on);
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+//  The search scope (workspace/search_scope)
+// ---------------------------------------------------------------------------
+
+void Explorer::scope_look(TreeRow& row) const {
+	const scope::SearchScope& sc = app_.workspace().search_scope();
+	if (!row.is_dir || row.kind < 0 || !app_.workspace().has_folder()) {
+		row.check = -1;
+		row.dim = false;
+		row.pill.clear();
+		return;
+	}
+	const scope::State st = sc.state(row.key);
+	row.check = st == scope::State::In ? 1 : st == scope::State::Partial ? 2 : 0;
+	row.dim = st == scope::State::Out;
+	row.pill = st == scope::State::Out ? "excluded" : std::string();
+}
+
+std::vector<std::string> Explorer::selected_folders() const {
+	std::vector<std::string> folders;
+	for (const TreeRow* r : files_->selection()) {
+		if (r->kind < 0) continue; // a Claude project's row
+		if (r->is_dir) folders.push_back(r->key);
+		else if (const std::string parent = parent_of(r->key); !parent.empty()) folders.push_back(parent);
+	}
+	return scope::selection_targets(std::move(folders));
+}
+
+void Explorer::scope_op(ScopeOp op, std::vector<std::string> folders) {
+	Workspace& ws = app_.workspace();
+	if (!ws.has_folder()) return;
+	if (op != ScopeOp::IncludeAll && folders.empty()) {
+		app_.status("Select one or more folders in the File Explorer first.");
+		return;
+	}
+	scope::SearchScope next = ws.search_scope();
+	switch (op) {
+	case ScopeOp::Toggle: next.toggle(folders); break;
+	case ScopeOp::Include: next.include(folders); break;
+	case ScopeOp::Exclude: next.exclude(folders); break;
+	case ScopeOp::Only: next.only(folders); break;
+	case ScopeOp::IncludeAll: next.reset(); break;
+	}
+	ws.set_search_scope(std::move(next));
+}
+
+void Explorer::scope_changed() {
+	if (files_) files_->update_rows([this](TreeRow& row) { scope_look(row); });
+	const Workspace& ws = app_.workspace();
+	const std::vector<std::string> tops = ws.top_folders();
+	const scope::SearchScope& sc = ws.search_scope();
+	set_visible(scope_box_, ws.has_folder() && (sc.active() || tops.size() > 1));
+	set_visible(scope_all_, sc.active());
+	set_text(scope_label_, sc.active() ? std::format("{} of {} folders in scope", sc.count_in(tops), tops.size())
+									   : std::format("All {} folders in scope", tops.size()));
+	update_headers();
 }
 
 void Explorer::set_searched(int scope, bool included) {
@@ -521,6 +680,7 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 	x.count_label2 = Rwidget_find(x.strip_head, "x.count");
 	Rwidget_add_child(x.pane, content);
 	Rslot_set_fill(content, 1.0f);
+	Rwidget_set_clipping(x.pane, R_TRUE); // its rows stay inside its height (as the XML's sections: Clip)
 	// above OUTLINE / SYMBOLS, after the other panels
 	const int outline_index = [&] {
 		for (int i = 0; i < Rwidget_get_child_count(splitter_); ++i) {
@@ -542,7 +702,10 @@ void Explorer::add_section(const std::string& id, const std::string& title, Rid 
 	}();
 	Rwidget_insert_child(strip_, x.strip_head, strip_index);
 	Rslot_set_auto(x.strip_head); // its own height (a fill of 0 left it none: the collapsed panel's header vanished)
+	bind_header(Rwidget_get_parent(Rwidget_get_parent(x.label)), id); // the header row (its button's parent)
+	bind_header(x.strip_head, id);
 	extras_.push_back(std::move(x));
+	arrange_panes(); // where the user put it
 	update_headers();
 }
 
@@ -574,6 +737,13 @@ void Explorer::set_section_collapsed(const std::string& id, bool collapsed) {
 	}
 }
 
+const Explorer::ExtraSection* Explorer::extra(const std::string& id) const {
+	for (const ExtraSection& x : extras_) {
+		if (x.id == id) return &x;
+	}
+	return nullptr;
+}
+
 bool Explorer::section_collapsed(const std::string& id) const {
 	for (const ExtraSection& x : extras_) {
 		if (x.id == id) return x.collapsed;
@@ -603,12 +773,192 @@ void Explorer::apply_sections_state(std::string_view state) {
 			SectionUi& s = sections_[i];
 			s.collapsed = collapsed != 0;
 			s.touched = touched != 0;
+			if (i == kPlaces) {
+				// SESSION PLACES, a group inside FILE EXPLORER (the PLACES panel before): open unless
+				// the user closed it; never a splitter weight (it would take the tree's height)
+				s.collapsed = s.collapsed && s.touched;
+				++i;
+				continue;
+			}
 			// the splitter's weights are pane sizes in logical units once it was dragged: the same here
 			if (height > 20 && s.pane != R_INVALID_ID) Rslot_set_fill(s.pane, static_cast<float>(height));
 		}
 		++i;
 	}
 	update_headers();
+}
+
+// ---------------------------------------------------------------------------
+//  The sidebar's layout (Settings › Sidebar)
+// ---------------------------------------------------------------------------
+
+std::vector<std::string> Explorer::panel_ids() const {
+	std::vector<std::string> externals;
+	for (const ExtraSection& x : extras_) {
+		if (x.id != sidebar::kLive) externals.push_back(x.id);
+	}
+	std::vector<std::string> ids = sidebar::default_order(externals);
+	// LIVE AGENTS is there only with its panel on ([claude] integration_panel)
+	if (!extra(sidebar::kLive)) std::erase(ids, std::string(sidebar::kLive));
+	return ids;
+}
+
+std::string Explorer::panel_title(const std::string& id) const {
+	if (const sidebar::PanelInfo* p = sidebar::builtin(id)) return p->title;
+	if (id.starts_with("panel.")) {
+		const std::string own = id.substr(6);
+		for (const PanelConfig& p : app_.config().panels) {
+			if (p.id == own) return p.title.empty() ? p.id : p.title;
+		}
+		return own;
+	}
+	return id;
+}
+
+bool Explorer::panel_shown(std::string_view id) const {
+	if (layout_.is_hidden(id)) return false;
+	return id != sidebar::kLive || extra(sidebar::kLive) != nullptr;
+}
+
+void Explorer::bind_header(Rid widget, const std::string& id) {
+	if (widget == R_INVALID_ID) return;
+	header_bindings_.push_back({ this, id });
+	Rwidget_set_event_callback(widget, &Explorer::on_header_event, &header_bindings_.back());
+}
+
+int Explorer::on_header_event(Rid, const REvent* event, void* user_data) {
+	if (event->type != R_EVENT_MOUSE_DOWN || event->button != R_MOUSE_RIGHT) return R_FALSE;
+	const auto* b = static_cast<const HeaderBinding*>(user_data);
+	Explorer* self = b->self;
+	const std::string id = b->id;
+	const float x = event->x, y = event->y;
+	post_ui([self, id, x, y] { self->open_panel_menu(id, x, y); });
+	return R_TRUE;
+}
+
+// a header's menu: hide this panel; the hidden ones to show again; Settings › Sidebar
+void Explorer::open_panel_menu(const std::string& id, float x, float y) {
+	if (panel_menu_ != R_INVALID_ID) Rwidget_destroy(panel_menu_);
+	menu_bindings_.clear();
+	panel_menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto item = [this](const std::string& text, const std::string& target, bool show) {
+		const Rid it = Rmenu_add_item(panel_menu_, text.c_str());
+		menu_bindings_.push_back({ this, (show ? "+" : "-") + target });
+		Rmenu_item_set_clicked_callback(it, [](Rid, void* user_data) {
+			const auto* b = static_cast<const HeaderBinding*>(user_data);
+			Explorer* self = b->self;
+			const std::string what = b->id;
+			post_ui([self, what] { self->set_panel_hidden(what.substr(1), what.front() == '-'); });
+		}, &menu_bindings_.back());
+	};
+	if (!id.empty()) item("Hide " + panel_title(id), id, false);
+	bool any = false;
+	for (const std::string& other : panel_ids()) {
+		if (!layout_.is_hidden(other)) continue;
+		if (!any && !id.empty()) Rmenu_add_separator(panel_menu_);
+		any = true;
+		item("Show " + panel_title(other), other, true);
+	}
+	if (!id.empty() || any) Rmenu_add_separator(panel_menu_);
+	Rwidget_set_action(Rmenu_add_item(panel_menu_, "Panels\xE2\x80\xA6"), "sidebar.settings");
+	Rmenu_open(panel_menu_, app_.window(), x, y);
+}
+
+// the panes in the user's order: the splitter's and the strip's children moved (their slots,
+// weights included, belong to them and move along)
+void Explorer::arrange_panes() {
+	if (splitter_ == R_INVALID_ID || strip_ == R_INVALID_ID) return;
+	int pane_at = 0, strip_at = 0;
+	for (const std::string& id : layout_.arrange(panel_ids())) {
+		Rid pane = R_INVALID_ID, head = R_INVALID_ID;
+		if (id == sidebar::kTeam) pane = team_pane_;
+		else if (const ExtraSection* x = extra(id)) {
+			pane = x->pane;
+			head = x->strip_head;
+		} else {
+			for (const SectionUi& s : sections_) {
+				if (s.id == id) {
+					pane = s.pane;
+					head = s.strip_head;
+				}
+			}
+		}
+		if (pane != R_INVALID_ID) {
+			if (Rwidget_get_child(splitter_, pane_at) != pane) Rwidget_insert_child(splitter_, pane, pane_at);
+			++pane_at;
+		}
+		if (head != R_INVALID_ID) {
+			if (Rwidget_get_child(strip_, strip_at) != head) Rwidget_insert_child(strip_, head, strip_at);
+			++strip_at;
+		}
+	}
+}
+
+void Explorer::apply_layout() {
+	const Config& c = app_.config();
+	sidebar::Layout next = sidebar::normalized(c.sidebar_order, c.sidebar_hidden);
+	const sidebar::Layout before = layout_;
+	const bool first = !layout_applied_;
+	layout_applied_ = true;
+	layout_ = std::move(next);
+	arrange_panes();
+	update_headers();
+	// what a panel shown again needs (its lists built), what a hidden one stops (its watch)
+	if (!first) {
+		for (const std::string& id : panel_ids()) {
+			const bool was = !before.is_hidden(id), now = !layout_.is_hidden(id);
+			if (was != now) panel_visibility_changed(id, now);
+		}
+	}
+	if (on_layout_changed) on_layout_changed();
+}
+
+void Explorer::panel_visibility_changed(const std::string& id, bool shown) {
+	if (id == sidebar::kFiles) {
+		if (shown) rebuild(); // (its SESSION PLACES too: rebuild refreshes them)
+	} else if (id == sidebar::kAi) {
+		if (shown) refresh_claude();
+	} else if (id == sidebar::kTeam) {
+		if (shown) app_.team().refresh_strip();
+	} else if (id == sidebar::kOutline) {
+		if (shown) app_.outline().rebuild_mini();
+	} else {
+		app_.panels().set_active(id, shown); // LIVE AGENTS, an external panel: its file watched or not
+	}
+}
+
+void Explorer::commit_layout(sidebar::Layout next) {
+	Config& c = app_.config();
+	c.sidebar_order = next.order;
+	c.sidebar_hidden = next.hidden;
+	// the user's editor.toml (comments and other keys kept)
+	const fs::path path = Config::user_file();
+	Config::write_default(c);
+	std::string text;
+	files::read(path, text);
+	text = toml_edit::set(std::move(text), "sidebar", "order", toml_edit::string_array(next.order));
+	text = toml_edit::set(std::move(text), "sidebar", "hidden", toml_edit::string_array(next.hidden));
+	files::write(path, text);
+	apply_layout();
+}
+
+void Explorer::set_panel_hidden(const std::string& id, bool hidden) {
+	sidebar::Layout next = layout_;
+	if (!next.set_hidden(id, hidden)) return;
+	commit_layout(std::move(next));
+	if (hidden) app_.status("{} hidden \xE2\x80\x94 right-click a panel's header, or Settings \xE2\x80\xBA Sidebar, to show it again.", panel_title(id));
+	else app_.layout().show_explorer(true);
+}
+
+void Explorer::move_panel(const std::string& id, size_t to) {
+	sidebar::Layout next = layout_;
+	if (next.move(panel_ids(), id, to)) commit_layout(std::move(next));
+}
+
+void Explorer::reset_layout() {
+	if (layout_.is_default()) return;
+	commit_layout({});
+	app_.status("Sidebar: the default panels, in the default order.");
 }
 
 // ---------------------------------------------------------------------------
@@ -620,17 +970,19 @@ void Explorer::rebuild() {
 	Workspace& ws = app_.workspace();
 	set_text(root_label_, ws.display_name());
 	set_text(branch_label_, app_.git().branch());
-	files_source_->index();
-	// several roots: each one starts open
-	std::vector<std::string> open;
-	if (ws.roots().multi() && filter_text_.empty()) {
-		for (const WorkspaceRoot& r : ws.roots().list()) open.push_back(r.name);
-	}
-	{
+	// FILE EXPLORER hidden: no tree (built when it shows again)
+	if (panel_shown(sidebar::kFiles)) {
+		files_source_->index();
+		// several roots: each one starts open
+		std::vector<std::string> open;
+		if (ws.roots().multi() && filter_text_.empty()) {
+			for (const WorkspaceRoot& r : ws.roots().list()) open.push_back(r.name);
+		}
 		profile::Scope t("explorer.tree");
 		files_->rebuild(open);
 		mark_active(); // the open file's folders in the accent (its path is known once the workspace is)
 	}
+	scope_changed(); // "N of M folders in scope" (the top folders may have changed)
 	profile::Scope t("explorer.refresh_claude");
 	refresh_claude();
 }
@@ -639,7 +991,6 @@ void Explorer::refresh_claude() {
 	refresh_places();
 	refresh_sessions();
 	// a session started working somewhere: the sections open, unless the user closed them (closed while empty)
-	if (!sections_[kPlaces].touched) sections_[kPlaces].collapsed = places_count_ == 0;
 	if (!sections_[kAi].touched) sections_[kAi].collapsed = sessions_count_ == 0;
 	// a Claude session's workspace: what it touched on top, its places' full tree closed below
 	// (one click away); an ordinary folder keeps its tree open
@@ -669,7 +1020,7 @@ std::string escape_xml(std::string_view text) {
 // PLACES: one row per checkout / worktree, named by its branch; "<repo> · worktree · vs base" under
 // it; counts and "x/y reviewed" on the right; the selected one (shown in Changes) highlighted
 void Explorer::refresh_places() {
-	if (places_list_ == R_INVALID_ID) return;
+	if (places_list_ == R_INVALID_ID || !panel_shown(sidebar::kFiles)) return;
 	Rwidget_clear_children(places_list_);
 	place_bindings_.clear();
 	file_bindings_.clear();
@@ -702,13 +1053,12 @@ void Explorer::refresh_places() {
 		}
 		const bool all_active = selected.empty() && !outside_selected;
 		const std::string xml = std::format(
-			R"(<Button Style="Flat" Class="{}" Tooltip="Every place: the tree, Changes, quick open and search over all of them"><HBox Spacing="6" Slot.Padding="2,2">
+			R"(<Button Style="Flat" Class="{}" Tooltip="Every place: the tree, Changes, quick open and search over all of them, the search scope as it was"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Class="dim" FontSize="11" Slot.VAlign="Center" MinWidth="10">◉</Label>
-				<Label FontSize="12" Wrap="false" Slot.VAlign="Center">{}</Label>
-				<Label Class="dim" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">all</Label>
+				<Label FontSize="12" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">All places</Label>
 				<Label Class="dim" FontSize="10" Slot.VAlign="Center">+{} −{}</Label>
 			</HBox></Button>)",
-			all_active ? "active" : "", escape_xml(app_.claude().all_places_label()), added, removed);
+			all_active ? "active" : "", added, removed);
 		if (const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size()); row != R_INVALID_ID) {
 			Rwidget_add_child(places_list_, row);
 			place_bindings_.push_back({ this, kAllPlaces, {} });
@@ -778,6 +1128,30 @@ void Explorer::refresh_places() {
 		Rwidget_set_event_callback(row, &Explorer::on_place_event, &place_bindings_.back());
 		// the files are in the session's AI CHANGES / GIT CHANGES: here, the places only
 	}
+	// a quarter of the section at most (the tree keeps the rest), never more than its rows: a
+	// short section scrolls the places instead of pushing the tree out of it
+	// (measured once laid out: the rows just made have no size yet)
+	post_ui([this] { cap_places(); });
+}
+
+void Explorer::cap_places() {
+	const Rid scroll = app_.widget("places.scroll");
+	if (places_list_ == R_INVALID_ID || scroll == R_INVALID_ID) return;
+	float dw = 0.0f, rows_h = 0.0f;
+	Rwidget_get_desired_size(places_list_, &dw, &rows_h);
+	if (rows_h <= 1.0f) rows_h = static_cast<float>(places_count_ + 1) * 44.0f; // not measured yet: about a row each
+	// its rows, at most 45 % of the room it shares with the tree (the tree keeps the rest) and a row at
+	// least: a short section scrolls the places, never pushes the tree out of it
+	// (the room the tree and the places share: the tree's height and the places' own now)
+	float x = 0.0f, y = 0.0f, w = 0.0f, tree_h = 0.0f, scroll_h = 0.0f;
+	Rwidget_get_rect(app_.widget("explorer"), &x, &y, &w, &tree_h);
+	Rwidget_get_rect(scroll, &x, &y, &w, &scroll_h);
+	const float shared = tree_h + (Rwidget_get_visibility(scroll) == R_VISIBLE ? scroll_h : 0.0f);
+	const float room = shared > 1.0f ? shared * 0.45f : 172.0f;
+	const float h = std::round(std::min(rows_h + 2.0f, std::max(46.0f, room)));
+	if (std::fabs(h - places_h_) < 1.0f) return;
+	places_h_ = h;
+	Rwidget_set_size(scroll, -1.0f, h);
 }
 
 void Explorer::on_touched_file_clicked(Rid, void* user_data) {
@@ -798,6 +1172,7 @@ void Explorer::refit() {
 	Rwidget_get_rect(splitter_, &x, &y, &w, &h);
 	if (w <= 0) return;
 	if (places_list_ != R_INVALID_ID && places_count_ > 0 && std::fabs(w - places_outer_width_) > 4.0f) refresh_places();
+	if (places_count_ >= 2) cap_places(); // the section's height changed (the splitter dragged, the window)
 	// AI SESSIONS: its lines fitted again when the sidebar's width changed
 	if (sessions_list_ != R_INVALID_ID && std::fabs(w - sessions_outer_width_) > 4.0f) {
 		sessions_outer_width_ = w;
@@ -807,7 +1182,7 @@ void Explorer::refit() {
 
 // AI SESSIONS: the sessions only (their places are under PLACES)
 void Explorer::refresh_sessions() {
-	if (sessions_list_ == R_INVALID_ID) return;
+	if (sessions_list_ == R_INVALID_ID || !panel_shown(sidebar::kAi)) return;
 	if (claude::InlineRename::shared().active()) return; // a name being edited in a row: after it
 	Rwidget_clear_children(sessions_list_);
 	session_bindings_.clear();
@@ -818,7 +1193,16 @@ void Explorer::refresh_sessions() {
 	for (size_t i = 0; i < rows.size(); ++i) {
 		const auto& r = rows[i];
 		const char* dot_class = !r.open ? "dim" : r.status == claude::Status::Working ? "t-emerald" : r.status == claude::Status::Waiting ? "t-amber" : "t-cyan";
-		std::string title = r.title;
+		// the delegated / queued sessions' marks off the title ("⇶ Revi · ☰ Task q14 from Maestro (your
+		// queue) — thread q14" reads "Revi · Task q14 from Maestro"): no raw symbol glyphs in the row
+		const std::string clean = [&] {
+			std::string t = r.title;
+			for (const char* mark : { "\xE2\x87\xB6 ", "\xE2\x98\xB0 ", "\xE2\x89\xA1 " }) // ⇶ ☰ ≡
+				for (size_t at; (at = t.find(mark)) != std::string::npos;) t.erase(at, std::strlen(mark));
+			if (const size_t q = t.find(" (your queue)"); q != std::string::npos) t.erase(q);
+			return t.empty() ? r.title : t;
+		}();
+		std::string title = clean;
 		if (title.size() > 60) {
 			size_t cut = 58;
 			while (cut > 0 && (static_cast<unsigned char>(title[cut]) & 0xC0) == 0x80) --cut;
@@ -849,12 +1233,14 @@ void Explorer::refresh_sessions() {
 				auto fit = [&](const std::string& text, float size) {
 					const claude::Measure measure = [size](std::string_view piece) {
 						float pw = 0, ph = 0;
-						Rfont_measure_text(Rfont_get_default(), size, std::string(piece).c_str(), &pw, &ph);
+						// the labels' own font (Segoe UI on Windows): measured with another, the cut misses
+						const Rid font = Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : Rfont_get_default();
+						Rfont_measure_text(font, size, std::string(piece).c_str(), &pw, &ph);
 						return pw;
 					};
 					return claude::ellipsize_end(text, room, measure);
 				};
-				title = fit(r.title, 12.0f);
+				title = fit(clean, 12.0f);
 				// under its name: "project · branch · what it does / when"
 				state = fit(claude::compact_step(app_.claude().session_line(r.key, state)), 10.0f);
 			}
@@ -901,11 +1287,58 @@ void Explorer::on_place_clicked(Rid, void* user_data) {
 	post_ui([self, index] {
 		if (index == kAllPlaces) {
 			self->app_.claude().select_all_places();
+			self->place_scope({});
 			return;
 		}
 		const auto& list = self->app_.claude().working_projects();
-		if (index < list.size()) self->app_.claude().select_place(list[index]);
+		if (index >= list.size()) return;
+		const ClaudeSessions::WorkingProject p = list[index];
+		self->app_.claude().select_place(p); // the tree, GIT CHANGES / AI CHANGES grouped on it
+		self->place_scope(p.root);
 	});
+}
+
+// the scope is "only <a place of the session>" (what a click in SESSION PLACES sets)
+bool Explorer::place_only_scope(const scope::SearchScope& current) const {
+	const Workspace& ws = app_.workspace();
+	for (const auto& p : app_.claude().working_projects()) {
+		if (p.root.empty()) continue;
+		const std::string key = scope::normalize(files::generic(ws.relative(p.root)));
+		if (key.empty() || key.front() == '/') continue;
+		scope::SearchScope only;
+		only.only({ key });
+		if (only == current) return true;
+	}
+	return false;
+}
+
+// a place clicked: "Search Only Here" on its folder (a folder of the workspace: the search scope
+// holds index paths) and the folder shown in the tree; empty: the scope it replaced comes back
+void Explorer::place_scope(const fs::path& root) {
+	Workspace& ws = app_.workspace();
+	if (!ws.has_folder()) return;
+	if (root.empty()) {
+		if (scope_before_place_) {
+			ws.set_search_scope(std::move(*scope_before_place_));
+			scope_before_place_.reset();
+			return;
+		}
+		// (after a restart the scope a place set is kept, what it replaced is not): a scope that is
+		// exactly "only this place" goes back to everything
+		if (place_only_scope(ws.search_scope())) ws.set_search_scope({});
+		return;
+	}
+	const std::string key = scope::normalize(files::generic(ws.relative(root)));
+	// outside the workspace's folders (an absolute path) or the whole workspace: the tree's place
+	// scope alone (select_place) says where; the search scope is for its folders
+	if (key.empty() || key.front() == '/' || key.starts_with("..") || (key.size() > 1 && key[1] == ':')) return;
+	// what it replaces, unless a place's own "only" (left from a click before a restart)
+	if (!scope_before_place_) scope_before_place_ = place_only_scope(ws.search_scope()) ? scope::SearchScope() : ws.search_scope();
+	scope::SearchScope next = *scope_before_place_;
+	next.only({ key });
+	ws.set_search_scope(std::move(next));
+	reveal(key);
+	app_.status("Searching only {} \xE2\x80\x94 \"all\" in SESSION PLACES searches everything again.", key);
 }
 
 int Explorer::on_place_event(Rid, const REvent* event, void* user_data) {
@@ -944,7 +1377,7 @@ void Explorer::on_session_clicked(Rid, void* user_data) {
 }
 
 void Explorer::reveal(std::string_view relative_path) {
-	if (!filter_text_.empty()) return;
+	if (!filter_text_.empty() || !panel_shown(sidebar::kFiles)) return;
 	const std::string path(relative_path);
 	std::vector<std::string> chain;
 	size_t start = 0;
@@ -954,7 +1387,7 @@ void Explorer::reveal(std::string_view relative_path) {
 }
 
 void Explorer::mark_active() {
-	if (!files_) return;
+	if (!files_ || !panel_shown(sidebar::kFiles)) return;
 	std::vector<std::string> chain;
 	if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
 		const std::string path = app_.workspace().relative(doc->path());
@@ -974,7 +1407,7 @@ void Explorer::set_git_statuses(std::unordered_map<std::string, char> statuses) 
 	for (const auto& [path, badge] : git_) {
 		for (size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1)) git_dirs_.insert(path.substr(0, slash));
 	}
-	files_->refresh_badges();
+	if (panel_shown(sidebar::kFiles)) files_->refresh_badges();
 	set_text(branch_label_, app_.git().branch());
 }
 
@@ -1173,10 +1606,17 @@ void Explorer::open_context_menu(float x, float y) {
 		add("Copy Relative Path", "explorer.copy_relative");
 		add("Search in Folder", "explorer.search_here");
 		Rmenu_add_separator(menu_);
+		// the search scope: the selected folders (several with Mod+click / Shift+click)
+		add("Include in Search", "explorer.scope.include");
+		add("Exclude from Search", "explorer.scope.exclude");
+		add("Only These (Exclude Everything Else)", "explorer.scope.only");
+		add("Search Only Here", "explorer.scope.search_only_here");
+		add("Include All", "explorer.scope.include_all");
+		Rmenu_add_separator(menu_);
 		add("Add Folder to Workspace...", "workspace.add_folder");
 		add("Remove Folder from Workspace...", "workspace.remove_folder");
 		Rmenu_add_separator(menu_);
-		add("Send to Claude", "explorer.send_to_claude");
+		add("Send to AI Session", "explorer.send_to_claude");
 		add("New AI Session Here", "explorer.claude_here");
 	}
 	Rmenu_open(menu_, app_.window(), x, y);
@@ -1199,6 +1639,7 @@ void Explorer::open_place_menu(size_t index, float x, float y) {
 		add("Reveal", "explorer.ai_reveal");
 		add("Diff All", "explorer.ai_diff");
 		add("Keep in Workspace", "explorer.ai_keep");
+		add("Forget Place (remove from the workspace)", "explorer.ai_forget");
 		if (p.worktree) add("Remove Worktree...", "explorer.ai_remove_worktree");
 	} else {
 		add("Reveal", "explorer.ai_reveal");

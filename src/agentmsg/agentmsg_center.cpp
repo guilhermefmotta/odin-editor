@@ -196,8 +196,8 @@ public:
 			for (const auto& p : item.files) f.push(p);
 			params.set("files", std::move(f));
 		}
-		params.set("context", std::format("This task came {} ({}). Other teammates: message_agent / reply / inbox_agent / queue_task.",
-								   item.message.empty() ? "from a teammate's queue" : "as a message", item.id));
+		params.set("context", std::format("This task came {} ({}). Other bots: message_agent / reply / inbox_agent / queue_task.",
+								   item.message.empty() ? "from a bot's queue" : "as a message", item.id));
 		Json answer;
 		bool answered = false;
 		app_.flows().dispatch("delegate", params, [&](Json r) {
@@ -252,7 +252,7 @@ public:
 		Inbox::Approval a;
 		const auto msgs = c_.router_->thread(thread);
 		a.session = msgs.empty() ? std::string() : msgs.back()->from_session;
-		a.title = "Agents keep messaging each other";
+		a.title = "Bots keep messaging each other";
 		std::string body = why + "\n\nThe conversation so far:\n";
 		for (const Message* m : msgs) {
 			if (m->state == MsgState::Blocked) continue;
@@ -303,8 +303,8 @@ void AgentMessages::init() {
 	router_->set_limits(l);
 	router_->load();
 	changed();
-	app_.commands().add("agents.queues", "Agents: Show the Queues (each teammate's waiting tasks)", "", [this] { open_queue({}); });
-	app_.commands().add("agents.queue_task", "Agents: Queue a Task for a Teammate\xE2\x80\xA6", "", [this] { add_task(); });
+	app_.commands().add("agents.queues", "Bots: Show the Queues (each bot's waiting tasks)", "", [this] { open_queue({}); });
+	app_.commands().add("agents.queue_task", "Bots: Queue a Task for a Bot\xE2\x80\xA6", "", [this] { add_task(); });
 	app_.claude().on_activity([this] { schedule_pump(); });
 	// what waits for an idle session, the sessions of starting tasks: looked at now and then
 	std::weak_ptr<bool> alive = alive_;
@@ -510,7 +510,7 @@ void AgentMessages::build_view(Rid parent) {
 			<Label Class="dim" FontSize="11" Slot.VAlign="Center">drag to reorder · onto another teammate to reassign</Label>
 			<Button Name="q.pause" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Nothing new starts from this queue">Pause queue</Button>
 			<Button Name="q.clear" Style="Flat" Slot.VAlign="Center" Tooltip="Archive the finished tasks">Clear finished</Button>
-			<Button Name="q.add" Style="Flat" Slot.VAlign="Center" Tooltip="Put a task in a teammate's queue">Queue a task…</Button>
+			<Button Name="q.add" Style="Flat" Slot.VAlign="Center" Tooltip="Put a task in a bot's queue">Queue a task…</Button>
 		</HBox>
 		<VBox Name="q.list" Slot.Fill="1"/>
 	</VBox>)x";
@@ -546,7 +546,7 @@ void AgentMessages::build_view(Rid parent) {
 	}
 	list_ = std::make_unique<RichList>();
 	list_->set_grouped(true);
-	list_->set_empty_text("No task waits: teammates' queues fill with queue_task and with messages to teammates that do not run.");
+	list_->set_empty_text("No task waits: bots' queues fill with queue_task and with messages to bots that do not run.");
 	if (const Rid box = Rwidget_find(root_, "q.list"); box != R_INVALID_ID) {
 		Rwidget_add_child(box, list_->widget());
 		Rslot_set_fill(list_->widget(), 1.0f);
@@ -615,7 +615,7 @@ void AgentMessages::fill() {
 			RichList::Row r;
 			r.key = i.id;
 			RichList::Seg grip = seg("\xE2\x8B\xAE\xE2\x8B\xAE", RichList::Tone::Faint);
-			grip.tip = "Drag to reorder (onto another teammate: reassign)";
+			grip.tip = "Drag to reorder (onto another bot: reassign)";
 			grip.width = 16.0f;
 			if (finished(i.state) || i.state == ItemState::Running) grip.text = " ";
 			r.line1.push_back(grip);
@@ -659,7 +659,7 @@ void AgentMessages::fill() {
 		}
 	}
 	list_->set_rows(std::move(rows));
-	const std::string who = filter_.empty() ? std::string("Every teammate \xE2\x96\xBE") : host_->name_of(filter_) + " \xE2\x96\xBE";
+	const std::string who = filter_.empty() ? std::string("Every bot \xE2\x96\xBE") : host_->name_of(filter_) + " \xE2\x96\xBE";
 	if (filter_btn_ != R_INVALID_ID) Rbutton_set_text(filter_btn_, who.c_str());
 	set_text(summary_, std::format("{} running \xC2\xB7 {} waiting", running, waiting));
 	if (pause_btn_ != R_INVALID_ID) {
@@ -763,7 +763,7 @@ void AgentMessages::filter_menu() {
 			post_ui([fn] { fn(); });
 		}, this);
 	};
-	add("Every teammate", [this] {
+	add("Every bot", [this] {
 		filter_.clear();
 		fill();
 	});

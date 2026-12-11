@@ -14,6 +14,7 @@
 
 #include "core/appearance.hpp"
 #include "core/files.hpp"
+#include "core/layout_check.hpp"
 #include "core/profile.hpp"
 #include "core/raven.hpp"
 
@@ -293,7 +294,19 @@ float ChatView::size_of(Style style) const {
 	}
 }
 
-float ChatView::line_height(Style style) const { return std::ceil(size_of(style) * 1.5f); }
+// a line of text's own height in its font (ascent + descent): Segoe UI's is taller than San Francisco's
+float ChatView::text_height(Style style) const {
+	float w = 0.0f, h = 0.0f;
+	Rfont_measure_text(font_of(style), size_of(style), "Ag", &w, &h);
+	return h > 0.0f ? h : size_of(style) * 1.2f;
+}
+
+// 1.5 × the size, never less than the font's own line and a little air (at any scale, any font)
+float ChatView::line_height(Style style) const {
+	const float lh = std::max(std::ceil(size_of(style) * 1.5f), std::ceil(text_height(style)) + 2.0f);
+	if (layout_check::enabled()) layout_check::text_fits("chat_view", font_of(style), size_of(style), lh);
+	return lh;
+}
 
 float ChatView::advance(Rid font, float size, std::string_view text) const {
 	const uint64_t key = (static_cast<uint64_t>(font) << 16) ^ static_cast<uint64_t>(size * 16.0f);
@@ -895,7 +908,7 @@ float ChatView::paint_card(const ci::Card& c, float x, float y, float w, bool li
 		std::vector<std::pair<std::string, std::string>> buttons;
 		if (c.g.id) buttons.push_back({ "Open", "open" });
 		if (c.g.id && !c.g.log_path.empty()) buttons.push_back({ "Log", "log" });
-		if (failed) buttons.push_back({ "To agent", "send" });
+		if (failed) buttons.push_back({ "To bot", "send" });
 		float bx = x + w - pad;
 		for (auto it = buttons.rbegin(); it != buttons.rend(); ++it) {
 			const float bw = advance(ui_font_, fs, it->first) + 14.0f;
@@ -1090,7 +1103,7 @@ void ChatView::layout_block(size_t index, float width) {
 			}
 			// a teammate's report: the status it ends with, as a colored word in its header
 			if (l.own_who && report_status && !l.lines.empty()) {
-				const auto [kind, word] = report_status(b.text);
+				const auto [kind, word] = report_status(b.raw_report.empty() ? b.text : b.raw_report);
 				if (kind > 0 && !word.empty()) {
 					Line& head = l.lines.back();
 					const Run& last = head.runs.back();
@@ -1099,7 +1112,9 @@ void ChatView::layout_block(size_t index, float width) {
 				}
 			}
 		}
-		const std::string_view text = b.text.empty() ? std::string_view("\xE2\x80\xA6") : std::string_view(b.text);
+		// a bot's report: its answer, its details open under "▾ details"
+		const std::string& shown = !b.collapsed && !b.expanded.empty() ? b.expanded : b.text;
+		const std::string_view text = shown.empty() ? std::string_view("\xE2\x80\xA6") : std::string_view(shown);
 		bubble(col, bmax, [&](float x, float w, std::vector<Line>& out, float& yy) { wrap_markdown(text, x, w, Style::Normal, out, yy); });
 		if (b.text.empty()) {
 			for (Line& line : l.lines) {
@@ -1710,7 +1725,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			}
 			for (const Run& r : line.runs) {
 				const float size = size_of(r.style);
-				const float dy = std::floor((line.h - size * 1.2f) * 0.5f);
+				const float dy = std::floor((line.h - text_height(r.style)) * 0.5f);
 				draw(font_of(r.style), size, r.x, y + dy, r.text, color_of(r.style));
 			}
 			if (l.links.empty()) continue;
@@ -1728,7 +1743,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					// no underline under the trailing space of a word
 					if (b > a && r.text[b - 1] == ' ') x1 -= advance(font, size, " ");
 					const bool hot = hover_link_block_ == static_cast<int>(index) && hover_link_ == static_cast<int>(k);
-					const float uy = y + std::floor((line.h + size * 1.2f) * 0.5f) - 1.0f;
+					const float uy = y + std::floor((line.h + text_height(r.style)) * 0.5f) - 1.0f;
 					Rdraw_line(painter, x0, uy, x1, uy, hot ? 1.5f : 1.0f, kCyan.r, kCyan.g, kCyan.b, hot ? 0.95f : 0.45f);
 					hits_.push_back({ x0, y, std::max(4.0f, x1 - x0), line.h, index, Action::OpenLink, static_cast<int>(k) });
 				}
@@ -1754,7 +1769,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const bool hot = hover_group_ == static_cast<int>(g.first);
 		rect(x0, top, w, kToolHeader, 8.0f, ink(hot ? 0.055f : 0.03f));
 		outline(x0, top, w, kToolHeader, 8.0f, ink(0.07f));
-		const float ty = top + std::floor((kToolHeader - font_size_ * 1.2f) * 0.5f);
+		const float ty = top + std::floor((kToolHeader - text_height(Style::Normal)) * 0.5f);
 		float x = x0 + kCardPad;
 		const Block::State st = g.running ? Block::State::Running : g.failed ? Block::State::Failed : Block::State::Done;
 		const Rgba state = g.running ? kAmber : g.failed ? kRed : kGreen;
@@ -1905,7 +1920,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			const Rgba state = b.state == Block::State::Running ? kAmber : b.state == Block::State::Done ? kGreen : kRed;
 			rect(l.box_x, top, l.box_w, l.height, 8.0f, ink(hover_ == static_cast<int>(i) ? 0.055f : 0.035f));
 			outline(l.box_x, top, l.box_w, l.height, 8.0f, ink(0.08f));
-			const float ty = top + std::floor((kToolHeader - font_size_ * 1.2f) * 0.5f);
+			const float ty = top + std::floor((kToolHeader - text_height(Style::Normal)) * 0.5f);
 			float x = l.box_x + kCardPad;
 			draw(ui_font_, font_size_, x, ty, tool_glyph(b.state), state);
 			x += 18.0f;
@@ -1962,7 +1977,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			const float lh = line_height(Style::Normal);
 			float x = bx + kCardPad + 4.0f;
 			float y = top + kCardPad;
-			const float ty = y + std::floor((lh - fs * 1.2f) * 0.5f);
+			const float ty = y + std::floor((lh - text_height(Style::Normal)) * 0.5f);
 			// the state, at the right: loading (amber), loaded (green), failed (red); the chevron when it has a body
 			const bool has_body = !b.text.empty();
 			const float chevron_w = has_body ? 18.0f : 0.0f;
@@ -2050,7 +2065,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			auto button = [&](float bx, float by, float w, const char* label, bool primary) {
 				rect(bx, by, w, kButtonH, 7.0f, primary ? fade(tint, 0.85f) : ink(0.07f));
 				if (!primary) outline(bx, by, w, kButtonH, 7.0f, ink(0.14f));
-				draw(ui_font_, font_size_, bx + 12.0f, by + std::floor((kButtonH - font_size_ * 1.2f) * 0.5f), label,
+				draw(ui_font_, font_size_, bx + 12.0f, by + std::floor((kButtonH - text_height(Style::Normal)) * 0.5f), label,
 					primary ? (g_dark ? Rgba{ 0.03f, 0.05f, 0.08f, 1.0f } : Rgba{ 1, 1, 1, 1 }) : text);
 			};
 			if (ask && pending) {
@@ -2440,6 +2455,7 @@ bool ChatView::handle(const REvent& event) {
 			case Action::Toggle:
 				if (!(b.kind == Block::Kind::Tool && b.result.empty() && !raw_hidden(b))) {
 					b.collapsed = !b.collapsed;
+					if (b.kind == Block::Kind::Text) ++b.revision; // a bot's report raw / friendly: its source changed
 					stick_bottom_ = false;
 				}
 				break;
@@ -2605,7 +2621,11 @@ bool ChatView::handle(const REvent& event) {
 					} else if (h.block < layouts_.size() && h.index >= 0 && static_cast<size_t>(h.index) < layouts_[h.block].links.size()) {
 						const Layout::Link& link = layouts_[h.block].links[static_cast<size_t>(h.index)];
 						// a web link: the embedded browser or the system's (src/browser/links: the setting, Mod+click the other)
-						if (!link.url.empty() && !browser::open_link(link.url, (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER)) != 0)) Ropen_url(link.url.c_str());
+						if (link.url.starts_with("odin-details:")) toggle_details(h.block);
+						else if (link.url.starts_with("odin-diff:")) {
+							if (on_open_diff) on_open_diff(link.url.substr(10));
+						} else if (!link.url.empty() && !browser::open_link(link.url, (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER)) != 0))
+							Ropen_url(link.url.c_str());
 						else if (on_open_location) on_open_location(link.path, link.line, link.column, link.end_line, pending_other_pane_);
 					}
 				}
@@ -2649,6 +2669,20 @@ bool ChatView::handle(const REvent& event) {
 				return true;
 			}
 			return false;
+		case R_KEY_ENTER:
+		case R_KEY_SPACE: {
+			// a bot's report: its details open / fold (the selected one, else the newest)
+			if (mod) return false;
+			size_t pick = SIZE_MAX;
+			if (selected_ >= 0 && static_cast<size_t>(selected_) < conversation_->size() && !conversation_->blocks()[static_cast<size_t>(selected_)].expanded.empty())
+				pick = static_cast<size_t>(selected_);
+			for (size_t k = conversation_->size(); pick == SIZE_MAX && k-- > 0;) {
+				if (!conversation_->blocks()[k].expanded.empty()) pick = k;
+			}
+			if (pick == SIZE_MAX) return false;
+			toggle_details(pick);
+			return true;
+		}
 		case R_KEY_ESCAPE:
 			if (!has_selection()) return false;
 			anchor_ = caret_;
@@ -2669,10 +2703,24 @@ bool ChatView::handle(const REvent& event) {
 //  Selection
 // ---------------------------------------------------------------------------
 
+void ChatView::toggle_details(size_t index) {
+	if (!conversation_ || index >= conversation_->size()) return;
+	Block& b = conversation_->block(index);
+	if (b.expanded.empty()) return;
+	b.collapsed = !b.collapsed;
+	++b.revision; // its source changed: laid out again (only it grows / shrinks; what is above stays)
+	if (anchor_.block == index || caret_.block == index) anchor_ = caret_ = {}; // offsets of the other text
+	selected_ = static_cast<int>(index);
+	stick_bottom_ = false;
+	if (on_details) on_details(index, !b.collapsed);
+	refresh();
+}
+
 std::string ChatView::source_of(const Block& block) {
 	switch (block.kind) {
 	case Block::Kind::Tool: return block.result;
 	case Block::Kind::Approval: return block.tool_arg + "\n" + block.text;
+	case Block::Kind::Text: return !block.collapsed && !block.expanded.empty() ? block.expanded : block.text; // a bot's report, its details open
 	default: return block.text;
 	}
 }
@@ -2803,7 +2851,8 @@ void ChatView::copy_selection() const {
 }
 
 namespace {
-enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll, kMenuClipSelection, kMenuClipMessage, kMenuClipCode, kMenuStopTask };
+enum MenuItem : uintptr_t { kMenuCopy = 1, kMenuCopyMessage, kMenuCopyCode, kMenuSelectAll, kMenuClipSelection, kMenuClipMessage, kMenuClipCode, kMenuStopTask,
+	kMenuRawReport, kMenuCopyRawReport };
 
 // the fenced code block around a source offset: its content, without the ``` lines
 bool code_block_at(std::string_view text, size_t offset, std::string& out) {
@@ -2846,6 +2895,13 @@ void ChatView::open_context_menu(const REvent& event) {
 	add("Copy", kMenuCopy, has_selection());
 	add("Copy Message", kMenuCopyMessage, menu_at_.block < conversation_->size());
 	add("Copy Code Block", kMenuCopyCode, in_code);
+	// a bot's report: as it came (its sections, its STATUS line)
+	if (menu_at_.block < conversation_->size() && !conversation_->blocks()[menu_at_.block].raw_report.empty()) {
+		Rmenu_add_separator(menu_);
+		const Block& rb = conversation_->blocks()[menu_at_.block];
+		if (!rb.expanded.empty()) add(rb.collapsed ? "\xE2\x96\xB8 Show Details" : "\xE2\x96\xBE Hide Details", kMenuRawReport, true);
+		add("Copy Raw Report", kMenuCopyRawReport, true);
+	}
 	if (on_save_clip) {
 		Rmenu_add_separator(menu_);
 		add("\xF0\x9F\x93\x8C Save Selection to Clips", kMenuClipSelection, has_selection());
@@ -2892,6 +2948,10 @@ void ChatView::on_menu_item(Rid item, void* user_data) {
 		}
 		break;
 	case kMenuSelectAll: self->select_all(); break;
+	case kMenuRawReport: self->toggle_details(at.block); break;
+	case kMenuCopyRawReport:
+		if (at.block < self->conversation_->size()) Rclipboard_set_text(self->conversation_->blocks()[at.block].raw_report.c_str());
+		break;
 	case kMenuClipSelection:
 		if (self->on_save_clip && self->has_selection()) self->on_save_clip(std::min(self->anchor_, self->caret_).block, self->selected_text());
 		break;
@@ -3016,6 +3076,13 @@ void ChatView::find_links(size_t index) {
 		}
 		l.links.push_back({ at, end, {}, 0, 0, 0, url });
 		at = end;
+	}
+	// a bot's report: [diff](odin-diff:<path>) shows that file's changes, [▸ details](odin-details:) opens its details
+	for (size_t at = source.find("](odin-"); at != std::string::npos; at = source.find("](odin-", at + 1)) {
+		const size_t open = source.rfind('[', at);
+		const size_t close = source.find(')', at + 2);
+		if (open == std::string::npos || close == std::string::npos || source.find('\n', open) < close) continue;
+		l.links.push_back({ open + 1, at, {}, 0, 0, 0, source.substr(at + 2, close - at - 2) });
 	}
 	std::vector<LinkCandidate> found = find_link_candidates(source);
 	if (found.empty() || link_roots_.empty()) return;

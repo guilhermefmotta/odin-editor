@@ -8,9 +8,12 @@
 	<HBox Spacing="12" Slot.Fill="1">
 		<ListView Name="set.sections" Width="170"/>
 		<Separator Orientation="Vertical"/>
+		<!-- every page scrolls: at [ui] scale 1.15 on a 1x screen (Windows at 100 %) a long page is taller
+		     than the modal and would run over the footer -->
 		<Switcher Name="set.pages" Slot.Fill="1">
 			<!-- 0 Editor -->
-			<VBox Spacing="10">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">EDITOR</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="190">Tab size</Label>
@@ -30,8 +33,10 @@
 				<Checkbox Style="Switch" Name="set.trim">Trim trailing whitespace</Checkbox>
 				<Checkbox Style="Switch" Name="set.newline">Insert a final newline</Checkbox>
 			</VBox>
+			</ScrollBox>
 			<!-- 1 Appearance -->
-			<VBox Spacing="10">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">THEME</Label>
 				<HBox Spacing="10" Slot.Fill="1">
 					<ListView Name="set.themes" Width="210"/>
@@ -73,8 +78,10 @@
 				</HBox>
 				<Label Class="dim" Wrap="true" Slot.Padding="128,2,0,0">A screen at 100% scaling (not Retina / HiDPI) draws text at its size in pixels: a UI scale of 1.15–1.25 reads best there.</Label>
 			</VBox>
+			</ScrollBox>
 			<!-- 2 Keymap -->
-			<VBox Spacing="10">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">KEYMAP</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="190">Keys</Label>
@@ -82,8 +89,10 @@
 				</HBox>
 				<Label Class="muted" FontSize="12" Wrap="true">Vim and Emacs keep the editor's own shortcuts (Mod+P, Mod+Shift+P…): Keyboard Shortcuts changes those; the Vim and Emacs keys stay as they are.</Label>
 			</VBox>
+			</ScrollBox>
 			<!-- 3 Keyboard Shortcuts (src/app/shortcuts_page.cpp) -->
-			<VBox Spacing="8">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="8">
 				<HBox Spacing="8">
 					<TextInput Name="set.kb.search" Placeholder="Search by name, id or keys" Slot.Fill="1"/>
 					<Button Name="set.kb.record" Style="Flat" Tooltip="Look for a shortcut by pressing its keys">Record Keys</Button>
@@ -114,8 +123,10 @@
 					<Button Name="set.kb.resetall" Style="Flat">Reset All…</Button>
 				</HBox>
 			</VBox>
+			</ScrollBox>
 			<!-- 4 Files & search -->
-			<VBox Spacing="10">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">FILES AND SEARCH</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="230">Largest file opened (KB)</Label>
@@ -127,8 +138,10 @@
 				</HBox>
 				<Label Class="muted" FontSize="12">Folders like .git, node_modules, target and build are never indexed. Changes to the index size apply to the next scan.</Label>
 			</VBox>
+			</ScrollBox>
 			<!-- 5 Review -->
-			<VBox Spacing="10">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">REVIEW / GIT</Label>
 				<Label>Branches a branch or worktree is compared with (the newest merge-base wins); one per line:</Label>
 				<Border Class="plate" Padding="2" Slot.Fill="1">
@@ -142,6 +155,7 @@
 				<Label Class="muted" FontSize="12" Wrap="true">No card, no notification and no watch for these (a CI card's ⋯ → Mute repository).</Label>
 				<VBox Name="set.muted" Spacing="4"/>
 			</VBox>
+			</ScrollBox>
 			<!-- 6 AI: the engines (src/engine/engine_catalog.cpp, docs/engines.md) -->
 			<ScrollBox>
 			<VBox Spacing="10" Slot.Padding="0,0,10,0">
@@ -182,10 +196,11 @@
 			</VBox>
 			</ScrollBox>
 			<!-- 7 Claude Code -->
-			<VBox Spacing="10">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">CLAUDE CODE</Label>
 				<Checkbox Style="Switch" Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
-				<Checkbox Style="Switch" Name="set.claude.panel">"Claude" panel fed by the Claude Code plugin</Checkbox>
+				<Checkbox Style="Switch" Name="set.claude.panel">Live Bots panel: sessions running outside this window (the plugin's hooks, every engine)</Checkbox>
 				<Checkbox Style="Switch" Name="set.claude.awake">Keep the computer awake while a session works (the screen may still sleep)</Checkbox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
@@ -209,8 +224,10 @@
 					<Button Name="set.claude.uninstall" Style="Flat">Uninstall</Button>
 				</HBox>
 			</VBox>
+			</ScrollBox>
 			<!-- 8 Panels -->
-			<VBox Spacing="8">
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="8">
 				<Label Class="section">EXTERNAL PANELS</Label>
 				<HBox Spacing="10" Slot.Fill="1">
 					<VBox Spacing="6" Width="200">
@@ -238,8 +255,22 @@
 					</VBox>
 				</HBox>
 			</VBox>
-			<!-- 9 Remote (docs/remote.md) -->
-			<VBox Spacing="10">
+			</ScrollBox>
+			<!-- 9 Sidebar (src/app/sidebar_page.cpp, src/workspace/sidebar_layout.hpp) -->
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
+				<Label Class="section">SIDEBAR</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">The panels of the sidebar, top to bottom. Switch one off to remove it from the sidebar: it does no work while hidden. Drag a row to move its panel (or ⌥↑ / ⌥↓). A right click on a panel’s header hides it too.</Label>
+				<VBox Name="set.sidebar.list" Slot.Fill="1"/>
+				<HBox Spacing="8">
+					<Label Name="set.sidebar.note" Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+					<Button Name="set.sidebar.reset" Style="Flat">Reset to Default</Button>
+				</HBox>
+			</VBox>
+			</ScrollBox>
+			<!-- 10 Remote (docs/remote.md) -->
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">REMOTE</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="230">ssh program</Label>
@@ -269,8 +300,10 @@
 					<Button Name="set.remote.clear" Style="Flat">Forget all</Button>
 				</HBox>
 			</VBox>
-			<!-- 10 Privacy (docs/crash-reporting.md) -->
-			<VBox Spacing="10">
+			</ScrollBox>
+			<!-- 11 Privacy (docs/crash-reporting.md) -->
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">CRASH REPORTS</Label>
 				<Checkbox Style="Switch" Name="set.privacy.send">Help improve Odin: send crash reports automatically</Checkbox>
 				<Label Name="set.privacy.server" Class="muted" FontSize="12" Wrap="true">—</Label>
@@ -289,8 +322,10 @@
 					<Button Name="set.privacy.report" Style="Flat">Report a Problem…</Button>
 				</HBox>
 			</VBox>
-			<!-- 11 Account (docs/cloud.md): optional, for the company features only -->
-			<VBox Spacing="10">
+			</ScrollBox>
+			<!-- 12 Account (docs/cloud.md): optional, for the company features only -->
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">ODIN ACCOUNT</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">Optional. Odin is free and works offline without an account. An account only unlocks the features for companies (Team Workspace), checked by Odin Cloud.</Label>
 				<Border Name="set.acct.banner" Class="plate" Padding="10,8" Visibility="Collapsed">
@@ -361,9 +396,10 @@
 				</VBox>
 				<Label Name="set.acct.message" Class="muted" FontSize="12" Wrap="true"/>
 				<Label Class="section" Slot.Padding="0,8,0,0">WHAT SIGNING IN SENDS</Label>
-				<Label Class="muted" FontSize="12" Wrap="true">Your account (e-mail and the sign-in provider's id), your plan, a random install id and this computer: a one-way hash (SHA-256) of its id, its name, OS, CPU type and Odin's version — to Odin Cloud (Firebase, Google Cloud). The raw computer id never leaves it. Odin Cloud derives a coarse country from your IP address for the devices list; the full IP address is kept 7 days at most, against abuse. Never code, prompts, answers, file names or file contents. The Team Workspace sends only what a team admin chooses to publish (teammates, skills, approval rules, routine templates).</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">Your account (e-mail and the sign-in provider's id), your plan, a random install id and this computer: a one-way hash (SHA-256) of its id, its name, OS, CPU type and Odin's version — to Odin Cloud (Firebase, Google Cloud). The raw computer id never leaves it. Odin Cloud derives a coarse country from your IP address for the devices list; the full IP address is kept 7 days at most, against abuse. Never code, prompts, answers, file names or file contents. The Team Workspace sends only what a team admin chooses to publish (bots, skills, approval rules, routine templates).</Label>
 				<Label Name="set.acct.store" Class="dim" FontSize="11" Wrap="true"/>
 			</VBox>
+			</ScrollBox>
 		</Switcher>
 	</HBox>
 	<Separator/>

@@ -2,6 +2,14 @@
 <!-- Search & replace in files, shown in a modal (src/features/global_search.cpp, core/modal_panel.cpp). -->
 <VBox Name="search.page" Spacing="6">
 	<HBox Slot.Padding="14,6,10,2" Spacing="4">
+		<!-- the search scope (the explorer's folder checkboxes): what is searched; Clear searches everything again -->
+		<Border Name="gsearch.scope.box" Class="chip-amber" Padding="8,1" Slot.VAlign="Center" Visibility="Collapsed">
+			<HBox Spacing="6">
+				<Label Name="gsearch.scope" Class="t-amber" FontSize="11" Slot.VAlign="Center">Scope</Label>
+				<Label Class="t-amber" FontSize="11" Slot.VAlign="Center">·</Label>
+				<Button Style="Flat" OnClicked="explorer.scope.include_all" Tooltip="Search every folder (Include All)" Slot.VAlign="Center"><Label Class="t-amber" FontSize="11">Clear</Label></Button>
+			</HBox>
+		</Border>
 		<Spacer Slot.Fill="1"/>
 		<Button Style="Flat" OnClicked="gsearch.run" Tooltip="Search again"><Image Source="../icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
 		<Button Style="Flat" OnClicked="gsearch.collapse" Tooltip="Collapse results"><Image Source="../icons/collapse.svg" TintText="true" Width="16" Height="16"/></Button>

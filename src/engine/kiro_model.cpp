@@ -288,7 +288,7 @@ bool own_agent_file(std::string_view name) {
 
 Json agent_json(const team::Teammate& t, std::string_view prompt) {
 	Json j = Json::object({ { "name", Json(std::string(kAgentPrefix) + t.id) },
-		{ "description", Json(t.description.empty() ? t.name + " (Odin teammate)" : t.description) }, { "prompt", Json(prompt) },
+		{ "description", Json(t.description.empty() ? t.name + " (Odin bot)" : t.description) }, { "prompt", Json(prompt) },
 		// every tool the user's Kiro has, the workspace's MCP servers too; its permissions stay Kiro's
 		{ "tools", Json::array({ "*" }) }, { "includeMcpJson", true } });
 	if (!t.emoji.empty() || !t.name.empty()) j.set("welcomeMessage", Json(std::format("{} {} is here.", t.emoji, t.name.empty() ? t.id : t.name)));

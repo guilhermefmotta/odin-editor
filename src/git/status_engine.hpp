@@ -53,6 +53,13 @@ std::vector<RepoInfo> discover(const fs::path& root, int depth = 2);
 fs::path index_file(const fs::path& config_dir, const fs::path& root);
 std::optional<std::vector<RepoInfo>> load_index(const fs::path& config_dir, const fs::path& root);
 bool save_index(const fs::path& config_dir, const fs::path& root, const std::vector<RepoInfo>& repos);
+// every cached workspace root with its repositories (the workspaces opened before: the Odin
+// Assistant finds a repository there with no folder open), sorted by root
+struct IndexedRoot {
+	fs::path root;
+	std::vector<RepoInfo> repos;
+};
+std::vector<IndexedRoot> load_all_indexes(const fs::path& config_dir);
 
 // ---- the gate ----
 

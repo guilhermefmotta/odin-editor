@@ -1,7 +1,7 @@
 # AI engines
 
 The editor runs its AI sessions through an **engine**: Claude Code (`src/engine/claude_engine.*`),
-and any agent that speaks the Agent Client Protocol (`src/engine/acp_engine.*`): Codex, Gemini CLI,
+and any agent that speaks the Agent Client Protocol (`src/engine/acp_engine.*`): Codex, Antigravity (`agy`), Gemini CLI (legacy),
 OpenCode and Kiro built in, others from `[ai.engines.<id>]` in `editor.toml`.
 
 ## Choosing the engine
@@ -10,8 +10,8 @@ OpenCode and Kiro built in, others from `[ai.engines.<id>]` in `editor.toml`.
 |---|---|
 | Settings › AI | *Default engine* (`[ai] engine`): new sessions start on it. One card per engine: installed or not, where, its version, needs a login (with the install / login command and a Copy button), *Make Default*, *Configure* (command, arguments, environment, default model: `[ai.engines.<id>]`). *Check Again* looks again. |
 | New session (the **+** of AI SESSIONS, "AI: New Session...", the start screen's New) | a sheet: the engines as a segmented control (the default one picked; Tab / Shift+Tab cycle; `—` not installed, `⚠` needs a login), the status of the picked one, then the folder. "Codex: New Session..." and the like open it with that engine picked. |
-| A session's header | the engine pill (`Codex ▾`) next to the model and the permission mode. A session keeps its engine; the pill's menu has *Continue in <engine>…* for the others (also "AI: Continue This Session in Another Engine..."): a new session in the same folder, as the same teammate, with a handoff of the conversation (`claude/handoff`: the first request, the latest exchanges, the files changed) drafted in its composer. It is never sent by itself. |
-| A teammate | `engine: codex` in its frontmatter (the editor's own teammates) or the teammate form's *Engine* row (saved in `looks.json` for agents the editor did not write): a session started as that teammate runs on it. A teammate Claude Code delegates to inside a session (the Agent tool) still runs in that session. |
+| A session's header | the engine pill (`Codex ▾`) next to the model and the permission mode. A session keeps its engine; the pill's menu has *Continue in <engine>…* for the others (also "AI: Continue This Session in Another Engine..."): a new session in the same folder, as the same bot, with a handoff of the conversation (`claude/handoff`: the first request, the latest exchanges, the files changed) drafted in its composer. It is never sent by itself. |
+| A bot | `engine: codex` in its frontmatter (the editor's own bots) or the bot form's *Engine* row (saved in `looks.json` for agents the editor did not write): a session started as that bot runs on it. A bot Claude Code delegates to inside a session (the Agent tool) still runs in that session. |
 
 The status bar and the composer name the engine: "✦ Codex idle", "Message Codex…" ("AI" when
 sessions of several engines are open). Claude Code's own features keep their name: the "Claude"
@@ -32,9 +32,10 @@ changing the default never moves old sessions to another engine.
 |---|---|---|---|
 | `claude` | `claude -p` (stream-json) | its own | (not checked) |
 | `codex` | `codex-acp`, else `npx -y @agentclientprotocol/codex-acp` | manual, plan → `read-only`; acceptEdits, auto → `auto` (or `agent`, `workspace-write`); bypass → `full-access` (or `agent-full-access`) | `~/.codex/auth.json`, `CODEX_API_KEY`, `OPENAI_API_KEY` |
-| `gemini` | `gemini --acp` | manual → `default`; plan → `plan`; acceptEdits, auto → `auto_edit`; bypass → `yolo` | `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI` |
+| `agy` | `agy acp` (Antigravity, Google's agent) | manual → `default`; plan → `plan`; acceptEdits → `accept-edits`; auto, bypass → `auto` | not checked (sign in once with `agy`) |
+| `gemini` (legacy: listed only when installed; individual Google accounts get "client no longer supported" on session/new — use `agy`) | `gemini --acp` | manual → `default`; plan → `plan`; acceptEdits, auto → `auto_edit`; bypass → `yolo` | `~/.gemini/oauth_creds.json`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_USE_VERTEXAI` |
 | `opencode` | `opencode acp` | plan → `plan`; the others → `build` | `~/.local/share/opencode/auth.json` |
-| `kiro` | `kiro-cli acp` | its agents are its modes (the teammate) | (not checked) |
+| `kiro` | `kiro-cli acp` | its agents are its modes (the bot) | (not checked) |
 
 `[ai.engines.<id>]` changes one (`name`, `command`, `args`, `env`, `model`, `client_fs`; for
 `claude` only `name` and `model`) or adds an agent of yours. A `command` of your own replaces the
@@ -60,10 +61,10 @@ Tested with a scripted adapter of the same shape (`tests/fakes/fake_codex_acp.py
 `tests/unit_engines.cpp` with any python 3, Unix and Windows); not yet against the real adapter. The UI (session tab, chat, AI CHANGES, Builds, the team,
 the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not to a CLI.
 
-## Models (per teammate, per step)
+## Models (per bot, per step)
 
-A teammate has an `engine:` and a `model:` (its frontmatter; for an agent of Claude Code `model:` is
-Claude's own field). The teammate form asks for the **Engine** first, then **Models ▾** lists the
+A bot has an `engine:` and a `model:` (its frontmatter; for an agent of Claude Code `model:` is
+Claude's own field). The bot form asks for the **Engine** first, then **Models ▾** lists the
 models that engine advertises — Claude Code's handshake (`claude-opus-5-5`, `claude-fable-5-2`…),
 an ACP agent's `model` config option or `models` (Codex: `gpt-5`, `astra`…) — read from its sessions
 and cached in `<config>/models.json`; **↻** asks the engine again (a session started for its
@@ -71,6 +72,37 @@ handshake only, no prompt). A model can be typed too. Flow steps and `delegate` 
 `model:` the same way (docs/flows.md). A model is matched to the engine's list in any case, by
 value, label or a word of it (`astra`, `fable`); one the engine does not offer to your account is
 an error that lists what it offers. Nothing is hard-coded: an engine's own list is the truth.
+
+## Persona: who a bot is on another engine
+
+Claude Code runs a bot as itself (`claude --agent <id>`). On any other engine the bot's **Persona**
+(the bot form, under Model; frontmatter `persona:`, or Odin's override in `looks.json` for an agent
+file Odin did not make) says who it is there:
+
+| Persona | What the session gets |
+|---|---|
+| **Auto** (default) | the engine's own agent of the bot's name when it has one, else the bot's definition carried |
+| **Carry its definition** | always the bot's definition, carried |
+| **`<engine>` agent: `<name>`** | that agent of the engine's own (carried instead, with a note, when it is gone) |
+
+- **Native agents**, found in the engine's own files: Antigravity — `<repo>/.agents/agents/<name>.md`
+  (or `<name>/agent.md|agent.json`, also `.agent`, `_agents`), `~/.gemini/config/agents`; launched as
+  `agy acp --agent <name>` (its `session/new` lists no agents among its modes or config options).
+  OpenCode — `~/.config/opencode/agent/*.md`, `<repo>/.opencode/agent/*.md`, as the session's ACP
+  mode. Kiro — `~/.kiro/agents`, `<repo>/.kiro/agents`, as the mode (Auto also uses the `odin-<id>`
+  agent Odin publishes). Claude Code — `~/.claude/agents`, `<repo>/.claude/agents` (`--agent`).
+  Codex and the Gemini CLI have no agents of their own: their bots always carry.
+- **Carried**: the first prompt of a new session starts with a `<bot name="…" from="…">` block —
+  who it is, what it is for, its instructions (an Odin bot's whole prompt: tone, notes; a Claude
+  agent file's body) and its tools in the engine's words ("You may only read files, search files.
+  Never edit or create files, run shell commands or use the web"). A resumed session is not sent it
+  again. The chat shows only what was typed.
+- Where it shows: the bot form ("→ persona: agy/revisor", "→ carried from Claude impl.md"), the
+  bot's card in the Team window, and the Flow node's **Context sent**.
+- Maestro, the face of every session, carries nothing to another engine unless its Persona is set.
+
+Code: `src/team/persona.cpp` (pure: discovery, the plan, the carried text; tests in
+`tests/unit_engines.cpp`), `apply_native_agent` in `engine_catalog.cpp`, `AgentSession::set_persona`.
 
 ## Adding a custom ACP engine
 
@@ -87,7 +119,7 @@ model = "my-model"                      # the model its sessions start with (opt
 client_fs = false                       # let it read / write files through the editor (optional)
 ```
 
-Its id (`myagent`) is then usable everywhere: the new-session sheet, a teammate's `engine:`, a flow
+Its id (`myagent`) is then usable everywhere: the new-session sheet, a bot's `engine:`, a flow
 step's `engine:`, `delegate`'s `engine`. An id nobody configured is reported with this snippet
 (flow validation, `delegate`), never a crash. A *model* of an existing engine is not an engine:
 `engine: codex` + `model: astra`, not `engine: astra`.
@@ -144,9 +176,9 @@ up to ten minutes until it connects. Tested with `tests/fakes/fake_claude_mcp.py
 - **`Line`**: one line of stream-json, as is. The conversation model (`claude::Conversation`)
   reads that format natively; Claude Code uses this path, so nothing is translated.
 - **Typed events**: `Init`, `Text`, `Thinking`, `ToolStarted` / `ToolFinished` (with `parent`
-  for a subagent's steps), `TaskStarted` / `TaskProgress` / `TaskEnded` (background agents and
+  for a subagent's steps), `TaskStarted` / `TaskProgress` / `TaskEnded` (background bots and
   commands), `TurnResult` (cost, duration, tokens), `Notice`. `Conversation::apply(const
-  engine::Event&)` maps them onto the same model, so the chat, the teammates' bubbles, AI
+  engine::Event&)` maps them onto the same model, so the chat, the bots' bubbles, AI
   CHANGES, Builds and the activity work unchanged.
 
 Session-level events: `Ready` (models and the permission mode after the handshake),
@@ -178,9 +210,16 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
   Claude Code's `.jsonl` format; another engine's history would need its own reader.
 - The workflow review prompt and Maestro's instructions talk about Claude Code features
   (agents, `CLAUDE.md`, the Agent tool).
-- The editor's plugin, its hooks and the "Claude" panel.
+- The editor's plugin and its hooks (LIVE BOTS shows the editor's own sessions on every engine,
+  but a session started by hand in a terminal only for Claude Code).
 
-## ACP engines (Codex, Gemini CLI, OpenCode, Kiro...)
+## ACP engines (Codex, Antigravity, OpenCode, Kiro...)
+
+The model pickers (bot form, Team card) ask an engine for its models with a throwaway
+session: `initialize` + `session/new` in a temp folder, no prompt; `models.availableModels` and the `model`
+config option are read and cached in `<config>/models.json`. When it cannot list them (30 s), the form shows
+why (its session/new error, else its stderr's last error line) with Retry and Open login. Antigravity keeps
+every session/new as a conversation: the probe deletes its own (`agy conversations clean -y <id>`).
 
 `AcpEngine` runs an agent's command and speaks [ACP](https://agentclientprotocol.com) (JSON-RPC
 2.0, one message per line on stdin / stdout). `engine/acp_protocol.*` is the pure client
@@ -189,7 +228,7 @@ checks what the model makes of them (`test_engine_events` in `tests/unit_core.cp
 | ACP | What the editor makes of it |
 |---|---|
 | `initialize` | protocol 1; `clientCapabilities.fs` only with `client_fs = true` (writes refused outside the session's folder); no terminals |
-| `session/new` | `cwd`, `mcpServers` = the editor's own (`odin-editor --mcp` with the session's IPC env); Kiro: `_meta.kiro.modeId` (the published teammate) |
+| `session/new` | `cwd`, `mcpServers` = the editor's own (`odin-editor --mcp` with the session's IPC env); Kiro: `_meta.kiro.modeId` (the published bot) |
 | `session/resume`, `session/load` | reopening a session (load's replay is not shown again: the transcript has it); neither: a new agent session, the editor keeps its id |
 | `session/prompt` | a turn (text, images when `promptCapabilities.image`); its response ends the turn (a `result` line) |
 | `agent_message_chunk`, `agent_thought_chunk` | stream-json deltas, then one `assistant` message |

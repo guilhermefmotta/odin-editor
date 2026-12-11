@@ -144,7 +144,7 @@ args = ["--background-index"]
 languages = ["c", "cpp"]
 ```
 
-The editor's own data (sessions, teammates, workspace state, logs) lives in the same folder.
+The editor's own data (sessions, bots, workspace state, logs) lives in the same folder.
 
 ## Renamed from Custom Editor
 
@@ -164,7 +164,7 @@ The editor was called Custom Editor (program `custom_editor`). What changed, and
 
 **The settings folder.** The first time Odin starts and `<config>/odin` does not exist while
 `<config>/custom_editor` does, everything in it is copied (sessions, routines, keybindings, approval
-rules, inbox, teammates and their notes, the board's index, remote hosts, browser profile...),
+rules, inbox, bots and their notes, the board's index, remote hosts, browser profile...),
 except what belongs to a running editor or is made again: `logs/`, `lsp-logs/`, `ipc/`, `cache/`,
 `backup-*`, the generated `claude-plugin/` and the daemon's logs. Paths into the old folder inside
 the copied `.json` / `.toml` / `.txt` / `.md` files are rewritten. The copy goes to a temporary
@@ -223,7 +223,7 @@ src/
   workspace/     Workspace (places, async index), Explorer, file looks
   claude/        sessions, stream-json protocol, chat view, activity, AI CHANGES, Builds,
                  attachments, image previews, question dialog
-  team/          teammates, Claude Code config discovery, Maestro's prompt, mascots, presence
+  team/          bots, Claude Code config discovery, Maestro's prompt, mascots, presence
   run/           Run targets (Compose, Go, Spring Boot, [[run]]) and their logs
   mcp/           the MCP server (JSON-RPC over stdio)
   git/ lsp/ debug/ terminal/ panels/ features/

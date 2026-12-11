@@ -143,6 +143,9 @@ bool AcpEngineSession::start(const StartParams& params) {
 		argv = { im.profile.command };
 		argv.insert(argv.end(), im.profile.args.begin(), im.profile.args.end());
 	}
+	// the bot's persona: one of the engine's own agents (agy --agent <name>; OpenCode's, Kiro's as the mode)
+	std::string native_mode;
+	if (!params.native_agent.empty()) apply_native_agent(im.profile, params.native_agent, argv, native_mode);
 	std::vector<std::string> env = params.extra_env;
 	env.insert(env.end(), im.profile.env.begin(), im.profile.env.end());
 	im.process = Process::spawn(
@@ -196,8 +199,9 @@ bool AcpEngineSession::start(const StartParams& params) {
 	options.cwd = at.host ? at.path : files::generic(params.cwd);
 	options.resume_id = params.resume_id;
 	options.model = params.model;
+	options.mode = native_mode;
 	// a session as one of the editor's teammates: Kiro's agent of that name (published by the editor)
-	if (im.profile.kiro && !params.agent.empty()) {
+	if (options.mode.empty() && im.profile.kiro && !params.agent.empty()) {
 		std::error_code ec;
 		const fs::path agents = kiro::kiro_dir(files::home()) / "agents";
 		if (!at.host && fs::exists(agents / kiro::agent_file_name(params.agent), ec)) options.mode = std::string(kiro::kAgentPrefix) + params.agent;
@@ -394,6 +398,8 @@ void register_engines(const std::vector<EngineProfile>& profiles) {
 			}
 		}
 		if (known || p.kind == EngineKind::Claude) continue;
+		// a legacy engine (the Gemini CLI) only for those who have it
+		if (!p.legacy.empty() && !p.configured && launch_argv(p, [](const std::string& c) { return Process::which(c); }).empty()) continue;
 		r.add(std::make_unique<AcpEngine>(p));
 	}
 }

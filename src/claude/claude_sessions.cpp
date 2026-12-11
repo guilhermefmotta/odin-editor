@@ -717,9 +717,9 @@ void ClaudeSessions::attention(const std::string& key) {
 	const std::string asker_name = asker != v->session().agent() && !app_.team().find(asker) ? "Agent " + asker : app_.team().who(asker).name;
 	const std::string asks = question ? asker_name + " asks you a question"
 									  : std::format("{} asks for your permission{}", asker_name, tool.empty() ? std::string() : " to use " + tool);
-	// the "Claude" panel hears about the editor's own sessions even when the plugin does not load
+	// LIVE AGENTS hears about the editor's own sessions (every engine) even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
-		waiting ? asks : claude::shown_title(*r));
+		waiting ? asks : claude::shown_title(*r), v->session().engine_id());
 	// in the editor: the teammate's mascot says it, unless that session is the one in front
 	if (focus_view() != v) {
 		const team::Teammate& who = app_.team().who(waiting ? asker : v->session().agent());

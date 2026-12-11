@@ -112,6 +112,8 @@ struct DelegateArgs {
 	int timeout_s = 0;
 	std::string tool_use_id;   // the caller's MCP call (its chat bubble hangs from it)
 	std::string rules, rules_source; // the project's rules (a non-Claude engine)
+	std::string report;        // the report asked for: "full", "light", "" auto (flow_model's light_report)
+	bool worktree = false;     // a worktree / folder of its own was given
 };
 
 struct Delegation {

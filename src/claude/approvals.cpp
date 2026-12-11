@@ -1,4 +1,5 @@
 #include "claude/approvals.hpp"
+#include "assistant/assistant_model.hpp"
 
 #include "app/editor_app.hpp"
 #include "claude/agent_session.hpp"
@@ -43,6 +44,10 @@ Approvals::Approvals(EditorApp& app) : app_(app) {
 	load();
 	AgentSession::set_approver([this](const AgentSession& session, const Block& b) -> std::optional<AgentSession::AutoAnswer> {
 		if (b.tool_name == "AskUserQuestion" || b.tool_name == "ExitPlanMode") return std::nullopt;
+		// the Odin Assistant (src/assistant): Odin's tools that only read or show something run without a card
+		if (assistant::is_assistant_key(session.key()) && assistant::auto_allowed(b.tool_name))
+			return AgentSession::AutoAnswer{ Block::Answer::Allowed, assistant::asks_itself(b.tool_name) ? "Odin Assistant: it asks you with the diff below"
+																									  : "Odin Assistant: reads / shows only" };
 		if (drafts_.count(session.key()) && edits_files(b.tool_name))
 			return AgentSession::AutoAnswer{ Block::Answer::Denied, "the routine's draft mode (it proposes, the user applies)" };
 		if (rules_.empty()) return std::nullopt;
@@ -146,7 +151,7 @@ void Approvals::open_editor(AgentSession& session, size_t block, std::function<v
 		</Border>)",
 		escape_xml(std::format("{} wants to use {}{}", who_name.empty() ? std::string("Claude") : who_name, b.tool_name,
 			b.tool_arg.empty() ? std::string() : ": " + (b.tool_arg.size() > 160 ? b.tool_arg.substr(0, 160) + "\xE2\x80\xA6" : b.tool_arg))),
-		escape_xml(who_name.empty() ? std::string("Only for this teammate") : "Only when " + who_name + " asks"));
+		escape_xml(who_name.empty() ? std::string("Only for this bot") : "Only when " + who_name + " asks"));
 	dialog_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (dialog_ == R_INVALID_ID) return;
 	rule_input_ = Rwidget_find(dialog_, "rule.text");

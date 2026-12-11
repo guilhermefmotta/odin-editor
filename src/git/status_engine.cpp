@@ -271,6 +271,24 @@ std::optional<std::vector<RepoInfo>> load_index(const fs::path& config_dir, cons
 	return repos;
 }
 
+std::vector<IndexedRoot> load_all_indexes(const fs::path& config_dir) {
+	std::vector<IndexedRoot> out;
+	std::error_code error;
+	for (fs::directory_iterator it(config_dir / "repo-index", error), end; !error && it != end; it.increment(error)) {
+		if (it->path().extension() != ".json") continue;
+		std::string text;
+		if (!files::read(it->path(), text)) continue;
+		const auto json = Json::parse(text);
+		if (!json || !(*json)["root"].is_string()) continue;
+		const fs::path root((*json)["root"].as_string());
+		// the file of this root (another one with the same root: not ours)
+		if (root.empty() || index_file(config_dir, root).filename() != it->path().filename()) continue;
+		if (auto repos = load_index(config_dir, root)) out.push_back({ root, std::move(*repos) });
+	}
+	std::sort(out.begin(), out.end(), [](const IndexedRoot& a, const IndexedRoot& b) { return a.root < b.root; });
+	return out;
+}
+
 bool save_index(const fs::path& config_dir, const fs::path& root, const std::vector<RepoInfo>& repos) {
 	Json list = Json::array();
 	for (const RepoInfo& r : repos) {

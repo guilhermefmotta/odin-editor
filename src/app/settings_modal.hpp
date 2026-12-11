@@ -20,6 +20,7 @@ namespace ed {
 class EditorApp;
 class ModalPanel;
 class ShortcutsPage;
+class SidebarPage;
 
 class SettingsModal {
 public:
@@ -33,8 +34,9 @@ public:
 	static constexpr int kShortcutsSection = 3;
 	static constexpr int kAiSection = 6;
 	static constexpr int kClaudeSection = 7; // Claude Code: its plugin, the approval rules
-	static constexpr int kPrivacySection = 10;
-	static constexpr int kAccountSection = 11; // Odin account (docs/cloud.md)
+	static constexpr int kSidebarSection = 9;  // the sidebar's panels: shown / hidden, their order
+	static constexpr int kPrivacySection = 11;
+	static constexpr int kAccountSection = 12; // Odin account (docs/cloud.md)
 
 private:
 	enum Field {
@@ -118,6 +120,7 @@ private:
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> modal_;
 	std::unique_ptr<ShortcutsPage> shortcuts_;
+	std::unique_ptr<SidebarPage> sidebar_;
 	Rid root_ = R_INVALID_ID, sections_ = R_INVALID_ID, pages_ = R_INVALID_ID, themes_ = R_INVALID_ID;
 	Rid preview_ = R_INVALID_ID, bases_ = R_INVALID_ID, panels_ = R_INVALID_ID, rules_ = R_INVALID_ID;
 	std::vector<std::string> rule_ids_;

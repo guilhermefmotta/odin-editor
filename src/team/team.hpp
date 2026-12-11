@@ -5,6 +5,7 @@
 #pragma once
 
 #include "team/claude_config.hpp"
+#include "team/persona.hpp"
 #include "team/teammate.hpp"
 #include "team/workflow.hpp"
 
@@ -56,6 +57,17 @@ public:
 	bool set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error);
 	// an agent the editor did not make whose engine / model the editor overrides
 	bool overridden(const std::string& id) const;
+	// its persona on other engines (team/persona.hpp: "" auto, "carry", "native:<name>"): the editor's own
+	// bots in their file, an agent it did not make in its override (its file untouched)
+	bool set_persona(const std::string& id, const std::string& persona, std::string& error);
+	// an engine's own agents (its files, the open workspace's projects): the persona picker's list
+	std::vector<team::NativeAgent> native_agents(const std::string& engine) const;
+	// what a session of the bot on `engine` ("" the default one) gets: its native agent, or its definition carried
+	team::PersonaPlan persona_plan(const team::Teammate& t, const std::string& engine) const;
+	team::PersonaPlan persona_plan(const std::string& id, const std::string& engine) const;
+	// its engine / model are saved in its own file (the editor's teammates, a project agent the editor
+	// made); else they are an override of Odin's (looks.json), its file untouched
+	bool owns_file(const team::Teammate& t) const;
 	// in Maestro's roster or not (an agent the editor did not make: its file untouched)
 	bool set_enabled(const std::string& id, bool enabled, std::string& error);
 	// the editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha) on or off
@@ -68,6 +80,10 @@ public:
 	std::string maestro_roster(std::string_view prefix = {}) const;
 	// the editor's own teammates as agent files for its Claude Code plugin (<id>.md, prompt included)
 	std::vector<std::pair<std::string, std::string>> plugin_agents() const;
+	// where the editor keeps a teammate of its own (<config>/teammates/<id>.md) and the overrides of the
+	// agents it did not make (<config>/teammates/looks.json): the assistant's Undo keeps them before a change
+	static fs::path personal_file(const std::string& id);
+	static fs::path looks_file();
 	// a built-in one goes back to how it comes; Maestro is never removed
 	bool remove(const std::string& id, std::string& error);
 	// the --agents file of the sessions the editor starts (written when the team changed)
@@ -86,6 +102,7 @@ public:
 	// (rows of team/presence from the session in front; spin: the animation step)
 	void show_presence(const std::vector<struct PresenceLine>& lines, int spin);
 	void refresh_strip();
+	bool strip_hidden(); // the user hid TEAM & AGENTS (Settings › Sidebar)
 	// the sidebar's TEAM rows fitted to its width again (called every frame; cheap when unchanged)
 	void refit_strip();
 	// each teammate's queued tasks (agentmsg): a count on its TEAM row (none: hidden)
@@ -105,7 +122,14 @@ public:
 	// the profile as the user wants it: approved, edited (JSON), reviewed again
 	void approve_workflow();
 	bool edit_workflow(const std::string& json, std::string& error);
+	// the profile now: read (a cached review, else the heuristic one) when it never was
+	const team::WorkflowProfile* read_workflow();
 	void review_workflow(bool force);
+
+	// a bot's form (the Team window's Edit bot)
+	void edit(const std::string& id);
+	// tests and screenshots (EDITOR_RUN "team:..."): the Team window's (team_window.hpp)
+	void test(const std::string& command);
 
 	// told when the team changed (saved, removed, reloaded)
 	void listen(std::function<void()> fn) { listeners_.push_back(std::move(fn)); }
@@ -143,6 +167,7 @@ private:
 		bool enabled = true;
 		std::string engine; // the engine its sessions run on ("" the default)
 		std::string model;  // the model the editor runs it with ("" its file's)
+		std::string persona; // its persona on other engines (team/persona.hpp; "" auto)
 	};
 	std::map<std::string, LookEntry> looks_;
 	std::optional<team::WorkflowProfile> profile_;

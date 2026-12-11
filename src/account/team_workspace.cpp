@@ -95,7 +95,7 @@ std::string asset_name_of(std::string_view local) {
 }
 
 std::string_view kind_label(std::string_view kind) {
-	if (kind == "teammate") return "Teammate";
+	if (kind == "teammate") return "Bot";
 	if (kind == "skill") return "Skill";
 	if (kind == "approval_rules") return "Approval rules";
 	if (kind == "routine") return "Routine template";

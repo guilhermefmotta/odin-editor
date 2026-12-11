@@ -14,13 +14,19 @@
 #include "core/raven.hpp"
 
 #include <deque>
+#include <memory>
 #include <string>
 
 namespace ed {
 
+namespace assistant {
+class TeamStore;
+}
+
 class EditorBridge : public Module {
 public:
-	using Module::Module;
+	explicit EditorBridge(EditorApp& app);
+	~EditorBridge() override;
 	void init() override;
 	void shutdown() override;
 
@@ -40,7 +46,22 @@ private:
 	Json add_place(const Json& params);
 	Json set_status(const Json& params);
 	Json run_targets();
+	// the Odin Assistant's tools (src/assistant): the search scope, the palette's commands, git's and the app's views
+	Json search_scope_get();
+	Json search_scope_set(const Json& params);
+	Json editor_commands(const Json& params);
+	void run_editor_command(const Json& params, ipc::Server::Reply reply);
+	Json open_git(const Json& params);
+	Json open_view(const Json& params);
+	Json open_workspace(const Json& params);
+	// switches to the workspace `folder` (a folder or a workspace file); false when it did not
+	// (unsaved files the user kept, not a folder)
+	bool switch_workspace(const std::filesystem::path& folder);
 	Json run_action(const std::string& method, const Json& params);
+	// the team and the workflow (assistant/team_tools): team_list, engines_list, workflow_get read;
+	// teammate_set, teammate_create, workflow_set ask the user with the diff first, then apply (Undo after)
+	bool team_tool(const std::string& method, const Json& params, ipc::Server::Reply& reply);
+	std::unique_ptr<assistant::TeamStore> team_store_;
 
 	// ask_user: one dialog at a time, the others wait their turn
 	struct Question {

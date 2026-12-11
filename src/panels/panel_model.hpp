@@ -42,6 +42,7 @@ struct Item {
 	std::vector<ItemFile> files;
 	std::vector<std::string> scope_paths;
 	std::string link_label, link_url;
+	std::string badge; // LIVE AGENTS: the engine the session runs on ("claude", "codex"...)
 };
 
 struct FooterEntry {
@@ -84,10 +85,15 @@ struct ActionOutcome {
 // exit 0 -> Done, exit 3 -> Conversation (open the Claude session, fill its prompt), else Failed
 ActionOutcome classify_action(bool started, int exit_code, const std::string& out, const std::string& err);
 
-// ---- the Claude Code integration's event log ----
+// ---- the event log of LIVE AGENTS (claude-events.jsonl) ----
 
-// one line per hook call of the editor's Claude Code plugin (claude-events.jsonl):
-// {"session","cwd","event","time","message"}; the panel shows one item per session
-PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions = 50);
+// one line per hook call of the editor's Claude Code plugin, and one per turn of the editor's own
+// sessions on any engine: {"session","cwd","event","time","message","engine","source"} (no
+// "engine": Claude Code, the plugin's hooks). The panel shows one item per session, its engine as
+// its badge. `now` (seconds since the epoch) and `max_age` (seconds): a session whose last event
+// is older is over and left out (0: every session; a time that cannot be read: kept).
+PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions = 50, long long now = 0, long long max_age = 0);
+// "2026-12-10T08:30:00Z" -> seconds since the epoch; -1 when it is not such a time
+long long parse_utc(std::string_view text);
 
 } // namespace ed::panels

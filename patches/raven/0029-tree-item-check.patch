@@ -1,0 +1,146 @@
+--- a/include/raven/raven_controls.h
++++ b/include/raven/raven_controls.h
+@@ -415,13 +415,18 @@
+ 	RAVEN_API void Rtree_item_set_badge(Rid item, const char* text, float r, float g, float b, float a);
+ 	/** @brief A dim note at the right end of the row, before the badge ("11", "go, java"); NULL removes it. */
+ 	RAVEN_API void Rtree_item_set_hint(Rid item, const char* text);
++	/** @brief A checkbox before the item's icon: -1 none (default), 0 off, 1 on, 2 mixed. */
++	RAVEN_API void Rtree_item_set_check(Rid item, int state);
++	RAVEN_API int Rtree_item_get_check(Rid item);
++	/** @brief A click on an item's checkbox (the selection does not change; the application sets the new state). */
++	RAVEN_API void Rtree_view_set_check_callback(Rid tree_view, RTreeEventCallback callback, void* user_data);
+ 	/** Rtree_view_set_style flags. */
+ 	enum { R_TREE_STYLE_GUIDES = 1, R_TREE_STYLE_GLOW = 2 };
+ 	/** @brief Indent guides (a line under each open folder) and a glowing card as the selection. */
+ 	RAVEN_API void Rtree_view_set_style(Rid tree_view, int flags);
+ 
+ 	/**
+-	 * @brief Several items can be selected: Ctrl + click adds or removes one,
++	 * @brief Several items can be selected: Ctrl + click (Command + click on macOS) adds or removes one,
+ 	 * Shift + click selects a range. The selection callback receives the item
+ 	 * clicked last (the primary one, Rtree_view_get_selected_item).
+ 	 */
+--- a/src/widgets/tree_view.c
++++ b/src/widgets/tree_view.c
+@@ -43,6 +43,8 @@
+ 	/** A short colored word in place of the icon ("go", "xml", "h"), or NULL; and its color. */
+ 	char* icon_text;
+ 	rvn_color_t icon_text_color;
++	/** A checkbox before the icon (Rtree_item_set_check): -1 none, 0 off, 1 on, 2 mixed. */
++	int check;
+ } rvn_tree_item_t;
+ 
+ struct rvn_tree_view_t {
+@@ -81,7 +83,18 @@
+ 	int drop_root;
+ 	/** R_TREE_STYLE_* flags (Rtree_view_set_style). */
+ 	int style;
++	/** A click on an item's checkbox (Rtree_view_set_check_callback). */
++	RTreeEventCallback check_callback;
++	void* check_user;
+ };
++
++/* the modifier that adds / removes one item of the selection: Command on macOS (Control too), Control elsewhere */
++#ifdef __APPLE__
++#define RVN_TREE_TOGGLE_MODS (R_MOD_CTRL | R_MOD_SUPER)
++#else
++#define RVN_TREE_TOGGLE_MODS R_MOD_CTRL
++#endif
++#define RVN_TREE_CHECK_SIZE 12.0f
+ 
+ static void rvn_tree_clear_multi(rvn_tree_item_t* item) {
+ 	uint32_t i;
+@@ -126,6 +139,7 @@
+ 	rvn_tree_item_t* item = (rvn_tree_item_t*)rvn_calloc(sizeof(rvn_tree_item_t));
+ 	item->tree = tree;
+ 	item->icon = R_INVALID_ID;
++	item->check = -1;
+ 	item->parent = parent;
+ 	item->text = rvn_strdup(text ? text : "");
+ 	item->id = rvn_pool_add(&g_rvn.tree_items, item);
+@@ -448,6 +462,21 @@
+ 		} else if (item->child_count > 0) {
+ 			rvn_paint_icon(painter, item->expanded ? RVN_ICON_CHEVRON_DOWN : RVN_ICON_CHEVRON_RIGHT,
+ 				x + indent * 0.5f, line.y + row * 0.5f, 7.0f, rvn_color_fade(text, 0.75f));
++		}
++		if (item->check >= 0) {
++			/* a checkbox (macOS: rounded, the accent when on or mixed, a check / a dash in white) */
++			rvn_color_t accent = rvn_widget_color(widget, R_COLOR_ACCENT);
++			float cs = RVN_TREE_CHECK_SIZE;
++			rvn_rect_t box = rvn_rect(text_x, line.y + (row - cs) * 0.5f, cs, cs);
++			if (item->check == 0) {
++				rvn_paint_box(painter, box, 3.0f, rvn_widget_color(widget, R_COLOR_INPUT), 1.0f, rvn_color_fade(text, 0.45f));
++			} else {
++				rvn_color_t white = rvn_rgba(1.0f, 1.0f, 1.0f, 1.0f);
++				rvn_paint_box(painter, box, 3.0f, accent, 0.0f, accent);
++				if (item->check == 2) rvn_paint_line(painter, box.x + 3.0f, box.y + cs * 0.5f, box.x + cs - 3.0f, box.y + cs * 0.5f, 1.6f, white);
++				else rvn_paint_icon(painter, RVN_ICON_CHECK, box.x + cs * 0.5f, box.y + cs * 0.5f, 8.0f, white);
++			}
++			text_x += cs + 6.0f;
+ 		}
+ 		if (item->icon_text && item->icon_text[0]) {
+ 			/* the file's kind as a small colored word, in a column as wide as an icon (or its word) */
+@@ -572,7 +601,7 @@
+ 			row = rvn_tree_row_at(widget, event->local_y);
+ 			if (row < 0) {
+ 				/* a click in the empty space clears the selection */
+-				if (!(event->modifiers & (R_MOD_CTRL | R_MOD_SHIFT))) {
++				if (!(event->modifiers & (RVN_TREE_TOGGLE_MODS | R_MOD_SHIFT))) {
+ 					rvn_tree_clear_multi(&tree->root);
+ 					tree->anchor = NULL;
+ 					if (tree->selected) rvn_tree_select(widget, NULL, R_TRUE);
+@@ -586,16 +615,25 @@
+ 				/* the arrow only opens and closes the branch */
+ 				rvn_tree_set_expanded(item, !item->expanded);
+ 				return R_TRUE;
++			}
++			if (item->check >= 0 && tree->check_callback) {
++				/* the checkbox: told to the application, the selection stays */
++				int fluent_row = rvn_widget_family(widget) != RVN_FAMILY_RAVEN;
++				float bx = 4.0f + indent * (float)item->depth + (fluent_row ? 8.0f : 0.0f) + indent + (fluent_row ? 6.0f : 0.0f);
++				if (event->local_x >= bx - 3.0f && event->local_x < bx + RVN_TREE_CHECK_SIZE + 3.0f) {
++					tree->check_callback(widget->id, item->id, tree->check_user);
++					return R_TRUE;
++				}
+ 			}
+ 			tree->press_pending = R_TRUE;
+ 			tree->press_reduce = NULL;
+ 			tree->press_x = event->x;
+ 			tree->press_y = event->y;
+ 			if (tree->multi && (event->modifiers & R_MOD_SHIFT)) {
+-				rvn_tree_select_range(widget, item, (event->modifiers & R_MOD_CTRL) != 0);
++				rvn_tree_select_range(widget, item, (event->modifiers & RVN_TREE_TOGGLE_MODS) != 0);
+ 				return R_TRUE;
+ 			}
+-			if (tree->multi && (event->modifiers & R_MOD_CTRL)) {
++			if (tree->multi && (event->modifiers & RVN_TREE_TOGGLE_MODS)) {
+ 				item->selected = !item->selected;
+ 				tree->anchor = item;
+ 				if (item->selected) {
+@@ -926,6 +964,26 @@
+ 	rvn_widget_invalidate_paint(&item->tree->base);
+ }
+ 
++void Rtree_item_set_check(Rid id, int state) {
++	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
++	if (!item) return;
++	state = state < 0 ? -1 : state > 2 ? 2 : state;
++	if (item->check == state) return;
++	item->check = state;
++	rvn_widget_invalidate_paint(&item->tree->base);
++}
++
++int Rtree_item_get_check(Rid id) {
++	rvn_tree_item_t* item = rvn_tree_item_check(id, __func__);
++	return item ? item->check : -1;
++}
++
++void Rtree_view_set_check_callback(Rid id, RTreeEventCallback callback, void* user_data) {
++	RVN_WIDGET_VOID(widget, id, R_WIDGET_TREE_VIEW);
++	((rvn_tree_view_t*)widget)->check_callback = callback;
++	((rvn_tree_view_t*)widget)->check_user = user_data;
++}
++
+ void Rtree_view_set_style(Rid id, int flags) {
+ 	RVN_WIDGET_VOID(widget, id, R_WIDGET_TREE_VIEW);
+ 	((rvn_tree_view_t*)widget)->style = flags;

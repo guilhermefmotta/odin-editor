@@ -34,38 +34,38 @@ inline void add_tools(Json& list) {
 			{ "annotations", Json::object({ { "readOnlyHint", read_only }, { "openWorldHint", false } }) } });
 	};
 	Json files = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", "Files it should look at (paths)" } });
-	list.push(tool("message_agent", "Message a teammate",
-		"Send a message to another teammate (a question, a request, a file or a diff to look at). It goes to that teammate's running "
+	list.push(tool("message_agent", "Message a bot",
+		"Send a message to another bot (a question, a request, a file or a diff to look at). It goes to that bot's running "
 		"session when it has one (as a turn of its own, your name on it), else into its queue: a session starts for it on ITS "
 		"engine and model (Claude, Codex, Gemini...) when it is free. The user sees the thread in the chat. With expect_reply the "
-		"answer comes back to your session as a turn (`reply`, or the teammate's final report). Loops are limited: chain depth, a "
+		"answer comes back to your session as a turn (`reply`, or the bot's final report). Loops are limited: chain depth, a "
 		"budget per conversation, a rate limit.",
-		schema(Json::object({ { "to", prop("string", "The teammate's id (\"revi\", \"backend\")") }, { "text", prop("string", "The message, self-contained") },
+		schema(Json::object({ { "to", prop("string", "The bot's id (\"revi\", \"backend\")") }, { "text", prop("string", "The message, self-contained") },
 				   { "files", std::move(files) }, { "expect_reply", prop("boolean", "You want an answer back (default false)") } }),
 			{ "to", "text" }),
 		false));
 	list.push(tool("reply", "Reply to a message",
-		"Answer a message another teammate sent you (its id is in the message: \"Message m3 from ...\"). The answer goes to the "
+		"Answer a message another bot sent you (its id is in the message: \"Message m3 from ...\"). The answer goes to the "
 		"sender's session (or its queue when that session ended).",
 		schema(Json::object({ { "message_id", prop("string", "The message's id (\"m3\")") }, { "text", prop("string", "Your answer") } }), { "message_id", "text" }),
 		false));
 	list.push(tool("inbox_agent", "Your messages",
-		"The messages other teammates sent you: those waiting for your reply first, then the newest others, with their ids.",
+		"The messages other bots sent you: those waiting for your reply first, then the newest others, with their ids.",
 		schema(Json::object(), {}), true));
 	Json priority = Json::object({ { "type", "string" }, { "enum", Json::array({ "low", "normal", "high", "urgent" }) },
 		{ "description", "Its place in the queue (default normal: after the others of the same priority)" } });
-	list.push(tool("queue_task", "Queue a task for a teammate",
-		"Put a task in a teammate's queue (FIFO, one at a time by default): it starts as that teammate's own session, on its engine "
-		"and model, when the teammate is free. Returns the task's id (queue_status follows it). The user can pause, reorder, "
+	list.push(tool("queue_task", "Queue a task for a bot",
+		"Put a task in a bot's queue (FIFO, one at a time by default): it starts as that bot's own session, on its engine "
+		"and model, when the bot is free. Returns the task's id (queue_status follows it). The user can pause, reorder, "
 		"reassign or cancel it in the Queue view.",
-		schema(Json::object({ { "to", prop("string", "The teammate's id") }, { "task", prop("string", "What to do, self-contained") }, { "priority", std::move(priority) },
+		schema(Json::object({ { "to", prop("string", "The bot's id") }, { "task", prop("string", "What to do, self-contained") }, { "priority", std::move(priority) },
 				   { "after", prop("string", "A task id (\"q4\") that must be done before this one starts") } }),
 			{ "to", "task" }),
 		false));
 	list.push(tool("queue_status", "Queue status",
-		"The teammates' queues: what runs, what waits (with ids, priority, who queued it, the owner), the results of the finished ones. "
-		"A teammate's id for only its queue.",
-		schema(Json::object({ { "teammate", prop("string", "Only this teammate's queue") } }), {}), true));
+		"The bots' queues: what runs, what waits (with ids, priority, who queued it, the owner), the results of the finished ones. "
+		"A bot's id for only its queue.",
+		schema(Json::object({ { "teammate", prop("string", "Only this bot's queue") } }), {}), true));
 }
 
 } // namespace ed::agentmsg

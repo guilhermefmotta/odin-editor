@@ -12,6 +12,7 @@
 #include "engine/engine_catalog.hpp"
 #include "engine/engine_picker.hpp"
 #include "engine/slash_commands.hpp"
+#include "team/persona.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -56,7 +57,12 @@ void test_profiles() {
 	const auto builtin = builtin_profiles();
 	std::vector<std::string> ids;
 	for (const auto& p : builtin) ids.push_back(p.id);
-	CHECK((ids == std::vector<std::string>{ "claude", "codex", "gemini", "opencode", "kiro" }));
+	CHECK((ids == std::vector<std::string>{ "claude", "codex", "agy", "opencode", "kiro", "gemini" }));
+	// Antigravity (Google's agent, `agy acp`): its probe's conversation deleted; the Gemini CLI kept as legacy
+	const EngineProfile* agy = find_profile(builtin, "agy");
+	CHECK(agy && agy->name == "Antigravity" && agy->command == "agy" && agy->args == std::vector<std::string>{ "acp" } && agy->legacy.empty());
+	CHECK(agy && agy->forget_session.size() == 5 && agy->forget_session.back() == "{session}" && agent_mode(*agy, "acceptEdits", { "default", "accept-edits", "auto", "plan" }) == "accept-edits");
+	CHECK(!find_profile(builtin, "gemini")->legacy.empty() && find_profile(builtin, "gemini")->forget_session.empty());
 	const EngineProfile* codex = find_profile(builtin, "codex");
 	CHECK(codex && codex->command == "codex-acp" && codex->fallback.size() == 3 && codex->fallback[0] == "npx" && codex->version_program == "codex");
 	const EngineProfile* gemini = find_profile(builtin, "gemini");
@@ -86,7 +92,7 @@ void test_profiles() {
 	o[4].has_args = true;
 	o[4].args = { "--experimental-acp" };
 	const auto r = resolve_profiles(o);
-	CHECK(r.size() == 6 && r.back().id == "qwen" && r.back().name == "Qwen Code" && r.back().args == std::vector<std::string>{ "--acp" } && !r.back().builtin);
+	CHECK(r.size() == 7 && r.back().id == "qwen" && r.back().name == "Qwen Code" && r.back().args == std::vector<std::string>{ "--acp" } && !r.back().builtin);
 	CHECK(!find_profile(r, "nothing"));
 	const EngineProfile* c2 = find_profile(r, "codex");
 	CHECK(c2 && c2->command == "/opt/codex-acp" && c2->fallback.empty() && c2->model == "fake-model-b" && c2->configured && c2->env.size() == 1);
@@ -171,18 +177,18 @@ void test_picker() {
 	found["codex"].path = "/bin/codex-acp";
 	found["gemini"].state = Detection::State::Missing;
 	EnginePicker p = EnginePicker::make(profiles, found, "claude");
-	CHECK(p.items().size() == 5 && p.selected_id() == "claude" && p.current()->is_default);
+	CHECK(p.items().size() == 6 && p.selected_id() == "claude" && p.current()->is_default);
 	CHECK(p.items()[0].ready && p.items()[0].hint.empty() && p.label(0) == "Claude Code");
 	CHECK(p.items()[1].ready && p.items()[1].hint == profiles[1].login && p.label(1) == "Codex  \xE2\x9A\xA0");
-	CHECK(p.items()[2].missing && p.items()[2].hint == profiles[2].install && p.label(2) == "Gemini CLI  \xE2\x80\x94");
-	CHECK(!p.items()[3].ready && !p.items()[3].missing); // not looked at yet: "Checking…"
-	CHECK(p.items()[3].status == "Checking\xE2\x80\xA6");
+	CHECK(p.items()[5].missing && p.items()[5].hint == profiles[5].install && p.label(5) == "Gemini CLI (legacy)  \xE2\x80\x94");
+	CHECK(!p.items()[2].ready && !p.items()[2].missing); // not looked at yet: "Checking…"
+	CHECK(p.items()[2].status == "Checking\xE2\x80\xA6");
 	// a preferred engine, an unknown one (the default then), another default
 	CHECK(EnginePicker::make(profiles, found, "claude", "gemini").selected_id() == "gemini");
 	CHECK(EnginePicker::make(profiles, found, "codex", "gone").selected_id() == "codex");
 	CHECK(EnginePicker::make(profiles, found, "gone").selected_id() == "claude");
 	p.step(-1);
-	CHECK(p.selected_id() == "kiro");
+	CHECK(p.selected_id() == "gemini");
 	p.step(+1);
 	p.step(+1);
 	CHECK(p.selected_id() == "codex");
@@ -605,6 +611,106 @@ void test_acp_commands() {
 	CHECK(done.events.size() == 1 && done.events[0].kind == engine::Event::Kind::OpResult && done.events[0].name == "login" && !done.events[0].error);
 }
 
+// a bot's persona on another engine (team/persona): the engine's own agents found on disk, Auto / Carry /
+// Native, the carried definition (tools in words), how an ACP engine is told (agy --agent, the mode)
+void test_persona(const fs::path& dir) {
+	const fs::path home = dir / "home", repo = dir / "repo";
+	// Antigravity: a project's .agents/agents/<name>.md and <name>/agent.json, the machine's ~/.gemini/config/agents
+	write(repo / ".agents" / "agents" / "revisor.md", "---\nname: revisor\ndescription: Reviews diffs.\n---\nYou review.\n");
+	write(repo / ".agents" / "agents" / "README.md", "# not an agent\n");
+	write(repo / ".agents" / "agents" / "bare" / "agent.json", R"({"name": "bare-agent", "description": "Clean slate."})");
+	write(home / ".gemini" / "config" / "agents" / "writer.md", "no frontmatter\n");
+	write(home / ".gemini" / "config" / "agents" / "revisor.md", "---\nname: revisor\ndescription: global one\n---\n");
+	auto agy = team::native_agents("agy", home, { repo });
+	CHECK(agy.size() == 3);
+	CHECK(agy.size() == 3 && agy[0].name == "bare-agent" && agy[0].description == "Clean slate.");
+	CHECK(agy.size() == 3 && agy[1].name == "revisor" && agy[1].scope == "project" && agy[1].description == "Reviews diffs.");
+	CHECK(agy.size() == 3 && agy[2].name == "writer" && agy[2].scope == "global");
+	// OpenCode's agent/*.md, Kiro's agents (the ones Odin publishes left out), Claude Code's; Codex has none
+	write(home / ".config" / "opencode" / "agent" / "docs.md", "---\ndescription: Writes docs\n---\n");
+	write(home / ".kiro" / "agents" / "odin-revi.json", R"({"name": "odin-revi"})");
+	write(home / ".kiro" / "agents" / "ops.json", R"({"name": "ops", "description": "Runs ops"})");
+	write(home / ".claude" / "agents" / "impl.md", "---\nname: impl\ndescription: Implements\n---\nBuild it.\n");
+	CHECK(team::native_agents("opencode", home, {}).size() == 1 && team::native_agents("opencode", home, {})[0].name == "docs");
+	CHECK(team::native_agents("kiro", home, {}).size() == 1 && team::native_agents("kiro", home, {})[0].name == "ops");
+	CHECK(team::native_agents("claude", home, {}).size() == 1);
+	CHECK(team::native_agents("codex", home, { repo }).empty() && !team::has_native_agents("codex"));
+
+	// the setting
+	CHECK(team::parse_persona("").kind == team::PersonaKind::Auto);
+	CHECK(team::parse_persona("carry").kind == team::PersonaKind::Carry);
+	CHECK(team::parse_persona("native:revisor").kind == team::PersonaKind::Native && team::parse_persona("native:revisor").native == "revisor");
+	CHECK(team::persona_key(team::parse_persona("native:revisor")) == "native:revisor" && team::persona_key({}) == "");
+
+	// the user's Claude agent "impl" (its own file), an Odin bot "revisor"
+	team::Teammate impl;
+	impl.id = impl.name = "impl";
+	impl.scope = team::Scope::User;
+	impl.file = home / ".claude" / "agents" / "impl.md";
+	impl.description = "Implements the plan";
+	impl.instructions = "Build it step by step.";
+	impl.tools = { "Read", "Grep", "Edit" };
+	team::Teammate revisor;
+	revisor.id = "revisor";
+	revisor.name = "Revisor";
+	revisor.role = "code reviewer";
+	revisor.scope = team::Scope::Personal;
+
+	// Auto: Antigravity has an agent of its name -> native; impl has none -> carried
+	team::PersonaPlan p = team::plan_persona(revisor, "agy", agy, "Review only.");
+	CHECK(p.kind == team::PersonaPlan::Kind::Native && p.native == "revisor" && p.label == "persona: agy/revisor" && p.carried.empty());
+	p = team::plan_persona(impl, "agy", agy, impl.instructions);
+	CHECK(p.kind == team::PersonaPlan::Kind::Carried && p.label == "carried from Claude impl.md");
+	CHECK(p.carried.find("<bot name=\"impl\" from=\"Claude impl.md\">") == 0);
+	CHECK(p.carried.find("Implements the plan") != std::string::npos && p.carried.find("Build it step by step.") != std::string::npos);
+	CHECK(p.carried.find("You may only read files, search files, edit and create files.") != std::string::npos);
+	CHECK(p.carried.find("Never run shell commands or use the web") != std::string::npos);
+	// Carry: always carried, even with an agent of its name
+	revisor.persona = "carry";
+	p = team::plan_persona(revisor, "agy", agy, "Review only.");
+	CHECK(p.kind == team::PersonaPlan::Kind::Carried && p.label == "carried from Odin's Revisor" && p.carried.find("Review only.") != std::string::npos);
+	// Native: the chosen agent; gone -> carried, said why
+	impl.persona = "native:bare-agent";
+	p = team::plan_persona(impl, "agy", agy, impl.instructions);
+	CHECK(p.kind == team::PersonaPlan::Kind::Native && p.native == "bare-agent" && p.label == "persona: agy/bare-agent");
+	impl.persona = "native:gone";
+	p = team::plan_persona(impl, "agy", agy, impl.instructions);
+	CHECK(p.kind == team::PersonaPlan::Kind::Carried && !p.note.empty());
+	// Claude Code: the bot itself (--agent); another of its agents when chosen
+	impl.persona.clear();
+	p = team::plan_persona(impl, "claude", {}, impl.instructions);
+	CHECK(p.kind == team::PersonaPlan::Kind::Own && p.native == "impl");
+	revisor.persona = "native:impl";
+	p = team::plan_persona(revisor, "claude", team::native_agents("claude", home, {}), "");
+	CHECK(p.kind == team::PersonaPlan::Kind::Native && p.native == "impl" && p.label == "persona: claude/impl");
+	// Kiro: the agent Odin published for the bot
+	revisor.persona.clear();
+	p = team::plan_persona(revisor, "kiro", {}, "", true);
+	CHECK(p.kind == team::PersonaPlan::Kind::Native && p.native == "odin-revisor");
+	// Maestro carries nothing to another engine unless asked
+	team::Teammate maestro = revisor;
+	maestro.orchestrator = true;
+	CHECK(team::plan_persona(maestro, "agy", agy, "x").kind == team::PersonaPlan::Kind::Own);
+	// the persona in its frontmatter
+	revisor.persona = "native:revisor";
+	const auto parsed = team::parse_markdown(team::to_markdown(revisor));
+	CHECK(parsed && parsed->persona == "native:revisor");
+	CHECK(team::tools_in_words({ "Bash", "WebFetch", "WebSearch", "mcp__odin__open_file" }) == "run shell commands, use the web, the odin MCP tools");
+
+	// how the engine is told: agy's command line, OpenCode's / Kiro's mode, Codex none
+	const auto profiles = builtin_profiles();
+	std::vector<std::string> argv = { "agy", "acp" };
+	std::string mode;
+	CHECK(apply_native_agent(*find_profile(profiles, "agy"), "revisor", argv, mode));
+	CHECK(argv == std::vector<std::string>({ "agy", "acp", "--agent", "revisor" }) && mode.empty());
+	argv = { "opencode", "acp" };
+	CHECK(apply_native_agent(*find_profile(profiles, "opencode"), "docs", argv, mode) && mode == "docs" && argv.size() == 2);
+	mode.clear();
+	CHECK(apply_native_agent(*find_profile(profiles, "kiro"), "ops", argv, mode) && mode == "ops");
+	mode.clear();
+	CHECK(!apply_native_agent(*find_profile(profiles, "codex"), "x", argv, mode) && mode.empty());
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_engine_tests";
 	std::error_code error;
@@ -619,6 +725,7 @@ int main() {
 	test_mcp_status();
 	test_acp_commands();
 	test_fake_claude_mcp(dir);
+	test_persona(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

@@ -247,6 +247,8 @@ bool Palette::build() {
 	}
 	mode_box_ = find_widget(root_, "pal.mode.box");
 	mode_label_ = find_widget(root_, "pal.mode");
+	scope_box_ = find_widget(root_, "pal.scope.box");
+	scope_label_ = find_widget(root_, "pal.scope");
 	Rtext_input_set_changed_callback(input_, &Palette::on_changed, this);
 	Rwidget_set_event_callback(input_, &Palette::on_input_event, this);
 	return true;
@@ -321,8 +323,15 @@ Palette::Mode Palette::mode_of_prefix(char c) {
 
 Palette::Mode Palette::mode_of(const std::string&) const { return mode_; }
 
+void Palette::show_scope() {
+	const std::string chip = app_.workspace().search_scope().chip_text();
+	set_visible(scope_box_, mode_ == Mode::Files && !chip.empty());
+	if (!chip.empty()) set_text(scope_label_, chip);
+}
+
 void Palette::show_mode() {
 	static const char* const names[] = { "", "Commands", "Go to Line", "Symbols" };
+	show_scope();
 	const bool shown = mode_ != Mode::Files;
 	set_visible(mode_box_, shown);
 	if (shown) set_text(mode_label_, names[static_cast<int>(mode_)]);
@@ -714,6 +723,13 @@ void Palette::init() {
 	c.add("palette.commands", "Command Palette", "Mod+Shift+P", [this] { open(">"); });
 	c.add("palette.symbols", "Go to Symbol in File", "", [this] { open("@"); });
 	c.add("palette.line", "Go to Line (palette)", "", [this] { open(":"); });
+	// the scope changed (Clear in the chip, the explorer, the assistant): the chip and the matches again
+	app_.workspace().on_scope_changed([this] {
+		snapshot_.reset(); // files() was filtered again (it may keep its buffer and its size)
+		if (!is_open()) return;
+		show_scope();
+		update();
+	});
 }
 
 } // namespace ed

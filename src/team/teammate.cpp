@@ -129,6 +129,7 @@ std::string to_markdown(const Teammate& t, bool editor_keys) {
 	out += std::format("color: {}\n", quote(t.color));
 	out += std::format("tone: {}\n", tone_key(t.tone));
 	if (!t.engine.empty()) out += std::format("engine: {}\n", t.engine);
+	if (!t.persona.empty()) out += std::format("persona: {}\n", quote(t.persona));
 	if (!t.enabled) out += "enabled: false\n";
 	if (t.orchestrator) out += "orchestrator: true\n";
 	out += "---\n\n";
@@ -190,6 +191,7 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 		else if (key == "enabled") t.enabled = truthy(value);
 		else if (key == "orchestrator") t.orchestrator = truthy(value);
 		else if (key == "engine") t.engine = unquote(value);
+		else if (key == "persona") t.persona = unquote(value);
 	}
 	if (t.id.empty()) return std::nullopt;
 	size_t start = body.find('\n', end + 1);
@@ -258,7 +260,7 @@ std::vector<Teammate> builtin_team() {
 		"listed), with clear inputs (files, branch, what is known) and the output you expect back. One agent = one responsibility. "
 		"When the user's own agent and an editor starter one both fit, use the user's.\n"
 		"3. Never use Claude Code's generic built-in agents (general-purpose, Explore, Plan, ...) when an agent of the team fits. "
-		"When none fits a step, do it yourself if it is small; otherwise tell the user and offer to draft a teammate for it "
+		"When none fits a step, do it yourself if it is small; otherwise tell the user and offer to draft a bot for it "
 		"(name, what it is for, tools).\n"
 		"4. Use the user's skills (Skill tool) and MCP servers when they fit; the user's CLAUDE.md instructions are already loaded: follow them.\n"
 		"   Committing and pushing: when an agent of the team is made for it (e.g. gito), never run git commit / git push yourself: "
@@ -378,7 +380,7 @@ std::vector<Lint> lint(const Teammate& t) {
 	if (t.id.empty()) out.push_back({ "Its id (the agent's name for Claude) is empty.", true });
 	const std::string description = lower(t.description);
 	if (description.size() < 40)
-		out.push_back({ "The description is short: Claude reads it to decide when to call this teammate. Say what it does and when "
+		out.push_back({ "The description is short: Claude reads it to decide when to call this bot. Say what it does and when "
 						"to use it.",
 			description.empty() });
 	// one responsibility: a role or description that does many things
@@ -394,17 +396,17 @@ std::vector<Lint> lint(const Teammate& t) {
 		}
 	}
 	if (ands >= 4 || role.find(" and ") != std::string::npos || role.find(" e ") != std::string::npos)
-		out.push_back({ "It seems to have several jobs. One teammate = one responsibility: split it into teammates that each do one "
+		out.push_back({ "It seems to have several jobs. One bot = one responsibility: split it into bots that each do one "
 						"thing well (Maestro hands work between them).",
 			false });
 	if (t.tools.empty() && !t.orchestrator)
 		out.push_back({ "It may use every tool. Give it only the tools its job needs (a reviewer reads, it does not write).", false });
 	else if (t.tools.size() > 10)
-		out.push_back({ "Many tools: least privilege makes a teammate safer and more focused.", false });
+		out.push_back({ "Many tools: least privilege makes a bot safer and more focused.", false });
 	if (t.instructions.size() < 80)
 		out.push_back({ "Its instructions are short: say how it works, what it must never do, and what it reports back.", false });
 	if (t.orchestrator && lower(t.instructions).find("agent") == std::string::npos)
-		out.push_back({ "An orchestrator should delegate: tell it to hand each step to a teammate with the Agent tool.", false });
+		out.push_back({ "An orchestrator should delegate: tell it to hand each step to a bot with the Agent tool.", false });
 	return out;
 }
 

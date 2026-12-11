@@ -31,6 +31,17 @@ std::string one_line(std::string s, size_t max) {
 	return s;
 }
 
+// a session's title from its task: the first line without the queue's marks ("☰ Task q14 from
+// Maestro (your queue) — thread q14" reads "Task q14 from Maestro"): no raw symbol glyphs in the
+// AI SESSIONS rows and the tabs
+std::string task_title(const std::string& task, size_t max) {
+	std::string s = task.substr(0, task.find('\n'));
+	if (s.starts_with("\xE2\x98\xB0 ")) s.erase(0, 4); // ☰
+	if (const size_t q = s.find(" (your queue)"); q != std::string::npos) s.erase(q);
+	while (!s.empty() && s.front() == ' ') s.erase(0, 1);
+	return one_line(s.empty() ? task : s, max);
+}
+
 void add_files(std::vector<std::string>& to, const std::vector<std::string>& from) {
 	for (const auto& f : from) {
 		if (std::find(to.begin(), to.end(), f) == to.end()) to.push_back(f);
@@ -197,7 +208,7 @@ void Orchestrator::pump() {
 	// what waits for a free place
 	for (const Pending& p : queue_) {
 		if (Node* n = graph_for(p.request.session).node(p.request.node_id); n && n->note.empty()) {
-			n->note = std::format("queued: {} agents run at most at once", max_parallel_);
+			n->note = std::format("queued: {} bots run at most at once", max_parallel_);
 			changed(p.request.session);
 		}
 	}
@@ -209,7 +220,7 @@ void Orchestrator::pump() {
 
 std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	if (args.teammate.empty()) {
-		error = "delegate needs a teammate";
+		error = "delegate needs a bot";
 		return {};
 	}
 	if (args.task.find_first_not_of(" \t\r\n") == std::string::npos) {
@@ -274,6 +285,8 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	h.user_vocab = args.user_vocab;
 	h.rules = args.rules;
 	h.rules_source = args.rules_source;
+	h.report = args.report;
+	h.worktree = args.worktree;
 	LaunchRequest req;
 	req.node_id = node_id;
 	req.session = gs;
@@ -283,7 +296,7 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	req.model = args.model;
 	req.cwd = args.cwd;
 	req.prompt = handoff_prompt(h);
-	req.title = std::format("{} \xC2\xB7 {}", args.teammate_name.empty() ? args.teammate : args.teammate_name, one_line(args.task, 60));
+	req.title = std::format("{} \xC2\xB7 {}", args.teammate_name.empty() ? args.teammate : args.teammate_name, task_title(args.task, 60));
 	req.mode = args.mode;
 	req.timeout_s = args.timeout_s;
 	req.vocab = args.vocab;
@@ -1286,7 +1299,7 @@ int judge_choice(std::string_view report, const std::vector<Branch>& branches) {
 }
 
 std::string judge_prompt(const std::string& task, const std::vector<Branch>& branches, bool code) {
-	std::string out = "You are the judge of a fan-out: the same task was given to several teammates (on different engines). Compare their "
+	std::string out = "You are the judge of a fan-out: the same task was given to several bots (on different engines). Compare their "
 					  "results and decide.\n\n## The task\n" +
 		task + "\n";
 	for (size_t k = 0; k < branches.size(); ++k) {

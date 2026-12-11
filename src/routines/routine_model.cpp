@@ -184,7 +184,7 @@ std::vector<Routine> parse(std::string_view toml, const std::string& source, boo
 
 std::string serialize(const std::vector<Routine>& routines) {
 	std::string out = "# Routines of Odin (Routines... in the command palette edits them).\n"
-					  "# A teammate runs by itself when something happens or at a time; see the editor's README.\n";
+					  "# A bot runs by itself when something happens or at a time; see the editor's README.\n";
 	for (const Routine& r : routines) {
 		out += "\n[[routine]]\n";
 		out += "name = " + toml_edit::quote(r.name) + "\n";
@@ -407,7 +407,7 @@ std::vector<Routine> templates() {
 	a.prompt = "The pipeline {{pipeline.url}} of `{{pipeline.ref}}` in {{repo.name}} failed in `{{failed.jobs}}`.\n\n"
 			   "Its errors (job {{failed.job_id}}):\n```\n{{pipeline.errors|(not read yet: use job_log)}}\n```\n\n"
 			   "Find the cause (read the job's log with the editor's job_log tool and the code). Do not change files: write a short "
-			   "diagnosis (what failed, why, the fix with file:line) for the user to apply or send to an agent.";
+			   "diagnosis (what failed, why, the fix with file:line) for the user to apply or send to a bot.";
 	a.dedupe = "{{pipeline.id}}";
 	a.mode = "draft";
 	t.push_back(a);

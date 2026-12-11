@@ -12,6 +12,7 @@
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "engine/engine.hpp"
+#include "engine/engine_detect.hpp"
 #include "flow/worktrees.hpp"
 #include "inbox/inbox.hpp"
 #include "app/status_bar.hpp"
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <format>
 
 namespace ed {
@@ -131,7 +133,7 @@ public:
 		}
 		if (key.empty()) {
 			ClaudeSessions::Background how;
-			how.title = "\xE2\x87\xB6 " + r.title;
+			how.title = r.title; // (no ⇶ glyph: the row shows its teammate; the Flow tab, the delegation)
 			how.agent = r.teammate;
 			how.mode = r.mode.empty() ? std::string("default") : r.mode;
 			how.engine = r.engine;
@@ -514,8 +516,8 @@ void FlowCenter::init() {
 	host_ = std::make_unique<AppHost>(*this);
 	orch_ = std::make_unique<flow::Orchestrator>(*host_, graphs_dir());
 	orch_->set_max_parallel(app_.config().flows_max_parallel);
-	app_.commands().add("flows.run", "Flows: Run\xE2\x80\xA6 (a flow of teammates on several engines)", "", [this] { run_from_palette(); });
-	app_.commands().add("flows.show", "Flows: Show the Flow Graph (the session's delegations and agents)", "", [this] { open({}); });
+	app_.commands().add("flows.run", "Flows: Run\xE2\x80\xA6 (a flow of bots on several engines)", "", [this] { run_from_palette(); });
+	app_.commands().add("flows.show", "Flows: Show the Flow Graph (the session's delegations and bots)", "", [this] { open({}); });
 	app_.commands().add("flows.new", "Flows: New Flow from a Template\xE2\x80\xA6", "", [this] {
 		const fs::path root = app_.workspace().current_root();
 		if (root.empty()) {
@@ -567,6 +569,8 @@ void FlowCenter::init() {
 			all.set(e, std::move(arr));
 		}
 		files::write(files::config_dir() / "models.json", all.dump());
+		models_states_[engine.empty() ? "claude" : engine] = {};
+		models_changed(engine.empty() ? "claude" : engine);
 	});
 	app_.claude().on_activity([this] { watch_activity(); });
 	// a delegated teammate's prompt answered in its caller's chat: answered in its own session
@@ -620,22 +624,129 @@ std::vector<flow::ModelOption> FlowCenter::models_of(const std::string& engine, 
 		}
 	}
 	const std::string id = engine.empty() ? std::string("claude") : engine;
-	if (refresh && engine_known(id)) {
-		// a session started only for its handshake (no turn: no model is asked anything), stopped when it listed its models
-		auto probe = std::make_shared<std::unique_ptr<claude::AgentSession>>(
-			std::make_unique<claude::AgentSession>(std::format("models-{}", epoch()), files::home(), id == "claude" ? std::string() : id));
-		std::weak_ptr<bool> alive = alive_;
-		(*probe)->on_state = [probe, alive] {
-			if (*probe && !(*probe)->models().empty()) {
-				post_ui([probe] { probe->reset(); });
+	if (refresh && engine_known(id) && !models_states_[id].loading) {
+		const engine::Engine& eng = engine::Registry::get().engine(id);
+		const engine::EngineProfile* profile = eng.profile_of();
+		const engine::Detection found = engine::Detector::get().of(id);
+		ModelsState& st = models_states_[id];
+		st = {};
+		if (!eng.available() || found.state == engine::Detection::State::Missing) {
+			st.error = std::format("{} is not installed{}", eng.name(), profile && !profile->install.empty() ? " (" + profile->install + ")" : std::string());
+		} else if (found.state == engine::Detection::State::NeedsLogin) {
+			st.error = std::format("{} is not logged in{}", eng.name(), profile && !profile->login.empty() ? " (" + profile->login + ")" : std::string());
+		} else {
+			st.loading = true;
+			// a session started only for its handshake (initialize + session/new: no turn, no model is asked
+			// anything) in a throwaway folder, stopped once it listed its models or said why it cannot
+			std::error_code ec;
+			const fs::path cwd = fs::temp_directory_path(ec) / std::format("odin-models-{}-{}", id, epoch());
+			fs::create_directories(cwd, ec);
+			auto probe = std::make_shared<std::unique_ptr<claude::AgentSession>>(
+				std::make_unique<claude::AgentSession>(std::format("models-{}", epoch()), cwd, id == "claude" ? std::string() : id));
+			std::weak_ptr<bool> alive = alive_;
+			const std::vector<std::string> forget = profile ? profile->forget_session : std::vector<std::string>{};
+			// the probe ends: the session stopped, the conversation an agent kept for it deleted, the folder removed
+			auto finish = [probe, forget, cwd] {
+				if (!*probe) return;
+				const std::string session = (*probe)->session_id();
+				probe->reset();
+				run_async_slow([forget, session, cwd] {
+					if (!forget.empty() && !session.empty()) {
+						std::vector<std::string> argv = forget;
+						for (auto& arg : argv) {
+							if (arg == "{session}") arg = session;
+						}
+						Process::run(argv, cwd);
+					}
+					std::error_code e;
+					fs::remove_all(cwd, e);
+				});
+			};
+			auto fail = [this, alive, id](std::string error) {
+				const auto a = alive.lock();
+				if (!a || !*a || !models_states_[id].loading) return;
+				models_states_[id] = { false, std::move(error) };
+				models_changed(id);
+			};
+			const std::string name = eng.name(), login = profile ? profile->login : std::string();
+			// why it did not list them: its error notice (session/new refused: not logged in, an account it
+			// no longer serves), else the end of its stderr
+			auto reason = [probe]() -> std::string {
+				std::string why;
+				for (const auto& b : (*probe)->conversation().blocks()) {
+					if (b.kind == claude::Block::Kind::Error && !b.text.empty()) why = b.text;
+				}
+				if (why.empty()) {
+					std::string err = (*probe)->errors();
+					while (!err.empty() && std::isspace(static_cast<unsigned char>(err.back()))) err.pop_back();
+					// its last meaningful line (a stack trace's first line is the message)
+					size_t at = err.rfind('\n');
+					why = at == std::string::npos ? err : err.substr(at + 1);
+					for (const char* key : { "Error", "error", "not logged", "auth", "login", "sign in" }) {
+						if (const size_t k = err.rfind(key); k != std::string::npos) {
+							const size_t ls = err.rfind('\n', k);
+							const size_t le = err.find('\n', k);
+							why = err.substr(ls == std::string::npos ? 0 : ls + 1, le == std::string::npos ? std::string::npos : le - (ls == std::string::npos ? 0 : ls + 1));
+							break;
+						}
+					}
+				}
+				for (const char* prefix : { "The agent could not open a session: ", "The agent refused to start: " }) {
+					if (why.starts_with(prefix)) why = why.substr(std::strlen(prefix));
+				}
+				const size_t first = why.find_first_not_of(" \t");
+				why = first == std::string::npos ? std::string() : why.substr(first);
+				if (const size_t nl = why.find("\n\n"); nl != std::string::npos) why = why.substr(0, nl);
+				if (why.size() > 220) why = why.substr(0, 220) + "\xE2\x80\xA6";
+				return why;
+			};
+			if (!(*probe)->start()) {
+				models_states_[id] = { false, std::format("Cannot start {} (is it installed?)", eng.name()) };
+				post_ui(finish);
+			} else {
+				// watched every half second: listed (done), refused (its notice), stopped, or 30 s gone
+				auto guard = std::make_shared<Timer>();
+				auto started = std::make_shared<int64_t>(epoch());
+				guard->start(0.5, true, [probe, guard, started, fail, finish, reason, name, login] {
+					if (!*probe) {
+						guard->cancel();
+						return;
+					}
+					std::string error;
+					const std::string why = reason();
+					const bool refused = std::any_of((*probe)->conversation().blocks().begin(), (*probe)->conversation().blocks().end(),
+						[](const claude::Block& b) { return b.kind == claude::Block::Kind::Error; });
+					if (!(*probe)->models().empty()) {
+						// listed: the models observer cached them
+					} else if (refused) {
+						error = std::format("{} could not open a session: {}", name, why);
+					} else if ((*probe)->state() == claude::AgentSession::State::Exited) {
+						error = std::format("{} stopped before listing its models{}", name,
+							!why.empty() ? ": " + why : !login.empty() ? " (logged in? " + login + ")" : std::string());
+					} else if (epoch() - *started >= 30) {
+						error = std::format("{} did not list its models in 30 s{}", name, !why.empty() ? ": " + why : std::string(" (it said nothing; logged in?)"));
+					} else {
+						return; // still starting
+					}
+					guard->cancel();
+					if (!error.empty()) fail(error);
+					post_ui([finish, guard] { finish(); });
+				});
 			}
-		};
-		(*probe)->start();
-		auto guard = std::make_shared<Timer>();
-		guard->start(30.0, false, [probe, guard] { probe->reset(); });
+		}
+		models_changed(id);
 	}
 	auto it = models_.find(id);
 	return it == models_.end() ? std::vector<flow::ModelOption>{} : it->second;
+}
+
+FlowCenter::ModelsState FlowCenter::models_state(const std::string& engine) const {
+	const auto it = models_states_.find(engine.empty() ? std::string("claude") : engine);
+	return it == models_states_.end() ? ModelsState{} : it->second;
+}
+
+void FlowCenter::models_changed(const std::string& engine) {
+	for (const auto& fn : models_listeners_) fn(engine);
 }
 
 // ---------------------------------------------------------------------------
@@ -653,7 +764,7 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 			for (const auto& m : app_.team().members()) {
 				if (m.enabled && !m.orchestrator) ids += (ids.empty() ? "" : ", ") + m.id;
 			}
-			reply(text(std::format("No teammate \"{}\". Teammates: {}", who, ids), true));
+			reply(text(std::format("No bot \"{}\". Bots: {}", who, ids), true));
 			return true;
 		}
 		const claude::SessionRecord* rec = app_.claude().find_record(caller);
@@ -661,12 +772,14 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 		a.caller = caller;
 		a.teammate = t->id;
 		a.teammate_name = t->name;
-		// its engine and model: given, else the teammate's own, else the caller's engine
-		a.engine = params["engine"].as_string();
-		if (a.engine.empty()) a.engine = t->engine;
-		if (a.engine.empty()) a.engine = rec && !rec->engine.empty() ? rec->engine : std::string("claude");
-		a.model = params["model"].as_string();
-		if (a.model.empty() && (!t->engine.empty() || a.engine == "claude")) a.model = t->model;
+		// its engine and model: given, else the workflow stage's (the Workflow form), else the teammate's own,
+		// else the caller's engine
+		std::optional<team::RunOn> stage;
+		if (const team::WorkflowProfile* wf = app_.team().workflow()) stage = team::stage_override(*wf, params["stage"].as_string(), t->id);
+		const team::RunOn run = team::delegate_run({ params["engine"].as_string(), params["model"].as_string() }, stage, { t->engine, t->model },
+			rec ? rec->engine : std::string());
+		a.engine = run.engine;
+		a.model = run.model;
 		if (!engine_known(a.engine)) {
 			reply(text(flow::unknown_engine_message(a.engine, engine_ids()), true));
 			return true;
@@ -678,6 +791,13 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 			if (f.is_string()) a.files.push_back(f.as_string());
 		}
 		std::string cwd = params["worktree"].as_string();
+		a.worktree = !cwd.empty();
+		a.report = params["report"].as_string();
+		if (!a.report.empty() && a.report != "full" && a.report != "light" && a.report != "auto") {
+			reply(text("report: \"full\", \"light\" or \"auto\" (the default)", true));
+			return true;
+		}
+		if (a.report == "auto") a.report.clear();
 		if (cwd.empty() && !caller.empty()) cwd = files::generic(app_.claude().session_folder(caller));
 		if (cwd.empty()) cwd = params["cwd"].as_string();
 		a.cwd = cwd;
@@ -800,7 +920,7 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 		std::string error;
 		const std::string id = start_flow(found->spec, params["input"].as_string(), session, error);
 		if (id.empty()) reply(text(error, true));
-		else reply(Json::object({ { "result", Json::object({ { "id", id }, { "text", std::format("Flow {} started as {} (the Agents Board's Flow tab shows it).", name, id) } }) } }));
+		else reply(Json::object({ { "result", Json::object({ { "id", id }, { "text", std::format("Flow {} started as {} (the Bots Board's Flow tab shows it).", name, id) } }) } }));
 		return true;
 	}
 	return false;
@@ -906,7 +1026,7 @@ bool FlowCenter::run_from_chat(const std::string& session, const std::string& ar
 		const std::string id = start_flow(l.spec, task, session, error);
 		if (id.empty()) app_.toast().show(Toast::Kind::Error, "Flow " + name + ": " + error, {}, {}, 12.0);
 		else if (claude::AgentView* v = app_.claude().session_view(session)) {
-			v->session().conversation().add_notice(std::format("\xE2\x87\xB6 Flow {} started ({}): the Agents Board's Flow tab follows it.", name, id));
+			v->session().conversation().add_notice(std::format("\xE2\x87\xB6 Flow {} started ({}): the Bots Board's Flow tab follows it.", name, id));
 			if (v->session().on_changed) v->session().on_changed();
 		}
 		return true;
@@ -988,6 +1108,42 @@ bool FlowCenter::jump_to_prompt(const std::string& key, const std::string& agent
 	return false;
 }
 
+namespace {
+// a bot's report in the caller's chat: its answer with "▸ details" (and chips) under it; the details
+// (files with diff links, risks, questions, the raw report) open in place; the STATUS is the header's
+// badge (read from the raw report)
+void add_friendly_report(claude::Conversation& conv, const std::string& tool, const std::string& raw, bool failed, const std::string& agent,
+	const std::string& task, const std::vector<std::string>& files, const std::string& cwd, const std::string& note) {
+	flow::ReportView view = flow::report_view(flow::friendly_report(raw), raw, files, cwd);
+	if (view.folded.empty() && view.open.empty()) view.folded = raw;
+	if (!note.empty()) {
+		view.folded += "\n\n_" + note + "_";
+		if (!view.open.empty()) view.open += "\n\n_" + note + "_";
+	}
+	conv.add_report(tool, view.folded, failed, agent, task);
+	for (size_t i = 0; i < conv.size(); ++i) {
+		claude::Block& b = conv.block(i);
+		if (b.kind != claude::Block::Kind::Text || b.tool_id != "report-" + tool) continue;
+		const bool fresh = b.raw_report.empty();
+		b.text = view.folded; // add_report keeps a longer text it had
+		b.expanded = view.open;
+		b.raw_report = raw + (note.empty() ? std::string() : "\n\n_" + note + "_");
+		if (fresh) b.collapsed = true; // the user's open / folded stays
+		++b.revision;
+	}
+}
+// its end, as its Background card shows it: the answer (the card's line), the chips, files, risks,
+// questions (the card opened); never the STATUS line or the headings
+void end_task(claude::Conversation& conv, const std::string& id, const std::string& tool, bool failed, const std::string& raw,
+	const std::vector<std::string>& files) {
+	const flow::FriendlyReport f = flow::friendly_report(raw);
+	const std::string card = flow::report_card_text(f, files);
+	conv.apply(Json::object({ { "type", "system" }, { "subtype", "task_notification" }, { "task_id", id }, { "tool_use_id", tool },
+		{ "status", failed ? "failed" : "completed" }, { "summary", one_line(f.body.empty() ? raw : f.body, 300) },
+		{ "result", card.empty() ? one_line(raw, 300) : card } }));
+}
+} // namespace
+
 void FlowCenter::mirror_step(const Running& r, const std::string& what, const std::string& text) {
 	claude::AgentView* v = app_.claude().session_view(r.request.caller);
 	if (!v) return;
@@ -1003,13 +1159,9 @@ void FlowCenter::mirror_step(const Running& r, const std::string& what, const st
 		e.name = badge;
 		e.agent_type = r.request.teammate;
 		e.background = true;
-	} else {
-		e.kind = engine::Event::Kind::TaskEnded;
-		e.error = what == "failed";
-		e.text = one_line(text, 300);
-	}
-	conv.apply(e);
-	if (what != "started") conv.add_report(r.mirror_id, text, what == "failed", r.request.teammate, badge);
+		conv.apply(e);
+	} else end_task(conv, r.mirror_id, r.mirror_id, what == "failed", text, {});
+	if (what != "started") add_friendly_report(conv, r.mirror_id, text, what == "failed", r.request.teammate, badge, {}, r.request.cwd, {});
 	if (v->session().on_changed) v->session().on_changed();
 	app_.claude().activity_changed();
 }
@@ -1030,19 +1182,17 @@ void FlowCenter::mirror(const std::string& id, const std::string& what, const st
 		e.name = badge + " \xC2\xB7 " + one_line(d->args.task, 90);
 		e.agent_type = d->outcome.teammate;
 		e.background = true;
+		conv.apply(e);
 	} else if (what == "progress") {
 		e.kind = engine::Event::Kind::TaskProgress;
 		e.text = text;
+		conv.apply(e);
 	} else {
-		e.kind = engine::Event::Kind::TaskEnded;
-		e.error = d->outcome.state != flow::NodeState::Done;
-		e.text = one_line(text, 300);
-	}
-	conv.apply(e);
-	if (what == "ended") {
-		std::string report = text.empty() ? flow::outcome_text(d->outcome) : text;
-		if (!d->outcome.note.empty()) report += "\n\n_" + d->outcome.note + "_";
-		conv.add_report(tool, report, d->outcome.state != flow::NodeState::Done, d->outcome.teammate, badge + " \xC2\xB7 " + one_line(d->args.task, 70));
+		// the user reads it friendly; the caller (its MCP result) still gets the whole report (outcome_text)
+		const std::string report = text.empty() ? flow::outcome_text(d->outcome) : text;
+		end_task(conv, "dlg-" + id, tool, d->outcome.state != flow::NodeState::Done, report, d->outcome.files);
+		add_friendly_report(conv, tool, report, d->outcome.state != flow::NodeState::Done, d->outcome.teammate,
+			badge + " \xC2\xB7 " + one_line(d->args.task, 70), d->outcome.files, d->args.cwd, d->outcome.note);
 	}
 	if (v->session().on_changed) v->session().on_changed();
 	app_.claude().activity_changed();
@@ -1123,10 +1273,9 @@ void FlowCenter::build_view(Rid parent) {
 	const std::string xml = R"x(<HBox Spacing="0" Slot.Fill="1">
 		<VBox Spacing="6" Slot.Fill="1" Slot.Padding="12,8,8,8">
 			<HBox Spacing="8">
-				<Button Name="flow.session" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Whose graph: the sessions with delegations, flows or agents">Session ▾</Button>
+				<Button Name="flow.session" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Whose graph: the sessions with delegations, flows or bots">Session ▾</Button>
 				<Label Name="flow.summary" Class="dim" FontSize="12" Slot.VAlign="Center"/>
-				<Spacer Slot.Fill="1"/>
-				<Label Class="dim" FontSize="11" Slot.VAlign="Center">drag to pan · ⌘ wheel to zoom · double-click opens</Label>
+				<Label Class="dim" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">drag to pan · ⌘ wheel to zoom · double-click opens</Label>
 				<Button Name="flow.fit" Style="Flat" Slot.VAlign="Center" Tooltip="Everything in view">Fit</Button>
 				<Button Name="flow.run" Style="Flat" Slot.VAlign="Center" Tooltip="Flows: Run…">Run a flow…</Button>
 			</HBox>
@@ -1165,9 +1314,31 @@ void FlowCenter::build_view(Rid parent) {
 		const team::Teammate& t = n.kind == "flow" ? app_.team().maestro() : app_.team().who(n.teammate);
 		f.texture = app_.team().texture(t.mascot, t.color);
 		if (const auto c = team::parse_hex(t.color)) f.r = c->r, f.g = c->g, f.b = c->b;
-		f.name = n.kind == "flow" ? n.title : (app_.team().find(n.teammate) ? t.name : n.teammate);
+		f.bot = n.kind == "flow" || app_.team().find(n.teammate) != nullptr;
+		f.name = n.kind == "flow" ? n.title : (f.bot ? t.name : n.teammate);
+		// the session's name as it is now (renamed since the graph began)
+		if (n.kind == "session") f.session_title = app_.claude().session_title(n.session.empty() ? shown_session_ : n.session);
 		return f;
 	};
+	view_->on_bot_open = [this](const std::string& id) { app_.team().edit(id); };
+	{
+		// the strip folded or not, as the user left it
+		std::string text;
+		if (files::read(files::config_dir() / "flow-view.json", text)) {
+			if (const auto j = Json::parse(text); j && j->is_object()) view_->set_strip_collapsed((*j)["strip_collapsed"].as_bool(false));
+		}
+	}
+	view_->on_strip_collapsed = [](bool collapsed) {
+		files::write(files::config_dir() / "flow-view.json", Json::object({ { "strip_collapsed", Json(collapsed) } }).dump());
+	};
+	push_team();
+	if (!team_listening_) {
+		team_listening_ = true;
+		std::weak_ptr<bool> alive = alive_;
+		app_.team().listen([this, alive] {
+			if (const auto a = alive.lock(); a && *a) push_team();
+		});
+	}
 	view_->engine_name = [](const std::string& id) { return engine_known(id) ? engine::Registry::get().short_name(id) : id; };
 	view_->on_select = [this](const std::string& id) { show_node(id); };
 	view_->on_open = [this](const std::string& id) {
@@ -1179,6 +1350,12 @@ void FlowCenter::build_view(Rid parent) {
 	detail_->set_conversation(detail_conv_.get());
 	detail_->fold_steps = false;
 	detail_->document = true;
+	// a node's report: its details opened / folded, kept per node while the editor runs
+	detail_->on_details = [this](size_t, bool open) {
+		const std::string k = shown_session_ + "\n" + shown_node_;
+		if (open) detail_open_.insert(k);
+		else detail_open_.erase(k);
+	};
 	if (const Rid body = Rwidget_find(root_, "flow.d.body"); body != R_INVALID_ID) {
 		Rwidget_add_child(body, detail_->widget());
 		Rslot_set_fill(detail_->widget(), 1.0f);
@@ -1253,7 +1430,7 @@ void FlowCenter::show_session(const std::string& key) {
 	shown_session_ = key.empty() ? session_for_flow() : orch_->graph_session_of(key);
 	shown_revision_ = UINT64_MAX;
 	refresh_view();
-	if (view_) view_->fit();
+	if (view_) view_->fit(false);
 }
 
 void FlowCenter::open(const std::string& key) {
@@ -1263,6 +1440,25 @@ void FlowCenter::open(const std::string& key) {
 }
 
 bool FlowCenter::has_graph(const std::string& key) { return orch_->graph(key) != nullptr; }
+
+void FlowCenter::push_team() {
+	if (!view_) return;
+	std::vector<FlowGraphView::StripBot> bots;
+	for (const team::Teammate& t : app_.team().members()) {
+		FlowGraphView::StripBot b;
+		b.id = t.id;
+		b.name = t.name.empty() ? t.id : t.name;
+		b.texture = app_.team().texture(t.mascot, t.color);
+		if (const auto c = team::parse_hex(t.color)) b.r = c->r, b.g = c->g, b.b = c->b;
+		b.orchestrator = t.orchestrator;
+		b.enabled = t.enabled;
+		// "Codex · gpt-5"; Maestro and a bot with no engine of its own: the session's
+		const std::string engine = t.engine.empty() ? std::string() : (engine_known(t.engine) ? engine::Registry::get().short_name(t.engine) : t.engine);
+		b.badge = engine.empty() ? (t.model.empty() ? std::string("session's engine") : "session's \xC2\xB7 " + t.model) : engine + " \xC2\xB7 " + (t.model.empty() ? std::string("default") : t.model);
+		bots.push_back(std::move(b));
+	}
+	view_->set_team(std::move(bots));
+}
 
 void FlowCenter::refresh_view() {
 	if (!view_) return;
@@ -1303,7 +1499,7 @@ void FlowCenter::show_node(const std::string& id) {
 	if (!detail_) return;
 	const flow::Graph* g = shown_session_.empty() ? nullptr : orch_->graph(shown_session_);
 	const flow::Node* n = g && !id.empty() ? g->node(id) : nullptr;
-	std::string md;
+	std::string md, report_folded, report_open;
 	if (!n) {
 		set_text(detail_title_, g ? "Select a node" : "No graph yet");
 		md = "Every delegation (the `delegate` tool), flow step, subagent and background agent of the session is a node here, with who ran it, "
@@ -1332,19 +1528,53 @@ void FlowCenter::show_node(const std::string& id) {
 			for (const auto& f : n->files) md += "- `" + f + "`\n";
 			md += "\n";
 		}
-		if (!n->report.empty()) md += "### Report\n" + n->report + "\n\n";
-		if (!n->context.empty()) md += "### Context sent\nThe handoff package this step started with (never the transcripts of the steps before):\n\n```text\n" + n->context + "\n```\n";
+		if (!n->report.empty()) {
+			// as the user reads it (the files are listed above, the STATUS at the top): its answer, the
+			// details (risks, questions, the raw report) under "▸ details"; the rest of the page follows
+			flow::FriendlyReport f = flow::friendly_report(n->report);
+			if (!n->files.empty()) f.files.clear();
+			const flow::ReportView rv = flow::report_view(f, n->report, {}, {}, false);
+			md += "### Report\n";
+			report_folded = rv.folded.empty() ? n->report : rv.folded;
+			report_open = rv.open;
+			md += "\x01REPORT\x01\n\n";
+		}
+		if (!n->context.empty()) {
+			// who the bot was there: the engine's own agent, or its definition carried before the package
+			std::string persona;
+			if (claude::AgentView* v = n->session.empty() ? nullptr : app_.claude().session_view(n->session)) persona = v->session().persona_label();
+			if (persona.empty() && app_.team().find(n->teammate)) {
+				const team::Teammate* bot = app_.team().find(n->teammate);
+				persona = app_.team().persona_plan(*bot, n->engine.empty() ? (bot->engine.empty() ? engine::Registry::get().default_id() : bot->engine) : n->engine).label;
+			}
+			md += "### Context sent\n";
+			if (!persona.empty()) md += "Persona: **" + persona + "**" + (persona.starts_with("carried") ? " (the bot's definition went first in its first prompt)" : "") + "\n\n";
+			md += "The handoff package this step started with (never the transcripts of the steps before):\n\n```text\n" + n->context + "\n```\n";
+		}
 	}
 	set_visible(detail_buttons_.size() > 3 ? detail_buttons_[3] : R_INVALID_ID, n && !n->session.empty());
 	set_visible(detail_buttons_.size() > 4 ? detail_buttons_[4] : R_INVALID_ID, n && !flow::finished(n->state) && n->kind != "session" && n->kind != "flow");
 	set_visible(detail_buttons_.size() > 5 ? detail_buttons_[5] : R_INVALID_ID, n && !n->flow_run.empty() && orch_->run_info(n->flow_run) && !flow::finished(orch_->run_info(n->flow_run)->state));
 	set_visible(detail_buttons_.size() > 6 ? detail_buttons_[6] : R_INVALID_ID, n && node_waits_for_prompt(*n));
 	detail_conv_->clear();
+	// the report's details fold in place: the page folded (the block's text) and open (its `expanded`)
+	std::string md_open;
+	if (const size_t mark = md.find("\x01REPORT\x01"); mark != std::string::npos) {
+		md_open = report_open.empty() ? std::string() : std::string(md).replace(mark, 8, report_open);
+		md.replace(mark, 8, report_folded);
+	}
 	Json content = Json::array();
 	content.push(Json::object({ { "type", "text" }, { "text", md } }));
 	detail_conv_->apply(Json::object({ { "type", "assistant" }, { "message", Json::object({ { "id", "flow" }, { "role", "assistant" }, { "content", std::move(content) } }) } }));
 	detail_conv_->settle();
-	for (size_t i = 0; i < detail_conv_->size(); ++i) detail_conv_->block(i).revision = ++revision_;
+	for (size_t i = 0; i < detail_conv_->size(); ++i) {
+		claude::Block& b = detail_conv_->block(i);
+		b.revision = ++revision_;
+		if (b.kind != claude::Block::Kind::Text || md_open.empty()) continue;
+		b.expanded = md_open;
+		b.raw_report = n ? n->report : std::string();
+		b.collapsed = !detail_open_.count(shown_session_ + "\n" + id); // the user's open / folded, per node
+	}
 	detail_->refresh();
 	if (id != shown_node_) detail_->scroll_to_top();
 	shown_node_ = id;
@@ -1569,6 +1799,81 @@ void FlowCenter::test(const std::string& what) {
 		}
 		open(session);
 		view_->select("review", true);
+		return;
+	}
+	if (what == "demo-subagents" || what == "demo-bots") {
+		// demo-subagents: a Maestro session with 11 general-purpose background subagents (some running);
+		// demo-bots: bots (Revi on Antigravity, Fixo on Codex) delegated to next to a subagent
+		const std::string session = session_for_flow().empty() ? std::string("demo-session") : session_for_flow();
+		flow::Graph g;
+		g.session = session;
+		const int64_t t0 = epoch() - 900;
+		std::set<std::string> running;
+		auto node = [&](const std::string& id, const std::string& kind, const std::string& who, const std::string& engine, const std::string& model,
+						const std::string& task, flow::NodeState state, int64_t start, int64_t end, double cost) -> flow::Node& {
+			flow::Node& n = g.upsert(id);
+			n.kind = kind;
+			n.teammate = who;
+			n.engine = engine;
+			n.model = model;
+			n.title = one_line(task, 80);
+			n.task = task;
+			n.state = state;
+			n.start = start;
+			n.end = end;
+			n.cost_usd = cost;
+			n.rounds = 1;
+			if (state == flow::NodeState::Running || state == flow::NodeState::Waiting) running.insert(id);
+			if (id != "root") g.link("root", id, "spawned-by");
+			return n;
+		};
+		node("root", "session", "maestro", "claude", "claude-opus-5-5", "Odin polish pass", flow::NodeState::Running, t0, 0, 0).session = session;
+		if (what == "demo-subagents") {
+			static const char* const tasks[] = { "Fix teammate engine/model editing", "Flow view: team strip and node titles", "Audit the board's Flow tab for idle CPU",
+				"Investigate the Windows build warnings in flow_view", "Rename agents to bots in the remaining UI strings", "Review the permission prompt forwarding",
+				"Write unit tests for the strip state mapping", "Check dark mode contrast of the session cards", "Find where subagent titles are set",
+				"Update docs/flows.md for the team strip", "Profile the graph layout with 200 nodes" };
+			for (size_t i = 0; i < std::size(tasks); ++i) {
+				const flow::NodeState st = i < 4 ? flow::NodeState::Running : i == 6 ? flow::NodeState::Failed : flow::NodeState::Done;
+				node(std::format("sa:{}", i + 1), "background", "general-purpose", "claude", "", tasks[i], st, t0 + 20 + static_cast<int64_t>(i) * 30,
+					st == flow::NodeState::Running ? 0 : t0 + 300 + static_cast<int64_t>(i) * 40, 0.0);
+			}
+		} else {
+			node("d1", "delegation", "revi", "agy", "gemini-low", "Review the CSV export change before it merges", flow::NodeState::Running, t0 + 60, 0, 0.12);
+			node("d2", "delegation", "fixo", "codex", "gpt-5", "Fix the failing orders export test", flow::NodeState::Done, t0 + 30, t0 + 400, 0.31).status_word = "READY";
+			node("sa:1", "background", "general-purpose", "claude", "", "Find where the CSV writer flushes its buffer", flow::NodeState::Done, t0 + 10, t0 + 90, 0.0);
+			node("sa:2", "subagent", "odin:testa", "claude", "", "Run the export tests on a large fixture", flow::NodeState::Running, t0 + 420, 0, 0.0);
+		}
+		std::error_code ec;
+		fs::create_directories(graphs_dir(), ec);
+		files::write(flow::graph_file(graphs_dir(), session), flow::to_json(g).dump());
+		orch_ = std::make_unique<flow::Orchestrator>(*host_, graphs_dir());
+		if (const flow::Graph* back = orch_->graph(session)) {
+			auto& gg = const_cast<flow::Graph&>(*back);
+			for (auto& n : gg.nodes) {
+				if (running.count(n.id)) {
+					n.state = flow::NodeState::Running;
+					n.end = 0;
+					n.note.clear();
+				}
+			}
+			++gg.revision;
+		}
+		open(session);
+		return;
+	}
+	if (what.starts_with("strip:") && view_) {
+		// strip:fold / strip:unfold / strip:dump / strip:<bot id> (a click on its chip)
+		const std::string arg = what.substr(6);
+		if (arg == "fold" || arg == "unfold") {
+			view_->set_strip_collapsed(arg == "fold");
+			if (view_->on_strip_collapsed) view_->on_strip_collapsed(arg == "fold");
+		} else if (arg == "dump") {
+			std::fprintf(stderr, "[test] strip %s\n", view_->strip_text().c_str());
+		} else {
+			view_->click_bot(arg);
+			std::fprintf(stderr, "[test] strip click %s -> selected %s\n", arg.c_str(), view_->selected().c_str());
+		}
 		return;
 	}
 	if (what.starts_with("delegate:")) {

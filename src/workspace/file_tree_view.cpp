@@ -53,6 +53,7 @@ FileTreeView::FileTreeView(EditorApp& app, Rid tree, TreeSource& source) : app_(
 	Rtree_view_set_activated_callback(tree_, &FileTreeView::on_activated, this);
 	Rtree_view_set_selection_changed_callback(tree_, &FileTreeView::on_selected, this);
 	Rtree_view_set_context_callback(tree_, &FileTreeView::on_context_cb, this);
+	Rtree_view_set_check_callback(tree_, &FileTreeView::on_check_cb, this);
 	Rwidget_set_event_callback(tree_, &FileTreeView::on_event, this);
 	Rtree_view_set_style(tree_, R_TREE_STYLE_GUIDES | R_TREE_STYLE_GLOW);
 }
@@ -174,9 +175,15 @@ void FileTreeView::apply_look(Node& node) {
 																		  : (dark ? 0x4ADE80 : 0x15803D);
 		rgb(c, r, g, b);
 		Rtree_item_set_text_color(node.item, r, g, b, 1.0f);
+	} else if (node.row.dim) {
+		float tr = 0, tg = 0, tb = 0, ta = 1;
+		Rtheme_get_color(R_COLOR_TEXT, &tr, &tg, &tb, &ta);
+		Rtree_item_set_text_color(node.item, tr, tg, tb, 0.42f); // out of the search scope: faded
 	} else {
 		Rtree_item_set_text_color(node.item, 0, 0, 0, 0.0f); // the theme's
 	}
+	if (node.row.dim && folder) Rtree_item_set_icon_tint(node.item, ir, ig, ib, 0.55f);
+	Rtree_item_set_check(node.item, node.row.check);
 	Rtree_item_set_text(node.item, node.row.label.c_str());
 	// git: a pill with the letter on files (folders: none)
 	const char status = git;
@@ -184,6 +191,9 @@ void FileTreeView::apply_look(Node& node) {
 		const char letter[2] = { status, 0 };
 		rgb(c, r, g, b);
 		Rtree_item_set_badge(node.item, letter, r, g, b, 1.0f);
+	} else if (!node.row.pill.empty()) {
+		rgb(dark ? 0x98989D : 0x8E8E93, r, g, b); // macOS secondary gray
+		Rtree_item_set_badge(node.item, node.row.pill.c_str(), r, g, b, 1.0f);
 	} else {
 		Rtree_item_set_badge(node.item, nullptr, 0, 0, 0, 0);
 	}
@@ -263,6 +273,58 @@ void FileTreeView::on_activated(Rid, Rid item, void* user_data) {
 	}
 }
 
+void FileTreeView::select_keys(const std::vector<std::string>& keys) {
+	if (tree_ == R_INVALID_ID) return;
+	Rtree_view_clear_selection(tree_);
+	bool first = true;
+	for (const std::string& key : keys) {
+		const auto it = by_key_.find(key);
+		if (it == by_key_.end()) continue;
+		if (first) Rtree_view_set_selected_item(tree_, it->second->item);
+		Rtree_item_set_selected(it->second->item, R_TRUE);
+		first = false;
+	}
+}
+
+void FileTreeView::set_multi_select(bool on) {
+	if (tree_ != R_INVALID_ID) Rtree_view_set_multi_select(tree_, on ? R_TRUE : R_FALSE);
+}
+
+std::vector<const TreeRow*> FileTreeView::selection() const {
+	std::vector<const TreeRow*> out;
+	if (tree_ == R_INVALID_ID) return out;
+	const int count = Rtree_view_get_selection_count(tree_);
+	for (int i = 0; i < count; ++i) {
+		const Rid item = Rtree_view_get_selection(tree_, i);
+		if (const auto* node = item == R_INVALID_ID ? nullptr : static_cast<const Node*>(Rtree_item_get_user_handle(item))) out.push_back(&node->row);
+	}
+	if (out.empty()) {
+		if (const TreeRow* one = selected()) out.push_back(one);
+	}
+	return out;
+}
+
+void FileTreeView::update_rows(const std::function<void(TreeRow&)>& fix) {
+	for (Node& node : nodes_) {
+		if (!Rtree_item_is_valid(node.item)) continue;
+		const int check = node.row.check;
+		const bool dim = node.row.dim;
+		const std::string pill = node.row.pill;
+		fix(node.row);
+		if (node.row.check != check || node.row.dim != dim || node.row.pill != pill) apply_look(node);
+	}
+}
+
+void FileTreeView::on_check_cb(Rid, Rid item, void* user_data) {
+	auto* self = static_cast<FileTreeView*>(user_data);
+	const auto* node = item == R_INVALID_ID ? nullptr : static_cast<const Node*>(Rtree_item_get_user_handle(item));
+	if (!node || !self->on_check) return;
+	const TreeRow row = node->row; // the callback may rebuild the tree
+	post_ui([self, row] {
+		if (self->on_check) self->on_check(row);
+	});
+}
+
 void FileTreeView::on_selected(Rid, Rid, void* user_data) {
 	auto* self = static_cast<FileTreeView*>(user_data);
 	if (self->on_select) self->on_select();
@@ -276,6 +338,7 @@ void FileTreeView::on_context_cb(Rid, Rid item, float x, float y, void* user_dat
 
 int FileTreeView::on_event(Rid, const REvent* event, void* user_data) {
 	auto* self = static_cast<FileTreeView*>(user_data);
+	if (event->type == R_EVENT_KEY_DOWN && self->on_key && self->on_key(*event)) return R_TRUE;
 	if (event->type == R_EVENT_MOUSE_UP || event->type == R_EVENT_KEY_DOWN) {
 		// the tree handles the event first; look at what it expanded afterwards
 		post_ui([self] {

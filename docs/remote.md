@@ -441,7 +441,7 @@ env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt/home XDG_CONFIG_HOME=/tmp/rmt/home
 - **The plugin on the remote.** `claude plugin marketplace add / install / update` run by the
   remote's own claude into the remote's `~/.claude` (the local one is never touched), from
   `<remote home>/.odin-server/claude-plugin` written through the server: hooks (logging to
-  `.odin-server/claude-events.jsonl` there), teammates, skills, `.mcp.json` with the
+  `.odin-server/claude-events.jsonl` there), bots, skills, `.mcp.json` with the
   server's `--mcp` (sessions then get no `--mcp-config`). Offered once per host on its first
   connection (only where `claude` runs), updated quietly once per plugin version / team change, as
   locally; *Claude: Install Integration on the Remote Host* in the palette. State per host:
@@ -484,10 +484,10 @@ env -u ODIN_IPC -u ODIN_SESSION HOME=/tmp/rmt2/home XDG_CONFIG_HOME=/tmp/rmt2/ho
 
 - Exercised only against the local transport on macOS (no real SSH host, no Linux remote, no WSL);
   the MinGW build compiles.
-- The remote plugin's hooks log on the remote: the editor's "Claude" panel shows the sessions it
+- The remote plugin's hooks log on the remote: the editor's LIVE BOTS panel shows the sessions it
   runs (it writes their events itself) but not a Claude started by hand in a remote terminal.
-- A remote session's teammate notes are this computer's files (the team JSON goes inline, the
-  notes it names are not uploaded); Kiro's per-teammate agents are not published on the remote.
+- A remote session's bot notes are this computer's files (the team JSON goes inline, the
+  notes it names are not uploaded); Kiro's per-bot agents are not published on the remote.
 - Git calls that the UI made synchronously on local paths were moved off the UI thread where
   needed; any left (none seen with `ODIN_REMOTE_TRACE=1` in Git Studio, the changes
   drawer, a session, Pipelines) fail instead of blocking.
@@ -681,7 +681,7 @@ Not on Windows hosts (no Unix socket server there): the relay falls back to the 
 ## Routines on the host (phase 4)
 
 The slim server has the routines service (`odin-editor --daemon`, built with `EDITOR_HEADLESS`:
-no teammate faces, no glab / gh polling of its own). *Remote: Run Routines on This Host* (per host,
+no bot faces, no glab / gh polling of its own). *Remote: Run Routines on This Host* (per host,
 `<config>/remote/routines/<host>.json`) tells it the workspace's folders (`daemon/projects`: their
 `.claude/editor-routines.toml`) and starts it detached on the host (`daemon/start`,
 `ODIN_NO_NOTIFY=1`): routines go on with the laptop off. The editor drives it over the

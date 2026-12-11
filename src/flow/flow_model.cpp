@@ -8,6 +8,7 @@
 #include <cmath>
 #include <format>
 #include <functional>
+#include <initializer_list>
 
 namespace ed::flow {
 
@@ -698,7 +699,7 @@ std::string Graph::summary() const {
 		if (n.state == NodeState::Failed) ++failed;
 		cost += n.cost_usd;
 	}
-	std::string out = std::format("{} agent{}", nodes.size(), nodes.size() == 1 ? "" : "s");
+	std::string out = std::format("{} bot{}", nodes.size(), nodes.size() == 1 ? "" : "s");
 	if (running) out += std::format(" \xC2\xB7 {} running", running);
 	if (failed) out += std::format(" \xC2\xB7 {} failed", failed);
 	if (cost > 0) out += " \xC2\xB7 " + cost_text(cost);
@@ -929,8 +930,17 @@ Layout layout(const Graph& g, float card_w, float card_h, float gap_x, float gap
 //  Delegation text
 // ---------------------------------------------------------------------------
 
+namespace {
+// "READY, BLOCKED, ERROR (READY done, ...)": the words a report may end with
+std::string status_words_text(const Vocabulary& vocab, bool user_vocab) {
+	return join(vocab.all(), ", ") +
+		(user_vocab ? std::string(" (the user's own status words)")
+					: std::format(" ({} done, {} cannot go on without help, {} failed)", vocab.ok.empty() ? "READY" : vocab.ok[0],
+						  vocab.warn.empty() ? "BLOCKED" : vocab.warn[0], vocab.error.empty() ? "ERROR" : vocab.error[0]));
+}
+} // namespace
+
 std::string report_contract(const Vocabulary& vocab, bool user_vocab) {
-	const std::vector<std::string> words = vocab.all();
 	return std::format(
 		"## Report (required format)\n"
 		"When done, reply with exactly these sections:\n"
@@ -938,17 +948,91 @@ std::string report_contract(const Vocabulary& vocab, bool user_vocab) {
 		"## Files changed\none path per line (\"none\" when none)\n"
 		"## Risks\nwhat could break, what you did not check\n"
 		"## Open questions\nfor the user or the next step (\"none\" when none)\n"
-		"Then the last line, exactly: `STATUS: <word>` with one of: {}{}.\n"
+		"Then the last line, exactly: `STATUS: <word>` with one of: {}.\n"
 		"Do not ask questions in plain text unless you are blocked (then STATUS: {}).\n",
-		join(words, ", "),
-		user_vocab ? " (the user's own status words)"
-				   : std::format(" ({} done, {} cannot go on without help, {} failed)", vocab.ok.empty() ? "READY" : vocab.ok[0],
-						 vocab.warn.empty() ? "BLOCKED" : vocab.warn[0], vocab.error.empty() ? "ERROR" : vocab.error[0]),
-		vocab.warn.empty() ? "BLOCKED" : vocab.warn[0]);
+		status_words_text(vocab, user_vocab), vocab.warn.empty() ? "BLOCKED" : vocab.warn[0]);
+}
+
+std::string report_contract_light(const Vocabulary& vocab, bool user_vocab) {
+	return std::format(
+		"## Reply\n"
+		"Answer naturally, as you would in a chat (your own voice): no report headings for a simple answer.\n"
+		"Only when they apply, add after your answer the sections that have something to say: `## Files changed` (one path per line), "
+		"`## Risks`, `## Open questions`. Leave out the ones with nothing in them.\n"
+		"Then the last line, exactly: `STATUS: <word>` with one of: {}.\n",
+		status_words_text(vocab, user_vocab));
+}
+
+bool question_like(std::string_view task) {
+	std::string t = lower(task);
+	while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+	while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.erase(0, 1);
+	if (t.empty()) return false;
+	// a word of it (letters only around it), so "fix" is not found in "prefix"
+	auto has_word = [&](std::string_view w) {
+		for (size_t at = t.find(w); at != std::string::npos; at = t.find(w, at + 1)) {
+			const bool left = at == 0 || !std::isalpha(static_cast<unsigned char>(t[at - 1]));
+			const size_t end = at + w.size();
+			const bool right = end >= t.size() || !std::isalpha(static_cast<unsigned char>(t[end]));
+			if (left && right) return true;
+		}
+		return false;
+	};
+	// code work: the full report
+	static constexpr std::string_view kDo[] = { "fix", "implement", "add", "refactor", "change", "edit", "write", "create", "remove", "delete",
+		"update", "rename", "build", "migrate", "commit", "patch", "corrija", "corrigir", "conserte", "implemente", "implementar", "adicione",
+		"adicionar", "altere", "alterar", "mude", "crie", "criar", "remova", "remover", "apague", "refatore", "refatorar", "escreva", "atualize",
+		"atualizar", "renomeie", "faça", "faca" };
+	for (std::string_view w : kDo) {
+		if (has_word(w)) return false;
+	}
+	if (t.find('?') != std::string::npos) return true;
+	static constexpr std::string_view kAsk[] = { "what", "why", "how", "when", "where", "who", "which", "is", "are", "can", "could", "does", "do",
+		"did", "explain", "tell", "describe", "summarize", "list", "show", "o que", "que", "qual", "quais", "como", "por que", "porque", "quando",
+		"onde", "quem", "quanto", "quantos", "explique", "me diga", "diga", "descreva", "resuma", "liste", "mostre" };
+	for (std::string_view w : kAsk) {
+		if (t.starts_with(w) && (t.size() == w.size() || !std::isalpha(static_cast<unsigned char>(t[w.size()])))) return true;
+	}
+	return false;
+}
+
+bool light_report(const Handoff& h) {
+	const std::string mode = lower(h.report);
+	if (mode == "full") return false;
+	if (mode == "light") return true;
+	return h.files.empty() && !h.worktree && question_like(h.task);
+}
+
+bool empty_section(std::string_view text) {
+	std::string t = lower(text);
+	auto strip = [&] {
+		while (!t.empty() && (std::isspace(static_cast<unsigned char>(t.front())) || t.front() == '-' || t.front() == '*' || t.front() == '_' ||
+								 t.front() == '(' || t.front() == '`'))
+			t.erase(0, 1);
+		while (!t.empty() && (std::isspace(static_cast<unsigned char>(t.back())) || t.back() == '.' || t.back() == ')' || t.back() == '*' ||
+								 t.back() == '_' || t.back() == '`' || t.back() == '!'))
+			t.pop_back();
+	};
+	strip();
+	if (t.empty()) return true;
+	static constexpr std::string_view kNone[] = { "none", "nothing", "n/a", "na", "nil", "nenhum", "nenhuma", "nada", "no risks", "no risk",
+		"no open questions", "no questions", "no files", "no files changed", "nothing changed", "none so far", "sem riscos", "sem perguntas",
+		"nenhum risco", "nenhuma pergunta", "nenhum arquivo", "nenhuma alteração" };
+	for (std::string_view w : kNone) {
+		if (t == w) return true;
+		// "None — a question, nothing changed", "none (read only)": a short line, the word, then a mark
+		if (t.size() >= 80 || t.find('\n') != std::string::npos || !t.starts_with(w) || w.size() <= 3) continue;
+		size_t k = w.size();
+		while (k < t.size() && t[k] == ' ') ++k;
+		if (k < t.size() && (std::string_view(".,;:(-").find(t[k]) != std::string_view::npos || static_cast<unsigned char>(t[k]) == 0xE2)) return true;
+	}
+	return false;
 }
 
 ReportParts parse_report(std::string_view report) {
 	ReportParts p;
+	std::string lead; // before the first section (a light report's answer)
+	bool sections = false;
 	std::string* into = nullptr;
 	size_t at = 0;
 	while (at <= report.size()) {
@@ -960,12 +1044,17 @@ ReportParts parse_report(std::string_view report) {
 		while (!head.empty() && (head.back() == ':' || head.back() == ' ' || head.back() == '*')) head.pop_back();
 		const std::string low = lower(head);
 		const bool heading = line.starts_with("#") || (line.starts_with("**") && line.find("**", 2) != std::string::npos);
-		if (heading && low == "summary") into = &p.summary;
-		else if (heading && (low == "files changed" || low == "files")) into = &p.files;
-		else if (heading && low == "risks") into = &p.risks;
-		else if (heading && (low == "open questions" || low == "questions")) into = &p.questions;
-		else if (upper(line).find("STATUS") != std::string::npos && !status_word(line).empty()) into = nullptr;
+		std::string* section = nullptr;
+		if (heading && low == "summary") section = &p.summary;
+		else if (heading && (low == "files changed" || low == "files")) section = &p.files;
+		else if (heading && low == "risks") section = &p.risks;
+		else if (heading && (low == "open questions" || low == "questions")) section = &p.questions;
+		if (section) {
+			into = section;
+			sections = true;
+		} else if (upper(line).find("STATUS") != std::string::npos && !status_word(line).empty()) into = nullptr;
 		else if (into) *into += (into->empty() ? "" : "\n") + line;
+		else if (!sections) lead += (lead.empty() ? "" : "\n") + line;
 	}
 	auto trim_text = [](std::string& t) {
 		while (!t.empty() && (t.back() == '\n' || t.back() == ' ')) t.pop_back();
@@ -975,7 +1064,11 @@ ReportParts parse_report(std::string_view report) {
 	trim_text(p.files);
 	trim_text(p.risks);
 	trim_text(p.questions);
+	trim_text(lead);
 	p.status = status_word(report);
+	// a light report: its answer before the sections is the summary
+	p.structured = sections;
+	if (p.summary.empty() && sections && !lead.empty()) p.summary = lead;
 	// a report without the sections: its start is the summary
 	if (p.summary.empty() && p.files.empty()) {
 		std::string t(report);
@@ -984,6 +1077,196 @@ ReportParts parse_report(std::string_view report) {
 		p.summary = cut(t, 1200);
 	}
 	return p;
+}
+
+FriendlyReport friendly_report(std::string_view report) {
+	FriendlyReport f;
+	const ReportParts p = parse_report(report);
+	f.status = p.status;
+	f.structured = p.structured;
+	if (!p.structured) {
+		// a plain answer: all of it but its STATUS line
+		std::string t(report);
+		if (!p.status.empty()) {
+			for (size_t at = t.size(); at > 0;) {
+				const size_t nl = t.rfind('\n', at - 1);
+				const size_t from = nl == std::string::npos ? 0 : nl + 1;
+				const std::string line = t.substr(from, at - from);
+				if (upper(line).find("STATUS") != std::string::npos && !status_word(line).empty()) {
+					t.erase(from, at - from + (at < t.size() ? 1 : 0));
+					break;
+				}
+				if (nl == std::string::npos) break;
+				at = nl;
+			}
+		}
+		while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+		while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.erase(0, 1);
+		f.body = std::move(t);
+		return f;
+	}
+	f.body = p.summary;
+	if (!empty_section(p.files)) {
+		size_t at = 0;
+		while (at <= p.files.size()) {
+			const size_t nl = p.files.find('\n', at);
+			std::string line = p.files.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+			at = nl == std::string::npos ? p.files.size() + 1 : nl + 1;
+			if (empty_section(line)) continue;
+			// "- `src/a.cpp` (new)": the path
+			size_t a = line.find_first_not_of(" \t-*+`");
+			if (a == std::string::npos) continue;
+			size_t z = a;
+			while (z < line.size() && !std::isspace(static_cast<unsigned char>(line[z])) && line[z] != '`') ++z;
+			std::string path = line.substr(a, z - a);
+			while (!path.empty() && (path.back() == ':' || path.back() == ',' || path.back() == ';')) path.pop_back();
+			if (!path.empty() && std::find(f.files.begin(), f.files.end(), path) == f.files.end()) f.files.push_back(std::move(path));
+		}
+	}
+	if (!empty_section(p.risks)) f.risks = p.risks;
+	if (!empty_section(p.questions)) f.questions = p.questions;
+	return f;
+}
+
+namespace {
+std::string encode_link(std::string_view path) {
+	std::string out;
+	for (char c : path) {
+		if (c == ' ') out += "%20";
+		else if (c == '(') out += "%28";
+		else if (c == ')') out += "%29";
+		else if (c == '%') out += "%25";
+		else out += c;
+	}
+	return out;
+}
+// a note's text quoted ("> " on every line)
+std::string quoted(std::string_view head, std::string_view text) {
+	std::string out = "> " + std::string(head);
+	size_t at = 0;
+	bool first = true;
+	while (at <= text.size()) {
+		const size_t nl = text.find('\n', at);
+		const std::string_view line = text.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at);
+		at = nl == std::string_view::npos ? text.size() + 1 : nl + 1;
+		out += (first ? " " : "\n> ") + std::string(line);
+		first = false;
+	}
+	return out + "\n";
+}
+} // namespace
+
+std::string diff_link_path(std::string_view url) {
+	if (!url.starts_with("odin-diff:")) return {};
+	url.remove_prefix(10);
+	std::string out;
+	for (size_t i = 0; i < url.size(); ++i) {
+		if (url[i] == '%' && i + 2 < url.size() && std::isxdigit(static_cast<unsigned char>(url[i + 1])) && std::isxdigit(static_cast<unsigned char>(url[i + 2]))) {
+			out += static_cast<char>(std::stoi(std::string(url.substr(i + 1, 2)), nullptr, 16));
+			i += 2;
+		} else out += url[i];
+	}
+	return out;
+}
+
+std::string friendly_markdown(const FriendlyReport& r, const std::vector<std::string>& real_files, std::string_view cwd, bool diff_links) {
+	std::string out = r.body;
+	const std::vector<std::string>& files = real_files.empty() ? r.files : real_files;
+	if (!files.empty()) {
+		std::string base(cwd);
+		while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
+		out += std::string(out.empty() ? "" : "\n\n") + std::format("**Files changed ({})**\n", files.size());
+		const size_t shown = std::min<size_t>(files.size(), 12);
+		for (size_t i = 0; i < shown; ++i) {
+			std::string rel = files[i];
+			if (!base.empty() && rel.size() > base.size() + 1 && rel.starts_with(base) && (rel[base.size()] == '/' || rel[base.size()] == '\\'))
+				rel = rel.substr(base.size() + 1);
+			out += "- `" + rel + "`" + (diff_links ? " \xC2\xB7 [diff](odin-diff:" + encode_link(files[i]) + ")" : std::string()) + "\n";
+		}
+		if (files.size() > shown) out += std::format("- \xE2\x80\xA6 and {} more\n", files.size() - shown);
+	}
+	if (!r.risks.empty()) out += "\n" + quoted("\xE2\x9A\xA0\xEF\xB8\x8F **Risks:**", r.risks);
+	if (!r.questions.empty()) out += "\n" + quoted("\xE2\x9D\x93 **Open questions:**", r.questions);
+	while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+	while (!out.empty() && std::isspace(static_cast<unsigned char>(out.front()))) out.erase(0, 1);
+	return out;
+}
+
+namespace {
+size_t lines_in(std::string_view text) {
+	size_t n = 0;
+	size_t at = 0;
+	while (at <= text.size()) {
+		const size_t nl = text.find('\n', at);
+		std::string_view line = text.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at);
+		at = nl == std::string_view::npos ? text.size() + 1 : nl + 1;
+		while (!line.empty() && (line.front() == ' ' || line.front() == '-' || line.front() == '*')) line.remove_prefix(1);
+		if (!line.empty()) ++n;
+	}
+	return n;
+}
+} // namespace
+
+std::string report_chips(const FriendlyReport& r, size_t files) {
+	std::vector<std::string> chips;
+	if (files > 0) chips.push_back(std::format("{} file{}", files, files == 1 ? "" : "s"));
+	if (!r.risks.empty()) {
+		const size_t n = std::max<size_t>(1, lines_in(r.risks));
+		chips.push_back(std::format("{} risk{}", n, n == 1 ? "" : "s"));
+	}
+	if (!r.questions.empty()) {
+		const size_t n = std::max<size_t>(1, lines_in(r.questions));
+		chips.push_back(std::format("{} question{}", n, n == 1 ? "" : "s"));
+	}
+	return join(chips, " \xC2\xB7 ");
+}
+
+ReportView report_view(const FriendlyReport& r, std::string_view raw, const std::vector<std::string>& real_files, std::string_view cwd, bool diff_links) {
+	ReportView v;
+	const size_t files = real_files.empty() ? r.files.size() : real_files.size();
+	v.folded = r.body;
+	// a plain answer (no sections, nothing changed): nothing more to show
+	if (!r.structured && files == 0) return v;
+	FriendlyReport rest = r;
+	rest.body.clear();
+	std::string details = friendly_markdown(rest, real_files, cwd, diff_links);
+	std::string raw_text(raw);
+	while (!raw_text.empty() && std::isspace(static_cast<unsigned char>(raw_text.back()))) raw_text.pop_back();
+	if (!raw_text.empty()) details += std::string(details.empty() ? "" : "\n\n") + "**Raw report**\n```text\n" + raw_text + "\n```";
+	const std::string chips = report_chips(r, files);
+	const std::string tail = chips.empty() ? std::string() : " \xC2\xB7 " + chips;
+	const std::string sep = r.body.empty() ? "" : "\n\n";
+	v.folded = r.body + sep + "[\xE2\x96\xB8 details](odin-details:)" + tail;
+	v.open = r.body + sep + "[\xE2\x96\xBE details](odin-details:)" + tail + "\n\n" + details;
+	return v;
+}
+
+std::string report_card_text(const FriendlyReport& r, const std::vector<std::string>& real_files) {
+	auto flat = [](std::string_view t) {
+		std::string out;
+		bool space = false;
+		for (char c : t) {
+			if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+			if (c == ' ' && space) continue;
+			space = c == ' ';
+			out += c;
+		}
+		while (!out.empty() && out.back() == ' ') out.pop_back();
+		return out;
+	};
+	const std::vector<std::string>& files = real_files.empty() ? r.files : real_files;
+	std::string out = cut(flat(r.body), 240);
+	const std::string chips = report_chips(r, files.size());
+	if (!chips.empty()) out += "\n" + chips;
+	if (!files.empty()) {
+		std::string list;
+		for (size_t i = 0; i < files.size() && i < 4; ++i) list += (i ? ", " : "") + fs::path(files[i]).filename().string();
+		if (files.size() > 4) list += std::format(" +{}", files.size() - 4);
+		out += "\nFiles: " + list;
+	}
+	if (!r.risks.empty()) out += "\nRisk: " + cut(flat(r.risks), 200);
+	if (!r.questions.empty()) out += "\nQuestion: " + cut(flat(r.questions), 200);
+	return out;
 }
 
 std::string notebook_entry(std::string_view step, std::string_view who, int round, std::string_view report) {
@@ -1147,8 +1430,10 @@ std::string project_rules(const fs::path& cwd, std::string_view engine, std::str
 }
 
 std::string handoff_prompt(const Handoff& h) {
-	std::string out = std::format("{} hands you a task{}. Work on it on your own and report back.\n\n## Task\n{}\n",
-		h.caller_name.empty() ? std::string("The orchestrator") : h.caller_name, h.engine_name.empty() ? "" : " (you run on " + h.engine_name + ")", h.task);
+	const bool light = light_report(h);
+	std::string out = std::format("{} hands you a task{}. Work on it on your own and {}.\n\n## Task\n{}\n",
+		h.caller_name.empty() ? std::string("The orchestrator") : h.caller_name, h.engine_name.empty() ? "" : " (you run on " + h.engine_name + ")",
+		light ? "answer" : "report back", h.task);
 	if (!h.context.empty()) out += "\n## Context\n" + cut(h.context, 6000) + "\n";
 	if (!h.files.empty()) {
 		out += "\n## Files to start from\n";
@@ -1156,7 +1441,7 @@ std::string handoff_prompt(const Handoff& h) {
 	}
 	if (!h.cwd.empty()) out += "\nYou work in " + h.cwd + ", the caller's checkout: read the files yourself, `git diff` shows the work in progress.\n";
 	if (!h.rules.empty()) out += "\n## The project's rules (" + (h.rules_source.empty() ? std::string("CLAUDE.md") : h.rules_source) + ", follow them)\n" + h.rules + "\n";
-	out += "\n" + report_contract(h.vocab, h.user_vocab);
+	out += "\n" + (light ? report_contract_light(h.vocab, h.user_vocab) : report_contract(h.vocab, h.user_vocab));
 	return out;
 }
 
@@ -1221,6 +1506,109 @@ std::string resolve_model(std::string_view wanted, const std::vector<ModelOption
 		error = std::format("model \"{}\" is not available on this engine (with your account): it offers {}", wanted, join(names, ", "));
 	}
 	return {};
+}
+
+// ---------------------------------------------------------------------------
+//  The team strip and the cards
+// ---------------------------------------------------------------------------
+
+std::string node_bot(const Node& n, const std::vector<TeamBot>& bots) {
+	if (n.kind == "flow") {
+		for (const auto& b : bots)
+			if (b.orchestrator) return b.id;
+		return {};
+	}
+	if (n.teammate.empty()) return {};
+	for (const auto& b : bots)
+		if (b.id == n.teammate) return b.id;
+	// "odin:revi": the editor's plugin publishes its bots under its name
+	const size_t colon = n.teammate.rfind(':');
+	if (colon == std::string::npos) return {};
+	const std::string_view name = std::string_view(n.teammate).substr(colon + 1);
+	for (const auto& b : bots)
+		if (b.id == name) return b.id;
+	return {};
+}
+
+std::vector<StripEntry> team_strip(const Graph& g, const std::vector<TeamBot>& bots) {
+	std::vector<StripEntry> all(bots.size());
+	for (size_t i = 0; i < bots.size(); ++i) all[i].bot = i;
+	std::map<std::string, size_t> index;
+	for (size_t i = 0; i < bots.size(); ++i) index.emplace(bots[i].id, i);
+	for (const Node& n : g.nodes) {
+		const auto it = index.find(node_bot(n, bots));
+		if (it == index.end()) continue;
+		StripEntry& e = all[it->second];
+		e.nodes.push_back(n.id);
+		const bool works = n.kind != "session" && (n.state == NodeState::Running || n.state == NodeState::Waiting || n.state == NodeState::Stalled);
+		e.presence = works ? Presence::Working : e.presence == Presence::Working ? Presence::Working : Presence::Present;
+	}
+	std::vector<StripEntry> out;
+	for (size_t i = 0; i < bots.size(); ++i)
+		if (bots[i].orchestrator) out.push_back(all[i]);
+	for (size_t i = 0; i < bots.size(); ++i)
+		if (!bots[i].orchestrator && bots[i].enabled) out.push_back(all[i]);
+	for (size_t i = 0; i < bots.size(); ++i)
+		if (!bots[i].orchestrator && !bots[i].enabled && !all[i].nodes.empty()) out.push_back(all[i]);
+	return out;
+}
+
+namespace {
+
+// on one line, its runs of spaces as one
+std::string flat(std::string_view s) {
+	std::string out;
+	bool space = false;
+	for (char c : s) {
+		if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+			space = !out.empty();
+			continue;
+		}
+		if (space) out += ' ';
+		space = false;
+		out += c;
+	}
+	return out;
+}
+
+std::string dot_join(std::initializer_list<std::string_view> parts) {
+	std::string out;
+	for (std::string_view p : parts) {
+		if (p.empty()) continue;
+		if (!out.empty()) out += " \xC2\xB7 ";
+		out += p;
+	}
+	return out;
+}
+
+} // namespace
+
+CardText card_text(const Node& n, const CardWho& who) {
+	CardText c;
+	const std::string name = !who.name.empty() ? who.name : n.teammate;
+	if (n.kind == "session") {
+		c.title = flat(!who.session_title.empty() ? who.session_title : n.title);
+		if (c.title.empty()) c.title = "Session";
+		c.secondary = dot_join({ who.engine, n.model });
+		if (c.secondary.empty()) c.secondary = "session";
+		return c;
+	}
+	if (n.kind == "flow") {
+		c.title = flat(n.title.empty() ? n.task : n.title);
+		c.secondary = "flow";
+		return c;
+	}
+	const bool side = n.kind == "subagent" || n.kind == "background";
+	// a subagent's description is what it does; a step's / delegation's title is its card's line
+	c.title = flat(side ? (n.task.empty() ? n.title : n.task) : (n.title.empty() ? n.task : n.title));
+	if (who.bot) c.secondary = dot_join({ name, who.engine, n.model });
+	else c.secondary = dot_join({ name, side ? (n.kind == "background" ? "background bot" : "subagent") : std::string_view() });
+	if (c.title.empty()) {
+		// nothing said what it does: who it is, as the title
+		c.title = name.empty() ? std::string("Untitled") : name;
+		c.secondary = side ? std::string(n.kind == "background" ? "background bot" : "subagent") : who.bot ? dot_join({ who.engine, n.model }) : std::string();
+	}
+	return c;
 }
 
 std::string elapsed_text(int64_t s) {

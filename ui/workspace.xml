@@ -4,7 +4,7 @@
 
   Regions, by Name (src/ modules fill them):
     header        breadcrumb, quick switcher, status badges           main.c
-    sidebar.box   the explorer panel (FILE EXPLORER / AI SESSIONS / OUTLINE),
+    sidebar.box   the sidebar's panels (TEAM, PLACES, FILE EXPLORER, AI SESSIONS, LIVE AGENTS, OUTLINE),
                   toggled with Mod+B                                   explorer.cpp
     (Search, Git Studio, Debugger and Claude sessions are modals over the
      editor: core/modal_panel.cpp, ui/panels/search.xml...)
@@ -27,7 +27,8 @@
 		<HeaderBar Name="header" ButtonSide="Left" Buttons="All" Title=" ">
 			<!-- left and right take equal room: the quick switcher sits in the middle -->
 			<HBox Slot.Fill="1" Slot.VAlign="Center">
-				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0">
+				<!-- cut at its bounds: a long folder / session name never runs under the quick switcher -->
+				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0" Clip="true">
 					<Button Name="header.explorer" Style="Flat" Class="active" OnClicked="view.sidebar" Tooltip="Show / hide the explorer (Mod+B)" Slot.VAlign="Center"><Image Source="icons/sidebar_left.svg" TintText="true" Width="16" Height="16"/></Button>
 					<!-- where the workspace runs (src/remote/remote_ui.cpp): Local, SSH: host, WSL: distro; its state as a dot -->
 					<Button Name="header.target" Style="Flat" OnClicked="remote.menu" Tooltip="Where the workspace runs: this computer, a host over SSH, WSL" Slot.VAlign="Center">
@@ -38,7 +39,7 @@
 							<Label Class="dim" FontSize="9" Slot.VAlign="Center">▾</Label>
 						</HBox>
 					</Button>
-					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted">Odin</Label>
+					<Label Name="header.crumbs" Slot.VAlign="Center" Class="muted" Wrap="false" MaxWidth="200">Odin</Label>
 					<Label Name="header.file" Slot.VAlign="Center" Class="muted"/>
 					<Border Name="header.branch.box" Class="chip" Padding="7,1" Visibility="Collapsed" Slot.VAlign="Center">
 						<Label Name="header.branch" Class="muted" FontSize="11"/>
@@ -66,6 +67,8 @@
 							<Label Name="header.inspector.dot" Class="t-amber" FontSize="9" Visibility="Collapsed" Slot.VAlign="Center">●</Label>
 						</HBox>
 					</Button>
+					<!-- the Odin Assistant (src/assistant): a chat about the app that acts in it, in a drawer -->
+					<Button Name="header.assistant" Style="Flat" OnClicked="assistant.open" Tooltip="Ask Odin… the assistant for the app itself (Mod+Alt+A)"><Image Source="icons/sparkle.svg" TintText="true" Width="17" Height="17"/></Button>
 					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
 					<!-- the account (src/account/account_drawer.cpp): the profile picture or initials, the license's dot; opens the Account drawer -->
 					<Button Name="header.account" Style="Flat" OnClicked="account.drawer" Tooltip="Account">
@@ -96,54 +99,63 @@
 				<!-- ======================================================== sidebar -->
 				<Border Name="sidebar.box" Class="sidebar" Slot.Fill="1">
 						<VBox Name="sb.explorer">
-							<HBox Slot.Padding="14,12,10,6" Spacing="4">
-								<Label Class="section" Slot.VAlign="Center">PROJECT FILES</Label>
-								<Spacer Slot.Fill="1"/>
-								<Button Style="Flat" OnClicked="explorer.new_file" Tooltip="New file"><Image Source="icons/file_plus.svg" TintText="true" Width="16" Height="16"/></Button>
-								<Button Style="Flat" OnClicked="explorer.new_folder" Tooltip="New folder"><Image Source="icons/folder_plus.svg" TintText="true" Width="16" Height="16"/></Button>
-								<Button Style="Flat" OnClicked="explorer.refresh" Tooltip="Refresh"><Image Source="icons/refresh.svg" TintText="true" Width="16" Height="16"/></Button>
-								<Button Style="Flat" OnClicked="explorer.collapse" Tooltip="Collapse all"><Image Source="icons/collapse.svg" TintText="true" Width="16" Height="16"/></Button>
-							</HBox>
-							<HBox Slot.Padding="14,2,14,8" Spacing="6">
-								<Image Source="icons/files.svg" TintText="true" Width="15" Height="15" Slot.VAlign="Center"/>
-								<Label Name="explorer.root" Slot.Fill="1" Slot.VAlign="Center">No folder</Label>
-								<Label Name="explorer.branch" Class="dim" Slot.VAlign="Center"/>
-							</HBox>
-							<TextInput Name="explorer.filter" Placeholder="Filter files (name / ext)..." Slot.Padding="14,0,14,8"/>
-							<Separator/>
-							<!-- TEAM: the teammates (the center of the app): their mascots, who works now on what -->
-							<VBox Name="team.strip" Spacing="4" Slot.Padding="6,6,10,6"/>
-							<Separator/>
-							<!-- sections: each resizable, a click on its header collapses it to the strip below -->
+							<!-- sections (panels): each resizable, a click on its header collapses it to the strip below;
+							     which ones show and their order: Settings › Sidebar ([sidebar] in editor.toml, src/workspace/sidebar_layout.hpp);
+							     a right click on a header hides one. Arranged by src/workspace/explorer.cpp (apply_layout). -->
 							<Splitter Name="explorer.sections" Orientation="Vertical" Slot.Fill="1" MinPaneSize="30">
-								<VBox Name="sec.places" Slot.Fill="3">
-									<HBox Name="sec.places.bar" Spacing="4" Slot.Padding="6,6,10,2">
-										<Button Name="sec.places.toggle" Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.places.label" Class="section">▾  PLACES</Label></Button>
-										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.places.count" Class="muted" FontSize="10"/></Border>
-										<Checkbox Name="sec.places.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
-									</HBox>
-									<!-- PLACES: the repository checkouts / worktrees the sessions work in (their files: the session's AI CHANGES / GIT CHANGES) -->
-									<ScrollBox Slot.Fill="1"><VBox Name="places.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
+								<!-- every section clips to its height (Clip): what does not fit scrolls inside it, never drawn over the next one -->
+								<!-- TEAM & AGENTS: the teammates (the center of the app): their mascots, who works now on what -->
+								<VBox Name="sec.team" Clip="true" Slot.Fill="1">
+									<VBox Name="team.strip" Spacing="4" Slot.Fill="1" Slot.Padding="6,6,10,6"/>
 								</VBox>
-								<VBox Name="sec.files" Slot.Fill="2">
+								<VBox Name="sec.files" Clip="true" Slot.Fill="2">
 									<HBox Name="sec.files.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.files.toggle" Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.files.label" Class="section">▾  FILE EXPLORER</Label></Button>
 										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.files.count" Class="muted" FontSize="10"/></Border>
 										<Checkbox Name="sec.files.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 									</HBox>
+									<!-- the project: its folder, its branch, new file / folder, refresh, collapse all; the filter -->
+									<HBox Slot.Padding="12,0,8,4" Spacing="2">
+										<Image Source="icons/files.svg" TintText="true" Width="14" Height="14" Slot.VAlign="Center"/>
+										<Label Name="explorer.root" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="4,0,0,0">No folder</Label>
+										<Label Name="explorer.branch" Class="dim" Slot.VAlign="Center" Slot.Padding="6,0,0,0"/>
+										<Button Style="Flat" OnClicked="explorer.new_file" Tooltip="New file"><Image Source="icons/file_plus.svg" TintText="true" Width="15" Height="15"/></Button>
+										<Button Style="Flat" OnClicked="explorer.new_folder" Tooltip="New folder"><Image Source="icons/folder_plus.svg" TintText="true" Width="15" Height="15"/></Button>
+										<Button Style="Flat" OnClicked="explorer.refresh" Tooltip="Refresh"><Image Source="icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
+										<Button Style="Flat" OnClicked="explorer.collapse" Tooltip="Collapse all"><Image Source="icons/collapse.svg" TintText="true" Width="15" Height="15"/></Button>
+									</HBox>
+									<TextInput Name="explorer.filter" Placeholder="Filter files (name / ext)..." Slot.Padding="12,0,12,6"/>
+									<!-- the search scope (src/workspace/search_scope): how many top folders are searched; each folder's checkbox in the tree -->
+									<HBox Name="explorer.scope.box" Spacing="6" Slot.Padding="14,0,10,4" Visibility="Collapsed">
+										<Image Source="icons/search.svg" TintText="true" Width="11" Height="11" Slot.VAlign="Center"/>
+										<Label Name="explorer.scope" Class="muted" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+										<Button Name="explorer.scope.all" Style="Flat" OnClicked="explorer.scope.include_all" Tooltip="Search every folder again" Visibility="Collapsed"><Label Class="t-cyan" FontSize="11">Include All</Label></Button>
+									</HBox>
+									<!-- (its height: its rows', at most 45 % of the room it shares with the tree: src/workspace/explorer.cpp cap_places) -->
+									<!-- SESSION PLACES (was the PLACES panel): the repositories / worktrees the session works in,
+									     above the tree; a click searches only there (the search scope) and shows it in the tree,
+									     "all" brings the scope back; right click: terminal, reveal, diff, forget, remove a worktree -->
+									<VBox Name="sec.places" Spacing="0" Slot.Padding="8,0,8,4" Visibility="Collapsed">
+										<HBox Name="sec.places.bar" Spacing="4">
+											<Button Name="sec.places.toggle" Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Collapse / expand the session's places"><Label Name="sec.places.label" Class="section" FontSize="10.5">▾  SESSION PLACES</Label></Button>
+											<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.places.count" Class="muted" FontSize="10"/></Border>
+											<Checkbox Name="sec.places.search" Slot.VAlign="Center" Tooltip="Include the places outside the workspace in search (⌘P, global search, references)"/>
+										</HBox>
+										<ScrollBox Name="places.scroll"><VBox Name="places.list" Spacing="1" Slot.Padding="0,0,4,2"/></ScrollBox>
+									</VBox>
 									<TreeView Name="explorer" Slot.Fill="1"/>
 								</VBox>
-								<VBox Name="sec.ai" Slot.Fill="1">
+								<VBox Name="sec.ai" Clip="true" Slot.Fill="1">
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.ai.toggle" Style="Flat" OnClicked="explorer.section.ai" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.ai.label" Class="section">▾  AI SESSIONS</Label></Button>
 										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.ai.count" Class="muted" FontSize="10"/></Border>
 										<!-- a new session: the engine (Claude Code, Codex, Gemini...) and the folder, in a sheet -->
 										<Button Name="sec.ai.new" Style="Flat" OnClicked="claude.new" Slot.VAlign="Center" Tooltip="New session: choose the engine (Claude Code, Codex, Gemini…) and the folder">+</Button>
 									</HBox>
-									<!-- the Claude sessions of this workspace: a click opens / focuses the session -->
+									<!-- the AI sessions of this workspace (every engine): a click opens / focuses the session -->
 									<ScrollBox Slot.Fill="1"><VBox Name="ai.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>
 								</VBox>
-								<VBox Name="sec.outline" Slot.Fill="1">
+								<VBox Name="sec.outline" Clip="true" Slot.Fill="1">
 									<HBox Name="sec.outline.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.outline.toggle" Style="Flat" OnClicked="explorer.section.outline" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.outline.label" Class="section">▾  OUTLINE / SYMBOLS</Label></Button>
 										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.outline.count" Class="muted" FontSize="10"/></Border>
@@ -153,11 +165,6 @@
 								</VBox>
 							</Splitter>
 							<VBox Name="explorer.strip">
-								<HBox Name="sec.places.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
-									<Button Style="Flat" OnClicked="explorer.section.places" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.places.label2" Class="section">▸  PLACES</Label></Button>
-									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.places.count2" Class="muted" FontSize="10"/></Border>
-									<Checkbox Name="sec.places.search2" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
-								</HBox>
 								<HBox Name="sec.files.strip" Spacing="4" Slot.Padding="6,1,10,1" Visibility="Collapsed">
 									<Button Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Expand"><Label Name="sec.files.label2" Class="section">▸  FILE EXPLORER</Label></Button>
 									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.files.count2" Class="muted" FontSize="10"/></Border>
@@ -172,6 +179,10 @@
 									<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.outline.count2" Class="muted" FontSize="10"/></Border>
 								</HBox>
 							</VBox>
+							<!-- panels hidden (Settings › Sidebar): the way back to them -->
+							<HBox Name="sidebar.hidden" Spacing="4" Slot.Padding="6,2,10,4" Visibility="Collapsed">
+								<Button Name="sidebar.hidden.button" Style="Flat" OnClicked="sidebar.hidden_menu" Slot.Fill="1" Tooltip="Show a hidden panel, or arrange them (Settings › Sidebar)"><Label Name="sidebar.hidden.label" Class="dim" FontSize="11">+  Panels…</Label></Button>
+							</HBox>
 						</VBox>
 
 				</Border>
@@ -195,7 +206,7 @@
 							<HBox Name="tb.modes" Spacing="2" Slot.VAlign="Center">
 							</HBox>
 							<!-- the pane in front: its open tabs and the keymap (no footer under the panes) -->
-							<Button Name="tb.board" Style="Flat" OnClicked="board.show" Tooltip="Agents Board: what every agent does now, every task done (Mod+Alt+B)">▦</Button>
+							<Button Name="tb.board" Style="Flat" OnClicked="board.show" Tooltip="Bots Board: what every bot does now, every task done (Mod+Alt+B)">▦</Button>
 							<Button Name="tb.inbox" Style="Flat" Class="t-amber" OnClicked="inbox.show" Visibility="Collapsed" Tooltip="Waiting for you: prompts, reviews, drafts, failed pipelines (Mod+Alt+W)"/>
 							<Label Name="tb.info" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 							<Button Name="tb.mode" Style="Flat" Class="chip-violet" OnClicked="keymap.menu" Tooltip="Keymap: Default, Vim or Emacs">EDIT</Button>
@@ -323,7 +334,7 @@
 				<Button Name="status.run" Style="Flat" OnClicked="run.show" Visibility="Collapsed" Tooltip="What runs (Mod+Alt+R)"/>
 				<Button Name="status.ci" Style="Flat" OnClicked="ci.show" Visibility="Collapsed" Tooltip="Pipelines watched · the last one's result (Mod+Alt+I)"/>
 				<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>
-				<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, agents, builds, pipelines, Run, routines (Mod+Alt+G)"/>
+				<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, bots, builds, pipelines, Run, routines (Mod+Alt+G)"/>
 				<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="Claude's builds and tests (Mod+Shift+B)"/>
 				<Label Name="status.claude" Class="t-violet" FontSize="12" Slot.VAlign="Center"/>
 				<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>

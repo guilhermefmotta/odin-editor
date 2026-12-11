@@ -1,4 +1,5 @@
 #include "app/editor_app.hpp"
+#include "core/layout_check.hpp"
 #include "browser/browser.hpp"
 
 #include "core/appearance.hpp"
@@ -13,6 +14,7 @@
 #include "routines/routine_center.hpp"
 #include "account/account.hpp"
 #include "account/account_drawer.hpp"
+#include "assistant/assistant.hpp"
 #include "engine/acp_engine.hpp"
 #include "engine/engine.hpp"
 #include "team/team.hpp"
@@ -271,6 +273,8 @@ void EditorApp::register_commands() {
 	commands_.add("claude.activity", "", "", [this] { layout_->open_panel(ToolPanel::Claude); });
 	commands_.add("file.quit", "Exit", "Mod+Q", [this] { quit(); });
 	commands_.add("settings.open", "Settings...", "Mod+,", [this] { layout_->open_settings(); });
+	// debug (EDITOR_RUN "debug:overlaps"): texts drawn over one another at the current scale, on stderr
+	commands_.add("debug:overlaps", "", "", [this] { layout_check::overlaps(window_); });
 	commands_.add("settings.file", "Open Settings File (editor.toml)", "", [this] {
 		Config::write_default(config_);
 		docs_->open(Config::user_file());
@@ -408,6 +412,18 @@ int EditorApp::run_automated(int frames) {
 					doc->set_cursor({ std::max(0, std::atoi(args.c_str()) - 1), colon == std::string::npos ? 0 : std::max(0, std::atoi(args.c_str() + colon + 1) - 1) });
 			}
 			else if (command.starts_with("drop:")) claude_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
+			else if (command.starts_with("assistant:")) assistant_->ask(std::string(command.substr(10))); // a message to the Odin Assistant (tests)
+			else if (command.starts_with("ascard:")) assistant_->test(std::string(command.substr(7))); // the assistant's newest card: apply, cancel, undo, dump
+			else if (command.starts_with("treeselect:")) { // treeselect:a|b, FILE EXPLORER rows selected (several: what Mod+click does)
+				std::vector<std::string> keys;
+				std::string_view rest = command.substr(11);
+				while (!rest.empty()) {
+					const size_t bar = rest.find('|');
+					keys.emplace_back(rest.substr(0, bar));
+					rest = bar == std::string_view::npos ? std::string_view() : rest.substr(bar + 1);
+				}
+				explorer_->select_rows(keys);
+			}
 			else if (command.starts_with("clip:")) { // clip:text, a clip saved in the session in front (tests)
 				const claude::AgentView* v = claude_->focus_view();
 				if (v) claude_->save_clip(v->key(), -1, std::string(command.substr(5)), "Maestro", "\xF0\x9F\xA6\x89");
@@ -464,6 +480,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("browser:")) browser_->test(std::string(command.substr(8))); // browser:open:URL, browser:session:URL, browser:hover:SEL, browser:pick:SEL, browser:device:mobile
 			else if (command.starts_with("signal:")) RoutineCenter::test_signal(std::string(command.substr(7))); // an event, as a source emits it (tests)
 			else if (command.starts_with("bg:")) background_->test(std::string(command.substr(3))); // the Background drawer: open, select:n, dump
+			else if (command.starts_with("team:")) team_->test(std::string(command.substr(5))); // team:open, team:new, team:edit:<id>, team:engine:<id>, team:model:<v>, team:modelpopup, team:card:<id>, team:persona:<v>, team:profile, team:dump
 			else if (command.starts_with("amsg:")) agentmsg_->test(std::string(command.substr(5))); // amsg:demo, amsg:queue[:teammate], amsg:act:<id>:<action>, amsg:dump
 			else if (command.starts_with("flow:")) flows_->test(std::string(command.substr(5))); // flow:demo (the Flow tab with a 5-node flow), flow:demo-bubble, flow:select:<id>, flow:dump
 			else if (command.starts_with("board:")) board_->test(std::string(command.substr(6))); // the Agents Board: view:timeline, range:all, select:n, tab:files, csv:path, dump
@@ -709,6 +726,8 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(crash_sheet_.get());
 	clone_sheet_ = std::make_unique<CloneSheet>(*this); // Clone a Repository… (a workspace from a git URL)
 	modules_.push_back(clone_sheet_.get());
+	assistant_ = std::make_unique<Assistant>(*this); // the Odin Assistant (the sparkle beside Settings)
+	modules_.push_back(assistant_.get());
 	register_commands();
 	// every command run, in the crash reports' breadcrumbs (its id only)
 	CommandRegistry::set_observer([](std::string_view id) { log::breadcrumb("command", id); });

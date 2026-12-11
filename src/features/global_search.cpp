@@ -219,7 +219,9 @@ void GlobalSearch::run() {
 
 void GlobalSearch::add_results(std::vector<FileResult>&& batch) {
 	const bool expand = results_.size() < 40;
+	const scope::SearchScope& in_scope = app_.workspace().search_scope();
 	for (auto& r : batch) {
+		if (!in_scope.in_scope(r.path)) continue; // a remote's search walks everything: its out-of-scope files dropped here
 		results_.push_back(std::move(r));
 		const FileResult& file = results_.back();
 		hit_count_ += file.hits.size();
@@ -457,6 +459,17 @@ void GlobalSearch::init() {
 	summary_ = app_.widget("gsearch.summary");
 	tree_ = app_.widget("gsearch.results");
 	Rtree_view_set_activated_callback(tree_, &GlobalSearch::on_activated, this);
+	// the search scope's chip; a change searches again (what is in scope changed)
+	auto show_scope = [this] {
+		const std::string chip = app_.workspace().search_scope().chip_text();
+		set_visible(app_.widget("gsearch.scope.box"), !chip.empty());
+		if (!chip.empty()) set_text(app_.widget("gsearch.scope"), chip);
+	};
+	show_scope();
+	app_.workspace().on_scope_changed([this, show_scope] {
+		show_scope();
+		if (!input_text(query_).empty()) schedule();
+	});
 	for (Rid input : { query_, include_, exclude_ }) Rtext_input_set_changed_callback(input, &GlobalSearch::on_changed, this);
 
 	auto& c = app_.commands();

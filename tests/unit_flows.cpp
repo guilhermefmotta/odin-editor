@@ -314,7 +314,7 @@ void test_graph() {
 	d.link("merge", "review", "handoff-after");
 	const Layout ld = layout(d, 100, 50, 40, 10);
 	CHECK(ld.nodes[3].layer == 2 && ld.nodes[4].layer == 3 && ld.nodes[1].row != ld.nodes[2].row);
-	CHECK(g.summary().find("agents") != std::string::npos);
+	CHECK(g.summary().find("bots") != std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -391,6 +391,91 @@ void test_package() {
 	const std::string hp = handoff_prompt(h);
 	CHECK(hp.find("Maestro hands you a task (you run on Codex)") != std::string::npos && hp.find("CONCORDA, DIVERGE, REPROVADO") != std::string::npos);
 	CHECK(hp.find("the user's own status words") != std::string::npos);
+	CHECK(!light_report(h) && hp.find("## Open questions") != std::string::npos); // code work: the full contract
+}
+
+// the report as the user reads it (the bot's bubble) and the light contract of a question
+void test_friendly_report() {
+	// a full report whose sections say nothing: only the answer is left, the STATUS apart
+	const std::string trivial = "## Summary\nSão 14:32 (horário de Brasília).\n## Files changed\nnone\n## Risks\nNone \xE2\x80\x94 just a question.\n"
+								"## Open questions\nnone\n\nSTATUS: READY\n";
+	FriendlyReport f = friendly_report(trivial);
+	CHECK(f.structured && f.status == "READY" && f.files.empty() && f.risks.empty() && f.questions.empty());
+	CHECK(f.body == "São 14:32 (horário de Brasília).");
+	std::string md = friendly_markdown(f);
+	CHECK(md == "São 14:32 (horário de Brasília).");
+	CHECK(md.find("STATUS") == std::string::npos && md.find("##") == std::string::npos && md.find("none") == std::string::npos);
+	// **bold** headings and "- none" are none too
+	f = friendly_report("**Summary:**\nDone.\n**Files changed:**\n- none\n**Risks:**\nn/a\nSTATUS: READY");
+	CHECK(f.body == "Done." && f.files.empty() && f.risks.empty() && friendly_markdown(f) == "Done.");
+	// a light report: the natural answer, the STATUS line gone
+	f = friendly_report("Agora são 14:32 \xF0\x9F\x95\x91\n\nQualquer coisa, chama!\nSTATUS: READY\n");
+	CHECK(!f.structured && f.status == "READY" && f.body == "Agora são 14:32 \xF0\x9F\x95\x91\n\nQualquer coisa, chama!");
+	// a light report with files: the answer before the sections is the message
+	f = friendly_report("Fixed the off-by-one.\n## Files changed\n- `src/a.cpp` (loop bound)\nsrc/b.cpp\nSTATUS: READY");
+	CHECK(f.structured && f.body == "Fixed the off-by-one." && f.files == std::vector<std::string>({ "src/a.cpp", "src/b.cpp" }));
+	CHECK(parse_report("Fixed it.\n## Files changed\na.cpp\nSTATUS: READY").summary == "Fixed it.");
+	// a code task's report: files (with diff links, relative to the folder), risks and questions as notes
+	const std::string code = "## Summary\nAdded the endpoint.\n## Files changed\nsrc/api.go\n## Risks\nAuth not tested.\n## Open questions\nRate limit?\n"
+							 "STATUS: BLOCKED";
+	f = friendly_report(code);
+	CHECK(f.status == "BLOCKED" && f.risks == "Auth not tested." && f.questions == "Rate limit?");
+	md = friendly_markdown(f, { "/repo/src/api.go", "/repo/my dir/x (1).go" }, "/repo");
+	CHECK(md.starts_with("Added the endpoint.\n\n**Files changed (2)**\n"));
+	CHECK(md.find("- `src/api.go` \xC2\xB7 [diff](odin-diff:/repo/src/api.go)") != std::string::npos);
+	CHECK(md.find("[diff](odin-diff:/repo/my%20dir/x%20%281%29.go)") != std::string::npos);
+	CHECK(diff_link_path("odin-diff:/repo/my%20dir/x%20%281%29.go") == "/repo/my dir/x (1).go" && diff_link_path("https://x").empty());
+	CHECK(md.find("> \xE2\x9A\xA0\xEF\xB8\x8F **Risks:** Auth not tested.") != std::string::npos);
+	CHECK(md.find("**Open questions:** Rate limit?") != std::string::npos && md.find("STATUS") == std::string::npos);
+	// the report's own files when the session's edits are not known; no diff links where asked
+	CHECK(friendly_markdown(f, {}, {}, false).find("- `src/api.go`\n") != std::string::npos);
+	// folded / open: the answer with "▸ details" and the chips; open: the files, notes and the raw report under "▾"
+	CHECK(report_chips(f, 2) == "2 files \xC2\xB7 1 risk \xC2\xB7 1 question");
+	ReportView rv = report_view(f, code, { "/repo/src/api.go", "/repo/b.go" }, "/repo");
+	CHECK(rv.folded == "Added the endpoint.\n\n[\xE2\x96\xB8 details](odin-details:) \xC2\xB7 2 files \xC2\xB7 1 risk \xC2\xB7 1 question");
+	CHECK(rv.open.starts_with("Added the endpoint.\n\n[\xE2\x96\xBE details](odin-details:) \xC2\xB7 2 files"));
+	CHECK(rv.open.find("[diff](odin-diff:/repo/src/api.go)") != std::string::npos && rv.open.find("**Risks:** Auth not tested.") != std::string::npos);
+	CHECK(rv.open.find("**Raw report**\n```text\n## Summary") != std::string::npos && rv.open.find("STATUS: BLOCKED\n```") != std::string::npos);
+	CHECK(rv.folded.find("STATUS") == std::string::npos && rv.folded.find("src/api.go") == std::string::npos);
+	// a full report with nothing in its sections: the answer, "▸ details" with no chips (the raw report is there)
+	rv = report_view(friendly_report(trivial), trivial);
+	CHECK(rv.folded == "São 14:32 (horário de Brasília).\n\n[\xE2\x96\xB8 details](odin-details:)" && rv.open.find("**Raw report**") != std::string::npos);
+	// a plain answer: no details at all
+	rv = report_view(friendly_report("Agora são 14:32.\nSTATUS: READY"), "Agora são 14:32.\nSTATUS: READY");
+	CHECK(rv.folded == "Agora são 14:32." && rv.open.empty());
+	// the Background card: the answer first, then the chips and the notes, plain
+	const std::string card = report_card_text(f, { "/repo/src/api.go" });
+	CHECK(card == "Added the endpoint.\n1 file \xC2\xB7 1 risk \xC2\xB7 1 question\nFiles: api.go\nRisk: Auth not tested.\nQuestion: Rate limit?");
+	CHECK(report_card_text(friendly_report(trivial)) == "São 14:32 (horário de Brasília).");
+	// a risk that says something is kept ("No tests were run" is no "none")
+	CHECK(!empty_section("No tests were run for the importer.") && empty_section("None.") && empty_section("(none)") && empty_section("nenhum") &&
+		  empty_section("Nothing \xE2\x80\x94 read only") && !empty_section("Nothing was checked on Windows"));
+	// the light contract: a question with no files and no worktree; the full one for code work, or as asked
+	CHECK(question_like("que horas são?") && question_like("What does the importer do") && question_like("explique o fluxo de login"));
+	CHECK(!question_like("Fix the failing test") && !question_like("Can you fix the bug?") && !question_like("corrija o teste") &&
+		  !question_like("The importer"));
+	Handoff h;
+	h.task = "que horas são?";
+	h.caller_name = "Maestro";
+	CHECK(light_report(h));
+	std::string hp = handoff_prompt(h);
+	CHECK(hp.find("Answer naturally") != std::string::npos && hp.find("STATUS: <word>") != std::string::npos && hp.find("## Summary") == std::string::npos);
+	CHECK(hp.find("Work on it on your own and answer.") != std::string::npos);
+	h.files = { "src/a.cpp" };
+	CHECK(!light_report(h));
+	h.files.clear();
+	h.worktree = true;
+	CHECK(!light_report(h));
+	h.worktree = false;
+	h.report = "full";
+	CHECK(!light_report(h) && handoff_prompt(h).find("## Summary") != std::string::npos);
+	h.task = "Implement the endpoint";
+	h.report = "light";
+	CHECK(light_report(h));
+	h.report = "";
+	CHECK(!light_report(h));
+	// both parse back the same way: the STATUS line
+	CHECK(status_word("Agora são 14:32.\nSTATUS: READY") == "READY" && parse_report("Agora são 14:32.\nSTATUS: READY").summary == "Agora são 14:32.");
 }
 
 void test_done_signals() {
@@ -1313,6 +1398,80 @@ void test_prompt_routing() {
 	CHECK(team::engine_model_badge("Codex", "") == "Codex \xC2\xB7 default model");
 }
 
+// the Flow tab's team strip (who is in the graph, who works) and its cards' title / small line
+void test_strip_and_cards() {
+	Graph g;
+	auto add = [&](const std::string& id, const std::string& kind, const std::string& who, NodeState st) -> Node& {
+		Node& n = g.upsert(id);
+		n.kind = kind;
+		n.teammate = who;
+		n.state = st;
+		return n;
+	};
+	add("root", "session", "maestro", NodeState::Running);
+	add("sa:1", "background", "general-purpose", NodeState::Running);
+	add("d1", "delegation", "revi", NodeState::Done);
+	add("sa:2", "subagent", "odin:fixo", NodeState::Waiting);
+	add("f1", "flow", "", NodeState::Done);
+	const std::vector<TeamBot> bots = { { "revi", false, true }, { "maestro", true, true }, { "fixo", false, true }, { "testa", false, true }, { "bugsy", false, false },
+		{ "lancha", false, false } };
+	CHECK(node_bot(*g.node("sa:1"), bots).empty());
+	CHECK(node_bot(*g.node("sa:2"), bots) == "fixo");
+	CHECK(node_bot(*g.node("f1"), bots) == "maestro");
+	auto strip = team_strip(g, bots);
+	// Maestro first, then the enabled ones in order; a disabled bot only when it is in the graph
+	CHECK(strip.size() == 4);
+	if (strip.size() == 4) {
+		CHECK(bots[strip[0].bot].id == "maestro" && bots[strip[1].bot].id == "revi" && bots[strip[2].bot].id == "fixo" && bots[strip[3].bot].id == "testa");
+		// the root runs all session long: Maestro is there, not "working"; its flow node counts as its own
+		CHECK(strip[0].presence == Presence::Present && strip[0].nodes == std::vector<std::string>({ "root", "f1" }));
+		CHECK(strip[1].presence == Presence::Present && strip[1].nodes == std::vector<std::string>({ "d1" }));
+		CHECK(strip[2].presence == Presence::Working);
+		CHECK(strip[3].presence == Presence::Absent && strip[3].nodes.empty());
+	}
+	add("d2", "delegation", "bugsy", NodeState::Running);
+	add("d3", "delegation", "revi", NodeState::Running);
+	strip = team_strip(g, bots);
+	CHECK(strip.size() == 5 && bots[strip.back().bot].id == "bugsy" && strip.back().presence == Presence::Working);
+	CHECK(strip.size() > 1 && strip[1].presence == Presence::Working && strip[1].nodes.size() == 2);
+	// an empty graph: everyone dimmed
+	for (const auto& e : team_strip(Graph{}, bots)) CHECK(e.presence == Presence::Absent);
+
+	// a general-purpose background subagent: the task is the title, its type and kind the small line
+	Node sa = add("sa:9", "background", "general-purpose", NodeState::Running);
+	sa.task = "Fix teammate\nengine/model   editing";
+	sa.title = "Fix teammate engine/model";
+	sa.engine = "claude";
+	CardText c = card_text(sa, CardWho{ "", false, "Claude", "" });
+	CHECK(c.title == "Fix teammate engine/model editing");
+	CHECK(c.secondary == "general-purpose \xC2\xB7 background bot");
+	sa.kind = "subagent";
+	CHECK(card_text(sa, CardWho{}).secondary == "general-purpose \xC2\xB7 subagent");
+	// a bot: its name kept, with its engine and model
+	Node d = add("d9", "delegation", "revi", NodeState::Running);
+	d.title = "Review the CSV export";
+	d.task = "Review the CSV export change, with the tests";
+	d.model = "gemini-low";
+	c = card_text(d, CardWho{ "Revi", true, "Antigravity", "" });
+	CHECK(c.title == "Review the CSV export" && c.secondary == "Revi \xC2\xB7 Antigravity \xC2\xB7 gemini-low");
+	d.model.clear();
+	CHECK(card_text(d, CardWho{ "Revi", true, "Codex", "" }).secondary == "Revi \xC2\xB7 Codex");
+	// a bot run as a subagent: its description is the title
+	sa.teammate = "odin:revi";
+	CHECK(card_text(sa, CardWho{ "Revi", true, "Claude", "" }).secondary == "Revi \xC2\xB7 Claude");
+	// nothing said what it does: who it is as the title
+	Node bare = add("sa:10", "background", "general-purpose", NodeState::Running);
+	c = card_text(bare, CardWho{});
+	CHECK(c.title == "general-purpose" && c.secondary == "background bot");
+	// the session: its current name, its engine and model
+	Node r = *g.node("root");
+	r.title = "Session";
+	r.model = "opus";
+	c = card_text(r, CardWho{ "Maestro", true, "Claude", "Add CSV export" });
+	CHECK(c.title == "Add CSV export" && c.secondary == "Claude \xC2\xB7 opus");
+	CHECK(card_text(r, CardWho{}).title == "Session");
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_flow_tests";
 	std::error_code error;
@@ -1322,7 +1481,9 @@ int main() {
 	test_specs();
 	test_status();
 	test_graph();
+	test_strip_and_cards();
 	test_package();
+	test_friendly_report();
 	test_done_signals();
 	test_models();
 	test_prompt_routing();

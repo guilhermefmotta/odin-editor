@@ -543,7 +543,7 @@ void test_agents() {
 	const AgentCard* gp = card(l, ":toolu_c");
 	CHECK(gp && gp->agent.who == "general-purpose" && gp->shells.empty());
 	CHECK(l.jobs.size() == 1 && l.jobs[0].task_id == "shM");
-	CHECK(status_label(l) == "\xE2\x9A\x99 3 agents working \xC2\xB7 1 job");
+	CHECK(status_label(l) == "\xE2\x9A\x99 3 bots working \xC2\xB7 1 job");
 	CHECK(status_tooltip(l).find("Fixo \xC2\xB7 Fix the flaky upload test (waiting for you)") != std::string::npos);
 
 	// another session in front: its main agent is a card too, its shell nested under it
@@ -554,7 +554,7 @@ void test_agents() {
 	const AgentCard* main = card(l, ":main");
 	CHECK(l.agents.size() == 4 && main && main->agent.kind == BgItem::Kind::Session && main->shells.size() == 1 && l.jobs.empty());
 	CHECK(main && main->agent.last_line.find("README") != std::string::npos);
-	CHECK(status_label(l) == "\xE2\x9A\x99 4 agents working");
+	CHECK(status_label(l) == "\xE2\x9A\x99 4 bots working");
 
 	// the general-purpose one ends: done ✓ with its report's first lines, told once
 	g_now += 30;
@@ -571,7 +571,7 @@ void test_agents() {
 	CHECK(gp && current_line(gp->agent) == "The API has 12 endpoints.");
 	CHECK(!l.agents.empty() && l.agents.back().agent.id.ends_with(":toolu_c")); // the finished last
 	CHECK(l.working == 2 && l.finished == 1);
-	CHECK(status_label(l) == "\xE2\x9A\x99 2 agents working \xC2\xB7 1 job");
+	CHECK(status_label(l) == "\xE2\x9A\x99 2 bots working \xC2\xB7 1 job");
 
 	// a permission answered: Fixo works again (what it asked is no longer its line)
 	ses.asking.clear();

@@ -1,6 +1,6 @@
 // The editor's Claude Code plugin: hooks (Stop, SubagentStop, Notification)
 // that append one JSON line per call to <config>/claude-events.jsonl, which the
-// "Claude" panel shows. It is installed with Claude Code's own CLI, from a
+// sidebar's LIVE AGENTS panel shows (with the editor's own sessions, on every engine). It is installed with Claude Code's own CLI, from a
 // local marketplace the editor writes in <config>/claude-plugin/:
 //   claude plugin marketplace add <config>/claude-plugin
 //   claude plugin install odin@odin
@@ -14,6 +14,8 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace ed::panels {
 
@@ -24,8 +26,12 @@ inline constexpr const char* kPlugin = "odin";
 // the names before the rename (removed by an install, never installed again)
 inline constexpr const char* kLegacyMarketplace = "custom-editor";
 inline constexpr const char* kLegacyPlugin = "custom-editor-events";
-// raised whenever the plugin's files change: an installed older version is updated at startup
-inline constexpr const char* kPluginVersion = "2.0.0";
+// raised whenever the plugin's files change, the MCP server's tool list included (unit_mcp pins
+// the list): an installed older version is updated at startup (quietly, through the claude CLI)
+inline constexpr const char* kPluginVersion = "2.2.0";
+// the MCP server's tools as Claude Code names them through the plugin (mcp__plugin_odin_odin__*):
+// what --disallowedTools takes to hide them when a session gets the running editor's own server
+inline constexpr const char* kPluginToolsPrefix = "mcp__plugin_odin_odin";
 
 // a marketplace / plugin named `name` in the output of `claude plugin marketplace list` (a line
 // that starts with it, after its bullet; another name that merely contains it does not count)
@@ -46,6 +52,9 @@ std::string session_context();
 std::string session_start_script();
 // the plugin's .mcp.json: the editor's own program as the MCP server (`<exe> --mcp`)
 std::string mcp_json(const fs::path& exe);
+// a session's --mcp-config: `<exe> --mcp` as the server `name`, with `env` (NAME=value: the
+// editor's IPC endpoint, the session key) in the server's own environment
+std::string mcp_json(const fs::path& exe, std::string_view name, const std::vector<std::string>& env);
 
 struct IntegrationState {
 	bool installed = false;
@@ -74,6 +83,10 @@ bool uninstall_integration(std::string& log);
 bool integration_outdated(const IntegrationState& state);
 // installed by this version, but its MCP server runs another copy of the program (moved, a new download)
 bool integration_moved(const IntegrationState& state);
+// the installed plugin's MCP server is this program at this version: its tools are this editor's.
+// Otherwise (not installed, older, another copy) a session that wants the editor's tools gets them
+// with its own --mcp-config (and the plugin's, older, hidden with kPluginToolsPrefix)
+bool integration_serves(const IntegrationState& state, const fs::path& exe);
 
 // ---- the plugin on a remote host (docs/remote.md, phase 2) ----
 // Installed by the remote's own `claude` into the remote's ~/.claude (the local one is never
@@ -91,9 +104,10 @@ bool install_remote_integration(const std::string& target_key, const fs::path& h
 // the plugin of this version is on that host (its sessions then need no --mcp-config)
 bool remote_integration_current(const std::string& target_key);
 
-// one line in the log from the editor itself, for the sessions it runs (a turn ended: "Stop";
-// it waits for an answer: "Notification"): the panel works even when the plugin does not load
-void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message = {});
+// one line in the log from the editor itself, for the sessions it runs on any engine (a turn
+// ended: "Stop"; it waits for an answer: "Notification"; `engine`: its id, "" Claude Code): LIVE
+// AGENTS works even when the plugin does not load, and shows the other windows' sessions
+void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message = {}, const std::string& engine = {});
 
 // keeps the log small: when it is over `max_bytes`, its last half is kept
 void trim_events_log(size_t max_bytes = 2 * 1024 * 1024);

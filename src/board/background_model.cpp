@@ -261,7 +261,7 @@ Layout arrange(std::vector<BgItem> items) {
 
 std::string status_label(const Layout& l) {
 	std::string s;
-	if (l.working) s = std::format("\xE2\x9A\x99 {} agent{} working", l.working, l.working == 1 ? "" : "s");
+	if (l.working) s = std::format("\xE2\x9A\x99 {} bot{} working", l.working, l.working == 1 ? "" : "s");
 	if (l.paused) s += std::format("{}{} paused", s.empty() ? "\xE2\x8F\xB8 " : " \xC2\xB7 ", l.paused);
 	if (l.jobs_running) s += std::format("{}{} job{}", s.empty() ? "\xE2\x9A\x99 " : " \xC2\xB7 ", l.jobs_running, l.jobs_running == 1 ? "" : "s");
 	return s;

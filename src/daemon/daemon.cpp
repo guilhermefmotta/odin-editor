@@ -956,7 +956,7 @@ void Service::start(Pending p) {
 	if (agents.count(want)) run->agent = want;
 	else if (agents.count("maestro")) {
 		run->agent = "maestro";
-		run->note = std::format("teammate {} is off: Maestro ran it", want);
+		run->note = std::format("bot {} is off: Maestro ran it", want);
 	} else if (!agents.empty() || want != "maestro") run->note = "no team file: Claude ran it";
 	std::string prompt = routines::expand(r->prompt, p.vars);
 	if (run->draft)

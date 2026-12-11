@@ -33,7 +33,7 @@
 					<TextInput Name="rt.filter" Placeholder="a glob: feature/* (branch) · api-* (container) · src/**.go (file) · repository" Slot.Fill="1"/>
 				</HBox>
 				<HBox Spacing="8">
-					<Label Width="110" Slot.VAlign="Center">Teammate</Label>
+					<Label Width="110" Slot.VAlign="Center">Bot</Label>
 					<ComboBox Name="rt.teammate" Slot.Fill="1"/>
 					<ComboBox Name="rt.mode" Width="260"/>
 				</HBox>
@@ -72,6 +72,6 @@
 	<HBox Spacing="8">
 		<Label Name="rt.count" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 		<Spacer Slot.Fill="1"/>
-		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Routines run teammates by themselves: draft mode proposes (the result waits in Waiting for you), run mode works · Esc</Label>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Routines run bots by themselves: draft mode proposes (the result waits in Waiting for you), run mode works · Esc</Label>
 	</HBox>
 </VBox>

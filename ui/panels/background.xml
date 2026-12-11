@@ -7,8 +7,8 @@
 <VBox Spacing="8" Slot.Padding="14,6,14,10">
 	<HBox Spacing="8">
 		<Label Name="bg.count" Class="muted" FontSize="12" Slot.VAlign="Center" Slot.Fill="1"/>
-		<Button Name="bg.queue" Style="Flat" Class="pill" Tooltip="Each teammate's queue of tasks waiting for it: the Agents Board's Queue tab">Queue ›</Button>
-		<Button Name="bg.board" Style="Flat" Class="pill" Tooltip="Every agent's task, running and done: the Agents Board (Mod+Alt+B)">Agents Board ›</Button>
+		<Button Name="bg.queue" Style="Flat" Class="pill" Tooltip="Each bot's queue of tasks waiting for it: the Bots Board's Queue tab">Queue ›</Button>
+		<Button Name="bg.board" Style="Flat" Class="pill" Tooltip="Every bot's task, running and done: the Bots Board (Mod+Alt+B)">Bots Board ›</Button>
 	</HBox>
 	<VBox Name="bg.list" Slot.Fill="3" MinHeight="160"/>
 	<VBox Name="bg.outbox" Spacing="6" Slot.Fill="2" Visibility="Collapsed">

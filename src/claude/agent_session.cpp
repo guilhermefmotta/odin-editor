@@ -60,7 +60,11 @@ engine::StartParams AgentSession::params() const {
 	p.permission_mode = mode_;
 	p.agents_file = agents_file_;
 	p.agent = agent_;
+	p.native_agent = native_agent_;
 	p.extra_env = extra_env_;
+	p.system_prompt = system_prompt_;
+	p.mcp_config = mcp_config_;
+	p.disallowed_tools = disallowed_tools_;
 	return p;
 }
 
@@ -310,7 +314,19 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	in_turn_ = true;
 	stopped_by_user_ = false;
 	last_event_ = power::wall_now();
-	backend_->send(text, images);
+	// an engine that takes no system prompt of ours (an ACP agent): it goes before the first message, and
+	// so does the bot's definition carried to it (its persona, team/persona.hpp)
+	std::string first;
+	const bool fresh = session_id().empty();
+	if (!carried_.empty() && !carried_sent_ && fresh) {
+		carried_sent_ = true;
+		first += carried_ + "\n";
+	}
+	if (!system_prompt_.empty() && engine_id_ != "claude" && !prompt_sent_ && fresh) {
+		prompt_sent_ = true;
+		first += "<instructions>\n" + system_prompt_ + "\n</instructions>\n\n";
+	}
+	backend_->send(first.empty() ? text : first + text, images);
 	set_state(State::Working);
 	if (on_changed) on_changed();
 	return true;

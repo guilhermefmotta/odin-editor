@@ -879,7 +879,7 @@ std::string Activity::label(double at) const {
 	}
 	auto name_of = [](const SideTask& t) {
 		if (t.kind == SideTask::Kind::Bash) return std::format("command {}", short_line(t.description.empty() ? t.command : t.description, 50));
-		const std::string who = t.agent_type.empty() || t.agent_type == "general-purpose" ? std::string("agent") : t.agent_type;
+		const std::string who = t.agent_type.empty() || t.agent_type == "general-purpose" ? std::string("bot") : t.agent_type;
 		return t.description.empty() ? who : std::format("{} ({})", who, short_line(t.description, 50));
 	};
 	std::string out;
@@ -888,7 +888,7 @@ std::string Activity::label(double at) const {
 		if (latest->started > 0.0 && at - latest->started >= 1.0) out += " \xC2\xB7 " + elapsed(at - latest->started);
 	} else {
 		const size_t agents = running_agents();
-		out = agents == n ? std::format("Waiting: {} background agents", n) : std::format("Waiting: {} background tasks", n);
+		out = agents == n ? std::format("Waiting: {} background bots", n) : std::format("Waiting: {} background tasks", n);
 		out += " \xC2\xB7 " + name_of(*latest);
 	}
 	if (!latest->doing.empty()) out += " \xE2\x80\x94 " + latest->doing;
@@ -910,7 +910,7 @@ std::string Activity::state_summary() const {
 	if (phase_ == Phase::Permission) return "needs you";
 	const size_t agents = running_agents(), n = running();
 	auto side = [&] {
-		if (agents > 0) return std::format("{} agent{}", agents, agents == 1 ? "" : "s");
+		if (agents > 0) return std::format("{} bot{}", agents, agents == 1 ? "" : "s");
 		return std::format("{} task{}", n, n == 1 ? "" : "s");
 	};
 	if (phase_ != Phase::Idle) return n > 0 ? "working \xC2\xB7 " + side() : std::string("working");

@@ -20,6 +20,14 @@
 		<HBox Name="pal.status" Spacing="10" Slot.Padding="16,7">
 			<Label Name="pal.count" Class="t-cyan" FontSize="12" Slot.VAlign="Center">● 0 matches</Label>
 			<Label Name="pal.title" Class="muted" FontSize="12" Slot.VAlign="Center">Recent files priority</Label>
+			<!-- the search scope (the explorer's folder checkboxes): what quick open looks in; Clear searches everything again -->
+			<Border Name="pal.scope.box" Class="chip-amber" Padding="8,1" Slot.VAlign="Center" Visibility="Collapsed">
+				<HBox Spacing="6">
+					<Label Name="pal.scope" Class="t-amber" FontSize="11" Slot.VAlign="Center">Scope</Label>
+					<Label Class="t-amber" FontSize="11" Slot.VAlign="Center">·</Label>
+					<Button Name="pal.scope.clear" Style="Flat" OnClicked="explorer.scope.include_all" Tooltip="Search every folder (Include All)" Slot.VAlign="Center"><Label Class="t-amber" FontSize="11">Clear</Label></Button>
+				</HBox>
+			</Border>
 			<Spacer Slot.Fill="1"/>
 			<Border Class="chip" Padding="5,1" Slot.VAlign="Center"><Label FontSize="10">↑↓</Label></Border>
 			<Label Class="muted" FontSize="12" Slot.VAlign="Center">navigate</Label>

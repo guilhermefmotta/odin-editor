@@ -32,6 +32,7 @@
 #include "run/run_model.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
+#include "team/model_choices.hpp"
 #include "team/teammate.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/file_look.hpp"
@@ -2606,15 +2607,15 @@ void test_activity() {
 	// the Agent call's card follows the agent, not "the call returned", and the turn's end does not fail it
 	CHECK(card(c, "ag1") && card(c, "ag1")->state == ed::claude::Block::State::Running && card(c, "ag1")->result == "running in the background");
 	// the turn is over: which agent it waits on, and what that agent does now
-	CHECK(a.label(g_fake_now) == "Waiting for agent (Port the parser) \xE2\x80\x94 Editing");
-	CHECK(a.summary() == "1 agent running");
+	CHECK(a.label(g_fake_now) == "Waiting for bot (Port the parser) \xE2\x80\x94 Editing");
+	CHECK(a.summary() == "1 bot running");
 	CHECK(a.last_turn().starts_with("last turn 1m 01s") && a.last_turn().ends_with("$0.42"));
 	// a background command
 	c.activity().begin_turn();
 	c.apply_line(R"({"type":"assistant","message":{"id":"m3","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"make -j8","run_in_background":true}}]},"parent_tool_use_id":null})");
 	c.apply_line(R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"Command running in background with ID: bx9. Output is being written to: /tmp/bx9.output"}]},"parent_tool_use_id":null})");
 	CHECK(a.tasks().size() == 2 && a.tasks()[1].kind == SideTask::Kind::Bash && a.tasks()[1].task_id == "bx9");
-	CHECK(a.summary() == "working \xC2\xB7 1 agent");
+	CHECK(a.summary() == "working \xC2\xB7 1 bot");
 	// ends: the system notification for the agent, the <task-notification> text for the command
 	c.apply_line(R"({"type":"system","subtype":"task_notification","task_id":"a77","tool_use_id":"ag1","status":"completed","summary":"Parser ported","output_file":"/tmp/a77.output","usage":{"total_tokens":30000,"tool_uses":20,"duration_ms":200000}})");
 	CHECK(a.tasks()[0].state == SideTask::State::Done && a.tasks()[0].summary == "Parser ported" && a.running_agents() == 0);
@@ -3776,10 +3777,113 @@ void test_brand_env() {
 	CHECK(!ed::brand::is_env_entry("ODIN_IPCX=/a", "IPC") && !ed::brand::is_env_entry("IPC=/a", "IPC") && !ed::brand::is_env_entry("ODIN_EVENTS=/a", "IPC"));
 }
 
+// the teammate form's Model popup: the entries an engine offers, which one a saved model is, and the
+// engine / model surviving a save (the teammate's file) and the workflow form's list fields
+void test_model_choices() {
+	using namespace ed::team;
+	// Claude Code before its handshake listed them: Default (inherit) and its aliases with friendly names
+	const auto claude0 = model_entries("claude", {}, { "default", "opus", "sonnet", "haiku" });
+	CHECK(claude0.size() == 5 && claude0[0].value.empty() && claude0[0].label == "Default (inherit)");
+	CHECK(claude0[1].value == "fable" && claude0[1].label == "Fable 5.2" && claude0[2].label == "Opus 5.5" && claude0[3].label == "Sonnet 5.5" && claude0[4].label == "Haiku 5.5");
+	CHECK(model_entries("", {}).size() == 5); // the session's engine: Claude Code's
+	// as the CLI listed them: its "default" is the inherit entry, its labels win, duplicates dropped
+	const std::vector<EngineModel> listed = { { "default", "Default (recommended)", "claude-opus-5-5" }, { "opus", "Opus 5.5", "claude-opus-5-5" },
+		{ "fable", "Fable 5.2", "claude-fable-5-2" }, { "claude-opus-4-8", "Opus 4.8", "claude-opus-4-8" }, { "opus", "dup", "" } };
+	const auto claude = model_entries("claude", listed, { "default", "opus" });
+	CHECK(claude.size() == 4 && claude[1].value == "opus" && claude[3].value == "claude-opus-4-8" && claude[3].label == "Opus 4.8");
+	// a label without its version (a logged-out CLI): the version read from the resolved id
+	const auto bare = model_entries("claude", { { "opus", "Opus", "claude-opus-5-5" }, { "haiku", "Haiku", "claude-haiku-4-5-20251001" }, { "x", "Custom", "other-id" } });
+	CHECK(bare.size() == 4 && bare[1].label == "Opus 5.5" && bare[2].label == "Haiku 4.5" && bare[3].label == "Custom");
+	// the saved model preselected: by value, in any case, by label; unknown -> Other… (-1); "" -> Default
+	CHECK(model_index(claude, "") == 0 && model_index(claude, "opus") == 1 && model_index(claude, "OPUS") == 1 && model_index(claude, "Fable 5.2") == 2);
+	CHECK(model_index(claude, "default") == 0 && model_index(claude, "my-custom-model") == -1);
+	CHECK(model_display(claude, "opus") == "Opus 5.5" && model_display(claude, "") == "default model" && model_display(claude, "x-1") == "x-1");
+	// an ACP engine: its list read from the engine (names as it gives them), else its profile's models
+	const auto codex = model_entries("codex", { { "gpt-5-codex", "GPT-5 Codex", "" }, { "o4-mini", "", "" } });
+	CHECK(codex.size() == 3 && codex[1].label == "GPT-5 Codex" && codex[2].label == "o4-mini");
+	CHECK(model_entries("gemini", {}).size() == 1); // nothing known: Default and Other… only
+	const auto kiro = model_entries("kiro", {}, { "claude-sonnet-4" });
+	CHECK(kiro.size() == 2 && kiro[1].value == "claude-sonnet-4" && kiro[1].label == "claude-sonnet-4");
+	// the choice persisted: engine: / model: in the teammate's file, read back and preselected again
+	Teammate t;
+	t.id = "revi";
+	t.name = "Revi";
+	t.description = "Reviews diffs";
+	t.engine = "codex";
+	t.model = "gpt-5-codex";
+	const auto back = parse_markdown(to_markdown(t));
+	CHECK(back && back->engine == "codex" && back->model == "gpt-5-codex" && model_index(codex, back->model) == 1);
+	t.engine = "claude";
+	t.model = "my-custom-model"; // Other…: the id typed is kept as it is
+	const auto custom = parse_markdown(to_markdown(t));
+	CHECK(custom && custom->engine == "claude" && custom->model == "my-custom-model" && model_index(claude, custom->model) == -1);
+	// an agent of the user's: its own file never gets the editor's keys
+	CHECK(to_markdown(t, false).find("engine:") == std::string::npos);
+	// the workflow form's list fields
+	CHECK((split_list(" READY, APPROVED ,,\nDONE ") == std::vector<std::string>{ "READY", "APPROVED", "DONE" }));
+	CHECK((split_list("never force-push, ever\n\nsign commits", false) == std::vector<std::string>{ "never force-push, ever", "sign commits" }));
+	CHECK(join_list({ "a", "b" }) == "a, b" && join_list({ "x", "y" }, "\n") == "x\ny" && join_list({}).empty());
+}
+
+// a workflow stage's engine / model (the Workflow form): saved in the profile, read back, and what a
+// delegation for that stage runs on
+void test_stage_engine_model() {
+	using namespace ed::team;
+	WorkflowProfile p;
+	p.summary = "plan, then review";
+	WorkflowProfile::Stage plan;
+	plan.name = "plan";
+	plan.agents = { "planner" };
+	WorkflowProfile::Stage review;
+	review.name = "Review";
+	review.agents = { "revi", "testa" };
+	review.loop_with = "fixo";
+	review.max_rounds = 3;
+	review.engine = "codex";
+	review.model = "astra";
+	p.stages = { plan, review };
+	const auto back = parse_profile(profile_json(p));
+	CHECK(back && back->stages.size() == 2);
+	CHECK(back->stages[0].engine.empty() && back->stages[0].model.empty());
+	CHECK(back->stages[1].engine == "codex" && back->stages[1].model == "astra" && back->stages[1].max_rounds == 3);
+	CHECK(profile_json(*back).find("\"engine\":\"codex\"") != std::string::npos);
+	CHECK(profile_json(p).find("\"model\":\"\"") == std::string::npos); // unset: not written
+	// the override of a stage: named (any case), else the one stage with an override listing the agent
+	CHECK(stage_override(*back, "review", "x") && stage_override(*back, "REVIEW", "")->engine == "codex");
+	CHECK(!stage_override(*back, "plan", "planner") && !stage_override(*back, "deploy", "revi"));
+	CHECK(stage_override(*back, "", "revi") && stage_override(*back, "", "Testa")->model == "astra");
+	CHECK(!stage_override(*back, "", "planner"));
+	WorkflowProfile two = *back;
+	two.stages[0].agents.push_back("revi");
+	two.stages[0].engine = "gemini";
+	CHECK(!stage_override(two, "", "revi") && stage_override(two, "plan", "revi")->engine == "gemini"); // several: the stage must be named
+	// what the delegation runs on: given > stage > teammate > caller
+	const RunOn revi{ "", "opus" }; // Claude Code (the session's) with opus
+	const RunOn on_stage = delegate_run({}, stage_override(*back, "review", "revi"), revi, "claude");
+	CHECK(on_stage.engine == "codex" && on_stage.model == "astra");
+	const RunOn given = delegate_run({ "gemini", "" }, stage_override(*back, "review", "revi"), revi, "claude");
+	CHECK(given.engine == "gemini" && given.model == "astra");
+	const RunOn plain = delegate_run({}, std::nullopt, revi, "claude");
+	CHECK(plain.engine == "claude" && plain.model == "opus");
+	const RunOn engine_only = delegate_run({}, RunOn{ "codex", "" }, revi, "claude");
+	CHECK(engine_only.engine == "codex" && engine_only.model.empty()); // opus is no Codex model
+	const RunOn model_only = delegate_run({}, RunOn{ "", "sonnet" }, revi, "claude");
+	CHECK(model_only.engine == "claude" && model_only.model == "sonnet");
+	CHECK(delegate_run({}, std::nullopt, { "codex", "o4" }, "claude").model == "o4");
+	CHECK(delegate_run({}, std::nullopt, { "", "" }, "").engine == "claude");
+	// Maestro is told about the stages that run elsewhere (none: nothing)
+	const std::string note = stage_overrides_prompt(*back);
+	CHECK(note.find("stage \"Review\"") != std::string::npos && note.find("codex with model astra") != std::string::npos && note.find("plan") == std::string::npos);
+	CHECK(stage_overrides_prompt(p).find("delegate") != std::string::npos);
+	WorkflowProfile none;
+	CHECK(stage_overrides_prompt(none).empty());
+}
+
 int main() {
 	const ed::fs::path dir = temp_dir();
 	test_config_migration(dir);
 	test_brand_env();
+	test_stage_engine_model();
 	test_keys();
 	test_config(dir);
 	test_files(dir);
@@ -3830,6 +3934,7 @@ int main() {
 	test_claude_config();
 	test_changes_diagnosis();
 	test_workflow();
+	test_model_choices();
 	test_file_look();
 	test_place_scope();
 	test_tool_labels();

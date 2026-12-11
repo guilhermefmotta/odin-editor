@@ -209,6 +209,15 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	if (!record.mode.empty()) session_->set_permission_mode(record.mode);
 	// the team it can hand work to, and who it is (Maestro unless started as plain Claude)
 	session_->set_team(app_.team().agents_file(), record.agent);
+	// a bot's persona on this engine: one of the engine's own agents, else its definition carried
+	if (!record.agent.empty()) {
+		if (const team::Teammate* bot = app_.team().find(record.agent)) {
+			const team::PersonaPlan plan = app_.team().persona_plan(*bot, session_->engine_id());
+			if (plan.kind == team::PersonaPlan::Kind::Native) session_->set_persona(plan.native, {}, plan.label);
+			else if (plan.kind == team::PersonaPlan::Kind::Carried) session_->set_persona({}, plan.carried, plan.label);
+			else session_->set_persona({}, {}, plan.label);
+		}
+	}
 	build();
 	wire_engine(); // slash commands, MCP servers, sign-in (claude/agent_view_engine.cpp)
 
@@ -364,6 +373,14 @@ void AgentView::build() {
 		chat_->refresh();
 	};
 	chat_->on_open_image = [this](const BlockImageRef& image) { open_image(image); };
+	// a bot's report: a file's diff (the session's changes to it)
+	chat_->on_open_diff = [this](const std::string& encoded) {
+		fs::path p(flow::diff_link_path("odin-diff:" + encoded));
+		if (p.empty()) return;
+		if (p.is_relative()) p = session_->cwd() / p;
+		std::string message;
+		if (!app_.claude().show_session_diff(key_, p, {}, message) && !message.empty()) app_.status("{}", message);
+	};
 	chat_->on_open_path = [this](const std::string& path) {
 		fs::path p(path);
 		if (p.is_relative()) p = session_->cwd() / p;
@@ -2364,7 +2381,7 @@ void AgentView::rebuild_tasks() {
 	const double now = Activity::now();
 	for (const SideTask* t : order) {
 		const bool can_open = t->kind == SideTask::Kind::Agent || !t->output_file.empty();
-		const std::string tip = t->kind == SideTask::Kind::Agent ? "click: what this agent does (its conversation)"
+		const std::string tip = t->kind == SideTask::Kind::Agent ? "click: what this bot does (its conversation)"
 			: !t->output_file.empty() ? "click: open its output\n" + t->output_file
 			: t->command;
 		const std::string xml = std::format(
@@ -2550,7 +2567,7 @@ void AgentView::stop_task(const std::string& key) {
 	if (!t || t->state != SideTask::State::Running) return;
 	const std::string what = !t->description.empty() ? t->description : !t->command.empty() ? t->command : t->task_id;
 	if (t->kind == SideTask::Kind::Agent &&
-		!confirm(app_.window(), "Stop the agent", std::format("Stop \"{}\"? Its work so far stays; it does not finish.", shorten(what, 80))))
+		!confirm(app_.window(), "Stop the bot", std::format("Stop \"{}\"? Its work so far stays; it does not finish.", shorten(what, 80))))
 		return;
 	const std::string mark = t->tool_use_id.empty() ? t->task_id : t->tool_use_id;
 	stopping_[mark] = Activity::now();

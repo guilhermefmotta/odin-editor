@@ -38,6 +38,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
 	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
 	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp
+	${PROJECT_SOURCE_DIR}/src/team/model_choices.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
 target_include_directories(editor_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(editor_unit_tests PRIVATE FAKES_DIR="${PROJECT_SOURCE_DIR}/tests/fakes")
@@ -70,6 +71,47 @@ if(MSVC)
 endif()
 add_test(NAME unit_mcp COMMAND editor_mcp_tests)
 set_tests_properties(unit_mcp PROPERTIES TIMEOUT 60)
+# The search scope (workspace/search_scope: rules, matching, persistence, the scan that skips excluded
+# folders, the selection's targets) and the Odin Assistant's pure side (assistant/assistant_model)
+add_executable(editor_scope_tests
+	unit_scope.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/search_scope.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
+	${PROJECT_SOURCE_DIR}/src/assistant/assistant_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_scope_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_scope_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_scope_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_scope_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_scope COMMAND editor_scope_tests)
+# The Odin Assistant's team and workflow tools (assistant/team_tools): names, engines and models
+# resolved, each tool against a fake team in a temporary config folder, the workflow's ops, diffs, Undo
+add_executable(editor_assistant_team_tests
+	unit_assistant_team.cpp
+	${PROJECT_SOURCE_DIR}/src/assistant/team_tools.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/search_scope.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
+	${PROJECT_SOURCE_DIR}/src/team/workflow.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_assistant_team_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_assistant_team_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_assistant_team_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_assistant_team_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_assistant_team COMMAND editor_assistant_team_tests)
 # The Claude hub's pure side: MCP servers, skills, team packs, previews (src/hub/hub_model)
 add_executable(editor_hub_tests
 	unit_hub.cpp
@@ -182,6 +224,7 @@ add_executable(editor_engines_tests
 	unit_engines.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_picker.cpp
+	${PROJECT_SOURCE_DIR}/src/team/persona.cpp
 	${PROJECT_SOURCE_DIR}/src/claude/handoff.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
@@ -751,3 +794,22 @@ if(MSVC)
 endif()
 add_test(NAME unit_agentmsg COMMAND editor_agentmsg_tests)
 set_tests_properties(unit_agentmsg PROPERTIES TIMEOUT 240)
+
+# the sidebar's layout (Settings › Sidebar) and LIVE AGENTS' event log
+add_executable(editor_sidebar_tests
+	unit_sidebar.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/sidebar_layout.cpp
+	${PROJECT_SOURCE_DIR}/src/panels/panel_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_sidebar_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_sidebar_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_sidebar_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_sidebar_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_sidebar COMMAND editor_sidebar_tests)

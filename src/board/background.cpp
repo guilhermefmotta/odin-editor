@@ -28,6 +28,7 @@
 #include "team/team.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <format>
@@ -100,7 +101,7 @@ Background::Background(EditorApp& app) : Module(app) {}
 Background::~Background() { *alive_ = false; }
 
 void Background::init() {
-	app_.commands().add("background.show", "Background... (the agents working out of sight, and other jobs)", "Mod+Alt+G", [this] { open(); });
+	app_.commands().add("background.show", "Background... (the bots working out of sight, and other jobs)", "Mod+Alt+G", [this] { open(); });
 	std::string text;
 	if (files::read(prefs_path(), text)) {
 		if (const auto j = Json::parse(text)) jobs_open_ = (*j)["jobs_open"].as_bool();
@@ -380,7 +381,7 @@ bool Background::build() {
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
-	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Background agents", "grid", "bg.content");
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Background bots", "grid", "bg.content");
 	modal_->set_drawer(true);
 	modal_->set_size_policy("background", 0.36f, 1.0f);
 	root_ = Rwidget_create_from_xml_file(files::generic(app_.ui_dir() / "panels" / "background.xml").c_str());
@@ -406,7 +407,7 @@ bool Background::build() {
 	}
 	list_ = std::make_unique<RichList>();
 	list_->set_grouped(true);
-	list_->set_empty_text("No agent works in the background.");
+	list_->set_empty_text("No bot works in the background.");
 	if (const Rid box = find_widget(root_, "bg.list"); box != R_INVALID_ID) {
 		Rwidget_add_child(box, list_->widget());
 		Rslot_set_fill(list_->widget(), 1.0f);
@@ -625,6 +626,14 @@ void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCa
 	if (a.tokens > 0) meta = tokens_label(a.tokens) + " tok";
 	if (a.tool_uses > 0) meta += std::format("{}{} tool{}", meta.empty() ? "" : " \xC2\xB7 ", a.tool_uses, a.tool_uses == 1 ? "" : "s");
 	if (!card.shells.empty()) meta += std::format("{}\xE2\x8C\xA8 {}", meta.empty() ? "" : " \xC2\xB7 ", card.shells.size());
+	// a bot's report (flow_center's report_card_text): its chips, "2 files · 1 risk", on its second line
+	if (!board::active(a) && !a.report.empty()) {
+		const size_t nl = a.report.find('\n');
+		const std::string second = nl == std::string::npos ? std::string() : a.report.substr(nl + 1, a.report.find('\n', nl + 1) - nl - 1);
+		if (!second.empty() && std::isdigit(static_cast<unsigned char>(second[0])) &&
+			(second.find(" file") != std::string::npos || second.find(" risk") != std::string::npos || second.find(" question") != std::string::npos))
+			meta = second + (meta.empty() ? "" : " \xC2\xB7 " + meta);
+	}
 	if (!meta.empty()) r.line2.push_back(right(meta, RichList::Tone::Faint));
 	rows.push_back(std::move(r));
 	if (!open) return;
@@ -721,7 +730,7 @@ void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCa
 	if (!a.task_id.empty() || !a.tool_use_id.empty() || !a.agent_id.empty()) acts.push_back(button("copy", "Copy id", false, "Copy its task id"));
 	if (board::active(a) && a.kind != BgItem::Kind::Cloud) {
 		if (a.kind == BgItem::Kind::Pause) acts.push_back(button("stop", "Don't resume"));
-		else if (a.kind == BgItem::Kind::Agent) acts.push_back(button("stop", "Stop agent", false, "Claude Code's stop_task (asks first)"));
+		else if (a.kind == BgItem::Kind::Agent) acts.push_back(button("stop", "Stop bot", false, "Claude Code's stop_task (asks first)"));
 		else if (!a.session_key.empty()) acts.push_back(button("stop", "Interrupt", false, "Interrupt the session's turn"));
 	}
 	if (a.state == BgItem::State::Permission) acts.push_back(button("answer", "Answer\xE2\x80\xA6", true, "It waits for your permission: its card in the chat"));
@@ -739,7 +748,7 @@ void Background::fill() {
 		RichList::Row h;
 		h.key = "hdr:agents";
 		h.header = true;
-		RichList::Seg t = seg("AGENTS", RichList::Tone::Dim);
+		RichList::Seg t = seg("BOTS", RichList::Tone::Dim);
 		t.bold = true;
 		t.size = -1.0f;
 		h.line1.push_back(t);
@@ -797,7 +806,7 @@ void Background::fill() {
 		selected_ = l.agents.empty() ? std::string() : l.agents.front().agent.id;
 		if (!selected_.empty()) list_->select_key(selected_);
 	}
-	std::string count = l.working == 0 ? std::string("No agent works in the background.") : std::format("{} agent{} working", l.working, l.working == 1 ? "" : "s");
+	std::string count = l.working == 0 ? std::string("No bot works in the background.") : std::format("{} bot{} working", l.working, l.working == 1 ? "" : "s");
 	if (l.waiting) count += std::format(" \xC2\xB7 {} wait{} for you", l.waiting, l.waiting == 1 ? "s" : "");
 	if (l.paused) count += std::format(" \xC2\xB7 {} paused", l.paused);
 	if (l.finished) count += std::format(" \xC2\xB7 {} finished in the last {} min", l.finished, static_cast<int>(board::kKeepEnded / 60));

@@ -10,6 +10,7 @@
 #include "app/module.hpp"
 #include "core/raven.hpp"
 #include "workspace/file_index.hpp"
+#include "workspace/search_scope.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <array>
@@ -110,6 +111,20 @@ public:
 	bool in_place_scope(const IndexEntry& e) const { return place_in_scope(place_scope_key_, e.path); }
 	static bool place_in_scope(std::string_view key, std::string_view path) { return ed::place_in_scope(key, path); }
 
+	// The search scope (workspace/search_scope): the folders searched, chosen in the explorer
+	// (each folder's checkbox), kept per workspace. Out-of-scope folders are not even walked by
+	// the scan; a change re-reads only the folders that came back in (no full rescan).
+	const scope::SearchScope& search_scope() const { return scope_; }
+	void set_search_scope(scope::SearchScope next);
+	// an entry of the index quick open, search in files, mentions and the filter look in
+	bool in_search_scope(const IndexEntry& e) const { return e.root < 0 || !scope_.active() || scope_.in_scope(e.path); }
+	// the folders of the index (index paths; the Claude group's left out): what scope patterns match
+	std::vector<std::string> index_folders() const;
+	// the folders at the top of the tree (the roots' children; several roots: the roots)
+	std::vector<std::string> top_folders() const;
+	// told after the scope changed (headers, chips, the tree)
+	void on_scope_changed(std::function<void()> listener) { scope_listeners_.push_back(std::move(listener)); }
+
 	// after the workspace changed (another project, or a root added / removed);
 	// switched: another project (the tabs were replaced)
 	void on_changed(std::function<void(bool switched)> listener) { changed_listeners_.push_back(std::move(listener)); }
@@ -159,6 +174,13 @@ private:
 	std::string place_scope_key_;
 	uint64_t index_revision_ = 0;
 	std::array<bool, static_cast<size_t>(Scope::Count)> searched_{ true, false };
+	scope::SearchScope scope_;
+	std::string scope_key_; // the workspace key scope_ was loaded for
+	std::vector<std::function<void()>> scope_listeners_;
+	int scope_scans_ = 0; // folders that came back in, being read
+	void load_scope();
+	// the subtrees of `folders` (index paths, just back in scope) read and appended to the index
+	void scan_subtrees(std::vector<std::string> folders);
 	void rebuild_files(); // files() from entries() and the scopes searched
 	void append_files(size_t first); // files() of the entries from `first` on
 	void apply_index(std::vector<IndexEntry> entries, bool replace, bool partial);

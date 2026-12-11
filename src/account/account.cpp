@@ -3,6 +3,7 @@
 #include "account/cloud_config.hpp"
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
+#include "app/settings_modal.hpp"
 #include "core/brand.hpp"
 #include "core/crash.hpp"
 #include "core/files.hpp"
@@ -75,7 +76,7 @@ void Account::init() {
 	AEInstallEventHandler('GURL', 'GURL', NewAEEventHandlerUPP(&on_get_url), 0, false);
 #endif
 	CommandRegistry& c = app_.commands();
-	c.add("account.show", "Account: Sign In / Account Settings...", "", [this] { app_.layout().open_settings(11); });
+	c.add("account.show", "Account: Sign In / Account Settings...", "", [this] { app_.layout().open_settings(SettingsModal::kAccountSection); });
 	c.add("account.sign_out", "Account: Sign Out", "", [this] { sign_out(); });
 	c.add("account.refresh_license", "Account: Refresh License", "", [this] { refresh_license(); });
 
@@ -130,7 +131,7 @@ void Account::reload_license() {
 	// premium features just went off: said once (the editor itself goes on as before)
 	if ((last_entitlement_ == Entitlement::Active || last_entitlement_ == Entitlement::Grace) &&
 		(now == Entitlement::Expired || now == Entitlement::Blocked) && !license_.message.empty())
-		app_.toast().show(Toast::Kind::Error, license_.message, "Account", [this] { app_.layout().open_settings(11); }, 10.0);
+		app_.toast().show(Toast::Kind::Error, license_.message, "Account", [this] { app_.layout().open_settings(SettingsModal::kAccountSection); }, 10.0);
 	last_entitlement_ = now;
 }
 

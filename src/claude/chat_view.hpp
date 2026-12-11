@@ -79,6 +79,12 @@ public:
 	std::function<void(size_t block, std::vector<std::pair<std::string, std::string>> answers)> on_answer_questions;
 	// a file path in a tool card was clicked
 	std::function<void(const std::string& path)> on_open_path;
+	// a bot's report: a file's [diff](odin-diff:<path>) clicked (the path still %-encoded)
+	std::function<void(const std::string& path)> on_open_diff;
+	// a bot's report: its details opened (true) / folded (its "▸ details" link, Enter / Space, the menu)
+	std::function<void(size_t block, bool open)> on_details;
+	// opens / folds the details of a bot's report (Block::expanded)
+	void toggle_details(size_t block);
 	// a skill's card (Block::Kind::Skill): where it comes from (its badge: "user", "plugin x"...)
 	// and its one-line description; unset: the badge from its name and folder only
 	struct SkillCard {
@@ -296,6 +302,7 @@ private:
 	float tool_arg_room(const Block& block, float inner) const;
 	float line_height(Style style) const;
 	Rid font_of(Style style) const;
+	float text_height(Style style) const;
 	float size_of(Style style) const;
 	float content_height() const { return offsets_.empty() ? 0.0f : offsets_.back(); }
 	void clamp_scroll();

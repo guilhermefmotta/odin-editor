@@ -46,6 +46,12 @@ public:
 	void set_resume_id(std::string id) { resume_id_ = std::move(id); }
 	// NAME=value entries added to Claude's environment (the editor's MCP endpoint, this session's key)
 	void set_extra_env(std::vector<std::string> env) { extra_env_ = std::move(env); }
+	// added to the engine's system prompt (an engine without one: before the first message)
+	void set_system_prompt(std::string prompt) { system_prompt_ = std::move(prompt); }
+	// MCP servers of this session only ({"mcpServers": {...}})
+	void set_mcp_config(std::string config) { mcp_config_ = std::move(config); }
+	// tools this session must not have ("mcp__server": all of a server's)
+	void set_disallowed_tools(std::vector<std::string> tools) { disallowed_tools_ = std::move(tools); }
 
 	const std::string& model() const { return model_; }
 	const std::string& permission_mode() const { return mode_; }
@@ -58,6 +64,14 @@ public:
 		agent_ = std::move(agent);
 	}
 	const std::string& agent() const { return agent_; }
+	// its bot's persona on this engine (team/persona.hpp): one of the engine's own agents it runs as, or
+	// the bot's definition carried before its first prompt (a new session only); label: "persona: agy/revisor"
+	void set_persona(std::string native_agent, std::string carried, std::string label) {
+		native_agent_ = std::move(native_agent);
+		carried_ = std::move(carried);
+		persona_label_ = std::move(label);
+	}
+	const std::string& persona_label() const { return persona_label_; }
 
 	// starts the process (resuming the session when it has an id); true when it runs
 	bool start();
@@ -165,6 +179,11 @@ private:
 	std::vector<std::string> extra_env_;
 	fs::path cwd_;
 	std::string resume_id_, model_, mode_, agents_file_, agent_;
+	std::string native_agent_, carried_, persona_label_;
+	bool carried_sent_ = false;
+	std::string system_prompt_, mcp_config_;
+	std::vector<std::string> disallowed_tools_;
+	bool prompt_sent_ = false; // an engine without a system prompt got it with the first message
 	std::vector<ModelChoice> models_;
 	std::unique_ptr<engine::EngineSession> backend_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

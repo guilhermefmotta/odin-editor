@@ -31,6 +31,11 @@ constexpr std::string_view kCacheHeader = "custom-editor-index 1\n";
 
 size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::function<bool(std::string_view)>& skip,
 	const Emit& emit, double batch_seconds, size_t batch_entries) {
+	return scan(roots, max_entries, skip, {}, emit, batch_seconds, batch_entries);
+}
+
+size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::function<bool(std::string_view)>& skip,
+	const std::function<bool(std::string_view)>& skip_path, const Emit& emit, double batch_seconds, size_t batch_entries) {
 	using Clock = std::chrono::steady_clock;
 	struct Folder {
 		size_t root;          // index in roots
@@ -54,6 +59,8 @@ size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::f
 	std::deque<Folder> queue;
 	for (size_t i = 0; i < roots.size(); ++i) {
 		if (!roots[i].root_entry.empty()) push({ roots[i].root_entry, true, 0, roots[i].root });
+		// a root out of the search scope: its row, nothing inside
+		if (skip_path && skip_path(roots[i].root_entry.empty() ? std::string_view(roots[i].prefix).substr(0, roots[i].prefix.empty() ? 0 : roots[i].prefix.size() - 1) : std::string_view(roots[i].root_entry))) continue;
 		queue.push_back({ i, std::string(), roots[i].base_depth });
 	}
 	// level by level: every top-level entry before any deeper one
@@ -69,8 +76,9 @@ size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::f
 			const bool is_dir = entry.is_directory(error);
 			if (!is_dir && name == ".git") continue; // a worktree's pointer to its repository
 			std::string child = folder.relative.empty() ? name : folder.relative + "/" + name;
-			if (is_dir && !skip(name) && folder.depth < kMaxDepth) queue.push_back({ folder.root, child, folder.depth + 1 });
-			push({ r.prefix + child, is_dir, folder.depth, r.root });
+			std::string shown = r.prefix + child;
+			if (is_dir && !skip(name) && folder.depth < kMaxDepth && (!skip_path || !skip_path(shown))) queue.push_back({ folder.root, child, folder.depth + 1 });
+			push({ std::move(shown), is_dir, folder.depth, r.root });
 			if (stopped || total >= max_entries) break;
 		}
 	}

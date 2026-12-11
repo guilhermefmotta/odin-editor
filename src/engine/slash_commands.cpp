@@ -120,7 +120,7 @@ std::vector<Command> claude_builtin() {
 	std::vector<Command> out = editor_common(true);
 	out.push_back(ui("mcp", "connectors", "MCP servers: status, sign in, reconnect, enable / disable", "[reconnect|enable|disable <server>]"));
 	out.push_back(ui("permissions", "permissions", "Approval rules (what runs without asking)", "", { "allowed-tools" }));
-	out.push_back(ui("agents", "team", "The team: teammates and their agents"));
+	out.push_back(ui("agents", "team", "The team: bots and their agents"));
 	out.push_back(ui("plugin", "plugins", "Plugins, packs and templates", "", { "plugins" }));
 	out.push_back(ui("config", "settings", "Settings › AI (with key=value: Claude Code's own setting)", "[key=value]", { "settings" }));
 	out.push_back(ui("status", "status", "The session: model, context, cost, MCP servers"));

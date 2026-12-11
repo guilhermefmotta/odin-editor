@@ -166,6 +166,8 @@ std::optional<WorkflowProfile> profile_from(const Json& j) {
 		st.agents = strings(s["agents"]);
 		st.loop_with = s["loop_with"].as_string_or("");
 		st.max_rounds = s["max_rounds"].as_int(0);
+		st.engine = s["engine"].as_string_or("");
+		st.model = s["model"].as_string_or("");
 		p.stages.push_back(std::move(st));
 	}
 	const Json& v = j["status_vocab"];
@@ -289,6 +291,8 @@ std::string profile_json(const WorkflowProfile& p) {
 		Json st = Json::object({ { "name", s.name }, { "agents", string_array(s.agents) } });
 		if (!s.loop_with.empty()) st.set("loop_with", s.loop_with);
 		if (s.max_rounds > 0) st.set("max_rounds", s.max_rounds);
+		if (!s.engine.empty()) st.set("engine", s.engine);
+		if (!s.model.empty()) st.set("model", s.model);
 		stages.push(std::move(st));
 	}
 	Json artifacts = Json::array();
@@ -307,6 +311,28 @@ std::string profile_json(const WorkflowProfile& p) {
 						 { "human_contact", string_array(p.human_contact) }, { "artifacts", std::move(artifacts) },
 						 { "agents", std::move(agents) }, { "source", p.source }, { "hash", p.hash }, { "approved", p.approved } })
 		.dump();
+}
+
+std::vector<std::string> split_list(std::string_view text, bool commas) {
+	std::vector<std::string> out;
+	std::string item;
+	auto flush = [&] {
+		const size_t a = item.find_first_not_of(" \t\r"), b = item.find_last_not_of(" \t\r");
+		if (a != std::string::npos) out.push_back(item.substr(a, b - a + 1));
+		item.clear();
+	};
+	for (char c : text) {
+		if ((commas && c == ',') || c == '\n') flush();
+		else item += c;
+	}
+	flush();
+	return out;
+}
+
+std::string join_list(const std::vector<std::string>& items, std::string_view sep) {
+	std::string out;
+	for (const auto& i : items) out += (out.empty() ? "" : std::string(sep)) + i;
+	return out;
 }
 
 WorkflowProfile heuristic_profile(std::string_view setup_text) {
@@ -348,9 +374,59 @@ WorkflowProfile heuristic_profile(std::string_view setup_text) {
 	// "OK" / "PASS" / "FAIL" are too common to be a vocabulary on their own
 	std::erase_if(p.vocab.ok, [](const std::string& w) { return w == "OK" || w == "PASS"; });
 	std::erase_if(p.vocab.error, [](const std::string& w) { return w == "FAIL"; });
-	p.summary = p.has_orchestrator ? "Your CLAUDE.md runs its own orchestrator: the main session plans and delegates to your agents."
-								   : "No orchestrator of your own was found: Maestro orchestrates your agents.";
+	p.summary = p.has_orchestrator ? "Your CLAUDE.md runs its own orchestrator: the main session plans and delegates to your bots."
+								   : "No orchestrator of your own was found: Maestro orchestrates your bots.";
 	return p;
+}
+
+std::optional<RunOn> stage_override(const WorkflowProfile& p, std::string_view stage, std::string_view agent) {
+	auto overrides = [](const WorkflowProfile::Stage& s) { return !s.engine.empty() || !s.model.empty(); };
+	if (!stage.empty()) {
+		const std::string want = lower(trim(stage));
+		for (const auto& s : p.stages) {
+			if (lower(trim(s.name)) == want) return overrides(s) ? std::optional<RunOn>(RunOn{ s.engine, s.model }) : std::nullopt;
+		}
+		return std::nullopt;
+	}
+	const std::string who = lower(agent);
+	const WorkflowProfile::Stage* found = nullptr;
+	for (const auto& s : p.stages) {
+		if (!overrides(s)) continue;
+		const bool lists = std::any_of(s.agents.begin(), s.agents.end(), [&](const std::string& a) { return lower(a) == who; });
+		if (!lists) continue;
+		if (found) return std::nullopt; // several: the stage must be named
+		found = &s;
+	}
+	if (!found) return std::nullopt;
+	return RunOn{ found->engine, found->model };
+}
+
+RunOn delegate_run(const RunOn& given, const std::optional<RunOn>& stage, const RunOn& teammate, std::string_view caller_engine) {
+	RunOn r;
+	r.engine = given.engine;
+	if (r.engine.empty() && stage) r.engine = stage->engine;
+	if (r.engine.empty()) r.engine = teammate.engine;
+	if (r.engine.empty()) r.engine = caller_engine.empty() ? std::string("claude") : std::string(caller_engine);
+	r.model = given.model;
+	if (r.model.empty() && stage) r.model = stage->model;
+	// the teammate's model on its own engine (none named: Claude Code's)
+	const std::string own = teammate.engine.empty() ? std::string("claude") : teammate.engine;
+	if (r.model.empty() && r.engine == own) r.model = teammate.model;
+	return r;
+}
+
+std::string stage_overrides_prompt(const WorkflowProfile& p) {
+	std::string lines;
+	for (const auto& s : p.stages) {
+		if (s.engine.empty() && s.model.empty()) continue;
+		lines += std::format("- stage \"{}\"{}: on {}{}\n", s.name, s.agents.empty() ? std::string() : " (" + join_list(s.agents) + ")",
+			s.engine.empty() ? std::string("the agent's engine") : s.engine, s.model.empty() ? std::string() : " with model " + s.model);
+	}
+	if (lines.empty()) return {};
+	return "The user set where some stages of their workflow run (the editor's Workflow form). For the work of these stages "
+		   "use the editor's `delegate` tool with `stage` set to the stage's name (it applies that engine and model), not your "
+		   "native Agent tool:\n" +
+		lines;
 }
 
 bool adaptive_mode(std::string_view mode, const WorkflowProfile* profile) {
@@ -368,7 +444,7 @@ std::string adaptive_maestro_prompt(const Teammate& maestro, std::string_view ro
 		"Where the CLAUDE.md is silent, act as the main Claude Code session normally would.\n\n"
 		"The editor shows the user what you and the agents do. Its MCP tools (server \"odin\") are there when they "
 		"help and the CLAUDE.md does not say otherwise: editor_state, open_file, show_diff, mark_for_review, set_status, "
-		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, docker_containers, pipeline_status / job_log, mr_list / mr_detail / mr_threads (read-only), remember; delegate / run_flow to hand work to a teammate on another engine or model "
+		"add_place, run_targets / run_logs / run_start / run_stop / run_restart, docker_containers, pipeline_status / job_log, mr_list / mr_detail / mr_threads (read-only), remember; delegate / run_flow to hand work to a bot on another engine or model "
 		"(the roster below says which run where).\n"
 		"When you create or start working in a git worktree or another repository outside the session folder, call the "
 		"editor's add_place with its path (the editor shows it to the user).\n",
