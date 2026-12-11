@@ -143,6 +143,7 @@ void Team::reload() {
 				e.enabled = !v["enabled"].is_bool() || v["enabled"].as_bool();
 				e.engine = v["engine"].as_string();
 				e.model = v["model"].as_string();
+				e.persona = v["persona"].as_string();
 				looks_[id] = e;
 			}
 		}
@@ -161,6 +162,7 @@ void Team::reload() {
 			t.enabled = it->second.enabled;
 			if (!it->second.engine.empty()) t.engine = it->second.engine;
 			if (!it->second.model.empty()) t.model = it->second.model;
+			if (!it->second.persona.empty()) t.persona = it->second.persona;
 		} else if (!own_keys) {
 			const team::Look look = team::assign_look(t.id, taken);
 			t.mascot = look.mascot;
@@ -204,14 +206,30 @@ const team::Teammate& Team::who(std::string_view subagent_type) const {
 	return maestro();
 }
 
+bool Team::owns_file(const team::Teammate& t) const {
+	return team::editor_own(t) || (t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end());
+}
+
+// the model an agent's own file says (an override of Odin's aside)
+static std::string file_model(const team::Teammate& t) {
+	std::string text;
+	if (t.file.empty() || !files::read(t.file, text)) return {};
+	const auto parsed = team::parse_markdown(text);
+	return parsed ? parsed->model : std::string();
+}
+
 bool Team::save(const team::Teammate& in, std::string& error, bool write_definition) {
 	team::Teammate t = in;
-	if (!team::editor_own(t) && !(t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end())) {
-		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a plugin's)
-		const std::string kept_model = looks_.count(t.id) ? looks_[t.id].model : std::string(); // an override of the quick switch stays
-		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, t.engine, kept_model };
+	if (!owns_file(t)) {
+		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a
+		// plugin's). Its engine / model override stays as it is (set_engine_model changes it)
+		const auto before = looks_.find(t.id);
+		const std::string kept_engine = before != looks_.end() ? before->second.engine : std::string();
+		const std::string kept_model = before != looks_.end() ? before->second.model : std::string();
+		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, kept_engine, kept_model, t.persona };
 		save_looks();
 		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
+			t.model = file_model(t); // Odin's override never goes into the agent's own file
 			if (!files::write(t.file, team::to_markdown(t, false))) {
 				error = "cannot write " + files::generic(t.file);
 				return false;
@@ -247,30 +265,87 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 bool Team::set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error) {
 	const team::Teammate* found = find(id);
 	if (!found) {
-		error = "no teammate " + id;
+		error = "no bot " + id;
 		return false;
 	}
 	team::Teammate t = *found;
-	const bool own = team::editor_own(t) || (t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end());
-	if (own) {
-		t.engine = engine == "claude" ? std::string() : engine;
+	if (owns_file(t)) {
+		t.engine = engine; // "" the session's engine; "claude" pins Claude Code
 		t.model = model;
 		return save(t, error);
 	}
 	// the user's / a project's / a plugin's agent: Odin's override, never its file
 	auto it = looks_.find(t.id);
 	if (it == looks_.end()) it = looks_.emplace(t.id, LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled }).first;
-	it->second.engine = engine == "claude" ? std::string() : engine;
-	it->second.model = model;
+	it->second.engine = engine;
+	// the model its own file says already is no override
+	it->second.model = it->second.engine.empty() && model == file_model(t) ? std::string() : model;
 	save_looks();
 	reload();
 	return true;
+}
+
+bool Team::set_persona(const std::string& id, const std::string& persona, std::string& error) {
+	const team::Teammate* found = find(id);
+	if (!found) {
+		error = "no bot " + id;
+		return false;
+	}
+	team::Teammate t = *found;
+	if (owns_file(t)) {
+		t.persona = persona;
+		return save(t, error);
+	}
+	auto it = looks_.find(t.id);
+	if (it == looks_.end()) it = looks_.emplace(t.id, LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled }).first;
+	it->second.persona = persona;
+	save_looks();
+	reload();
+	return true;
+}
+
+std::vector<team::NativeAgent> Team::native_agents(const std::string& engine) const {
+	std::vector<fs::path> roots;
+	for (const WorkspaceRoot& root : app_.workspace().roots().list()) {
+		if (!files::is_remote(root.path)) roots.push_back(root.path);
+	}
+	return team::native_agents(engine, files::home(), roots);
+}
+
+team::PersonaPlan Team::persona_plan(const team::Teammate& t, const std::string& engine) const {
+	const std::string id = engine::Registry::get().engine(engine).id();
+	// an Odin bot's whole prompt (its tone, how it signs, its notes); an agent file's own body
+	const std::string prompt = team::editor_own(t) ? team::full_prompt(t, notes_file(t), notes(t)) : t.instructions;
+	bool published = false;
+	if (id == "kiro") {
+		std::error_code ec;
+		const char* kiro_home = std::getenv("KIRO_HOME");
+		const fs::path dir = kiro_home && *kiro_home ? fs::path(kiro_home) : files::home() / ".kiro";
+		published = fs::exists(dir / "agents" / ("odin-" + t.id + ".json"), ec);
+	}
+	return team::plan_persona(t, id, team::has_native_agents(id) ? native_agents(id) : std::vector<team::NativeAgent>{}, prompt, published);
+}
+
+team::PersonaPlan Team::persona_plan(const std::string& id, const std::string& engine) const {
+	if (const team::Teammate* t = find(id)) return persona_plan(*t, engine);
+	return {};
+}
+
+void Team::edit(const std::string& id) {
+	if (window_) window_->edit(id);
+}
+
+void Team::test(const std::string& command) {
+	if (window_) window_->test(command);
 }
 
 bool Team::overridden(const std::string& id) const {
 	const auto it = looks_.find(id);
 	return it != looks_.end() && (!it->second.engine.empty() || !it->second.model.empty());
 }
+
+fs::path Team::personal_file(const std::string& id) { return personal_dir() / (id + ".md"); }
+fs::path Team::looks_file() { return personal_dir() / "looks.json"; }
 
 bool Team::remove(const std::string& id, std::string& error) {
 	const team::Teammate* t = find(id);
@@ -280,7 +355,7 @@ bool Team::remove(const std::string& id, std::string& error) {
 		return false;
 	}
 	if (t->file.empty()) {
-		error = "a built-in teammate: disable it instead";
+		error = "a built-in bot: disable it instead";
 		return false;
 	}
 	std::error_code ec;
@@ -369,6 +444,7 @@ void Team::save_looks() const {
 		Json entry = Json::object({ { "mascot", e.mascot }, { "color", e.color }, { "emoji", e.emoji }, { "tone", e.tone }, { "enabled", e.enabled } });
 		if (!e.engine.empty()) entry.set("engine", Json(e.engine));
 		if (!e.model.empty()) entry.set("model", Json(e.model));
+		if (!e.persona.empty()) entry.set("persona", Json(e.persona));
 		agents.set(id, std::move(entry));
 	}
 	std::error_code ec;
@@ -465,7 +541,14 @@ namespace ed {
 
 // TEAM in the sidebar: a header, the mascots in a row (a click: the Team window), and while a
 // session works, one line per active teammate.
+// TEAM & AGENTS hidden by the user (Settings › Sidebar: its pane out of the layout): no work for it
+bool Team::strip_hidden() {
+	const Rid pane = app_.widget("sec.team");
+	return pane != R_INVALID_ID && Rwidget_get_visibility(pane) != R_VISIBLE;
+}
+
 void Team::refresh_strip() {
+	if (strip_hidden()) return; // hidden (Settings › Sidebar): built when it shows again
 	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) {
 		strip_ = app_.widget("team.strip");
 		if (strip_ == R_INVALID_ID) return;
@@ -484,15 +567,17 @@ void Team::refresh_strip() {
 	for (const auto& t : members_) enabled += t.enabled ? 1 : 0;
 	const std::string head = std::format(
 		R"x(<HBox Spacing="4">
-			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM &amp; AGENTS</Label></Button>
+			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM &amp; BOTS</Label></Button>
 			<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Class="muted" FontSize="10">{}</Label></Border>
-			<Button Style="Flat" OnClicked="board.show" Tooltip="Agents Board: what every agent does now, every task done (Mod+Alt+B)">▦</Button>
-			<Button Style="Flat" OnClicked="team.new" Tooltip="New Teammate...">+</Button>
+			<Button Style="Flat" OnClicked="board.show" Tooltip="Bots Board: what every bot does now, every task done (Mod+Alt+B)">▦</Button>
+			<Button Style="Flat" OnClicked="team.new" Tooltip="New Bot...">+</Button>
 		</HBox>)x",
 		enabled);
 	if (const Rid h = Rwidget_create_from_xml(head.c_str(), head.size()); h != R_INVALID_ID) Rwidget_add_child(strip_, h);
 	// one row per teammate, in a list that scrolls: mascot, name and role, what it does now
-	const std::string list = R"(<ScrollBox MaxHeight="230"><VBox Name="team.rows" Spacing="0"/></ScrollBox>)";
+	// it fills the section and scrolls inside it: a section shorter than its rows (a 1x screen at
+	// [ui] scale 1.15, a long team) keeps them in it instead of drawing them over the next section
+	const std::string list = R"(<ScrollBox Slot.Fill="1"><VBox Name="team.rows" Spacing="0"/></ScrollBox>)";
 	const Rid scroll = Rwidget_create_from_xml(list.c_str(), list.size());
 	const Rid rows = scroll != R_INVALID_ID ? Rwidget_find(scroll, "team.rows") : R_INVALID_ID;
 	if (scroll != R_INVALID_ID) Rwidget_add_child(strip_, scroll);
@@ -510,7 +595,7 @@ void Team::refresh_strip() {
 					<Label Name="state" Class="dim" FontSize="10" Wrap="false">{3}</Label>
 				</VBox>
 				<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{5}"><Label Class="t-cyan" FontSize="9">{4}</Label></Border>
-				<Border Name="qbox" Class="chip-amber" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue: Agents Board › Queue"><Label Name="q" Class="t-amber" FontSize="9"></Label></Border>
+				<Border Name="qbox" Class="chip-amber" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue: Bots Board › Queue"><Label Name="q" Class="t-amber" FontSize="9"></Label></Border>
 				<Label Name="word" Class="dim" FontSize="10" Slot.VAlign="Center">idle</Label>
 				<Label Name="dot" Class="t-emerald" FontSize="9" Slot.VAlign="Center" Visibility="Collapsed">●</Label>
 			</HBox></Button>)",
@@ -564,6 +649,7 @@ std::string Team::fit_strip_text(const std::string& text) {
 
 // the sidebar was resized: the rows' lines fitted again (cheap when the width did not change)
 void Team::refit_strip() {
+	if (strip_hidden()) return;
 	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) return;
 	float x = 0, y = 0, w = 0, h = 0;
 	Rwidget_get_rect(strip_, &x, &y, &w, &h);
@@ -576,6 +662,7 @@ void Team::refit_strip() {
 }
 
 void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
+	if (strip_hidden()) return; // hidden: no rows to update
 	refresh_strip();
 	(void)spin;
 	// each teammate's row says what it does now (its role when it does nothing)
@@ -644,6 +731,10 @@ bool Team::adaptive() const { return team::adaptive_mode(app_.config().team_orch
 std::vector<team::Teammate> Team::roster_for_agents(std::string_view prefix, std::string& maestro_extra) const {
 	std::vector<team::Teammate> roster = members_;
 	maestro_extra = maestro_roster(prefix);
+	// the stages the user set to run on another engine / model (the Workflow form): delegate with stage=<name>
+	if (profile_) {
+		if (const std::string stages = team::stage_overrides_prompt(*profile_); !stages.empty()) maestro_extra += "\n" + stages;
+	}
 	if (!adaptive()) return roster;
 	// the user's CLAUDE.md runs the show: Maestro is a thin layer (the roster for reference inside it)
 	for (team::Teammate& t : roster) {
@@ -674,6 +765,11 @@ bool Team::edit_workflow(const std::string& json, std::string& error) {
 	agents_dirty_ = true;
 	changed();
 	return true;
+}
+
+const team::WorkflowProfile* Team::read_workflow() {
+	if (!profile_) review_workflow(false);
+	return workflow();
 }
 
 // The setup is read (small files) where this is called; the review itself runs on a worker and
@@ -725,7 +821,8 @@ void Team::review_workflow(bool force) {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			if (reviewed_hash_ == setup.hash) reviewing_ = false;
-			if (!reviewed || (profile_ && profile_->hash != setup.hash)) {
+			// the user's own edits (the form, the assistant) made meanwhile stay
+			if (!reviewed || (profile_ && (profile_->hash != setup.hash || profile_->source == "edited"))) {
 				changed();
 				return;
 			}
@@ -740,7 +837,7 @@ void Team::review_workflow(bool force) {
 			changed();
 			if (first) {
 				std::string line = profile_->has_orchestrator ? "your CLAUDE.md runs its own orchestrator; Maestro follows it"
-															  : "no orchestrator of your own; Maestro orchestrates your agents";
+															  : "no orchestrator of your own; Maestro orchestrates your bots";
 				const team::Teammate& m = maestro();
 				// informative only (a later review after the setup changed updates the card silently)
 				app_.toast().show_as(texture(m.mascot, m.color), Toast::Kind::Info, std::format("{} Maestro learned your workflow: {}", m.emoji, line));

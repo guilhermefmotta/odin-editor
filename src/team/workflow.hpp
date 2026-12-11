@@ -37,6 +37,8 @@ struct WorkflowProfile {
 		std::vector<std::string> agents;
 		std::string loop_with;
 		int max_rounds = 0;
+		// an engine / model for this stage's work ("" each: the agent's own), e.g. review on Codex astra
+		std::string engine, model;
 	};
 	std::vector<Stage> stages;
 	StatusVocab vocab;
@@ -71,9 +73,28 @@ std::string review_instructions();
 // the `claude -p --output-format json` envelope tolerated), missing fields defaulted.
 std::optional<WorkflowProfile> parse_profile(std::string_view text);
 std::string profile_json(const WorkflowProfile& p);
+// the workflow form's list fields: items separated by commas (unless `commas` is false) or lines (trimmed, empty ones dropped),
+// and back ("a, b" / one per line with `sep` "\n")
+std::vector<std::string> split_list(std::string_view text, bool commas = true);
+std::string join_list(const std::vector<std::string>& items, std::string_view sep = ", ");
 // Without a model: an orchestrator is assumed when the CLAUDE.md speaks of orchestrating /
 // delegating to agents; the status words come from the "STATUS:" lines it shows.
 WorkflowProfile heuristic_profile(std::string_view setup_text);
+
+// Where a delegated agent runs: the engine and the model.
+struct RunOn {
+	std::string engine, model;
+};
+// The stage override that applies when `agent` is delegated to: the stage named `stage` (any case)
+// when it sets an engine or a model; with no stage named, the one stage with an override that lists
+// `agent` (none when no stage or several do).
+std::optional<RunOn> stage_override(const WorkflowProfile& p, std::string_view stage, std::string_view agent);
+// The delegation's engine and model: given ones win, then the stage's override, then the teammate's
+// own, then the caller's engine ("claude" without one). The teammate's model goes along only on
+// its own engine (an opus of Claude Code's is no Codex model).
+RunOn delegate_run(const RunOn& given, const std::optional<RunOn>& stage, const RunOn& teammate, std::string_view caller_engine);
+// Maestro's note of the stages that run elsewhere ("" when none does): delegate with stage=<name>.
+std::string stage_overrides_prompt(const WorkflowProfile& p);
 
 // "auto" (the profile decides), "claude-md" (always adapt), "maestro" (the editor's Maestro)
 bool adaptive_mode(std::string_view mode, const WorkflowProfile* profile);

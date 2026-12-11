@@ -6,6 +6,7 @@
 
 #include "app/editor_app.hpp"
 #include "app/shortcuts_page.hpp"
+#include "app/sidebar_page.hpp"
 #include "account/account.hpp"
 #include "hub/hub.hpp"
 #include "claude/claude_sessions.hpp"
@@ -80,7 +81,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Claude Code", "Panels", "Remote", "Privacy", "Account" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Claude Code", "Panels", "Sidebar", "Remote", "Privacy", "Account" };
 
 } // namespace
 
@@ -210,6 +211,7 @@ bool SettingsModal::build() {
 	}
 	shortcuts_ = std::make_unique<ShortcutsPage>(app_, root_);
 	shortcuts_->on_close_request = [this] { modal_->close(); };
+	sidebar_ = std::make_unique<SidebarPage>(app_, root_);
 	Rlist_view_set_selected(sections_, 0);
 	return true;
 }
@@ -305,6 +307,7 @@ void SettingsModal::open(int section) {
 	if (!build()) return;
 	theme_before_ = app_.config().theme;
 	fill();
+	if (sidebar_) sidebar_->fill();
 	if (section >= 0 && section < static_cast<int>(std::size(kSections))) {
 		Rlist_view_set_selected(sections_, section);
 		Rswitcher_set_index(pages_, section);
@@ -1037,6 +1040,7 @@ void SettingsModal::fill_ai() {
 		const engine::EngineProfile& p = profiles[i];
 		const char* tone = item.missing ? "muted" : !item.hint.empty() ? "t-amber" : item.ready ? "t-emerald" : "dim";
 		std::string kind = p.kind == engine::EngineKind::Claude ? "stream-json" : p.builtin ? "ACP" : "ACP \xC2\xB7 yours";
+		if (!p.legacy.empty()) kind += " \xC2\xB7 " + p.legacy;
 		std::string xml = "<Border Class=\"card\" Padding=\"10,6,8,6\"><VBox Spacing=\"3\"><HBox Spacing=\"8\"><Label Class=\"name\" Slot.VAlign=\"Center\">" +
 			esc(item.name) + "</Label><Label Class=\"dim\" FontSize=\"11\" Slot.VAlign=\"Center\">" + esc(kind) + "</Label>";
 		if (item.is_default) xml += "<Border Class=\"chip\" Padding=\"6,0\" Slot.VAlign=\"Center\"><Label FontSize=\"10\" Class=\"t-violet\">DEFAULT</Label></Border>";
