@@ -37,6 +37,7 @@
 #include "workspace/file_look.hpp"
 #include "workspace/workspace_roots.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
