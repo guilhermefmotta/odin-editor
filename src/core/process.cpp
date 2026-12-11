@@ -248,13 +248,21 @@ ProcessResult Process::run(const std::vector<std::string>& argv, const fs::path&
 
 namespace {
 
+// The last owner can let the process go from its own exit callback (on its reader thread): that
+// thread cannot be joined from itself, and has nothing left to do after the callback, so it is let go.
+void finish(std::thread& t) {
+	if (!t.joinable()) return;
+	if (t.get_id() == std::this_thread::get_id()) t.detach();
+	else t.join();
+}
+
 class Win32Process final : public Process {
 public:
 	~Win32Process() override {
 		terminate();
-		if (reader_.joinable()) reader_.join();
+		finish(reader_);
 		if (pipes_.in_write) CloseHandle(pipes_.in_write);
-		if (err_reader_.joinable()) err_reader_.join();
+		finish(err_reader_);
 		if (pipes_.out_read) CloseHandle(pipes_.out_read);
 		if (pipes_.err_read) CloseHandle(pipes_.err_read);
 		if (info_.hProcess) CloseHandle(info_.hProcess);
@@ -495,12 +503,20 @@ ProcessResult Process::run(const std::vector<std::string>& argv, const fs::path&
 
 namespace {
 
+// The last owner can let the process go from its own exit callback (on its reader thread): that
+// thread cannot be joined from itself, and has nothing left to do after the callback, so it is let go.
+void finish(std::thread& t) {
+	if (!t.joinable()) return;
+	if (t.get_id() == std::this_thread::get_id()) t.detach();
+	else t.join();
+}
+
 class PosixProcess final : public Process {
 public:
 	~PosixProcess() override {
 		terminate();
-		if (reader_.joinable()) reader_.join();
-		if (err_reader_.joinable()) err_reader_.join();
+		finish(reader_);
+		finish(err_reader_);
 		if (in_ >= 0) close(in_);
 	}
 	bool launch(const std::vector<std::string>& argv, const fs::path& cwd, const std::vector<std::string>& env,
