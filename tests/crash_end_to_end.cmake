@@ -26,6 +26,8 @@ foreach(how segv abort terminate)
 		list(APPEND expect "EXCEPTION_ACCESS_VIOLATION") # a structured exception there, not a signal
 	elseif(how STREQUAL "segv")
 		list(APPEND expect "SIGSEGV")
+	elseif(how STREQUAL "abort" AND CMAKE_HOST_WIN32)
+		list(APPEND expect "abort()") # the CRT's abort hook reports it, not a signal
 	elseif(how STREQUAL "abort")
 		list(APPEND expect "SIGABRT")
 	else()

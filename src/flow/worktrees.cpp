@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <format>
+#include <thread>
 
 namespace ed::flow {
 
@@ -133,7 +134,14 @@ bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 	const fs::path repo = top.exit_code == 0 ? fs::path(trimmed(top.out)) : cwd;
 	const ProcessResult rm = git(repo, { "worktree", "remove", "--force", files::generic(path) });
 	std::error_code ec;
-	if (rm.exit_code != 0 && fs::exists(path, ec)) fs::remove_all(path, ec);
+	// On Windows a folder stays locked for a moment after the agent that ran in it exits (its working
+	// directory), so git can leave it behind: retry a few times before giving up.
+	for (int attempt = 0; attempt < 20 && fs::exists(path, ec); ++attempt) {
+		if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		ec.clear();
+		fs::remove_all(path, ec);
+	}
+	(void)rm;
 	git(repo, { "worktree", "prune" });
 	return true;
 }
