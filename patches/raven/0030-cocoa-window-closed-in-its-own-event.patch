@@ -1,0 +1,43 @@
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -334,13 +334,15 @@
+     }
+ }
+ - (void)mouseMoved:(NSEvent*)event {
++    if (!ravenWindow) return;
+     NSPoint p = [self convertPoint:[event locationInWindow] fromView:nil]; float s = rvn_cocoa_scale(ravenWindow);
+     rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_MOUSE_MOVE; e.x = (int)lrint(p.x * s); e.y = (int)lrint(p.y * s); e.modifiers = rvn_cocoa_modifiers([event modifierFlags]); rvn_cocoa_emit(ravenWindow, &e);
++    if (!ravenWindow) return; /* the move closed this window */
+     [self rvnPen:event phase:[event type] == NSEventTypeLeftMouseDragged ? R_PEN_MOVE : R_PEN_HOVER];
+ }
+-- (void)mouseDragged:(NSEvent*)event { rvn_cocoa_resize_drag(ravenWindow); [self mouseMoved:event]; }
+-- (void)rightMouseDragged:(NSEvent*)event { rvn_cocoa_resize_drag(ravenWindow); [self mouseMoved:event]; }
+-- (void)otherMouseDragged:(NSEvent*)event { rvn_cocoa_resize_drag(ravenWindow); [self mouseMoved:event]; }
++- (void)mouseDragged:(NSEvent*)event { if (!ravenWindow) return; rvn_cocoa_resize_drag(ravenWindow); [self mouseMoved:event]; }
++- (void)rightMouseDragged:(NSEvent*)event { if (!ravenWindow) return; rvn_cocoa_resize_drag(ravenWindow); [self mouseMoved:event]; }
++- (void)otherMouseDragged:(NSEvent*)event { if (!ravenWindow) return; rvn_cocoa_resize_drag(ravenWindow); [self mouseMoved:event]; }
+ - (void)mouseEntered:(NSEvent*)event { (void)event; }
+ - (void)mouseExited:(NSEvent*)event {
+     (void)event; rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_MOUSE_LEAVE; rvn_cocoa_emit(ravenWindow, &e);
+@@ -978,11 +980,18 @@
+         [window->menu_bar release]; window->menu_bar = nil;
+     }
+     if (window->overlay_poll) { [window->overlay_poll invalidate]; window->overlay_poll = nil; }
+-    if (window->handle) { [window->handle setDelegate:nil]; [window->handle close]; [window->handle release]; }
+-    if (window->delegate) [window->delegate release];
++    /* An event handler of this very window may be the one closing it (a mouse move that ends a
++       popup): its view and window are still in AppKit's dispatch. They are autoreleased (the pump
++       drains its pool after the events) and forget the Raven window, so the rest of the handler
++       finds nothing to use instead of freed memory. */
++    if (window->view) ((RavenCocoaView*)window->view)->ravenWindow = NULL;
++    if (window->delegate) ((RavenCocoaDelegate*)window->delegate)->ravenWindow = NULL;
++    if (window->overlay && window->handle) ((RavenCocoaPanel*)window->handle)->ravenWindow = NULL;
++    if (window->handle) { [window->handle setDelegate:nil]; [window->handle close]; [window->handle autorelease]; }
++    if (window->delegate) [window->delegate autorelease];
+     if (window->view) {
+         if (window->is_child) [window->view removeFromSuperview];
+-        [window->view release];
++        [window->view autorelease];
+     }
+     rvn_free(window);
+ }
