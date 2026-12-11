@@ -65,6 +65,7 @@ private:
 	const void* ws_paths_data_ = nullptr;
 	size_t ws_paths_count_ = 0;
 	std::string ws_paths_prefix_;
+	std::string ws_paths_scope_; // the search scope the list was built with (workspace/search_scope)
 	// their files ('/' paths, folders end with '/'), scanned once per root on a worker
 	std::map<std::string, std::shared_ptr<const std::vector<std::string>>> extra_files_;
 	std::set<std::string> scanning_;

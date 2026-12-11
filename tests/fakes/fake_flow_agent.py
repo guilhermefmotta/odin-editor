@@ -13,6 +13,8 @@ Directives found in the prompt drive a turn:
   [status:<WORD>]         the report ends with "STATUS: <WORD>"
   [seq:<key>:<A>,<B>,..]  the n-th turn with this key ends with the n-th word (counter in $FAKE_FLOW_STATE)
   [nostatus]              no STATUS line (a reminder then gets "STATUS: READY")
+  [say:<text>]            what it says (the summary; a light contract's whole answer)
+  [risk:<text>]           a risk in the report
   [stop:<reason>]         ACP: the prompt answers with this stopReason (max_tokens, refusal...)
   [background]            Claude: a background task starts and ends after the turn's result
   [sleep:<s>]             waits before answering
@@ -83,8 +85,20 @@ def answer(prompt):
     m = re.search(r"\[stop:([a-z_]+)\]", prompt)
     if m:
         stop = m.group(1)
-    text = "## Summary\nDid the task in %s.\n## Files changed\n%s\n## Risks\nnone\n## Open questions\nnone\n" % (
-        os.path.basename(cwd), "\n".join(files) if files else "none")
+    m = re.search(r"\[say:([^\]]*)\]", prompt)
+    said = m.group(1) if m else "Did the task in %s." % os.path.basename(cwd)
+    m = re.search(r"\[risk:([^\]]*)\]", prompt)
+    risk = m.group(1) if m else "none"
+    if "Answer naturally" in prompt:
+        # the light contract (a question): a natural answer, the sections only when they apply
+        text = said + "\n"
+        if files:
+            text += "## Files changed\n%s\n" % "\n".join(files)
+        if risk != "none":
+            text += "## Risks\n%s\n" % risk
+    else:
+        text = "## Summary\n%s\n## Files changed\n%s\n## Risks\n%s\n## Open questions\nnone\n" % (
+            said, "\n".join(files) if files else "none", risk)
     if status:
         text += "STATUS: %s\n" % status
     return text, files, stop, "[background]" in prompt

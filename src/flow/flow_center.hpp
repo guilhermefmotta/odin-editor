@@ -15,6 +15,7 @@
 
 #include <Raven.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -65,6 +66,15 @@ public:
 	bool test_idle() { return auto_seen_busy_ && !busy_now(); }
 	// the engine's models (as its sessions listed them, cached in <config>/models.json; `refresh`: asked again)
 	std::vector<flow::ModelOption> models_of(const std::string& engine, bool refresh = false);
+	// how asking the engine for its models goes: `loading` while a probe runs, `error` when it could not
+	// (not installed, not logged in, it stopped or did not answer); both clear once it listed them
+	struct ModelsState {
+		bool loading = false;
+		std::string error;
+	};
+	ModelsState models_state(const std::string& engine) const;
+	// told (on the UI thread) when an engine's models or their state changed
+	void on_models(std::function<void(const std::string& engine)> fn) { models_listeners_.push_back(std::move(fn)); }
 
 private:
 	class AppHost;
@@ -73,6 +83,8 @@ private:
 
 	void graph_changed(const std::string& session);
 	void refresh_view();
+	// the team strip's bots (Maestro first), again when the team changes
+	void push_team();
 	void show_node(const std::string& id);
 	void node_action(const std::string& action);
 	bool node_waits_for_prompt(const flow::Node& n);
@@ -100,6 +112,7 @@ private:
 	std::unique_ptr<FlowGraphView> view_;
 	std::unique_ptr<claude::Conversation> detail_conv_;
 	std::unique_ptr<claude::ChatView> detail_;
+	std::set<std::string> detail_open_; // "<session>\n<node>": the report's details opened there
 	std::string shown_session_, shown_node_;
 	uint64_t shown_revision_ = UINT64_MAX;
 	uint32_t revision_ = 0;
@@ -127,6 +140,10 @@ private:
 	std::vector<std::shared_ptr<Waiter>> waiters_;
 	std::map<std::string, std::vector<flow::ModelOption>> models_;
 	bool models_loaded_ = false;
+	bool team_listening_ = false; // the team strip follows the team (listened to once)
+	std::map<std::string, ModelsState> models_states_;
+	std::vector<std::function<void(const std::string&)>> models_listeners_;
+	void models_changed(const std::string& engine);
 };
 
 } // namespace ed

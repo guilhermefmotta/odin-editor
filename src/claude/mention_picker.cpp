@@ -114,11 +114,13 @@ void MentionPicker::fill(const std::string& query) {
 	}
 	// the workspace's paths below the session's folder: built once per index (not per keystroke)
 	const auto& entries = ws.entries();
-	if (!ws_paths_ || ws_paths_data_ != entries.data() || ws_paths_count_ != entries.size() || ws_paths_prefix_ != prefix) {
+	const std::string scope_now = ws.search_scope().to_json();
+	if (!ws_paths_ || ws_paths_data_ != entries.data() || ws_paths_count_ != entries.size() || ws_paths_prefix_ != prefix || ws_paths_scope_ != scope_now) {
 		auto list = std::make_shared<std::vector<std::string>>();
 		list->reserve(entries.size());
 		for (const IndexEntry& e : entries) {
 			if (e.root < 0) continue; // the Claude group's projects: below, always
+			if (!ws.in_search_scope(e)) continue; // a folder out of the search scope (the explorer's checkboxes)
 			if (absolute) {
 				list->push_back(files::generic(ws.absolute(e.path)) + (e.is_dir ? "/" : ""));
 				continue;
@@ -132,6 +134,7 @@ void MentionPicker::fill(const std::string& query) {
 		ws_paths_data_ = entries.data();
 		ws_paths_count_ = entries.size();
 		ws_paths_prefix_ = prefix;
+		ws_paths_scope_ = scope_now;
 	}
 	std::vector<std::shared_ptr<const std::vector<std::string>>> sources = { ws_paths_ };
 	size_t count = ws_paths_->size();

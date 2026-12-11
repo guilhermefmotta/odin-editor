@@ -248,6 +248,8 @@ struct Handoff {
 	Vocabulary vocab;
 	bool user_vocab = false;                 // the words are the user's (their CLAUDE.md)
 	std::string rules, rules_source;         // the project's rules for a non-Claude engine (CLAUDE.md), where they come from
+	std::string report;                      // the report it asks for: "full", "light", "" auto (light_report)
+	bool worktree = false;                   // it works in a worktree of its own (code work: the full report)
 };
 
 // ---- the handoff package of a flow step (docs/flows.md, "How handoffs work") ----
@@ -256,8 +258,50 @@ std::string report_contract(const Vocabulary& vocab, bool user_vocab);
 // a report's sections ("## Summary", "## Files changed", "## Risks", "## Open questions") and STATUS
 struct ReportParts {
 	std::string summary, files, risks, questions, status;
+	bool structured = false; // it had at least one of the sections
 };
 ReportParts parse_report(std::string_view report);
+// the lighter contract of a conversational task: a natural answer, the sections only when they have
+// something to say, the STATUS line last (parsed the same way)
+std::string report_contract_light(const Vocabulary& vocab, bool user_vocab);
+// a task that only asks something ("que horas são?", "why does X fail?"): no code verb in it
+bool question_like(std::string_view task);
+// the light contract for this handoff: "light" / "full" as asked, else (auto) a question-like task
+// with no files and no worktree of its own
+bool light_report(const Handoff& handoff);
+// a section with nothing in it: "none", "None.", "n/a", "-", "nenhum"...
+bool empty_section(std::string_view text);
+// a report as the user reads it (the bot's bubble, its card, its node): the summary (or the whole
+// answer) as the message, the files changed, risks and questions only when they have something,
+// the STATUS apart (the header's badge), never in the body
+struct FriendlyReport {
+	std::string body;
+	std::vector<std::string> files;  // from "Files changed" (paths only)
+	std::string risks, questions;    // "" when none
+	std::string status;
+	bool structured = false;         // it had the contract's sections
+};
+FriendlyReport friendly_report(std::string_view report);
+// its Markdown: the body; the files (`real_files` when given: the session's own edits, else the
+// report's) as a compact list, each with a [diff](odin-diff:<path>) link when `diff_links`, shown
+// relative to `cwd`; risks / questions as short quoted notes
+std::string friendly_markdown(const FriendlyReport& report, const std::vector<std::string>& real_files = {}, std::string_view cwd = {},
+	bool diff_links = true);
+// "2 files · 1 risk · 1 question" ("" when it has none of them); `files`: how many changed
+std::string report_chips(const FriendlyReport& report, size_t files);
+// the report folded and open: `folded` the answer and, when there is more, a "[▸ details](odin-details:)"
+// link with the chips; `open` the same with "▾" and under it the files (diff links), risks, questions
+// and the raw report. `open` is "" when there is nothing more than the answer (a plain answer).
+struct ReportView {
+	std::string folded, open;
+};
+ReportView report_view(const FriendlyReport& report, std::string_view raw, const std::vector<std::string>& real_files = {}, std::string_view cwd = {},
+	bool diff_links = true);
+// the report as a few plain lines for a card (the Background drawer): the answer on the first line,
+// then the chips, files, risks, questions
+std::string report_card_text(const FriendlyReport& report, const std::vector<std::string>& real_files = {});
+// the path an odin-diff: link names ("" when it is none)
+std::string diff_link_path(std::string_view url);
 // one step's entry in the flow notebook (.odin/runs/<run>/notebook.md)
 std::string notebook_entry(std::string_view step, std::string_view who, int round, std::string_view report);
 // the notebook cut to `max_chars`: the newest entries whole, older ones reduced to their heading,
@@ -328,6 +372,46 @@ struct ModelOption {
 // whose value / label contains it as a word ("fable" -> "claude-fable-5-2"); "" with `error` (the
 // models there are) when none matches. An empty list (not known yet) takes `wanted` as is.
 std::string resolve_model(std::string_view wanted, const std::vector<ModelOption>& models, std::string& error);
+
+// ---------------------------------------------------------------------------
+//  The Flow tab's team strip and cards (what the view draws, decided here)
+// ---------------------------------------------------------------------------
+
+// a bot of the team, as the strip needs it
+struct TeamBot {
+	std::string id;
+	bool orchestrator = false; // Maestro
+	bool enabled = true;
+};
+// the bot whose node it is (its id in `bots`): its teammate by id, a plugin's "odin:revi" by its
+// name, a flow's node is Maestro's; "" none (a general-purpose subagent, an unknown type)
+std::string node_bot(const Node& node, const std::vector<TeamBot>& bots);
+
+// Absent: no node of it in the graph (dimmed); Present: it has one; Working: one of its nodes runs
+// or waits (the session's own root node does not count: it is "running" all the session long)
+enum class Presence : uint8_t { Absent, Present, Working };
+struct StripEntry {
+	size_t bot = 0;                 // index in the bots given
+	Presence presence = Presence::Absent;
+	std::vector<std::string> nodes; // its nodes' ids, in the graph's order
+};
+// the strip: Maestro first, then the enabled bots in the team's order, then a disabled one only
+// when it is in the graph
+std::vector<StripEntry> team_strip(const Graph& graph, const std::vector<TeamBot>& bots);
+
+// a card's two lines: the title (what it does: the task / description, the session's name) and the
+// small line under it (who: "general-purpose · background bot", "Revi · Antigravity · gemini-low",
+// the session's "Claude · opus")
+struct CardWho {
+	std::string name;          // the bot's display name ("Revi"), "" for a subagent type of no bot
+	bool bot = false;          // a bot of the team (not general-purpose / an unknown type)
+	std::string engine;        // the engine's display name ("Antigravity"), "" unknown
+	std::string session_title; // the session node: the session's current name
+};
+struct CardText {
+	std::string title, secondary;
+};
+CardText card_text(const Node& node, const CardWho& who);
 
 // "1m 05s"
 std::string elapsed_text(int64_t seconds);

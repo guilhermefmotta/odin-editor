@@ -145,8 +145,8 @@ Rid Board::w(const char* name) {
 
 void Board::init() {
 	auto& c = app_.commands();
-	c.add("board.show", "Agents Board... (what every agent does now, every task done)", "Mod+Alt+B", [this] { open(); });
-	c.add("board.export_csv", "Agents Board: Export History as CSV...", "", [this] {
+	c.add("board.show", "Bots Board... (what every bot does now, every task done)", "Mod+Alt+B", [this] { open(); });
+	c.add("board.export_csv", "Bots Board: Export History as CSV...", "", [this] {
 		open();
 		export_csv({});
 	});
@@ -203,7 +203,7 @@ bool Board::build() {
 	const Rid find = app_.widget("findwidget");
 	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 	if (overlay == R_INVALID_ID) return false;
-	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Agents Board", "grid", "board.content");
+	modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Bots Board", "grid", "board.content");
 	modal_->set_size_policy("board", 0.94f, 0.9f);
 	root_ = Rwidget_create_from_xml_file(files::generic(app_.ui_dir() / "panels" / "board.xml").c_str());
 	if (root_ == R_INVALID_ID) return false;
@@ -226,7 +226,7 @@ bool Board::build() {
 			Rslot_set_fill(list->widget(), 1.0f);
 		}
 	};
-	const char* const empties[] = { "No agent is working.", "Nothing waits for you.", "No task done in this range.", "Nothing failed or stopped." };
+	const char* const empties[] = { "No bot is working.", "Nothing waits for you.", "No task done in this range.", "Nothing failed or stopped." };
 	for (int i = 0; i < 4; ++i) {
 		const std::string box = std::format("board.col.{}", i);
 		make_list(columns_[i], box.c_str(), empties[i], true);
@@ -990,7 +990,7 @@ void Board::show_selected() {
 		set_text(w("board.d.kind"), "");
 		set_text(w("board.d.who"), "");
 		set_text(w("board.d.meta"), "");
-		md = history_.empty() ? "The board lists what your agents do now and every task they did, read from Claude Code's transcripts."
+		md = history_.empty() ? "The board lists what your bots do now and every task they did, read from Claude Code's transcripts."
 							  : "Pick a card on the left: what the task did, its files (with their review boxes and diffs) and its steps show here.";
 	}
 	const std::string host = l ? l->host : std::string();
@@ -1067,7 +1067,7 @@ void Board::fill_files() {
 				RichList::Seg flag = seg("\xE2\x9A\x91 review", RichList::Tone::Warning);
 				flag.chip = true;
 				flag.size = -1.0f;
-				flag.tip = "The agent asked you to review it";
+				flag.tip = "The bot asked you to review it";
 				r.line1.push_back(flag);
 			}
 			if (f.created) {
@@ -1344,7 +1344,7 @@ void Board::open_filter_menu(int which) {
 		std::map<std::string, size_t> counts;
 		for (const Task& t : history_) ++counts[who_of(t)];
 		for (const Live& l : live_) ++counts[l.who];
-		items.push_back(pick("All agents", [this] { agent_filter_.clear(); }));
+		items.push_back(pick("All bots", [this] { agent_filter_.clear(); }));
 		items.emplace_back("", nullptr);
 		for (const auto& [a, n] : ranked(counts)) items.push_back(pick(a, [this, a] { agent_filter_ = a; }));
 	} else if (which == 3) {
@@ -1369,8 +1369,8 @@ void Board::export_csv(const std::string& to) {
 		static const RFileFilter filter{ "CSV", "*.csv" };
 		RFileDialogDesc desc{};
 		desc.parent = app_.window();
-		desc.title = "Export Agents Board History";
-		desc.file_name = "agents-board.csv";
+		desc.title = "Export Bots Board History";
+		desc.file_name = "bots-board.csv";
 		desc.default_extension = "csv";
 		desc.filters = &filter;
 		desc.filter_count = 1;

@@ -29,7 +29,7 @@
 			<Label Name="board.stat.commits" Class="dim" FontSize="11">0 commits</Label>
 		</VBox></Border>
 		<Border Class="card" Padding="12,6" Slot.Fill="1"><VBox Spacing="2">
-			<Label Class="dim" FontSize="11">BY AGENT</Label>
+			<Label Class="dim" FontSize="11">BY BOT</Label>
 			<Label Name="board.stat.agents" Class="muted" FontSize="12" Wrap="true"/>
 		</VBox></Border>
 	</HBox>
@@ -39,17 +39,20 @@
 			<HBox Spacing="2">
 				<Button Name="board.view.board" Style="Flat" Class="seg active" Tooltip="Columns: running, waiting for you, done, failed / stopped">Board</Button>
 				<Button Name="board.view.timeline" Style="Flat" Class="seg" Tooltip="Every task, grouped by day">Timeline</Button>
-				<Button Name="board.view.flow" Style="Flat" Class="seg" Tooltip="A session's delegations, flow steps and agents as a graph (src/flow)">Flow</Button>
-				<Button Name="board.view.queue" Style="Flat" Class="seg" Tooltip="Each teammate's queue of tasks: reorder, pause, reassign (src/agentmsg)">Queue</Button>
+				<Button Name="board.view.flow" Style="Flat" Class="seg" Tooltip="A session's delegations, flow steps and bots as a graph (src/flow)">Flow</Button>
+				<Button Name="board.view.queue" Style="Flat" Class="seg" Tooltip="Each bot's queue of tasks: reorder, pause, reassign (src/agentmsg)">Queue</Button>
 			</HBox>
 		</Border>
-		<TextInput Name="board.search" Placeholder="Search tasks, files, commits…" Width="230" Slot.VAlign="Center"/>
-		<Button Name="board.f.range" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="When">Today ▾</Button>
-		<Button Name="board.f.project" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Project (the folder a session ran in)">All projects ▾</Button>
-		<Button Name="board.f.agent" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Agent / teammate">All agents ▾</Button>
-		<Button Name="board.f.engine" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Engine">All engines ▾</Button>
-		<Button Name="board.f.outcome" Style="Flat" Class="pill" Slot.VAlign="Center" Tooltip="Outcome">Any outcome ▾</Button>
-		<Spacer Slot.Fill="1"/>
+		<TextInput Name="board.search" Placeholder="Search tasks, files, commits…" Width="200" Slot.VAlign="Center"/>
+		<!-- the filters wrap to a second line in a narrow window (1280 at [ui] scale 1.15, 1.5): nothing
+		     runs out of the board, the search keeps its width -->
+		<WrapBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center">
+			<Button Name="board.f.range" Style="Flat" Class="pill" Tooltip="When">Today ▾</Button>
+			<Button Name="board.f.project" Style="Flat" Class="pill" Tooltip="Project (the folder a session ran in)">All projects ▾</Button>
+			<Button Name="board.f.agent" Style="Flat" Class="pill" Tooltip="Bot">All bots ▾</Button>
+			<Button Name="board.f.engine" Style="Flat" Class="pill" Tooltip="Engine">All engines ▾</Button>
+			<Button Name="board.f.outcome" Style="Flat" Class="pill" Tooltip="Outcome">Any outcome ▾</Button>
+		</WrapBox>
 		<Label Name="board.indexing" Class="dim" FontSize="11" Slot.VAlign="Center"/>
 		<Button Name="board.csv" Style="Flat" Slot.VAlign="Center" Tooltip="The tasks shown, as a CSV file">Export CSV…</Button>
 	</HBox>

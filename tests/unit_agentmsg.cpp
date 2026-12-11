@@ -324,7 +324,7 @@ void test_routing(const fs::path& dir) {
 	// retry (resume) puts it and its message back in line
 	CHECK(r.resume(sent->item, error) && r.message(sent->id)->state != MsgState::Failed);
 	// 5. errors that record nothing
-	CHECK(!r.send("s-maestro", "maestro", "nobody", "hi", {}, false, "/repo", "default", error) && contains(error, "No teammate \"nobody\"") && contains(error, "revi"));
+	CHECK(!r.send("s-maestro", "maestro", "nobody", "hi", {}, false, "/repo", "default", error) && contains(error, "No bot \"nobody\"") && contains(error, "revi"));
 	CHECK(!r.send("s-maestro", "maestro", "maestro", "hi", {}, false, "/repo", "default", error) && contains(error, "yourself"));
 	CHECK(!r.send("s-maestro", "maestro", "revi", "", {}, false, "/repo", "default", error));
 	// the messages are kept: another router reads them back (a held one comes back queued)

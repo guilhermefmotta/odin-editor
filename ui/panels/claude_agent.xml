@@ -24,7 +24,7 @@
 		<!-- the session's browser tab (src/browser): a click shows it -->
 		<Button Name="agent.browser.chip" Class="pill" Visibility="Collapsed" Tooltip="This session's browser: its picks, console errors and browser tools go to this session">🌐 browser</Button>
 		<!-- the session delegated to teammates or ran a flow (src/flow): its graph in the Agents Board -->
-		<Button Name="agent.flow" Class="pill" Visibility="Collapsed" Tooltip="Open flow: this session's delegations, flow steps and agents as a graph">⇶ flow</Button>
+		<Button Name="agent.flow" Class="pill" Visibility="Collapsed" Tooltip="Open flow: this session's delegations, flow steps and bots as a graph">⇶ flow</Button>
 		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
 		</Border>
@@ -82,8 +82,8 @@
 						<Button Name="agent.activity.plan" Style="Flat" Visibility="Collapsed" Tooltip="Claude's plan for this task: its steps, done and to do (click: show / hide)">
 							<Label Name="agent.activity.plan.label" FontSize="11" Class="t-cyan">plan</Label>
 						</Button>
-						<Button Name="agent.activity.tasks" Style="Flat" Visibility="Collapsed" Tooltip="The agents and background commands this session started (click: show / hide)">
-							<Label Name="agent.activity.tasks.label" FontSize="11" Class="t-violet">agents</Label>
+						<Button Name="agent.activity.tasks" Style="Flat" Visibility="Collapsed" Tooltip="The bots and background commands this session started (click: show / hide)">
+							<Label Name="agent.activity.tasks.label" FontSize="11" Class="t-violet">bots</Label>
 						</Button>
 					</HBox>
 				</VBox>

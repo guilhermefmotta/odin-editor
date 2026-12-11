@@ -92,6 +92,10 @@ struct Block {
 	// a teammate's report (Text): the subagent_type of the agent that wrote it ("" the session's
 	// own speaker) and the task it was given; tool_id "report-<tool_use_id>"; state Failed: it failed
 	std::string agent, agent_task;
+	// a bot's report shown friendly (flow/flow_center): `text` its answer folded ("▸ details" and the
+	// chips), `expanded` the same with its details open (files, risks, questions, the raw report),
+	// shown while `collapsed` is false; `raw_report` the report as it came (its STATUS, "Copy Raw Report")
+	std::string expanded, raw_report;
 	// a skill (Kind::Skill): the folder Claude Code loaded it from ("Base directory for this
 	// skill: ..."; empty when it did not say), its arguments, the tools it allows (when the line
 	// said), and whether the user typed it (/name) rather than Claude calling the Skill tool

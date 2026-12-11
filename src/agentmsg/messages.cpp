@@ -274,15 +274,15 @@ Router::Origin Router::origin_of(const std::string& session) {
 
 std::string Router::check(const std::string& from, const std::string& to, const Origin& o, bool& ask) {
 	ask = false;
-	if (to.empty()) return "No teammate given (`to`).";
+	if (to.empty()) return "No bot given (`to`).";
 	if (from == to) return "That is you: a message to yourself goes nowhere.";
 	if (!host_.known(to)) {
 		const std::string list = host_.roster();
-		return std::format("No teammate \"{}\".{}", to, list.empty() ? "" : " Teammates: " + list);
+		return std::format("No bot \"{}\".{}", to, list.empty() ? "" : " Bots: " + list);
 	}
 	const int depth = o.thread.empty() ? 0 : o.depth + 1;
 	if (depth > limits_.max_depth)
-		return std::format("Too deep: this would be hop {} of a chain of agents messaging agents (at most {}). Finish your part and report "
+		return std::format("Too deep: this would be hop {} of a chain of bots messaging bots (at most {}). Finish your part and report "
 						   "instead of handing it on.",
 			depth, limits_.max_depth);
 	const int64_t now = host_.now();
@@ -554,7 +554,7 @@ std::string Router::queue_task(const std::string& from_session, const std::strin
 		}
 		sent_times_[from].push_back(host_.now());
 	} else if (!host_.known(to)) {
-		error = std::format("No teammate \"{}\".", to);
+		error = std::format("No bot \"{}\".", to);
 		return {};
 	}
 	QueueItem item;
@@ -652,7 +652,7 @@ bool Router::cancel(const std::string& id, std::string& error) {
 
 bool Router::reassign(const std::string& id, const std::string& to, std::string& error) {
 	if (!host_.known(to)) {
-		error = std::format("No teammate \"{}\".", to);
+		error = std::format("No bot \"{}\".", to);
 		return false;
 	}
 	if (!store_.reassign(id, to, error)) return false;
