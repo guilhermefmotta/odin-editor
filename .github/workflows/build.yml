@@ -44,12 +44,15 @@ jobs:
           JOBS: "4"
         run: scripts/package_remote_server.sh linux-x86_64 linux-arm64 --out dist/remote
 
-      - name: Check
+      - name: Strip and check
         run: |
+          STRIP=$(command -v llvm-strip || ls /usr/bin/llvm-strip-* | sort -V | tail -1)
+          "$STRIP" dist/remote/*/odin-server
           file dist/remote/*/odin-server
           dist/remote/linux-x86_64/odin-server --version
-          sudo apt-get update -q >/dev/null && sudo apt-get install -y --no-install-recommends qemu-user-static >/dev/null
-          qemu-aarch64-static dist/remote/linux-arm64/odin-server --version
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y --no-install-recommends qemu-user-static libc6-arm64-cross >/dev/null
+          qemu-aarch64-static -L /usr/aarch64-linux-gnu dist/remote/linux-arm64/odin-server --version
 
       - uses: actions/upload-artifact@v4
         with:
