@@ -3,6 +3,7 @@
 #include "app/editor_app.hpp"
 #include "app/session.hpp"
 #include "claude/session_workspace.hpp"
+#include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
@@ -798,6 +799,7 @@ void Workspace::ask_path(Ask kind, const std::string& prompt, std::function<void
 	desc.directory = folder.empty() ? nullptr : folder.c_str();
 	static const RFileFilter filter{ "Workspace", "*.ced-workspace" };
 	const char* chosen = nullptr;
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	switch (kind) {
 	case Ask::Folder: chosen = Rfile_dialog_select_folder(&desc); break;
 	case Ask::OpenFile:

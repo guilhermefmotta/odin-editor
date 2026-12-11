@@ -229,12 +229,48 @@ bool send_report(const fs::path& report, std::string& error) {
 	return true;
 }
 
+bool send_hang(const fs::path& report) {
+	if (!g_active.load()) return false;
+	const std::string text = scrub::all(crash::read_report(report));
+	if (text.empty()) return false;
+	// the first frame of the editor's own code with a symbol names the issue (the waits under it are
+	// the system's): "#3 0x... odin-editor + 0x1234 ed::Team::save() + 52"
+	std::string where;
+	const size_t stack = text.find("UI thread stack");
+	size_t at = stack == std::string::npos ? std::string::npos : text.find('\n', stack);
+	while (at != std::string::npos && where.empty()) {
+		const size_t nl = text.find('\n', at + 1);
+		const std::string line = text.substr(at + 1, nl == std::string::npos ? std::string::npos : nl - at - 1);
+		at = nl;
+		if (line.empty() || line[0] == '-') continue;
+		if (line[0] != '#') break;
+		const size_t module = line.find("odin-editor");
+		const size_t offset = module == std::string::npos ? std::string::npos : line.find(" + 0x", module);
+		if (offset == std::string::npos) continue;
+		const size_t space = line.find(' ', offset + 5);
+		if (space != std::string::npos && space + 1 < line.size()) where = line.substr(space + 1);
+	}
+	std::lock_guard lock(g_mutex);
+	if (!g_active.load()) return false;
+	sentry_value_t event = sentry_value_new_message_event(SENTRY_LEVEL_ERROR, "hang",
+		("Odin not responding" + (where.empty() ? std::string() : ": " + where.substr(0, 160))).c_str());
+	sentry_value_t tags = sentry_value_new_object();
+	sentry_value_set_by_key(tags, "source", sentry_value_new_string("hang-watchdog"));
+	sentry_value_set_by_key(event, "tags", tags);
+	sentry_scope_t* scope = sentry_local_scope_new();
+	sentry_scope_attach_bytes(scope, text.data(), text.size(), report.filename().string().c_str());
+	sentry_scope_capture_event(scope, event, nullptr);
+	sentry_flush(5000);
+	return true;
+}
+
 #else // no Sentry in this build: nothing is ever sent
 
 bool available() { return false; }
 const char* backend() { return "none"; }
 bool start(const char*) { return false; }
 bool active() { return false; }
+bool send_hang(const std::filesystem::path&) { return false; }
 void stop() {}
 void consent_changed(bool) {}
 bool send_report(const std::filesystem::path&, std::string& error) {

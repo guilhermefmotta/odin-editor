@@ -610,6 +610,7 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		desc.title = "Code font";
 		desc.filters = &filter;
 		desc.filter_count = 1;
+		const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 		if (const char* chosen = Rfile_dialog_open(&desc)) {
 			Rtext_input_set_text(find("set.font"), chosen);
 			set_font(chosen);

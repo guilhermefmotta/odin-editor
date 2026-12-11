@@ -1,5 +1,6 @@
 #include "editor/document_manager.hpp"
 #include "workspace/file_kind_ui.hpp"
+#include "core/crash.hpp"
 #include "core/signals.hpp"
 #include "claude/image_preview.hpp"
 
@@ -337,6 +338,7 @@ bool DocumentManager::save(Document* doc, bool ask) {
 		desc.directory = folder.empty() ? nullptr : folder.c_str();
 		desc.filters = kFilters;
 		desc.filter_count = 2;
+		const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 		const char* chosen = Rfile_dialog_save(&desc);
 		if (!chosen) return false;
 		target = chosen;
@@ -427,6 +429,7 @@ bool DocumentManager::save_all() {
 bool DocumentManager::confirm_close(Document& doc) {
 	if (!doc.modified()) return true;
 	const std::string text = "Save the changes to " + doc.name() + "?";
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	const RMessageResult result = Rmessage_box(app_.window(), "Unsaved changes", text.c_str(), R_MESSAGE_YES_NO_CANCEL);
 	if (result == R_MESSAGE_RESULT_YES) return save(&doc, false);
 	return result == R_MESSAGE_RESULT_NO;
@@ -721,6 +724,7 @@ void DocumentManager::open_dialog() {
 	desc.filters = kFilters;
 	desc.filter_count = 2;
 	desc.flags = R_FILE_DIALOG_MULTIPLE;
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	if (!Rfile_dialog_open(&desc)) return;
 	std::vector<std::string> chosen;
 	for (int i = 0; i < Rfile_dialog_get_result_count(); ++i) chosen.emplace_back(Rfile_dialog_get_result(i));
@@ -764,6 +768,7 @@ void DocumentManager::init() {
 	c.add("file.reload", "Reload File From Disk", "", [this] {
 		Document* doc = current();
 		if (!doc || doc->untitled()) return;
+		const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 		if (doc->modified() && Rmessage_box(app_.window(), "Reload", "Discard the changes and read the file again?", R_MESSAGE_OK_CANCEL) != R_MESSAGE_RESULT_OK) return;
 		reload_from_disk(*doc);
 	});
@@ -1000,6 +1005,7 @@ bool DocumentManager::save_remote(Document* doc, const fs::path& target) {
 				return;
 			}
 			if (result.error->code == "CONFLICT" && doc) {
+				const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 				const RMessageResult choice = Rmessage_box(app_.window(), "File changed on the remote",
 					(save->name + " changed on the remote since it was opened here.\n\nYes: overwrite it with your version\nNo: reload the remote version (your edits are dropped)\nCancel: keep editing").c_str(),
 					R_MESSAGE_YES_NO_CANCEL);

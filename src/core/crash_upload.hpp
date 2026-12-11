@@ -26,6 +26,8 @@ void stop();
 // sends one local crash report (crash::read_report text attached) — the user asked for it, so
 // with or without the automatic consent; false (and why) when it cannot
 bool send_report(const std::filesystem::path& report, std::string& error);
+// a hang report (crash::watch_ui): sent only with the automatic consent (Sentry running)
+bool send_hang(const std::filesystem::path& report);
 // the consent changed in Settings: starts or stops Sentry for this process
 void consent_changed(bool on);
 

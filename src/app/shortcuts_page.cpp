@@ -1,6 +1,7 @@
 #include "app/shortcuts_page.hpp"
 
 #include "app/editor_app.hpp"
+#include "core/crash.hpp"
 #include "core/command_registry.hpp"
 #include "core/files.hpp"
 #include "core/keybindings.hpp"
@@ -426,6 +427,7 @@ void ShortcutsPage::clicked(Button button) {
 		desc.title = "Import Keyboard Shortcuts";
 		desc.filters = &filter;
 		desc.filter_count = 1;
+		const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 		const char* chosen = Rfile_dialog_open(&desc);
 		if (!chosen) break;
 		std::string text;
@@ -452,6 +454,7 @@ void ShortcutsPage::clicked(Button button) {
 		desc.default_extension = "json";
 		desc.filters = &filter;
 		desc.filter_count = 1;
+		const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 		const char* chosen = Rfile_dialog_save(&desc);
 		if (!chosen) break;
 		if (files::write(chosen, keybindings::serialize(registry.overrides()))) app_.status("Exported to {}", chosen);

@@ -23,6 +23,7 @@
 #include "app/clone_sheet.hpp"
 #include "app/crash_sheet.hpp"
 #include "core/crash.hpp"
+#include "core/crash_upload.hpp"
 #include "core/log.hpp"
 
 #include "app/layout.hpp"
@@ -642,6 +643,10 @@ int EditorApp::run(int argc, char** argv) {
 		Rvulkan_get_device_name(gpu, sizeof(gpu));
 		crash::set_gpu(gpu);
 	}
+	// stuck for 10 s (a call that blocks the UI thread): its stack goes to a hang report, and to
+	// Sentry when the user agreed to send crash reports
+	hang_beat_.start(2.0, true, [] { crash::ui_beat(); });
+	crash::watch_ui(10.0, [](const fs::path& report) { crash_upload::send_hang(report); });
 	// the layouts are ours (embedded): no reading of every folder of PATH, the current one and ui/'s
 	// subfolders for *.xml / *.csv to auto-declare (Windows: System32 alone has thousands of files)
 	Rxml_set_auto_load(R_FALSE);
@@ -785,6 +790,8 @@ int EditorApp::run(int argc, char** argv) {
 		session_->save();
 	}
 
+	crash::stop_watch_ui();
+	hang_beat_.cancel();
 	keybindings_watcher_.reset(); // its thread stops before what it posts to goes
 	for (auto it = modules_.rbegin(); it != modules_.rend(); ++it) (*it)->shutdown();
 	power::shutdown(); // the sleep assertion goes with the app

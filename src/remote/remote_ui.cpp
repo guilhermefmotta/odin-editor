@@ -1,4 +1,5 @@
 #include "remote/remote_ui.hpp"
+#include "core/crash.hpp"
 #include "core/brand.hpp"
 #include "core/ipc.hpp"
 
@@ -381,6 +382,7 @@ void RemoteUi::remember(const std::string& folder) {
 void RemoteUi::show_error_details() {
 	const std::string text = target_.local() ? std::string("This computer: no remote connection.")
 											 : std::format("{}\nState: {}\n\n{}", target_.label(), remote::Connection::state_name(state_), detail_);
+	const crash::UiWait ui_wait; // a native modal: no hang report while it is open
 	Rmessage_box(app_.window(), "Remote connection", text.c_str(), R_MESSAGE_OK);
 }
 

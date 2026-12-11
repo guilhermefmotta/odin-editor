@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -142,5 +143,21 @@ void set_error_hook(ErrorHook hook);
 // the system's crash reporter stays out of it (tests)
 bool crash_test_allowed();
 [[noreturn]] void crash_now(std::string_view how = "segv");
+
+// --- the UI thread not answering ---------------------------------------------------------
+// watch_ui(): called once on the UI thread. The UI thread calls ui_beat() (a repeating timer); a
+// watchdog thread that sees no beat for `seconds` captures the UI thread's stack, writes it to
+// <crashes>/<time>_hang_<pid>.txt (once per stall) and hands the file to `on_hang` (on the
+// watchdog thread). A native modal (file dialog, message box) holds the thread on purpose: a
+// UiWait around it pauses the watch. The machine's sleep is not a stall.
+void watch_ui(double seconds, std::function<void(const std::filesystem::path&)> on_hang);
+void ui_beat();
+void stop_watch_ui();
+struct UiWait {
+	UiWait();
+	~UiWait();
+	UiWait(const UiWait&) = delete;
+	UiWait& operator=(const UiWait&) = delete;
+};
 
 } // namespace ed::crash

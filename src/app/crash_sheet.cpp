@@ -1,5 +1,8 @@
 #include "app/crash_sheet.hpp"
 
+#include <chrono>
+#include <thread>
+
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
 #include "app/settings_modal.hpp"
@@ -59,6 +62,8 @@ void CrashSheet::init() {
 		c.add("debug:crash", "", "", [] { crash::crash_now("segv"); });
 		c.add("debug:crash-abort", "", "", [] { crash::crash_now("abort"); });
 		c.add("debug:crash-terminate", "", "", [] { crash::crash_now("terminate"); });
+		// the UI thread held for 14 s: the hang watchdog writes a report (and goes on)
+		c.add("debug:hang", "", "", [] { std::this_thread::sleep_for(std::chrono::seconds(14)); });
 	}
 	c.add("debug:crash-sheet-send", "", "", [this] { // the sheet's Send Report (tests)
 		if (!report_.path.empty()) send();
