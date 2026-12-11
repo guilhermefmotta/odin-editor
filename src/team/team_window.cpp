@@ -1016,15 +1016,31 @@ void TeamWindow::menu_engines(Rid parent, const std::string& engine, const std::
 		const auto entries = model_entries_of(id);
 		const int at = current ? team::model_index(entries, model) : -2;
 		for (size_t i = 0; i < entries.size(); ++i) menu_add(sub, entries[i].label, id + "\n" + entries[i].value, true, current && at == static_cast<int>(i));
+		// no list of its own yet: say why (being asked, not logged in, not installed) instead of a bare Default
+		const std::string eid = id.empty() ? engine::Registry::get().default_id() : id;
+		if (!id.empty() && app_.flows().models_of(eid).empty()) {
+			const FlowCenter::ModelsState st = app_.flows().models_state(eid);
+			const std::string name = engine::Registry::get().engine(eid).name();
+			const std::string why = st.loading ? std::format("Asking {} for its models\xE2\x80\xA6 (open again in a moment)", name)
+				: !st.error.empty() ? st.error
+				: std::format("{} has not listed its models yet", name);
+			const Rid note = Rmenu_add_item(sub, why.c_str());
+			Rwidget_set_enabled(note, R_FALSE);
+		}
 		if (current && at == -1) menu_add(sub, model, id + "\n" + model, true, true); // an id of the user's own
 		if (other) {
 			Rmenu_add_separator(sub);
 			menu_add(sub, "Other\xE2\x80\xA6 (Edit)", "edit", false, false);
 		}
 	}
-	// its engine's list, asked again in the background when there is none yet
+	// every installed engine without a list yet is asked in the background (once while the window is
+	// open): its submenu has its models the next time the menu opens
 	const std::string current = engine.empty() ? engine::Registry::get().default_id() : engine;
 	if (app_.flows().models_of(current).empty()) app_.flows().models_of(current, true);
+	for (const auto& e : engine::Registry::get().all()) {
+		if (!e->available() || !app_.flows().models_of(e->id()).empty()) continue;
+		if (asked_engines_.insert(e->id()).second) app_.flows().models_of(e->id(), true);
+	}
 }
 
 void TeamWindow::menu_open(Rid anchor) {
