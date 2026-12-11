@@ -79,6 +79,8 @@ private:
 	Mode mode_ = Mode::Files; // shown as a chip beside the query, not typed into it
 	bool setting_text_ = false;
 	Rid mode_box_ = R_INVALID_ID, mode_label_ = R_INVALID_ID;
+	Rid scope_box_ = R_INVALID_ID, scope_label_ = R_INVALID_ID; // the search scope's chip (files mode)
+	void show_scope();
 
 	static void on_changed(Rid input, const char* text, void* user_data);
 	static int on_input_event(Rid input, const REvent* event, void* user_data);

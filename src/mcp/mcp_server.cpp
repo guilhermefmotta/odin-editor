@@ -125,7 +125,7 @@ Json Server::tools() {
 		true));
 	list.push(tool("docker_containers", "Docker containers",
 		"Every Docker container of the user's machine (docker ps -a): name, image, state and health, ports (http://localhost URLs), "
-		"compose project and service, CPU / memory when known, which teammate started it. Use it to check what is up after docker "
+		"compose project and service, CPU / memory when known, which bot started it. Use it to check what is up after docker "
 		"compose up, which one is unhealthy or exited, then run_logs \"container:<name>\" for its log.",
 		schema({ { "all", prop("boolean", "Stopped ones too (default true)") }, { "project", prop("string", "Only this compose project") } }, {}),
 		true));
@@ -178,9 +178,9 @@ Json Server::tools() {
 			{ "target" }),
 		false));
 	list.push(tool("remember", "Remember",
-		"Keep a short note in a teammate's notes file (a fact, a preference, a command that works) so it knows it next time. "
+		"Keep a short note in a bot's notes file (a fact, a preference, a command that works) so it knows it next time. "
 		"One line per call.",
-		schema({ { "teammate", prop("string", "The teammate's agent name (\"revi\", \"maestro\")") }, { "text", prop("string", "The note, one line") } },
+		schema({ { "teammate", prop("string", "The bot's id (\"revi\", \"maestro\")") }, { "text", prop("string", "The note, one line") } },
 			{ "teammate", "text" }),
 		false));
 	{
@@ -235,20 +235,25 @@ Json Server::tools() {
 		schema({ { "selector", prop("string", "A CSS selector (an input)") }, { "text", prop("string", "The text") } }, { "selector", "text" }), false));
 	// multi-engine orchestration (src/flow, docs/flows.md)
 	{
-		Json files = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", "Files the teammate should start from" } });
-		list.push(tool("delegate", "Delegate to a teammate",
-			"Hand a task to a teammate that runs as its own headless session on ITS engine and model (its `engine:` / `model:`: Codex, "
+		Json files = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", "Files the bot should start from" } });
+		list.push(tool("delegate", "Delegate to a bot",
+			"Hand a task to a bot that runs as its own headless session on ITS engine and model (its `engine:` / `model:`: Codex, "
 			"Gemini, Claude...), in your working folder (or the worktree given). Its progress shows in the user's chat as that "
-			"teammate's bubble, in the Background panel and the flow graph; its permissions go through the user's approval rules and "
-			"inbox. Returns its final report (with the files it changed, its cost and its STATUS line). For a teammate on your own "
+			"bot's bubble, in the Background panel and the flow graph; its permissions go through the user's approval rules and "
+			"inbox. Returns its final report (with the files it changed, its cost and its STATUS line). For a bot on your own "
 			"engine prefer your native Agent tool; use delegate for another engine or model. wait=false returns an id at once "
 			"(then delegation_status / delegation_result).",
-			schema({ { "teammate", prop("string", "The teammate's id (\"revi\", an agent of the user's)") }, { "task", prop("string", "What to do, self-contained") },
+			schema({ { "teammate", prop("string", "The bot's id (\"revi\", one of the user's bots)") }, { "task", prop("string", "What to do, self-contained") },
 					   { "context", prop("string", "What it needs to know: decisions so far, constraints (a summary, not the transcript)") },
 					   { "files", std::move(files) }, { "wait", prop("boolean", "Wait for the report (default true)") },
 					   { "timeout_s", prop("integer", "Seconds to wait at most (default 3600); it keeps running after") },
-					   { "engine", prop("string", "Override the teammate's engine (\"codex\")") }, { "model", prop("string", "Override its model (\"astra\")") },
-					   { "worktree", prop("string", "A worktree / folder to work in instead of yours") } },
+					   { "engine", prop("string", "Override the bot's engine (\"codex\")") }, { "model", prop("string", "Override its model (\"astra\")") },
+					   { "worktree", prop("string", "A worktree / folder to work in instead of yours") },
+					   { "stage", prop("string", "The stage of the user's workflow this is for (\"review\"): its engine / model, when the user set one, apply") },
+					   { "report", Json::object({ { "type", "string" }, { "enum", Json::array({ "auto", "full", "light" }) },
+									   { "description", "The report it is asked for: \"full\" (Summary / Files changed / Risks / Open questions + STATUS), "
+														"\"light\" (a natural answer + STATUS, sections only when they apply), \"auto\" (default: light for "
+														"a question with no files and no worktree)" } }) } },
 				{ "teammate", "task" }),
 			false));
 	}
@@ -264,13 +269,131 @@ Json Server::tools() {
 		schema({ { "id", prop("string", "The delegation id") } }, { "id" }), false));
 	list.push(tool("run_flow", "Run a flow",
 		"Run one of the user's declarative flows (.odin/flows/*.yml, their own and the built-in templates: feature, compare-plans, "
-		"dual-review, bugfix) on a task: steps on several teammates / engines, review loops, parallel fan-outs, approval gates. "
+		"dual-review, bugfix) on a task: steps on several bots / engines, review loops, parallel fan-outs, approval gates. "
 		"Without a name: the list of flows.",
 		schema({ { "flow", prop("string", "The flow's name") }, { "input", prop("string", "The task / input of the flow") },
 				   { "wait", prop("boolean", "Wait until the flow ends (default false: its id at once; the graph shows it)") },
 				   { "timeout_s", prop("integer", "Seconds to wait at most with wait (default 7200)") } },
 			{}),
 		false));
+	// the app itself (the Odin Assistant uses them: src/assistant, docs/features.md): the search scope,
+	// the palette's commands, git's and the app's views
+	list.push(tool("search_scope_get", "Search scope",
+		"Which folders of the workspace are searched (quick open, Search in Files, symbol search, @file mentions, the explorer's filter): "
+		"the rules, the top folders in scope and the excluded ones. Everything is searched when no rule is set.",
+		schema({}, {}), true));
+	{
+		auto list_of = [](const char* description) {
+			return Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", description } });
+		};
+		list.push(tool("search_scope_set", "Set the search scope",
+			"Narrow or widen what the editor searches (the File Explorer's folder checkboxes): folders out of scope are not indexed nor "
+			"searched, and stay in the tree dimmed. Each entry is a folder path (relative to the workspace, or absolute), a glob "
+			"(\"*-worker\") or a word that matches every folder whose name holds it, accents and case ignored (\"apuracao\" matches "
+			"\"apuracao-api\" and \"Apuração\"). Applied in order: reset, only, exclude, include. The user can undo it.",
+			schema({ { "only", list_of("Search only these folders (everything else excluded)") }, { "include", list_of("Folders to search again") },
+					   { "exclude", list_of("Folders to leave out") }, { "reset", prop("boolean", "Search every folder again (before the others)") } },
+				{}),
+			false));
+	}
+	list.push(tool("editor_commands", "Editor commands",
+		"The commands of the editor's palette: id, title, shortcut; asks_first on those that quit, delete, reset or discard. Filter with "
+		"query (a word of the id or title).",
+		schema({ { "query", prop("string", "Only commands whose id or title holds this") } }, {}), true));
+	list.push(tool("run_editor_command", "Run an editor command",
+		"Run a command of the editor's palette by its id (editor_commands lists them; commands take no arguments). One that quits, "
+		"deletes, resets or discards asks the user first and says whether they let it run.",
+		schema({ { "id", prop("string", "The command id (\"view.wrap\")") }, { "args", Json::object({ { "type", "object" }, { "description", "Unused: palette commands take none" } }) } },
+			{ "id" }),
+		false));
+	{
+		Json view = Json::object({ { "type", "string" }, { "enum", Json::array({ "merge", "studio", "conflicts", "history" }) },
+			{ "description", "merge: the conflict resolver of the merge in progress (Git Studio otherwise); conflicts: the list of conflicted files; studio: Git Studio; history: the commit graph" } });
+		list.push(tool("open_git", "Open git",
+			"Open git's views for a repository, found by its name (repo) and / or a branch it has (checked out first): "
+			"\"the merge of branch feature/x\" -> view merge, branch feature/x. Looked for in the workspace, else in every workspace "
+			"the editor knows (that workspace opens first: it works with no folder open). Without repo or branch: the current "
+			"repository. Several fit: they are listed, ask the user which.",
+			schema({ { "view", std::move(view) }, { "branch", prop("string", "A branch: the repository that has it (checked out, else a local branch)") },
+					   { "repo", prop("string", "A repository's folder name (or part of it), or its path") } },
+				{ "view" }),
+			true));
+	}
+	list.push(tool("open_view", "Open a view",
+		"Open one of the editor's views: pipelines, merge_requests, containers, run, board, background, inbox, routines, team, flows, hub, "
+		"connectors, skills, search, explorer, git, terminal, sessions, shortcuts, settings, or settings:<section> (editor, appearance, "
+		"keymap, shortcuts, files, git, ai, claude, panels, remote, privacy, account).",
+		schema({ { "name", prop("string", "The view (\"pipelines\", \"settings:ai\")") } }, { "name" }), true));
+	list.push(tool("open_workspace", "Open a workspace",
+		"Open a folder or workspace in the editor (it replaces the one open; unsaved files are asked about): a known workspace by its "
+		"name (\"billing\": the folders the editor opened before) or a path (a folder, a .ced-workspace file). Without arguments: the "
+		"known workspaces. Several fit: they are listed, ask the user which.",
+		schema({ { "name", prop("string", "A known workspace's folder name (or part of it)") }, { "path", prop("string", "A folder or workspace file") } }, {}),
+		false));
+	// the team and the workflow (the Odin Assistant: "põe o Maestro no Opus", "substitui o Revi pelo agy no review"):
+	// names, engines and models are found tolerantly; changes show the user a diff to approve, with Undo after
+	list.push(tool("team_list", "Team",
+		"The bots (Odin's team: Maestro, its specialists, the user's / project's / plugins' bots): id, name, role, source "
+		"(odin, built-in, user, project, plugin), enabled, engine and model as set (\"\" = the session's / the engine's default) and "
+		"effective, tools.",
+		schema({}, {}), true));
+	list.push(tool("engines_list", "Engines",
+		"The AI engines Odin can run (claude, codex, agy = Antigravity, opencode, kiro...): installed, logged in, and their models "
+		"(value + label, as the engine listed them). refresh asks the engines again in the background (cheap; call again after).",
+		schema({ { "engine", prop("string", "Only this engine (\"agy\", \"codex\")") }, { "refresh", prop("boolean", "Ask the engines for their models again") } }, {}),
+		true));
+	{
+		Json tools_list = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
+			{ "description", "Its tools (Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch, Agent); [\"all\"] every tool" } });
+		list.push(tool("teammate_set", "Change a bot",
+			"Change a bot: where it runs (engine, model), on / off in Maestro's roster, its role, description or tools. id may be its "
+			"name (\"Revi\"); engine a name (\"agy\", \"antigravity\", \"codex\"; \"default\" = the session's); model as said (\"gemini low\", "
+			"\"Opus 5.5\"; \"default\"): the closest of the engine's models, or the candidates when several fit. The user approves the diff "
+			"first (the call waits); Odin's bots are saved in their file, the user's own bots get an Odin override (their file is "
+			"never rewritten unless write_file is true, after the user said yes to it).",
+			schema({ { "id", prop("string", "The bot (id or name)") }, { "engine", prop("string", "The engine its sessions run on") },
+					   { "model", prop("string", "The model") }, { "enabled", prop("boolean", "In Maestro's roster") },
+					   { "role", prop("string", "A few words") }, { "description", prop("string", "What it does and when to use it") },
+					   { "tools", tools_list }, { "write_file", prop("boolean", "A user / project bot: rewrite its own agent file too (ask the user first)") } },
+				{ "id" }),
+			false));
+		list.push(tool("teammate_create", "Create a bot",
+			"Add a bot to Odin's team (saved in Odin's teammates folder): name, role, description (what it does and when to use it: "
+			"Claude reads it), its instructions (optional: a short default), engine and model, tools (default Read, Grep, Glob), a mascot "
+			"and color (optional). The form's checks apply; the user approves first.",
+			schema({ { "name", prop("string", "\"Testa Codex\"") }, { "role", prop("string", "\"testes\"") },
+					   { "description", prop("string", "What it does and when to use it (40+ characters)") },
+					   { "instructions", prop("string", "Its system prompt (optional)") }, { "engine", prop("string", "The engine") },
+					   { "model", prop("string", "The model") }, { "tools", tools_list }, { "mascot", prop("string", "A mascot id or animal (optional)") },
+					   { "color", prop("string", "#rrggbb (optional)") }, { "emoji", prop("string", "How it signs (optional)") } },
+				{ "name", "role", "description" }),
+			false));
+	}
+	list.push(tool("workflow_get", "Workflow",
+		"The user's workflow as Odin keeps it (the Team window's Workflow form): its stages in order (name, bots (its agents field), the engine / model "
+		"the stage runs on, the loop and its rounds), the status words, who commits. Read it before workflow_set.",
+		schema({}, {}), true));
+	{
+		Json op = Json::object({ { "type", "object" },
+			{ "description",
+				"{op: \"replace_agent\", stage?, agent, with? (a bot), engine?, model?} | {op: \"add_agent\"|\"remove_agent\", stage, agent} | "
+				"{op: \"add_stage\", name, agents?, engine?, model?, loop_with?, max_rounds?, position?|after?} | {op: \"remove_stage\", stage} | "
+				"{op: \"rename_stage\", stage, to} | {op: \"move_stage\", stage, position|after|before} | {op: \"set_stage\", stage, engine?, model?, "
+				"agents?, loop_with?, max_rounds?} | {op: \"set_vocab\", ok?, warn?, error?} | {op: \"set\", summary?, who_commits?, human_contact?}. "
+				"stage: its name (or 1-based number); engine \"default\" / model \"default\" clear the stage's." } });
+		Json ops = Json::object({ { "type", "array" }, { "items", std::move(op) }, { "description", "The edits, applied in order (all or none)" } });
+		Json stages = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "object" } }) },
+			{ "description", "Instead of ops: the whole list of stages [{name, agents, engine?, model?, loop_with?, max_rounds?}]" } });
+		list.push(tool("workflow_set", "Change the workflow",
+			"Change the user's workflow: edits (ops) or the whole list of stages. A stage's engine / model is where that stage's work runs "
+			"(\"review on Antigravity gemini-4-hydrogen-low\"); its agents are bots (names work). Two reviewers on two engines: two stages. "
+			"The user approves the diff first (the call waits); Undo after.",
+			schema({ { "ops", std::move(ops) }, { "stages", std::move(stages) },
+					   { "status_vocab", Json::object({ { "type", "object" }, { "description", "{ok: [...], warn: [...], error: [...]}" } }) },
+					   { "summary", prop("string", "2-4 lines") }, { "who_commits", prop("string", "Who commits") } },
+				{}),
+			false));
+	}
 	agentmsg::add_tools(list); // agent-to-agent messages and queues (src/agentmsg)
 	return Json::object({ { "tools", std::move(list) } });
 }
@@ -300,7 +423,7 @@ Json Server::wait_for(const std::string& method, const std::string& id, int time
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments, const Json& progress_token) {
-	static const std::array<const char*, 34> known = { "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
+	static const std::array<const char*, 47> known = { "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set", "search_scope_get", "search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "open_workspace", "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
 		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
 		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };

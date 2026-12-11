@@ -54,6 +54,9 @@ public:
 	void jump_back();
 	void jump_forward();
 
+	// OUTLINE / SYMBOLS in the sidebar (nothing while the user hides it: Settings › Sidebar)
+	void rebuild_mini();
+
 private:
 	// what the kind buttons keep
 	enum class KindFilter { All, Types, Funcs, Consts };
@@ -71,7 +74,6 @@ private:
 
 	void apply(std::vector<Symbol> symbols, Rid editor, const std::string& file_label);
 	void rebuild_views();
-	void rebuild_mini();
 	bool passes_filter(const Symbol& symbol) const;
 	void set_kind_filter(KindFilter filter);
 	void move_to(const Symbol& symbol, bool focus);

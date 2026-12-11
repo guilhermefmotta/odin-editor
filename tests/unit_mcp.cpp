@@ -87,7 +87,11 @@ void test_mcp_protocol() {
 	// tools/list: the tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 39); // 29 + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg)
+	CHECK(tools.size() == 52); // 29 + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant)
+	// the tool list is pinned with the plugin's version: a tool added or removed -> raise
+	// kPluginVersion too (an installed plugin is then updated quietly at startup, so the terminal's
+	// Claude and the sessions get the new list) and the count above
+	CHECK(std::string(ed::panels::kPluginVersion) == "2.2.0");
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
@@ -105,6 +109,65 @@ void test_mcp_protocol() {
 	CHECK(r["result"]["content"][0]["data"].as_string() == "iVBORw0KGgo=" && r["result"]["content"][1]["text"].as_string().starts_with("Screenshot"));
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"browser_dom_query","arguments":{"selector":"h1.title"}}})"));
 	CHECK(editor.last_method == "browser_dom_query" && r["result"]["content"][0]["text"].as_string() == "done: browser_dom_query");
+
+	// the app's tools (the Odin Assistant, src/assistant): their contracts, as a Claude calls them
+	for (const Json& t : tools.items()) {
+		const std::string n = t["name"].as_string();
+		if (n == "search_scope_set") {
+			CHECK(!t["annotations"]["readOnlyHint"].as_bool());
+			for (const char* k : { "only", "include", "exclude" }) CHECK(t["inputSchema"]["properties"][k]["type"].as_string() == "array");
+			CHECK(t["inputSchema"]["properties"]["reset"]["type"].as_string() == "boolean");
+			CHECK(!t["inputSchema"].has("required"));
+		}
+		if (n == "search_scope_get" || n == "editor_commands" || n == "open_view" || n == "open_git") CHECK(t["annotations"]["readOnlyHint"].as_bool());
+		if (n == "open_git") {
+			CHECK(t["inputSchema"]["required"][0].as_string() == "view");
+			CHECK(t["inputSchema"]["properties"]["view"]["enum"].size() == 4);
+			CHECK(t["inputSchema"]["properties"].has("branch") && t["inputSchema"]["properties"].has("repo"));
+		}
+		if (n == "run_editor_command") CHECK(t["inputSchema"]["required"][0].as_string() == "id" && !t["annotations"]["readOnlyHint"].as_bool());
+		if (n == "open_view") CHECK(t["inputSchema"]["required"][0].as_string() == "name");
+		if (n == "open_workspace") {
+			CHECK(!t["inputSchema"].has("required") && !t["annotations"]["readOnlyHint"].as_bool());
+			CHECK(t["inputSchema"]["properties"].has("name") && t["inputSchema"]["properties"].has("path"));
+		}
+		// the team and the workflow: reads, and changes the user approves (with a diff) first
+		if (n == "team_list" || n == "engines_list" || n == "workflow_get") CHECK(t["annotations"]["readOnlyHint"].as_bool());
+		if (n == "teammate_set") {
+			CHECK(!t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"][0].as_string() == "id");
+			for (const char* k : { "engine", "model", "enabled", "tools", "write_file" }) CHECK(t["inputSchema"]["properties"].has(k));
+		}
+		if (n == "teammate_create") CHECK(t["inputSchema"]["required"].size() == 3 && t["inputSchema"]["properties"]["tools"]["type"].as_string() == "array");
+		if (n == "workflow_set") {
+			CHECK(!t["annotations"]["readOnlyHint"].as_bool() && !t["inputSchema"].has("required"));
+			CHECK(t["inputSchema"]["properties"]["ops"]["type"].as_string() == "array" && t["inputSchema"]["properties"]["stages"]["type"].as_string() == "array");
+		}
+	}
+	for (const char* n : { "team_list", "engines_list", "teammate_set", "teammate_create", "workflow_get", "workflow_set" })
+		CHECK(std::find(names.begin(), names.end(), n) != names.end());
+	// "substitui o Revi pelo agy no review": the ops go to the editor as given, with the session
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"workflow_set","arguments":{"ops":[{"op":"replace_agent","stage":"review","agent":"Revi","engine":"agy"}]}}})"));
+	CHECK(editor.last_method == "workflow_set" && editor.last_params["ops"][0]["engine"].as_string() == "agy" && editor.last_params["session"].as_string() == "s-1");
+	CHECK(r["result"]["content"][0]["text"].as_string() == "done: workflow_set");
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"teammate_set","arguments":{"id":"maestro","model":"Opus 5.5"}}})"));
+	CHECK(editor.last_method == "teammate_set" && editor.last_params["model"].as_string() == "Opus 5.5");
+	// "filtra no file explorer só as pastas da apuração": the patterns go to the editor as given, with the session
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"search_scope_set","arguments":{"only":["apuracao"]}}})"));
+	CHECK(editor.last_method == "search_scope_set");
+	CHECK(editor.last_params["only"].size() == 1 && editor.last_params["only"][0].as_string() == "apuracao");
+	CHECK(editor.last_params["session"].as_string() == "s-1" && editor.last_params["cwd"].as_string() == "/work/repo");
+	CHECK(r["result"]["content"][0]["text"].as_string() == "done: search_scope_set" && !r["result"]["isError"].as_bool());
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":51,"method":"tools/call","params":{"name":"search_scope_set","arguments":{"reset":true,"exclude":["infra","*-worker"]}}})"));
+	CHECK(editor.last_params["reset"].as_bool() && editor.last_params["exclude"][1].as_string() == "*-worker");
+	// "abre o git merge da branch feature/x"
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"open_git","arguments":{"view":"merge","branch":"feature/x"}}})"));
+	CHECK(editor.last_method == "open_git" && editor.last_params["view"].as_string() == "merge" && editor.last_params["branch"].as_string() == "feature/x");
+	CHECK(r["result"]["content"][0]["text"].as_string() == "done: open_git");
+	for (const char* n : { "search_scope_get", "editor_commands", "run_editor_command", "open_view" }) {
+		const std::string line = std::string(R"({"jsonrpc":"2.0","id":53,"method":"tools/call","params":{"name":")") + n + R"(","arguments":{"id":"view.wrap","name":"pipelines"}}})";
+		r = parse(server.handle(line));
+		CHECK(editor.last_method == n && !r["result"]["isError"].as_bool());
+	}
 
 	// tools/call: forwarded with the session and the folder
 	r = parse(server.handle(
@@ -281,6 +344,39 @@ void test_plugin_files() {
 		CHECK(server["command"].as_string() == "C:/Program Files/Odin/odin-editor.exe"); // forward slashes
 #endif
 		CHECK(!server["command"].as_string().empty());
+	}
+	// a session's own server (the Odin Assistant: the RUNNING editor, whatever plugin is installed):
+	// its name, `<exe> --mcp`, and this editor's IPC endpoint / session key in its environment
+	{
+		const auto own = Json::parse(ed::panels::mcp_json("/Applications/Odin.app/Contents/MacOS/odin-editor", "odin-assistant",
+			{ "ODIN_IPC=/tmp/odin-1.sock", "ODIN_SESSION=odin-assistant-1", "broken" }));
+		CHECK(own.has_value());
+		if (own) {
+			CHECK(!(*own)["mcpServers"].has("odin"));
+			const Json& server = (*own)["mcpServers"]["odin-assistant"];
+			CHECK(server["command"].as_string() == "/Applications/Odin.app/Contents/MacOS/odin-editor");
+			CHECK(server["args"].size() == 1 && server["args"][0].as_string() == "--mcp");
+			CHECK(server["env"]["ODIN_IPC"].as_string() == "/tmp/odin-1.sock" && server["env"]["ODIN_SESSION"].as_string() == "odin-assistant-1");
+			CHECK(server["env"].size() == 2); // "broken" (no '=') left out
+		}
+		const auto bare = Json::parse(ed::panels::mcp_json("/opt/odin", "odin", {}));
+		CHECK(bare && (*bare)["mcpServers"]["odin"]["command"].as_string() == "/opt/odin" && !(*bare)["mcpServers"]["odin"].has("env"));
+	}
+	// whether the installed plugin's server is this editor: this version, this program
+	{
+		ed::panels::IntegrationState st;
+		const std::filesystem::path exe = "/opt/odin/odin-editor";
+		CHECK(!ed::panels::integration_serves(st, exe)); // not installed
+		st.installed = true;
+		st.version = ed::panels::kPluginVersion;
+		st.exe = "/opt/odin/odin-editor";
+		CHECK(ed::panels::integration_serves(st, exe));
+		st.version = "2.0.0"; // older: its tool list is not this editor's
+		CHECK(!ed::panels::integration_serves(st, exe));
+		st.version = ed::panels::kPluginVersion;
+		st.exe = "/Users/me/dev/odin/build/odin-editor"; // another copy (another build)
+		CHECK(!ed::panels::integration_serves(st, exe));
+		CHECK(std::string(ed::panels::kPluginToolsPrefix) == "mcp__plugin_odin_odin");
 	}
 	const std::string context = ed::panels::session_context();
 	CHECK(std::count(context.begin(), context.end(), '\n') + 1 <= 12);

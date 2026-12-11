@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Odin Assistant's drawer (src/assistant/assistant.cpp): its engine and where it runs, the
+  conversation (ChatView, painted into "as.chat"), the cards of what its tools did (Undo / Run),
+  and the composer (a TextEditor put into "as.composer"). Enter sends, Shift+Enter is a new line,
+  Esc stops the turn.
+-->
+<VBox Name="as.root" Spacing="0">
+	<HBox Spacing="8" Slot.Padding="16,2,14,8">
+		<Border Class="chip-violet" Padding="8,2" Slot.VAlign="Center">
+			<Label Name="as.engine" Class="t-violet" FontSize="11">Claude Code</Label>
+		</Border>
+		<Label Name="as.state" Class="muted" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"/>
+		<Button Style="Flat" OnClicked="assistant.new" Tooltip="A new conversation (this one ends)" Slot.VAlign="Center"><Label FontSize="12">New Chat</Label></Button>
+	</HBox>
+	<Separator/>
+	<VBox Name="as.chat" Slot.Fill="1"/>
+	<!-- what its tools did: one compact card each, the newest last -->
+	<VBox Name="as.actions" Spacing="4" Slot.Padding="14,6,14,0" Visibility="Collapsed"/>
+	<Border Class="card" Padding="10,8,10,8" Slot.Padding="14,8,14,14">
+		<VBox Spacing="6">
+			<VBox Name="as.composer" Height="64"/>
+			<HBox Spacing="6">
+				<Label Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center">It acts through Odin's tools: changes ask first, Undo reverts them</Label>
+				<Button Style="Primary" OnClicked="assistant.send" Tooltip="Send (Enter)">Send</Button>
+			</HBox>
+		</VBox>
+	</Border>
+</VBox>

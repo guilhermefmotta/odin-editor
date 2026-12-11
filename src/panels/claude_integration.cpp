@@ -214,6 +214,23 @@ std::string mcp_json(const fs::path& exe) {
 	return Json::object({ { "mcpServers", Json::object({ { "odin", std::move(server) } }) } }).dump() + "\n";
 }
 
+std::string mcp_json(const fs::path& exe, std::string_view name, const std::vector<std::string>& env) {
+	Json args = Json::array();
+	args.push("--mcp");
+	Json server = Json::object({ { "command", files::generic(exe) }, { "args", std::move(args) } });
+	Json vars = Json::object();
+	for (const std::string& e : env) {
+		const size_t eq = e.find('=');
+		if (eq != std::string::npos && eq > 0) vars.set(e.substr(0, eq), e.substr(eq + 1));
+	}
+	if (vars.size() > 0) server.set("env", std::move(vars));
+	return Json::object({ { "mcpServers", Json::object({ { std::string(name), std::move(server) } }) } }).dump() + "\n";
+}
+
+bool integration_serves(const IntegrationState& state, const fs::path& exe) {
+	return state.installed && state.version == kPluginVersion && files::same_path(fs::path(state.exe), exe);
+}
+
 bool integration_outdated(const IntegrationState& state) {
 	return state.installed && state.version != kPluginVersion;
 }
@@ -400,7 +417,7 @@ bool uninstall_integration(std::string& log) {
 	return ok;
 }
 
-void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message) {
+void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message, const std::string& engine) {
 	if (message.size() > 200) {
 		size_t cut = 200;
 		while (cut > 0 && (static_cast<unsigned char>(message[cut]) & 0xC0) == 0x80) --cut;
@@ -418,8 +435,9 @@ void append_event(const std::string& session, const std::string& cwd, const std:
 		std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
 		return std::string(buf);
 	};
-	const std::string line = std::format("{{\"session\":{},\"cwd\":{},\"event\":{},\"time\":{},\"message\":{},\"source\":\"editor\"}}\n",
-		json_string(session), json_string(cwd), json_string(event), json_string(time_now()), json_string(message));
+	const std::string line = std::format("{{\"session\":{},\"cwd\":{},\"event\":{},\"time\":{},\"message\":{},\"engine\":{},\"source\":\"editor\"}}\n",
+		json_string(session), json_string(cwd), json_string(event), json_string(time_now()), json_string(message),
+		json_string(engine.empty() ? std::string("claude") : engine));
 	std::error_code error;
 	fs::create_directories(events_log().parent_path(), error);
 	if (std::FILE* f = std::fopen(files::generic(events_log()).c_str(), "ab")) {

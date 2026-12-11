@@ -52,6 +52,10 @@ using Emit = std::function<bool(std::vector<IndexEntry>&& batch)>;
 // last one may be empty. Returns the number of entries found.
 size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::function<bool(std::string_view)>& skip,
 	const Emit& emit, double batch_seconds = 0.1, size_t batch_entries = 4000);
+// The same, also leaving out the folders `skip_path(shown path)` says (the search scope's excluded
+// folders, workspace/search_scope): their own row is listed, what is inside them is never read.
+size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::function<bool(std::string_view)>& skip,
+	const std::function<bool(std::string_view)>& skip_path, const Emit& emit, double batch_seconds = 0.1, size_t batch_entries = 4000);
 
 // the cache file of a workspace (its key: folder or .ced-workspace file)
 fs::path cache_file(const fs::path& workspace_key);

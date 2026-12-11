@@ -1,4 +1,5 @@
 #include "features/outline.hpp"
+#include "workspace/explorer.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/layout.hpp"
@@ -707,6 +708,11 @@ void Outline::rebuild_views() {
 void Outline::rebuild_mini() {
 	moving_ = true;
 	Rtree_view_clear_items(mini_);
+	// hidden by the user: left empty (its rows would point at symbols gone since), filled when it shows again
+	if (!app_.explorer().panel_shown(sidebar::kOutline)) {
+		moving_ = false;
+		return;
+	}
 	for (Symbol& s : symbols_) {
 		if (s.depth != 0 || s.kind == SymbolKind::Import || s.kind == SymbolKind::Package || s.kind == SymbolKind::Var) continue;
 		const char badge = s.kind == SymbolKind::Type ? 'S' : s.kind == SymbolKind::Func ? 'P' : 'E';
