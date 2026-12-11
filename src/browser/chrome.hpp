@@ -53,7 +53,7 @@ public:
 	ChromeProcess& operator=(const ChromeProcess&) = delete;
 
 	// the browser's DevTools URL, or "" with `error`
-	std::string start(const ChromeInfo& chrome, const fs::path& profile, std::string& error, float scale = 0, int timeout_ms = 20000);
+	std::string start(const ChromeInfo& chrome, const fs::path& profile, std::string& error, float scale = 0, int timeout_ms = 45000); // a first launch on Windows (a new profile, the antivirus) can take 20 s and more
 	// ends the tree and waits for it: `grace_ms` to end by itself (Browser.close was sent), then
 	// SIGTERM, then SIGKILL (Windows: the job is terminated at once)
 	void stop(int grace_ms = 0);
