@@ -93,6 +93,7 @@ private:
 	void select(const std::string& id, int list);
 	void set_view(View view);
 	void act_live(const std::string& id, const std::string& action);
+	void show_transcript_diff(const std::string& path, const std::string& shown, const std::string& text);
 	void open_task(const board::Task& task, const std::string& draft);
 	void file_action(const std::string& path, const std::string& action);
 	void open_filter_menu(int which);

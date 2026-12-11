@@ -38,10 +38,20 @@ if(NOT APPLE)
 	set(USE_ICONV OFF CACHE BOOL "" FORCE)
 endif()
 
+# Its feature checks (struct stat's st_mtim...) compile in strict ISO C (our CMAKE_C_STANDARD, its
+# CMAKE_C_EXTENSIONS OFF) before it adds -D_GNU_SOURCE, so glibc hides st_mtim, the check fails and
+# the build stops at "GIT_USE_NSEC defined but unknown struct stat nanosecond type": the checks get
+# _GNU_SOURCE too (its own sources are compiled with it)
+set(_editor_required_definitions "${CMAKE_REQUIRED_DEFINITIONS}")
+if(UNIX AND NOT APPLE)
+	list(APPEND CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+endif()
+
 # libgit2 asks for an old CMake (3.5.1)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(libgit2)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
+set(CMAKE_REQUIRED_DEFINITIONS "${_editor_required_definitions}")
 
 add_library(editor_libgit2 INTERFACE)
 target_link_libraries(editor_libgit2 INTERFACE libgit2package)

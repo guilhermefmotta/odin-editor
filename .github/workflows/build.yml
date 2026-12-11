@@ -1,8 +1,15 @@
 name: build
 
-# Windows (MSVC), macOS (arm64 .app with MoltenVK) and Linux (GCC, X11 +
-# runtime-loaded Wayland). Unit tests run everywhere; the paste stress test
-# needs a GPU and is skipped here (ctest -LE gpu) — run it locally.
+# Linux x64 (GCC, X11 + runtime-loaded Wayland), macOS arm64 (.app / .dmg with MoltenVK) and
+# Windows x64 (MSVC, one static odin-editor.exe). Unit tests run everywhere; the paste stress test
+# needs a GPU and is skipped here (ctest -LE gpu): run it locally.
+#
+# Every package carries the remote servers for Linux hosts (remote/linux-<arch>/odin-server, built
+# once with zig for glibc 2.17+) and its own platform's odin-server. Every run uploads the packages
+# as artifacts; a tag v* also publishes them, with SHA256SUMS.txt, as a GitHub release.
+#
+# Crash reports: the optional repository secret ODIN_SENTRY_DSN is compiled in when set
+# (cmake/sentry.cmake reads it from the environment); without it the builds have no Sentry at all.
 on:
   push:
     branches: [main, master]
@@ -12,14 +19,47 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   BUILD_TYPE: Release
+  ODIN_SENTRY_DSN: ${{ secrets.ODIN_SENTRY_DSN }}
 
 jobs:
+  servers:
+    name: odin-server (linux x86_64 + arm64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
+      - name: Build
+        env:
+          SERVER_USE_ZIG: "1"
+          JOBS: "4"
+        run: scripts/package_remote_server.sh linux-x86_64 linux-arm64 --out dist/remote
+
+      - name: Check
+        run: |
+          file dist/remote/*/odin-server
+          dist/remote/linux-x86_64/odin-server --version
+          sudo apt-get install -y --no-install-recommends qemu-user-static >/dev/null
+          qemu-aarch64-static dist/remote/linux-arm64/odin-server --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odin-server-linux
+          path: dist/remote
+          if-no-files-found: error
+
   build:
     name: ${{ matrix.name }}
+    needs: servers
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -39,13 +79,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0 # git describe --tags: the version in the macOS bundle
 
       - name: Dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           # X11 headers for Raven; Wayland and Vulkan are loaded at run time
-          sudo apt-get install -y --no-install-recommends libx11-dev ninja-build g++-13
+          sudo apt-get install -y --no-install-recommends libx11-dev ninja-build g++-13 xvfb
           echo "CC=gcc-13" >> "$GITHUB_ENV"
           echo "CXX=g++-13" >> "$GITHUB_ENV"
 
@@ -53,13 +94,21 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install molten-vk ninja
 
+      - name: ccache
+        if: runner.os != 'Windows'
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.name }}
+          max-size: 500M
+
       - name: Configure
         run: |
           EXTRA=()
           case "$RUNNER_OS" in
-            Linux)   EXTRA+=(-G Ninja) ;;
+            Linux)   EXTRA+=(-G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache) ;;
             # std::format with floating point needs macOS 13.3 in libc++
-            macOS)   EXTRA+=(-G Ninja -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3) ;;
+            macOS)   EXTRA+=(-G Ninja -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+                             -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3) ;;
             Windows) EXTRA+=(-A x64) ;;
           esac
           cmake -S . -B build "${EXTRA[@]}" -DCMAKE_BUILD_TYPE=$BUILD_TYPE -DEDITOR_BUILD_TESTS=ON
@@ -68,28 +117,59 @@ jobs:
         run: cmake --build build --config $BUILD_TYPE --parallel
 
       - name: Unit tests
-        run: ctest --test-dir build -C $BUILD_TYPE -LE gpu --output-on-failure
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a ctest --test-dir build -C $BUILD_TYPE -LE gpu --output-on-failure
+          else
+            ctest --test-dir build -C $BUILD_TYPE -LE gpu --output-on-failure
+          fi
+
+      # the exe must not need any DLL that a clean Windows lacks
+      - name: Check dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem -Recurse "$vs\VC\Tools\MSVC" -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          foreach ($exe in "build/Release/odin-editor.exe", "build/Release/odin-server.exe") {
+            if (-not (Test-Path $exe)) { throw "no $exe" }
+            $deps = & $dumpbin.FullName /nologo /dependents $exe | Where-Object { $_ -match '\.dll' } | ForEach-Object { $_.Trim().ToLower() }
+            Write-Output "$exe imports:"; $deps | ForEach-Object { Write-Output "  $_" }
+            $bad = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt|concrt|libgcc|libstdc|libwinpthread)' }
+            if ($bad) { throw "$exe still needs runtime DLLs: $($bad -join ', ')" }
+          }
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: odin-server-linux
+          path: dist/remote
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
-        run: scripts/package_macos.sh build dist
+        run: |
+          chmod +x dist/remote/*/odin-server
+          DMG=1 scripts/package_macos.sh build dist
+          mv dist/odin-editor-macos.zip dist/odin-editor-macos-arm64.zip
+          mv dist/odin-editor-macos.dmg dist/odin-editor-macos-arm64.dmg
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: scripts/package_linux.sh build dist
+        run: |
+          chmod +x dist/remote/*/odin-server
+          scripts/package_linux.sh build dist
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: scripts/package_windows.ps1 -Build build -Out dist -Config $env:BUILD_TYPE
+        run: scripts/package_windows.ps1 -Build build -Out dist -Config $env:BUILD_TYPE -Remote dist/remote
 
       - uses: actions/upload-artifact@v4
         with:
           name: odin-editor-${{ matrix.name }}
           path: |
             dist/*.zip
+            dist/*.dmg
             dist/*.tar.gz
-            dist/*.exe
           if-no-files-found: error
 
   release:
@@ -101,10 +181,21 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: odin-editor-*
           path: artifacts
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - uses: softprops/action-gh-release@v2
         with:
-          # Windows ships as the bare odin-editor.exe (windows.yml), not a zip
-          files: |
-            artifacts/odin-editor-macos-arm64/*.zip
-            artifacts/odin-editor-linux-x64/*.tar.gz
+          generate_release_notes: true
+          body: |
+            Downloads: Linux x86_64 (`.tar.gz`: the program, its `.desktop` file and icons), macOS arm64 (`.dmg` / `.zip`), Windows x64 (`.zip`: `odin-editor.exe` + `odin-server.exe`). Each one carries the remote servers for Linux hosts (x86_64 and arm64). Check the files against `SHA256SUMS.txt`.
+
+            The macOS app is not signed nor notarized: the first time, right click Odin.app > Open (or `xattr -dr com.apple.quarantine /Applications/Odin.app`). Linux and Windows need a Vulkan driver (on Linux `libvulkan1` and the GPU's driver, e.g. `mesa-vulkan-drivers`).
+          files: artifacts/*

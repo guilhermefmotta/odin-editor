@@ -3,7 +3,10 @@
 #   Contents/MacOS/odin-editor          the program
 #   Contents/Frameworks/libMoltenVK.dylib   when MoltenVK is found (Raven loads
 #                                       @executable_path/../Frameworks/libMoltenVK.dylib first)
+#   Contents/Resources/remote/<os>-<arch>/odin-server   the remote servers in $REMOTE_DIR (default
+#                                       dist/remote: scripts/package_remote_server.sh) and this build's own
 # Without MoltenVK in the bundle, users install it: brew install molten-vk
+# DMG=1 also makes odin-editor-macos.dmg (unsigned: Gatekeeper asks once, right click > Open)
 #
 #   scripts/package_macos.sh [build-dir] [out-dir]
 set -euo pipefail
@@ -30,6 +33,15 @@ for candidate in "${MOLTENVK_DYLIB:-}" /opt/homebrew/opt/molten-vk/lib/libMolten
 		break
 	fi
 done
+
+REMOTE_DIR="${REMOTE_DIR:-$ROOT/dist/remote}"
+[ -d "$REMOTE_DIR" ] && cp -R "$REMOTE_DIR" "$APP/Contents/Resources/remote"
+if [ -x "$(dirname "$BIN")/odin-server" ]; then
+	MAC_ARCH="$(lipo -archs "$(dirname "$BIN")/odin-server" 2>/dev/null | tr ' ' '\n' | head -1)"
+	[ "$MAC_ARCH" = x86_64 ] || MAC_ARCH=arm64
+	mkdir -p "$APP/Contents/Resources/remote/darwin-$MAC_ARCH"
+	cp "$(dirname "$BIN")/odin-server" "$APP/Contents/Resources/remote/darwin-$MAC_ARCH/odin-server"
+fi
 
 VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null || echo 0.1.0)"
 cp "$ROOT/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
@@ -65,3 +77,13 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 (cd "$OUT" && ditto -c -k --keepParent "Odin.app" "odin-editor-macos.zip")
 echo "$APP"
 echo "$OUT/odin-editor-macos.zip"
+if [ "${DMG:-0}" = 1 ]; then
+	DMG_STAGE="$OUT/dmg"
+	rm -rf "$DMG_STAGE" "$OUT/odin-editor-macos.dmg"
+	mkdir -p "$DMG_STAGE"
+	cp -R "$APP" "$DMG_STAGE/"
+	ln -s /Applications "$DMG_STAGE/Applications"
+	hdiutil create -volname Odin -srcfolder "$DMG_STAGE" -ov -format UDZO "$OUT/odin-editor-macos.dmg" >/dev/null
+	rm -rf "$DMG_STAGE"
+	echo "$OUT/odin-editor-macos.dmg"
+fi

@@ -14,7 +14,8 @@
 #   2. docker buildx: the build in a debian container of that platform (QEMU emulates arm64 on x86); else
 #   3. a Linux machine of that architecture: `scripts/package_remote_server.sh native` there.
 # A target with none of these is skipped with the steps to do it by hand (exit code 0 unless
-# nothing was built). JOBS=n bounds the compilers (default 4).
+# nothing was built). JOBS=n bounds the compilers (default 4). SERVER_USE_ZIG=1 builds this
+# machine's Linux platform with zig too (glibc 2.17+, as the others; CI does).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,7 +27,7 @@ while [ $# -gt 0 ]; do
 		--out) OUT="$2"; shift 2 ;;
 		all) TARGETS+=(native linux-x86_64 linux-arm64); shift ;;
 		native | linux-x86_64 | linux-arm64) TARGETS+=("$1"); shift ;;
-		-h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+		-h | --help) sed -n '2,23p' "$0"; exit 0 ;;
 		*) echo "unknown target: $1 (native, linux-x86_64, linux-arm64, all)" >&2; exit 2 ;;
 	esac
 done
@@ -106,7 +107,7 @@ MSG
 
 for t in "${TARGETS[@]}"; do
 	[ "$t" = native ] && t="$NATIVE"
-	if [ "$t" = "$NATIVE" ]; then build_native; continue; fi
+	if [ "$t" = "$NATIVE" ] && ! { [ "${SERVER_USE_ZIG:-0}" = 1 ] && [ "$HOST_OS" = linux ]; }; then build_native; continue; fi
 	arch="${t#linux-}"
 	zig_arch=$([ "$arch" = arm64 ] && echo aarch64 || echo x86_64)
 	docker_platform=$([ "$arch" = arm64 ] && echo linux/arm64 || echo linux/amd64)

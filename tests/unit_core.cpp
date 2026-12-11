@@ -1948,7 +1948,7 @@ void test_teammates() {
 void test_turns() {
 	using namespace ed::claude;
 	using S = Block::State;
-	auto make = [](Block::Kind kind, std::string name = {}, S st = S::Done, std::string id = {}) {
+	auto make = [](Block::Kind kind, std::string name = {}, S st = Block::State::Done, std::string id = {}) {
 		Block b;
 		b.kind = kind;
 		b.tool_name = std::move(name);

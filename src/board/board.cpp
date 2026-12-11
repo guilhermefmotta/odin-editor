@@ -1197,17 +1197,21 @@ void Board::file_action(const std::string& path, const std::string& action) {
 		}
 		post_ui([this, alive, text, path, shown] {
 			const auto a = alive.lock();
-			if (!a || !*a) return;
-			if (text->empty()) {
-				std::error_code error;
-				if (fs::exists(fs::path(path), error)) app_.docs().open(fs::path(path));
-				app_.toast().show(Toast::Kind::Info, "No diff in the transcript for this file: opened the file.");
-				return;
-			}
-			modal_->close();
-			app_.git().diffs().show("board:" + path, "\xCE\x94 " + shown + " \xE2\x9C\xA6 task", *text, fs::path(path).parent_path());
+			if (a && *a) show_transcript_diff(path, shown, *text);
 		});
 	});
+}
+
+// out of the nested lambdas above: MSVC 14.5x crashes (C1001) compiling this body inside them
+void Board::show_transcript_diff(const std::string& path, const std::string& shown, const std::string& text) {
+	if (text.empty()) {
+		std::error_code error;
+		if (fs::exists(fs::path(path), error)) app_.docs().open(fs::path(path));
+		app_.toast().show(Toast::Kind::Info, "No diff in the transcript for this file: opened the file.");
+		return;
+	}
+	modal_->close();
+	app_.git().diffs().show("board:" + path, "\xCE\x94 " + shown + " \xE2\x9C\xA6 task", text, fs::path(path).parent_path());
 }
 
 void Board::act_live(const std::string& id, const std::string& action) {
