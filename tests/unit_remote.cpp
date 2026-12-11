@@ -731,6 +731,11 @@ void test_connection(const fs::path& dir) {
 	// backpressure: 4 MB of output, nothing acknowledged: at most the window arrives; then acks let the rest come
 	auto flood = std::make_shared<Sink>();
 	auto pf = run("head -c 4000000 /dev/zero", flood);
+	// a slow runner may take a while to start it: wait for the first bytes, then give the window time to fill
+	CHECK(wait_until([&] {
+		std::lock_guard lock(flood->m);
+		return !flood->data.empty();
+	}, 10000ms));
 	std::this_thread::sleep_for(800ms);
 	size_t before;
 	{
