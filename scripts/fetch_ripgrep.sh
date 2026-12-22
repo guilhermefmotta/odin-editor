@@ -54,8 +54,15 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/odin-rg.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 case "$ASSET" in
 	*.zip)
+		# unzip, else Windows' own bsdtar (reads zip; Git Bash's GNU tar does not), else Python
+		WIN_TAR="${SYSTEMROOT:-${WINDIR:-}}/System32/tar.exe"
 		if command -v unzip >/dev/null 2>&1; then unzip -q "$ARCHIVE" -d "$WORK"
-		else tar -xf "$ARCHIVE" -C "$WORK"; fi
+		elif [ -n "${SYSTEMROOT:-${WINDIR:-}}" ] && [ -x "$(cygpath -u "$WIN_TAR" 2>/dev/null || echo "$WIN_TAR")" ]; then
+			"$(cygpath -u "$WIN_TAR" 2>/dev/null || echo "$WIN_TAR")" -xf "$(cygpath -w "$ARCHIVE" 2>/dev/null || echo "$ARCHIVE")" -C "$(cygpath -w "$WORK" 2>/dev/null || echo "$WORK")"
+		elif command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1; then
+			"$(command -v python3 || command -v python)" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$ARCHIVE" "$WORK"
+		elif tar --version 2>/dev/null | grep -qi bsdtar; then tar -xf "$ARCHIVE" -C "$WORK"
+		else echo "no tool to extract $ASSET (unzip, bsdtar or python)" >&2; exit 1; fi
 		BIN=rg.exe ;;
 	*) tar -xzf "$ARCHIVE" -C "$WORK"; BIN=rg ;;
 esac
