@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Plan Review (src/plan/plan_review.cpp): a planner's plan, reviewed with it. In the center the plan as
+  an editable markdown document (Save / Close tell the planner about your edits); on the right "How it
+  was made" (the planner's trail, the evidence per section) or the threads (questions and answers
+  anchored to sections). The Show menu has the versions and their diffs.
+-->
+<VBox Spacing="0">
+	<HBox Spacing="8" Slot.Padding="16,10,16,8">
+		<Border Name="plan.state.box" Class="chip chip-cyan" Padding="8,1" Slot.VAlign="Center"><Label Name="plan.state" FontSize="11">Draft</Label></Border>
+		<Label Name="plan.sub" Class="dim" FontSize="12" Slot.VAlign="Center" Slot.Fill="1"> </Label>
+		<Label Class="dim" FontSize="12" Slot.VAlign="Center">Show</Label>
+		<ComboBox Name="plan.view" Width="230" Slot.VAlign="Center" Tooltip="Your copy (editable), the planner's versions, the diff between any two"/>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="0" Slot.Fill="1">
+		<VBox Spacing="6" Slot.Fill="1" Slot.Padding="16,10,12,10">
+			<HBox Spacing="8">
+				<Button Name="plan.ask" Style="Flat" Slot.VAlign="Center" Tooltip="Ask the planner about the selected text, or the section the caret is in">Ask the Planner&#x2026;</Button>
+				<Button Name="plan.grill" Style="Flat" Slot.VAlign="Center" Tooltip="The planner lists its weakest assumptions, unverified claims, risks, missing steps, alternatives and open questions: each becomes a thread on its section">Grill This Plan</Button>
+				<Spacer Slot.Fill="1"/>
+				<Checkbox Name="plan.notify" Slot.VAlign="Center" Tooltip="When you save or close with changes, the planner gets one message with the diff">Notify planner on save</Checkbox>
+			</HBox>
+			<Border Class="card" Padding="4" Slot.Fill="1">
+				<VBox Name="plan.editor.box"/>
+			</Border>
+			<Border Name="plan.askbox" Class="card" Padding="10,8" Visibility="Collapsed">
+				<VBox Spacing="6">
+					<Label Name="plan.ask.about" Class="dim" FontSize="11" Wrap="true"> </Label>
+					<HBox Spacing="8">
+						<TextInput Name="plan.ask.input" Slot.Fill="1" Placeholder="Why this order? What did you check? What if…"/>
+						<Button Name="plan.ask.cancel" Style="Flat">Cancel</Button>
+						<Button Name="plan.ask.send" Class="pill">Ask</Button>
+					</HBox>
+				</VBox>
+			</Border>
+		</VBox>
+		<Separator Orientation="Vertical"/>
+		<VBox Width="390" Spacing="8" Slot.Padding="12,10,14,10">
+			<Border Class="segmented" Padding="2" Slot.HAlign="Center">
+				<HBox Spacing="2">
+					<Button Name="plan.tab.trail" Style="Flat" Class="seg active">How It Was Made</Button>
+					<Button Name="plan.tab.threads" Style="Flat" Class="seg">Threads</Button>
+				</HBox>
+			</Border>
+			<ScrollBox Slot.Fill="1">
+				<VBox Name="plan.side" Spacing="8" Slot.Padding="0,0,6,8"/>
+			</ScrollBox>
+		</VBox>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="8" Slot.Padding="16,8,16,10">
+		<Label Name="plan.note" Class="dim" FontSize="11.5" Slot.VAlign="Center" Slot.Fill="1"> </Label>
+		<Button Name="plan.close" Style="Flat" Slot.VAlign="Center" Tooltip="Close (Esc): your edits are saved and, when they changed the plan, the planner is told">Close</Button>
+		<Button Name="plan.save" Style="Flat" Slot.VAlign="Center" Tooltip="Save (Mod+S): the planner is told what you changed">Save</Button>
+		<Button Name="plan.approve" Style="Primary" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Approve the plan as it is in your copy: the planner goes on with your edited plan">Approve with My Edits</Button>
+	</HBox>
+</VBox>

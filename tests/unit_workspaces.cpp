@@ -183,6 +183,8 @@ void test_lines() {
 	CHECK(wslist::sessions_line(a) == "3 sessions \xC2\xB7 working");
 	a.waiting = 1;
 	CHECK(wslist::sessions_line(a) == "3 sessions \xC2\xB7 needs you");
+	a.stuck = 1; // a stuck session says so first: it is why "working" never ends
+	CHECK(wslist::sessions_line(a) == "3 sessions \xC2\xB7 stuck?");
 }
 
 void test_persistence() {

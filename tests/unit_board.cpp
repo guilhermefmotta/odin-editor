@@ -569,6 +569,16 @@ void test_agents() {
 	CHECK(main && main->agent.last_line.find("README") != std::string::npos);
 	CHECK(status_label(l) == "\xE2\x9A\x99 4 bots working");
 
+	// the session in front seems stuck: its main agent is in the drawer too (where one looks for what waits)
+	ses.focused = true;
+	ses.stalled = true;
+	items.clear();
+	session_items(act, ses, face, g_now, items);
+	l = arrange(items);
+	const AgentCard* stuck = card(l, ":main");
+	CHECK(stuck && stuck->agent.state == BgItem::State::Stalled);
+	ses.stalled = false;
+
 	// the general-purpose one ends: done ✓ with its report's first lines, told once
 	g_now += 30;
 	feed(act, R"J({"type":"system","subtype":"task_notification","task_id":"agC","tool_use_id":"toolu_c","status":"completed","summary":"Agent \"Summarize the API\" completed","result":"The API has 12 endpoints.\n\n3 are deprecated.\nagentId: agC (use SendMessage to continue)"})J");

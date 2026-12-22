@@ -39,7 +39,11 @@ public:
 	bool start(const StartParams& params) override;
 	bool running() const override;
 	void stop() override;
+	void kill() override;
+	long long pid() const override;
 	void send(const std::string& text, const std::vector<session::ImageAttachment>& images) override;
+	void send_files(const std::string& text, const std::vector<session::ImageAttachment>& images,
+		const std::vector<session::FileAttachment>& files) override;
 	void interrupt() override;
 	void set_model(const std::string& model) override;
 	void set_permission_mode(const std::string& mode) override;

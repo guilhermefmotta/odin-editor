@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Browse VS Code Themes (src/app/theme_gallery.cpp): Open VSX's theme extensions, a card per theme
+  (its colors on the editor's macOS shapes), Install / Use, Import Theme File….
+-->
+<VBox Spacing="8" Slot.Padding="14,8,14,12">
+	<HBox Spacing="8">
+		<TextInput Name="tg.search" Placeholder="Search VS Code themes on Open VSX (tokyo, catppuccin, nord…)" Slot.Fill="1"/>
+		<Button Name="tg.import" Style="Flat" Tooltip="A theme .json, .tmTheme or a .vsix on this computer">Import Theme File…</Button>
+	</HBox>
+	<Label Name="tg.status" Class="dim">Most downloaded first</Label>
+	<HBox Spacing="12" Slot.Fill="1">
+		<VBox Name="tg.results" Width="300"/>
+		<Separator Orientation="Vertical"/>
+		<VBox Spacing="6" Slot.Fill="1">
+			<Label Name="tg.title" Class="title">Choose an extension</Label>
+			<Label Name="tg.meta" Class="muted" Wrap="true"> </Label>
+			<VBox Name="tg.previews" Slot.Fill="1"/>
+			<HBox Spacing="6">
+				<Label Name="tg.note" Class="dim" Slot.Fill="1" Slot.VAlign="Center"> </Label>
+				<Button Name="tg.system" Tooltip="Install its light and dark themes and follow the system's appearance">Use Light + Dark for System</Button>
+				<Button Name="tg.installall" Style="Primary">Install All</Button>
+			</HBox>
+		</VBox>
+	</HBox>
+	<Label Class="dim" Wrap="true">Themes come from Open VSX (open-vsx.org), each under its publisher's license (shown, and kept with the installed theme). Only their colors are used: every theme keeps Odin's macOS shapes. Nothing is sent but the search and the downloads.</Label>
+</VBox>

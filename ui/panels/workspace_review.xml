@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Workspace: Review Changes" (src/workspace/workspace_review.cpp): a tab to review what the shown
+  workspace changed, like a pull request without git. Left, the files grouped by service (the top
+  folder under the workspace's root), their +/- counts, reviewed checks and pending comments; right,
+  every diff stacked (a LinePane put in "rv.body"), each file's bar collapsible.
+  Keys on the diffs: J / K next / previous file, N / P next / previous hunk, V viewed, C comment,
+  Enter opens the file at that line.
+-->
+<Splitter Name="rv.split" MinPaneSize="220">
+	<VBox Slot.Fill="1" Spacing="0">
+		<VBox Spacing="8" Slot.Padding="12,10,12,10">
+			<HBox Spacing="6">
+				<Label Name="rv.title" TextSize="14" Class="name" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">Review</Label>
+				<Label Name="rv.progress" Class="muted" FontSize="11.5" Slot.VAlign="Center">0/0 reviewed</Label>
+			</HBox>
+			<ProgressBar Name="rv.bar" Value="0" Height="4"/>
+			<TextInput Name="rv.filter" Placeholder="Filter paths…"/>
+			<ComboBox Name="rv.who" Tooltip="Whose changes: the bots', the commands', yours, one session's"/>
+		</VBox>
+		<Separator/>
+		<TreeView Name="rv.tree" Slot.Fill="1"/>
+		<Separator/>
+		<Label Name="rv.summary" Class="dim" FontSize="11" Wrap="true" Slot.Padding="12,6,12,8">—</Label>
+	</VBox>
+	<VBox Slot.Fill="3" Spacing="0">
+		<HBox Spacing="6" Slot.Padding="10,6,10,6">
+			<Label Name="rv.file" TextSize="13" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"/>
+			<Button Name="rv.expand" Style="Flat" Tooltip="Every file open, or every file folded">Collapse All</Button>
+			<Button Name="rv.comment" Style="Flat" Tooltip="A comment on the selected lines, or the hunk under the cursor (C)">Comment…</Button>
+			<Button Name="rv.revert_hunk" Style="Flat" Tooltip="The hunk under the cursor back to its baseline">Revert Hunk</Button>
+			<Button Name="rv.revert_file" Style="Flat" Tooltip="The whole file back to its baseline (a new file is deleted, a deleted one comes back)">Revert File…</Button>
+			<Button Name="rv.undo" Style="Flat" Tooltip="The last revert undone (this session)">Undo Revert</Button>
+			<Button Name="rv.send" Style="Primary" Tooltip="The comments as one message to the bot that made the change">Send Comments</Button>
+		</HBox>
+		<Separator/>
+		<VBox Name="rv.body" Slot.Fill="1"/>
+		<Separator/>
+		<Label Name="rv.hint" Class="dim" FontSize="11" Slot.Padding="10,4,10,5">J/K file · N/P hunk · V viewed · C comment · Enter open at the line · right click for more</Label>
+	</VBox>
+</Splitter>

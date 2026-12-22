@@ -10,6 +10,9 @@
 #include "app/editor_app.hpp"
 #include "app/shortcuts_page.hpp"
 #include "app/sidebar_page.hpp"
+#include "app/themes_page.hpp"
+#include "core/theme_library.hpp"
+#include "browser/browser_page.hpp"
 #include "account/account.hpp"
 #include "hub/hub.hpp"
 #include "session/sessions.hpp"
@@ -85,7 +88,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Sessions", "Panels", "Sidebar", "Remote", "Privacy", "Account" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Sessions", "Panels", "Sidebar", "Remote", "Privacy", "Account", "Browser" };
 
 } // namespace
 
@@ -217,6 +220,10 @@ bool SettingsModal::build() {
 	shortcuts_ = std::make_unique<ShortcutsPage>(app_, root_);
 	shortcuts_->on_close_request = [this] { modal_->close(); };
 	sidebar_ = std::make_unique<SidebarPage>(app_, root_);
+	themes_page_ = std::make_unique<ThemesPage>(app_, root_);
+	themes_page_->on_leave = [this] { modal_->close(); };
+	themes_page_->on_changed = [this] { fill(); };
+	browser_page_ = std::make_unique<browser::BrowserPage>(app_, root_);
 	Rlist_view_set_selected(sections_, 0);
 	return true;
 }
@@ -313,6 +320,8 @@ void SettingsModal::open(int section) {
 	theme_before_ = app_.config().theme;
 	fill();
 	if (sidebar_) sidebar_->fill();
+	if (themes_page_) themes_page_->fill();
+	if (browser_page_) browser_page_->fill();
 	if (section >= 0 && section < static_cast<int>(std::size(kSections))) {
 		Rlist_view_set_selected(sections_, section);
 		Rswitcher_set_index(pages_, section);
@@ -365,7 +374,8 @@ void SettingsModal::fill() {
 	fill_remote_hosts();
 	fill_privacy();
 	fill_account();
-	// the themes: every named one (Obsidian Glass and Raven's looks)
+	// the themes by title: the editor's (the macOS originals, the bundled VS Code ones, the user's:
+	// core/theme_library), then Raven's own looks
 	Rlist_view_clear_items(themes_);
 	theme_names_.clear();
 	int selected = -1;
@@ -373,12 +383,16 @@ void SettingsModal::fill() {
 	if (c.theme == "System" || c.theme.empty()) selected = 0;
 	theme_names_.emplace_back("System");
 	Rlist_view_add_item(themes_, "System (light / dark like the computer)");
+	auto add_theme = [&](const std::string& name, const std::string& title) {
+		if (std::find(theme_names_.begin(), theme_names_.end(), name) != theme_names_.end()) return;
+		if (c.theme == name) selected = static_cast<int>(theme_names_.size());
+		theme_names_.push_back(name);
+		Rlist_view_add_item(themes_, title.c_str());
+	};
+	for (const themes::Info& t : themes::all()) add_theme(t.name, t.user ? t.title + "  \xC2\xB7  installed" : t.title);
 	for (int i = 0; i < Rtheme_get_count(); ++i) {
 		const char* name = Rtheme_get_name_at(i);
-		if (!name || !*name) continue;
-		if (c.theme == name) selected = static_cast<int>(theme_names_.size());
-		theme_names_.emplace_back(name);
-		Rlist_view_add_item(themes_, name);
+		if (name && *name) add_theme(name, name);
 	}
 	if (selected >= 0) Rlist_view_set_selected(themes_, selected);
 	if (preview_ != R_INVALID_ID && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(preview_, app_.code_font(), c.font_size);
@@ -584,6 +598,7 @@ void SettingsModal::apply_editor_options() {
 void SettingsModal::preview_theme(int index) {
 	if (index < 0 || index >= static_cast<int>(theme_names_.size())) return;
 	app_.use_theme(theme_names_[static_cast<size_t>(index)]);
+	if (themes_page_) themes_page_->show(theme_names_[static_cast<size_t>(index)]);
 }
 
 void SettingsModal::restore_theme() {

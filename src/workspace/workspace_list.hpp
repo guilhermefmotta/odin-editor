@@ -108,7 +108,7 @@ void remove_session(List& list, const std::string& key);
 std::string folders_line(const Entry& e);
 // its AI sessions, open now: "" none, "1 session", "3 sessions · working", "2 sessions · needs you"
 struct Activity {
-	int sessions = 0, working = 0, waiting = 0;
+	int sessions = 0, working = 0, waiting = 0, stuck = 0; // stuck: a session that looks stuck (session/stuck)
 	bool operator==(const Activity&) const = default;
 };
 std::string sessions_line(const Activity& a);

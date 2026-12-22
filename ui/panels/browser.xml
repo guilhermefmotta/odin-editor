@@ -15,10 +15,19 @@
 		<Button Name="browser.device" Class="popup" Tooltip="Device: desktop (fits the tab), tablet, mobile">Desktop</Button>
 		<Button Name="browser.zoom" Class="popup" Tooltip="Zoom (Mod+= / Mod+- / Mod+0)">100%</Button>
 		<Button Name="browser.session" Class="pill" Visibility="Collapsed" Tooltip="The AI session this browser belongs to: its picks, errors and browser tools go there">✦ session</Button>
-		<Button Name="browser.external" Style="Flat" Tooltip="Open in the system browser">↗</Button>
-		<Button Name="browser.menu" Style="Flat" Tooltip="Session link, links, reload on save, agents' control">⋯</Button>
+		<Button Name="browser.external" Style="Flat" Tooltip="Open in Your Browser (the system's)">↗</Button>
+		<Button Name="browser.menu" Style="Flat" Tooltip="Open in your browser, session link, links, reload on save, agents' control">⋯</Button>
 	</HBox>
 	<Separator/>
+	<!-- a bot check ("Just a moment...") that keeps asking: the system's browser, where the user is a person -->
+	<Border Name="browser.challenge" Class="chip-amber" Padding="12,7,8,7" Visibility="Collapsed" Slot.Padding="8,6,8,2">
+		<HBox Spacing="8">
+			<Label Class="t-amber" FontSize="14" Slot.VAlign="Center">⚠</Label>
+			<Label Name="browser.challenge.text" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">This site is checking for automated browsers and keeps asking. Open it in your browser?</Label>
+			<Button Name="browser.challenge.open" Style="Primary" Slot.VAlign="Center">Open in Your Browser</Button>
+			<Button Name="browser.challenge.keep" Style="Flat" Slot.VAlign="Center" Tooltip="Stay here and keep trying (the bar comes back if it keeps asking)">Keep Trying</Button>
+		</HBox>
+	</Border>
 	<Overlay Slot.Fill="1">
 		<VBox Name="browser.body"/>
 		<!-- the history's matches while the URL is typed -->

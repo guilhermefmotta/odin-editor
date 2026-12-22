@@ -1,4 +1,5 @@
 #include "ci/ci_center.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "ci/ci_cli.hpp"
 #include "ci/mr_sheet.hpp"
 #include "core/signals.hpp"
@@ -4586,7 +4587,9 @@ void CiCenter::fill_repo_list() {
 		if (const gitstatus::SnapshotPtr snap = app_.git().repo_status(r.dir); snap && snap->ok) {
 			if (snap->status.ahead > 0) text += " \xE2\x86\x91" + std::to_string(snap->status.ahead);
 			if (snap->status.behind > 0) text += " \xE2\x86\x93" + std::to_string(snap->status.behind);
-			if (const size_t n = snap->status.entries.size(); n > 0) text += std::format("  \xC2\xB7 {} change{}", n, n == 1 ? "" : "s");
+			// workspaces sharing the folder: the shown one's own changes
+			if (const size_t n = app_.workspace_changes().split(snap->repo.root, snap->status.entries).mine.size(); n > 0)
+				text += std::format("  \xC2\xB7 {} change{}", n, n == 1 ? "" : "s");
 		}
 		if (r.remote.forge == Forge::GitLab) text += "  \xC2\xB7 GitLab";
 		else if (r.remote.forge == Forge::GitHub) text += "  \xC2\xB7 GitHub";

@@ -238,7 +238,7 @@ void ChangesTree::build() {
 			}
 		};
 		add(gi, root, "");
-		Rtree_item_set_expanded(gi, collapsed_.count(gkey) ? R_FALSE : R_TRUE);
+		Rtree_item_set_expanded(gi, collapsed_.count(gkey) || (g.folded && !opened_.count(gkey)) ? R_FALSE : R_TRUE);
 	}
 }
 

@@ -146,6 +146,8 @@ add_custom_command(OUTPUT ${EDITOR_EMBEDDED_UI}
 add_executable(editor ${EDITOR_SOURCES} ${EDITOR_EMBEDDED_UI})
 target_include_directories(editor PRIVATE src)
 target_link_libraries(editor PRIVATE raven::raven vterm editor_libgit2)
+# zlib (the one libgit2 bundles, in its static library): the workspaces' change baselines (src/workspace/workspace_changes)
+target_include_directories(editor SYSTEM PRIVATE ${libgit2_SOURCE_DIR}/deps/zlib)
 odin_link_account(editor) # Odin Cloud: the account, the license (src/account)
 # crash reports (src/core/crash): dladdr / DbgHelp; Sentry when a DSN was given
 target_link_libraries(editor PRIVATE odin_sentry ${CMAKE_DL_LIBS})
@@ -286,6 +288,7 @@ set(EDITOR_DAEMON_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/approval_rules.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/builds.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/activity.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/session/stuck.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/session_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/agent_protocol.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/session/tool_patterns.cpp

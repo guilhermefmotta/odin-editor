@@ -16,6 +16,8 @@
 #include "workspace/explorer.hpp"
 #include "workspace/sidebar_layout.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspace_changes.hpp"
+#include "workspace/workspace_review.hpp"
 #include "workspace/workspace_roots.hpp"
 
 #include <chrono>
@@ -338,6 +340,8 @@ bool WorkspacesPanel::activate(const std::string& id) {
 	rebuild_rows();
 	app_.refresh_chrome();
 	app_.status("Workspace: {}", name());
+	// what its sessions asked to show while it was in the background (a file, a diff, a question)
+	app_.workspace_changes().run_waiting(id);
 	return true;
 }
 
@@ -409,6 +413,7 @@ void WorkspacesPanel::update_activity() {
 
 void WorkspacesPanel::rebuild_rows() {
 	if (!started_) return;
+	app_.workspace_changes().workspaces_changed(); // which workspaces share folders now
 	app_.explorer().set_section_count(sidebar::kWorkspaces, std::to_string(list_.items.size()));
 	if (list_box_ == R_INVALID_ID || !app_.explorer().panel_shown(sidebar::kWorkspaces)) return;
 	if (session::InlineRename::shared().active()) return; // a name being edited in a row: after it
@@ -425,12 +430,17 @@ void WorkspacesPanel::rebuild_rows() {
 		const bool current = w.id == list_.active;
 		const auto it = activity_.find(w.id);
 		const wslist::Activity act = it == activity_.end() ? wslist::Activity{} : it->second;
-		const char* dot_class = act.waiting > 0 ? "t-amber" : act.working > 0 ? "t-emerald" : current ? "t-cyan" : "dim";
+		// what its sessions asked to show while it was not shown waits for it: "needs you"
+		const size_t asks = app_.workspace_changes().waiting(w.id);
+		const char* dot_class = act.stuck > 0 || act.waiting > 0 || asks > 0 ? "t-amber" : act.working > 0 ? "t-emerald" : current ? "t-cyan" : "dim";
 		std::string line = wslist::folders_line(w);
 		if (const std::string s = wslist::sessions_line(act); !s.empty()) line += " \xC2\xB7 " + s;
+		if (asks > 0 && act.waiting == 0) line += " \xC2\xB7 needs you";
+		if (const std::string c = wsledger::changes_line(app_.workspace_changes().ledger(w.id).files.size()); !c.empty()) line += " \xC2\xB7 " + c;
 		std::string tip;
 		for (const std::string& r : w.roots) tip += r + "\n";
 		if (w.roots.empty()) tip += "No folder yet\n";
+		if (asks > 0) tip += std::format("{} request{} of its sessions wait{} for it\n", asks, asks == 1 ? "" : "s", asks == 1 ? "s" : "");
 		tip += current ? "Shown now \xC2\xB7 double-click: rename \xC2\xB7 right click: more"
 					   : "click: switch to it \xC2\xB7 double-click: rename \xC2\xB7 right click: more";
 		const std::string xml = std::format(
@@ -508,6 +518,14 @@ void WorkspacesPanel::open_menu(size_t index, float x, float y) {
 				case 3: self->add_folder(ws); break;
 				case 4: self->remove_folder(ws, at.x, at.y); break;
 				case 5: self->close(ws); break;
+				case 6:
+					if (ws != self->list_.active && !self->activate(ws)) break;
+					self->app_.workspace_changes().show();
+					break;
+				case 7:
+					if (ws != self->list_.active && !self->activate(ws)) break;
+					self->app_.workspace_changes().review().open();
+					break;
 				default: break;
 				}
 			});
@@ -515,6 +533,8 @@ void WorkspacesPanel::open_menu(size_t index, float x, float y) {
 		return item;
 	};
 	if (w.id != list_.active) add("Switch to Workspace", 1);
+	add("Review Changes\xE2\x80\xA6", 7);
+	add("Show Changes\xE2\x80\xA6", 6);
 	add("Rename\xE2\x80\xA6", 2);
 	add("Add Folder\xE2\x80\xA6", 3);
 	if (w.roots.size() > 1) add("Remove Folder\xE2\x80\xA6", 4);
@@ -654,6 +674,10 @@ void WorkspacesPanel::test(const std::string& what) {
 			std::fprintf(stderr, "workspaces: row \"%s\" %s | %s | tabs=[%s] front=%s%s\n", w.name.c_str(), wslist::folders_line(w).c_str(),
 				wslist::sessions_line(act).c_str(), keys.c_str(), w.front.c_str(), w.id == list_.active ? " (active)" : "");
 		}
+		std::string docs;
+		for (const auto& doc : app_.docs().all())
+			if (!doc->untitled()) docs += (docs.empty() ? "" : ",") + doc->path().filename().string();
+		std::fprintf(stderr, "workspaces: docs=[%s]\n", docs.c_str());
 		for (const Sessions::SessionRow& r : app_.sessions().explorer_sessions(50))
 			std::fprintf(stderr, "workspaces: ai-sessions row \"%s\" %s%s\n", r.title.c_str(), r.folder.c_str(), r.open ? " (open)" : "");
 	} else if (what.starts_with("rename:")) {

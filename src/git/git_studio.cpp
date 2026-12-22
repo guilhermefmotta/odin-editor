@@ -1,4 +1,5 @@
 #include "git/git_studio.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "workspace/file_kind_ui.hpp"
 
 #include "app/editor_app.hpp"
@@ -75,6 +76,10 @@ void GitStudio::init() {
 	files_->on_open = [this](const session::ChangesTree::Target& t) {
 		if (t.files.empty()) return;
 		const auto* f = t.files.front();
+		if (t.group == "other") { // another workspace's change: its diff, nothing to stage from here
+			git_.open_diff(f->id, false, f->state == 'A');
+			return;
+		}
 		for (int s = 0; s < 4; ++s) {
 			if (t.group == section_key(s)) activate({ static_cast<Section>(s), f->id });
 		}
@@ -91,6 +96,27 @@ void GitStudio::init() {
 		}
 	};
 	files_->on_menu = [this](const session::ChangesTree::Target& t, Rid menu) {
+		if (t.group == "other") {
+			// other workspaces' changes (or made outside Odin): to look at, or to take into this one
+			static std::vector<std::pair<std::string, bool>> picked;
+			static GitStudio* self = nullptr;
+			self = this;
+			picked.clear();
+			for (const auto* f : t.files) picked.emplace_back(f->id, f->state == 'A');
+			const Rid diff = Rmenu_add_item(menu, "Open Diff");
+			Rmenu_item_set_clicked_callback(diff, [](Rid, void*) {
+				if (!picked.empty()) self->git_.open_diff(picked.front().first, false, picked.front().second);
+			}, this);
+			if (t.kind != session::ChangesTree::Target::Kind::File) Rwidget_set_enabled(diff, R_FALSE);
+			Rmenu_add_separator(menu);
+			const Rid claim = Rmenu_add_item(menu, "Add to This Workspace");
+			Rmenu_item_set_clicked_callback(claim, [](Rid, void*) {
+				std::vector<fs::path> paths;
+				for (const auto& [p, untracked] : picked) paths.push_back(self->git_.absolute(p));
+				self->app_.workspace_changes().claim(paths);
+			}, this);
+			return;
+		}
 		// the row clicked: its files (a folder, a section: every file in it)
 		hovered_.clear();
 		for (int s = 0; s < 4; ++s) {
@@ -121,6 +147,10 @@ void GitStudio::init() {
 		if (!t) {
 			// the pointer went onto the bar itself: it stays
 			if (hoverbar_ != R_INVALID_ID && Rwidget_is_hovered(hoverbar_)) return;
+			show_hoverbar(false, 0, 0);
+			return;
+		}
+		if (t->group == "other") {
 			show_hoverbar(false, 0, 0);
 			return;
 		}
@@ -358,6 +388,8 @@ void GitStudio::update() {
 	{
 		std::string sig = git_.repo_root().generic_string();
 		for (const auto& e : st.entries) sig += e.path + '\x1f' + e.index + e.worktree + e.orig_path + '\x1e';
+		sig += '\x1d';
+		for (const auto& e : git_.other_changes()) sig += e.path + '\x1f' + e.index + e.worktree + '\x1e';
 		if (sig == shown_sig_ && !files_->empty()) {
 			preview(); // a file's lines may have changed (the pane keeps its place when they did not)
 			return;
@@ -474,6 +506,25 @@ void GitStudio::update() {
 		g.title = info.title;
 		g.index = si;
 		if (count > kMaxRowsPerSection) g.detail = std::format("first {} shown", kMaxRowsPerSection);
+		groups.push_back(std::move(g));
+	}
+	// workspaces sharing the folder: the changes that are not the shown one's, folded ("Add to This Workspace")
+	if (const auto& others = git_.other_changes(); !others.empty()) {
+		for (const auto& e : others) {
+			session::ChangesTree::File f;
+			f.group = "other";
+			f.id = e.path;
+			f.rel = e.path;
+			while (!f.rel.empty() && f.rel.back() == '/') f.rel.pop_back();
+			f.state = e.untracked() ? 'A' : e.worktree == 'D' || e.index == 'D' ? 'D' : 'M';
+			f.pill = e.untracked() ? "U" : f.state == 'D' ? "D" : "M";
+			f.pill_light = 0x8E8E93;
+			f.pill_dark = 0x98989D;
+			if (e.staged()) f.hint = "staged";
+			files.push_back(std::move(f));
+		}
+		session::ChangesTree::Group g{ "other", std::format("Other changes ({})", others.size()), {}, 4 }; // other workspaces' or made outside Odin
+		g.folded = true;
 		groups.push_back(std::move(g));
 	}
 	files_->set(std::move(groups), std::move(files));

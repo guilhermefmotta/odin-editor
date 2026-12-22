@@ -1,4 +1,7 @@
 #include "session/sessions.hpp"
+#include "flow/flow_center.hpp"
+#include "flow/orchestrator.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "assistant/assistant_model.hpp"
 #include "core/power.hpp"
@@ -86,6 +89,12 @@ void Sessions::init() {
 	dir_ = files::config_dir() / "claude";
 	records_ = session::load_records(dir_ / "sessions.tsv");
 	approvals_ = std::make_unique<session::Approvals>(app_);
+	// a workspace's change ledger moved (or which workspaces share folders): GIT CHANGES split again
+	app_.workspace_changes().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (alive.expired()) return;
+		for (const auto& v : views_)
+			if (v) v->reisolate();
+	});
 	// the search scope changed: the open sessions' extra folders and workspace map follow (the next start
 	// of the engine, the first turn of one not started yet)
 	app_.workspace().on_scope_changed([this, alive = std::weak_ptr<bool>(alive_)] {
@@ -158,8 +167,20 @@ void Sessions::init() {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
 	c.add("claude.resume", "AI: Resume Selected Session", "", [this] {
-		if (SessionRecord* r = selected()) open_view(*r, false);
+		if (SessionRecord* r = selected()) {
+			app_.status("Resuming {}", session::shown_title(*r));
+			open_view(*r, false);
+		}
 	});
+	// the session in front (its tab, else the selected row), named in the status bar
+	c.add("ai.session_menu", "AI: Session Controls\xE2\x80\xA6 (stop, force stop, restart, diagnose)", "", [this] {
+		if (session::AgentView* v = front_view()) v->control_menu();
+		else app_.status("Open an AI session first.");
+	});
+	c.add("ai.force_stop", "AI: Force Stop Session (kill its process)", "", [this] { session_control(front_key(), 11); });
+	c.add("ai.restart", "AI: Restart Session (resume in a new process)", "", [this] { session_control(front_key(), 12); });
+	c.add("ai.show_pending", "AI: Show Pending Approvals / Questions", "", [this] { session_control(front_key(), 14); });
+	c.add("ai.diagnose", "AI: Diagnose Session\xE2\x80\xA6", "", [this] { session_control(front_key(), 15); });
 	c.add("claude.transcript", "AI: Show Transcript", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
@@ -173,7 +194,10 @@ void Sessions::init() {
 		if (!r) return;
 		open_in_terminal(r->key);
 	});
-	c.add("claude.stop", "AI: Stop Session", "", [this] { stop_selected(); });
+	c.add("claude.stop", "AI: Stop Session", "", [this] {
+		if (front_view()) session_control(front_key(), 10);
+		else stop_selected();
+	});
 	// the approval waiting in the most recent session (keyboard, palette)
 	auto answer = [this](session::Block::Answer a) {
 		for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
@@ -781,6 +805,48 @@ void Sessions::resume_past(const session::PastSession& session, bool terminal) {
 	refresh_list();
 }
 
+session::AgentView* Sessions::front_view() {
+	if (session::AgentView* v = focus_view(); v && v->valid()) return v;
+	return nullptr;
+}
+
+std::string Sessions::front_key() {
+	if (session::AgentView* v = front_view()) return v->key();
+	return selected_key_;
+}
+
+void Sessions::session_control(const std::string& key, int what) {
+	session::AgentView* v = key.empty() ? nullptr : view_of(key);
+	if (!v || !v->valid()) {
+		const SessionRecord* r = record(key);
+		app_.status(r ? std::format("{} is not open: open it first", session::shown_title(*r)) : std::string("Open an AI session first."));
+		return;
+	}
+	// a delegated bot's session: the delegation is cancelled first, its caller hears "stopped"
+	// (else it would wait for a turn that never ends)
+	if (what == 11 || what == 10)
+		if (const flow::Delegation* d = app_.flows().orchestrator().delegation_of_session(key); d && !d->done) {
+			const std::string id = d->id;
+			app_.flows().orchestrator().cancel_delegation(id);
+			// cancelling may have closed or replaced its view
+			v = view_of(key);
+			if (!v || !v->valid()) {
+				refresh_list();
+				return;
+			}
+		}
+	switch (what) {
+	case 10: v->stop_turn(); break;
+	case 11: v->force_stop(); break;
+	case 12: v->restart_session(); break;
+	case 13: v->open_in_terminal(); break;
+	case 14: v->show_pending(); break;
+	case 15: v->diagnose(); break;
+	default: break;
+	}
+	refresh_list();
+}
+
 void Sessions::stop_selected() {
 	SessionRecord* r = selected();
 	if (!r) return;
@@ -836,7 +902,7 @@ void Sessions::attention(const std::string& key) {
 									  : std::format("{} asks for your permission{}", asker_name, tool.empty() ? std::string() : " to use " + tool);
 	// LIVE AGENTS hears about the editor's own sessions (every engine) even when the plugin does not load
 	panels::append_event(v->session().session_id(), files::generic(v->session().cwd()), waiting ? "Notification" : "Stop",
-		waiting ? asks : session::shown_title(*r), v->session().engine_id());
+		waiting ? asks : session::shown_title(*r), v->session().engine_id(), v->session().pid());
 	// in the editor: the teammate's mascot says it, unless that session is the one in front
 	if (focus_view() != v) {
 		const team::Teammate& who = app_.team().who(waiting ? asker : v->session().agent());
@@ -1659,6 +1725,9 @@ std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max) const 
 			if (view->key() == r->key && view->valid()) {
 				row.activity = view->activity_summary();
 				row.busy = view->busy();
+				const auto st = view->session().state();
+				row.running = st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting ||
+					st == session::AgentSession::State::Starting;
 			}
 		}
 		rows.push_back(std::move(row));
@@ -1817,6 +1886,7 @@ wslist::Activity Sessions::activity_of(const std::string& workspace) const {
 			if (rec.key == v->key()) r = &rec;
 		if (!r || app_.workspaces().workspace_of(*r) != workspace) continue;
 		++a.sessions;
+		if (v->stuck().kind != session::StuckKind::None) ++a.stuck;
 		const auto st = v->session().state();
 		if (st == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0 || r->status == Status::Waiting) ++a.waiting;
 		else if (v->busy() || st == session::AgentSession::State::Working || r->status == Status::Working) ++a.working;
@@ -2143,6 +2213,23 @@ void Sessions::session_menu(const std::string& key, float x, float y, std::funct
 	add("Generate Title", 3);
 	const SessionRecord* r = record(key);
 	if (r && !r->custom_title.empty()) add("Use Automatic Title", 4);
+	// what can be done to THIS session (the same items as its header's state menu)
+	if (session::AgentView* v = view_of(key); v && v->valid()) {
+		const auto st = v->session().state();
+		const bool busy = st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting ||
+			st == session::AgentSession::State::Starting;
+		Rmenu_add_separator(session_menu_);
+		Rwidget_set_enabled(add("Stop", 10), busy ? R_TRUE : R_FALSE);
+		Rwidget_set_enabled(add("Force Stop (kill the process)", 11), busy || v->session().running() ? R_TRUE : R_FALSE);
+		add("Restart (resume in a new process)", 12);
+		add("Open in Terminal", 13);
+		const size_t pending = v->session().pending_approvals();
+		add(pending > 0 ? std::format("Show Pending ({})", pending).c_str() : "Show Pending", 14);
+		add("Diagnose\xE2\x80\xA6", 15);
+	} else if (r) {
+		Rmenu_add_separator(session_menu_);
+		add("Open in Terminal", 13);
+	}
 	Rmenu_open(session_menu_, app_.window(), x, y);
 }
 
@@ -2164,6 +2251,8 @@ void Sessions::on_session_menu(Rid item, void* user_data) {
 			break;
 		case 3: self->regenerate_title(key); break;
 		case 4: self->rename_session(key, {}); break;
+		case 10: case 11: case 12: case 14: case 15: self->session_control(key, static_cast<int>(id)); break;
+		case 13: self->open_in_terminal(key); break;
 		default: break;
 		}
 	});

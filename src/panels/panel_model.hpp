@@ -43,6 +43,7 @@ struct Item {
 	std::vector<std::string> scope_paths;
 	std::string link_label, link_url;
 	std::string badge; // LIVE AGENTS: the engine the session runs on ("claude", "codex"...)
+	long long pid = 0; // LIVE BOTS: its engine process (another Odin window's session), 0 when unknown
 };
 
 struct FooterEntry {

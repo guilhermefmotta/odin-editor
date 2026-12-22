@@ -1,4 +1,5 @@
 #include "session/agent_view.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "flow/flow_center.hpp"
 #include "session/handoff.hpp"
 #include "session/context_edit.hpp"
@@ -23,6 +24,9 @@
 #include "session/mention_picker.hpp"
 #include "session/slash_picker.hpp"
 #include "session/status_sheet.hpp"
+#include "session/diagnose_sheet.hpp"
+#include "plan/plan_center.hpp"
+#include "core/scrub.hpp"
 #include "session/subagent_viewer.hpp"
 #include "session/skill_sheet.hpp"
 #include "session/skill_use.hpp"
@@ -83,7 +87,8 @@ constexpr const char* kNudge = "The editor saw no activity from you for a while 
 enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
 	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kFlow, kDiagnose, kAiGroupToggle, kAiGroupDiff,
-	kBadge, kSidePin, kSideClose, kEngine, kCompact, kCtxMenu };
+	kBadge, kSidePin, kSideClose, kEngine, kCompact, kCtxMenu, kControl, kKill, kStuckRestart, kStuckTerminal, kStuckDiagnose,
+	kStuckDismiss, kQueueSend, kQueueCancel, kBottom };
 
 // the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
 bool& changes_docked() {
@@ -257,6 +262,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 			find_timer_.start(0.4, false, [this] { app_.find().refresh_highlights(); });
 	};
 	session_->on_state = [this] {
+		check_stuck();
 		update_header();
 		if (ctx_editor_) ctx_editor_->sync(); // its Apply waits for the turn
 		sync_record();
@@ -274,6 +280,12 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 				if (const auto a = alive.lock(); a && *a) session_->send(kNudge);
 			});
 		}
+		// the messages typed while it worked go now (not after a Stop, unless Send Now asked for it; not
+		// while a usage limit pauses it)
+		if (!queue_.empty() && (send_after_stop_ || !session_->stopped_by_user()) && !pause_)
+			post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+				if (const auto a = alive.lock(); a && *a) flush_queue();
+			});
 		sync_record();
 		ask_title();
 		refresh_changes();
@@ -515,6 +527,7 @@ void AgentView::build() {
 		session_->answer(block, answer);
 	};
 	chat_->on_ask = [this](size_t block) { ask(block); };
+	chat_->on_review_plan = [this](size_t block) { app_.plans().review_block(key_, block); }; // the plan card's Review Plan… (src/plan)
 	chat_->on_answer_questions = [this](size_t block, std::vector<std::pair<std::string, std::string>> answers) {
 		const Conversation& c = session_->conversation();
 		if (block >= c.size() || c.blocks()[block].answer != Block::Answer::Pending) return;
@@ -720,9 +733,11 @@ void AgentView::build() {
 	// "@" + typing: the workspace's files, fuzzily (session/mention_picker)
 	mentions_ = std::make_unique<MentionPicker>(app_, composer_, find_widget(root_, "agent.mentions.box"), find_widget(root_, "agent.mentions"),
 		session_->cwd());
+	wire_attachments(); // its attachment rows, recent attachments, Browse… (agent_view_attach.cpp)
 	Rtext_editor_set_changed_callback(composer_, [](Rid, void* user_data) {
 		auto* self = static_cast<AgentView*>(user_data);
 		self->mentions_->update();
+		self->update_tokens(); // "@name" of an attachment: a pill
 		if (self->slash_) self->slash_->update(); // "/" at the start: the engine's commands
 	}, this);
 	// files dragged from Explorer / Finder onto the composer or the conversation: images are
@@ -845,6 +860,31 @@ void AgentView::build() {
 	plan_box_ = find_widget(root_, "agent.plan.box");
 	plan_list_ = find_widget(root_, "agent.plan");
 	bind("agent.activity.plan", kPlanToggle);
+	// the session's own controls: the state badge's menu, the ✕, the stuck banner, the queued chip
+	bind("agent.state.box", kControl);
+	bind("agent.kill", kKill);
+	kill_button_ = find_widget(root_, "agent.kill");
+	stuck_box_ = find_widget(root_, "agent.stuck");
+	stuck_text_ = find_widget(root_, "agent.stuck.text");
+	stuck_restart_ = find_widget(root_, "agent.stuck.restart");
+	bind("agent.stuck.restart", kStuckRestart);
+	bind("agent.stuck.terminal", kStuckTerminal);
+	set_visible(find_widget(root_, "agent.stuck.terminal"), resumes_in_terminal(session_->engine_id(), session_->cwd()));
+	bind("agent.stuck.diagnose", kStuckDiagnose);
+	bind("agent.stuck.dismiss", kStuckDismiss);
+	queue_box_ = find_widget(root_, "agent.queue");
+	queue_label_ = find_widget(root_, "agent.queue.label");
+	bind("agent.queue.send", kQueueSend);
+	bind("agent.queue.cancel", kQueueCancel);
+	bottom_button_ = find_widget(root_, "agent.bottom");
+	bottom_count_ = find_widget(root_, "agent.bottom.count");
+	bind("agent.bottom", kBottom);
+	chat_->on_follow = [this](bool) {
+		post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a = alive.lock(); a && *a) update_bottom_button();
+		});
+	};
+	update_bottom_button();
 	update_sections();
 }
 
@@ -951,6 +991,13 @@ void AgentView::accept_files(const std::vector<fs::path>& paths) {
 			mentions += (dest.find(' ') != std::string::npos ? "@\"" + dest + "\" " : "@" + dest + " ");
 			continue;
 		}
+		// a document, or a file the session does not reach: attached (a chip, its "@name" in the text)
+		if (std::error_code ec; fs::is_regular_file(path, ec) && (is_document(path) || !in_reach(path, session_->cwd(), session_->add_dirs()))) {
+			if (const std::string name = attach_file(path); !name.empty()) {
+				mentions += "@" + name + " ";
+				continue;
+			}
+		}
 		mentions += mention_for(path, session_->cwd());
 	}
 	if (!mentions.empty()) insert_mention(mentions);
@@ -965,7 +1012,8 @@ bool AgentView::paste_image() {
 	const unsigned char* pixels = Rclipboard_get_image(&width, &height);
 	if (!pixels) return false;
 	std::string error;
-	auto image = image_from_rgba(pixels, width, height, std::format("pasted-{}.png", attachments_.size() + 1), error);
+	// a readable name, unique within the message: "@pasted-image-2.png" refers to it
+	auto image = image_from_rgba(pixels, width, height, pasted_image_name(), error);
 	if (!image) {
 		app_.toast().show(Toast::Kind::Error, error);
 		return true;
@@ -976,6 +1024,10 @@ bool AgentView::paste_image() {
 }
 
 void AgentView::add_attachment(ImageAttachment image) {
+	// a picture's name is its "@name" token: unique within the message
+	if (!image.data.empty() && image.context.empty()) {
+		image.name = unique_token(token_name(image.name), attachment_names());
+	}
 	auto ref = std::make_shared<BlockImage>();
 	ref->name = image.name;
 	ref->media_type = image.media_type;
@@ -1015,8 +1067,7 @@ void AgentView::show_attachments() {
 	for (size_t i = 0; i < attachments_.size(); ++i) {
 		const ImageAttachment& image = attachments_[i];
 		const BlockImageRef ref = i < attachment_refs_.size() ? attachment_refs_[i] : nullptr;
-		const double kb = static_cast<double>(image.data.size()) / 1024.0;
-		std::string size = kb >= 1024.0 ? std::format("{:.1f} MB", kb / 1024.0) : std::format("{:.0f} KB", kb);
+		std::string size = human_size(image.data.size());
 		if (!image.context.empty()) size = image.data.empty() ? "context" : "element \xC2\xB7 " + size;
 		const std::string dims = image.width > 0 ? std::format(" \xC2\xB7 {}\xC3\x97{}", image.width, image.height) : std::string();
 		// the picture (a click shows it whole), its name and size, × removes it
@@ -1042,7 +1093,7 @@ void AgentView::show_attachments() {
 			texture != R_INVALID_ID ? std::string(R"(<Image Name="img" Slot.HAlign="Fill" Slot.VAlign="Fill"/>)")
 									: std::string(image.data.empty() ? R"(<Label Class="t-red" FontSize="13" Slot.HAlign="Center" Slot.VAlign="Center">⚠</Label>)"
 																	  : R"(<Label Class="t-violet" FontSize="11" Slot.HAlign="Center" Slot.VAlign="Center">IMG</Label>)"),
-			escape_xml_text(shorten(image.name, 32)), size, dims);
+			escape_xml_text(shorten((image.context.empty() ? "@" : "") + image.name, 32)), size, dims);
 		const Rid chip = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (chip == R_INVALID_ID) continue;
 		Rwidget_add_child(attachments_box_, chip);
@@ -1059,7 +1110,8 @@ void AgentView::show_attachments() {
 		attachment_thumbs_.push_back(thumb);
 		Rbutton_set_clicked_callback(thumb, &AgentView::on_attachment_clicked, this);
 	}
-	set_visible(attachments_box_, !attachments_.empty());
+	add_file_chips(); // the files attached (agent_view_attach.cpp)
+	set_visible(attachments_box_, !attachments_.empty() || !attached_files_.empty());
 }
 
 void AgentView::on_attachment_clicked(Rid button, void* user_data) {
@@ -1245,10 +1297,10 @@ void AgentView::send() {
 	if (composer_ == R_INVALID_ID) return;
 	const char* raw = Rtext_editor_get_text(composer_);
 	const std::string text = trim(raw ? raw : "");
-	if (text.empty() && attachments_.empty()) return;
+	if (text.empty() && attachments_.empty() && attached_files_.empty()) return;
 	// "/mcp", "/login", "/model"...: what the engine's terminal UI would do, done by the editor
 	// (engine/slash_commands.hpp); any other command goes to the engine as typed
-	if (!text.empty() && text.front() == '/' && attachments_.empty() && run_slash(text)) {
+	if (!text.empty() && text.front() == '/' && attachments_.empty() && attached_files_.empty() && run_slash(text)) {
 		if (slash_) slash_->hide();
 		Rtext_editor_set_text(composer_, "");
 		return;
@@ -1260,32 +1312,79 @@ void AgentView::send() {
 		if (!a.context.empty()) message += (message.empty() ? "" : "\n\n") + a.context;
 		if (!a.data.empty()) images.push_back(a);
 	}
+	// the files attached (agent_view_attach.cpp): sent once each is copied / read
+	std::vector<FileAttachment> attached;
+	for (const PendingFile& f : attached_files_) {
+		if (!f.ready) {
+			app_.status("Preparing the attachments\xE2\x80\xA6 send again in a moment.");
+			return;
+		}
+		attached.push_back(f.file);
+	}
 	if (transcript_part_) {
 		// the whole transcript is a moment away: the resumed turn goes after all of it
 		app_.status("Loading the session's earlier messages: send again in a moment.");
 		return;
 	}
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) {
-		// Claude Code queues a message sent mid-turn; say so
-		app_.status("The agent is busy: the message is queued for after this turn.");
+		// a turn at work: Odin holds the message (the chip above the composer: Send Now / Cancel) and sends
+		// it when the turn ends; never written into an engine that may not read it (a stuck one), never lost
+		queue_.push_back({ message, images, attached });
+		attachments_.clear();
+		attachment_refs_.clear();
+		attached_files_.clear();
+		show_attachments();
+		Rtext_editor_set_text(composer_, "");
+		composer_cleared();
+		update_queue();
+		app_.status("{} is busy: your message is queued ({}) and goes when this turn ends.", display_name(), queue_.size());
+		focus_composer();
+		return;
 	}
 	// the user takes over from a pause: no resume by itself after this
 	if (pause_) cancel_auto_resume(true);
 	// a session still on another engine than the one in use goes there first (the conversation along)
 	follow_engine();
-	if (!session_->send(message, images)) return;
+	if (!session_->send(message, images, attached)) return;
 	attachments_.clear();
 	attachment_refs_.clear();
+	attached_files_.clear();
 	show_attachments();
 	Rtext_editor_set_text(composer_, "");
+	composer_cleared();
 	if (chat_) chat_->scroll_to_bottom();
 	sync_record();
 	show(); // the title may have changed
 	focus_composer();
 }
 
+bool AgentView::say(const std::string& text) {
+	if (text.empty()) return false;
+	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting || transcript_part_) {
+		queue_.push_back({ text, {} });
+		update_queue();
+		return true;
+	}
+	if (pause_) cancel_auto_resume(true);
+	follow_engine();
+	if (!session_->send(text)) return false;
+	if (chat_) chat_->scroll_to_bottom();
+	sync_record();
+	return true;
+}
+
 int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 	auto* self = static_cast<AgentView*>(user_data);
+	// a click on an attachment's "@name" pill: its preview (the caret goes there too)
+	if (event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT && event->clicks == 1 && !self->attachment_names().empty()) {
+		int line = 0, column = 0;
+		if (Rtext_editor_get_position_at(self->composer_, event->local_x, event->local_y, &line, &column)) {
+			const char* l = Rtext_editor_get_line(self->composer_, line);
+			for (const auto& [from, to] : token_ranges(l ? l : "", self->attachment_names()))
+				if (column > from && column < to) self->open_attachment(std::string(l + from + 1, l + to));
+		}
+		return R_FALSE;
+	}
 	if (event->type != R_EVENT_KEY_DOWN) return R_FALSE;
 	if (self->slash_ && self->slash_->handle_key(*event)) return R_TRUE; // the /command list first
 	if (self->mentions_ && self->mentions_->handle_key(*event)) return R_TRUE; // the @file list next
@@ -1297,6 +1396,8 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 #endif
 	// Mod+V with an image on the clipboard (a screenshot): attached; text pastes as always
 	if (event->key == R_KEY_V && (event->modifiers & (kPasteMod | R_MOD_SHIFT | R_MOD_ALT)) == kPasteMod && self->paste_image()) return R_TRUE;
+	// ... and paths of files as text (one per line): attached as a drop would
+	if (event->key == R_KEY_V && (event->modifiers & (kPasteMod | R_MOD_SHIFT | R_MOD_ALT)) == kPasteMod && self->paste_files()) return R_TRUE;
 	if ((event->key == R_KEY_ENTER || event->key == R_KEY_KP_ENTER) && !shift && !Rtext_editor_is_completing(self->composer_)) {
 		self->send();
 		return R_TRUE;
@@ -1371,6 +1472,14 @@ void AgentView::update_header() {
 	set_class(mode_button_, "warn", session_->permission_mode() == "bypassPermissions");
 	const bool busy = state == AgentSession::State::Working || state == AgentSession::State::Waiting;
 	set_visible(stop_button_, busy);
+	// the ✕ while it runs: kill it (its process tree); "stuck?" on the badge when it seems so
+	set_visible(kill_button_, busy || state == AgentSession::State::Starting);
+	if (kill_button_ != R_INVALID_ID) Rwidget_set_tooltip(kill_button_, std::format("Stop {} (kills its session)", display_name()).c_str());
+	if (stuck_) {
+		set_text(state_, std::string(state_text(state)) + " \xC2\xB7 " + stuck_word());
+		set_class(state_, "t-emerald", false);
+		set_class(state_, "t-amber", true);
+	}
 	update_context();
 }
 
@@ -1628,6 +1737,21 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kStop:
 		self->cancel_auto_resume(true);
 		self->session_->interrupt();
+		break;
+	case kControl: self->control_menu(); break;
+	case kKill: post_ui([self] { self->force_stop(); }); break;
+	case kStuckRestart: post_ui([self] { self->restart_session(); }); break;
+	case kStuckTerminal: self->open_in_terminal(); break;
+	case kStuckDiagnose: post_ui([self] { self->diagnose(); }); break;
+	case kStuckDismiss:
+		self->stuck_dismissed_ = self->stuck_.kind;
+		self->update_stuck_banner();
+		break;
+	case kQueueSend: post_ui([self] { self->send_queued_now(); }); break;
+	case kQueueCancel: self->cancel_queued(); break;
+	case kBottom:
+		if (self->chat_) self->chat_->scroll_to_bottom();
+		self->update_bottom_button();
 		break;
 	case kMention:
 		// "@" at the end of the message: the list of files opens (the open ones first)
@@ -2194,7 +2318,8 @@ void AgentView::refresh_changes() {
 			post_ui([this, alive, generation, first] {
 				const auto a = alive.lock();
 				if (!a || !*a || generation != files_generation_) return;
-				groups_ = std::move(*first);
+				raw_groups_ = std::move(*first);
+				groups_ = isolated(raw_groups_);
 				update_files();
 			});
 		}
@@ -2269,7 +2394,8 @@ void AgentView::refresh_changes() {
 			if (!a || !*a) return;
 			refreshing_ = false;
 			if (generation == files_generation_) {
-				groups_ = std::move(*groups);
+				raw_groups_ = std::move(*groups);
+				groups_ = isolated(raw_groups_);
 				update_link_roots();
 				update_files();
 				// AI CHANGES names its files by the places just found
@@ -2281,6 +2407,41 @@ void AgentView::refresh_changes() {
 			if (std::exchange(refresh_again_, false)) refresh_changes();
 		});
 	});
+}
+
+// Workspaces sharing a folder (WORKSPACES): a place's files that the session's workspace did not
+// change (another workspace's sessions did, or something outside Odin) go to an "Other changes"
+// group of the same place, folded; what the session itself edited always stays
+std::vector<AgentView::ChangeGroup> AgentView::isolated(const std::vector<ChangeGroup>& raw) const {
+	WorkspaceChanges& changes = app_.workspace_changes();
+	if (!changes.isolating_for(key_)) return raw;
+	std::vector<ChangeGroup> out;
+	for (const ChangeGroup& g : raw) {
+		if (g.root.empty()) { // outside git: only what the session edited is listed
+			out.push_back(g);
+			continue;
+		}
+		ChangeGroup mine = g, other = g;
+		mine.files.clear();
+		other.files.clear();
+		other.other = true;
+		other.own = false;
+		other.conflicts = 0;
+		for (const ReviewFile& f : g.files) {
+			const bool own = f.claude_edits > 0 || changes.in_workspace_of(key_, g.root / fs::path(f.path));
+			(own ? mine : other).files.push_back(f);
+		}
+		out.push_back(std::move(mine));
+		if (!other.files.empty()) out.push_back(std::move(other));
+	}
+	return out;
+}
+
+void AgentView::reisolate() {
+	if (raw_groups_.empty()) return;
+	groups_ = isolated(raw_groups_);
+	update_files();
+	update_tab_title();
 }
 
 void AgentView::refit() {
@@ -2375,6 +2536,27 @@ void AgentView::update_files() {
 	for (size_t gi = 0; gi < groups_.size(); ++gi) {
 		const ChangeGroup& g = groups_[gi];
 		if (g.files.empty() && !g.own && g.root.empty()) continue;
+		// another workspace's changes of a place: shown with the place (folded, not counted)
+		if (g.other) {
+			const bool with_place = all || (picked < groups_.size() && files::same_path(groups_[picked].root, g.root));
+			if (!with_place || !in_scope(g)) continue;
+			ChangesTree::Group tg{ std::to_string(gi), std::format("Other changes ({})", g.files.size()),
+				"other workspaces or outside Odin \xC2\xB7 " + (g.repo.empty() ? g.name : g.repo), static_cast<int>(gi) };
+			tg.folded = true;
+			git_tree_groups.push_back(std::move(tg));
+			for (const ReviewFile& f : g.files) {
+				if (hidden(f)) continue;
+				ChangesTree::File tf;
+				tf.group = std::to_string(gi);
+				tf.rel = f.path;
+				tf.id = review_key(g, f);
+				tf.added = f.added;
+				tf.removed = f.removed;
+				tf.state = f.status == '?' ? 'U' : f.status;
+				git_tree_files.push_back(std::move(tf));
+			}
+			continue;
+		}
 		if (!all && gi != picked) {
 			++other_places;
 			continue;
@@ -2773,7 +2955,7 @@ void AgentView::update_activity() {
 		activity_timer_.cancel();
 	}
 	// the tab and the sessions list follow (only when the words change)
-	const std::string summary = a.summary() + "|" + tab_mark();
+	const std::string summary = activity_summary() + "|" + tab_mark();
 	if (summary != summary_) {
 		summary_ = summary;
 		update_tab_title();
@@ -3125,7 +3307,7 @@ void AgentView::diff_group(size_t index) {
 void AgentView::show_all_diffs() {
 	// one diff per repository: the session's own first
 	for (size_t i = 0; i < groups_.size(); ++i) {
-		if (!groups_[i].root.empty() && !groups_[i].files.empty()) diff_group(i);
+		if (!groups_[i].root.empty() && !groups_[i].files.empty() && !groups_[i].other) diff_group(i); // not other workspaces'
 	}
 	if (groups_.empty() || std::all_of(groups_.begin(), groups_.end(), [](const ChangeGroup& g) { return g.files.empty(); }))
 		app_.status("No change since the session started.");
@@ -3808,6 +3990,20 @@ void AgentView::setup_trees() {
 	git_tree_->on_menu = [this, run, gi_of](const ChangesTree::Target& t, Rid menu) {
 		menu_actions_.clear();
 		const size_t gi = gi_of(t);
+		if (gi < groups_.size() && groups_[gi].other) {
+			// another workspace's changes: to look at, or to take into this session's workspace
+			const fs::path root = groups_[gi].root;
+			std::vector<fs::path> paths;
+			for (const auto* f : t.files) paths.push_back(root / fs::path(f->rel));
+			if (t.kind == ChangesTree::Target::Kind::File && !t.files.empty()) {
+				const std::string rel = t.files.front()->rel;
+				add_menu_item(menu, "Diff", [this, run, rel, gi] { run(kFileDiff, rel, gi); close_changes(); });
+				add_menu_item(menu, "Open File", [this, root, rel] { app_.docs().open(root / fs::path(rel)); close_changes(); });
+				Rmenu_add_separator(menu);
+			}
+			add_menu_item(menu, "Add to This Workspace", [this, paths] { app_.workspace_changes().claim(paths); });
+			return;
+		}
 		const bool outside = gi < groups_.size() && groups_[gi].root.empty();
 		const bool all_done = std::all_of(t.files.begin(), t.files.end(), [](const ChangesTree::File* f) { return f->reviewed; });
 		auto review = [this, t, all_done] { git_tree_->on_review(t, !all_done); };
@@ -4275,11 +4471,11 @@ void AgentView::update_presence(double now) {
 	// the sidebar's TEAM follows the session in front
 	if (app_.sessions().focus_view() == this) {
 		std::vector<PresenceLine> lines;
-		for (const auto& p : rows) lines.push_back({ p.who->id, p.who->mascot, p.who->color, p.text, static_cast<int>(p.state) });
+		for (const auto& p : rows) lines.push_back({ p.who->id, p.who->mascot, p.who->color, p.text, static_cast<int>(p.state), key_, p.task });
 		// paused by a usage limit: its row says until when (state 7: paused)
 		if (pause_) {
 			std::erase_if(lines, [&](const PresenceLine& l) { return l.id == main.id; });
-			lines.insert(lines.begin(), { main.id, main.mascot, main.color, paused_label(), 7 });
+			lines.insert(lines.begin(), { main.id, main.mascot, main.color, paused_label(), 7, key_, {} });
 		}
 		team.show_presence(lines, spin_);
 	}
@@ -4523,9 +4719,10 @@ void AgentView::report_busy(bool busy) {
 // [ai] stall_minutes. A background command alone says nothing while it runs: not a stall. After a
 // sleep, a minute for the stream to come back before it is called stalled.
 std::string AgentView::stall_notice() const {
-	if (!busy_reported_ || nudge_pending_) return {};
+	if (!busy_reported_ || nudge_pending_ || stuck_) return {}; // (the stuck banner says it, with its buttons)
 	const Activity& a = session_->conversation().activity();
-	if (a.phase() == Activity::Phase::Permission) return {}; // waiting for the user
+	// waiting for the user, who can see what (a request no card shows is the stuck banner's)
+	if (a.phase() == Activity::Phase::Permission && session_->pending_approvals() > 0) return {};
 	bool talks = a.phase() != Activity::Phase::Idle;
 	for (const SideTask& t : a.tasks()) {
 		if (t.state == SideTask::State::Running && t.kind == SideTask::Kind::Agent) talks = true;
@@ -4583,7 +4780,9 @@ void AgentView::stop_stalled() {
 
 std::string AgentView::activity_summary() const {
 	if (pause_) return paused_label();
-	return session_->conversation().activity().summary();
+	std::string summary = session_->conversation().activity().summary();
+	if (stuck_) summary = summary.empty() ? std::string(stuck_word()) : std::string(stuck_word()) + " \xC2\xB7 " + summary;
+	return summary;
 }
 
 std::string AgentView::paused_label() const {
@@ -4765,6 +4964,427 @@ namespace ed::session {
 void AgentView::set_flow_button(bool on) {
 	if (root_ == R_INVALID_ID) return;
 	set_visible(find_widget(root_, "agent.flow"), on);
+}
+
+// ---------------------------------------------------------------------------
+//  The session's own controls: Stop, Force Stop, Restart, Open in Terminal, Show Pending,
+//  Diagnose; the stuck banner (session/stuck); the queued messages; the scroll-to-bottom button
+// ---------------------------------------------------------------------------
+
+std::string AgentView::display_name() const {
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	std::string name = r ? shown_title(*r) : std::string();
+	if (name.empty()) name = derive_title(session_->conversation().first_prompt());
+	if (name.empty()) return "this session";
+	return "\xE2\x80\x9C" + shorten(name, 48) + "\xE2\x80\x9D";
+}
+
+void AgentView::control_menu(float x, float y) {
+	if (control_menu_ != R_INVALID_ID && Rwidget_is_valid(control_menu_)) Rwidget_destroy(control_menu_);
+	control_menu_ = Rwidget_create(R_WIDGET_MENU);
+	control_actions_.clear();
+	auto add = [this](const std::string& text, std::function<void()> action, bool enabled = true) {
+		const Rid item = Rmenu_add_item(control_menu_, text.c_str());
+		control_actions_.push_back(std::move(action));
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(control_actions_.size() - 1));
+		Rwidget_set_enabled(item, enabled ? R_TRUE : R_FALSE);
+		Rmenu_item_set_clicked_callback(item, [](Rid it, void* u) {
+			auto* self = static_cast<AgentView*>(u);
+			const auto i = reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(it));
+			if (i >= self->control_actions_.size()) return;
+			auto action = self->control_actions_[i];
+			post_ui([action] { action(); });
+		}, this);
+	};
+	const auto st = session_->state();
+	const bool busy = st == AgentSession::State::Working || st == AgentSession::State::Waiting || st == AgentSession::State::Starting;
+	const bool runs = session_->running();
+	add("Stop", [this] { stop_turn(); }, busy);
+	add("Force Stop (kill the process)", [this] { force_stop(); }, runs || busy);
+	add("Restart (resume in a new process)", [this] { restart_session(); });
+	Rmenu_add_separator(control_menu_);
+	add("Open in Terminal", [this] { open_in_terminal(); }, resumes_in_terminal(session_->engine_id(), session_->cwd()) && !session_->session_id().empty());
+	const size_t pending = session_->pending_approvals();
+	add(pending > 0 ? "Show Pending (" + std::to_string(pending) + ")" : std::string("Show Pending"), [this] { show_pending(); });
+	if (!queue_.empty()) add("Send Queued Now (" + std::to_string(queue_.size()) + ")", [this] { send_queued_now(); });
+	Rmenu_add_separator(control_menu_);
+	if (app_.plans().has_plan(key_)) add("Review Plan\xE2\x80\xA6", [this] { app_.plans().review_session(key_); }); // src/plan
+	add("Diagnose\xE2\x80\xA6", [this] { diagnose(); });
+	if (x < 0.0f && state_box_ != R_INVALID_ID) {
+		float bx = 0, by = 0, bw = 0, bh = 0;
+		Rwidget_get_rect(state_box_, &bx, &by, &bw, &bh);
+		x = bx;
+		y = by + bh;
+	}
+	if (x < 0.0f) Rwindow_get_mouse_position(app_.window(), &x, &y);
+	Rmenu_open(control_menu_, app_.window(), x, y);
+}
+
+void AgentView::stop_turn() {
+	cancel_auto_resume(true);
+	nudge_pending_ = false;
+	nudge_timer_.cancel();
+	const auto st = session_->state();
+	if (st == AgentSession::State::Working || st == AgentSession::State::Waiting) {
+		session_->interrupt();
+		app_.status("Stopping {}\xE2\x80\xA6 (Force Stop kills it if it does not answer)", display_name());
+	} else {
+		session_->stop();
+		app_.status("Stopped {}", display_name());
+	}
+}
+
+void AgentView::force_stop() {
+	cancel_auto_resume(true);
+	nudge_pending_ = false;
+	nudge_timer_.cancel();
+	send_after_stop_ = false;
+	queue_timer_.cancel();
+	const long long pid = session_->pid();
+	session_->force_stop("Stopped by you");
+	stuck_ = {};
+	stuck_dismissed_ = StuckKind::None;
+	update_stuck_banner();
+	update_header();
+	update_activity();
+	sync_record();
+	app_.status("Stopped {}{}: its session is kept, your next message resumes it.", display_name(), pid > 0 ? std::format(" (process {} killed)", pid) : std::string());
+}
+
+void AgentView::restart_session() {
+	cancel_auto_resume(true);
+	nudge_pending_ = false;
+	nudge_timer_.cancel();
+	queue_timer_.cancel();
+	send_after_stop_ = false;
+	// an engine of the Claude kind resumes its session by id; an ACP agent that cannot goes on afresh with
+	// the conversation so far before the next message
+	const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of();
+	std::string handoff;
+	if (!(p && p->kind == engine::EngineKind::Claude) && !session_->conversation().blocks().empty()) handoff = engine_handoff(session_->engine_id());
+	if (!session_->restart(std::move(handoff))) {
+		app_.status("Cannot restart {}: its engine does not start (Settings \xE2\x80\xBA AI \xE2\x80\xBA Engines)", display_name());
+		return;
+	}
+	stuck_ = {};
+	stuck_dismissed_ = StuckKind::None;
+	update_stuck_banner();
+	update_header();
+	app_.status("Restarted {}: {} resumes it in a new process{}", display_name(), engine::Registry::get().short_name(session_->engine_id()),
+		queue_.empty() ? std::string() : std::format(", your {} queued message{} go{} now", queue_.size(), queue_.size() == 1 ? "" : "s", queue_.size() == 1 ? "es" : ""));
+	if (!queue_.empty()) flush_queue();
+}
+
+void AgentView::open_in_terminal() {
+	if (session_->session_id().empty()) {
+		app_.status("{} has no engine session yet: nothing to resume in a terminal.", display_name());
+		return;
+	}
+	if (host_.open_terminal) host_.open_terminal(key_);
+}
+
+void AgentView::show_pending() {
+	show();
+	const Conversation& c = session_->conversation();
+	size_t first = static_cast<size_t>(-1), count = 0;
+	for (size_t i = 0; i < c.size(); ++i) {
+		const Block& b = c.blocks()[i];
+		if (b.kind != Block::Kind::Approval || b.answer != Block::Answer::Pending) continue;
+		if (first == static_cast<size_t>(-1)) first = i;
+		++count;
+	}
+	if (count > 0) {
+		if (chat_) {
+			chat_->scroll_to_block(first);
+			chat_->refresh();
+		}
+		update_bottom_button();
+		if (c.blocks()[first].tool_name == kAskTool) ask(first);
+		app_.status("{} waits for you: {} request{} shown in its transcript", display_name(), count, count == 1 ? "" : "s");
+		return;
+	}
+	if (c.activity().phase() == Activity::Phase::Permission) {
+		app_.status("{}: its engine asked for something Odin did not show. Restart asks it again (Stop & Resume).", display_name());
+		check_stuck();
+		return;
+	}
+	app_.status("Nothing waits for you in {}", display_name());
+}
+
+std::string AgentView::diagnose_text() const {
+	const double now = power::wall_now();
+	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
+	const Conversation& c = session_->conversation();
+	const Activity& a = c.activity();
+	const long long pid = session_->pid();
+	const bool running = session_->running();
+	const bool alive = pid > 0 && ed::process_alive(pid);
+	const char* states[] = { "idle", "starting", "working", "waiting for you", "exited" };
+	const auto st = static_cast<size_t>(session_->state());
+	std::string md;
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	md += std::format("## {}\n\n", r ? shown_title(*r) : std::string("Session"));
+	md += "| | Now |\n|---|---|\n";
+	md += std::format("| Engine | {} (`{}`) |\n", eng.name(), session_->engine_id());
+	md += std::format("| Process | {} |\n", !running ? std::string("not running") : pid > 0 ? std::format("pid {} \xC2\xB7 {}", pid, alive ? "alive" : "GONE (its end was not seen)") : std::string("running (remote)"));
+	md += std::format("| State | {}{} |\n", st < 5 ? states[st] : "?", session_->in_turn() ? " \xC2\xB7 a turn sent, its result not come" : "");
+	{
+		std::string step = a.label(Activity::now());
+		md += std::format("| Activity | {} |\n", step.empty() ? std::string("idle") : step);
+	}
+	const double last = session_->last_event();
+	md += std::format("| Last event | {} |\n", last > 0.0 ? stuck_duration(now - last) + " ago" : std::string("none yet"));
+	md += std::format("| Stuck? | {} |\n", stuck_ ? stuck_.text : std::string("no"));
+	size_t pending = 0;
+	std::string pending_list;
+	for (const Block& b : c.blocks()) {
+		if (b.kind != Block::Kind::Approval || b.answer != Block::Answer::Pending) continue;
+		++pending;
+		pending_list += std::format("- {} {} (request `{}`){}\n", b.tool_name == kAskTool ? "question:" : "permission:", b.tool_name,
+			b.request_id, b.forward_key.empty() ? "" : " \xC2\xB7 another session's");
+	}
+	md += std::format("| Pending approvals / questions | {} |\n", pending);
+	md += std::format("| Engine asked, no card shown | {} |\n", a.phase() == Activity::Phase::Permission && session_->pending_approvals() == 0 ? "YES" : "no");
+	md += std::format("| Queued messages | {} |\n", queue_.size());
+	md += std::format("| Background tasks running | {} |\n", a.running());
+	md += std::format("| Engine session id | `{}` |\n", session_->session_id().empty() ? std::string("(none yet)") : session_->session_id());
+	md += std::format("| Folder | `{}` |\n", files::generic(session_->cwd()));
+	md += std::format("| Odin key | `{}` |\n", key_);
+	if (!pending_list.empty()) md += "\n### Waiting for you\n\n" + pending_list;
+	if (!queue_.empty()) {
+		md += "\n### Queued (not sent yet)\n\n";
+		for (const Queued& q : queue_) md += "- " + shorten(q.text, 100) + (q.images.empty() ? "" : std::format(" (+{} image)", q.images.size())) + "\n";
+	}
+	md += "\n### Last protocol lines\n\n```text\n";
+	const auto& wire = session_->wire();
+	const size_t from = wire.size() > 50 ? wire.size() - 50 : 0;
+	if (wire.empty()) md += "(none: the process has not spoken since this tab opened)\n";
+	for (size_t i = from; i < wire.size(); ++i) {
+		std::string line = wire[i];
+		if (line.size() > 400) line = line.substr(0, 400) + "\xE2\x80\xA6";
+		md += line + "\n";
+	}
+	md += "```\n";
+	if (const std::string& err = session_->errors(); !err.empty()) {
+		md += "\n### Engine stderr (tail)\n\n```text\n" + (err.size() > 1500 ? err.substr(err.size() - 1500) : err) + "\n```\n";
+	}
+	return scrub::all(md);
+}
+
+void AgentView::diagnose() {
+	if (!diagnose_sheet_) diagnose_sheet_ = std::make_unique<DiagnoseSheet>(app_);
+	diagnose_sheet_->show("Diagnose " + display_name(), diagnose_text(), "diagnose-" + key_.substr(0, std::min<size_t>(10, key_.size())));
+}
+
+// ---- stuck ----
+
+void AgentView::check_stuck() {
+	const auto st = session_->state();
+	const bool turn = st == AgentSession::State::Working || st == AgentSession::State::Waiting || (st == AgentSession::State::Starting && session_->in_turn());
+	StuckFacts f;
+	f.turn = turn;
+	f.process_running = session_->running();
+	const long long pid = session_->pid();
+	f.process_alive = pid <= 0 || ed::process_alive(pid);
+	const Activity& a = session_->conversation().activity();
+	f.asked = a.phase() == Activity::Phase::Permission;
+	f.pending_shown = session_->pending_approvals();
+	f.tool_running = a.phase() == Activity::Phase::Tool;
+	f.agent_running = a.running_agents() > 0;
+	f.now = power::wall_now();
+	f.last_event = session_->last_event();
+	// [ai] stall_minutes (10): a tool / an agent running; 3 min when nothing runs (0: off). The tests
+	// shorten both (ODIN_TEST_STUCK_SECONDS)
+	const int stall = app_.config().ai_stall_minutes;
+	f.silent_seconds = stall <= 0 ? 0.0 : std::min(3, stall) * 60.0;
+	f.busy_seconds = stall * 60.0;
+	if (const char* t = std::getenv("ODIN_TEST_STUCK_SECONDS"); t && *t) f.silent_seconds = f.busy_seconds = std::atof(t);
+	if (pause_ || nudge_pending_) f.turn = false; // a usage limit's pause, a resume on its way: not stuck
+	const Stuck now = detect_stuck(f);
+	const bool changed = now.kind != stuck_.kind || now.text != stuck_.text;
+	if (now.kind != stuck_.kind && now.kind != StuckKind::None)
+		log::breadcrumb("session", std::format("{} stuck? kind {}", key_.substr(0, 8), static_cast<int>(now.kind)));
+	if (now.kind == StuckKind::None) stuck_dismissed_ = StuckKind::None;
+	stuck_ = now;
+	if (changed) {
+		update_stuck_banner();
+		update_header();
+		update_activity(); // the lists' "stuck?"
+	}
+	// asked again every 2 s while it says it works
+	if (turn && !stuck_timer_.active()) {
+		stuck_timer_.start(2.0, true, [this, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a2 = alive.lock(); a2 && *a2) check_stuck();
+		});
+	} else if (!turn && stuck_timer_.active()) {
+		stuck_timer_.cancel();
+	}
+}
+
+void AgentView::update_stuck_banner() {
+	const bool show_it = stuck_ && stuck_dismissed_ != stuck_.kind;
+	set_visible(stuck_box_, show_it);
+	if (!show_it) return;
+	std::string text = stuck_.text;
+	if (stuck_.kind == StuckKind::HiddenRequest) text += " Restart asks it again.";
+	set_text(stuck_text_, text);
+	if (stuck_restart_ != R_INVALID_ID)
+		Rbutton_set_text(stuck_restart_, queue_.empty() ? "Stop & Resume" : std::format("Stop, Resume & Send ({})", queue_.size()).c_str());
+}
+
+// ---- the queued messages ----
+
+void AgentView::update_queue() {
+	set_visible(queue_box_, !queue_.empty());
+	if (!queue_.empty()) {
+		std::string label = std::format("Queued ({})", queue_.size());
+		label += " \xC2\xB7 " + shorten(queue_.back().text.empty() ? std::string("(image)") : queue_.back().text, 60);
+		set_text(queue_label_, label);
+		if (queue_label_ != R_INVALID_ID) {
+			std::string tip = "Sent when the turn ends:";
+			for (const Queued& q : queue_) tip += "\n\xE2\x80\xA2 " + shorten(q.text, 120);
+			Rwidget_set_tooltip(queue_label_, tip.c_str());
+			Rwidget_set_hit_testable(queue_label_, R_TRUE);
+		}
+	}
+	update_stuck_banner();
+}
+
+bool AgentView::flush_queue() {
+	if (queue_.empty()) return true;
+	std::string text;
+	std::vector<ImageAttachment> images;
+	std::vector<FileAttachment> files;
+	for (Queued& q : queue_) {
+		if (!q.text.empty()) text += (text.empty() ? "" : "\n\n") + q.text;
+		for (ImageAttachment& i : q.images) images.push_back(std::move(i));
+		for (FileAttachment& f : q.files) files.push_back(std::move(f));
+	}
+	follow_engine();
+	const size_t n = queue_.size();
+	queue_.clear();
+	send_after_stop_ = false;
+	queue_timer_.cancel();
+	update_queue();
+	if (!session_->send(text, images, files)) {
+		queue_.push_back({ text, images, files }); // not sent: kept (the chip stays)
+		update_queue();
+		return false;
+	}
+	if (chat_) chat_->scroll_to_bottom();
+	update_bottom_button();
+	sync_record();
+	app_.status("Sent {} queued message{} to {}", n, n == 1 ? "" : "s", display_name());
+	return true;
+}
+
+bool AgentView::deliver(const std::string& text) {
+	if (text.empty()) return false;
+	const auto st = session_->state();
+	if (transcript_part_ || st == AgentSession::State::Working || st == AgentSession::State::Waiting) {
+		queue_.push_back({ text, {} });
+		update_queue();
+		return true;
+	}
+	if (pause_) cancel_auto_resume(true);
+	follow_engine();
+	if (!session_->send(text)) return false;
+	if (chat_) chat_->scroll_to_bottom();
+	sync_record();
+	show();
+	return true;
+}
+
+void AgentView::send_queued_now() {
+	if (queue_.empty()) return;
+	const auto st = session_->state();
+	if (st != AgentSession::State::Working && st != AgentSession::State::Waiting) {
+		flush_queue();
+		return;
+	}
+	// the turn is interrupted; its end sends them. A turn that does not end (stuck): restarted in 10 s
+	send_after_stop_ = true;
+	session_->interrupt();
+	app_.status("Interrupting {}: the queued messages go as soon as the turn stops", display_name());
+	queue_timer_.start(10.0, false, [this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); !a || !*a || !send_after_stop_ || queue_.empty()) return;
+		const auto now = session_->state();
+		if (now == AgentSession::State::Working || now == AgentSession::State::Waiting) restart_session();
+		else flush_queue();
+	});
+}
+
+void AgentView::cancel_queued() {
+	if (queue_.empty()) return;
+	std::string back;
+	for (const Queued& q : queue_) back += (back.empty() ? "" : "\n\n") + q.text;
+	const size_t n = queue_.size();
+	queue_.clear();
+	send_after_stop_ = false;
+	queue_timer_.cancel();
+	update_queue();
+	// their words come back into the composer (after what is typed there now)
+	const char* raw = composer_ != R_INVALID_ID ? Rtext_editor_get_text(composer_) : nullptr;
+	const std::string typed = raw ? trim(raw) : std::string();
+	set_composer_text(typed.empty() ? back : typed + "\n\n" + back);
+	app_.status("{} queued message{} not sent: back in the composer", n, n == 1 ? "" : "s");
+}
+
+// ---- the scroll-to-bottom button ----
+
+void AgentView::update_bottom_button() {
+	if (!chat_ || bottom_button_ == R_INVALID_ID) return;
+	const size_t n = session_->conversation().size();
+	const bool following = chat_->following();
+	if (following) blocks_seen_ = n;
+	const size_t unseen = !following && n > blocks_seen_ ? n - blocks_seen_ : 0;
+	set_class(bottom_button_, "chip-violet", !following);
+	set_class(bottom_button_, "dim", following);
+	set_visible(bottom_count_, unseen > 0);
+	if (unseen > 0) set_text(bottom_count_, std::format("{} new", unseen));
+	Rwidget_set_tooltip(bottom_button_, following ? "Following new output (at the bottom)" : "Scroll to the bottom and follow new output");
+}
+
+// ---- tests ----
+
+void AgentView::test_session(const std::string& what) {
+	if (test_attach(what)) return; // attach:, mention:, pick:, pastefiles:, attachments (agent_view_attach.cpp)
+	if (what.starts_with("say:")) {
+		set_composer_text(what.substr(4));
+		send();
+	} else if (what == "stuck") {
+		check_stuck();
+	} else if (what == "menu") {
+		control_menu();
+	} else if (what == "kill") {
+		force_stop();
+	} else if (what == "restart") {
+		restart_session();
+	} else if (what == "stop") {
+		stop_turn();
+	} else if (what == "pending") {
+		show_pending();
+	} else if (what == "diagnose") {
+		diagnose();
+	} else if (what == "diagnose:save") {
+		if (diagnose_sheet_) std::fprintf(stderr, "sess:diagnose:save %s\n", diagnose_sheet_->save().c_str());
+	} else if (what == "queue:send") {
+		send_queued_now();
+	} else if (what == "queue:cancel") {
+		cancel_queued();
+	} else if (what == "bottom") {
+		if (chat_) chat_->scroll_to_bottom();
+		update_bottom_button();
+	} else if (what == "top") {
+		if (chat_) chat_->scroll_to_top();
+		update_bottom_button();
+	} else if (what == "dump") {
+		const auto st = static_cast<int>(session_->state());
+		std::fprintf(stderr, "sess:dump key=%s state=%d running=%d pid=%lld alive=%d in_turn=%d pending=%zu queued=%zu stuck=%d \"%s\" following=%d last=%.1fs\n",
+			key_.c_str(), st, session_->running() ? 1 : 0, session_->pid(), session_->pid() > 0 && ed::process_alive(session_->pid()) ? 1 : 0,
+			session_->in_turn() ? 1 : 0, session_->pending_approvals(), queue_.size(), static_cast<int>(stuck_.kind), stuck_.text.c_str(),
+			chat_ && chat_->following() ? 1 : 0, power::wall_now() - session_->last_event());
+	}
 }
 
 } // namespace ed::session

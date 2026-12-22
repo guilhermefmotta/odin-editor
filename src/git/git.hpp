@@ -53,7 +53,15 @@ public:
 	void choose_repo();
 	const std::string& branch() const { return status_.branch; }
 	const fs::path& repo_root() const { return root_; }
+	// the focused repository's status; when another workspace shares a folder with the one shown,
+	// only the shown workspace's own changes (workspace/workspace_changes: conflicts stay, they are everyone's)
 	const gitmodel::RepoStatus& status() const { return status_; }
+	// what that leaves out: other workspaces' changes, or made outside Odin ("Other changes")
+	const std::vector<gitmodel::StatusEntry>& other_changes() const { return others_; }
+	// the status as git has it, every change
+	const gitmodel::RepoStatus& raw_status() const { return raw_status_; }
+	// the shown workspace's ledger changed: status() again from raw_status()
+	void refilter();
 	// the merge / rebase / cherry-pick / revert in progress (kind None: none)
 	const gitmodel::Operation& operation() const { return op_; }
 	// "Merging develop → feature/x · 3 conflicts" ("" when nothing is in progress and no conflict)
@@ -136,7 +144,10 @@ private:
 	std::string repo_relative_of_current(int* line) const;
 
 	fs::path root_;
-	gitmodel::RepoStatus status_;
+	gitmodel::RepoStatus status_, raw_status_;
+	std::vector<gitmodel::StatusEntry> others_;
+	// the shown workspace's own paths of the focused repository (relative), for Stage All / Commit
+	std::vector<std::string> own_paths(bool staged_only) const;
 	gitmodel::Operation op_;
 	fs::path git_dir_;
 	std::unique_ptr<FileWatcher> watcher_;

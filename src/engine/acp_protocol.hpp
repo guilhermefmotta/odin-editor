@@ -90,6 +90,10 @@ public:
 	void receive(std::string_view line, Out& out);
 	// a turn (text, images: {media_type, base64 data}); queued until the session is ready
 	void prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images, Out& out);
+	// with files attached (session/attachments): a resource_link each, their text as an embedded resource
+	// (promptCapabilities.embeddedContext) or, when the agent takes none, in the prompt's text
+	void prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images,
+		const std::vector<session::FileAttachment>& files, Out& out);
 	// session/cancel; pending permission requests answered "cancelled"
 	void cancel(Out& out);
 	// the answer to an ApprovalRequest (`request_id` as the event gave it)
@@ -122,7 +126,12 @@ private:
 	void on_update(const Json& update, Out& out);
 	void open_session(Out& out);
 	void session_ready(const Json& result, Out& out);
-	void send_prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images, Out& out);
+	struct Turn {
+		std::string text;
+		std::vector<std::pair<std::string, std::string>> images;
+		std::vector<session::FileAttachment> files;
+	};
+	void send_prompt(const Turn& turn, Out& out);
 	void turn_ended(const Json& result, bool error, std::string_view message, Out& out);
 	// streaming text / thought: the open message, closed as one assistant line
 	void chunk(bool thought, std::string_view text, Out& out);
@@ -145,7 +154,7 @@ private:
 	bool loading_ = false; // session/load replays history: not shown again (the transcript has it)
 	bool dirs_note_pending_ = false; // the next prompt carries additional_dirs_note (not shown in the chat)
 	void add_dirs_to(Json& params, bool fresh);
-	std::vector<std::pair<std::string, std::vector<std::pair<std::string, std::string>>>> queued_;
+	std::vector<Turn> queued_;
 	int64_t turn_started_ms_ = 0;
 	// the models and modes the agent offers
 	std::vector<Event::Model> models_;

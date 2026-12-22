@@ -442,7 +442,7 @@ std::string with_integration_offered(std::string offers, std::string_view place,
 	return offers;
 }
 
-void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message, const std::string& engine) {
+void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message, const std::string& engine, long long pid) {
 	if (message.size() > 200) {
 		size_t cut = 200;
 		while (cut > 0 && (static_cast<unsigned char>(message[cut]) & 0xC0) == 0x80) --cut;
@@ -460,9 +460,9 @@ void append_event(const std::string& session, const std::string& cwd, const std:
 		std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
 		return std::string(buf);
 	};
-	const std::string line = std::format("{{\"session\":{},\"cwd\":{},\"event\":{},\"time\":{},\"message\":{},\"engine\":{},\"source\":\"editor\"}}\n",
+	const std::string line = std::format("{{\"session\":{},\"cwd\":{},\"event\":{},\"time\":{},\"message\":{},\"engine\":{},\"pid\":{},\"source\":\"editor\"}}\n",
 		json_string(session), json_string(cwd), json_string(event), json_string(time_now()), json_string(message),
-		json_string(engine::record_engine(engine)));
+		json_string(engine::record_engine(engine)), pid > 0 ? pid : 0);
 	std::error_code error;
 	fs::create_directories(events_log().parent_path(), error);
 	if (std::FILE* f = std::fopen(files::generic(events_log()).c_str(), "ab")) {

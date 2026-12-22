@@ -3,9 +3,12 @@
 
 #include "core/files.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <thread>
 
 #ifndef _WIN32
@@ -119,14 +122,136 @@ std::string scale_flag(float scale) {
 	return "--force-device-scale-factor=" + value;
 }
 
-std::vector<std::string> chrome_args(const std::string& executable, const fs::path& profile, int width, int height, float scale) {
+std::vector<std::string> chrome_args(const std::string& executable, const fs::path& profile, int width, int height, float scale,
+	const std::vector<std::string>& languages) {
 	std::vector<std::string> args = { executable, "--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
 		"--user-data-dir=" + files::generic(profile), "--no-first-run", "--no-default-browser-check", "--disable-sync",
 		"--disable-extensions", "--disable-component-update", "--disable-background-timer-throttling", "--mute-audio",
-		"--password-store=basic", "--use-mock-keychain", "--window-size=" + std::to_string(width) + "," + std::to_string(height) };
+		"--password-store=basic", "--use-mock-keychain", "--window-size=" + std::to_string(width) + "," + std::to_string(height),
+		// navigator.webdriver false (bot checks look at it first)
+		"--disable-blink-features=AutomationControlled" };
 	if (scale > 0) args.push_back(scale_flag(scale));
+	if (const std::string accept = accept_languages(languages); !accept.empty()) {
+		args.push_back("--lang=" + languages.front());
+		args.push_back("--accept-lang=" + accept);
+	}
 	args.push_back("about:blank");
 	return args;
+}
+
+std::string headful_user_agent(std::string_view user_agent) {
+	std::string out(user_agent);
+	for (size_t at; (at = out.find("HeadlessChrome")) != std::string::npos;) out.replace(at, 14, "Chrome");
+	for (size_t at; (at = out.find("Headless")) != std::string::npos;) out.erase(at, 8); // "HeadlessEdg/", "HeadlessShell"
+	return out;
+}
+
+std::string browser_brand(std::string_view name, std::string_view user_agent) {
+	if (name.find("Edge") != std::string_view::npos || user_agent.find(" Edg/") != std::string_view::npos) return "Microsoft Edge";
+	if (name.find("Brave") != std::string_view::npos) return "Brave";
+	if (name.find("Chromium") != std::string_view::npos) return {};
+	return "Google Chrome";
+}
+
+Json grease_brands(std::string_view brand, int major, std::string_view full_version, bool full) {
+	// components/embedder_support/user_agent_utils.cc: GetGreasedUserAgentBrandVersion and
+	// GenerateBrandVersionList (the "updated" algorithm Chrome has used since M103)
+	static const char* kChars[] = { " ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_" };
+	static const char* kVersions[] = { "8", "99", "24" };
+	constexpr int kChar = static_cast<int>(std::size(kChars));
+	const int seed = major < 0 ? 0 : major;
+	const std::string grease = std::string("Not") + kChars[seed % kChar] + "A" + kChars[(seed + 1) % kChar] + "Brand";
+	std::string grease_version = kVersions[seed % 3];
+	if (full) grease_version += ".0.0.0";
+	const std::string version = full ? std::string(full_version) : std::to_string(major);
+	auto entry = [](const std::string& b, const std::string& v) { return Json::object({ { "brand", b }, { "version", v } }); };
+	std::vector<Json> list;
+	if (brand.empty()) {
+		static const int kOrders2[2][2] = { { 0, 1 }, { 1, 0 } };
+		const int* order = kOrders2[seed % 2];
+		list.resize(2);
+		list[static_cast<size_t>(order[0])] = entry(grease, grease_version);
+		list[static_cast<size_t>(order[1])] = entry("Chromium", version);
+	} else {
+		static const int kOrders3[6][3] = { { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 } };
+		const int* order = kOrders3[seed % 6];
+		list.resize(3);
+		list[static_cast<size_t>(order[0])] = entry(grease, grease_version);
+		list[static_cast<size_t>(order[1])] = entry("Chromium", version);
+		list[static_cast<size_t>(order[2])] = entry(std::string(brand), version);
+	}
+	Json out = Json::array();
+	for (Json& e : list) out.push(std::move(e));
+	return out;
+}
+
+std::string accept_languages(const std::vector<std::string>& languages) {
+	std::vector<std::string> out;
+	auto add = [&out](const std::string& l) {
+		if (!l.empty() && std::find(out.begin(), out.end(), l) == out.end()) out.push_back(l);
+	};
+	for (size_t i = 0; i < languages.size(); ++i) {
+		std::string l = languages[i];
+		std::replace(l.begin(), l.end(), '_', '-');
+		if (const size_t dot = l.find_first_of(".@"); dot != std::string::npos) l.resize(dot); // "pt_BR.UTF-8"
+		if (l.empty() || l == "C" || l == "POSIX") continue;
+		add(l);
+		const size_t dash = l.find('-');
+		if (dash == std::string::npos) continue;
+		const std::string base = l.substr(0, dash);
+		// "en" right after "en-US" unless a later entry is "en" itself (it keeps its own place)
+		bool later = false;
+		for (size_t j = i + 1; j < languages.size(); ++j) later = later || languages[j] == base;
+		if (!later) add(base);
+	}
+	std::string text;
+	for (const std::string& l : out) text += (text.empty() ? "" : ",") + l;
+	return text;
+}
+
+Json user_agent_override(const Json& version, const Json& hints, std::string_view name, const std::vector<std::string>& languages) {
+	const std::string raw = version["userAgent"].as_string();
+	const std::string ua = headful_user_agent(raw);
+	// "HeadlessChrome/131.0.6778.86", "Chrome/131.0.6778.86", "Edg/131.0.2903.70"
+	std::string full = version["product"].as_string();
+	if (const size_t slash = full.find('/'); slash != std::string::npos) full = full.substr(slash + 1);
+	if (full.empty() || !std::isdigit(static_cast<unsigned char>(full.front()))) full = "0.0.0.0";
+	const int major = std::atoi(full.c_str());
+	const std::string brand = browser_brand(name, raw);
+	auto headless = [](const Json& list) {
+		if (!list.is_array() || list.size() == 0) return true;
+		for (const Json& b : list.items())
+			if (b["brand"].as_string().find("Headless") != std::string::npos) return true;
+		return false;
+	};
+	Json meta = Json::object();
+	const bool read = hints.is_object() && hints["platform"].is_string();
+	meta.set("brands", read && !headless(hints["brands"]) ? hints["brands"] : grease_brands(brand, major, full, false));
+	meta.set("fullVersionList", read && !headless(hints["fullVersionList"]) ? hints["fullVersionList"] : grease_brands(brand, major, full, true));
+	meta.set("fullVersion", full);
+	if (read) {
+		meta.set("platform", hints["platform"].as_string());
+		meta.set("platformVersion", hints["platformVersion"].as_string());
+		meta.set("architecture", hints["architecture"].as_string());
+		meta.set("model", hints["model"].as_string());
+		meta.set("mobile", hints["mobile"].as_bool(false));
+		meta.set("bitness", hints["bitness"].as_string_or("64"));
+		meta.set("wow64", hints["wow64"].as_bool(false));
+	} else {
+		// made up from the user agent: what Chrome reports on that system (the OS version unknown)
+		const bool mac = raw.find("Macintosh") != std::string::npos, windows = raw.find("Windows") != std::string::npos;
+		meta.set("platform", mac ? "macOS" : windows ? "Windows" : "Linux");
+		meta.set("platformVersion", "");
+		meta.set("architecture", raw.find("aarch64") != std::string::npos || raw.find("arm") != std::string::npos ? "arm" : "x86");
+		meta.set("model", "");
+		meta.set("mobile", false);
+		meta.set("bitness", "64");
+		meta.set("wow64", false);
+	}
+	Json out = Json::object({ { "userAgent", ua } });
+	if (const std::string accept = accept_languages(languages); !accept.empty()) out.set("acceptLanguage", accept);
+	out.set("userAgentMetadata", std::move(meta));
+	return out;
 }
 
 std::string devtools_url_from_output(std::string_view output) {
@@ -166,7 +291,7 @@ std::string ChromeProcess::start(const ChromeInfo& chrome, const fs::path& profi
 	fs::remove(profile / "DevToolsActivePort", ec); // a stale one from a browser that crashed
 	shared_ = std::make_shared<Shared>();
 	auto shared = shared_;
-	process_ = Process::spawn_tree(chrome_args(chrome.path, profile, 1280, 800, scale), files::home(),
+	process_ = Process::spawn_tree(chrome_args(chrome.path, profile, 1280, 800, scale, languages), files::home(),
 		[shared](std::string_view chunk) {
 			std::lock_guard lock(shared->mutex);
 			if (shared->output.size() < 64 * 1024) shared->output.append(chunk);

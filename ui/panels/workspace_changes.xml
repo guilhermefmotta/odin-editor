@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Workspace: Show Changes…" (src/workspace/workspace_changes.cpp): the files the workspace shown
+  changed (its AI sessions' edits and commands, the editor's saves), each against its content before
+  the workspace's first change, in git folders and others alike. When another workspace shares its
+  folders, what git lists there that is not this one's is under "Other changes", folded.
+-->
+<VBox Spacing="8" Slot.Padding="16,10,16,14">
+	<Label Name="wsch.summary" Class="muted" Wrap="true">—</Label>
+	<TreeView Name="wsch.tree" Slot.Fill="1"/>
+	<Label Class="dim" FontSize="11" Wrap="true">Double-click a file: its diff against the content before this workspace changed it. Review Changes: every diff stacked, viewed checkmarks, revert, comments to the bots. Right click: open it, mark it reviewed, or add another workspace's change to this one.</Label>
+	<HBox Spacing="8">
+		<Button Name="wsch.reviewed" Style="Flat" Tooltip="Every file marked reviewed (until it changes again)">Mark All Reviewed</Button>
+		<Button Name="wsch.review" Style="Flat" Tooltip="Workspace: Review Changes (every diff stacked, revert, comments to the bots)">Review Changes…</Button>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="wsch.done" Style="Primary">Done</Button>
+	</HBox>
+</VBox>

@@ -362,8 +362,11 @@ void session_items(const session::Activity& act, const SessionInfo& ses, const s
 		}
 		out.push_back(std::move(i));
 	}
-	// the main agent, working where nobody looks (another session in front, a routine's run)
-	if (act.phase() != session::Activity::Phase::Idle && (ses.routine || !ses.focused) && !ses.mirrored) {
+	// the main agent, working where nobody looks (another session in front, a routine's run); the one
+	// in front too when it needs the user (a permission, a question) or seems stuck: the drawer is
+	// where one looks for what waits, so it is never missing there
+	const bool needs_user = act.phase() == session::Activity::Phase::Permission || ses.stalled;
+	if ((act.phase() != session::Activity::Phase::Idle || ses.stalled) && (ses.routine || !ses.focused || needs_user) && !ses.mirrored) {
 		BgItem i = base;
 		i.id = ses.key + (ses.routine ? ":routine" : ":main");
 		i.kind = ses.routine ? BgItem::Kind::Routine : BgItem::Kind::Session;

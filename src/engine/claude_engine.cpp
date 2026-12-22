@@ -67,6 +67,7 @@ struct ClaudeEngineSession::Impl {
 			if (const auto value = Json::parse(line); value)
 				if (const std::string text = session::control_log_line("out", *value); !text.empty()) log::info(text);
 		}
+		if (self->on_wire) self->on_wire('>', line);
 		process->write(line);
 	}
 	void drain();
@@ -157,7 +158,9 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 			}
 		}
 	}
-	im.process = Process::spawn(argv, params.cwd,
+	// a tree (a job on Windows, a process group elsewhere): node behind claude.cmd, its MCP servers and
+	// shells end with it (Stop, Force Stop)
+	im.process = Process::spawn_tree(argv, params.cwd,
 		[inbox, schedule](std::string_view chunk) {
 			{
 				std::lock_guard lock(inbox->mutex);
@@ -228,6 +231,7 @@ void ClaudeEngineSession::Impl::drain() {
 
 void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>& out) {
 	while (!text.empty() && (text.back() == '\r' || text.back() == ' ')) text.remove_suffix(1);
+	if (!text.empty() && self->on_wire) self->on_wire('<', text);
 	if (text.empty() || text.front() != '{') return;
 	auto value = Json::parse(text);
 	if (!value || !value->is_object()) return;
@@ -351,6 +355,12 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 void ClaudeEngineSession::stop() {
 	if (impl_->process) impl_->process->terminate();
 }
+
+void ClaudeEngineSession::kill() {
+	if (impl_->process) impl_->process->kill();
+}
+
+long long ClaudeEngineSession::pid() const { return impl_->process ? impl_->process->pid() : 0; }
 
 void ClaudeEngineSession::send(const std::string& text, const std::vector<session::ImageAttachment>& images) {
 	impl_->write(session::user_message_line(text, images));

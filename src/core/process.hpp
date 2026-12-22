@@ -57,6 +57,11 @@ public:
 	static std::unique_ptr<Process> spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
 		std::function<void(std::string_view chunk)> on_output, std::function<void(int exit_code)> on_exit,
 		const std::vector<std::string>& extra_env = {});
+	// spawn_tree() with stderr on a pipe of its own (`on_stderr`): the AI engines' sessions (a CLI that
+	// starts MCP servers, shells, node behind a .cmd): stop / kill reach the whole tree
+	static std::unique_ptr<Process> spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
+		std::function<void(std::string_view chunk)> on_output, std::function<void(int exit_code)> on_exit,
+		const std::vector<std::string>& extra_env, std::function<void(std::string_view chunk)> on_stderr);
 	// A program that outlives the editor (the routines' background service): no pipes, nothing
 	// inherited (handles / descriptors), no tie to the editor's session. POSIX: a double fork,
 	// setsid, SIGHUP ignored, stdin from /dev/null, stdout / stderr appended to `log` (/dev/null
@@ -82,6 +87,17 @@ public:
 	// terminate() that cannot be ignored (POSIX: SIGKILL to the tree's group; Windows: the job ends either way)
 	virtual void kill() { terminate(); }
 	virtual bool running() const = 0;
+	// its process id (0: none / not local: a remote one)
+	virtual long long pid() const { return 0; }
 };
+
+// a local process `pid` still runs (not a zombie waiting to be reaped is not told apart on POSIX)
+bool process_alive(long long pid);
+// another window's engine (LIVE BOTS): the process and what it started end. POSIX: its group when it leads
+// one (spawn_tree), else the process; Windows: taskkill /T /F. False when nothing was there.
+bool kill_process_tree(long long pid);
+// when that process started (Unix seconds), 0 when unknown: a pid read from a file is checked against it
+// (the pid of an ended process may be another program's by now)
+long long process_started(long long pid);
 
 } // namespace ed

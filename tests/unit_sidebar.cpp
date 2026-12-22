@@ -161,6 +161,12 @@ void test_live_agents() {
 	// a waiting session without a message: engine-neutral words
 	const PanelState w = claude_events_panel("{\"session\":\"x\",\"cwd\":\"/w/x\",\"event\":\"Notification\",\"time\":\"\",\"message\":\"\"}\n");
 	CHECK(w.items.size() == 1 && w.items[0].message == "Waiting for you");
+	// an editor session's events carry its engine's pid (LIVE BOTS' X in another window); the last one counts
+	const PanelState pw = claude_events_panel("{\"session\":\"p\",\"event\":\"Notification\",\"pid\":4242}\n"
+											  "{\"session\":\"p\",\"event\":\"Notification\",\"pid\":4343}\n"
+											  "{\"session\":\"q\",\"event\":\"Notification\"}\n");
+	CHECK(pw.items.size() == 2);
+	for (const Item& i : pw.items) CHECK(i.pid == (i.id == "p" ? 4343 : 0));
 }
 
 } // namespace

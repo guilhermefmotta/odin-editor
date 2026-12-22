@@ -25,6 +25,7 @@
 #include "session/markdown.hpp"
 #include "session/agent_summary.hpp"
 #include "session/skill_use.hpp"
+#include "session/stuck.hpp"
 #include "lsp/lsp_util.hpp"
 #include <format>
 #include "panels/panel_model.hpp"
@@ -42,8 +43,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <map>
 #include <optional>
 #include <set>
@@ -177,6 +182,18 @@ void test_files(const ed::fs::path& root) {
 }
 
 void test_process(const ed::fs::path& dir) {
+#ifndef _WIN32
+	// a program that ignores SIGTERM: destroying its Process ends it (SIGKILL after 2 s), never hangs
+	{
+		auto p = ed::Process::spawn({ "/bin/sh", "-c", "trap '' TERM; while :; do sleep 1; done" }, dir, [](std::string_view) {}, [](int) {});
+		CHECK(p != nullptr);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		const auto start = std::chrono::steady_clock::now();
+		p.reset();
+		const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		CHECK(waited < 5.0);
+	}
+#endif
 	// cmake is on PATH wherever this test is built
 	const ed::ProcessResult echo = ed::Process::run({ "cmake", "-E", "echo", "hello world" }, dir);
 	CHECK(echo.started);
@@ -4229,6 +4246,122 @@ void test_utf8_paths(const ed::fs::path& dir) {
 	CHECK(ed::files::read(ed::fs::path(folder + "/a.txt"), text) && text == "ok");
 }
 
+// A session "working" while its engine waits (session/stuck): the rules; a request asked again with an
+// id an answered card has (a restarted engine numbers them again) is a new card, never dropped; a
+// process whose stdout a leftover child holds is still seen to end.
+void test_stuck_sessions() {
+	using namespace ed::session;
+	// --- the rules ---
+	StuckFacts f;
+	f.turn = true;
+	f.process_running = true;
+	f.now = 1000.0;
+	f.last_event = 1000.0 - 170.0;
+	CHECK(!detect_stuck(f)); // under 3 min
+	f.last_event = 1000.0 - 200.0;
+	Stuck s = detect_stuck(f);
+	CHECK(s.kind == StuckKind::Silent && s.text.find("3 min") != std::string::npos && s.text.find("may be waiting") != std::string::npos);
+	f.tool_running = true; // a long Bash says nothing while it runs: not stuck before 10 min
+	CHECK(!detect_stuck(f));
+	f.last_event = 1000.0 - 660.0;
+	CHECK(detect_stuck(f).kind == StuckKind::Silent);
+	f.tool_running = false;
+	f.pending_shown = 1; // a card waits for the user: no stall, however long
+	CHECK(!detect_stuck(f));
+	f.pending_shown = 0;
+	f.asked = true; // asked, no card shows it
+	f.last_event = 1000.0 - 3.0;
+	CHECK(!detect_stuck(f)); // its card may be a frame away
+	f.last_event = 1000.0 - 20.0;
+	CHECK(detect_stuck(f).kind == StuckKind::HiddenRequest);
+	f.asked = false;
+	f.process_alive = false; // the process is gone, its end never seen
+	CHECK(detect_stuck(f).kind == StuckKind::ProcessGone);
+	f.process_alive = true;
+	f.process_running = false;
+	CHECK(detect_stuck(f).kind == StuckKind::ProcessGone);
+	f.turn = false; // idle: never stuck
+	CHECK(!detect_stuck(f));
+	f.turn = true;
+	f.process_running = true;
+	f.silent_seconds = 0; // off
+	f.last_event = 1000.0 - 5000.0;
+	CHECK(!detect_stuck(f));
+	CHECK(stuck_duration(45) == "45 s" && stuck_duration(240) == "4 min" && stuck_duration(3900) == "1 h 05 min");
+
+	// --- the same request id again ---
+	Conversation c;
+	const char* ask = R"({"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make test"},"tool_use_id":"t1"}})";
+	c.apply_line(ask);
+	CHECK(c.pending_approvals() == 1);
+	const size_t n = c.size();
+	c.apply_line(ask); // the same request replayed while it waits: one card
+	CHECK(c.size() == n && c.pending_approvals() == 1);
+	c.block(n - 1).answer = Block::Answer::Allowed;
+	CHECK(c.pending_approvals() == 0);
+	c.apply_line(ask); // asked again after it was answered (a new turn, a restarted engine): a new card
+	CHECK(c.size() == n + 1 && c.pending_approvals() == 1);
+	c.settle(); // the process ended: expired
+	CHECK(c.pending_approvals() == 0);
+	c.apply_line(ask);
+	CHECK(c.pending_approvals() == 1);
+
+#ifndef _WIN32
+	// --- a leftover child holding the pipe: the end is still reported (within a few seconds) ---
+	std::atomic<int> code{ -100 };
+	std::atomic<bool> ended{ false };
+	const auto t0 = std::chrono::steady_clock::now();
+	auto p = ed::Process::spawn_tree({ "sh", "-c", "echo hi; sleep 30 & exit 3" }, ed::fs::temp_directory_path(), [](std::string_view) {},
+		[&](int c2) {
+			code = c2;
+			ended = true;
+		},
+		{}, [](std::string_view) {});
+	CHECK(p != nullptr);
+	CHECK(p && p->pid() > 0);
+	for (int i = 0; i < 100 && !ended; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(ended.load());
+	CHECK(code.load() == 3);
+	CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(8));
+	if (p) p->kill(); // the leftover sleep (its group)
+	// a long one: alive, then killed with its tree
+	std::atomic<bool> gone{ false };
+	auto q = ed::Process::spawn_tree({ "sh", "-c", "sleep 30 & sleep 30" }, ed::fs::temp_directory_path(), [](std::string_view) {},
+		[&](int) { gone = true; }, {}, [](std::string_view) {});
+	CHECK(q && ed::process_alive(q->pid()));
+	// when it started: now (a pid read back from a file is checked against it)
+	if (q) {
+		const long long started = ed::process_started(q->pid()), now = static_cast<long long>(std::time(nullptr));
+		CHECK(started > now - 30 && started <= now + 1);
+	}
+	CHECK(ed::process_started(0) == 0);
+	if (q) q->kill();
+	for (int i = 0; i < 60 && !gone; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(gone.load());
+	// a program it left in a session of its own (out of its tree: not killed) holding stdout and stderr:
+	// the end is reported and the Process is destroyed at once (it hung the editor: its stderr reader joined)
+	std::atomic<bool> ended2{ false };
+	auto r = ed::Process::spawn_tree({ "sh", "-c", "(trap '' HUP; exec perl -e 'setpgrp(0,0); sleep 20') & exit 0" },
+		ed::fs::temp_directory_path(), [](std::string_view) {}, [&](int) { ended2 = true; }, {}, [](std::string_view) {});
+	CHECK(r != nullptr);
+	for (int i = 0; i < 100 && !ended2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(ended2.load());
+	const auto t1 = std::chrono::steady_clock::now();
+	r.reset();
+	CHECK(std::chrono::steady_clock::now() - t1 < std::chrono::seconds(3));
+	std::system("pkill -f \"setpgrp\\(0,0\\); sleep 20\" >/dev/null 2>&1");
+	// kill_process_tree: a pid only (another window's engine): its group ends
+	std::atomic<bool> gone3{ false };
+	auto t = ed::Process::spawn_tree({ "sh", "-c", "sleep 30 & sleep 30" }, ed::fs::temp_directory_path(), [](std::string_view) {},
+		[&](int) { gone3 = true; }, {}, [](std::string_view) {});
+	CHECK(t && ed::kill_process_tree(t->pid()));
+	for (int i = 0; i < 60 && !gone3; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(gone3.load());
+	CHECK(t && !ed::process_alive(t->pid()));
+	CHECK(!ed::kill_process_tree(0));
+#endif
+}
+
 int main() {
 	ed::files::utf8_process();
 	const ed::fs::path dir = temp_dir();
@@ -4248,6 +4381,7 @@ int main() {
 	test_git_conflicts();
 	test_merge3();
 	test_agent_protocol();
+	test_stuck_sessions();
 	test_skill_detection();
 	test_skill_details(dir);
 	test_fake_claude_skill(dir);

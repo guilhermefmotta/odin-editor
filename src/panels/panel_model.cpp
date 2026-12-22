@@ -181,6 +181,7 @@ long long parse_utc(std::string_view t) {
 PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions, long long now, long long max_age) {
 	struct Session {
 		std::string id, cwd, last_event, time, message, engine;
+		long long pid = 0;
 		size_t order = 0; // the line of its last event
 	};
 	std::map<std::string, Session> sessions;
@@ -202,6 +203,7 @@ PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions, long
 		s.time = string_of((*v)["time"]);
 		if (const std::string m = string_of((*v)["message"]); !m.empty()) s.message = m;
 		if (const std::string e = string_of((*v)["engine"]); !e.empty()) s.engine = e;
+		if (const Json& p = (*v)["pid"]; p.is_number()) s.pid = static_cast<long long>(p.as_number());
 		s.order = line_no;
 	}
 	std::vector<const Session*> list;
@@ -225,7 +227,8 @@ PanelState claude_events_panel(std::string_view jsonl, size_t max_sessions, long
 		item.label = s->cwd.empty() ? s->id.substr(0, 8) : files::name_of(s->cwd);
 		item.subtitle = s->cwd;
 		item.updated_at = s->time;
-		item.badge = engine::record_engine(s->engine); // a record without an engine is Claude Code's (its plugin's hooks)
+		item.badge = engine::record_engine(s->engine);
+		item.pid = s->pid; // a record without an engine is Claude Code's (its plugin's hooks)
 		// Notification: the session waits for an answer (a permission, an idle prompt); Stop: the turn ended
 		if (s->last_event == "Notification") {
 			item.state = ItemState::Attention;

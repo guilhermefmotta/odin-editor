@@ -10,6 +10,7 @@
 #include "engine/engine.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -110,11 +111,27 @@ public:
 	bool send(const std::string& text);
 	// with images (dropped or pasted in the composer): sent as image blocks
 	bool send(const std::string& text, const std::vector<ImageAttachment>& images);
+	// with files attached too (session/attachments): chips in the chat, the engine gets them its way
+	bool send(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files);
 	void interrupt();
 	// one background task (its Claude Code task id): the stop_task control request
 	bool can_stop_task() const;
 	void stop_task(const std::string& task_id);
 	void stop();
+	// Force Stop: the engine's whole process tree killed now, whatever it was doing; the session stays
+	// resumable (the next message resumes it). `why` goes in the transcript ("Stopped by you").
+	void force_stop(const std::string& why = "Stopped by you");
+	// Restart: force_stop, then the same engine session resumed in a new process (its history kept).
+	// An engine that cannot resume (an ACP agent without session/load) goes on fresh with `handoff`
+	// (the conversation as text) before the next message. False when the process cannot start.
+	bool restart(std::string handoff);
+	// the engine process's id (0: none) and whether the system still has it
+	long long pid() const { return backend_ ? backend_->pid() : 0; }
+	bool process_alive() const;
+	// the last protocol lines ("12:04:05 < {...}"), oldest first (the Diagnose sheet; not scrubbed)
+	const std::deque<std::string>& wire() const { return wire_; }
+	// a turn was sent and its result has not come
+	bool in_turn() const { return in_turn_; }
 	// its name, kept by the engine too (Claude Code: rename_session) when it runs and keeps names
 	bool rename(const std::string& title);
 	// a title asked of the engine (the answer: on_title); false when it cannot (not running, no such thing)
@@ -122,7 +139,8 @@ public:
 	// approvals waiting for the user: the main agent's, a subagent's, a background agent's
 	size_t pending_approvals() const { return conversation_.pending_approvals(); }
 	// the answer to an approval block (can_use_tool, elicitation)
-	void answer(size_t block, Block::Answer answer);
+	// `message`: a denial's words for the engine (Plan Review: the user's feedback on a proposed plan)
+	void answer(size_t block, Block::Answer answer, const std::string& message = {});
 	// the answers to Claude's AskUserQuestion block ({question, answer}); skipping it is
 	// answer(block, Denied), which tells Claude the user skipped the question
 	void answer_questions(size_t block, const std::vector<std::pair<std::string, std::string>>& answers);
@@ -156,6 +174,10 @@ public:
 		std::function<void(const std::string& key, const std::string& request_id, const std::vector<std::pair<std::string, std::string>>& answers)> questions;
 	};
 	static void set_forwarder(Forwarder forwarder);
+	// every session's events as they arrive (its tool calls: the workspaces' change ledgers,
+	// workspace/workspace_changes), UI thread; set once by the app
+	using EventObserver = std::function<void(const AgentSession& session, const engine::Event& event)>;
+	static void set_event_observer(EventObserver observer);
 
 	// UI thread: blocks changed (repaint), the state changed, a turn ended,
 	// a tool wrote files, an approval is waiting
@@ -235,6 +257,9 @@ private:
 	std::string errors_;
 	double last_event_ = 0.0;
 	bool in_turn_ = false; // a message was sent and its result has not come
+	std::deque<std::string> wire_; // the last protocol lines (Diagnose)
+	void note_wire(char direction, std::string_view line);
+	std::string restart_handoff_; // restart(): what goes first if the engine starts afresh
 	bool stopped_by_user_ = false;
 	std::vector<engine::Command> commands_;
 	std::vector<engine::McpServerState> mcp_;

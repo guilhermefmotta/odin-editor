@@ -1,4 +1,6 @@
 #include "git/git.hpp"
+#include "workspace/workspace_changes.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "core/process.hpp"
 #include "ci/ci_center.hpp"
 
@@ -251,8 +253,20 @@ void Git::refresh() {
 void Git::apply_status(const fs::path& root, gitmodel::RepoStatus status, std::vector<gitmodel::Commit> commits) {
 	profile::Scope time("git.apply (UI)");
 	root_ = root;
-	status_ = std::move(status);
+	raw_status_ = std::move(status);
 	commits_ = std::move(commits);
+	refilter();
+}
+
+void Git::refilter() {
+	// workspaces sharing this folder: the shown one's own changes; the rest is "Other changes"
+	wsledger::Split split = root_.empty() ? wsledger::Split{ raw_status_.entries, {} } : app_.workspace_changes().split(root_, raw_status_.entries);
+	status_.branch = raw_status_.branch;
+	status_.upstream = raw_status_.upstream;
+	status_.ahead = raw_status_.ahead;
+	status_.behind = raw_status_.behind;
+	status_.entries = std::move(split.mine);
+	others_ = std::move(split.others);
 
 	update_badges();
 	app_.refresh_chrome();
@@ -282,8 +296,31 @@ void Git::update_badges() {
 	};
 	if (!root_.empty()) add(root_, status_);
 	const std::string own = root_.empty() ? std::string() : gitstatus::key_of(root_);
+	const bool isolating = app_.workspace_changes().isolating();
 	for (const auto& [key, snap] : repos_) {
-		if (snap && snap->ok && key != own) add(snap->repo.root, snap->status);
+		if (!snap || !snap->ok || key == own) continue;
+		if (!isolating) {
+			add(snap->repo.root, snap->status);
+			continue;
+		}
+		gitmodel::RepoStatus mine;
+		mine.entries = app_.workspace_changes().split(snap->repo.root, snap->status.entries).mine;
+		add(snap->repo.root, mine);
+	}
+	// the shown workspace's own changes, git or not: a folder without a repository (~/dev holding
+	// several services) shows what the workspace changed too (A created, D deleted, M otherwise)
+	if (const std::string active = app_.workspaces().active_id(); !active.empty()) {
+		for (const wsledger::Entry& e : app_.workspace_changes().ledger(active).files) {
+			const fs::path file(e.path);
+			if (by_file.count(e.path)) continue; // git said it already
+			std::error_code error;
+			const bool there = fs::exists(file, error);
+			const char badge = !there ? 'D' : e.base == wsledger::Base::Absent ? 'A' : 'M';
+			by_file[e.path] = badge;
+			const std::string relative = ws.relative(file);
+			if (!relative.empty() && relative.front() != '/' && relative.find(':') == std::string::npos && !relative.starts_with(".."))
+				badges.emplace(relative, badge);
+		}
 	}
 	for (const auto& doc : app_.docs().all()) {
 		char badge = 0;
@@ -431,8 +468,34 @@ void Git::discard(std::vector<std::string> tracked, std::vector<std::string> unt
 	}
 }
 
-void Git::stage_all() { run_mutation({ "add", "-A" }, "stage all"); }
-void Git::unstage_all() { run_mutation({ "reset", "-q" }, "unstage all"); }
+std::vector<std::string> Git::own_paths(bool staged_only) const {
+	std::vector<std::string> out;
+	for (const gitmodel::StatusEntry& e : status_.entries) {
+		if (staged_only && !e.staged()) continue;
+		out.push_back(e.path);
+		if (!e.orig_path.empty()) out.push_back(e.orig_path);
+	}
+	return out;
+}
+
+// workspaces sharing the folder: the shown one's own files only (the others' stay as they are)
+void Git::stage_all() {
+	if (!app_.workspace_changes().isolating() || others_.empty()) return run_mutation({ "add", "-A" }, "stage all");
+	std::vector<std::string> args = { "add", "-A", "--" };
+	const std::vector<std::string> own = own_paths(false);
+	if (own.empty()) return app_.status("Nothing of {} to stage: the changes here are other workspaces'.", app_.workspaces().name());
+	args.insert(args.end(), own.begin(), own.end());
+	run_mutation(std::move(args), "stage all");
+}
+
+void Git::unstage_all() {
+	if (!app_.workspace_changes().isolating() || others_.empty()) return run_mutation({ "reset", "-q" }, "unstage all");
+	std::vector<std::string> args = { "reset", "-q", "--" };
+	const std::vector<std::string> own = own_paths(true);
+	if (own.empty()) return app_.status("Nothing of {} is staged.", app_.workspaces().name());
+	args.insert(args.end(), own.begin(), own.end());
+	run_mutation(std::move(args), "unstage all");
+}
 
 void Git::commit(const std::string& message) { commit(message, false, false, false); }
 
@@ -449,8 +512,24 @@ void Git::commit(const std::string& message, bool amend, bool signoff, bool then
 	std::vector<std::string> args = { "commit", "-q", "-F", "-" };
 	if (amend) args.push_back("--amend");
 	if (signoff) args.push_back("--signoff");
-	run(args, [this, then_push](const ProcessResult& r) {
+	// another workspace staged files here too: only the shown one's go in (named: git commits
+	// those paths as they are in the work tree, the others stay staged for their workspace)
+	const bool foreign = std::any_of(others_.begin(), others_.end(), [](const gitmodel::StatusEntry& e) { return e.staged(); });
+	if (foreign) {
+		const std::vector<std::string> own = own_paths(true);
+		if (own.empty() && !amend) {
+			app_.status("Nothing of {} is staged: the staged files here are other workspaces'.", app_.workspaces().name());
+			return;
+		}
+		args.push_back("--");
+		args.insert(args.end(), own.begin(), own.end());
+	}
+	// what this commit takes: reviewed and committed, they leave the shown workspace's changes
+	std::vector<fs::path> committed;
+	for (const std::string& p : own_paths(true)) committed.push_back(root_ / fs::path(p));
+	run(args, [this, then_push, committed](const ProcessResult& r) {
 		if (r.exit_code == 0) {
+			app_.workspace_changes().forget(committed);
 			app_.status("Committed.");
 			if (studio_) studio_->clear_message();
 			if (then_push) push();
@@ -733,6 +812,11 @@ void Git::blame_current_line() {
 // ---------------------------------------------------------------------------
 
 void Git::init() {
+	// the shown workspace's changes (or which workspace is shown) changed: the lists follow
+	app_.workspace_changes().on_changed([this] {
+		refilter(); // its badges, Git Studio, the gutter...
+		for (const auto& listener : repos_listeners_) listener();
+	});
 	// the status engine's workers wait (no CPU) until asked; their deltas come here in bursts
 	engine_ = std::make_shared<gitstatus::Engine>();
 	{

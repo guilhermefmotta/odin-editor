@@ -192,6 +192,7 @@ public:
 		bool open = false;
 		std::string activity; // "working · 2 agents", "needs you", "2 agents running" (session/activity)
 		bool busy = false;    // something of it runs: its dot pulses
+		bool running = false; // it says it works (working / waiting / starting): its ✕ kills it
 	};
 	std::vector<SessionRow> explorer_sessions(size_t max = 15) const;
 	// its tab (opened, resumed when needed)
@@ -292,6 +293,12 @@ public:
 	// a prompt answered from the inbox; a stalled session resumed / stopped
 	void answer_prompt(const std::string& key, size_t block, bool allow);
 	void stalled_action(const std::string& key, bool stop);
+	// one session's control (the lists' menus, the ✕, the palette): 10 Stop, 11 Force Stop, 12 Restart,
+	// 13 Open in Terminal, 14 Show Pending, 15 Diagnose; acts on THAT session, says which
+	void session_control(const std::string& key, int what);
+	// the session in front (its tab focused, else the selected row's open view)
+	session::AgentView* front_view();
+	std::string front_key();
 	// a session paused by a usage limit: "resume" now, "cancel" its automatic resume
 	void paused_action(const std::string& key, const std::string& action);
 	// it went on by itself after a usage limit: a toast with its teammate's mascot, a desktop

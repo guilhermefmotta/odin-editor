@@ -98,6 +98,69 @@ LinkTarget route_link(std::string_view url, LinkMode mode, bool mod_click) {
 	return inside ? LinkTarget::Internal : LinkTarget::External;
 }
 
+std::vector<std::string> default_external_sites() { return { "claude.ai", "claude.site" }; }
+
+std::string normalize_site(std::string_view text) {
+	std::string s = lower(text);
+	while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(0, 1);
+	while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+	if (const size_t sep = s.find("://"); sep != std::string::npos) s = s.substr(sep + 3);
+	if (const size_t end = s.find_first_of("/?#"); end != std::string::npos) s.resize(end);
+	if (const size_t at = s.rfind('@'); at != std::string::npos) s = s.substr(at + 1);
+	if (const size_t colon = s.find(':'); colon != std::string::npos) s.resize(colon);
+	for (const char* prefix : { "*.", ".", "www." })
+		if (s.starts_with(prefix)) s = s.substr(std::char_traits<char>::length(prefix));
+	while (s.ends_with('.')) s.pop_back();
+	for (char c : s)
+		if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '.') return {};
+	return s;
+}
+
+std::string url_host(std::string_view url) {
+	std::string scheme, host;
+	int port = 0;
+	size_t path = 0;
+	return split_url(url, scheme, host, port, path) ? host : std::string();
+}
+
+bool matches_site(std::string_view url, const std::vector<std::string>& sites) {
+	const std::string host = url_host(url);
+	if (host.empty()) return false;
+	for (const std::string& raw : sites) {
+		const std::string site = normalize_site(raw);
+		if (site.empty()) continue;
+		if (host == site || (host.size() > site.size() && host.ends_with(site) && host[host.size() - site.size() - 1] == '.')) return true;
+	}
+	return false;
+}
+
+LinkTarget route_link(std::string_view url, LinkMode mode, bool mod_click, const std::vector<std::string>& external_sites) {
+	if (is_web_url(url) && matches_site(url, external_sites)) return mod_click ? LinkTarget::Internal : LinkTarget::External;
+	return route_link(url, mode, mod_click);
+}
+
+bool is_challenge_page(std::string_view title, std::string_view url) {
+	std::string t = lower(title);
+	if (t.starts_with("attention required!") && t.find("cloudflare") != std::string::npos) return true;
+	// the title without its dots ("Just a moment..." / "Just a moment…")
+	for (bool trimmed = true; trimmed;) {
+		trimmed = false;
+		for (std::string_view tail : { ".", "\xE2\x80\xA6", "!", " " })
+			if (t.ends_with(tail)) {
+				t.resize(t.size() - tail.size());
+				trimmed = true;
+			}
+	}
+	// Cloudflare's titles (the interstitial, its challenge's heading) and a few translations
+	static const char* kTitles[] = { "just a moment", "verify you are human", "checking your browser", "checking if the site connection is secure",
+		"um momento", "un momento", "un instant", "einen moment", "\xE8\xAF\xB7\xE7\xA8\x8D\xE5\x80\x99" };
+	for (const char* k : kTitles)
+		if (t == k) return true;
+	const std::string u = lower(url);
+	return u.find("__cf_chl_") != std::string::npos || u.find("/cdn-cgi/challenge-platform/") != std::string::npos ||
+		u.find("challenges.cloudflare.com") != std::string::npos;
+}
+
 std::string dev_server_url(std::string_view line) {
 	static const std::regex kUrl(R"(https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[a-z0-9-]+\.localhost)(?::\d{2,5})?(?:/[^\s'"<>)\]]*)?)", std::regex::icase);
 	static const std::regex kTomcat(R"((?:Tomcat|Netty|Jetty|Undertow|server) started on port\(?s?\)?:?\s*(\d{2,5}))", std::regex::icase);

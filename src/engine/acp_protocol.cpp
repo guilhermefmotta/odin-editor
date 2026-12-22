@@ -324,6 +324,7 @@ void Client::on_response(const Json& msg, Out& out) {
 				Event e;
 				e.kind = Event::Kind::Notice;
 				e.text = std::format("The agent could not resume that session ({}): this goes on in a new one.", why);
+				e.name = "resume-fallback";
 				out.events.push_back(std::move(e));
 				Json params = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
 				add_dirs_to(params, true);
@@ -418,6 +419,7 @@ void Client::open_session(Out& out) {
 		Event e;
 		e.kind = Event::Kind::Notice;
 		e.text = "This agent cannot resume a session: the conversation goes on in a new one (it does not remember the chat above).";
+		e.name = "resume-fallback";
 		out.events.push_back(std::move(e));
 		Json fresh = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
 		add_dirs_to(fresh, true);
@@ -505,18 +507,23 @@ void Client::session_ready(const Json& result, Out& out) {
 	}
 	auto queued = std::move(queued_);
 	queued_.clear();
-	for (auto& [text, images] : queued) prompt(text, images, out);
+	for (Turn& turn : queued) prompt(turn.text, turn.images, turn.files, out);
 }
 
-void Client::prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images, Out& out) {
+void Client::prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images, Out& out) { prompt(text, images, {}, out); }
+
+void Client::prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images,
+	const std::vector<session::FileAttachment>& files, Out& out) {
 	if (!ready() || busy()) {
-		queued_.emplace_back(text, images);
+		queued_.push_back({ text, images, files });
 		return;
 	}
-	send_prompt(text, images, out);
+	send_prompt({ text, images, files }, out);
 }
 
-void Client::send_prompt(const std::string& text, const std::vector<std::pair<std::string, std::string>>& images, Out& out) {
+void Client::send_prompt(const Turn& turn, Out& out) {
+	const std::string& text = turn.text;
+	const auto& images = turn.images;
 	Json blocks = Json::array();
 	Json shown = Json::array(); // the transcript's user message
 	const bool can_image = agent_caps_["promptCapabilities"]["image"].as_bool();
@@ -534,7 +541,30 @@ void Client::send_prompt(const std::string& text, const std::vector<std::pair<st
 	// a new session of a multi-folder workspace hears of its other folders once (the chat shows what was typed)
 	const std::string note = dirs_note_pending_ ? additional_dirs_note(options_.additional_directories) : std::string();
 	dirs_note_pending_ = false;
-	blocks.push(Json::object({ { "type", "text" }, { "text", Json(note.empty() ? text : note + "\n\n" + text) } }));
+	// the files attached (session/attachments): a link to each (every agent takes resource_link), their
+	// text embedded when the agent takes embedded context, else in the prompt's text
+	const bool can_embed = agent_caps_["promptCapabilities"]["embeddedContext"].as_bool();
+	std::string inline_text;
+	std::vector<Json> resources;
+	for (const session::FileAttachment& f : turn.files) {
+		Json link = Json::object({ { "type", "resource_link" }, { "uri", Json(session::file_uri(f.path)) }, { "name", Json(f.name) },
+			{ "mimeType", Json(f.mime) }, { "size", static_cast<double>(f.size) } });
+		if (!f.original.empty() && f.original != f.path) link.set("description", Json("Attached by the user from " + f.original));
+		resources.push_back(std::move(link));
+		if (f.text.empty()) continue;
+		const std::string& source = f.text_path.empty() ? f.path : f.text_path;
+		const std::string mime = !f.text_path.empty() ? std::string("text/markdown") : f.mime.starts_with("text/") || f.mime.find("json") != std::string::npos || f.mime.find("xml") != std::string::npos ? f.mime : std::string("text/plain");
+		if (can_embed) {
+			resources.push_back(Json::object({ { "type", "resource" },
+				{ "resource", Json::object({ { "uri", Json(session::file_uri(source)) }, { "mimeType", Json(mime) }, { "text", Json(f.text) } }) } }));
+		} else {
+			inline_text += std::format("\n\n--- @{} ({}) ---\n{}", f.name, source, f.text);
+			if (!inline_text.ends_with('\n')) inline_text += '\n';
+			inline_text += "--- end of @" + f.name + " ---";
+		}
+	}
+	blocks.push(Json::object({ { "type", "text" }, { "text", Json((note.empty() ? text : note + "\n\n" + text) + inline_text) } }));
+	for (Json& r : resources) blocks.push(std::move(r));
 	shown.push(Json::object({ { "type", "text" }, { "text", Json(text) } }));
 	Json line = Json::object({ { "type", "user" }, { "message", Json::object({ { "role", "user" }, { "content", std::move(shown) } }) },
 		{ "timestamp", Json(stamp()) }, { "sessionId", Json(editor_session_) }, { "cwd", Json(options_.cwd) } });
@@ -586,9 +616,9 @@ void Client::turn_ended(const Json& result, bool error, std::string_view message
 		line.set("odin_context", Json::object({ { "used", static_cast<double>(context_used_) }, { "size", static_cast<double>(context_size_) } }));
 	both(std::move(line), out);
 	if (!queued_.empty()) {
-		auto next = std::move(queued_.front());
+		Turn next = std::move(queued_.front());
 		queued_.erase(queued_.begin());
-		send_prompt(next.first, next.second, out);
+		send_prompt(next, out);
 	}
 }
 

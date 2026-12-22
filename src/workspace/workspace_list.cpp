@@ -244,7 +244,8 @@ std::string folders_line(const Entry& e) {
 std::string sessions_line(const Activity& a) {
 	if (a.sessions <= 0) return {};
 	std::string out = std::format("{} session{}", a.sessions, a.sessions == 1 ? "" : "s");
-	if (a.waiting > 0) out += " \xC2\xB7 needs you";
+	if (a.stuck > 0) out += " \xC2\xB7 stuck?";
+	else if (a.waiting > 0) out += " \xC2\xB7 needs you";
 	else if (a.working > 0) out += " \xC2\xB7 working";
 	return out;
 }

@@ -141,6 +141,7 @@ private:
 	static void on_place_clicked(Rid button, void* user_data);
 	static int on_place_event(Rid row, const REvent* event, void* user_data);
 	static void on_session_clicked(Rid button, void* user_data);
+	static void on_session_kill(Rid button, void* user_data); // a running session's ✕
 	// AI SESSIONS: double-click / F2 renames a session in place, a right click opens its menu
 	static int on_session_event(Rid row, const REvent* event, void* user_data);
 	std::map<std::string, Rid> session_rows_; // by session key
@@ -157,7 +158,7 @@ private:
 		size_t index;    // the place (working_projects) / the session row
 		std::string key; // the session's key
 	};
-	std::deque<RowBinding> place_bindings_, session_bindings_;
+	std::deque<RowBinding> place_bindings_, session_bindings_, kill_bindings_;
 	std::vector<Rid> busy_dots_; // AI SESSIONS: the dots of the sessions at work
 	Timer pulse_;
 	bool pulse_on_ = false;

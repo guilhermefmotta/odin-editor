@@ -18,8 +18,9 @@ namespace ed {
 
 class LinePane final : public FindTarget {
 public:
-	// Merge*: the change blocks of a 3-way merge (conflict, modified, added, deleted)
-	enum class Tint : uint8_t { None, Added, Removed, Hunk, Header, Ours, Theirs, Resolved, Muted, MergeConflict, MergeModified, MergeAdded, MergeDeleted };
+	// Merge*: the change blocks of a 3-way merge (conflict, modified, added, deleted); File: a file's
+	// bar among stacked diffs (a review), Note: a comment under the lines it is about
+	enum class Tint : uint8_t { None, Added, Removed, Hunk, Header, Ours, Theirs, Resolved, Muted, MergeConflict, MergeModified, MergeAdded, MergeDeleted, File, Note };
 
 	struct Row {
 		std::string text;            // tabs already expanded

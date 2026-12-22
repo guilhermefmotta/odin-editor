@@ -70,11 +70,17 @@ public:
 	void set_placeholder(std::string text);
 	void scroll_to_bottom();
 	void scroll_to_top();
+	// it keeps to the bottom as new output comes (false once the user scrolled up; scroll_to_bottom: on again)
+	bool following() const { return stick_bottom_; }
+	// following() changed (after an event or a paint: the receiver defers any widget change)
+	std::function<void(bool following)> on_follow;
 
 	// the user answered an approval card
 	std::function<void(size_t block, Block::Answer answer)> on_answer;
 	// an AskUserQuestion card's Answer… button: its dialog
 	std::function<void(size_t block)> on_ask;
+	// a proposed plan's card (ExitPlanMode): "Review Plan…" (src/plan)
+	std::function<void(size_t block)> on_review_plan;
 	// a question answered in the chat itself (its options as buttons): question -> answer
 	std::function<void(size_t block, std::vector<std::pair<std::string, std::string>> answers)> on_answer_questions;
 	// a file path in a tool card was clicked
@@ -258,7 +264,7 @@ private:
 		float est_width = -1.0f;
 		bool est_collapsed = false;
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask, OpenSkill };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, OpenFile, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask, OpenSkill, ReviewPlan };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -374,6 +380,8 @@ private:
 	static void on_measure(Rid widget, float* width, float* height, void* user_data);
 	float scroll_ = 0.0f;
 	bool stick_bottom_ = true;
+	bool follow_reported_ = true;
+	void report_follow();
 	bool dragging_thumb_ = false;
 	float thumb_grab_ = 0.0f;
 	int selected_ = -1;

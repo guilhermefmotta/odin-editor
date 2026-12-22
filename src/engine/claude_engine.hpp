@@ -22,6 +22,8 @@ public:
 	bool start(const StartParams& params) override;
 	bool running() const override;
 	void stop() override;
+	void kill() override;
+	long long pid() const override;
 	void send(const std::string& text, const std::vector<session::ImageAttachment>& images) override;
 	void interrupt() override;
 	bool can_stop_task() const override { return true; }

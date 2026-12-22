@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "core/log.hpp"
 #include "core/brand.hpp"
 #include "remote/remote_routines.hpp"
@@ -272,6 +273,29 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	if (method == "ping") {
 		reply(Json::object({ { "result", Json::object({ { "pid", this_pid() } }) } }));
 		return;
+	}
+	// A session of a workspace the window does not show asks to show something (a file, a diff, a
+	// question, Git Studio, a view): it does not open in the shown workspace. It waits on its own
+	// workspace (its WORKSPACES row: "needs you") and is shown when the user switches to it.
+	if ((method == "open_file" || method == "show_diff" || method == "ask_user" || method == "open_git" || method == "open_view") &&
+		!params["deferred"].as_bool()) {
+		const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+		const std::string what = method == "open_file" ? "open " + fs::path(params["path"].as_string()).filename().string()
+			: method == "show_diff"                    ? std::string("show a diff")
+			: method == "ask_user"                     ? std::string("ask you a question")
+			: method == "open_git"                     ? std::string("open Git Studio")
+													   : std::string("open a view");
+		if (!key.empty() && app_.workspace_changes().in_background(key)) {
+			Json again = params;
+			again.set("deferred", Json(true));
+			// a question keeps its answer for when it is shown; the others are answered now
+			const bool question = method == "ask_user";
+			auto pending = std::make_shared<ipc::Server::Reply>(question ? std::move(reply) : ipc::Server::Reply([](Json) {}));
+			app_.workspace_changes().defer(key, what, [this, method, again, pending] { dispatch(method, again, *pending); });
+			if (!question)
+				reply(Json::object({ { "result", text("The user is in another workspace: this waits for them there and is shown when they switch to this session's workspace.") } }));
+			return;
+		}
 	}
 	// multi-engine orchestration (src/flow): delegate, delegation_*, run_flow, flow_wait
 	if (app_.flows().dispatch(method, params, reply)) return;
@@ -1036,7 +1060,7 @@ Json EditorBridge::open_view(const Json& params) {
 	if (name.starts_with("settings")) {
 		static const std::pair<const char*, int> sections[] = { { "editor", 0 }, { "appearance", 1 }, { "theme", 1 }, { "keymap", 2 },
 			{ "shortcuts", 3 }, { "keyboard", 3 }, { "files", 4 }, { "search", 4 }, { "git", 5 }, { "review", 5 }, { "ai", 6 }, { "engines", 6 },
-			{ "sessions", 7 }, { "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "remote", 9 }, { "privacy", 10 }, { "account", 11 } };
+			{ "sessions", 7 }, { "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "sidebar", 9 }, { "remote", 10 }, { "privacy", 11 }, { "account", 12 }, { "browser", 13 } };
 		const std::string section = name.size() > 9 ? name.substr(9) : std::string();
 		int index = -1;
 		for (const auto& [key, i] : sections) {

@@ -10,11 +10,16 @@ talks to a network or to the real Claude Code.
   `odin-editor --mcp`, reaching the editor through the remote server's bridge), the answer, the
   result. A prompt with "permission" first asks the host to allow a Bash command (can_use_tool).
   Its answers carry usage (cache read / creation) and the result modelUsage's contextWindow (200k);
+  "edit:<path>" edits that file instead of README.md; "bashwrite:<a>+<b>" runs a Bash call that appends
+  to those files; "openfile" calls the editor's open_file on the edited file.
+  "multiedit:<a>+<b>" Edits each of those files (its 2nd line changed, a line added at the end; made
+  when missing: a Write that creates it), "rmcmd:<a>+<b>" a Bash call that deletes them (the review tests).
   "big" / "huge" in a prompt fill the context to 85% / 92% ("overflow": 214k, past the 200k it reports), and read README.md (~9k tokens),
   run a command that fails, read README.md again; "/compact" answers with a compact_boundary.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
   marketplaces added).
 - `claude -p` with a prompt on stdin (drafts): a fixed answer.
+"makeplan": the planner of Plan Review (see planner_mode).
 FAKE_CLAUDE_LOG (a file) gets every line the host sent; FAKE_CLAUDE_ARGV_LOG every start's argv and cwd."""
 import json, os, socket, subprocess, sys, time
 
@@ -78,7 +83,8 @@ def now():
 
 def call_mcp(tool, arguments):
     """initialize + tools/call on the editor's MCP server given by --mcp-config, as Claude Code does"""
-    config = arg("--mcp-config")
+    # FAKE_CLAUDE_MCP_CONFIG: the server when the editor gives none (its plugin is not installed in a test HOME)
+    config = arg("--mcp-config") or os.environ.get("FAKE_CLAUDE_MCP_CONFIG")
     if not config:
         return "no --mcp-config"
     try:
@@ -138,7 +144,228 @@ def usage_now(prompt):
     return {"input_tokens": 12, "cache_read_input_tokens": context[0] - 2012, "cache_creation_input_tokens": 2000, "output_tokens": 40}
 
 
-def turn(prompt):
+def stuck_mode(prompt):
+    """A turn that hangs: "hangtool" (a Bash call whose result never comes, stdin no longer read),
+    "hangsilent" (nothing after the init line), "exitmid" (dies mid-turn), "exitleak" (dies mid-turn while a
+    child it started keeps its stdout open), "longturn:<s>" (a turn that talks every second for s seconds,
+    then ends), "question" (an AskUserQuestion asked, its answer awaited). True when the turn was handled."""
+    words = prompt.split()
+    if "hangtool" in words or "hangsilent" in words:
+        if "hangtool" in words:
+            use = {"type": "assistant", "message": {"id": "msg_hang", "role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": "toolu_hang", "name": "Bash", "input": {"command": "sleep 99999", "description": "Wait"}}]}}
+            send(dict(use, session_id=session))
+            keep(dict(use, timestamp=now()))
+        while True:  # stdin is not read any more: what the host sends waits in the pipe
+            time.sleep(3600)
+    if "exitmid" in words or "exitleak" in words:
+        send({"type": "assistant", "message": {"id": "msg_dying", "role": "assistant", "model": "claude-opus-5-5",
+              "content": [{"type": "text", "text": "Working on it..."}]}, "session_id": session})
+        if "exitleak" in words:
+            subprocess.Popen(["sleep", "600"], stdout=sys.stdout, stderr=sys.stderr, start_new_session=True)
+        sys.stderr.write("fake claude: died mid-turn\n")
+        sys.stderr.flush()
+        os._exit(1)
+    for w in words:
+        if w.startswith("longturn:"):
+            for i in range(int(w[9:] or "30")):
+                send({"type": "assistant", "message": {"id": "msg_long_%d" % i, "role": "assistant", "model": "claude-opus-5-5",
+                      "content": [{"type": "text", "text": "step %d" % i}]}, "session_id": session})
+                time.sleep(1)
+            send({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 1000, "num_turns": 1, "result": "done",
+                  "session_id": session, "total_cost_usd": 0.01, "usage": usage_now(prompt)})
+            return True
+    if "question" in words:
+        rid = "ask-%d" % int(time.time() * 1000)
+        send({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
+              "input": {"questions": [{"question": "Which one?", "header": "Pick", "multiSelect": False,
+                                       "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}]}]},
+              "tool_use_id": "toolu_ask"}})
+        while True:
+            m = json.loads(read_line())
+            if m.get("type") == "control_response" and m.get("response", {}).get("request_id") == rid:
+                break
+            pending.append(json.dumps(m) + "\n")
+        text = "You answered."
+        send({"type": "assistant", "message": {"id": "msg_q", "role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": text}]},
+              "session_id": session})
+        send({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 500, "num_turns": 1, "result": text, "session_id": session,
+              "total_cost_usd": 0.01, "usage": usage_now(prompt)})
+        return True
+    return False
+
+
+
+# ---- the planner (Plan Review, src/plan): "makeplan" investigates (reads, searches, a command, a reviewer
+# subagent) then proposes a markdown plan with ExitPlanMode (a can_use_tool request, as plan mode does);
+# feedback on the proposal (a denial's message) and Plan Review's messages ("[Plan Review] ...") are answered:
+# a question, "Grill this plan" (the structured list), "Apply this" (the plan revised, proposed again),
+# "The user edited the plan" (acknowledged). FAKE_CLAUDE_LOG has every line the host sent (the edit diffs).
+plan_state = {"text": None, "n": 0}
+PLAN_V1 = """# Parser fix plan
+
+Fix the crash on nested parentheses.
+
+## Context
+The crash is in `src/parser.c` (parse_expr recurses without a depth limit); src/lexer.h defines the tokens.
+
+## Steps
+1. Add a depth counter to parse_expr in src/parser.c.
+2. Return an error token past depth 256.
+3. Update the callers in src/eval.c.
+
+## Rollout
+Ship behind the PARSER_DEPTH flag and remove it after a week.
+"""
+
+
+def tool_step(tid, name, tinput, out, failed=False):
+    use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [
+        {"type": "tool_use", "id": tid, "name": name, "input": tinput}]}}
+    res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": out, "is_error": failed}]}}
+    send(dict(use, session_id=session))
+    keep(dict(use, timestamp=now()))
+    time.sleep(0.05)
+    send(dict(res, session_id=session))
+    keep(res)
+
+
+def say_text(text, mid):
+    msg = {"type": "assistant", "message": {"id": mid, "role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": text}]}}
+    send(dict(msg, session_id=session))
+    keep(dict(msg, timestamp=now()))
+
+
+def end_turn(text):
+    send({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 800, "num_turns": 1, "result": text, "session_id": session,
+          "total_cost_usd": 0.02, "usage": usage_now("")})
+
+
+def planner_answer(prompt):
+    """What the planner says to a Plan Review message / a feedback."""
+    if "Grill this plan" in prompt:
+        return ("- [assumption] (Section: Context) parse_expr is the only recursive entry point; I did not check parse_stmt.\n"
+                "- [unverified] (Section: Rollout) The PARSER_DEPTH flag does not exist yet; I never looked for a flags file.\n"
+                "- [risk] (Section: Steps) A depth of 256 may reject valid generated code.\n"
+                "- [missing] (Section: Steps) No regression test for nested parentheses.\n"
+                "- [alternative] (Section: Steps) An explicit stack instead of recursion; rejected as a bigger change.\n"
+                "- [question] (Section: Rollout) Should the flag default to on?")
+    if "The user edited the plan" in prompt:
+        added = [l[1:].strip() for l in prompt.splitlines() if l.startswith("+") and not l.startswith("+++")]
+        return "Acknowledged your edits (%d line%s added: %s). Nothing breaks; I will follow the edited plan." % (
+            len(added), "" if len(added) == 1 else "s", "; ".join(added)[:200])
+    if "Apply this to the plan" in prompt:
+        return "Updated the plan: a regression test step is in."
+    if "A question about your plan" in prompt:
+        q = [l for l in prompt.splitlines() if l and not l.startswith(">") and not l.startswith("[Plan Review]") and not l.startswith("Answer briefly")
+             and not l.startswith("(plan-review ref")]
+        return "About \"%s\": I read src/parser.c and searched for parse_expr; the counter goes first because the callers only need the error token." % (
+            q[0] if q else "that")
+    return "OK, I will keep planning."
+
+
+def propose():
+    """ExitPlanMode with the current plan: (allowed, message from the host)"""
+    plan_state["n"] += 1
+    tid = "toolu_plan_%d" % plan_state["n"]
+    use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [
+        {"type": "tool_use", "id": tid, "name": "ExitPlanMode", "input": {"plan": plan_state["text"]}}]}}
+    send(dict(use, session_id=session))
+    keep(dict(use, timestamp=now()))
+    rid = "planperm-%d" % plan_state["n"]
+    send({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": "ExitPlanMode",
+          "input": {"plan": plan_state["text"]}, "tool_use_id": tid}})
+    while True:
+        m = json.loads(read_line())
+        if m.get("type") == "control_response" and m.get("response", {}).get("request_id") == rid:
+            break
+        pending.append(json.dumps(m) + "\n")
+    answer = m["response"].get("response", {})
+    allowed = answer.get("behavior") == "allow"
+    if allowed:
+        plan_state["text"] = answer.get("updatedInput", {}).get("plan", plan_state["text"])
+    res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "is_error": not allowed,
+         "content": "User has approved your plan." if allowed else answer.get("message", "The user doesn't want to proceed.")}]}}
+    send(dict(res, session_id=session))
+    keep(res)
+    return allowed, answer.get("message", "")
+
+
+def plan_loop(text):
+    while True:
+        allowed, message = propose()
+        if allowed:
+            first = [l for l in plan_state["text"].splitlines() if l.startswith("1.")]
+            text = "Plan approved. Starting with: %s" % (first[0] if first else "step 1")
+            say_text(text, "msg_approved_%d" % plan_state["n"])
+            return text
+        text = planner_answer(message)
+        say_text(text, "msg_feedback_%d" % plan_state["n"])
+        if "Apply this to the plan" in message:
+            plan_state["text"] += "\n## Regression test\n- Add a nested-parentheses case to tests/test_parser.py.\n"
+            continue
+        if "[Plan Review]" in message:
+            continue  # answered: the same plan proposed again
+        return text
+
+
+def write_plan_file():
+    path = plan_state["file"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", newline="\n") as f:
+        f.write(plan_state["text"])
+    plan_state["n"] += 1
+    tool_step("toolu_write_%d" % plan_state["n"], "Write", {"file_path": path, "content": plan_state["text"]}, "File created successfully at: " + path)
+
+
+def planner_mode(prompt):
+    if "makeplan" in prompt.split():
+        plan_state["text"] = PLAN_V1
+        parser = os.path.join(cwd, "src", "parser.c")
+        tool_step("toolu_r1", "Read", {"file_path": parser}, open(parser).read() if os.path.exists(parser) else "int parse_expr(void);\n")
+        tool_step("toolu_g1", "Grep", {"pattern": "parse_expr", "path": os.path.join(cwd, "src")}, "src/parser.c:3\nsrc/eval.c:7")
+        tool_step("toolu_gl", "Glob", {"pattern": "src/**/*.c"}, "src/parser.c\nsrc/eval.c")
+        tool_step("toolu_b1", "Bash", {"command": "git log -3 --oneline", "description": "Recent commits"}, "abc123 parser: speedups")
+        tool_step("toolu_t1", "Task", {"description": "Review the draft plan", "subagent_type": "plan-reviewer", "prompt": "review"},
+                  "The plan is sound; consider a regression test.")
+        say_text("I looked at the parser; here is my plan.", "msg_plan_intro")
+        end_turn(plan_loop(""))
+        return True
+    if "writeplan" in prompt.split():
+        # a plan FILE (docs/planos/plano-parser.md), as planners of a team workflow write them
+        plan_state["text"] = PLAN_V1
+        plan_state["file"] = os.path.join(cwd, "docs", "planos", "plano-parser.md")
+        parser = os.path.join(cwd, "src", "parser.c")
+        tool_step("toolu_r1", "Read", {"file_path": parser}, open(parser).read() if os.path.exists(parser) else "")
+        tool_step("toolu_g1", "Grep", {"pattern": "parse_expr", "path": os.path.join(cwd, "src")}, "src/parser.c:3")
+        write_plan_file()
+        text = "The plan is in docs/planos/plano-parser.md."
+        say_text(text, "msg_wrote_plan")
+        end_turn(text)
+        return True
+    if prompt.startswith("[Plan Review]"):
+        if plan_state["text"] is None:
+            plan_state["text"] = PLAN_V1
+        text = planner_answer(prompt)
+        say_text(text, "msg_review_%d" % int(time.time() * 1000))
+        if "Apply this to the plan" in prompt:
+            if os.path.exists(plan_state.get("file") or "") or "Update the plan file" in prompt:
+                if not plan_state.get("file"):
+                    plan_state["file"] = prompt.split("Update the plan file ", 1)[1].split(" with that change", 1)[0]
+                plan_state["text"] = open(plan_state["file"]).read()
+                plan_state["text"] += "\n## Regression test\n- Add a nested-parentheses case to tests/test_parser.py.\n"
+                write_plan_file()
+            else:
+                plan_state["text"] += "\n## Regression test\n- Add a nested-parentheses case to tests/test_parser.py.\n"
+                text = plan_loop(text)
+        end_turn(text)
+        return True
+    return False
+
+
+def turn(prompt, content=None):
     if prompt.strip().startswith("/compact"):
         pre = context[0]
         context[0] = 9000
@@ -151,7 +378,13 @@ def turn(prompt):
         return
     send({"type": "system", "subtype": "init", "session_id": session, "cwd": cwd, "model": "claude-opus-5-5", "permissionMode": "default",
           "tools": ["Edit", "Bash"], "mcp_servers": [{"name": "odin", "status": "connected"}]})
-    keep({"type": "user", "timestamp": now(), "message": {"role": "user", "content": prompt}})
+    # the message as sent (its image blocks too, as Claude Code keeps them: a replay shows the pictures)
+    keep({"type": "user", "timestamp": now(), "message": {"role": "user", "content": content if isinstance(content, list) else prompt}})
+    # the stuck sessions (session/stuck): a turn that never ends, in the ways an engine can leave one
+    if planner_mode(prompt):  # before the stuck modes: its messages say "question"
+        return
+    if stuck_mode(prompt):
+        return
     if "permission" in prompt:
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash",
               "input": {"command": "make test", "description": "Run the tests"}, "tool_use_id": "toolu_bash_1"}})
@@ -161,6 +394,82 @@ def turn(prompt):
                 break
             pending.append(json.dumps(m) + "\n")
     readme = os.path.join(cwd, "README.md")
+    # "edit:<path>": that file (relative to the folder) is the one edited, not README.md
+    for word in prompt.split():
+        if word.startswith("edit:"):
+            readme = os.path.join(cwd, word[5:])
+    # "bashwrite:<a>+<b>": a shell command that appends a line to those files (made when missing)
+    for word in prompt.split():
+        if word.startswith("bashwrite:"):
+            targets = [os.path.join(cwd, t) for t in word[10:].split("+") if t]
+            command = " && ".join("echo 'by a command' >> %s" % t for t in targets)
+            use = {"type": "assistant", "message": {"id": "msg_bash_w", "role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": "toolu_bash_w", "name": "Bash", "input": {"command": command, "description": "Write files"}}]}}
+            send(dict(use, session_id=session))
+            keep(dict(use, timestamp=now()))
+            time.sleep(0.3)
+            for t in targets:
+                os.makedirs(os.path.dirname(t), exist_ok=True)
+                with open(t, "a") as f:
+                    f.write("by a command\n")
+            time.sleep(0.3)
+            res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_bash_w", "content": "", "is_error": False}]}}
+            send(dict(res, session_id=session))
+            keep(res)
+    # "multiedit:<a>+<b>": an Edit of each (line 2 changed, a line appended), a Write that creates a missing one
+    for word in prompt.split():
+        if not word.startswith("multiedit:"):
+            continue
+        for n, rel in enumerate(t for t in word[10:].split("+") if t):
+            path = os.path.join(cwd, rel)
+            tid = "toolu_multi_%d_%d" % (n, int(time.time() * 1000) % 100000)
+            if os.path.exists(path):
+                before = open(path).read()
+                lines = before.splitlines()
+                if len(lines) >= 2:
+                    lines[1] = lines[1] + " // changed by the bot"
+                lines.append("added by the bot")
+                after = "\n".join(lines) + "\n"
+                tool = {"type": "tool_use", "id": tid, "name": "Edit", "input": {"file_path": path, "old_string": "x", "new_string": "y"}}
+                result = {"filePath": path, "originalFile": before}
+            else:
+                before = None
+                after = "created by the bot\nsecond line\n"
+                tool = {"type": "tool_use", "id": tid, "name": "Write", "input": {"file_path": path, "content": after}}
+                result = {"type": "create", "filePath": path}
+            use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [tool]}}
+            send(dict(use, session_id=session))
+            keep(dict(use, timestamp=now()))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w", newline="\n").write(after)
+            res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": result}
+            send(dict(res, session_id=session))
+            keep(res)
+    # "rmcmd:<a>+<b>": a shell command that deletes those files
+    for word in prompt.split():
+        if word.startswith("rmcmd:"):
+            targets = [os.path.join(cwd, t) for t in word[6:].split("+") if t]
+            use = {"type": "assistant", "message": {"id": "msg_rm", "role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": "toolu_rm", "name": "Bash", "input": {"command": "rm " + " ".join(targets), "description": "Delete files"}}]}}
+            send(dict(use, session_id=session))
+            keep(dict(use, timestamp=now()))
+            time.sleep(0.3)
+            for t in targets:
+                if os.path.exists(t):
+                    os.remove(t)
+            time.sleep(0.3)
+            res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_rm", "content": "", "is_error": False}]}}
+            send(dict(res, session_id=session))
+            keep(res)
+    # "openfile": the editor's MCP open_file on the edited file
+    if "openfile" in prompt:
+        call_mcp("open_file", {"path": readme, "line": 1})
+    # "askq": the editor's MCP ask_user (waits for the answer)
+    if "askq" in prompt:
+        call_mcp("ask_user", {"question": "Keep going?", "options": ["yes", "no"]})
     if any(w in prompt for w in ("big", "huge", "overflow")) and os.path.exists(readme):
         # what fills a context: a big read (~9k tokens), a command that fails, the same file read again
         steps = [("toolu_read_1", "Read", {"file_path": readme}, ("README line\n" * 3000), False),
@@ -228,4 +537,4 @@ while True:
             prompt = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
         else:
             prompt = str(content)
-        turn(prompt)
+        turn(prompt, content)

@@ -117,7 +117,8 @@ std::string with_integration_offered(std::string offers, std::string_view place,
 // one line in the log from the editor itself, for the sessions it runs on any engine (a turn
 // ended: "Stop"; it waits for an answer: "Notification"; `engine`: its id, "" Claude Code): LIVE
 // AGENTS works even when the plugin does not load, and shows the other windows' sessions
-void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message = {}, const std::string& engine = {});
+// pid: the engine process of an editor session (another window may stop it from its LIVE BOTS); 0: none
+void append_event(const std::string& session, const std::string& cwd, const std::string& event, std::string message = {}, const std::string& engine = {}, long long pid = 0);
 
 // keeps the log small: when it is over `max_bytes`, its last half is kept
 void trim_events_log(size_t max_bytes = 2 * 1024 * 1024);

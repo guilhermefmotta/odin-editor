@@ -1,11 +1,14 @@
 #include "browser/browser.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/layout.hpp"
+#include "app/settings_modal.hpp"
 #include "browser/cdp.hpp"
 #include "browser/chrome.hpp"
 #include "browser/frames.hpp"
 #include "browser/inspect.hpp"
 #include "browser/resolver.hpp"
+#include "browser/system.hpp"
 #include "browser/viewport.hpp"
 #include "session/agent_view.hpp"
 #include "session/attachments.hpp"
@@ -20,11 +23,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <format>
 #include <mutex>
 #include <set>
+#include <thread>
 
 namespace ed::browser {
 
@@ -114,6 +119,52 @@ Json text_reply(const std::string& text, bool error = false) { return Json::obje
 
 bool is_error_level(const std::string& level) { return level == "error" || level == "exception" || level == "network"; }
 
+// file:///<path>, percent-encoded (a user name with spaces or accents)
+std::string file_url(const fs::path& path) {
+	std::string p = files::generic(path), out = "file://";
+	if (!p.starts_with('/')) out += '/'; // C:/Users/...
+	static const char* hex = "0123456789ABCDEF";
+	for (unsigned char c : p) {
+		if (std::isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~' || c == ':') out.push_back(static_cast<char>(c));
+		else {
+			out += '%';
+			out += hex[c >> 4];
+			out += hex[c & 15];
+		}
+	}
+	return out;
+}
+
+// (off the UI thread, before any tab) the user agent every page gets: Browser.getVersion's
+// without "Headless", and the client hints the browser itself reports (platform version,
+// architecture, brands: read in a page of the profile, file:// being a secure context; made up
+// from the user agent when that fails). Null when even the version cannot be read.
+Json read_user_agent(CdpClient& cdp, const fs::path& profile, const std::string& name, const std::vector<std::string>& languages) {
+	std::string error;
+	const auto version = cdp.call("Browser.getVersion", Json::object(), error, {}, 5000);
+	if (!version || !version->is_object()) return Json();
+	Json hints;
+	const fs::path page = profile / "odin-hints.html";
+	if (files::write(page, "<!doctype html><title>.</title>")) {
+		const auto target = cdp.call("Target.createTarget", Json::object({ { "url", file_url(page) } }), error, {}, 5000);
+		const std::string id = target ? (*target)["targetId"].as_string() : std::string();
+		const auto attached = id.empty() ? std::nullopt : cdp.call("Target.attachToTarget", Json::object({ { "targetId", id }, { "flatten", true } }), error, {}, 5000);
+		const std::string session = attached ? (*attached)["sessionId"].as_string() : std::string();
+		if (!session.empty()) {
+			const std::string expr = "(async () => { for (let i = 0; i < 40 && !window.isSecureContext; i++) await new Promise(r => setTimeout(r, 50)); "
+									 "return navigator.userAgentData ? await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', "
+									 "'fullVersionList', 'model', 'platformVersion', 'wow64']) : null; })()";
+			for (int attempt = 0; attempt < 10 && hints.is_null(); ++attempt) {
+				const auto r = cdp.call("Runtime.evaluate", Json::object({ { "expression", expr }, { "awaitPromise", true }, { "returnByValue", true } }), error, session, 4000);
+				if (r && (*r)["result"]["value"].is_object()) hints = (*r)["result"]["value"];
+				else std::this_thread::sleep_for(std::chrono::milliseconds(100)); // the page not there yet
+			}
+		}
+		if (!id.empty()) cdp.send("Target.closeTarget", Json::object({ { "targetId", id } }));
+	}
+	return user_agent_override(*version, hints, name, languages);
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -130,16 +181,23 @@ void BrowserSettings::load() {
 	reload_on_save = (*v)["reload_on_save"].as_bool(false);
 	notify_errors = (*v)["notify_errors"].as_bool(false);
 	chrome = (*v)["chrome"].as_string();
+	// (absent: the defaults; an empty list is the user's choice)
+	if ((*v)["external_sites"].is_array()) {
+		external_sites.clear();
+		for (const Json& d : (*v)["external_sites"].items())
+			if (std::string site = normalize_site(d.as_string()); !site.empty()) external_sites.push_back(site);
+	}
 	history.clear();
 	for (const Json& h : (*v)["history"].items())
 		if (h.is_string()) history.push_back(h.as_string());
 }
 
 void BrowserSettings::save() const {
-	Json h = Json::array();
+	Json h = Json::array(), sites = Json::array();
 	for (const std::string& u : history) h.push(u);
+	for (const std::string& d : external_sites) sites.push(d);
 	const Json v = Json::object({ { "links", link_mode_name(links) }, { "agents_control", agents_control }, { "reload_on_save", reload_on_save },
-		{ "notify_errors", notify_errors }, { "chrome", chrome }, { "history", std::move(h) } });
+		{ "notify_errors", notify_errors }, { "chrome", chrome }, { "external_sites", std::move(sites) }, { "history", std::move(h) } });
 	std::error_code ec;
 	fs::create_directories(files::config_dir(), ec);
 	files::write(files::config_dir() / "browser.json", v.dump());
@@ -190,7 +248,13 @@ struct Browser::Tab {
 	Rid root = R_INVALID_ID, view = R_INVALID_ID, url_input = R_INVALID_ID, back = R_INVALID_ID, forward = R_INVALID_ID, reload = R_INVALID_ID,
 		pick = R_INVALID_ID, errors = R_INVALID_ID, device_button = R_INVALID_ID, zoom_button = R_INVALID_ID, session_button = R_INVALID_ID,
 		external = R_INVALID_ID, menu_button = R_INVALID_ID, suggest_box = R_INVALID_ID, suggest = R_INVALID_ID, empty = R_INVALID_ID,
-		empty_title = R_INVALID_ID, empty_text = R_INVALID_ID, download = R_INVALID_ID, retry = R_INVALID_ID;
+		empty_title = R_INVALID_ID, empty_text = R_INVALID_ID, download = R_INVALID_ID, retry = R_INVALID_ID, challenge = R_INVALID_ID,
+		challenge_open = R_INVALID_ID, challenge_keep = R_INVALID_ID;
+	// a bot check's page ("Just a moment..."): since when, at which load, how long before the bar
+	double challenge_since = 0;
+	int challenge_load = 0;
+	double challenge_wait = 10.0;
+	bool challenge_shown = false;
 	// the page
 	std::string url, title;
 	bool loading = false, can_back = false, can_forward = false;
@@ -306,6 +370,11 @@ void Browser::init() {
 	c.add("browser.reload", "Browser: Reload", "", [this] {
 		if (TabPtr t = active_tab()) send(t, "Page.reload", Json::object({ { "ignoreCache", false } }));
 	});
+	c.add("browser.settings", "Settings: Browser...", "", [this] { app_.layout().open_settings(SettingsModal::kBrowserSection); });
+	c.add("browser.open_external", "Browser: Open in Your Browser", "", [this] {
+		if (TabPtr t = active_tab()) open_external(*t);
+		else app_.status("Open a browser tab first (Browser: Open...).");
+	});
 	c.add("browser.send_errors", "Browser: Send Console Errors to the Session", "", [this] {
 		if (TabPtr t = active_tab()) send_errors(t);
 	});
@@ -355,8 +424,10 @@ void Browser::ensure_started() {
 	const std::string configured = settings_.chrome;
 	// Chrome renders at the screen's pixels: its frames are drawn texel for pixel (see browser/viewport.hpp)
 	const float scale = chrome_scale_ = page_scale();
+	chrome->languages = system_languages();
 	run_async([this, alive, chrome, cdp, configured, scale] {
 		std::string error, url;
+		Json ua;
 		const auto found = find_chrome(configured);
 		if (!found) error = "notfound";
 		else {
@@ -369,6 +440,7 @@ void Browser::ensure_started() {
 				url = chrome->start(*found, files::config_dir() / std::format("browser-profile-{}", static_cast<long long>(std::chrono::steady_clock::now().time_since_epoch().count() % 100000)), error, scale);
 			}
 			if (!url.empty() && !cdp->connect(url, error)) url.clear();
+			if (!url.empty()) ua = read_user_agent(*cdp, chrome->profile(), found->name, chrome->languages);
 		}
 		// the editor is closing (or closed): this browser ends here, never left behind
 		if (alive.expired() || chrome->cancelled()) {
@@ -376,7 +448,7 @@ void Browser::ensure_started() {
 			chrome->stop();
 			return;
 		}
-		post_ui([this, alive, chrome, cdp, url, error] {
+		post_ui([this, alive, chrome, cdp, url, error, ua] {
 			if (alive.expired()) {
 				cdp->close();
 				chrome->stop_later(0);
@@ -385,12 +457,13 @@ void Browser::ensure_started() {
 			if (starting_ == chrome) starting_.reset();
 			cdp_ = cdp;
 			holder_chrome_ = chrome;
-			on_started(url, error);
+			on_started(url, error, ua);
 		});
 	});
 }
 
-void Browser::on_started(const std::string& ws_url, const std::string& error) {
+void Browser::on_started(const std::string& ws_url, const std::string& error, Json ua_override) {
+	ua_override_ = std::move(ua_override);
 	if (ws_url.empty()) {
 		state_ = State::Failed;
 		failure_ = error;
@@ -427,7 +500,31 @@ void Browser::on_started(const std::string& ws_url, const std::string& error) {
 		});
 	});
 	cdp_->send("Target.setDiscoverTargets", Json::object({ { "discover", true } }));
+	// every page from now on (the tabs', the popups they open) attached before it runs a line or
+	// sends a request: it gets the user agent first (on_auto_attached)
+	if (!ua_override_.is_null())
+		cdp_->send("Target.setAutoAttach", Json::object({ { "autoAttach", true }, { "waitForDebuggerOnStart", true }, { "flatten", true } }));
 	for (auto& t : tabs_) attach(t);
+}
+
+void Browser::on_auto_attached(const Json& params) {
+	const std::string child = params["sessionId"].as_string();
+	if (!cdp_ || child.empty()) return;
+	const std::string type = params["targetInfo"]["type"].as_string();
+	// a tab's own Target.attachToTarget says so too (not waiting): that session sets its user agent itself
+	const bool waiting = params["waitingForDebugger"].as_bool();
+	if (!waiting && type == "page") return;
+	if (!ua_override_.is_null()) {
+		if (type == "page" || type == "iframe") {
+			cdp_->send("Emulation.setUserAgentOverride", ua_override_, {}, child);
+			// its cross-site frames and its workers, the same way (Turnstile runs in such a frame)
+			cdp_->send("Target.setAutoAttach", Json::object({ { "autoAttach", true }, { "waitForDebuggerOnStart", true }, { "flatten", true } }), {}, child);
+		} else if (type == "worker" || type == "shared_worker" || type == "service_worker") {
+			cdp_->send("Network.setUserAgentOverride", ua_override_, {}, child);
+		}
+	}
+	// (never left waiting, whatever happened above)
+	if (waiting) cdp_->send("Runtime.runIfWaitingForDebugger", Json::object(), {}, child);
 }
 
 void Browser::stop_chrome() {
@@ -483,6 +580,8 @@ void Browser::attach(const TabPtr& tab) {
 					for (const char* domain : { "Page.enable", "Runtime.enable", "Network.enable", "Log.enable", "DOM.enable", "Overlay.enable" })
 						send(t, domain);
 					send(t, "Page.setInterceptFileChooserDialog", Json::object({ { "enabled", false } }));
+					// (before the first navigation: its very first request has it)
+					if (!ua_override_.is_null()) send(t, "Emulation.setUserAgentOverride", ua_override_);
 					t->applied.clear();
 					apply_viewport(t);
 					if (!t->pending_url.empty()) {
@@ -614,6 +713,7 @@ void Browser::free_texture(Tab& t) {
 }
 
 void Browser::on_event(const std::string& method, const Json& params, const std::string& session) {
+	if (method == "Target.attachedToTarget") return on_auto_attached(params);
 	if (session.empty()) {
 		if (method == "Target.targetInfoChanged") {
 			const Json& info = params["targetInfo"];
@@ -622,6 +722,7 @@ void Browser::on_event(const std::string& method, const Json& params, const std:
 				if (!info["url"].as_string().empty()) t->url = info["url"].as_string();
 				update_title(*t);
 				update_toolbar(*t);
+				check_challenge(t);
 			}
 		} else if (method == "Target.targetCreated") {
 			// a page the tab opened (target=_blank, window.open): a tab of its own, of the same session
@@ -636,7 +737,10 @@ void Browser::on_event(const std::string& method, const Json& params, const std:
 			attach(t);
 		} else if (method == "Target.targetDestroyed" || method == "Target.detachedFromTarget") {
 			const std::string target = params["targetId"].as_string();
-			if (TabPtr t = tab_of_target(target)) {
+			TabPtr t = tab_of_target(target);
+			// another session of that page went (the one auto-attached for its user agent): the tab's stays
+			if (t && method == "Target.detachedFromTarget" && !params["sessionId"].as_string().empty() && params["sessionId"].as_string() != t->cdp_session) t.reset();
+			if (t) {
 				set_session(t, {});
 				t->target_id.clear();
 				t->streaming = false;
@@ -653,6 +757,7 @@ void Browser::on_event(const std::string& method, const Json& params, const std:
 		++t->page_load;
 		t->requests.clear();
 		settings_.remember(t->url);
+		check_challenge(t);
 		send(t, "Page.getNavigationHistory", Json::object(), [this, weak = std::weak_ptr<Tab>(t), alive = std::weak_ptr<bool>(alive_)](const Json& r, const std::string&) {
 			post_ui([this, weak, alive, r] {
 				TabPtr tab = weak.lock();
@@ -807,6 +912,11 @@ void Browser::build_tab(Tab& tab) {
 	tab.empty_text = find_widget(r, "browser.empty.text");
 	tab.download = find_widget(r, "browser.download");
 	tab.retry = find_widget(r, "browser.retry");
+	tab.challenge = find_widget(r, "browser.challenge");
+	tab.challenge_open = find_widget(r, "browser.challenge.open");
+	tab.challenge_keep = find_widget(r, "browser.challenge.keep");
+	if (tab.challenge_open != R_INVALID_ID) Rbutton_set_text(tab.challenge_open, ("Open in " + system_browser_name()).c_str());
+	if (tab.external != R_INVALID_ID) Rwidget_set_tooltip(tab.external, ("Open in " + system_browser_name()).c_str());
 
 	// Raven's callbacks get the tab's number, never a pointer: a tab gone (or the editor closing)
 	// is found no more, and nothing happens, whatever the order things end in
@@ -891,8 +1001,21 @@ void Browser::build_tab(Tab& tab) {
 	});
 	click(tab.external, [](Rid, void* u) {
 		TAB_OF(u);
+		self->open_external(*t);
+	});
+	click(tab.challenge_open, [](Rid, void* u) {
+		TAB_OF(u);
+		self->open_external(*t);
+	});
+	click(tab.challenge_keep, [](Rid, void* u) {
+		TAB_OF(u);
+		// asked again if it is still asking a while later (or after two more loads)
+		t->challenge_since = now();
+		t->challenge_load = t->page_load;
+		t->challenge_wait = 30.0;
+		t->challenge_shown = false;
+		set_visible(t->challenge, false);
 		(void)self;
-		if (is_web_url(t->url)) Ropen_url(t->url.c_str());
 	});
 	click(tab.menu_button, [](Rid, void* u) {
 		TAB_OF(u);
@@ -1137,6 +1260,7 @@ void Browser::tick() {
 			t->cast_retried = true;
 			t->hide_timer.cancel();
 		}
+		if (t->challenge_since > 0) check_challenge(t);
 		// when the session's agent works (its edits make the dev server reload the page)
 		if (!t->session.empty())
 			if (session::AgentView* v = app_.sessions().session_view(t->session); v && v->busy()) t->agent_busy_at = now();
@@ -1150,6 +1274,42 @@ void Browser::tick() {
 			if (state_ == State::Ready && std::fabs(page_scale() - chrome_scale_) > 0.01f) restart_chrome();
 		});
 	} else restart_timer_.cancel();
+}
+
+void Browser::check_challenge(const TabPtr& t) {
+	if (!is_challenge_page(t->title, t->url)) {
+		t->challenge_since = 0;
+		t->challenge_wait = 10.0;
+		if (t->challenge_shown) {
+			t->challenge_shown = false;
+			set_visible(t->challenge, false);
+		}
+		return;
+	}
+	if (t->challenge_since <= 0) {
+		t->challenge_since = now();
+		t->challenge_load = t->page_load;
+	}
+	// still there after a while, or the page reloaded itself twice into it: it will not let this browser through
+	const bool stuck = now() - t->challenge_since >= t->challenge_wait || t->page_load - t->challenge_load >= 2;
+	if (stuck && !t->challenge_shown) {
+		t->challenge_shown = true;
+		set_visible(t->challenge, true);
+	}
+}
+
+void Browser::open_external(Tab& tab) {
+	if (!is_web_url(tab.url)) return;
+	Ropen_url(tab.url.c_str());
+	app_.status("Opened {} in {}", tab.url, system_browser_name());
+}
+
+const std::string& Browser::system_browser_name() {
+	if (system_browser_.empty()) {
+		system_browser_ = default_browser_name();
+		if (system_browser_.empty()) system_browser_ = "Your Browser";
+	}
+	return system_browser_;
 }
 
 void Browser::layout_view(Tab& tab, float width, float height) {
@@ -1196,9 +1356,17 @@ void Browser::apply_viewport(const TabPtr& tab) {
 	tab->applied = key;
 	tab->dsf = dsf;
 	if (tab->pipe) tab->pipe->set_viewport(tab->css_w, tab->css_h);
-	send(tab, "Emulation.setDeviceMetricsOverride",
-		Json::object({ { "width", static_cast<int>(tab->css_w) }, { "height", static_cast<int>(tab->css_h) }, { "deviceScaleFactor", dsf },
-			{ "mobile", kDevices[tab->device].mobile } }));
+	Json metrics = Json::object({ { "width", static_cast<int>(tab->css_w) }, { "height", static_cast<int>(tab->css_h) }, { "deviceScaleFactor", dsf },
+		{ "mobile", kDevices[tab->device].mobile } });
+	if (!kDevices[tab->device].mobile && app_.window() != R_INVALID_ID) {
+		// a screen at least the window's size (headless Chrome's own is 800×600, smaller than the
+		// page: a tell bot checks look for)
+		int ww = 0, wh = 0;
+		Rwindow_get_size(app_.window(), &ww, &wh);
+		metrics.set("screenWidth", std::max({ ww, static_cast<int>(tab->css_w), 1280 }));
+		metrics.set("screenHeight", std::max({ wh, static_cast<int>(tab->css_h) + 80, 800 }));
+	}
+	send(tab, "Emulation.setDeviceMetricsOverride", std::move(metrics));
 	send(tab, "Emulation.setTouchEmulationEnabled", Json::object({ { "enabled", kDevices[tab->device].mobile } }));
 	if (tab->streaming) {
 		tab->streaming = false;
@@ -1625,6 +1793,18 @@ void Browser::open_menu(Tab& tab) {
 			if (idx < br->menu_actions_.size()) post_ui(br->menu_actions_[idx]);
 		}, this);
 	};
+	if (is_web_url(tab.url))
+		add("Open in " + system_browser_name(), false, false, [this, weak] {
+			if (TabPtr t = weak.lock()) open_external(*t);
+		});
+	if (is_web_url(tab.url))
+		if (const std::string host = url_host(tab.url); !host.empty() && !matches_site(tab.url, settings_.external_sites))
+			add("Always Open " + host + " in " + system_browser_name(), false, false, [this, host] {
+				settings_.external_sites.push_back(normalize_site(host));
+				settings_.save();
+				app_.status("Links to {} open in {} (Settings › Browser).", host, system_browser_name());
+			});
+	Rmenu_add_separator(menu_);
 	session::AgentView* front = app_.sessions().focus_view();
 	if (front && front->key() != tab.session)
 		add("Link to the AI Session in Front", false, false, [this, weak, key = front->key()] {
@@ -2001,7 +2181,7 @@ void Browser::update_strip(session::AgentView& view, const std::string& session)
 // ---------------------------------------------------------------------------
 
 bool Browser::route(const std::string& url, bool mod_click) {
-	if (route_link(url, settings_.links, mod_click) != LinkTarget::Internal) return false;
+	if (route_link(url, settings_.links, mod_click, settings_.external_sites) != LinkTarget::Internal) return false;
 	// a link of a session's chat goes to that session's browser when it has one
 	std::string session;
 	if (session::AgentView* v = app_.sessions().focus_view()) {
@@ -2050,6 +2230,13 @@ Browser::TabPtr Browser::tool_tab(const Json& params) const { return tab_for(res
 void Browser::tool_open(const Json& params, std::function<void(Json)> reply) {
 	const std::string url = params["url"].as_string();
 	if (url.empty()) return reply(text_reply("browser_open needs a url.", true));
+	if (is_web_url(url) && matches_site(url, settings_.external_sites)) {
+		// the user's rule: that site opens in their own browser (its login, its bot check), never here
+		Ropen_url(url.c_str());
+		return reply(text_reply(std::format("{} opened in the user's own browser ({}): the user lists {} under Settings › Browser › Always open in your browser, "
+											"so the embedded browser does not load it and its page cannot be inspected with the browser_* tools.",
+			url, system_browser_name(), url_host(url))));
+	}
 	const std::string session = resolve_session(params);
 	open(url, session, false);
 	TabPtr t = tab_for(session);

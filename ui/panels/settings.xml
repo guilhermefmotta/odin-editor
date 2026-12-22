@@ -54,6 +54,19 @@
 						</HBox>
 					</VBox>
 				</HBox>
+				<!-- src/app/themes_page.cpp: VS Code themes (Open VSX, a local file), System's light / dark pair -->
+				<HBox Spacing="8">
+					<Button Name="set.theme.browse" Tooltip="Search Open VSX for VS Code color themes and install them">Browse VS Code Themes…</Button>
+					<Button Name="set.theme.import" Style="Flat" Tooltip="A VS Code theme .json, .tmTheme or .vsix on this computer">Import Theme File…</Button>
+					<Button Name="set.theme.remove" Style="Flat" Tooltip="Delete a theme you installed">Remove</Button>
+					<Label Name="set.theme.info" Class="dim" Slot.Fill="1" Slot.VAlign="Center"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="120">System light</Label>
+					<ComboBox Name="set.theme.light" Width="210"/>
+					<Label Slot.VAlign="Center" Width="90" Slot.Padding="16,0,0,0">System dark</Label>
+					<ComboBox Name="set.theme.dark" Width="210"/>
+				</HBox>
 				<Label Class="section">FONT</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="120">Code font</Label>
@@ -403,6 +416,33 @@
 				<Label Class="section" Slot.Padding="0,8,0,0">WHAT SIGNING IN SENDS</Label>
 				<Label Class="muted" FontSize="12" Wrap="true">Your account (e-mail and the sign-in provider's id), your plan, a random install id and this computer: a one-way hash (SHA-256) of its id, its name, OS, CPU type and Odin's version — to Odin Cloud (Firebase, Google Cloud). The raw computer id never leaves it. Odin Cloud derives a coarse country from your IP address for the devices list; the full IP address is kept 7 days at most, against abuse. Never code, prompts, answers, file names or file contents. The Team Workspace sends only what a team admin chooses to publish (bots, skills, approval rules, routine templates).</Label>
 				<Label Name="set.acct.store" Class="dim" FontSize="11" Wrap="true"/>
+			</VBox>
+			</ScrollBox>
+			<!-- 13 Browser (src/browser/browser_page.cpp, docs/features.md "Browser") -->
+			<ScrollBox>
+			<VBox Slot.Padding="0,0,10,0" Spacing="10">
+				<Label Class="section">EMBEDDED BROWSER</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="230">Open links in</Label>
+					<ComboBox Name="set.browser.links" Slot.Fill="1"/>
+				</HBox>
+				<Checkbox Style="Switch" Name="set.browser.reload">Reload the pages when a file is saved</Checkbox>
+				<Checkbox Style="Switch" Name="set.browser.notify">Notify about errors after the agent’s edits</Checkbox>
+				<Checkbox Style="Switch" Name="set.browser.agents">Let agents control the browser (click, type)</Checkbox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="230">Browser program</Label>
+					<TextInput Name="set.browser.chrome" Placeholder="Found automatically (Chrome, Edge, Chromium, Brave)" Slot.Fill="1"/>
+				</HBox>
+				<Label Class="section" Slot.Padding="0,8,0,0">ALWAYS OPEN IN YOUR BROWSER</Label>
+				<Label Name="set.browser.sites.note" Class="muted" FontSize="12" Wrap="true"/>
+				<ListView Name="set.browser.sites" Height="130"/>
+				<HBox Spacing="8">
+					<TextInput Name="set.browser.site" Placeholder="example.com" Slot.Fill="1"/>
+					<Button Name="set.browser.site.add" Style="Flat">Add</Button>
+					<Button Name="set.browser.site.remove" Style="Flat">Remove</Button>
+					<Button Name="set.browser.site.reset" Style="Flat">Reset to Default</Button>
+				</HBox>
+				<Label Class="dim" FontSize="11" Wrap="true">The embedded browser runs hidden (headless) with its own profile, so some sites check whether it is automated. It looks like the browser it is, but a check such as Cloudflare’s “Just a moment…” may still keep asking: the tab then offers to open the page in your browser.</Label>
 			</VBox>
 			</ScrollBox>
 		</Switcher>

@@ -1,0 +1,173 @@
+// What each workspace of WORKSPACES changed (its change ledger), so workspaces that share folders
+// (the same ~/dev in two of them, each with its own AI sessions) each show only their own changes.
+// The ledger is the source of truth, not git: ~/dev is no repository, many folders under it are
+// none either.
+//
+// A ledger holds paths only (absolute, '/' separators), each with where the change came from and
+// the file's BASELINE: its content before the workspace's first change to it, so it can be
+// reviewed anywhere (a diff of the baseline and the file now). Baselines are kept by the store
+// (workspace/workspace_changes) content-addressed and compressed, only for touched files; a file
+// too big (kMaxBaseline) or binary records "changed" only (Base::None, `binary`).
+//
+// The sources, recorded by WorkspaceChanges:
+//  - its AI sessions' edit tools (Edit / Write / MultiEdit / NotebookEdit; ACP diffs and writes):
+//    the content before the write (the tool result's originalFile, else the file read when the
+//    tool call arrived);
+//  - its sessions' commands (Bash...): the files whose size / time moved while one ran (the
+//    index's files under the session's folders, else its repositories' git status), baseline
+//    from git HEAD in a repository, else none;
+//  - the editor, while the workspace is the one shown: saves, new files, deletes, renames.
+// An entry goes when the file is its baseline again (a revert), or on Forget. Marking it reviewed
+// ("Viewed" in the review, workspace/workspace_review) keeps it: `viewed` holds the file's stamp then
+// (stamp_of) and it reads as viewed only while the file is still that and no change came after.
+//
+// Kept in <config>/workspace-changes/<workspace id>.json:
+//   { "version": 1, "files": [ { "path": "/dev/api/a.txt", "origin": "ai", "base": "blob",
+//     "blob": "9f..", "first": 1765960000000, "last": 1765960100000, "session": "1765-1",
+//     "viewed": "h:9f..", "viewed_at": 1765960200000 } ] }
+// ("viewed" / "viewed_at" only when set: an older Odin reads the file as before, and drops them.)
+//
+// Pure (no files, no UI): unit-tested in tests/unit_change_ledger.cpp.
+#pragma once
+
+#include "core/json.hpp"
+#include "git/git_model.hpp"
+#include "workspace/workspace_list.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace ed::wsledger {
+
+// baselines above this are not kept (the file is recorded as changed only)
+constexpr size_t kMaxBaseline = 2u * 1024u * 1024u;
+
+enum class Origin { Ai, Command, Editor, Claimed };
+enum class Base {
+	None,   // not known (a command changed a file outside git, a big or binary file)
+	Absent, // the file did not exist: the workspace created it
+	Blob,   // its content then: `blob`
+};
+
+struct Entry {
+	std::string path; // absolute, '/' separators
+	Origin origin = Origin::Ai;
+	Base base = Base::None;
+	std::string blob;    // Base::Blob: the content's hash (hash_text)
+	bool binary = false; // too big or binary: no baseline kept, "changed" only
+	int64_t first = 0, last = 0; // ms since the epoch: the first change, the last one
+	std::string session;  // the AI session that first changed it ("" the editor)
+	std::string tool;     // the tool call whose baseline was read before its result came (it may correct it)
+	std::string viewed;   // marked reviewed: the file's stamp then (stamp_of); "" not reviewed
+	int64_t viewed_at = 0; // when (a change recorded after it resets it)
+
+	bool operator==(const Entry&) const = default;
+};
+
+struct Ledger {
+	std::vector<Entry> files; // sorted by path
+
+	Entry* find(std::string_view path);
+	const Entry* find(std::string_view path) const;
+	bool operator==(const Ledger&) const = default;
+};
+
+// a change to record
+struct Change {
+	std::string path;
+	Origin origin = Origin::Ai;
+	Base base = Base::None;
+	std::string blob;
+	bool binary = false;
+	int64_t now = 0;
+	std::string session, tool;
+};
+// The path joins the ledger with its baseline; already there: it keeps the baseline of the first
+// change (only its time moves, and a "viewed" older than this change is reset). True when the ledger changed.
+bool record(Ledger& ledger, const Change& change);
+// the tool call `tool` that recorded `path` gives the content before it after all (its result's
+// originalFile): the baseline it read is replaced. False when the entry is not that call's.
+bool correct(Ledger& ledger, std::string_view path, std::string_view tool, Base base, std::string blob, bool binary);
+// the path leaves the ledger (Forget, reviewed, back to its baseline)
+bool forget(Ledger& ledger, std::string_view path);
+// a folder deleted or renamed: every path in it leaves the ledger; how many did
+size_t forget_under(Ledger& ledger, std::string_view folder);
+// ---- reviewed ("Viewed") ----
+
+// what a file is now, to tell whether it changed since it was marked viewed: "h:<hash of its
+// content>" when it was read, "m:<mtime>:<size>" when too big to read, "absent" when not there
+std::string stamp_of(bool exists, std::string_view hash, int64_t mtime = 0, uint64_t size = 0);
+// marked viewed as it is now (`stamp`), at `now`; false when not in the ledger or already so
+bool set_viewed(Ledger& ledger, std::string_view path, std::string stamp, int64_t now);
+// not viewed any more; false when it was not
+bool clear_viewed(Ledger& ledger, std::string_view path);
+// still viewed: marked, no change recorded after it, and the file is what it was then
+bool is_viewed(const Entry& entry, std::string_view stamp_now);
+// an entry put back as it was (an undone revert): replaces the one there; true when it changed
+bool restore(Ledger& ledger, Entry entry);
+
+// the blobs the entries refer to (the store deletes the others)
+std::set<std::string> blobs(const Ledger& ledger);
+// `path` is in the ledger, or is a folder holding a path of it ("dir/" as git lists an untracked folder)
+bool covers(const Ledger& ledger, std::string_view path);
+
+// The file now (`exists`, its content's hash) is its baseline again: the change is undone.
+// A baseline not known is never "back".
+bool back_to_baseline(const Entry& entry, bool exists, std::string_view hash_now);
+
+// a 128-bit hash of a content, as 32 hex digits (content addressing of baselines)
+std::string hash_text(std::string_view text);
+// a content kept as a baseline only when not binary (a NUL in its first 8000 bytes) nor too big
+bool keepable(std::string_view text);
+
+// ---- isolation ----
+
+// another workspace of the list shares a folder with `id` (the same, one inside the other)
+bool shares_folder(const wslist::List& list, std::string_view id);
+// the workspaces sharing a folder with `id`
+std::vector<std::string> sharing(const wslist::List& list, std::string_view id);
+
+// A repository's status split by the ledger: the workspace's own entries (and conflicts, which
+// belong to everyone: a merge in progress) and the rest. `root`: the repository's (absolute, '/').
+struct Split {
+	std::vector<gitmodel::StatusEntry> mine, others;
+};
+Split split(std::string_view root, const std::vector<gitmodel::StatusEntry>& entries, const Ledger& ledger);
+
+// ---- commands ----
+
+// a file's size and modification time
+struct Stamp {
+	int64_t mtime = 0;
+	uint64_t size = 0;
+	bool operator==(const Stamp&) const = default;
+};
+using Stamps = std::unordered_map<std::string, Stamp>;
+struct StampDiff {
+	std::vector<std::string> changed, created, deleted; // sorted
+	bool empty() const { return changed.empty() && created.empty() && deleted.empty(); }
+};
+// what moved between two snapshots of the same files
+StampDiff diff(const Stamps& before, const Stamps& after);
+// The paths a command of a workspace changed, from what moved while it ran ([start, end] ms):
+// those another workspace recorded in that time were that one's (its session edited them
+// meanwhile), not the command's.
+std::vector<std::string> attribute(const std::vector<std::string>& moved, int64_t start, int64_t end,
+	const std::vector<const Ledger*>& others);
+
+// ---- shown ----
+
+std::string_view origin_name(Origin origin); // "ai", "command", "editor", "claimed"
+Origin origin_of(std::string_view name);
+// "1 change", "3 changes" ("" none)
+std::string changes_line(size_t count);
+
+Json to_json(const Ledger& ledger);
+std::optional<Ledger> parse(std::string_view text);
+
+} // namespace ed::wsledger

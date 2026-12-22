@@ -189,6 +189,64 @@ void test_chrome_output() {
 	CHECK(!chrome_locations().empty());
 }
 
+// the user agent a headless browser gets instead of its own: the same browser with a window
+void test_fingerprint() {
+	const auto args = chrome_args("/x/chrome", "/tmp/profile", 1280, 800, 0, { "en-BR", "pt-BR" });
+	CHECK(std::find(args.begin(), args.end(), "--disable-blink-features=AutomationControlled") != args.end());
+	CHECK(std::find(args.begin(), args.end(), "--lang=en-BR") != args.end());
+	CHECK(std::find(args.begin(), args.end(), "--accept-lang=en-BR,en,pt-BR,pt") != args.end());
+	CHECK(args.back() == "about:blank");
+	const auto plain = chrome_args("/x/chrome", "/tmp/profile");
+	CHECK(std::none_of(plain.begin(), plain.end(), [](const std::string& a) { return a.starts_with("--lang"); }));
+
+	CHECK(headful_user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36") ==
+		  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+	CHECK(headful_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0") ==
+		  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0");
+	CHECK(headful_user_agent("x Chrome/1.0 y") == "x Chrome/1.0 y");
+
+	CHECK(browser_brand("Google Chrome", "") == "Google Chrome" && browser_brand("Microsoft Edge", "") == "Microsoft Edge");
+	CHECK(browser_brand("chrome", "x Edg/131.0") == "Microsoft Edge" && browser_brand("Brave", "") == "Brave" && browser_brand("Chromium", "").empty());
+
+	// what real Chrome sends (checked against Chrome 120, 124, 131, 159)
+	auto brands = [](const Json& list) {
+		std::string out;
+		for (const Json& b : list.items()) out += (out.empty() ? "" : ", ") + b["brand"].as_string() + "/" + b["version"].as_string();
+		return out;
+	};
+	CHECK(brands(grease_brands("Google Chrome", 131, "131.0.6778.86", false)) == "Google Chrome/131, Chromium/131, Not_A Brand/24");
+	CHECK(brands(grease_brands("Google Chrome", 124, "124.0.6367.60", false)) == "Chromium/124, Google Chrome/124, Not-A.Brand/99");
+	CHECK(brands(grease_brands("Google Chrome", 159, "159.0.8154.113", false)) == "Google Chrome/159, Not/A)Brand/8, Chromium/159");
+	CHECK(brands(grease_brands("Google Chrome", 120, "120.0.6099.71", true)) == "Not_A Brand/8.0.0.0, Chromium/120.0.6099.71, Google Chrome/120.0.6099.71");
+	CHECK(grease_brands("", 131, "131.0.0.0", false).size() == 2);
+
+	CHECK(accept_languages({ "en-BR", "pt-BR" }) == "en-BR,en,pt-BR,pt");
+	CHECK(accept_languages({ "pt_BR.UTF-8" }) == "pt-BR,pt");
+	CHECK(accept_languages({ "en-US", "en", "fr" }) == "en-US,en,fr");
+	CHECK(accept_languages({ "C" }).empty() && accept_languages({}).empty());
+
+	const Json version = *Json::parse(R"({"product":"HeadlessChrome/131.0.6778.86","userAgent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36"})");
+	// read from the browser: its platform values kept, its Headless brands replaced
+	const Json hints = *Json::parse(R"({"architecture":"arm","bitness":"64","brands":[{"brand":"HeadlessChrome","version":"131"},{"brand":"Chromium","version":"131"},{"brand":"Not_A Brand","version":"24"}],
+		"fullVersionList":[{"brand":"HeadlessChrome","version":"131.0.6778.86"}],"mobile":false,"model":"","platform":"macOS","platformVersion":"15.1.0","wow64":false})");
+	Json o = user_agent_override(version, hints, "Google Chrome", { "en-BR", "pt-BR" });
+	CHECK(o["userAgent"].as_string().find("Headless") == std::string::npos && o["userAgent"].as_string().find(" Chrome/131.0.0.0 ") != std::string::npos);
+	CHECK(o["acceptLanguage"].as_string() == "en-BR,en,pt-BR,pt");
+	const Json& m = o["userAgentMetadata"];
+	CHECK(brands(m["brands"]) == "Google Chrome/131, Chromium/131, Not_A Brand/24");
+	CHECK(brands(m["fullVersionList"]).find("Google Chrome/131.0.6778.86") != std::string::npos);
+	CHECK(m["platform"].as_string() == "macOS" && m["platformVersion"].as_string() == "15.1.0" && m["architecture"].as_string() == "arm");
+	CHECK(m["fullVersion"].as_string() == "131.0.6778.86" && !m["mobile"].as_bool(true) && m["bitness"].as_string() == "64");
+	// brands already right (Chrome 13x and later): as the browser says them
+	const Json good = *Json::parse(R"({"brands":[{"brand":"X","version":"1"}],"fullVersionList":[{"brand":"X","version":"1.2"}],"platform":"Windows","platformVersion":"19.0.0","architecture":"x86"})");
+	o = user_agent_override(version, good, "Google Chrome", {});
+	CHECK(brands(o["userAgentMetadata"]["brands"]) == "X/1" && o["userAgentMetadata"]["platformVersion"].as_string() == "19.0.0" && !o.has("acceptLanguage"));
+	// nothing read: made up from the user agent
+	o = user_agent_override(version, Json(), "Microsoft Edge", {});
+	CHECK(o["userAgentMetadata"]["platform"].as_string() == "macOS" && brands(o["userAgentMetadata"]["brands"]).find("Microsoft Edge/131") != std::string::npos);
+	for (const Json& b : o["userAgentMetadata"]["brands"].items()) CHECK(b["brand"].as_string().find("Headless") == std::string::npos);
+}
+
 NodeStep step(std::string tag, std::string id = {}, std::vector<std::string> classes = {}, int nth = 1, int same = 1) {
 	NodeStep s;
 	s.tag = std::move(tag);
@@ -408,6 +466,26 @@ void test_links() {
 	CHECK(completed.size() == 1 && completed[0] == "https://www.example.com/");
 	completed = complete_url(history, "orders");
 	CHECK(completed.size() == 1);
+
+	// Settings › Browser › Always open in your browser
+	const auto sites = default_external_sites();
+	CHECK(std::find(sites.begin(), sites.end(), "claude.ai") != sites.end());
+	CHECK(normalize_site("https://www.Claude.ai/chat/x?y") == "claude.ai" && normalize_site("*.example.com") == "example.com" &&
+		  normalize_site(" claude.site:443 ") == "claude.site" && normalize_site("not a host").empty());
+	CHECK(url_host("https://user@Claude.AI:8443/x") == "claude.ai" && url_host("mailto:x").empty());
+	CHECK(matches_site("https://claude.ai/public/artifacts/1", sites) && matches_site("https://abc.claude.site/x", sites));
+	CHECK(!matches_site("https://notclaude.ai/", sites) && !matches_site("https://claude.ai.evil.com/", sites) && !matches_site("http://localhost:3000", sites));
+	CHECK(route_link("https://claude.ai/x", LinkMode::Internal, false, sites) == LinkTarget::External);
+	CHECK(route_link("https://claude.ai/x", LinkMode::Internal, true, sites) == LinkTarget::Internal);
+	CHECK(route_link("http://localhost:4200", LinkMode::Auto, false, sites) == LinkTarget::Internal);
+	CHECK(route_link("https://example.com", LinkMode::Internal, false, sites) == LinkTarget::Internal);
+	CHECK(route_link("https://example.com", LinkMode::Internal, false, {}) == LinkTarget::Internal);
+
+	// a bot check's interstitial
+	CHECK(is_challenge_page("Just a moment...", "https://x.com/") && is_challenge_page("Just a moment\xE2\x80\xA6", "") && is_challenge_page("Um momento…", ""));
+	CHECK(is_challenge_page("Attention Required! | Cloudflare", "") && is_challenge_page("Verify you are human", ""));
+	CHECK(is_challenge_page("Orders", "https://x.com/?__cf_chl_rt_tk=abc") && is_challenge_page("", "https://x.com/cdn-cgi/challenge-platform/h/b"));
+	CHECK(!is_challenge_page("Just a moment of your time: a survey", "https://x.com/") && !is_challenge_page("Orders", "http://localhost:4200/"));
 
 	bool called = false;
 	CHECK(!open_link("http://x", false));
@@ -1251,6 +1329,7 @@ int main() {
 	test_websocket();
 	test_cdp();
 	test_chrome_output();
+	test_fingerprint();
 	test_selectors();
 	test_payloads();
 	test_templates();

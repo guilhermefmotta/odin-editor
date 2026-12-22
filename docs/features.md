@@ -318,6 +318,46 @@ tokens and how the turn used its tools (`tools`: calls by tool, result tokens, f
 reads after a compaction, repeated searches, errors and retries, edit churn, delegations, the
 biggest results). The contract is at the top of `src/session/usage_log.hpp`; the analytics read it.
 
+## Plan Review
+
+A planner's plan, reviewed with the planner (`src/plan/`). Where plans come from, on every engine:
+Claude's plan mode (each **ExitPlanMode** proposal), an ACP agent's plan (`session/update "plan"`, shown
+as a checklist; a change of its entries is a new version, a status change only refreshes it) and a
+**plan file** a session writes (`plan*.md`, `plano*.md`, `*-plan.md`, any `.md` under `plans/` /
+`planos/`). Each proposal / rewrite is a version (v1, v2…). Plans are kept in
+`~/.config/odin/plans/<session>/` (`plan.json`, `file-<name>.json`); an engine's plan is edited as
+`plan-v<N>.md` there, a plan file in place.
+
+Open it from the plan card in the chat (**Review Plan…**, beside **Approve** / **Keep Planning**), the
+session's state menu, the palette's **AI: Review Plan…** (the recent plans) or **AI: Review This Plan
+File with Its Planner**. The sheet: the plan as an editable markdown document; on the right **How It
+Was Made** (per section the files it names that the planner read and the searches it made, else "no
+evidence found", then the planner's trail: reads, searches, commands, questions and answers,
+subagents and reviewers; a click opens the file or the chat there) and **Threads**; **Show** has every
+version and the diff between any two. Headings carry a mark: ● the open threads, ? no evidence.
+
+- **Ask the Planner…**: about the selected text or the caret's section; the question goes to the
+  planner's session (resumed when it ended, queued while it works); its answer lands in a thread on the
+  section (and in the chat). While plan mode waits for approval, the question goes back as feedback
+  (plan mode's "keep planning") and the planner proposes again.
+- **Grill This Plan**: a structured request (weakest assumptions, unverified claims — the sections
+  without evidence are named —, risks, missing steps, alternatives, open questions); each point becomes
+  a thread on its section with **Resolve**, **Ask Again…** and **Apply to Plan** (the planner rewrites
+  that part: a new version).
+- **Your edits**: Save (Mod+S) or Close with changes sends ONE message to the planner — "The user
+  edited the plan (v3 → v3+edits)" with a compact unified diff, "Acknowledge the changes…" (debounced
+  1.5 s; nothing for a save that changes nothing; **Notify planner on save** per plan, on by default).
+  While plan mode waits for approval the edits are held: **Approve with My Edits** answers the
+  permission with the edited plan as `updatedInput.plan` (the plan Claude goes on with).
+- States: Draft, Waiting for planner, Updated vN, Approved.
+
+The pure part is `src/plan/plan_model` (tests: `tests/unit_plan.cpp`); `src/plan/plan_center` finds plans
+and talks to planners, `src/plan/plan_review` + `ui/panels/plan_review.xml` is the sheet. Tests drive it
+with `EDITOR_RUN plan:<what>` (open, file:<path>, select:<section>, quote:<text>, ask:<text>, grill,
+apply:<n>, resolve:<n>, again:<n>:<text>, edit:<text>, replace:<a>=><b>, save, close, approve, view:<n>,
+side:trail|threads, notify:on|off, dump); `tests/fakes/fake_claude.py` plans with "makeplan" (plan mode)
+and "writeplan" (a plan file), `fake_acp_agent.py` with "acpplan".
+
 ## Token usage
 
 **AI: Token Usage…** (the palette; **Token Usage…** in the Bots Board's header; **Token usage…** in
@@ -656,7 +696,9 @@ download page.
   (remote/port_forward) and opens the local end.
 - **Toolbar**: back / forward / reload (Shift: without the cache), the URL, *⌖ Pick*, the errors
   badge, the device (*Desktop* fits the tab, *Tablet* 820×1180, *Mobile* 390×844), zoom, the
-  session chip, *↗* (the system browser) and *⋯* (link / unlink the session, the settings).
+  session chip, *↗* (*Open in Safari* / your default browser: the page as it is, in the browser you
+  are signed in to) and *⋯* (open in your browser, *Always Open example.com in Your Browser*, link /
+  unlink the session, the settings). *Browser: Open in Your Browser* does the same from the palette.
   Keys in the page: `Mod+Shift+C` pick, `Mod+R` reload, `Mod+L` URL, `Mod+[` / `Mod+]` history,
   `Mod+=` / `Mod+-` / `Mod+0` zoom; `Mod+C` / `Mod+V` go through the system clipboard; the
   editor's other shortcuts stay the editor's.
@@ -687,10 +729,31 @@ download page.
   `browser_network_errors`, `browser_dom_query`; they act on **the session's own browser tab**
   (else the one in front). `browser_click` / `browser_type` only when *Let Agents Control the
   Browser* is on (off by default).
-- **Settings** (the tab's *⋯*, saved in `<config>/browser.json`): *Open links in* automatic
-  (`http(s)://localhost` / `127.0.0.1` in the embedded browser, the rest in the system's; `Mod`+click
-  the other way), embedded, or system; *Reload on Save*; *Notify About Errors After the Agent's
-  Edits*; *Let Agents Control the Browser*.
+- **Settings** (**Settings › Browser**, or the tab's *⋯*; saved in `<config>/browser.json`): *Open
+  links in* automatic (`http(s)://localhost` / `127.0.0.1` in the embedded browser, the rest in the
+  system's; `Mod`+click the other way), embedded, or system; *Reload on Save*; *Notify About Errors
+  After the Agent's Edits*; *Let Agents Control the Browser*; the browser program (found by itself
+  when empty).
+- **Always open in your browser** (Settings › Browser; `"external_sites"` in `browser.json`): sites
+  whose links open in the system's browser whatever *Open links in* says (`Mod`+click: in the
+  embedded one anyway), the site's subdomains included. **claude.ai** and **claude.site** to
+  start with: claude.ai's pages need your login, which the embedded profile does not have, and
+  artifacts served behind a bot check open where you are a person. An agent's `browser_open` to
+  such a site opens it in your browser too (and tells the agent it cannot inspect it).
+- **Bot checks** (Cloudflare's *Just a moment…* / *Verify you are human*): the embedded browser
+  runs headless, which sites can tell. It looks like the browser it is: `navigator.webdriver` is
+  false (`--disable-blink-features=AutomationControlled`); every page, cross-site frame, worker
+  and popup gets the browser's own user agent without *HeadlessChrome*, with client hints
+  (`Sec-CH-UA*`, `navigator.userAgentData`) read from the browser itself (platform version,
+  architecture, the brands as Chrome builds them for its version), applied before the page's
+  first request (`Target.setAutoAttach` with `waitForDebuggerOnStart`); the system's languages
+  (`--lang`, `--accept-lang`: `Accept-Language` and `navigator.languages` as your browser sends
+  them); a screen at least the window's size. The profile keeps cookies across tabs and runs, so a
+  check passed once (its clearance cookie) stays passed. When a tab lands on such a check and is
+  still (or again) there after 10 seconds or two reloads, a bar offers **Open in Safari** (your
+  default browser) or **Keep Trying** (asked again 30 s later if it is still asking). Nothing can
+  guarantee a check lets a headless browser through: a site may still tell (Turnstile looks at
+  much more than the user agent; `window.outerWidth` is 0 headless).
 - **Cost**: one browser process for every tab, started with the first tab and ended with the
   last one (and with the editor, its whole process tree). Frames stream only for the tab in
   front, at most one per displayed frame (each is acknowledged once drawn); a page that does not
@@ -699,7 +762,8 @@ download page.
   print dialogs do not open); IME composition is sent as text; DRM video does not play headless.
 - Tests: `tests/unit_browser.cpp` (framing, the protocol, selectors, payloads, source maps, links)
   and, with a browser installed, the picker end to end against a page served by `python3 -m
-  http.server` (`EDITOR_NO_BROWSER=1` skips it). Screenshots: `EDITOR_RUN=browser:open:URL`,
+  http.server` (`EDITOR_NO_BROWSER=1` skips it); the user agent override (its brands checked
+  against real Chrome's), the sites' rule, the bot check's titles and URLs. Screenshots: `EDITOR_RUN=browser:open:URL`,
   `browser:session:URL`, `browser:hover:SELECTOR`, `browser:pick:SELECTOR`, `browser:device:mobile`.
 
 ## Engines window

@@ -4,7 +4,10 @@
 One turn: a thought, the plan, a streamed answer, an edit of hello.go in the session's folder
 (asking permission first), a command, then "Done.". It reports the context window (usage_update
 used / size, 272k; "big" in the prompt fills it to 90%) and the turn's usage (cached tokens too).
-`FAKE_ACP_LOG` (a file) gets what the client sent. Nothing here talks to a network."""
+"hangtool" in the prompt: a command starts and nothing more comes (stdin is not read any more): a stuck
+agent, for the stuck-session detection, Force Stop and Restart.
+`FAKE_ACP_LOG` (a file) gets what the client sent. `FAKE_ACP_EMBED=1`: the agent takes embedded context
+(promptCapabilities.embeddedContext: attached files' text as resource blocks). Nothing here talks to a network."""
 import json, os, sys, time
 
 log_path = os.environ.get("FAKE_ACP_LOG")
@@ -45,7 +48,38 @@ def wait_response(rid):
             return msg
 
 
+acp_plan = [["Read the parser", "Add a depth limit to parse_expr", "Run the tests"]]
+
+
+def plan_turn(pid, text):
+    """Plan Review's ACP case: "acpplan" sends a plan (session/update "plan") and stops; "[Plan Review]" messages
+    are answered ("Apply this" adds an entry: a new version of the plan)."""
+    if "Apply this to the plan" in text:
+        acp_plan[0] = acp_plan[0] + ["Add a regression test"]
+    if "acpplan" in text.split() or "Apply this to the plan" in text:
+        update({"sessionUpdate": "plan", "entries": [{"content": c, "priority": "medium", "status": "pending"} for c in acp_plan[0]]})
+    if "Grill this plan" in text:
+        answer = ("- [risk] (Section: Plan) The depth limit may reject valid input.\n"
+                  "- [missing] (Section: Plan) No regression test.")
+    elif "The user edited the plan" in text:
+        answer = "Acknowledged your edits to the plan."
+    elif "[Plan Review]" in text:
+        answer = "I read the parser first because the crash is there."
+    else:
+        answer = "Here is my plan."
+    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": answer}})
+    send({"jsonrpc": "2.0", "id": pid, "result": {"stopReason": "end_turn"}})
+
+
 def turn(pid, text=""):
+    if "acpplan" in text.split() or "[Plan Review]" in text:
+        plan_turn(pid, text)
+        return
+    if "hangtool" in text.split():
+        update({"sessionUpdate": "tool_call", "toolCallId": "t-hang", "title": "Wait", "kind": "execute", "status": "in_progress",
+                "rawInput": {"command": "sleep 99999"}})
+        while True:
+            time.sleep(3600)
     used[0] = 245000 if "big" in text else used[0] + 8000
     update({"sessionUpdate": "usage_update", "used": used[0] - 4000, "size": 272000, "cost": {"amount": 0.03, "currency": "USD"}})
     update({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "The user wants hello.go fixed."}})
@@ -96,7 +130,7 @@ while True:
     mid = msg.get("id")
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "fake-kiro", "title": "Fake Kiro", "version": "0"},
-              "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}}, "authMethods": []}})
+              "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "embeddedContext": os.environ.get("FAKE_ACP_EMBED") == "1"}}, "authMethods": []}})
     elif method in ("session/new", "session/load"):
         if method == "session/load":
             session = msg["params"]["sessionId"]

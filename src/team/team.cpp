@@ -7,6 +7,8 @@
 #include "session/activity.hpp"
 
 #include "app/editor_app.hpp"
+#include "session/agent_view.hpp"
+#include "session/sessions.hpp"
 #include "session/agent_protocol.hpp"
 #include "core/assets.hpp"
 #include "core/files.hpp"
@@ -723,10 +725,11 @@ void Team::refresh_strip() {
 	strip_marks_.clear();
 	strip_texts_.clear();
 	strip_queues_.clear();
+	strip_kills_.clear();
 	for (const auto& t : members_) {
 		if (!t.enabled || rows == R_INVALID_ID) continue;
 		const std::string xml = std::format(
-			R"(<Button Name="tm.{0}" Style="Flat" Tooltip="{1} · {2}"><HBox Spacing="8" Slot.Padding="4,2,4,2">
+			R"xml(<Button Name="tm.{0}" Style="Flat" Tooltip="{1} · {2}"><HBox Spacing="8" Slot.Padding="4,2,4,2">
 				<Image Name="img" Width="22" Height="22" Slot.VAlign="Center"/>
 				<VBox Spacing="0" Slot.Fill="1" Slot.VAlign="Center">
 					<Label FontSize="12" Wrap="false">{1}</Label>
@@ -736,8 +739,10 @@ void Team::refresh_strip() {
 				<Border Name="qbox" Class="chip-amber" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue: Bots Board › Queue"><Label Name="q" Class="t-amber" FontSize="9"></Label></Border>
 				<Label Name="word" Class="dim" FontSize="10" Slot.VAlign="Center">idle</Label>
 				<Label Name="dot" Class="t-emerald" FontSize="9" Slot.VAlign="Center" Visibility="Collapsed">●</Label>
-			</HBox></Button>)",
-			t.id, esc(t.name), esc(t.role), esc(t.role), esc(runs_on(t)), runs_on(t).empty() ? "Collapsed" : "Visible");
+				<Button Name="kill" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Stop {1} (kills its session)"><Image Source="{6}" TintText="true" Width="10" Height="10"/></Button>
+			</HBox></Button>)xml",
+			t.id, esc(t.name), esc(t.role), esc(t.role), esc(runs_on(t)), runs_on(t).empty() ? "Collapsed" : "Visible",
+			esc(files::generic(app_.ui_dir() / "icons" / "close.svg")));
 		const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (r == R_INVALID_ID) continue;
 		Rwidget_add_child(rows, r);
@@ -748,6 +753,8 @@ void Team::refresh_strip() {
 		strip_states_.emplace_back(Rwidget_find(r, "state"), t.role);
 		strip_marks_.emplace_back(Rwidget_find(r, "dot"), Rwidget_find(r, "word"));
 		strip_queues_.emplace_back(Rwidget_find(r, "qbox"), Rwidget_find(r, "q"));
+		strip_kills_.push_back({ this, Rwidget_find(r, "kill"), t.id, t.name, {}, {} });
+		if (strip_kills_.back().button != R_INVALID_ID) Rbutton_set_clicked_callback(strip_kills_.back().button, &Team::on_strip_kill, &strip_kills_.back());
 		Rbutton_set_clicked_callback(r, &Team::on_strip_click, this);
 	}
 	strip_lines_ = R_INVALID_ID; // what each one does shows in its own row
@@ -762,6 +769,21 @@ void Team::set_queue_counts(std::map<std::string, size_t> counts) {
 		set_visible(box, n > 0);
 		if (n > 0) set_text(label, std::format("{} queued", n));
 	}
+}
+
+void Team::on_strip_kill(Rid, void* user_data) {
+	const StripKill k = *static_cast<const StripKill*>(user_data); // copied: the rows may be rebuilt
+	post_ui([k] {
+		Sessions& sessions = k.self->app_.sessions();
+		if (k.session.empty()) return;
+		if (!k.task.empty()) {
+			// a bot working inside the session (a subagent, a delegation): that task stops, the session goes on
+			if (session::AgentView* v = sessions.session_view(k.session)) v->stop_task(k.task);
+			k.self->app_.status("Stopping {} (its task in the session)", k.name);
+			return;
+		}
+		sessions.session_control(k.session, 11);
+	});
 }
 
 void Team::on_strip_click(Rid, void* user_data) {
@@ -835,6 +857,16 @@ void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
 			set_text(word, it != lines.end() && it->state == 7 ? "paused" : waiting ? "waiting" : "idle");
 			set_class(word, "t-amber", waiting);
 			set_class(word, "dim", !waiting);
+		}
+		// its ✕ while it works or waits: stops it (the session in front, or its task there)
+		if (i < strip_kills_.size()) {
+			StripKill& k = strip_kills_[i];
+			const bool live = it != lines.end() && !it->session.empty() && (it->state <= 4 || it->state == 7);
+			k.session = live ? it->session : std::string();
+			k.task = live ? it->task : std::string();
+			set_visible(k.button, live);
+			if (live && k.button != R_INVALID_ID)
+				Rwidget_set_tooltip(k.button, (k.task.empty() ? std::format("Stop {} (kills its session)", k.name) : std::format("Stop {}'s task (the session goes on)", k.name)).c_str());
 		}
 	}
 	// the ones at work bob in their rows

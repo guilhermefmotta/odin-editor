@@ -53,6 +53,9 @@ struct BrowserSettings {
 	bool reload_on_save = false;       // a saved file reloads the pages
 	bool notify_errors = false;        // a notification when errors appear after the agent's edits
 	std::string chrome;                // a browser executable chosen by hand ("" looked for)
+	// Always open in your browser: links to these sites (and their subdomains) open in the
+	// system's browser; claude.ai needs the user's login, which the embedded profile has not
+	std::vector<std::string> external_sites = default_external_sites();
 	std::vector<std::string> history;  // newest first
 	void load();
 	void save() const;
@@ -79,6 +82,8 @@ public:
 	void tool(const std::string& method, const Json& params, std::function<void(Json)> reply);
 	// EDITOR_RUN browser:open:URL, browser:pick:SELECTOR, browser:picker, browser:device:mobile...
 	void test(const std::string& command);
+	// "Safari", "Google Chrome"... (the system's default browser), "Your Browser" when unknown
+	const std::string& system_browser_name();
 
 private:
 	struct Tab;
@@ -102,6 +107,10 @@ private:
 	std::shared_ptr<Pipes> pipes_;                // the tabs' frame pipes by protocol session (the socket's thread)
 	std::shared_ptr<ChromeProcess> starting_;     // the browser being started (cancelled at exit)
 	uint64_t next_tab_id_ = 1;
+	// Emulation.setUserAgentOverride's params for every page, frame and worker: the browser's own
+	// user agent without "Headless" (browser/chrome.hpp: user_agent_override); null: none
+	Json ua_override_;
+	std::string system_browser_;
 
 	// the tabs by number, for Raven's callbacks (UI thread)
 	static std::map<uint64_t, std::weak_ptr<Tab>>& registry();
@@ -109,7 +118,10 @@ private:
 
 	// Chrome
 	void ensure_started();
-	void on_started(const std::string& ws_url, const std::string& error);
+	void on_started(const std::string& ws_url, const std::string& error, Json ua_override);
+	// a target attached by itself (Target.setAutoAttach: a page, its frames, its workers): the user
+	// agent override, then it runs
+	void on_auto_attached(const Json& params);
 	void stop_chrome();
 	void attach(const TabPtr& tab);
 	void on_event(const std::string& method, const Json& params, const std::string& session);
@@ -142,6 +154,10 @@ private:
 	float page_scale() const;        // the screen's pixels per CSS pixel (browser/viewport: device_scale)
 	void restart_chrome();
 	void layout_view(Tab& tab, float width, float height);
+	// a bot check ("Just a moment...") still there after 10 s or a third load: the bar offering
+	// the system's browser
+	void check_challenge(const TabPtr& tab);
+	void open_external(Tab& tab);
 
 	// the view (a Raven Custom widget)
 	static void on_paint(Rid widget, RPainter* painter, float width, float height, void* user_data);

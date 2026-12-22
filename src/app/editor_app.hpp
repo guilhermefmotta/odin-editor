@@ -38,6 +38,7 @@ class Team;
 class EditorBridge;
 class CrashSheet;
 class CloneSheet;
+class ThemeGallery;
 class LspManager;
 class Debugger;
 class RunCenter;
@@ -61,8 +62,12 @@ class ExternalPanels;
 class Toast;
 class RemoteUi;
 class WorkspacesPanel;
+class WorkspaceChanges;
 namespace browser {
 class Browser;
+}
+namespace plan {
+class PlanCenter;
 }
 
 class EditorApp {
@@ -93,6 +98,10 @@ public:
 	Explorer& explorer() { return *explorer_; }
 	// WORKSPACES: this window's workspaces, the one shown (workspace/workspaces_panel)
 	WorkspacesPanel& workspaces() { return *workspaces_; }
+	// what each workspace changed, and the git views filtered by it when workspaces share folders (workspace/workspace_changes)
+	WorkspaceChanges& workspace_changes() { return *workspace_changes_; }
+	// Plan Review: the planners' plans, reviewed and grilled with them (src/plan)
+	plan::PlanCenter& plans() { return *plans_; }
 	Outline& outline() { return *outline_; }
 	FindWidget& find() { return *find_; }
 	GlobalSearch& global_search() { return *global_search_; }
@@ -123,6 +132,7 @@ public:
 	EditorBridge& bridge() { return *bridge_; }
 	Toast& toast() { return *toast_; }
 	CloneSheet& clone_sheet() { return *clone_sheet_; }
+	ThemeGallery& theme_gallery() { return *theme_gallery_; } // Browse VS Code Themes… (Settings › Appearance)
 	RemoteUi& remote() { return *remote_; }
 	browser::Browser& browser() { return *browser_; }
 
@@ -165,6 +175,7 @@ private:
 
 	Rid window_ = R_INVALID_ID;
 	bool window_active_ = true;
+	bool quit_saved_ = false; // Exit / the close button saved the session before closing the tabs
 	Rid code_font_ = R_INVALID_ID;
 	Rid ui_font_ = R_INVALID_ID; // the system's interface font (appearance::system_ui_font)
 	std::string applied_theme_;  // the theme in use ("System" resolved)
@@ -183,6 +194,7 @@ private:
 	std::unique_ptr<Workspace> workspace_;
 	std::unique_ptr<Explorer> explorer_;
 	std::unique_ptr<WorkspacesPanel> workspaces_;
+	std::unique_ptr<WorkspaceChanges> workspace_changes_;
 	std::unique_ptr<Outline> outline_;
 	std::unique_ptr<FindWidget> find_;
 	std::unique_ptr<GlobalSearch> global_search_;
@@ -218,6 +230,8 @@ private:
 	std::unique_ptr<EditorBridge> bridge_;
 	std::unique_ptr<CrashSheet> crash_sheet_;
 	std::unique_ptr<CloneSheet> clone_sheet_;
+	std::unique_ptr<ThemeGallery> theme_gallery_;
+	std::unique_ptr<plan::PlanCenter> plans_; // Plan Review (src/plan)
 
 	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)
 	float wheel_ = 0.0f;

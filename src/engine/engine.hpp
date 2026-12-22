@@ -20,7 +20,10 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "session/attachments.hpp"
 
 namespace ed::session {
 struct ImageAttachment;
@@ -148,10 +151,23 @@ public:
 	// events arrive on the UI thread, in order, in batches
 	std::function<void(std::vector<Event>)> on_events;
 
+	// every protocol line as it goes: '<' from the engine, '>' to it (UI thread; the Diagnose sheet's tail)
+	std::function<void(char direction, std::string_view line)> on_wire;
+
 	virtual bool start(const StartParams& params) = 0;
 	virtual bool running() const = 0;
 	virtual void stop() = 0;
+	// stop() that cannot be ignored: the whole process tree ends at once (Force Stop)
+	virtual void kill() { stop(); }
+	// the engine process's id (0: none, or on a remote)
+	virtual long long pid() const { return 0; }
 	virtual void send(const std::string& text, const std::vector<session::ImageAttachment>& images) = 0;
+	// a turn with files attached (session/attachments): by default their list after the text (Claude Code
+	// reads the @paths); an ACP engine adds resource blocks
+	virtual void send_files(const std::string& text, const std::vector<session::ImageAttachment>& images,
+		const std::vector<session::FileAttachment>& files) {
+		send(session::with_attachments(text, files, images), images);
+	}
 	virtual void interrupt() = 0;
 	// stops one background task (a command, a subagent) by its task id; false when the engine
 	// cannot (the caller asks the model instead)

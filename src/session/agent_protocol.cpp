@@ -227,7 +227,19 @@ std::string without_image_lines(std::string_view text) {
 	return out;
 }
 
-void Conversation::add_user(std::string text, std::vector<BlockImageRef> images) {
+void Conversation::add_user(std::string text, std::vector<BlockImageRef> images, std::vector<AttachedFile> files) {
+	// what was attached, listed after the text (session/attachments): chips, the images named as sent
+	if (std::optional<SplitMessage> split = split_attachments(text)) {
+		text = std::move(split->text);
+		for (AttachedFile& f : split->files) {
+			if (f.image > 0 && static_cast<size_t>(f.image) <= images.size()) {
+				auto named = std::make_shared<BlockImage>(*images[static_cast<size_t>(f.image - 1)]);
+				named->name = f.name;
+				images[static_cast<size_t>(f.image - 1)] = std::move(named);
+			}
+			files.push_back(std::move(f));
+		}
+	}
 	// background tasks Claude Code reports inside a user turn: compact cards, not raw XML
 	if (text.find("<task-notification") != std::string::npos) {
 		for (UserPiece& piece : split_task_notifications(text)) {
@@ -256,6 +268,7 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images)
 	Block& b = push(Block::Kind::User);
 	b.text = std::move(text);
 	b.images = std::move(images);
+	b.files = std::move(files);
 }
 
 void Conversation::add_notice(std::string text, bool error) {
@@ -985,7 +998,11 @@ void Conversation::apply_control_request(const Json& line) {
 	const std::string& subtype = request["subtype"].as_string();
 	if (subtype != "can_use_tool" && subtype != "elicitation") return;
 	const std::string& request_id = line["request_id"].as_string();
-	if (!request_id.empty() && approval_index(request_id) >= 0) return;
+	// a card still waiting for this request: the same request again. One already answered or expired
+	// is an earlier request that had this id (an engine restarted / resumed numbers them again, a
+	// request asked again after a lost answer): a new card, never dropped (the engine would wait
+	// for an answer nobody can give, the session "working" forever)
+	if (const int at = request_id.empty() ? -1 : approval_index(request_id); at >= 0 && blocks_[static_cast<size_t>(at)].answer == Block::Answer::Pending) return;
 	Block& b = push(Block::Kind::Approval);
 	b.request_id = request_id;
 	b.collapsed = false;

@@ -611,6 +611,14 @@ void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCa
 	const auto [chip, tone] = state_chip(a);
 	r.line1.push_back(right(time_of(a, now), RichList::Tone::Dim));
 	r.line1.push_back(right(chip, tone, true));
+	// while it runs: its ✕ stops it at once (a session / a delegated bot: its process tree killed, the
+	// caller told "stopped"; a subagent: its task stopped)
+	if (board::active(a) && a.kind != BgItem::Kind::Pause && !a.session_key.empty()) {
+		RichList::Seg x = right("\xE2\x9C\x95", RichList::Tone::Dim);
+		x.action = "kill";
+		x.tip = std::format("Stop {} (kills its session)", a.who.empty() ? std::string("this bot") : a.who);
+		r.line1.push_back(x);
+	}
 	RichList::Seg space;
 	space.image_space = tex != R_INVALID_ID;
 	space.image_lines = 2.0f;
@@ -932,6 +940,17 @@ void Background::act(const std::string& id, const std::string& action) {
 				break;
 			}
 		}
+		return;
+	}
+	if (action == "kill") {
+		if (i.kind == BgItem::Kind::Agent && v) {
+			// a subagent inside a session: its task (the session goes on); a delegated bot runs in its own session
+			const std::string task = !i.tool_use_id.empty() ? i.tool_use_id : i.task_id;
+			if (!task.empty()) v->stop_task(task);
+		} else if (!i.session_key.empty()) {
+			sessions.session_control(i.session_key, 11);
+		}
+		schedule();
 		return;
 	}
 	if (action == "stop") {

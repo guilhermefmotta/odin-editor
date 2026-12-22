@@ -57,6 +57,8 @@ TintLook look_of(LinePane::Tint tint) {
 	case T::MergeModified: return { Rgba{ 0.30f, 0.48f, 0.82f, 0.24f }, Rgba{ 0.30f, 0.48f, 0.82f, 0.34f }, Rgba{ 0.36f, 0.56f, 0.95f, 0.42f } };
 	case T::MergeAdded: return { Rgba{ 0.30f, 0.60f, 0.35f, 0.24f }, Rgba{ 0.30f, 0.60f, 0.35f, 0.34f }, Rgba{ 0.36f, 0.72f, 0.42f, 0.42f } };
 	case T::MergeDeleted: return { Rgba{ 0.55f, 0.57f, 0.62f, 0.18f }, Rgba{ 0.55f, 0.57f, 0.62f, 0.26f }, {} };
+	case T::File: return g_dark ? TintLook{ { 1, 1, 1, 0.075f }, { 1, 1, 1, 0.075f }, {} } : TintLook{ { 0, 0, 0, 0.06f }, { 0, 0, 0, 0.06f }, {} };
+	case T::Note: return { Rgba{ 0.98f, 0.75f, 0.14f, 0.13f }, Rgba{ 0.98f, 0.75f, 0.14f, 0.22f }, {} };
 	case T::None:
 	case T::Muted: break;
 	}
@@ -220,7 +222,7 @@ void LinePane::ensure_spans(int upto) {
 		std::vector<Span>& out = spans_[static_cast<size_t>(spans_done_)];
 		out.clear();
 		// a hunk or a file starts again: comments / strings of the lines before do not go on
-		if (row.lang == 0 || row.tint == Tint::Hunk || row.tint == Tint::Header || row.lang != state_lang_) {
+		if (row.lang == 0 || row.tint == Tint::Hunk || row.tint == Tint::Header || row.tint == Tint::File || row.tint == Tint::Note || row.lang != state_lang_) {
 			state_old_ = state_new_ = 0;
 			state_lang_ = row.lang;
 		}

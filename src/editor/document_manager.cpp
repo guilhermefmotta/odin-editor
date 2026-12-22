@@ -1,4 +1,5 @@
 #include "editor/document_manager.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "workspace/file_kind_ui.hpp"
 #include "core/modal_panel.hpp"
 #include "core/crash.hpp"
@@ -358,10 +359,13 @@ bool DocumentManager::save(Document* doc, bool ask) {
 		formatting_before_save_ = false;
 	}
 	clean_before_save(*doc);
+	// the shown workspace's own change (its baseline: the file as it is before this write)
+	app_.workspace_changes().editor_before(target);
 	if (!files::write(target, doc->text())) {
 		app_.status("Cannot write {}", files::generic(target));
 		return false;
 	}
+	app_.workspace_changes().editor_after(target);
 	if (target != doc->path()) {
 		doc->set_path(target);
 		app_.workspace().touch_recent(target);

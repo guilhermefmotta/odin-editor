@@ -77,7 +77,7 @@ private:
 		bool auto_collapsed = false; // LIVE AGENTS closed itself while empty (reopens with activity)
 		std::deque<Binding> bindings; // the callbacks' user data of its rows (rebuilt with them)
 	};
-	enum { kRow, kAction, kFile, kLink, kFooter, kFooterEntry, kInstall };
+	enum { kRow, kAction, kFile, kLink, kFooter, kFooterEntry, kInstall, kKill };
 
 	void add_panel(PanelConfig config, bool claude);
 	void watch(size_t index);

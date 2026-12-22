@@ -25,9 +25,13 @@
 		<Button Name="agent.browser.chip" Class="pill" Visibility="Collapsed" Tooltip="This session's browser: its picks, console errors and browser tools go to this session">🌐 browser</Button>
 		<!-- the session delegated to teammates or ran a flow (src/flow): its graph in the Agents Board -->
 		<Button Name="agent.flow" Class="pill" Visibility="Collapsed" Tooltip="Open flow: this session's delegations, flow steps and bots as a graph">⇶ flow</Button>
-		<Border Name="agent.state.box" Class="chip" Padding="8,2" Slot.VAlign="Center">
+		<!-- the session's state; a click: what can be done to THIS session (Stop, Force Stop, Restart,
+		     Open in Terminal, Show Pending, Diagnose…). The ✕ beside it, while it runs: kill it (its process
+		     tree), the session stays resumable -->
+		<Button Name="agent.state.box" Class="pill" Slot.VAlign="Center" Tooltip="This session: Stop, Force Stop, Restart, Open in Terminal, Show Pending, Diagnose…">
 			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
-		</Border>
+		</Button>
+		<Button Name="agent.kill" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Stop this bot (kills its session)"><Image Source="../icons/close.svg" TintText="true" Width="11" Height="11"/></Button>
 		<!-- how full the context window is (session/agent_view: update_context): a small bar and
 		     "64% · 128k/200k" (amber from 80%, red from 90%); its tooltip says the last turn's tokens; a click: the context menu (details, compact / continue fresh, Token Usage).
 		     From 80%: Compact (/compact when the engine has it) or Continue fresh (the same engine, a handoff) -->
@@ -58,13 +62,22 @@
 					<VBox Name="agent.chat"/>
 					<Border Name="agent.mentions.box" Class="overlay" Padding="4" Visibility="Collapsed"
 						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
-						<ListView Name="agent.mentions" MinHeight="150" MaxHeight="200"/>
+						<TreeView Name="agent.mentions" MinHeight="150" MaxHeight="240"/>
 					</Border>
 					<!-- "/" at the start of the message: the engine's slash commands (session/slash_picker) -->
 					<Border Name="agent.slash.box" Class="overlay" Padding="4" Visibility="Collapsed"
 						Slot.HAlign="Fill" Slot.VAlign="Bottom" Slot.Padding="14,0,14,4">
 						<ListView Name="agent.slash" MinHeight="150" MaxHeight="240"/>
 					</Border>
+					<!-- always there: the end of the transcript and follow mode back on (dimmed while it follows;
+					     highlighted with the count of new blocks when you scrolled up and more came) -->
+					<Button Name="agent.bottom" Class="pill" Slot.HAlign="Right" Slot.VAlign="Bottom" Slot.Padding="0,0,22,10"
+						Tooltip="Scroll to the bottom and follow new output">
+						<HBox Spacing="4">
+							<Image Source="../icons/down.svg" TintText="true" Width="12" Height="12" Slot.VAlign="Center"/>
+							<Label Name="agent.bottom.count" FontSize="10" Slot.VAlign="Center" Visibility="Collapsed">0</Label>
+						</HBox>
+					</Button>
 				</Overlay>
 				<!-- what the session does now (session/activity): its step, and the agents / commands it started.
 				     Hidden when nothing runs and nothing was started. -->
@@ -98,6 +111,25 @@
 					</HBox>
 				</VBox>
 			</VBox>
+			<!-- a session that says it works while its engine does nothing (session/stuck): what seems wrong, what to do -->
+			<Border Name="agent.stuck" Class="chip-amber" Padding="12,8,8,8" Visibility="Collapsed" Slot.Padding="14,8,14,0">
+				<HBox Spacing="8">
+					<Label Class="t-amber" FontSize="14" Slot.VAlign="Center">⚠</Label>
+					<Label Name="agent.stuck.text" Wrap="true" Slot.Fill="1" Slot.VAlign="Center">No activity</Label>
+					<Button Name="agent.stuck.restart" Class="pill" Slot.VAlign="Center" Tooltip="Kill the engine process and resume the same session in a new one (history kept)">Stop &amp; Resume</Button>
+					<Button Name="agent.stuck.terminal" Class="pill" Slot.VAlign="Center" Tooltip="The engine's own CLI resuming this session in a terminal">Open in Terminal</Button>
+					<Button Name="agent.stuck.diagnose" Class="pill" Slot.VAlign="Center" Tooltip="What Odin knows of this session: process, state, pending requests, the last protocol lines">Diagnose…</Button>
+					<Button Name="agent.stuck.dismiss" Style="Flat" Slot.VAlign="Center" Tooltip="Hide (it comes back if it stays stuck)"><Image Source="../icons/close.svg" TintText="true" Width="10" Height="10"/></Button>
+				</HBox>
+			</Border>
+			<!-- messages typed while it works: held by Odin (never lost), sent when the turn ends -->
+			<Border Name="agent.queue" Class="chip" Padding="10,4,6,4" Visibility="Collapsed" Slot.Padding="14,8,14,0">
+				<HBox Spacing="8">
+					<Label Name="agent.queue.label" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">Queued (1)</Label>
+					<Button Name="agent.queue.send" Class="pill" Slot.VAlign="Center" Tooltip="Stop the turn at work and send the queued messages now">Send Now (interrupt)</Button>
+					<Button Name="agent.queue.cancel" Class="pill" Slot.VAlign="Center" Tooltip="Do not send them: their text goes back into the composer">Cancel</Button>
+				</HBox>
+			</Border>
 			<!-- the composer: one rounded card (macOS), the text and its actions inside it -->
 			<Border Class="card" Padding="10,8,10,8" Slot.Padding="14,8,14,12">
 				<VBox Spacing="6">

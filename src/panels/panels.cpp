@@ -53,6 +53,14 @@ const char* state_glyph(panels::ItemState state) {
 	return "\xE2\x97\x8B";
 }
 
+// the pid of that event is still that engine: alive, and started before the event was written (an
+// ended process's pid may be another program's by now)
+bool live_engine(const panels::Item& item) {
+	if (item.pid <= 0 || !process_alive(item.pid)) return false;
+	const long long started = process_started(item.pid), at = panels::parse_utc(item.updated_at);
+	return started > 0 && at > 0 && started <= at + 1;
+}
+
 Rid make(const char* xml) { return Rwidget_create_from_xml(xml, std::char_traits<char>::length(xml)); }
 
 } // namespace
@@ -330,7 +338,7 @@ void ExternalPanels::rebuild(size_t index) {
 	if (st.items.empty()) note("Nothing here.", "muted");
 	for (const panels::Item& item : st.items) {
 		const bool open = p.expanded.count(item.id) > 0;
-		const Rid row = make(R"(<Button Style="Flat" Slot.HAlign="Fill">
+		std::string row_xml = R"(<Button Style="Flat" Slot.HAlign="Fill">
 				<HBox Spacing="6">
 					<Label Name="g" Slot.VAlign="Top"/>
 					<VBox Slot.Fill="1" Spacing="1">
@@ -341,8 +349,15 @@ void ExternalPanels::rebuild(size_t index) {
 						<Label Name="s" Class="dim" FontSize="11" Wrap="true"/>
 					</VBox>
 					<Label Name="d" Class="dim" FontSize="11" Slot.VAlign="Top"/>
+					<Button Name="x" Style="Flat" Slot.VAlign="Top" Visibility="Collapsed"><Image Source="@CLOSE@" TintText="true" Width="10" Height="10"/></Button>
 				</HBox>
-			</Button>)");
+			</Button>)";
+		if (const size_t at = row_xml.find("@CLOSE@"); at != std::string::npos) {
+			std::string path;
+			for (const char c : files::generic(app_.ui_dir() / "icons" / "close.svg")) path += c == '&' ? std::string("&amp;") : c == '"' ? std::string("&quot;") : c == '<' ? std::string("&lt;") : std::string(1, c);
+			row_xml.replace(at, 7, path);
+		}
+		const Rid row = make(row_xml.c_str());
 		if (row == R_INVALID_ID) continue;
 		const Rid glyph = Rwidget_find(row, "g");
 		set_text(glyph, state_glyph(item.state));
@@ -361,6 +376,17 @@ void ExternalPanels::rebuild(size_t index) {
 		Rwidget_set_tooltip(row, item.detail.empty() ? item.label.c_str() : (item.label + "\n" + item.detail).c_str());
 		Rwidget_add_child(p.list, row);
 		bind(row, kRow, item.id, 0);
+		// LIVE BOTS: another Odin window's session at work (waiting for you, or running) gets its X: its
+		// engine's process tree ends there (a terminal's Claude Code tells no process: it has none)
+		if (p.claude && item.pid > 0 && (item.state == panels::ItemState::Attention || item.state == panels::ItemState::Running) &&
+			live_engine(item)) {
+			{
+				const Rid x = Rwidget_find(row, "x");
+				set_visible(x, true);
+				Rwidget_set_tooltip(x, std::format("Stop {} (kills its session)", item.label).c_str());
+				bind(x, kKill, item.id, 0);
+			}
+		}
 		if (!open) continue;
 		// expanded: what is expected of me, the actions, the files, the link
 		const Rid body = make(R"(<VBox Spacing="4" Slot.Padding="24,0,6,8"/>)");
@@ -461,6 +487,15 @@ void ExternalPanels::clicked(const Binding& b) {
 		break;
 	case kLink:
 		if (item && !item->link_url.empty()) Ropen_url(item->link_url.c_str());
+		break;
+	case kKill:
+		if (item && item->pid > 0 && live_engine(*item) && kill_process_tree(item->pid)) {
+			// the row turns to "finished"; that window sees its engine end (its session stays resumable)
+			const std::string cwd = item->scope_paths.empty() ? std::string() : item->scope_paths.front();
+			panels::append_event(item->id, cwd, "Stop", "Stopped by you", item->badge);
+			app_.status(std::format("Stopped {} (process {} killed): its session is kept.", item->label, item->pid));
+		}
+		schedule_read(b.panel);
 		break;
 	case kFooter:
 		p.footer_open = !p.footer_open;

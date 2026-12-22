@@ -1,4 +1,5 @@
 #include "workspace/explorer.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "remote/host.hpp"
 #include "session/activity.hpp"
 #include "session/inline_rename.hpp"
@@ -1197,6 +1198,7 @@ void Explorer::refresh_sessions() {
 	if (session::InlineRename::shared().active()) return; // a name being edited in a row: after it
 	Rwidget_clear_children(sessions_list_);
 	session_bindings_.clear();
+	kill_bindings_.clear();
 	session_rows_.clear();
 	busy_dots_.clear();
 	const auto rows = app_.sessions().explorer_sessions();
@@ -1260,12 +1262,16 @@ void Explorer::refresh_sessions() {
 		const std::string badge = r.host.empty() ? std::string()
 			: std::format(R"(<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="9" Wrap="false">{}</Label></Border>)",
 				escape_xml("\xE2\x87\x84 " + r.host));
+		// a session at work: its ✕ kills it (its process tree; the session stays resumable)
+		const std::string kill = !r.running ? std::string()
+			: std::format(R"(<Button Name="session.kill" Style="Flat" Slot.VAlign="Center" Tooltip="{}"><Image Source="{}" TintText="true" Width="10" Height="10"/></Button>)",
+				escape_xml("Stop \xE2\x80\x9C" + clean + "\xE2\x80\x9D (kills its session)"), escape_xml(files::generic(app_.ui_dir() / "icons" / "close.svg")));
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Tooltip="click: open the session · double-click / F2: rename · right click: more"><HBox Spacing="6" Slot.Padding="2,2">
 				<Label Name="session.dot" Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
-				<VBox Slot.Fill="1" Spacing="0"><HBox Spacing="4"><Label Name="session.title" FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim" FontSize="10">{}</Label></VBox>
+				<VBox Slot.Fill="1" Spacing="0"><HBox Spacing="4"><Label Name="session.title" FontSize="12" Slot.Fill="1">{}</Label>{}</HBox><Label Class="dim" FontSize="10">{}</Label></VBox>{}
 			</HBox></Button>)",
-			dot_class, "\xE2\x97\x8F", escape_xml(title), badge, escape_xml(state));
+			dot_class, "\xE2\x97\x8F", escape_xml(title), badge, escape_xml(state), kill);
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(sessions_list_, row);
@@ -1273,6 +1279,10 @@ void Explorer::refresh_sessions() {
 		session_bindings_.push_back({ this, i, r.key });
 		Rbutton_set_clicked_callback(row, &Explorer::on_session_clicked, &session_bindings_.back());
 		Rwidget_set_event_callback(row, &Explorer::on_session_event, &session_bindings_.back());
+		if (const Rid k = r.running ? Rwidget_find(row, "session.kill") : R_INVALID_ID; k != R_INVALID_ID) {
+			kill_bindings_.push_back({ this, i, r.key });
+			Rbutton_set_clicked_callback(k, &Explorer::on_session_kill, &kill_bindings_.back());
+		}
 		session_rows_[r.key] = row;
 	}
 	// the dot of a session at work pulses (a timer only while one works: no frame when idle)
@@ -1380,6 +1390,13 @@ int Explorer::on_session_event(Rid, const REvent* event, void* user_data) {
 	return R_FALSE;
 }
 
+void Explorer::on_session_kill(Rid, void* user_data) {
+	auto* b = static_cast<RowBinding*>(user_data);
+	Explorer* self = b->self;
+	const std::string key = b->key;
+	post_ui([self, key] { self->app_.sessions().session_control(key, 11); });
+}
+
 void Explorer::on_session_clicked(Rid, void* user_data) {
 	auto* b = static_cast<RowBinding*>(user_data);
 	Explorer* self = b->self;
@@ -1466,6 +1483,7 @@ void Explorer::new_entry(bool folder) {
 	else {
 		fs::create_directories(path.parent_path(), error);
 		files::write(path, "");
+		app_.workspace_changes().editor_created(path); // the shown workspace's new file
 	}
 	ws.reindex();
 	if (!folder) app_.docs().open(path);
@@ -1549,11 +1567,13 @@ void Explorer::rename_selected() {
 	// the language servers update the references first (imports, `mod` lines), then the file moves
 	app_.lsp().will_rename(from, to, [this, from, to, old_stem](bool handled) {
 		std::error_code error;
+		app_.workspace_changes().editor_removing(from); // the shown workspace's: what was there
 		fs::rename(from, to, error);
 		if (error) {
 			app_.status("Cannot rename: {}", error.message());
 			return;
 		}
+		app_.workspace_changes().editor_renamed(from, to);
 		app_.docs().path_renamed(from, &to);
 		app_.lsp().did_rename(from, to);
 		app_.workspace().reindex();
@@ -1594,6 +1614,7 @@ void Explorer::delete_selected() {
 		return;
 	}
 	std::error_code error;
+	app_.workspace_changes().editor_removing(path); // the shown workspace's: their contents before
 	fs::remove_all(path, error);
 	if (error) {
 		app_.status("Cannot delete: {}", error.message());
@@ -1626,6 +1647,7 @@ void Explorer::open_context_menu(float x, float y) {
 		Rmenu_add_separator(menu_);
 		add("Add Folder to Workspace...", "workspace.add_folder");
 		add("Remove Folder from Workspace...", "workspace.remove_folder");
+		add("Review Workspace Changes...", "workspace.review");
 		Rmenu_add_separator(menu_);
 		add("Send to AI Session", "explorer.send_to_claude");
 		add("New AI Session Here", "explorer.claude_here");

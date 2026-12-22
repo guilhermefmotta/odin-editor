@@ -8,6 +8,7 @@
 #include "core/raven.hpp"
 
 #include <cstdio>
+#include <ctime>
 #include <map>
 #include <format>
 #include <utility>
@@ -45,6 +46,15 @@ void AgentSession::set_models_observer(ModelsObserver observer) { models_observe
 
 void AgentSession::set_approver(Approver a) { approver() = std::move(a); }
 
+namespace {
+AgentSession::EventObserver& event_observer() {
+	static AgentSession::EventObserver observer;
+	return observer;
+}
+} // namespace
+
+void AgentSession::set_event_observer(EventObserver observer) { event_observer() = std::move(observer); }
+
 AgentSession::AgentSession(std::string key, fs::path cwd, std::string engine)
 	: key_(std::move(key)), engine_id_(engine::Registry::get().engine(engine).id()), cwd_(std::move(cwd)) {}
 
@@ -78,6 +88,12 @@ engine::StartParams AgentSession::params() const {
 	p.mcp_config = mcp_config_;
 	p.disallowed_tools = disallowed_tools_;
 	p.add_dirs = add_dirs_;
+	// the files attached to its messages that were copied from outside its folders (session/attachments)
+	if (!files::is_remote(cwd_)) {
+		std::error_code ec;
+		const fs::path attached = session_attachments_dir(key_);
+		if (fs::is_directory(attached, ec)) p.add_dirs.push_back(files::generic(attached));
+	}
 	return p;
 }
 
@@ -87,6 +103,9 @@ bool AgentSession::start() {
 	std::weak_ptr<bool> alive = alive_;
 	backend_->on_events = [this, alive](std::vector<engine::Event> events) {
 		if (const auto a = alive.lock(); a && *a) on_events(std::move(events));
+	};
+	backend_->on_wire = [this, alive](char direction, std::string_view line) {
+		if (const auto a = alive.lock(); a && *a) note_wire(direction, line);
 	};
 	system_counted_ = false; // Claude Code gets the system prompt again with this process
 	// a new session of the engine (not a resume): its first message carries what goes before it, even when
@@ -187,6 +206,9 @@ static void log_task_event(std::string_view line, const Activity& activity) {
 
 void AgentSession::handle(const engine::Event& event) {
 	using Kind = engine::Event::Kind;
+	// the workspaces' change ledgers see every session's tool calls, before they are applied here
+	if (event.kind == Kind::Line || event.kind == Kind::ToolStarted || event.kind == Kind::ToolFinished)
+		if (const EventObserver& observe = event_observer()) observe(*this, event);
 	// the session's life in the crash reports' breadcrumbs: names and codes, never a prompt, an
 	// answer or a tool's input
 	switch (event.kind) {
@@ -199,6 +221,7 @@ void AgentSession::handle(const engine::Event& event) {
 	default: break;
 	}
 	if (event.kind == Kind::Ready) {
+		restart_handoff_.clear(); // resumed (an engine that could not said so before this): it has the conversation
 		models_.clear();
 		for (const auto& m : event.models) models_.push_back({ m.value, m.label, m.resolved });
 		if (models_observer() && !models_.empty()) models_observer()(engine_id_, models_);
@@ -210,7 +233,11 @@ void AgentSession::handle(const engine::Event& event) {
 	if (event.kind == Kind::ApprovalRequest) {
 		const size_t before = conversation_.size();
 		conversation_.apply(event.json);
-		if (conversation_.size() == before) return; // one already shown (the same request_id again)
+		if (conversation_.size() == before) {
+			// one already shown (the same request_id again): it waits for the user, the state says so
+			if (conversation_.pending_approvals() > 0 && state_ != State::Waiting) set_state(State::Waiting);
+			return;
+		}
 		// a rule of the editor answers it: no prompt (an MCP server's elicitation: always the user)
 		if (approver()) {
 			const size_t index = conversation_.size() - 1;
@@ -278,6 +305,14 @@ void AgentSession::handle(const engine::Event& event) {
 		if (on_status) on_status();
 		return;
 	}
+	// a restart the engine could not resume (an ACP agent without session/load): it goes on afresh,
+	// the conversation so far before the next message
+	if (event.kind == Kind::Notice && event.name == "resume-fallback" && !restart_handoff_.empty()) {
+		handoff_ = std::exchange(restart_handoff_, {});
+		starts_fresh_ = true;
+		carried_sent_ = false;
+		prompt_sent_ = false;
+	}
 	if (event.kind == Kind::Notice && event.error) limits_.notice(event.text, static_cast<int64_t>(power::wall_now()), system_zone_offset());
 	if (event.kind != Kind::Line) {
 		conversation_.apply(event); // a typed event of an engine with its own wire format
@@ -317,8 +352,10 @@ void AgentSession::handle(const engine::Event& event) {
 
 bool AgentSession::send(const std::string& text) { return send(text, {}); }
 
-bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images) {
-	if (text.empty() && images.empty()) return false;
+bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images) { return send(text, images, {}); }
+
+bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
+	if (text.empty() && images.empty() && files.empty()) return false;
 	if (!running() && !start()) return false;
 	// the chat shows the images themselves above the text
 	std::vector<BlockImageRef> shown;
@@ -329,7 +366,10 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 		ref->data = image.data;
 		shown.push_back(std::move(ref));
 	}
-	conversation_.add_user(text, std::move(shown));
+	std::vector<AttachedFile> attached;
+	for (const FileAttachment& f : files)
+		attached.push_back({ f.name, f.path, f.text_path, attachment_kind(fs::path(f.path)), human_size(f.size), 0 });
+	conversation_.add_user(text, std::move(shown), std::move(attached));
 	conversation_.activity().begin_turn();
 	in_turn_ = true;
 	stopped_by_user_ = false;
@@ -364,7 +404,8 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 		system_counted_ = true;
 		injected.instructions += static_cast<int64_t>(system_prompt_.size());
 	}
-	backend_->send(first.empty() ? text : first + text, images);
+	if (files.empty() && images.empty()) backend_->send(first.empty() ? text : first + text, images);
+	else backend_->send_files(first.empty() ? text : first + text, images, files);
 	set_state(State::Working);
 	if (on_changed) on_changed();
 	return true;
@@ -488,6 +529,54 @@ void AgentSession::stop() {
 	backend_->stop();
 }
 
+bool AgentSession::process_alive() const {
+	const long long id = pid();
+	return backend_ && backend_->running() && (id <= 0 || ed::process_alive(id));
+}
+
+void AgentSession::note_wire(char direction, std::string_view line) {
+	constexpr size_t kKeep = 120, kWidth = 4000;
+	const auto t = static_cast<time_t>(power::wall_now());
+	std::tm tm{};
+#ifdef _WIN32
+	localtime_s(&tm, &t);
+#else
+	localtime_r(&t, &tm);
+#endif
+	std::string text = std::format("{:02}:{:02}:{:02} {} ", tm.tm_hour, tm.tm_min, tm.tm_sec, direction);
+	while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.remove_suffix(1);
+	if (line.size() > kWidth) text += std::string(line.substr(0, kWidth)) + std::format("\u2026 ({} bytes)", line.size());
+	else text += line;
+	wire_.push_back(std::move(text));
+	while (wire_.size() > kKeep) wire_.pop_front();
+}
+
+void AgentSession::force_stop(const std::string& why) {
+	stopped_by_user_ = true;
+	const bool was_busy = in_turn_ || state_ == State::Working || state_ == State::Waiting || state_ == State::Starting;
+	if (backend_) {
+		note_wire('-', "force stop (the process tree killed)");
+		backend_->kill();
+		backend_.reset(); // its late events are dropped with it; terminates and joins its readers
+	}
+	conversation_.settle(); // nothing of it runs any more (its prompts expire)
+	in_turn_ = false;
+	injected_open_ = false;
+	log::breadcrumb("session", std::format("{} force stopped", key_.substr(0, 8)));
+	if (!why.empty() && was_busy) conversation_.add_notice(why);
+	set_state(State::Idle); // resumable: the next message starts it again on the same session
+	if (on_changed) on_changed();
+}
+
+bool AgentSession::restart(std::string handoff) {
+	force_stop({});
+	conversation_.add_notice(std::format("Restarted by you: {} resumes the session in a new process", engine::Registry::get().short_name(engine_id_)));
+	restart_handoff_ = std::move(handoff);
+	if (!start()) return false;
+	if (on_changed) on_changed();
+	return true;
+}
+
 bool AgentSession::rename(const std::string& title) {
 	if (!running() || !backend_ || !backend_->can_rename() || title.empty()) return false;
 	backend_->rename(title);
@@ -510,7 +599,7 @@ void AgentSession::set_permission_mode(std::string mode) {
 	if (on_state) on_state();
 }
 
-void AgentSession::answer(size_t index, Block::Answer answer) {
+void AgentSession::answer(size_t index, Block::Answer answer, const std::string& message) {
 	if (index >= conversation_.size()) return;
 	Block& b = conversation_.block(index);
 	if (b.kind != Block::Kind::Approval || b.answer != Block::Answer::Pending) return;
@@ -535,11 +624,12 @@ void AgentSession::answer(size_t index, Block::Answer answer) {
 		// the search scope's denial (session/approvals): the agent is told why, so it stays inside
 		std::string why;
 		if (!allow && b.result.starts_with("outside the workspace's search scope")) why = "Denied by Odin: " + b.result + ".";
+		if (!allow && !message.empty()) why = message;
 		if (backend_) backend_->answer_permission(b.request_id, allow, answer == Block::Answer::AlwaysAllowed, b.input_json, b.suggestions_json, why);
 	}
 	conversation_.activity().permission_answered();
 	// still waiting on another one? (a background agent's answer, between turns: idle again)
-	set_state(conversation_.pending_approvals() > 0 ? State::Waiting : in_turn_ || state_ != State::Waiting ? State::Working : State::Idle);
+	set_state(conversation_.pending_approvals() > 0 ? State::Waiting : in_turn_ ? State::Working : State::Idle);
 	if (on_changed) on_changed();
 }
 
@@ -564,9 +654,9 @@ void AgentSession::answer_questions(size_t index, const std::vector<std::pair<st
 	}
 	if (backend_) backend_->answer_questions(b.request_id, b.input_json, answers);
 	conversation_.activity().permission_answered();
-	bool waiting = false;
-	for (const Block& other : conversation_.blocks()) waiting = waiting || (other.kind == Block::Kind::Approval && other.answer == Block::Answer::Pending);
-	set_state(waiting ? State::Waiting : State::Working);
+	// still waiting on another one? Else back to the turn; a question of a background agent answered
+	// between turns: idle (never "working" with no turn to end it)
+	set_state(conversation_.pending_approvals() > 0 ? State::Waiting : in_turn_ ? State::Working : State::Idle);
 	if (on_changed) on_changed();
 }
 

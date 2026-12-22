@@ -25,6 +25,7 @@ public:
 		std::string title;  // "main"
 		std::string detail; // "c_custom_editor · main checkout"
 		int index = 0;      // the owner's own index
+		bool folded = false; // closed until the user opens it ("Other changes")
 	};
 	struct File {
 		std::string group;   // Group::key

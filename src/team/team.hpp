@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <functional>
 #include <list>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -30,6 +31,7 @@ namespace fs = std::filesystem;
 struct PresenceLine {
 	std::string id, mascot, color, text;
 	int state = 0; // team::Presence::State
+	std::string session, task; // the session it works in; its side task ("" the session's main agent): its ✕ stops it
 };
 
 class EditorApp;
@@ -181,6 +183,14 @@ private:
 	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
 	std::vector<std::pair<Rid, Rid>> strip_marks_; // a row's state dot and its word ("idle", "waiting")
 	std::vector<std::string> strip_texts_; // what each row's second line says, before fitting
+	// a row's ✕ (while it works): what it stops (the session, a side task of it)
+	struct StripKill {
+		Team* self = nullptr;
+		Rid button = R_INVALID_ID;
+		std::string id, name, session, task;
+	};
+	std::deque<StripKill> strip_kills_;
+	static void on_strip_kill(Rid button, void* user_data);
 	std::map<std::string, size_t> queue_counts_;            // a teammate -> its queued tasks (agentmsg)
 	std::vector<std::pair<Rid, Rid>> strip_queues_;          // a row's queue chip and its label
 	float strip_width_ = 0.0f;

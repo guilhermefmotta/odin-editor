@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <cwchar>
 #include <mutex>
+#include <chrono>
 #include <thread>
 
 #ifdef _WIN32
@@ -21,6 +22,12 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <cstring>
+#include <string>
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/proc_info.h>
+#endif
 extern char** environ;
 #endif
 
@@ -261,8 +268,18 @@ public:
 	~Win32Process() override {
 		terminate();
 		finish(reader_);
+		finish(waiter_);
+		if (reader_thread_) CloseHandle(reader_thread_);
 		if (pipes_.in_write) CloseHandle(pipes_.in_write);
+		// what it left behind (outside its job) may hold stderr: the read is cancelled, not waited for
+		abandon_err_ = true;
+		for (int i = 0; i < 40 && err_reader_.joinable() && !err_done_; ++i) {
+			if (pipes_.err_read) CancelIoEx(pipes_.err_read, nullptr);
+			if (err_thread_ready_ && err_thread_) CancelSynchronousIo(err_thread_);
+			Sleep(25);
+		}
 		finish(err_reader_);
+		if (err_thread_) CloseHandle(err_thread_);
 		if (pipes_.out_read) CloseHandle(pipes_.out_read);
 		if (pipes_.err_read) CloseHandle(pipes_.err_read);
 		if (info_.hProcess) CloseHandle(info_.hProcess);
@@ -290,23 +307,51 @@ public:
 		running_ = true;
 		if (separate) {
 			err_reader_ = std::thread([this, on_stderr = std::move(on_stderr)] {
+				HANDLE me = nullptr;
+				DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &me, 0, FALSE, DUPLICATE_SAME_ACCESS);
+				err_thread_ = me;
+				err_thread_ready_ = true;
 				char buffer[8192];
 				DWORD read = 0;
-				while (ReadFile(pipes_.err_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) on_stderr(std::string_view(buffer, read));
+				while (!abandon_err_ && ReadFile(pipes_.err_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) on_stderr(std::string_view(buffer, read));
+				err_done_ = true;
 			});
 		}
+		// The exit is reported once its stdout ends. A program it started may hold that pipe after it ended
+		// (handles are inherited on Windows: node behind claude.cmd gives ours to the MCP servers and
+		// shells it starts): then the end of the process itself ends the reading, two seconds after it.
 		reader_ = std::thread([this, on_output = std::move(on_output), on_exit = std::move(on_exit)] {
+			HANDLE me = nullptr;
+			DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &me, 0, FALSE, DUPLICATE_SAME_ACCESS);
+			reader_thread_ = me;
+			reader_thread_ready_ = true;
 			char buffer[16384];
 			DWORD read = 0;
-			while (ReadFile(pipes_.out_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) on_output(std::string_view(buffer, read));
+			while (!abandon_ && ReadFile(pipes_.out_read, buffer, sizeof(buffer), &read, nullptr) && read > 0) on_output(std::string_view(buffer, read));
+			reader_done_ = true;
 			WaitForSingleObject(info_.hProcess, INFINITE);
 			DWORD code = 0;
 			GetExitCodeProcess(info_.hProcess, &code);
 			running_ = false;
 			if (on_exit) on_exit(static_cast<int>(code));
 		});
+		waiter_ = std::thread([this] {
+			WaitForSingleObject(info_.hProcess, INFINITE);
+			for (int i = 0; i < 40 && !reader_done_; ++i) Sleep(50);
+			if (reader_done_) return;
+			// what it left running holds the pipe: the rest of its tree ends (a job), the read is cancelled
+			abandon_ = true;
+			if (job_) TerminateJobObject(job_, 1);
+			for (int i = 0; i < 20 && !reader_done_; ++i) {
+				CancelIoEx(pipes_.out_read, nullptr);
+				if (reader_thread_ready_ && reader_thread_) CancelSynchronousIo(reader_thread_);
+				Sleep(50);
+			}
+		});
 		return true;
 	}
+	long long pid() const override { return static_cast<long long>(info_.dwProcessId); }
+	void kill() override { terminate(); }
 	bool write(std::string_view data) override {
 		std::lock_guard lock(write_mutex_);
 		DWORD written = 0;
@@ -323,7 +368,11 @@ private:
 	HANDLE job_ = nullptr;
 	Pipes pipes_;
 	PROCESS_INFORMATION info_{};
-	std::thread reader_, err_reader_;
+	std::thread reader_, err_reader_, waiter_;
+	HANDLE reader_thread_ = nullptr;
+	HANDLE err_thread_ = nullptr;
+	std::atomic<bool> err_thread_ready_{ false }, err_done_{ false }, abandon_err_{ false };
+	std::atomic<bool> reader_thread_ready_{ false }, reader_done_{ false }, abandon_{ false };
 	std::atomic<bool> running_{ false };
 	std::mutex write_mutex_;
 };
@@ -345,6 +394,62 @@ std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& arg
 	auto process = std::make_unique<Win32Process>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), {}, true)) return nullptr;
 	return process;
+}
+
+std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
+	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env,
+	std::function<void(std::string_view)> on_stderr) {
+	if (is_remote_cwd(cwd)) return remote_spawn(argv, cwd, std::move(on_output), std::move(on_exit), extra_env, std::move(on_stderr));
+	auto process = std::make_unique<Win32Process>();
+	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr), true)) return nullptr;
+	return process;
+}
+
+bool process_alive(long long pid) {
+	if (pid <= 0) return false;
+	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+	if (!h) return false;
+	DWORD code = 0;
+	const bool alive = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
+	CloseHandle(h);
+	return alive;
+}
+
+long long process_started(long long pid) {
+	if (pid <= 0) return 0;
+	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+	if (!h) return 0;
+	FILETIME created{}, ended{}, kernel{}, user{};
+	long long at = 0;
+	if (GetProcessTimes(h, &created, &ended, &kernel, &user)) {
+		ULARGE_INTEGER t;
+		t.LowPart = created.dwLowDateTime;
+		t.HighPart = created.dwHighDateTime;
+		at = static_cast<long long>(t.QuadPart / 10000000ULL) - 11644473600LL; // 1601 -> 1970
+	}
+	CloseHandle(h);
+	return at > 0 ? at : 0;
+}
+
+bool kill_process_tree(long long pid) {
+	if (!process_alive(pid)) return false;
+	wchar_t command[64];
+	swprintf(command, 64, L"taskkill /T /F /PID %lld", pid);
+	STARTUPINFOW si{};
+	si.cb = sizeof(si);
+	PROCESS_INFORMATION pi{};
+	if (CreateProcessW(nullptr, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+		WaitForSingleObject(pi.hProcess, 5000);
+		CloseHandle(pi.hThread);
+		CloseHandle(pi.hProcess);
+	}
+	if (process_alive(pid)) {
+		if (HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(pid))) {
+			TerminateProcess(h, 1);
+			CloseHandle(h);
+		}
+	}
+	return true;
 }
 
 #else // POSIX
@@ -515,7 +620,12 @@ class PosixProcess final : public Process {
 public:
 	~PosixProcess() override {
 		terminate();
+		// a program that ignores SIGTERM (or is stuck) would keep the reader, and whoever destroys
+		// this (the UI thread), waiting for ever: 2 s to end, then SIGKILL
+		for (int i = 0; i < 40 && running_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		if (running_) kill();
 		finish(reader_);
+		err_stop_ = true;
 		finish(err_reader_);
 		if (in_ >= 0) close(in_);
 	}
@@ -538,9 +648,18 @@ public:
 			return false;
 		}
 		if (separate) {
-			err_reader_ = std::thread([fd = err[0], on_stderr = std::move(on_stderr)] {
+			// polled like stdout: a program it left behind (its own session, out of the tree) may hold
+			// stderr open for ever, and the destructor joins this thread
+			err_reader_ = std::thread([this, fd = err[0], on_stderr = std::move(on_stderr)] {
 				char buffer[8192];
 				for (;;) {
+					pollfd p{ fd, POLLIN, 0 };
+					const int ready = poll(&p, 1, 250);
+					if (ready < 0 && errno != EINTR) break;
+					if (ready <= 0) {
+						if (err_stop_) break;
+						continue;
+					}
 					const ssize_t r = read(fd, buffer, sizeof(buffer));
 					if (r > 0) on_stderr(std::string_view(buffer, static_cast<size_t>(r)));
 					else if (r == 0 || errno != EINTR) break;
@@ -551,15 +670,42 @@ public:
 		signal(SIGPIPE, SIG_IGN);
 		in_ = in[1];
 		running_ = true;
+		// The exit is reported once its stdout ends. A program it started in the background may hold that
+		// pipe after it ended (a daemon that kept the descriptor): then its own end ends the reading, a
+		// moment after it (reaped here, the pipe given up).
 		reader_ = std::thread([this, fd = out[0], on_output = std::move(on_output), on_exit = std::move(on_exit)] {
 			char buffer[16384];
+			bool reaped = false;
+			int code = -1;
+			int quiet_after_exit = 0; // polls of 250 ms with nothing to read since it ended
 			for (;;) {
+				pollfd p{ fd, POLLIN, 0 };
+				const int ready = poll(&p, 1, 250);
+				if (ready < 0) {
+					if (errno == EINTR) continue;
+					break;
+				}
+				if (ready == 0) {
+					if (!reaped) {
+						int status = 0;
+						const pid_t w = waitpid(pid_, &status, WNOHANG);
+						if (w == pid_) {
+							reaped = true;
+							code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+						}
+					} else if (++quiet_after_exit >= 8) {
+						break; // ended 2 s ago, the pipe still held by what it left
+					}
+					continue;
+				}
 				const ssize_t r = read(fd, buffer, sizeof(buffer));
-				if (r > 0) on_output(std::string_view(buffer, static_cast<size_t>(r)));
-				else if (r == 0 || errno != EINTR) break;
+				if (r > 0) {
+					on_output(std::string_view(buffer, static_cast<size_t>(r)));
+					quiet_after_exit = 0;
+				} else if (r == 0 || errno != EINTR) break;
 			}
 			close(fd);
-			const int code = wait_exit(pid_);
+			if (!reaped) code = wait_exit(pid_);
 			running_ = false;
 			if (on_exit) on_exit(code);
 		});
@@ -585,11 +731,13 @@ public:
 		if (running_ && pid_ > 0) ::kill(group_ ? -pid_ : pid_, SIGKILL);
 	}
 	bool running() const override { return running_; }
+	long long pid() const override { return pid_; }
 
 private:
 	bool group_ = false;
 	pid_t pid_ = -1;
 	int in_ = -1;
+	std::atomic<bool> err_stop_{ false }; // the stderr reader ends at its next quiet poll
 	std::thread reader_, err_reader_;
 	std::atomic<bool> running_{ false };
 	std::mutex write_mutex_;
@@ -604,6 +752,62 @@ std::unique_ptr<Process> Process::spawn(const std::vector<std::string>& argv, co
 	auto process = std::make_unique<PosixProcess>();
 	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr))) return nullptr;
 	return process;
+}
+
+std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,
+	std::function<void(std::string_view)> on_output, std::function<void(int)> on_exit, const std::vector<std::string>& extra_env,
+	std::function<void(std::string_view)> on_stderr) {
+	if (is_remote_cwd(cwd)) return remote_spawn(argv, cwd, std::move(on_output), std::move(on_exit), extra_env, std::move(on_stderr));
+	auto process = std::make_unique<PosixProcess>();
+	if (argv.empty() || !process->launch(argv, cwd, extra_env, std::move(on_output), std::move(on_exit), std::move(on_stderr), true)) return nullptr;
+	return process;
+}
+
+bool process_alive(long long pid) { return pid > 0 && (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM); }
+
+long long process_started(long long pid) {
+	if (pid <= 0) return 0;
+#if defined(__APPLE__)
+	proc_bsdinfo info{};
+	if (proc_pidinfo(static_cast<int>(pid), PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != static_cast<int>(sizeof(info))) return 0;
+	return static_cast<long long>(info.pbi_start_tvsec);
+#elif defined(__linux__)
+	// /proc/<pid>/stat field 22: clock ticks after boot; /proc/stat btime: the boot
+	std::FILE* f = std::fopen(("/proc/" + std::to_string(pid) + "/stat").c_str(), "r");
+	if (!f) return 0;
+	char buffer[1024];
+	const size_t n = std::fread(buffer, 1, sizeof(buffer) - 1, f);
+	std::fclose(f);
+	buffer[n] = 0;
+	const char* p = std::strrchr(buffer, ')');
+	if (!p) return 0;
+	unsigned long long ticks = 0;
+	int field = 2;
+	for (const char* c = p + 1; *c && field < 22; ++c)
+		if (*c == ' ' && ++field == 22) ticks = std::strtoull(c + 1, nullptr, 10);
+	long long boot = 0;
+	if (std::FILE* s = std::fopen("/proc/stat", "r")) {
+		char line[256];
+		while (std::fgets(line, sizeof(line), s))
+			if (std::strncmp(line, "btime ", 6) == 0) boot = std::atoll(line + 6);
+		std::fclose(s);
+	}
+	const long hz = sysconf(_SC_CLK_TCK);
+	return boot > 0 && hz > 0 ? boot + static_cast<long long>(ticks / static_cast<unsigned long long>(hz)) : 0;
+#else
+	return 0;
+#endif
+}
+
+bool kill_process_tree(long long pid) {
+	if (!process_alive(pid)) return false;
+	const pid_t p = static_cast<pid_t>(pid);
+	const bool leads = getpgid(p) == p; // spawn_tree: the engine leads its own group
+	auto signal_all = [&](int sig) { leads ? ::kill(-p, sig) : ::kill(p, sig); };
+	signal_all(SIGTERM);
+	for (int i = 0; i < 20 && process_alive(pid); ++i) usleep(50 * 1000);
+	signal_all(SIGKILL);
+	return true;
 }
 
 std::unique_ptr<Process> Process::spawn_tree(const std::vector<std::string>& argv, const fs::path& cwd,

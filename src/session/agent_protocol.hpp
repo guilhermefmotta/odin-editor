@@ -69,6 +69,7 @@ struct Block {
 	size_t result_chars = 0; // the whole output's size (what it put into the context)
 	int64_t context_used = 0; // a Result: the context window when the turn ended (0 not known; session/context_edit)
 	std::vector<BlockImageRef> images; // a user message's images, shown above its text
+	std::vector<AttachedFile> files;   // a user message's attached files (session/attachments), chips with its pictures
 	State state = State::Running;
 	bool collapsed = true;
 	// approvals (can_use_tool)
@@ -209,7 +210,8 @@ public:
 	Block& block(size_t index) { return blocks_[index]; }
 	size_t size() const { return blocks_.size(); }
 	// the user's own message, shown at once (the stream does not echo it)
-	void add_user(std::string text, std::vector<BlockImageRef> images = {});
+	// a trailer of attachments at the end of `text` (a transcript's, session/attachments) becomes `files`
+	void add_user(std::string text, std::vector<BlockImageRef> images = {}, std::vector<AttachedFile> files = {});
 	void add_notice(std::string text, bool error = false);
 	void clear();
 

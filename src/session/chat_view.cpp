@@ -17,6 +17,7 @@
 #include "core/layout_check.hpp"
 #include "core/profile.hpp"
 #include "core/raven.hpp"
+#include "workspace/file_kind.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -1050,7 +1051,9 @@ void ChatView::layout_block(size_t index, float width) {
 	case Block::Kind::User: {
 		const float max_w = std::min(inner * 0.75f, 720.0f);
 		header("You", Style::Strong, true);
-		l.thumbs_h = b.images.empty() ? 0.0f : kThumbH + 8.0f;
+		// the pictures and the files attached (session/attachments), one row above the bubble
+		const bool any_file = std::any_of(b.files.begin(), b.files.end(), [](const AttachedFile& f) { return f.image == 0; });
+		l.thumbs_h = b.images.empty() && !any_file ? 0.0f : kThumbH + 8.0f;
 		y += l.thumbs_h;
 		if (b.text.empty()) {
 			l.bubble_y = y;
@@ -1251,6 +1254,29 @@ void ChatView::layout_block(size_t index, float width) {
 			break;
 		}
 		const bool run = b.tool_name == "Bash";
+		if (b.tool_name == "ExitPlanMode") {
+			// plan mode's proposal: the plan itself is read in Plan Review (src/plan)
+			head_line(" proposes a plan for your approval");
+			// its first lines, a glimpse (the whole of it: Review Plan…)
+			if (const auto input = Json::parse(b.input_json)) {
+				const std::string& plan = (*input)["plan"].as_string();
+				std::string glimpse;
+				size_t at = 0, lines = 0;
+				while (at < plan.size() && lines < 6) {
+					size_t nl = plan.find('\n', at);
+					if (nl == std::string::npos) nl = plan.size();
+					if (nl > at) {
+						glimpse += (glimpse.empty() ? "" : "\n") + plan.substr(at, nl - at);
+						++lines;
+					}
+					at = nl + 1;
+				}
+				if (at < plan.size()) glimpse += "\n\xE2\x80\xA6";
+				if (!glimpse.empty()) wrap_plain(glimpse, kNoSource, ui_font_, size_of(Style::Dim), x, tw, Style::Dim, l.lines, y);
+			}
+			y += 8.0f + kButtonH + kCardPad;
+			break;
+		}
 		head_line(run ? " wants to run" : " wants to use ");
 		if (!run) l.lines.back().runs.push_back({ b.tool_name.empty() ? std::string("a tool") : b.tool_name, Style::Strong,
 			x + advance(ui_font_, font_size_, name) + advance(ui_font_, font_size_, " wants to use ") });
@@ -1571,7 +1597,9 @@ void ChatView::clamp_scroll() { scroll_ = std::clamp(scroll_, 0.0f, max_scroll()
 // ---------------------------------------------------------------------------
 
 void ChatView::on_paint(Rid, RPainter* painter, float width, float height, void* user_data) {
-	static_cast<ChatView*>(user_data)->paint(painter, width, height);
+	auto* self = static_cast<ChatView*>(user_data);
+	self->paint(painter, width, height);
+	self->report_follow();
 }
 
 void ChatView::paint(RPainter* painter, float width, float height) {
@@ -1859,6 +1887,33 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				hits_.push_back({ x, thumbs_top, tw, kThumbH, i, Action::OpenImage, static_cast<int>(k) });
 				right = x - 8.0f;
 			}
+			// the files attached: a card each (its kind's word, "@name", kind · size); a click previews it
+			for (size_t k = b.files.size(); k-- > 0;) {
+				const AttachedFile& f = b.files[k];
+				if (f.image > 0) continue;
+				const float fs = size_of(Style::Dim);
+				const std::string label = "@" + f.name;
+				const std::string detail = f.size.empty() ? f.kind : f.kind + " \xC2\xB7 " + f.size;
+				const FileKind fk = file_kind(fs::path(f.path).filename().string());
+				const std::string word = fk.word ? fk.word : "file";
+				const float text_w = std::max(advance(ui_font_, size_of(Style::Normal), label), advance(ui_font_, fs, detail));
+				const float cw = std::min(260.0f, 12.0f + 34.0f + 10.0f + text_w + 12.0f);
+				const float x = right - cw;
+				rect(x, thumbs_top, cw, kThumbH, 10.0f, ink(0.04f));
+				outline(x, thumbs_top, cw, kThumbH, 10.0f, fade(accent, 0.30f));
+				// the kind's word on a small page
+				const uint32_t c = g_dark ? fk.dark : fk.light;
+				const Rgba kc = fk.word ? Rgba{ static_cast<float>((c >> 16) & 0xFF) / 255.0f, static_cast<float>((c >> 8) & 0xFF) / 255.0f, static_cast<float>(c & 0xFF) / 255.0f, 1.0f } : dim;
+				rect(x + 12.0f, thumbs_top + 14.0f, 34.0f, kThumbH - 28.0f, 5.0f, fade(kc, 0.14f));
+				const float ww = advance(code_font_, fs - 1.0f, word);
+				draw(code_font_, fs - 1.0f, x + 12.0f + (34.0f - ww) * 0.5f, thumbs_top + kThumbH * 0.5f - (fs - 1.0f) * 0.6f, word, kc);
+				Rdraw_push_clip_rect(painter, x, thumbs_top, cw - 8.0f, kThumbH);
+				draw(ui_font_, size_of(Style::Normal), x + 56.0f, thumbs_top + kThumbH * 0.5f - size_of(Style::Normal) - 1.0f, label, accent);
+				draw(ui_font_, fs, x + 56.0f, thumbs_top + kThumbH * 0.5f + 3.0f, detail, dim);
+				Rdraw_pop_clip_rect(painter);
+				hits_.push_back({ x, thumbs_top, cw, kThumbH, i, Action::OpenFile, static_cast<int>(k) });
+				right = x - 8.0f;
+			}
 			if (l.box_w <= 0.0f) {
 				draw_lines(l, top, i); // "You  15:27" over the pictures
 				break;
@@ -2132,8 +2187,14 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 					bool primary;
 				};
 				const bool elicit = b.request_kind == "elicitation";
-				for (const Choice& c : { Choice{ elicit ? "Accept" : "Allow once", Action::Allow, true }, Choice{ "Always allow...", Action::Always, false },
-						 Choice{ elicit ? "Decline" : "Deny", Action::Deny, false } }) {
+				// a proposed plan (ExitPlanMode): approve it, review it (src/plan), or send it back
+				const bool plan = b.tool_name == "ExitPlanMode" && on_review_plan;
+				const std::vector<Choice> choices = plan
+					? std::vector<Choice>{ Choice{ "Approve", Action::Allow, true }, Choice{ "Review Plan\xE2\x80\xA6", Action::ReviewPlan, false },
+						  Choice{ "Keep Planning", Action::Deny, false } }
+					: std::vector<Choice>{ Choice{ elicit ? "Accept" : "Allow once", Action::Allow, true }, Choice{ "Always allow...", Action::Always, false },
+						  Choice{ elicit ? "Decline" : "Deny", Action::Deny, false } };
+				for (const Choice& c : choices) {
 					if (elicit && c.action == Action::Always) continue; // nothing to keep as a rule
 					const float w = advance(ui_font_, font_size_, c.label) + 24.0f;
 					button(bx, by, w, c.label, c.primary);
@@ -2150,6 +2211,14 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				// answered by one of the editor's rules: which one
 				const std::string shown = !ask && !b.result.empty() ? std::string(b.answer == Block::Answer::Denied ? "✕ Denied" : "✓ Allowed") + " by " + b.result : std::string(said);
 				draw(ui_font_, font_size_, bx, by + 4.0f, shown.c_str(), c);
+				// a plan answered: still reviewable
+				if (b.tool_name == "ExitPlanMode" && on_review_plan) {
+					const char* label = "Review Plan\xE2\x80\xA6";
+					const float w = advance(ui_font_, font_size_, label) + 24.0f;
+					const float rx = l.box_x + l.box_w - kCardPad - w;
+					button(rx, by, w, label, false);
+					hits_.push_back({ rx, by, w, kButtonH, i, Action::ReviewPlan });
+				}
 			}
 			break;
 		}
@@ -2364,7 +2433,16 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 // ---------------------------------------------------------------------------
 
 int ChatView::on_event(Rid, const REvent* event, void* user_data) {
-	return static_cast<ChatView*>(user_data)->handle(*event) ? R_TRUE : R_FALSE;
+	auto* self = static_cast<ChatView*>(user_data);
+	const bool taken = self->handle(*event);
+	self->report_follow();
+	return taken ? R_TRUE : R_FALSE;
+}
+
+void ChatView::report_follow() {
+	if (stick_bottom_ == follow_reported_) return;
+	follow_reported_ = stick_bottom_;
+	if (on_follow) on_follow(stick_bottom_);
 }
 
 bool ChatView::handle(const REvent& event) {
@@ -2470,6 +2548,9 @@ bool ChatView::handle(const REvent& event) {
 			case Action::Always:
 				if (on_answer) on_answer(h->block, Block::Answer::AlwaysAllowed);
 				break;
+			case Action::ReviewPlan:
+				if (on_review_plan) on_review_plan(h->block);
+				break;
 			case Action::Pick: {
 				// a question's option: picked (one choice: the others unpicked); one question with
 				// one choice is answered at once
@@ -2511,6 +2592,13 @@ bool ChatView::handle(const REvent& event) {
 				break;
 			case Action::Deny:
 				if (on_answer) on_answer(h->block, Block::Answer::Denied);
+				break;
+			case Action::OpenFile:
+				if (on_open_location && h->block < conversation_->size()) {
+					const auto& list = conversation_->blocks()[h->block].files;
+					if (h->index >= 0 && static_cast<size_t>(h->index) < list.size())
+						on_open_location(fs::path(list[static_cast<size_t>(h->index)].path), 0, 0, 0, false);
+				}
 				break;
 			case Action::OpenImage:
 				if (on_open_image && h->block < conversation_->size()) {
@@ -2622,6 +2710,12 @@ bool ChatView::handle(const REvent& event) {
 						const Layout::Link& link = layouts_[h.block].links[static_cast<size_t>(h.index)];
 						// a web link: the embedded browser or the system's (src/browser/links: the setting, Mod+click the other)
 						if (link.url.starts_with("odin-details:")) toggle_details(h.block);
+						else if (link.url.starts_with("odin-image:")) { // an "@name" of the message's picture
+							const size_t k = static_cast<size_t>(std::atoi(link.url.c_str() + 11));
+							if (on_open_image && k < b.images.size()) on_open_image(b.images[k]);
+						} else if (link.url.starts_with("odin-attachment:")) { // an "@name" of a file attached to it
+							if (on_open_location) on_open_location(fs::path(link.url.substr(16)), 0, 0, 0, false);
+						}
 						else if (link.url.starts_with("odin-diff:")) {
 							if (on_open_diff) on_open_diff(link.url.substr(10));
 						} else if (!link.url.empty() && !browser::open_link(link.url, (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER)) != 0))
@@ -3083,6 +3177,32 @@ void ChatView::find_links(size_t index) {
 		const size_t close = source.find(')', at + 2);
 		if (open == std::string::npos || close == std::string::npos || source.find('\n', open) < close) continue;
 		l.links.push_back({ open + 1, at, {}, 0, 0, 0, source.substr(at + 2, close - at - 2) });
+	}
+	// a message's "@name" of what it attached (session/attachments): a link to the picture / the file
+	if (b.kind == Block::Kind::User && (!b.images.empty() || !b.files.empty())) {
+		std::vector<std::string> names;
+		std::vector<std::string> targets;
+		for (size_t k = 0; k < b.images.size(); ++k) {
+			names.push_back(token_name(b.images[k]->name));
+			targets.push_back(std::format("odin-image:{}", k));
+		}
+		for (const AttachedFile& f : b.files) {
+			if (f.image > 0) continue;
+			names.push_back(f.name);
+			targets.push_back("odin-attachment:" + f.path);
+		}
+		size_t line_start = 0;
+		while (line_start <= source.size()) {
+			size_t line_end = source.find('\n', line_start);
+			if (line_end == std::string::npos) line_end = source.size();
+			for (const auto& [from, to] : token_ranges(std::string_view(source).substr(line_start, line_end - line_start), names)) {
+				const std::string name = source.substr(line_start + static_cast<size_t>(from) + 1, static_cast<size_t>(to - from - 1));
+				const auto it = std::find(names.begin(), names.end(), name);
+				if (it != names.end())
+					l.links.push_back({ line_start + static_cast<size_t>(from), line_start + static_cast<size_t>(to), {}, 0, 0, 0, targets[static_cast<size_t>(it - names.begin())] });
+			}
+			line_start = line_end + 1;
+		}
 	}
 	std::vector<LinkCandidate> found = find_link_candidates(source);
 	if (found.empty() || link_roots_.empty()) return;

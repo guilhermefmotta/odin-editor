@@ -28,6 +28,7 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
 	${PROJECT_SOURCE_DIR}/src/session/chat_search.cpp
 	${PROJECT_SOURCE_DIR}/src/session/skill_use.cpp
+	${PROJECT_SOURCE_DIR}/src/session/stuck.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
@@ -237,6 +238,45 @@ if(MSVC)
 endif()
 set_source_files_properties(${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp PROPERTIES COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 add_test(NAME unit_acp COMMAND editor_acp_tests)
+
+# Files attached to a message: the documents' text (csv, docx / xlsx / pptx through zlib), the attachments'
+# list after the text, what Claude Code and an ACP agent get (src/session/attachments, doc_extract)
+add_executable(editor_attachments_tests
+	unit_attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/doc_extract.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_attachments_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+# zlib: the one libgit2 bundles (as the editor, src/session/doc_extract)
+target_include_directories(editor_attachments_tests SYSTEM PRIVATE ${libgit2_SOURCE_DIR}/deps/zlib)
+target_link_libraries(editor_attachments_tests PRIVATE raven::raven editor_libgit2)
+if(WIN32)
+	target_compile_definitions(editor_attachments_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_attachments_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_attachments COMMAND editor_attachments_tests)
 
 # How much a session uses, every engine: the cache split, the context window, compactions, the usage
 # log's lines (src/session/usage_log, src/engine/context_window, the ACP client's usage)
@@ -993,3 +1033,78 @@ if(MSVC)
 	target_compile_options(editor_workspaces_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_workspaces COMMAND editor_workspaces_tests)
+
+# A workspace's change ledger (workspaces sharing folders each show their own changes): baselines,
+# corrections, forgetting, which workspaces share a folder, a status split, a command's changes (src/workspace/change_ledger)
+add_executable(editor_change_ledger_tests
+	unit_change_ledger.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/change_ledger.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_change_ledger_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_change_ledger_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_change_ledger_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_change_ledger COMMAND editor_change_ledger_tests)
+
+# A workspace's review (src/workspace/review_model, the ledger's "viewed"): a hunk undone in a text,
+# the reviewed state reset by a later change, the comments' message per session, services and filters
+add_executable(editor_review_tests
+	unit_review.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/review_model.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/change_ledger.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/git/diff_model.cpp
+	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_review_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_review_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_review_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_review COMMAND editor_review_tests)
+
+# Plan Review (src/plan/plan_model): sections and anchoring, the diff and the user-edit message, the
+# planner's trail, evidence per section, plan files by path, ACP plans, the grill's answer, versions
+add_executable(editor_plan_tests
+	unit_plan.cpp
+	${PROJECT_SOURCE_DIR}/src/plan/plan_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_plan_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_plan_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_plan_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_plan COMMAND editor_plan_tests)
+
+# VS Code themes (src/core/vscode_theme): JSONC, includes, TextMate scope precedence, fallbacks, contrast;
+# the theme files (src/core/theme_xml, gen_themes.py's twin) and the .vsix reader (src/core/zip_read)
+add_executable(editor_themes_tests
+	unit_themes.cpp
+	${PROJECT_SOURCE_DIR}/src/core/vscode_theme.cpp
+	${PROJECT_SOURCE_DIR}/src/core/theme_xml.cpp
+	${PROJECT_SOURCE_DIR}/src/core/zip_read.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_themes_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_themes_tests PRIVATE SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(MSVC)
+	target_compile_options(editor_themes_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_themes COMMAND editor_themes_tests)
+# odin-theme-convert: the same converter for scripts/gen_themes.py (--import-vscode)
+add_executable(odin_theme_convert
+	theme_convert_tool.cpp
+	${PROJECT_SOURCE_DIR}/src/core/vscode_theme.cpp
+	${PROJECT_SOURCE_DIR}/src/core/theme_xml.cpp
+	${PROJECT_SOURCE_DIR}/src/core/zip_read.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(odin_theme_convert PRIVATE ${PROJECT_SOURCE_DIR}/src)
+set_target_properties(odin_theme_convert PROPERTIES OUTPUT_NAME odin-theme-convert)

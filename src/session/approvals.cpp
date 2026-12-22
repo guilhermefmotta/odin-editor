@@ -10,6 +10,7 @@
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
 #include "team/team.hpp"
+#include "workspace/scope_reach.hpp"
 
 #include <chrono>
 #include <format>
@@ -56,6 +57,14 @@ std::optional<AgentSession::AutoAnswer> decide_session_prompt(
 		const Json input = Json::parse(b.input_json).value_or(Json::object());
 		if (std::optional<std::string> why = app.sessions().scope_denial(session.key(), b.tool_name, input, session.cwd()))
 			return AgentSession::AutoAnswer{ Block::Answer::Denied, std::move(*why) };
+		// reading a file the user attached to a message (its copy in the session's attachments folder,
+		// session/attachments): what the user asked for, no card
+		if (b.tool_name == "Read" || b.tool_name == "Grep" || b.tool_name == "Glob" || b.tool_name == "LS") {
+			const std::vector<scope::ToolPath> paths = scope::tool_paths(b.tool_name, input, files::generic(session.cwd()));
+			const fs::path attached = session_attachments_dir(session.key());
+			if (!paths.empty() && std::all_of(paths.begin(), paths.end(), [&](const scope::ToolPath& p) { return in_reach(fs::path(p.path), attached, {}); }))
+				return AgentSession::AutoAnswer{ Block::Answer::Allowed, "a file you attached to the message" };
+		}
 		// Odin's own index search reads only what is in scope
 		const std::string odin = assistant::odin_tool(b.tool_name);
 		if (odin == "search" || odin == "find_files")

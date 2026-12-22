@@ -13,6 +13,7 @@
 #include "session/session_model.hpp"
 #include "session/image_preview.hpp"
 #include "session/question_dialog.hpp"
+#include "session/stuck.hpp"
 #include "hub/hub_model.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
@@ -38,6 +39,7 @@ namespace session {
 class SubagentViewer;
 class SkillSheet;
 class StatusSheet;
+class DiagnoseSheet;
 class ContextEditor;
 class ContextEdit;
 }
@@ -82,6 +84,9 @@ public:
 		bool worktree = false; // a linked worktree (git worktree add)
 		std::vector<ReviewFile> files; // relative to root (outside git: absolute, '/' separators)
 		int conflicts = 0;             // files with merge conflicts (git diff --diff-filter=U)
+		// another workspace shares this folder: the changes here that are not the session's workspace's
+		// ("Other changes", folded; workspace/workspace_changes)
+		bool other = false;
 	};
 
 	AgentView(EditorApp& app, Host host, const SessionRecord& record);
@@ -133,6 +138,9 @@ public:
 	void set_composer_text(const std::string& text);
 	// sends what the composer has, as the Send button does (an engine switch that takes over)
 	void send_composer() { send(); }
+	// a message from the editor (a review's comments): sent now, or queued while a turn is at work
+	// (the chip above the composer), without touching what the user is typing. false: not delivered
+	bool deliver(const std::string& text);
 	// Another engine takes this session over in place: the same tab, key and name, the conversation
 	// stays on screen; `handoff` (the conversation as text) goes before the next message to the new
 	// engine, unseen. false when it already runs there or the engine is unknown.
@@ -162,6 +170,9 @@ public:
 	// only the change groups of these folders (an external panel's selected item); empty: all
 	void set_scope_filter(std::vector<fs::path> scope);
 	void refresh_changes();
+	// the session's workspace's changes (or which workspaces share folders) changed: GIT CHANGES is
+	// split again ("Other changes"), no git run
+	void reisolate();
 	// Claude's AskUserQuestion: its dialog (the block, or the newest one waiting when npos)
 	void ask(size_t block = static_cast<size_t>(-1));
 	// AI CHANGES: what the session's own tools changed, from its transcript (session/ai_changes)
@@ -304,6 +315,32 @@ private:
 	std::string status_markdown() const;
 	std::unique_ptr<QuestionDialog> questions_;
 	std::vector<ImageAttachment> attachments_;
+	// files attached to the next message (session/attachments): read, copied and extracted on a worker
+	struct PendingFile {
+		FileAttachment file;
+		int id = 0;
+		bool ready = false;
+	};
+	std::vector<PendingFile> attached_files_;
+	int next_file_id_ = 0;
+	std::vector<Rid> file_buttons_, file_opens_; // their chips' × and name buttons, in the same order
+	static void on_file_removed(Rid button, void* user_data);
+	static void on_file_clicked(Rid button, void* user_data);
+	// a file to go with the next message: its "@name" token ("" when it cannot: a toast says why)
+	std::string attach_file(const fs::path& path);
+	// every attachment's token (images and files), for the @ list and the composer's pills
+	std::vector<std::string> attachment_names() const;
+	// the "@name" tokens of attachments in the composer painted as pills
+	void update_tokens();
+	// an attachment shown by its token: the picture, the document's preview
+	bool open_attachment(const std::string& name);
+	// Mod+V with paths of files as the clipboard's text (a file copied as its path): attached
+	bool paste_files();
+	void wire_attachments();  // the @ list's callbacks (attachments, recent ones, Browse…)
+	std::string pasted_image_name() const; // "pasted-image-N.png", N the first one free in the message
+	void composer_cleared(); // the message went: the @ list closed, no pills left
+	void add_file_chips();    // the files' chips (show_attachments, after the images')
+	bool test_attach(const std::string& what); // EDITOR_RUN sess:attach:..., mention:, pick:, attachments
 	std::vector<Rid> attachment_buttons_; // their × buttons, in the same order
 	std::vector<BlockImageRef> attachment_refs_; // their pictures (thumbnails), in the same order
 	std::vector<Rid> attachment_thumbs_;         // the thumbnail buttons, in the same order
@@ -334,6 +371,8 @@ private:
 	};
 	std::deque<Binding> bindings_, file_bindings_;
 	std::vector<ChangeGroup> groups_;
+	std::vector<ChangeGroup> raw_groups_; // as git found them (groups_: split by the workspace's ledger)
+	std::vector<ChangeGroup> isolated(const std::vector<ChangeGroup>& raw) const;
 	std::set<std::string> collapsed_groups_; // roots ('/' paths; "" outside git)
 	// folder -> its `git rev-parse --show-toplevel` ("" none), shared with the workers
 	struct ToplevelCache;
@@ -440,8 +479,42 @@ public:
 	// the header's "⇶ flow" button: the session delegated or ran a flow (src/flow)
 	void set_flow_button(bool on);
 	bool background() const { return background_; }
-	// "" or "no activity for 12m · may be stalled" (the inbox)
-	std::string stalled() const { return stall_notice(); }
+	// "" or "no activity for 12m · may be stalled" (the inbox): the stuck banner's words first
+	std::string stalled() const { return stuck_ ? stuck_.text : stall_notice(); }
+
+	// ---- what can be done to THIS session (the header's state menu, the AI SESSIONS row's and the
+	// tab's context menus, the palette, the ✕ of the lists) ----
+	// the header's menu at (x, y) (window units); anchored under the state badge when x < 0
+	void control_menu(float x = -1.0f, float y = -1.0f);
+	// Stop: the turn interrupted (the engine's own interrupt)
+	void stop_turn();
+	// Force Stop: its process tree killed now; "Stopped by you" in the transcript, resumable
+	void force_stop();
+	// Restart: force stop, the same engine session resumed in a new process (history kept; an engine
+	// that cannot resume goes on fresh with a handoff), then the queued messages delivered
+	void restart_session();
+	// its engine's own CLI resuming it in a terminal (Engine::resume_command)
+	void open_in_terminal();
+	// the approvals / questions waiting, brought into view (the question's dialog opened); a request
+	// the engine made that no card shows: said, with what to do
+	void show_pending();
+	// the Diagnose sheet (and its text: tests, Copy)
+	void diagnose();
+	std::string diagnose_text() const;
+	// the session says it works while its engine does nothing (session/stuck)
+	const Stuck& stuck() const { return stuck_; }
+	// its name in sentences ("Stopped “Fix the parser”")
+	std::string display_name() const;
+	// messages typed while it worked, held until the turn ends
+	size_t queued() const { return queue_.size(); }
+	// a message from Odin itself (Plan Review): sent now, or queued (the chip) while a turn works; the
+	// composer is left alone. False when it could not go (the session does not start)
+	bool say(const std::string& text);
+	void send_queued_now();
+	void cancel_queued();
+	// tests (EDITOR_RUN sess:<what>): say:<text>, stuck, menu, kill, restart, pending, diagnose, queue:send|cancel,
+	// bottom, dump
+	void test_session(const std::string& what);
 	// the stall notice's buttons: interrupt and tell it to go on / stop it
 	void resume_stalled();
 	void stop_stalled();
@@ -472,6 +545,32 @@ public:
 	void close_changes();
 
 private:
+	// the stuck check (session/stuck): every 2 s while it says it works
+	Stuck stuck_;
+	Timer stuck_timer_;
+	StuckKind stuck_dismissed_ = StuckKind::None; // the banner hidden by the user for this episode
+	Rid stuck_box_ = R_INVALID_ID, stuck_text_ = R_INVALID_ID, stuck_restart_ = R_INVALID_ID;
+	void check_stuck();
+	void update_stuck_banner();
+	// the queued messages and their chip
+	struct Queued {
+		std::string text;
+		std::vector<ImageAttachment> images;
+		std::vector<FileAttachment> files;
+	};
+	std::vector<Queued> queue_;
+	bool send_after_stop_ = false; // Send Now: delivered once the interrupted turn ends
+	Timer queue_timer_;            // ... or after a restart when it does not end
+	Rid queue_box_ = R_INVALID_ID, queue_label_ = R_INVALID_ID;
+	void update_queue();
+	bool flush_queue();
+	// the header's ✕ and the transcript's scroll-to-bottom button
+	Rid kill_button_ = R_INVALID_ID, bottom_button_ = R_INVALID_ID, bottom_count_ = R_INVALID_ID;
+	size_t blocks_seen_ = 0; // the conversation's size when it stopped following
+	void update_bottom_button();
+	Rid control_menu_ = R_INVALID_ID;
+	std::vector<std::function<void()>> control_actions_;
+	std::unique_ptr<DiagnoseSheet> diagnose_sheet_;
 	int spin_ = 0;
 	// tasks asked to stop (their tool_use_id, else task id): "stopping…" until their end comes
 	// (with the time asked: after 30 s without an end the ✕ comes back, the stop did not take)

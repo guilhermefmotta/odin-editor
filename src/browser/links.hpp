@@ -24,6 +24,23 @@ bool is_web_url(std::string_view url);
 // Auto: local URLs inside, the rest outside; Mod+click the other way. Not http(s): outside.
 LinkTarget route_link(std::string_view url, LinkMode mode, bool mod_click);
 
+// Settings › Browser › "Always open in your browser": sites that open in the system's browser
+// (a login the embedded profile does not have, a bot check that never lets a headless browser
+// through). "claude.ai" covers its subdomains too.
+std::vector<std::string> default_external_sites(); // claude.ai, claude.site
+// what the user typed for a site: "https://www.Claude.ai/x" / "*.claude.ai" -> "claude.ai"; "" when not a host
+std::string normalize_site(std::string_view text);
+// the lower-case host of an http(s) URL ("" when none)
+std::string url_host(std::string_view url);
+// the URL's host is one of `sites` or under one ("x.claude.ai" under "claude.ai")
+bool matches_site(std::string_view url, const std::vector<std::string>& sites);
+// route_link, a listed site outside whatever the mode (Mod+click: inside)
+LinkTarget route_link(std::string_view url, LinkMode mode, bool mod_click, const std::vector<std::string>& external_sites);
+
+// A bot check's interstitial (Cloudflare's "Just a moment..." / "Verify you are human", its
+// challenge URLs): its title or URL says so
+bool is_challenge_page(std::string_view title, std::string_view url);
+
 // the URL a dev server's output line announces (Angular, Vite, Next, Nuxt, Spring Boot, a static
 // server), "" when the line announces none. Spring's "Tomcat started on port 8080" -> http://localhost:8080
 std::string dev_server_url(std::string_view line);

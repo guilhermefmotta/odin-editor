@@ -91,6 +91,7 @@ void AcpEngineSession::Impl::apply(acp::Out& out) {
 		}
 	}
 	for (const std::string& line : out.send) {
+		if (self->on_wire) self->on_wire('>', line);
 		if (process) process->write(line);
 	}
 	append_transcript(out.transcript);
@@ -177,7 +178,8 @@ bool AcpEngineSession::start(const StartParams& params) {
 				im.profile.name, im.profile.min_node, pick.found.empty() ? std::string(", and none was found") : std::format(" (found {})", pick.found));
 		}
 	}
-	im.process = Process::spawn(
+	// a tree (a job on Windows, a process group elsewhere): npx / node and what the agent starts end with it
+	im.process = Process::spawn_tree(
 		argv, params.cwd,
 		[inbox, schedule](std::string_view chunk) {
 			{
@@ -268,7 +270,10 @@ void AcpEngineSession::Impl::drain() {
 		errors = inbox->errors;
 	}
 	acp::Out out;
-	for (const std::string& line : lines) client.receive(line, out);
+	for (const std::string& line : lines) {
+		if (self->on_wire) self->on_wire('<', line);
+		client.receive(line, out);
+	}
 	if (exited && !exit_reported) {
 		exit_reported = true;
 		Event e;
@@ -285,11 +290,27 @@ void AcpEngineSession::stop() {
 	if (impl_->process) impl_->process->terminate();
 }
 
+void AcpEngineSession::kill() {
+	if (impl_->process) impl_->process->kill();
+}
+
+long long AcpEngineSession::pid() const { return impl_->process ? impl_->process->pid() : 0; }
+
 void AcpEngineSession::send(const std::string& text, const std::vector<session::ImageAttachment>& images) {
 	std::vector<std::pair<std::string, std::string>> encoded;
 	for (const session::ImageAttachment& image : images) encoded.emplace_back(image.media_type, session::base64(image.data));
 	acp::Out out;
 	impl_->client.prompt(text, encoded, out);
+	impl_->apply(out);
+}
+
+// files attached: the text names them (the same list Claude Code gets), the blocks carry them
+void AcpEngineSession::send_files(const std::string& text, const std::vector<session::ImageAttachment>& images,
+	const std::vector<session::FileAttachment>& files) {
+	std::vector<std::pair<std::string, std::string>> encoded;
+	for (const session::ImageAttachment& image : images) encoded.emplace_back(image.media_type, session::base64(image.data));
+	acp::Out out;
+	impl_->client.prompt(session::with_attachments(text, files, images), encoded, files, out);
 	impl_->apply(out);
 }
 

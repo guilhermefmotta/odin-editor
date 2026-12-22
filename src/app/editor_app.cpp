@@ -3,6 +3,7 @@
 #include "browser/browser.hpp"
 
 #include "core/appearance.hpp"
+#include "core/theme_library.hpp"
 #include "workspace/file_tree_view.hpp"
 #include "session/approvals.hpp"
 #include "inbox/inbox.hpp"
@@ -24,6 +25,7 @@
 #include "session/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
 #include "app/clone_sheet.hpp"
+#include "app/theme_gallery.hpp"
 #include "app/crash_sheet.hpp"
 #include "core/crash.hpp"
 #include "core/crash_upload.hpp"
@@ -35,6 +37,7 @@
 #include "core/power.hpp"
 #include "session/agent_view.hpp"
 #include "session/sessions.hpp"
+#include "plan/plan_center.hpp"
 #include "session/session_workspace.hpp"
 #include "app/shortcuts_page.hpp"
 #include "core/draggable.hpp"
@@ -64,6 +67,8 @@
 #include "terminal/terminal_panel.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspace_changes.hpp"
+#include "workspace/workspace_review.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "remote/remote_ui.hpp"
 
@@ -166,6 +171,7 @@ void EditorApp::refresh_chrome() {
 void EditorApp::quit() {
 	session_->save();
 	if (!docs_->close_all()) return;
+	quit_saved_ = true;
 	Rquit(0);
 }
 
@@ -206,13 +212,9 @@ void EditorApp::follow_system_appearance() {
 }
 
 void EditorApp::load_theme_and_fonts() {
-	// the editor's themes (Settings › Appearance lists them with Raven's own looks); Obsidian Glass first
-	bool loaded = false;
-	for (const char* file : { "cupertino_light.xml", "midnight_cupertino.xml", "obsidian_glass.xml", "dracula.xml", "gruvbox_dark.xml",
-			 "handmade_hero.xml" }) {
-		const fs::path path = ui_dir_ / "themes" / file;
-		if (assets::exists(path) && Rtheme_load(files::generic(path).c_str())) loaded = true;
-	}
+	// the editor's themes: the macOS-style originals, the bundled VS Code ones, the user's (<config>/themes;
+	// Settings › Appearance lists them by title, with Raven's own looks)
+	const bool loaded = themes::load_all(ui_dir_);
 	// the interface in the system's own font (San Francisco, Segoe UI Variable), as macOS apps are
 	ui_font_ = appearance::system_ui_font();
 	// no system font found (a Linux without Adwaita / Cantarell / Ubuntu / DejaVu): Inter, bundled (SIL OFL, ui/fonts/Inter-OFL.txt)
@@ -290,6 +292,7 @@ int EditorApp::on_close(Rid, void* user_data) {
 	auto* self = static_cast<EditorApp*>(user_data);
 	self->session_->save();
 	if (!self->docs_->close_all()) return R_FALSE;
+	self->quit_saved_ = true;
 	Rquit(0);
 	return R_TRUE;
 }
@@ -405,6 +408,11 @@ int EditorApp::run_automated(int frames) {
 				wait_flows_ = true;
 			}
 			else if (command.starts_with("shot:")) save_capture(std::string(command.substr(5))); // a capture now (several in one run)
+			else if (command.starts_with("themes:")) theme_gallery_->test(std::string(command.substr(7))); // themes:search:<q>, select:<n>, install:<ns.name>[/<label>], import:<path>, system, dump
+			else if (command.starts_with("theme:")) { // theme:<name or title>, used and remembered (screenshots)
+				const themes::Info* t = themes::find(command.substr(6));
+				theme_gallery_->use(t ? t->name : std::string(command.substr(6)));
+			}
 			else if (command.starts_with("settings:")) layout_->open_settings(std::atoi(std::string(command.substr(9)).c_str())); // a page of Settings (screenshots)
 			else if (command.starts_with("remote:")) remote_->test(std::string(command.substr(7))); // remote:connect:host, remote:open:ssh://host/path...
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
@@ -452,6 +460,10 @@ int EditorApp::run_automated(int frames) {
 					std::fprintf(stderr, "osdrop %.0f,%.0f drag=%d drop=%d\n", x, y, over, taken);
 				}
 			}
+			else if (command.starts_with("sess:")) { // the session in front: say:<text>, menu, kill, restart, stop, pending, diagnose, queue:send|cancel, bottom, top, dump
+				if (session::AgentView* v = sessions_->focus_view()) v->test_session(std::string(command.substr(5)));
+				else std::fprintf(stderr, "sess: no session in front\n");
+			}
 			else if (command == "stall:resume" || command == "stall:stop") { // the stall notice's buttons (tests)
 				if (session::AgentView* v = sessions_->focus_view()) command == "stall:stop" ? v->stop_stalled() : v->resume_stalled();
 			}
@@ -469,6 +481,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command == "ctx-edit") { // the session in front: its Edit Context modal (tests, screenshots)
 				if (session::AgentView* v = sessions_->focus_view()) v->edit_context();
 			}
+			else if (command.starts_with("plan:")) plans_->test(std::string(command.substr(5))); // Plan Review: open, grill, ask:<text>, edit:<text>, save, close, approve, dump... (src/plan)
 			else if (command.starts_with("ctx-edit:")) { // ctx-edit:drop:<n> / note:<text> / rewind:<n> / apply / dump... (session/context_editor)
 				if (session::AgentView* v = sessions_->focus_view()) v->test_context_edit(std::string(command.substr(9)));
 			}
@@ -525,6 +538,8 @@ int EditorApp::run_automated(int frames) {
 				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : t == "team" ? Hub::Tab::Team : Hub::Tab::Connectors);
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
+			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
+			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
 			else if (command.starts_with("scope:")) { // the search scope (tests): scope:only:a+b, scope:exclude:a+b, scope:reset, scope:dump, scope:deny:<tool>:<path>
 				const std::string arg(command.substr(6));
@@ -750,6 +765,7 @@ int EditorApp::run(int argc, char** argv) {
 	workspace_ = std::make_unique<Workspace>(*this);
 	team_ = std::make_unique<Team>(*this); // before the explorer: its TEAM section
 	explorer_ = std::make_unique<Explorer>(*this);
+	workspace_changes_ = std::make_unique<WorkspaceChanges>(*this); // the workspaces' change ledgers (before WORKSPACES: it reads them)
 	workspaces_ = std::make_unique<WorkspacesPanel>(*this); // WORKSPACES: after the explorer (its section) and the sessions (their counts)
 	outline_ = std::make_unique<Outline>(*this);
 	find_ = std::make_unique<FindWidget>(*this);
@@ -796,9 +812,14 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(crash_sheet_.get());
 	clone_sheet_ = std::make_unique<CloneSheet>(*this); // Clone a Repository… (a workspace from a git URL)
 	modules_.push_back(clone_sheet_.get());
+	theme_gallery_ = std::make_unique<ThemeGallery>(*this); // Browse VS Code Themes… / Import Theme File… (Open VSX)
+	modules_.push_back(theme_gallery_.get());
 	assistant_ = std::make_unique<Assistant>(*this); // the Odin Assistant (the sparkle beside Settings)
 	modules_.push_back(assistant_.get());
+	modules_.push_back(workspace_changes_.get());
 	modules_.push_back(workspaces_.get());
+	plans_ = std::make_unique<plan::PlanCenter>(*this); // Plan Review (src/plan): after the sessions
+	modules_.push_back(plans_.get());
 	register_commands();
 	// every command run, in the crash reports' breadcrumbs (its id only)
 	CommandRegistry::set_observer([](std::string_view id) { log::breadcrumb("command", id); });
@@ -855,8 +876,12 @@ int EditorApp::run(int argc, char** argv) {
 		// sleeps until something happens: no frame is drawn for nothing
 		while (Rwait_frame(-1.0)) {
 		}
-		session_->save();
 	}
+	// the window closed without Exit (the system ended the loop): the session as it is. Exit / the
+	// close button saved it already, before their close_all: saved again now, every workspace's
+	// tabs would be written empty (they were lost on the next launch)
+	// (EDITOR_FINAL_SAVE=1: an automated run ends as a real one does, for the tests of this)
+	if (!std::exchange(quit_saved_, false) && (!std::getenv("EDITOR_FRAMES") || std::getenv("EDITOR_FINAL_SAVE"))) session_->save();
 
 	crash::stop_watch_ui();
 	hang_beat_.cancel();

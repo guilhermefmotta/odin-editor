@@ -183,7 +183,10 @@ const char* backend() {
 // deliberate crashes are not the users')
 static bool upload_blocked() {
 	const char* v = std::getenv("ODIN_NO_CRASH_UPLOAD");
-	return v && *v && std::string_view(v) != "0";
+	if (v && *v && std::string_view(v) != "0") return true;
+	// an automated run (tests, screenshots: EDITOR_RUN / EDITOR_FRAMES) never sends: its hangs and
+	// crashes are the test's, not a user's
+	return std::getenv("EDITOR_RUN") || std::getenv("EDITOR_FRAMES");
 }
 
 bool start(const char* kind) {
