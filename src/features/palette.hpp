@@ -1,5 +1,6 @@
 // The floating quick open / command palette (layouts: editor_workspace_ctrl_p_quick_open_overlay,
 // editor_workspace_command_palette). Prefixes: "" files (fuzzy, recent first), ">" commands,
+// (matching and ranking: core/fuzzy, fzf's algorithm and search syntax)
 // ":" line number, "@" symbols of the file.
 //
 // File matching runs on a worker thread over a snapshot of the workspace index; a
@@ -32,11 +33,6 @@ public:
 	void open(std::string_view prefix);
 	void close();
 	bool is_open() const;
-
-	// fzf-like score of `query` against `candidate` (both compared case-insensitively);
-	// -1 when the characters do not all appear in order. `positions` receives the
-	// matched byte offsets when given.
-	static int fuzzy_score(std::string_view query, std::string_view candidate, std::vector<int>* positions = nullptr);
 
 private:
 	enum class Mode { Files, Commands, Line, Symbols };

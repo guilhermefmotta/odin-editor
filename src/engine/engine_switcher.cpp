@@ -44,7 +44,7 @@ bool engine_switch::set_default(EditorApp& app, const std::string& id) {
 	files::write(path, toml_edit::set(std::move(text), "ai", "engine", toml_edit::quote(id)));
 	registry.set_default(id);
 	app.sessions().engine_changed();
-	app.status("Odin runs on {}: every session goes on there.", registry.engine(id).name());
+	app.status("New sessions start on {}: the open ones stay on their engine (Continue in Another Engine moves one).", registry.engine(id).name());
 	return true;
 }
 
@@ -53,7 +53,7 @@ EngineSwitcher::EngineSwitcher(EditorApp& app) : Module(app) {}
 EngineSwitcher::~EngineSwitcher() { *alive_ = false; }
 
 void EngineSwitcher::init() {
-	app_.commands().add("ai.engine", "AI: Switch Engine... (every session goes on there)", "Mod+Alt+E", [this] { open(); });
+	app_.commands().add("ai.engine", "AI: Default Engine... (the one new sessions start on)", "Mod+Alt+E", [this] { open(); });
 }
 
 bool EngineSwitcher::build() {
@@ -94,12 +94,12 @@ void EngineSwitcher::open() {
 
 void EngineSwitcher::render() {
 	if (list_ == R_INVALID_ID) return;
-	// every open session runs on the engine in use: how many there are, said under the intro
+	// the engine chosen here is the one NEW sessions start on: the open ones keep theirs
 	const size_t open = app_.sessions().open_session_count();
 	set_visible(note_, open > 0);
 	if (open > 0)
-		set_text(note_, std::format("{} open session{} move{} along, each in its own tab with its whole conversation (a busy one once its turn ends).",
-			open, open == 1 ? "" : "s", open == 1 ? "s" : ""));
+		set_text(note_, std::format("New sessions start on the engine in use. The {} open session{} keep{} {} engine: its engine pill âº Continue inâ¦ moves one.",
+			open, open == 1 ? "" : "s", open == 1 ? "s" : "", open == 1 ? "its" : "their"));
 	hits_.clear();
 	shown_.clear();
 	Rwidget_clear_children(list_);
@@ -127,7 +127,7 @@ void EngineSwitcher::render() {
 		xml += "<Button Name=\"setup\" Style=\"Flat\" Tooltip=\"Its MCP servers, agents, skills and permissions (the Engines window)\">Setup\xE2\x80\xA6</Button>";
 		if (!item.is_default)
 			xml += std::string("<Button Name=\"use\" Class=\"pill\"") + (item.missing ? " IsEnabled=\"false\"" : "") +
-				" Tooltip=\"Every session runs on it from here on: the open ones go on in place, with their whole conversation\">Use</Button>";
+				" Tooltip=\"New sessions start on it from here on (the open ones keep their engine)\">Use</Button>";
 		xml += "</HBox>";
 		xml += std::string("<Label Class=\"") + tone + "\" FontSize=\"12\" Wrap=\"true\">" + esc(item.status) + "</Label>";
 		if (!item.hint.empty())

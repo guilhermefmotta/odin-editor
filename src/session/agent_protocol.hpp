@@ -214,6 +214,11 @@ public:
 	void add_user(std::string text, std::vector<BlockImageRef> images = {}, std::vector<AttachedFile> files = {});
 	void add_notice(std::string text, bool error = false);
 	void clear();
+	// a conversation read back from the editor's own history (session/session_history): these blocks,
+	// settled, nothing else
+	void restore(std::vector<Block> blocks);
+	// one more such block at the end (turns continued outside Odin, merged in)
+	void restore_append(Block block);
 
 	const SessionInfo& info() const { return info_; }
 	// the engine behind the conversation changed (AgentSession::switch_engine): its session, model and

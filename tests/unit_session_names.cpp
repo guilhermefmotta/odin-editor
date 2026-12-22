@@ -8,6 +8,7 @@
 #include "core/files.hpp"
 
 #include <cstdio>
+#include <map>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -317,6 +318,59 @@ static void test_past_ids() {
 	ed::fs::remove(file, ec);
 }
 
+// two windows keep sessions.tsv: each one's records (and changes) survive the other's writes
+void test_records_merge(const fs::path& dir) {
+	std::vector<SessionRecord> mine(2);
+	mine[0].key = "1-1";
+	mine[0].cwd = "/dev/a";
+	mine[0].workspace = "w1";
+	mine[1].key = "1-2";
+	mine[1].cwd = "/dev/b";
+	mine[1].workspace = "w1";
+	std::map<std::string, std::string> base;
+	for (const SessionRecord& r : mine) base[r.key] = record_block(r);
+	// the other window: a record of its own, and a change to 1-2 (a title)
+	std::vector<SessionRecord> theirs = mine;
+	theirs[1].custom_title = "renamed there";
+	SessionRecord other;
+	other.key = "2-1";
+	other.cwd = "/dev/c";
+	other.workspace = "w2";
+	theirs.push_back(other);
+	const fs::path file = dir / "merge-sessions.tsv";
+	save_records(file, theirs);
+	std::string disk;
+	CHECK(files::read(file, disk));
+	// this window changed 1-1 only
+	mine[0].custom_title = "renamed here";
+	const std::string merged = merge_records_text(mine, base, disk);
+	CHECK(files::write(file, merged));
+	const std::vector<SessionRecord> back = load_records(file);
+	CHECK(back.size() == 3);
+	auto find = [&](const std::string& key) -> const SessionRecord* {
+		for (const SessionRecord& r : back)
+			if (r.key == key) return &r;
+		return nullptr;
+	};
+	CHECK(find("1-1") && find("1-1")->custom_title == "renamed here");
+	CHECK(find("1-2") && find("1-2")->custom_title == "renamed there");
+	CHECK(find("2-1") && find("2-1")->workspace == "w2");
+	// the blocks read back are the records' own lines
+	const auto blocks = record_blocks(merged);
+	CHECK(blocks.size() == 3);
+	CHECK(blocks.count("2-1") && blocks.at("2-1").find("ws\tw2\n") != std::string::npos);
+	// a first write (no file yet): this window's records
+	CHECK(merge_records_text(mine, {}, "").find("session\t1-2") != std::string::npos);
+	// a record deleted here (it was in the base): gone from the file, though the disk still has it;
+	// one only on disk (made by another window) stays
+	std::vector<SessionRecord> fewer = { mine[0] };
+	std::map<std::string, std::string> base2; // what this window wrote: its own records
+	for (const SessionRecord& r : mine) base2[r.key] = record_blocks(merged).at(r.key);
+	const auto after = record_blocks(merge_records_text(fewer, base2, merged));
+	CHECK(!after.count("1-2") && after.count("1-1") && after.count("2-1"));
+}
+
+
 int main() {
 	test_past_ids();
 	const fs::path dir = fs::temp_directory_path() / "editor_session_names_test";
@@ -336,6 +390,7 @@ int main() {
 	test_persistence(dir);
 	test_workspace_dirs(dir);
 	test_head_branch(dir);
+	test_records_merge(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

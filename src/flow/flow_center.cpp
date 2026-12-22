@@ -147,6 +147,9 @@ public:
 			how.engine = r.engine;
 			how.model = model;
 			how.origin = "flow";
+			// the workspace of the session that asked (a delegation's caller, the flow's session), not the shown one
+			how.workspace = app_.sessions().workspace_of_session(r.caller.empty() ? r.session : r.caller);
+			if (how.workspace.empty() && !r.session.empty()) how.workspace = app_.sessions().workspace_of_session(r.session);
 			key = app_.sessions().start_background(fs::path(r.cwd), r.prompt, how, {});
 		}
 		if (key.empty()) return fail("the session could not start in " + r.cwd);

@@ -191,6 +191,11 @@ private:
 	void discover_repos();
 	void apply_repo_deltas();
 	void update_badges();
+	// whether the shown workspace's ledger files exist (their A / M / D badges), checked on a worker
+	// (a slow network folder never stalls the window): path key -> exists; a path not checked yet reads as there
+	std::unordered_map<std::string, bool> ledger_exists_;
+	bool exists_running_ = false, exists_again_ = false, from_exists_ = false;
+	void check_ledger_exists(std::vector<std::string> paths);
 
 	std::unique_ptr<GitStudio> studio_;
 	std::unique_ptr<DiffView> diffs_;

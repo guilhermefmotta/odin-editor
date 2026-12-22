@@ -11,11 +11,13 @@
 #include "app/layout.hpp"
 #include "session/session_workspace.hpp"
 #include "core/files.hpp"
+#include "core/path_key.hpp"
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 
+#include <cstdio>
 #include <format>
 #include <sstream>
 
@@ -24,8 +26,14 @@ namespace ed {
 namespace {
 fs::path session_file() { return files::config_dir() / "session.txt"; }
 
+// <config>/workspaces/<FNV-1a of the key>.txt (the key: a workspace's id, else its folder); named by
+// std::hash before (another name with another compiler): that file is renamed once
 fs::path tabs_file(const fs::path& folder) {
-	return files::config_dir() / "workspaces" / std::format("{:016x}.txt", std::hash<std::string>{}(files::generic(folder)));
+	const std::string key = files::generic(folder);
+	const fs::path dir = files::config_dir() / "workspaces";
+	const fs::path file = dir / (pathkey::stable_name(key) + ".txt");
+	files::adopt_legacy(file, dir / std::format("{:016x}.txt", std::hash<std::string>{}(key)));
+	return file;
 }
 
 std::string tabs_of(EditorApp& app) {
@@ -108,6 +116,21 @@ void Session::save_tabs(const fs::path& folder) {
 	// the explorer panel: shown or folded (Mod+B)
 	text += std::format("explorer_visible={}\n", app_.layout().explorer_wanted() ? 1 : 0);
 	files::write(tabs_file(folder), text);
+}
+
+void Session::tabs_changed() {
+	if (restoring_) return;
+	tabs_timer_.start(1.0, false, [this] {
+		Workspace& ws = app_.workspace();
+		if (restoring_ || !ws.has_folder() || ws.tabs_key().empty()) return;
+		save_tabs(ws.tabs_key());
+		std::fprintf(stderr, "[test] session: tabs saved (%zu)\n", app_.docs().all().size());
+	});
+}
+
+void Session::forget_tabs(const fs::path& folder) {
+	std::error_code error;
+	fs::remove(tabs_file(folder), error);
 }
 
 bool Session::has_tabs(const fs::path& folder) const {

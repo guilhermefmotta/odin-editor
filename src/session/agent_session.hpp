@@ -47,6 +47,14 @@ public:
 	// Claude Code's session id (from init), or the one given to resume
 	std::string session_id() const;
 	void set_resume_id(std::string id) { resume_id_ = std::move(id); }
+	// The conversation as the editor keeps it, for a new engine session that has to continue this one
+	// (session/session_history: seed_handoff); "" nothing to carry. Asked only when a seed is due:
+	// seed_next_fresh(), or the engine could not resume the session (its "resume-fallback" notice).
+	void set_seed(std::function<std::string()> seed) { seed_ = std::move(seed); }
+	// the next fresh engine session gets the seed first (the engine will not resume this one: its
+	// transcript is gone, the id was another engine's)
+	void seed_next_fresh() { seed_pending_ = true; }
+	bool seed_pending() const { return seed_pending_; }
 	// NAME=value entries added to Claude's environment (the editor's MCP endpoint, this session's key)
 	void set_extra_env(std::vector<std::string> env) { extra_env_ = std::move(env); }
 	// added to the engine's system prompt (an engine without one: before the first message)
@@ -244,6 +252,8 @@ private:
 	void log_compactions();
 	UsageMeta usage_meta() const;
 	std::string handoff_; // switch_engine: before the next first message
+	std::function<std::string()> seed_; // set_seed
+	bool seed_pending_ = false;         // the next fresh send carries seed_()
 	std::string system_prompt_, mcp_config_;
 	bool starts_fresh_ = false; // the process began a new session: its first send is a fresh one
 	std::vector<std::string> disallowed_tools_;

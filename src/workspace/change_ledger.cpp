@@ -1,18 +1,22 @@
 #include "workspace/change_ledger.hpp"
 
+#include "core/path_key.hpp"
+
 #include <algorithm>
+#include <cctype>
 #include <format>
+#include <set>
 
 namespace ed::wsledger {
 
 namespace {
 
-auto lower(std::vector<Entry>& files, std::string_view path) {
-	return std::lower_bound(files.begin(), files.end(), path, [](const Entry& e, std::string_view p) { return e.path < p; });
-}
-auto lower(const std::vector<Entry>& files, std::string_view path) {
-	return std::lower_bound(files.begin(), files.end(), path, [](const Entry& e, std::string_view p) { return e.path < p; });
-}
+// entries sorted as the file system compares paths (core/path_key: "C:/Dev/a.txt" is "c:/dev/a.txt"
+// on Windows, every path on macOS): one entry per file however a tool spelled its path
+bool before(const Entry& e, std::string_view p) { return pathkey::compare_normal(e.path, p) < 0; }
+bool same(std::string_view a, std::string_view b) { return pathkey::compare_normal(a, b) == 0; }
+auto lower(std::vector<Entry>& files, std::string_view path) { return std::lower_bound(files.begin(), files.end(), path, before); }
+auto lower(const std::vector<Entry>& files, std::string_view path) { return std::lower_bound(files.begin(), files.end(), path, before); }
 
 // "a/b" with no trailing '/' (but the root's)
 std::string folder_form(std::string_view folder) {
@@ -31,20 +35,18 @@ bool overlap(const wslist::Entry& a, const wslist::Entry& b) {
 } // namespace
 
 Entry* Ledger::find(std::string_view path) {
-	const auto it = lower(files, path);
-	return it != files.end() && it->path == path ? &*it : nullptr;
+	const std::string p = wslist::normal(path);
+	const auto it = lower(files, p);
+	return it != files.end() && same(it->path, p) ? &*it : nullptr;
 }
 
-const Entry* Ledger::find(std::string_view path) const {
-	const auto it = lower(files, path);
-	return it != files.end() && it->path == path ? &*it : nullptr;
-}
+const Entry* Ledger::find(std::string_view path) const { return const_cast<Ledger*>(this)->find(path); }
 
 bool record(Ledger& ledger, const Change& c) {
 	if (c.path.empty()) return false;
 	const std::string path = wslist::normal(c.path);
 	auto it = lower(ledger.files, path);
-	if (it != ledger.files.end() && it->path == path) {
+	if (it != ledger.files.end() && same(it->path, path)) {
 		if (it->last == c.now) return false;
 		it->last = std::max(it->last, c.now);
 		// changed again after it was reviewed: to be reviewed again
@@ -80,15 +82,18 @@ bool correct(Ledger& ledger, std::string_view path, std::string_view tool, Base 
 bool forget(Ledger& ledger, std::string_view path) {
 	const std::string p = wslist::normal(path);
 	const auto it = lower(ledger.files, p);
-	if (it == ledger.files.end() || it->path != p) return false;
+	if (it == ledger.files.end() || !same(it->path, p)) return false;
 	ledger.files.erase(it);
 	return true;
 }
 
-size_t forget_under(Ledger& ledger, std::string_view folder) {
+size_t forget_under(Ledger& ledger, std::string_view folder, const std::vector<std::string>& keep) {
 	const std::string f = folder_form(folder);
+	if (f.empty()) return 0;
 	const size_t before = ledger.files.size();
-	std::erase_if(ledger.files, [&](const Entry& e) { return wslist::path_in(f, e.path); });
+	std::erase_if(ledger.files, [&](const Entry& e) {
+		return wslist::path_in(f, e.path) && std::none_of(keep.begin(), keep.end(), [&](const std::string& k) { return wslist::path_in(k, e.path); });
+	});
 	return before - ledger.files.size();
 }
 
@@ -122,13 +127,29 @@ bool restore(Ledger& ledger, Entry entry) {
 	if (entry.path.empty()) return false;
 	entry.path = wslist::normal(entry.path);
 	auto it = lower(ledger.files, entry.path);
-	if (it != ledger.files.end() && it->path == entry.path) {
+	if (it != ledger.files.end() && same(it->path, entry.path)) {
 		if (*it == entry) return false;
 		*it = std::move(entry);
 		return true;
 	}
 	ledger.files.insert(it, std::move(entry));
 	return true;
+}
+
+Ledger merge(const Ledger& base, const Ledger& mine, const Ledger& disk) {
+	Ledger out;
+	std::set<std::string, pathkey::Less> paths;
+	for (const Ledger* l : { &base, &mine, &disk })
+		for (const Entry& e : l->files) paths.insert(e.path);
+	for (const std::string& p : paths) {
+		const Entry* b = base.find(p);
+		const Entry* m = mine.find(p);
+		const Entry* d = disk.find(p);
+		const bool changed_here = (b == nullptr) != (m == nullptr) || (b && m && !(*b == *m));
+		const Entry* keep = changed_here ? m : d;
+		if (keep) out.files.push_back(*keep); // `paths` is sorted: so is the result
+	}
+	return out;
 }
 
 std::set<std::string> blobs(const Ledger& ledger) {
@@ -145,7 +166,7 @@ bool covers(const Ledger& ledger, std::string_view path) {
 	// a folder holding one: the first path after "p/"
 	const std::string prefix = p == "/" ? p : p + "/";
 	const auto it = lower(ledger.files, prefix);
-	return it != ledger.files.end() && it->path.starts_with(prefix);
+	return it != ledger.files.end() && pathkey::under_normal(p, it->path);
 }
 
 bool back_to_baseline(const Entry& entry, bool exists, std::string_view hash_now) {
@@ -234,6 +255,39 @@ std::vector<std::string> attribute(const std::vector<std::string>& moved, int64_
 	return out;
 }
 
+std::string writer_of(std::string_view path, int64_t mtime, const std::vector<Span>& spans, int64_t slack) {
+	if (path.empty()) return {};
+	const std::string p = wslist::normal(path);
+	const size_t slash = p.rfind('/');
+	const std::string name = slash == std::string::npos ? p : p.substr(slash + 1);
+	auto names_it = [&](const Span& s) {
+		if (name.empty()) return false;
+		for (size_t at = s.command.find(name); at != std::string::npos; at = s.command.find(name, at + 1)) {
+			// a word of the line ending there ("a.txt", "dir/a.txt", "'a.txt'"), not a longer name ("ba.txt", "a.txt2")
+			const char before = at == 0 ? ' ' : s.command[at - 1];
+			const size_t end = at + name.size();
+			const char after = end >= s.command.size() ? ' ' : s.command[end];
+			const auto bound = [](char c) { return !(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.'); };
+			if ((bound(before) || before == '/' || before == '\\') && bound(after)) return true;
+		}
+		return false;
+	};
+	std::vector<const Span*> candidates;
+	for (const Span& s : spans) {
+		if (mtime >= 0 && (mtime < s.start - slack || (s.end > 0 && mtime > s.end + slack))) continue;
+		if (std::none_of(s.folders.begin(), s.folders.end(), [&](const std::string& f) { return wslist::path_in(f, p); })) continue;
+		candidates.push_back(&s);
+	}
+	const auto named = [&](const Span* s) { return names_it(*s); };
+	const bool any_named = std::any_of(candidates.begin(), candidates.end(), named);
+	if (any_named) std::erase_if(candidates, [&](const Span* s) { return !named(s); });
+	if (mtime < 0 && candidates.size() > 1 && !any_named) return {}; // gone, any time: not known
+	const Span* best = nullptr;
+	for (const Span* s : candidates)
+		if (!best || s->start > best->start || (s->start == best->start && s->workspace < best->workspace)) best = s;
+	return best ? best->workspace : std::string();
+}
+
 // ---- shown ----
 
 std::string_view origin_name(Origin origin) {
@@ -298,7 +352,7 @@ std::optional<Ledger> parse(std::string_view text) {
 		e.viewed = f["viewed"].as_string();
 		e.viewed_at = e.viewed.empty() ? 0 : static_cast<int64_t>(f["viewed_at"].as_number());
 		const auto it = lower(ledger.files, e.path);
-		if (it != ledger.files.end() && it->path == e.path) continue;
+		if (it != ledger.files.end() && same(it->path, e.path)) continue;
 		ledger.files.insert(it, std::move(e));
 	}
 	return ledger;

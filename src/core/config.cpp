@@ -180,6 +180,9 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "ping_pong") agents_ping_pong = std::clamp(std::atoi(value.c_str()), 2, 1000);
 		} else if (section == "routines") {
 			if (key == "background") routines_background = as_bool(value);
+		} else if (section == "search") {
+			if (key == "ripgrep") search_ripgrep = as_bool(value);
+			else if (key == "respect_gitignore") search_respect_gitignore = as_bool(value);
 		} else if (section == "performance") {
 			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
 			else if (key == "max_index_entries") max_index_entries = std::max(1000, std::atoi(value.c_str()));

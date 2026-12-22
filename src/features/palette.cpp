@@ -4,6 +4,7 @@
 #include "app/editor_app.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
+#include "core/fuzzy.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
 #include "features/outline.hpp"
@@ -20,10 +21,6 @@
 namespace ed {
 
 namespace {
-
-char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
-
-bool is_separator(char c) { return c == '/' || c == '\\' || c == '_' || c == '-' || c == '.' || c == ' ' || c == ':'; }
 
 // one result row; the names are looked up inside each row
 constexpr const char* kRowXml = R"(
@@ -64,10 +61,12 @@ std::string highlighted(const std::string& name, const std::vector<int>& matched
 	size_t i = 0;
 	while (i < name.size()) {
 		if (m < matched.size() && static_cast<size_t>(matched[m]) == i) {
+			// a matched character: all of its UTF-8 bytes (core/fuzzy gives the offset of its first one)
 			size_t end = i;
 			while (m < matched.size() && static_cast<size_t>(matched[m]) == end) {
 				++m;
 				++end;
+				while (end < name.size() && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) ++end;
 			}
 			// a bold run never starts or ends with a space ("** Resume**" would be literal stars)
 			size_t a = i, b = end;
@@ -127,76 +126,6 @@ const char* symbol_letter(SymbolKind kind) {
 }
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-//  Matching
-// ---------------------------------------------------------------------------
-
-int Palette::fuzzy_score(std::string_view query, std::string_view candidate, std::vector<int>* positions) {
-	if (query.empty()) return 0;
-	if (positions) positions->clear();
-	// quick reject: every query character must appear in order
-	{
-		size_t qi = 0;
-		for (size_t i = 0; i < candidate.size() && qi < query.size(); ++i) {
-			if (lower(candidate[i]) == lower(query[qi])) ++qi;
-		}
-		if (qi < query.size()) return -1;
-	}
-	// greedy, preferring word starts: for each query character, take the first
-	// word-start occurrence before the next plain one when it is close
-	int score = 0;
-	int previous = -2;
-	int first = -1;
-	size_t qi = 0;
-	for (size_t i = 0; i < candidate.size() && qi < query.size(); ++i) {
-		const char c = candidate[i];
-		if (lower(c) != lower(query[qi])) continue;
-		const bool word_start = i == 0 || is_separator(candidate[i - 1]) ||
-			(std::islower(static_cast<unsigned char>(candidate[i - 1])) && std::isupper(static_cast<unsigned char>(c)));
-		const bool consecutive = static_cast<int>(i) == previous + 1;
-		if (!word_start && !consecutive) {
-			// a word start for the same character a little further gives a better match
-			size_t look = i + 1;
-			bool better = false;
-			for (; look < candidate.size() && look < i + 24; ++look) {
-				if (lower(candidate[look]) == lower(query[qi]) && is_separator(candidate[look - 1])) {
-					better = true;
-					break;
-				}
-			}
-			if (better) continue;
-		}
-		int s = 16;
-		if (consecutive) s += 24;
-		if (word_start) s += 28;
-		if (c == query[qi]) s += 2; // same case
-		if (previous >= 0 && !consecutive) s -= std::min(12, static_cast<int>(i) - previous - 1);
-		score += s;
-		if (first < 0) first = static_cast<int>(i);
-		if (positions) positions->push_back(static_cast<int>(i));
-		previous = static_cast<int>(i);
-		++qi;
-	}
-	if (qi < query.size()) {
-		// the word-start preference skipped too far; fall back to plain greedy
-		score = 0;
-		previous = -2;
-		qi = 0;
-		if (positions) positions->clear();
-		for (size_t i = 0; i < candidate.size() && qi < query.size(); ++i) {
-			if (lower(candidate[i]) != lower(query[qi])) continue;
-			score += static_cast<int>(i) == previous + 1 ? 40 : 16;
-			if (positions) positions->push_back(static_cast<int>(i));
-			previous = static_cast<int>(i);
-			++qi;
-		}
-	}
-	// shorter candidates and early matches win ties
-	score -= static_cast<int>(candidate.size()) / 8;
-	if (first > 0) score -= std::min(first, 15);
-	return score;
-}
 
 struct Palette::FileSnapshot {
 	// relative, '/'; shared between keystrokes (copied only when the index changes)
@@ -385,10 +314,8 @@ void Palette::update_files(const std::string& raw_query) {
 		}
 		snapshot_ = std::move(snap);
 	}
-	std::string query;
-	for (char c : raw_query) {
-		if (c != ' ') query += c; // spaces are ignored, as in fzf's default
-	}
+	// fzf's extended search (core/fuzzy): space-separated terms all match, 'exact ^prefix suffix$ !not
+	const std::string query = raw_query;
 	std::string active;
 	if (const Document* doc = app_.docs().current(); doc && !doc->untitled()) active = ws.relative(doc->path());
 
@@ -399,44 +326,35 @@ void Palette::update_files(const std::string& raw_query) {
 		const std::vector<std::string>& paths = *snap->paths;
 		// a newer keystroke makes this search useless: it stops (checked every few thousand paths)
 		auto stale = [&] { return latest->load(std::memory_order_relaxed) != generation; };
-		struct Hit {
-			int score;
-			int index;
-		};
-		std::vector<Hit> hits;
-		size_t total = 0;
-		if (query.empty()) {
+		// fzf's path scheme: a word start after '/' counts the most, ties go to the match nearer the
+		// file name, then to the shorter path
+		const fuzzy::Pattern pattern(query, fuzzy::Scheme::Path);
+		std::vector<fuzzy::Hit> hits;
+		if (pattern.empty()) {
 			// recents first, then the index order
-			for (int i = 0; i < static_cast<int>(paths.size()); ++i) {
-				const auto it = snap->recent.find(paths[static_cast<size_t>(i)]);
-				hits.push_back({ it == snap->recent.end() ? -1000000 - i : 1000 - it->second, i });
+			hits.reserve(paths.size());
+			for (uint32_t i = 0; i < paths.size(); ++i) {
+				const auto it = snap->recent.find(paths[i]);
+				hits.push_back({ it == snap->recent.end() ? 0 : 1000 - it->second, 0, 0, i });
 			}
-			total = paths.size();
 		} else {
 			hits.reserve(1024);
-			for (int i = 0; i < static_cast<int>(paths.size()); ++i) {
+			for (uint32_t i = 0; i < paths.size(); ++i) {
 				if ((i & 4095) == 0 && stale()) return;
-				const std::string& path = paths[static_cast<size_t>(i)];
-				int score = fuzzy_score(query, path);
-				if (score < 0) continue;
-				// a match inside the file name is worth more than one spread over folders
-				const size_t slash = path.rfind('/');
-				const std::string_view base = slash == std::string::npos ? std::string_view(path) : std::string_view(path).substr(slash + 1);
-				if (const int b = fuzzy_score(query, base); b >= 0) score = std::max(score, b + 60);
-				if (const auto it = snap->recent.find(path); it != snap->recent.end()) score += std::max(0, 40 - it->second * 2);
-				hits.push_back({ score, i });
+				std::optional<fuzzy::Hit> hit = pattern.hit(paths[i], i);
+				if (!hit) continue;
+				// a recent file comes up among matches of about the same quality (~2 word starts)
+				if (const auto it = snap->recent.find(paths[i]); it != snap->recent.end()) hit->score += std::max(0, 32 - it->second * 2);
+				hits.push_back(*hit);
 			}
-			total = hits.size();
 		}
-		const size_t keep = std::min<size_t>(hits.size(), kMaxRows);
-		std::partial_sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(keep), hits.end(), [&](const Hit& a, const Hit& b) {
-			if (a.score != b.score) return a.score > b.score;
-			return paths[static_cast<size_t>(a.index)].size() < paths[static_cast<size_t>(b.index)].size();
-		});
+		const size_t total = hits.size();
+		fuzzy::keep_best(hits, kMaxRows);
+		const size_t keep = hits.size();
 		std::vector<Item> items;
 		items.reserve(keep);
 		for (size_t k = 0; k < keep; ++k) {
-			const std::string& path = paths[static_cast<size_t>(hits[k].index)];
+			const std::string& path = paths[hits[k].index];
 			const size_t slash = path.rfind('/');
 			Item item;
 			item.name = slash == std::string::npos ? path : path.substr(slash + 1);
@@ -445,9 +363,15 @@ void Palette::update_files(const std::string& raw_query) {
 			item.lang = extension_chip(item.name);
 			item.icon = "code";
 			item.active = path == active;
-			if (!query.empty()) {
+			if (!pattern.empty()) {
+				// the characters of the path's match that fall in the file name
 				std::vector<int> positions;
-				if (fuzzy_score(query, item.name, &positions) >= 0) item.matched = std::move(positions);
+				const int name_at = slash == std::string::npos ? 0 : static_cast<int>(slash + 1);
+				if (pattern.score(path, &positions)) {
+					for (int p : positions) {
+						if (p >= name_at) item.matched.push_back(p - name_at);
+					}
+				}
 			}
 			std::error_code error;
 			const fs::path absolute = snap->roots.absolute(path);
@@ -470,20 +394,21 @@ void Palette::update_commands(const std::string& query) {
 	set_text(title_, "Commands");
 	set_text(empty_, "No match");
 	struct Hit {
-		int score;
+		fuzzy::Hit hit;
 		const Command* command;
 		std::vector<int> positions;
 	};
 	std::vector<Hit> hits;
+	const fuzzy::Pattern pattern(query);
 	for (const auto& command : app_.commands().all()) {
 		if (command->title.empty() || (command->available && !command->available())) continue;
 		std::vector<int> positions;
-		const int score = query.empty() ? 0 : fuzzy_score(query, command->title, &positions);
-		if (score < 0) continue;
-		hits.push_back({ score, command.get(), std::move(positions) });
+		const std::optional<fuzzy::Hit> hit = pattern.hit(command->title, static_cast<uint32_t>(hits.size()), &positions);
+		if (!hit) continue;
+		hits.push_back({ *hit, command.get(), std::move(positions) });
 	}
-	if (!query.empty()) {
-		std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
+	if (!pattern.empty()) {
+		std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return fuzzy::better(a.hit, b.hit); });
 	} else {
 		std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.command->title < b.command->title; });
 	}
@@ -538,18 +463,19 @@ void Palette::update_symbols(const std::string& query) {
 	set_text(empty_, "No match");
 	items_.clear();
 	struct Hit {
-		int score;
+		fuzzy::Hit hit;
 		const Symbol* symbol;
 		std::vector<int> positions;
 	};
 	std::vector<Hit> hits;
 	const auto& symbols = app_.outline().symbols();
+	const fuzzy::Pattern pattern(query);
 	for (const Symbol& s : symbols) {
 		std::vector<int> positions;
-		const int score = query.empty() ? 0 : fuzzy_score(query, s.name, &positions);
-		if (score >= 0) hits.push_back({ score, &s, std::move(positions) });
+		// the file's order when nothing is typed (the empty pattern keeps it)
+		if (const auto hit = pattern.hit(s.name, static_cast<uint32_t>(hits.size()), &positions)) hits.push_back({ *hit, &s, std::move(positions) });
 	}
-	if (!query.empty()) std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
+	std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return fuzzy::better(a.hit, b.hit); });
 	total_ = hits.size();
 	for (size_t i = 0; i < hits.size() && i < kMaxRows; ++i) {
 		Item item;

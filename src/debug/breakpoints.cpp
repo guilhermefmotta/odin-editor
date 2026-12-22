@@ -1,6 +1,7 @@
 #include "debug/breakpoints.hpp"
 
 #include "core/files.hpp"
+#include "core/path_key.hpp"
 
 #include <cstdio>
 #include <format>
@@ -14,8 +15,10 @@ void BreakpointStore::load(const fs::path& workspace) {
 	const fs::path dir = files::config_dir() / "debug";
 	std::error_code error;
 	fs::create_directories(dir, error);
-	const std::string key = workspace.empty() ? "no-workspace" : std::format("{:016x}", std::hash<std::string>{}(files::generic(workspace)));
+	const std::string key = workspace.empty() ? "no-workspace" : pathkey::stable_name(files::generic(workspace));
 	file_ = dir / (key + ".txt");
+	if (!workspace.empty()) // named by std::hash before (another name with another compiler): renamed once
+		files::adopt_legacy(file_, dir / std::format("{:016x}.txt", std::hash<std::string>{}(files::generic(workspace))));
 	std::string text;
 	if (!files::read(file_, text)) return;
 	std::istringstream in(text);

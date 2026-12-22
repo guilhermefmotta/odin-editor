@@ -90,6 +90,8 @@ public:
 		std::function<void()> open_folder, back_to_project;
 		// Settings › AI (the default engine)
 		std::function<void()> engine_settings;
+		// every engine's history read (sessions()): the workspaces take the sessions of their folders
+		std::function<void()> scanned;
 	};
 	ResumePicker(EditorApp& app, Host host);
 	~ResumePicker();

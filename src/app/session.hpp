@@ -2,6 +2,7 @@
 #pragma once
 
 #include "app/module.hpp"
+#include "core/raven.hpp"
 
 #include <filesystem>
 
@@ -24,10 +25,17 @@ public:
 	void save_tabs(const fs::path& folder);
 	bool restore_tabs(const fs::path& folder, bool layout = true);
 	bool has_tabs(const fs::path& folder) const;
+	// a workspace closed: its tabs file goes
+	void forget_tabs(const fs::path& folder);
 	bool restoring() const { return restoring_; }
+	// a tab opened, closed or brought to front: the shown workspace's tabs saved a moment later (a
+	// crash loses nothing of them); not while tabs are being restored or all closed (a switch, quit)
+	void tabs_changed();
+	void cancel_tabs_save() { tabs_timer_.cancel(); }
 
 private:
 	bool restoring_ = false;
+	Timer tabs_timer_;
 };
 
 } // namespace ed

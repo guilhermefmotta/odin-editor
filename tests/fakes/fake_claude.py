@@ -13,7 +13,9 @@ talks to a network or to the real Claude Code.
   "edit:<path>" edits that file instead of README.md; "bashwrite:<a>+<b>" runs a Bash call that appends
   to those files; "openfile" calls the editor's open_file on the edited file.
   "multiedit:<a>+<b>" Edits each of those files (its 2nd line changed, a line added at the end; made
-  when missing: a Write that creates it), "rmcmd:<a>+<b>" a Bash call that deletes them (the review tests).
+  when missing: a Write that creates it), "rmcmd:<a>+<b>" a Bash call that deletes them (the review tests),
+  "lineedit:<a>@<n>" an Edit of line n of that file alone (workspaces sharing a file); "wait:<s>" pauses
+  first; "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG).
   "big" / "huge" in a prompt fill the context to 85% / 92% ("overflow": 214k, past the 200k it reports), and read README.md (~9k tokens),
   run a command that fails, read README.md again; "/compact" answers with a compact_boundary.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
@@ -385,6 +387,26 @@ def turn(prompt, content=None):
         return
     if stuck_mode(prompt):
         return
+    # "wait:<s>": a pause before the rest (the user does something else meanwhile)
+    for word in prompt.split():
+        if word.startswith("wait:"):
+            time.sleep(float(word[5:]))
+    # "mcp:<tool>[:k=v;k=v]": that tool of the editor's MCP server called (values with '+' are lists: only,
+    # include, exclude; "true"/"false" booleans); its answer appended to $FAKE_CLAUDE_MCP_LOG
+    for word in prompt.split():
+        if not word.startswith("mcp:"):
+            continue
+        parts = word[4:].split(":", 1)
+        args = {}
+        for kv in (parts[1].split(";") if len(parts) > 1 else []):
+            if "=" not in kv:
+                continue
+            k, v = kv.split("=", 1)
+            args[k] = v.split("+") if k in ("only", "include", "exclude") else (v == "true" if v in ("true", "false") else v)
+        answer = call_mcp(parts[0], args)
+        if os.environ.get("FAKE_CLAUDE_MCP_LOG"):
+            with open(os.environ["FAKE_CLAUDE_MCP_LOG"], "a") as f:
+                f.write(json.dumps({"tool": parts[0], "session": session, "answer": answer}) + "\n")
     if "permission" in prompt:
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash",
               "input": {"command": "make test", "description": "Run the tests"}, "tool_use_id": "toolu_bash_1"}})
@@ -447,6 +469,46 @@ def turn(prompt, content=None):
                 {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": result}
             send(dict(res, session_id=session))
             keep(res)
+    # "lineedit:<a>@<n>": an Edit of that file's line n alone (1-based: " // edited by the bot" added to it)
+    for word in prompt.split():
+        if not word.startswith("lineedit:") or "@" not in word:
+            continue
+        rel, n = word[9:].rsplit("@", 1)
+        path = os.path.join(cwd, rel)
+        if not os.path.exists(path):
+            continue
+        tid = "toolu_line_%s_%d" % (n, int(time.time() * 1000) % 100000)
+        before = open(path).read()
+        lines = before.splitlines()
+        k = int(n) - 1
+        if 0 <= k < len(lines):
+            lines[k] = lines[k] + " // edited by the bot"
+        after = "\n".join(lines) + "\n"
+        tool = {"type": "tool_use", "id": tid, "name": "Edit", "input": {"file_path": path, "old_string": "x", "new_string": "y"}}
+        use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [tool]}}
+        send(dict(use, session_id=session))
+        keep(dict(use, timestamp=now()))
+        open(path, "w", newline="\n").write(after)
+        res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": {"filePath": path, "originalFile": before}}
+        send(dict(res, session_id=session))
+        keep(res)
+    # "deniededit:<a>": an Edit of that file the user denied (the tool_use, then an error result; the file untouched)
+    for word in prompt.split():
+        if not word.startswith("deniededit:"):
+            continue
+        path = os.path.join(cwd, word[11:])
+        tid = "toolu_denied_%d" % (int(time.time() * 1000) % 100000)
+        tool = {"type": "tool_use", "id": tid, "name": "Edit", "input": {"file_path": path, "old_string": "x", "new_string": "y"}}
+        use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [tool]}}
+        send(dict(use, session_id=session))
+        keep(dict(use, timestamp=now()))
+        time.sleep(0.3)
+        res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "The user doesn't want to proceed with this tool use. The tool use was rejected.",
+             "is_error": True}]}}
+        send(dict(res, session_id=session))
+        keep(res)
     # "rmcmd:<a>+<b>": a shell command that deletes those files
     for word in prompt.split():
         if word.startswith("rmcmd:"):

@@ -50,6 +50,8 @@ public:
 	void select_rows(const std::vector<std::string>& keys) {
 		if (files_) files_->select_keys(keys);
 	}
+	// tests (EDITOR_RUN "explorer:dump"): the FILE EXPLORER's top rows on stderr
+	void test_dump();
 	// the open file and its folders drawn in the accent
 	void mark_active();
 	// git badge letters: 'M' modified, 'A' added, 'U' untracked, 'D' deleted, 0 none

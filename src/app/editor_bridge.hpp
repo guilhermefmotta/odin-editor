@@ -47,10 +47,14 @@ private:
 	Json set_status(const Json& params);
 	Json run_targets();
 	// the Odin Assistant's tools (src/assistant): the search scope, the palette's commands, git's and the app's views
-	Json search_scope_get();
+	// The search scope of the CALLING session's workspace (a session of a workspace not shown reads and
+	// sets its own, never the shown one's); the assistant's / a session of the shown one: the shown one
+	Json search_scope_get(const Json& params);
 	// search / find_files: the index of the calling session's workspace, in scope (features/index_search)
 	void index_tool(const std::string& method, const Json& params, ipc::Server::Reply reply);
-	Json search_scope_set(const Json& params);
+	void search_scope_set(const Json& params, ipc::Server::Reply reply);
+	// the workspace of the session that called ("" none known: the shown one), and its key
+	std::string caller_workspace(const Json& params, std::string* key = nullptr) const;
 	Json editor_commands(const Json& params);
 	void run_editor_command(const Json& params, ipc::Server::Reply reply);
 	Json open_git(const Json& params);

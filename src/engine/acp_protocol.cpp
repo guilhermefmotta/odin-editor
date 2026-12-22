@@ -257,7 +257,7 @@ void Client::both(Json line, Out& out) {
 }
 
 std::string Client::out_id(Tool& t, const std::string& id) {
-	if (t.out_id.empty()) t.out_id = std::format("{}-{}", nonce_, id);
+	if (t.out_id.empty()) t.out_id = t.reused > 0 ? std::format("{}-{}.{}", nonce_, id, t.reused) : std::format("{}-{}", nonce_, id);
 	return t.out_id;
 }
 
@@ -323,7 +323,7 @@ void Client::on_response(const Json& msg, Out& out) {
 				// the old conversation cannot go on with the agent: a new one, the chat stays
 				Event e;
 				e.kind = Event::Kind::Notice;
-				e.text = std::format("The agent could not resume that session ({}): this goes on in a new one.", why);
+				e.text = std::format("The agent could not resume that session ({}): it goes on in a new one, given the conversation so far with your next message.", why);
 				e.name = "resume-fallback";
 				out.events.push_back(std::move(e));
 				Json params = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
@@ -418,7 +418,7 @@ void Client::open_session(Out& out) {
 		}
 		Event e;
 		e.kind = Event::Kind::Notice;
-		e.text = "This agent cannot resume a session: the conversation goes on in a new one (it does not remember the chat above).";
+		e.text = "This agent cannot resume a session: it goes on in a new one, given the conversation so far with your next message.";
 		e.name = "resume-fallback";
 		out.events.push_back(std::move(e));
 		Json fresh = Json::object({ { "cwd", Json(options_.cwd) }, { "mcpServers", options_.mcp_servers } });
@@ -875,7 +875,11 @@ void Client::tool_call(const Json& update, bool first, Out& out) {
 	const std::string id = update["toolCallId"].as_string();
 	if (id.empty()) return;
 	Tool& t = tools_[id];
-	if (first && t.finished) t = Tool{}; // an id used again: a new call (a new editor id too)
+	if (first && t.finished) { // an id used again: a new call (a new editor id too)
+		const int reused = t.reused + 1;
+		t = Tool{};
+		t.reused = reused;
+	}
 	for (const auto& [k, v] : update.members()) {
 		if (k == "sessionUpdate" || v.is_null()) continue;
 		t.call.set(k, v);

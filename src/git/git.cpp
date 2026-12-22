@@ -11,6 +11,7 @@
 #include "session/sessions.hpp"
 #include "core/profile.hpp"
 #include "core/files.hpp"
+#include "core/path_key.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -289,7 +290,7 @@ void Git::update_badges() {
 			const char badge = e.badge();
 			if (!badge) continue;
 			const fs::path file = root / fs::path(e.path);
-			by_file[files::generic(file)] = badge;
+			by_file[pathkey::key(files::generic(file))] = badge;
 			const std::string relative = ws.relative(file);
 			if (!relative.empty() && relative.front() != '/' && relative.find(':') == std::string::npos) badges[relative] = badge;
 		}
@@ -310,26 +311,71 @@ void Git::update_badges() {
 	// the shown workspace's own changes, git or not: a folder without a repository (~/dev holding
 	// several services) shows what the workspace changed too (A created, D deleted, M otherwise)
 	if (const std::string active = app_.workspaces().active_id(); !active.empty()) {
+		std::vector<std::string> paths;
 		for (const wsledger::Entry& e : app_.workspace_changes().ledger(active).files) {
 			const fs::path file(e.path);
-			if (by_file.count(e.path)) continue; // git said it already
-			std::error_code error;
-			const bool there = fs::exists(file, error);
+			const std::string key = pathkey::key(e.path);
+			paths.push_back(e.path);
+			if (by_file.count(key)) continue; // git said it already
+			// there or not: as the worker last found it (no disk access here: the UI thread)
+			const auto known = ledger_exists_.find(key);
+			const bool there = known == ledger_exists_.end() || known->second;
 			const char badge = !there ? 'D' : e.base == wsledger::Base::Absent ? 'A' : 'M';
-			by_file[e.path] = badge;
+			by_file[key] = badge;
 			const std::string relative = ws.relative(file);
 			if (!relative.empty() && relative.front() != '/' && relative.find(':') == std::string::npos && !relative.starts_with(".."))
 				badges.emplace(relative, badge);
 		}
+		if (!from_exists_) check_ledger_exists(std::move(paths));
 	}
 	for (const auto& doc : app_.docs().all()) {
 		char badge = 0;
 		if (!doc->untitled()) {
-			if (const auto it = by_file.find(files::generic(doc->path())); it != by_file.end()) badge = it->second;
+			if (const auto it = by_file.find(pathkey::key(files::generic(doc->path()))); it != by_file.end()) badge = it->second;
 		}
 		doc->set_git_status(badge);
 	}
 	app_.explorer().set_git_statuses(std::move(badges));
+}
+
+void Git::check_ledger_exists(std::vector<std::string> paths) {
+	if (paths.empty()) return;
+	if (exists_running_) {
+		exists_again_ = true; // once more when this one is back (a file may have come or gone meanwhile)
+		return;
+	}
+	exists_running_ = true;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, paths = std::move(paths)] {
+		std::vector<std::pair<std::string, bool>> found;
+		found.reserve(paths.size());
+		for (const std::string& p : paths) {
+			std::error_code error;
+			found.emplace_back(pathkey::key(p), fs::exists(fs::path(p), error));
+		}
+		post_ui([this, alive, found = std::move(found)] {
+			if (alive.expired()) return;
+			exists_running_ = false;
+			bool changed = false;
+			for (const auto& [key, there] : found) {
+				const auto it = ledger_exists_.find(key);
+				if (it == ledger_exists_.end() ? !there : it->second != there) changed = true;
+				ledger_exists_[key] = there;
+			}
+			if (ledger_exists_.size() > 4 * found.size() + 256) { // workspaces switched many times: the shown one's only
+				std::unordered_map<std::string, bool> keep;
+				for (const auto& [key, there] : found) keep.emplace(key, there);
+				ledger_exists_.swap(keep);
+			}
+			const bool again = exists_again_;
+			exists_again_ = false;
+			if (changed || again) {
+				from_exists_ = !again; // a result changing badges asks no new check (but one asked meanwhile runs)
+				update_badges();
+				from_exists_ = false;
+			}
+		});
+	});
 }
 
 gitstatus::SnapshotPtr Git::repo_status(const fs::path& root) const {

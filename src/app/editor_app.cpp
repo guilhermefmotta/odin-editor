@@ -69,10 +69,12 @@
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspace_review.hpp"
+#include "workspace/workspace_start.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "remote/remote_ui.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <typeinfo>
 #include <cstdio>
@@ -170,7 +172,12 @@ void EditorApp::refresh_chrome() {
 
 void EditorApp::quit() {
 	session_->save();
-	if (!docs_->close_all()) return;
+	// the workspace's session tabs as they are, before closing the editor tabs brings a session in front
+	workspaces_->capture_for_quit(true);
+	if (!docs_->close_all()) {
+		workspaces_->capture_for_quit(false);
+		return;
+	}
 	quit_saved_ = true;
 	Rquit(0);
 }
@@ -291,7 +298,11 @@ void EditorApp::register_commands() {
 int EditorApp::on_close(Rid, void* user_data) {
 	auto* self = static_cast<EditorApp*>(user_data);
 	self->session_->save();
-	if (!self->docs_->close_all()) return R_FALSE;
+	self->workspaces_->capture_for_quit(true); // (as quit())
+	if (!self->docs_->close_all()) {
+		self->workspaces_->capture_for_quit(false);
+		return R_FALSE;
+	}
 	self->quit_saved_ = true;
 	Rquit(0);
 	return R_TRUE;
@@ -339,6 +350,8 @@ void EditorApp::on_frame(double, void* user_data) {
 	const bool active = Rwindow_is_active(app->window_) != 0;
 	if (active && !app->window_active_) {
 		app->follow_system_appearance();
+		app->workspaces_->sync(); // what another window made or changed in workspaces.json
+		app->workspace_changes_->reload_changed(); // and in the change ledgers (a workspace sharing a folder)
 		app->docs_->reload_changed();
 		app->git_->refresh();
 		if (app->panels_) app->panels_->refresh_all(); // panels whose folder could not be watched
@@ -427,6 +440,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("drop:")) sessions_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
 			else if (command.starts_with("assistant:")) assistant_->ask(std::string(command.substr(10))); // a message to the Odin Assistant (tests)
 			else if (command.starts_with("ascard:")) assistant_->test(std::string(command.substr(7))); // the assistant's newest card: apply, cancel, undo, dump
+			else if (command == "explorer:dump") explorer_->test_dump(); // the FILE EXPLORER's top rows
 			else if (command.starts_with("treeselect:")) { // treeselect:a|b, FILE EXPLORER rows selected (several: what Mod+click does)
 				std::vector<std::string> keys;
 				std::string_view rest = command.substr(11);
@@ -485,6 +499,9 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("ctx-edit:")) { // ctx-edit:drop:<n> / note:<text> / rewind:<n> / apply / dump... (session/context_editor)
 				if (session::AgentView* v = sessions_->focus_view()) v->test_context_edit(std::string(command.substr(9)));
 			}
+			else if (command.starts_with("opensession:")) sessions_->open_session(std::string(command.substr(12))); // a session of the lists by its key, opened (tests)
+			else if (command.starts_with("sessbench:")) sessions_->bench_activity(std::max(1, std::atoi(std::string(command.substr(10)).c_str()))); // WORKSPACES rows' activity, before / now (benchmark)
+			else if (command.starts_with("sessionremove:")) sessions_->delete_record(std::string(command.substr(14))); // "Remove from Odin" without its dialog (tests)
 			else if (command.starts_with("session:")) sessions_->focus_session(std::string(command.substr(8)), workspace_->current_root()); // a session of Claude Code's history, opened (benchmarks)
 			else if (command == "skillsheet") { // the focused session's first skill, in its sheet (tests, screenshots)
 				if (session::AgentView* v = sessions_->focus_view()) v->open_first_skill();
@@ -505,7 +522,19 @@ int EditorApp::run_automated(int frames) {
 			}
 			else if (command.starts_with("routine:")) routines_->run_now(std::string(command.substr(8))); // a routine run now (tests)
 			else if (command.starts_with("browser:")) browser_->test(std::string(command.substr(8))); // browser:open:URL, browser:session:URL, browser:hover:SEL, browser:pick:SEL, browser:device:mobile
-			else if (command.starts_with("signal:")) RoutineCenter::test_signal(std::string(command.substr(7))); // an event, as a source emits it (tests)
+			else if (command.starts_with("signal:")) { // an event, as a source emits it (tests); "@ws<i>": the first session tab of workspace i
+				std::string spec(command.substr(7));
+				for (size_t at = spec.find("@ws"); at != std::string::npos; at = spec.find("@ws", at)) {
+					size_t end = at + 3;
+					while (end < spec.size() && std::isdigit(static_cast<unsigned char>(spec[end]))) ++end;
+					const size_t i = static_cast<size_t>(std::atoi(spec.c_str() + at + 3));
+					const auto& items = workspaces_->list().items;
+					const std::string key = i < items.size() && !items[i].sessions.empty() ? items[i].sessions.front() : std::string();
+					spec.replace(at, end - at, key);
+					at += key.size();
+				}
+				RoutineCenter::test_signal(spec);
+			}
 			else if (command.starts_with("bg:")) background_->test(std::string(command.substr(3))); // the Background drawer: open, select:n, dump
 			else if (command.starts_with("team:")) team_->test(std::string(command.substr(5))); // team:open, team:new, team:edit:<id>, team:engine:<id>, team:model:<v>, team:modelpopup, team:card:<id>, team:persona:<v>, team:profile, team:dump
 			else if (command.starts_with("amsg:")) agentmsg_->test(std::string(command.substr(5))); // amsg:demo, amsg:queue[:teammate], amsg:act:<id>:<action>, amsg:dump
@@ -541,6 +570,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
 			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
+			else if (command.starts_with("wsstart:")) workspace_start_->test(std::string(command.substr(8))); // the Workspaces sheet: show, dump, open, new, filter:<text>, select:<n>
 			else if (command.starts_with("scope:")) { // the search scope (tests): scope:only:a+b, scope:exclude:a+b, scope:reset, scope:dump, scope:deny:<tool>:<path>
 				const std::string arg(command.substr(6));
 				auto list = [](std::string_view text) {
@@ -803,7 +833,7 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(flows_.get());
 	engines_ = std::make_unique<EnginesWindow>(*this); // "AI: Engines…" (its models from the flows' cache)
 	modules_.push_back(engines_.get());
-	engine_switcher_ = std::make_unique<EngineSwitcher>(*this); // "AI: Switch Engine…" (Mod+Alt+E, the status bar's engine)
+	engine_switcher_ = std::make_unique<EngineSwitcher>(*this); // "AI: Default Engine…" (Mod+Alt+E, the status bar's engine)
 	modules_.push_back(engine_switcher_.get());
 	usage_ = std::make_unique<UsageWindow>(*this); // "AI: Token Usage…" (src/analytics)
 	modules_.push_back(usage_.get());
@@ -818,6 +848,8 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(assistant_.get());
 	modules_.push_back(workspace_changes_.get());
 	modules_.push_back(workspaces_.get());
+	workspace_start_ = std::make_unique<WorkspaceStart>(*this); // the Workspaces sheet: after WORKSPACES (its list)
+	modules_.push_back(workspace_start_.get());
 	plans_ = std::make_unique<plan::PlanCenter>(*this); // Plan Review (src/plan): after the sessions
 	modules_.push_back(plans_.get());
 	register_commands();
@@ -843,7 +875,8 @@ int EditorApp::run(int argc, char** argv) {
 	Rwindow_set_event_hook(window_, &EditorApp::on_window_event, this);
 
 	// arguments: a folder becomes the workspace, files open as tabs (project mode); nothing: the
-	// start screen, the Claude sessions to pick from (the last project is kept for "Back to Project")
+	// Workspaces sheet (the last active one selected: Enter reopens it); no workspace yet: the New
+	// Workspace sheet (a folder and a first AI session; the last project is kept for "Back to Project")
 	std::error_code error;
 	const std::vector<std::string> args(argv + 1, argv + argc);
 	if (session::start_mode(args) == session::StartMode::Project) {
@@ -855,9 +888,7 @@ int EditorApp::run(int argc, char** argv) {
 		}
 	} else {
 		session_->restore(false);
-		// WORKSPACES: the window reopens on the workspace it showed last (its tabs, its AI session tabs);
-		// none yet: the start screen
-		if (!workspaces_->restore()) sessions_->show_start_screen();
+		if (!workspace_start_->show()) sessions_->show_start_screen();
 	}
 	// `--target=<key>` (New Window with Target…): this window connects there and asks for a folder
 	for (const std::string& arg : args)

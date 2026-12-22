@@ -55,8 +55,9 @@ public:
 	void review_block(const std::string& session_key, size_t block);
 	// a plan file (its tab, the palette): the plan of the session that wrote it
 	void review_file(const fs::path& file);
-	// "AI: Review Plan…": the recent plans, one picked
-	void choose();
+	// "AI: Review Plan…": the recent plans of the workspace shown (its sessions'), one picked; the menu's
+	// last item lists every workspace's (`all_workspaces`)
+	void choose(bool all_workspaces = false);
 	void open(const std::string& plan_id);
 	// tests (EDITOR_RUN plan:<what>): open, grill, ask:<text>, select:<section>, edit:<text> (appended),
 	// replace:<a>=><b>, save, close, approve, resolve:<n>, apply:<n>, again:<n>:<text>, view:<n>, side:trail|threads,
@@ -66,6 +67,9 @@ public:
 	// ---- what the review does ----
 	Plan* plan(const std::string& id);
 	std::vector<const Plan*> recent(size_t max = 12) const;
+	// recent(), only the plans of sessions of workspace `workspace` ("" every one; a plan whose session is
+	// not known to any workspace counts as the shown one's); `hidden`: how many were left out
+	std::vector<const Plan*> recent_in(const std::string& workspace, size_t max, size_t* hidden = nullptr) const;
 	// the file the user edits (the plan file, else plan-v<N>.md in the plan's folder: written when missing)
 	fs::path doc_path(const Plan& plan) const;
 	std::string read_doc(const Plan& plan) const;

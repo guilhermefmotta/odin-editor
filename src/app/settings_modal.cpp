@@ -142,6 +142,7 @@ bool SettingsModal::build() {
 	bind_combo("set.keymap", kKeymap, { "Default", "Vim", "Emacs" });
 	bind_spin("set.maxfile", kMaxFile, 64, 1024 * 1024, 1024, 0);
 	bind_spin("set.maxindex", kMaxIndex, 1000, 5000000, 10000, 0);
+	bind_check("set.gitignore", kGitignore);
 	bind_button("set.bases.save", kBasesSave);
 	bind_check("set.claude.explorer", kClaudeExplorer);
 	bind_check("set.claude.panel", kClaudePanel);
@@ -348,6 +349,7 @@ void SettingsModal::fill() {
 	Rcombo_box_set_selected(find("set.keymap"), static_cast<int>(c.keymap));
 	Rspin_box_set_value(find("set.maxfile"), c.max_file_size_kb);
 	Rspin_box_set_value(find("set.maxindex"), c.max_index_entries);
+	Rcheckbox_set_checked(find("set.gitignore"), c.search_respect_gitignore);
 	std::string bases;
 	for (const std::string& b : c.review_base_branches) bases += b + "\n";
 	Rtext_editor_set_text(bases_, bases.c_str());
@@ -746,6 +748,10 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	case kMaxIndex:
 		c.max_index_entries = static_cast<int>(std::lround(number));
 		write("performance", "max_index_entries", std::to_string(c.max_index_entries));
+		break;
+	case kGitignore:
+		c.search_respect_gitignore = checked != 0;
+		write("search", "respect_gitignore", toml_edit::boolean(c.search_respect_gitignore));
 		break;
 	case kBasesSave: {
 		const char* text = Rtext_editor_get_text(bases_);

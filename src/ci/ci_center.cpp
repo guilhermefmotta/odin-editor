@@ -24,7 +24,7 @@
 #include "core/ui_kit.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
-#include "features/palette.hpp"
+#include "core/fuzzy.hpp"
 #include "git/git.hpp"
 #include "remote/host.hpp"
 #include "remote/target.hpp"
@@ -4556,6 +4556,7 @@ void CiCenter::fill_repo_list() {
 	const std::string query = lower(trimmed(raw ? raw : ""));
 	// '/' in the query: the path counts too (a worktree under ~/worktrees/<project>/...)
 	const bool by_path = query.find('/') != std::string::npos;
+	const fuzzy::Pattern pattern(query), path_pattern(query, fuzzy::Scheme::Path); // core/fuzzy: fzf's matching
 	struct Hit {
 		size_t index;
 		int score;
@@ -4566,14 +4567,11 @@ void CiCenter::fill_repo_list() {
 			hits.push_back({ i, 0 });
 			continue;
 		}
-		const std::string name = lower(repos_[i].name);
-		int score = name.find(query) != std::string::npos ? 1000 - static_cast<int>(name.find(query)) : -1;
-		if (score < 0) score = Palette::fuzzy_score(query, name);
-		if (score < 0 && by_path) {
-			const std::string path = lower(generic(repos_[i].dir));
-			score = path.find(query) != std::string::npos ? 500 : Palette::fuzzy_score(query, path);
-		}
-		if (score >= 0) hits.push_back({ i, score - repos_[i].pin * 5 });
+		// the name first; the folder (fzf's path scheme) only below every name match
+		std::optional<int> score = pattern.score(repos_[i].name);
+		if (score) *score += 100000;
+		else if (by_path) score = path_pattern.score(generic(repos_[i].dir));
+		if (score) hits.push_back({ i, *score - repos_[i].pin * 5 });
 	}
 	if (!query.empty()) std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
 	repo_rows_.clear();

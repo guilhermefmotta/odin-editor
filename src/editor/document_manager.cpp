@@ -7,6 +7,7 @@
 #include "session/image_preview.hpp"
 
 #include "app/editor_app.hpp"
+#include "app/session.hpp"
 #include "session/sessions.hpp"
 #include "browser/browser.hpp"
 #include "core/files.hpp"
@@ -443,6 +444,7 @@ bool DocumentManager::confirm_close(Document& doc) {
 void DocumentManager::forget(Document& doc) {
 	app_.lsp().did_close(doc);
 	std::erase_if(docs_, [&](const auto& d) { return d.get() == &doc; });
+	if (!closing_all_) app_.session().tabs_changed();
 }
 
 bool DocumentManager::close(Document* doc) {
@@ -455,9 +457,16 @@ bool DocumentManager::close(Document* doc) {
 }
 
 bool DocumentManager::close_all() {
+	// (a switch or quit saved the tabs before: a save waiting would keep none)
+	app_.session().cancel_tabs_save();
+	closing_all_ = true;
 	while (!docs_.empty()) {
-		if (!close(docs_.back().get())) return false;
+		if (!close(docs_.back().get())) {
+			closing_all_ = false;
+			return false;
+		}
 	}
+	closing_all_ = false;
 	return true;
 }
 
@@ -493,6 +502,7 @@ void DocumentManager::on_tab_changed(Rid tab_view, int, void* user_data) {
 	const int active = Rtab_view_get_active(tab_view);
 	const Rid content = active >= 0 ? Rtab_view_get_tab(tab_view, active) : R_INVALID_ID;
 	if (content != R_INVALID_ID && !self->mru_walking_) self->touch_mru(content);
+	if (self->find_editor(content)) self->app_.session().tabs_changed(); // the tab in front is kept with them
 	self->app_.refresh_chrome();
 	self->app_.outline().refresh();
 	self->app_.explorer().mark_active();
@@ -1046,6 +1056,7 @@ void DocumentManager::notify_opened(Document& doc) {
 	app_.lsp().did_open(doc);
 	app_.git().gutter().document_changed(doc);
 	for (const auto& listener : opened_listeners_) listener(doc);
+	app_.session().tabs_changed();
 }
 
 // ---------------------------------------------------------------------------

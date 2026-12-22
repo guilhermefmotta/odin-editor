@@ -524,6 +524,10 @@ void RoutineCenter::consider(const Routine& r, const std::string& trigger, const
 	p.dir = files::generic(run_dir(r, dir));
 	p.vars = std::move(vars);
 	p.dedupe = dedupe;
+	// its workspace, now: the session's that caused the event, else the one its folder is in (the shown
+	// one when it holds it). A run queued or waiting for a job's log starts there, not where the user is then.
+	if (const auto it = p.vars.find("session.key"); it != p.vars.end()) p.workspace = app_.sessions().workspace_of_session(it->second);
+	if (p.workspace.empty()) p.workspace = app_.sessions().workspace_for(fs::path(p.dir));
 	// the reserved slot: limits count from now, not when it gets to start
 	log_.started(r, dedupe, now);
 	// a failed job's errors, when the prompt wants them (read once, off the UI thread)
@@ -560,6 +564,7 @@ void RoutineCenter::start(Pending p) {
 	how.draft = r->mode != "run";
 	how.mode = "default";
 	how.origin = "routine";
+	how.workspace = p.workspace;
 	std::string prompt = routines::expand(r->prompt, p.vars);
 	if (how.draft)
 		prompt += "\n\n(Routine in draft mode: do not edit files, do not commit, push or post anything. Your last message is the draft the user "

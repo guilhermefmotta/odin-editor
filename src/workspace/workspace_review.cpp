@@ -22,7 +22,9 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <optional>
 #include <set>
+#include <vector>
 
 namespace ed {
 
@@ -282,19 +284,51 @@ void WorkspaceReview::refresh() {
 void WorkspaceReview::collect(const std::string& focus) {
 	const std::string ws = app_.workspaces().active_id();
 	if (ws != workspace_) {
+		cache_.clear(); // diffs are a workspace's (its baselines, the hunks of the others)
+		// each workspace keeps its own review (its pending comments, its reverts to undo, its filters)
+		// for when the window shows it again
+		if (!workspace_.empty()) {
+			Kept& kept = kept_[workspace_];
+			kept.comments = std::move(comments_);
+			kept.stash = std::move(stash_);
+			kept.filter = filter_state_;
+			if (kept.comments.empty() && kept.stash.empty() && !kept.filter.active()) kept_.erase(workspace_);
+		}
 		files_.clear();
 		comments_.clear();
 		stash_.clear();
 		filter_state_ = {};
+		if (const auto it = kept_.find(ws); it != kept_.end()) {
+			comments_ = std::move(it->second.comments);
+			stash_ = std::move(it->second.stash);
+			filter_state_ = it->second.filter;
+			kept_.erase(it);
+		}
+		who_sessions_.clear();
+		if (filter_ != R_INVALID_ID) Rtext_input_set_text(filter_, filter_state_.text.c_str());
 	}
 	workspace_ = ws;
-	const wsledger::Ledger ledger = changes_.ledger(ws);
+	const wsledger::Ledger ledger = changes_.fresh_ledger(ws);
 	std::vector<std::string> roots;
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(generic_path(r.path));
+	// the workspaces sharing its folders that changed the same files after it began: their hunks in
+	// its diffs are theirs (as a revert here sees them)
+	struct Other {
+		std::string id, name;
+		wsledger::Entry entry;
+	};
+	auto others = std::make_shared<std::map<std::string, std::vector<Other>>>();
+	for (const std::string& id : changes_.sharing(ws)) {
+		const wslist::Entry* w = app_.workspaces().list().find(id);
+		for (const wsledger::Entry& e : changes_.fresh_ledger(id).files) {
+			const wsledger::Entry* m = ledger.find(e.path);
+			if (m && wsreview::overlaps_in_time(*m, e)) (*others)[e.path].push_back({ id, w ? w->name : id, e });
+		}
+	}
 	const int generation = ++generation_;
 	std::weak_ptr<bool> alive = alive_;
 	WorkspaceChanges* changes = &changes_;
-	run_async([this, alive, generation, ws, ledger, roots, changes, focus] {
+	run_async([this, alive, generation, ws, ledger, roots, changes, focus, others] {
 		auto out = std::make_shared<std::vector<File>>();
 		for (const wsledger::Entry& e : ledger.files) {
 			File f;
@@ -323,6 +357,37 @@ void WorkspaceReview::collect(const std::string& focus) {
 				} else {
 					f.state = 'M';
 					wsfiles::unified(before, now, "f", &f.added, &f.removed);
+					// another workspace changed it after this one began: whose each hunk is
+					if (const auto o = others->find(e.path); o != others->end()) {
+						std::vector<wsreview::OtherChange> theirs;
+						for (const Other& x : o->second) {
+							wsreview::OtherChange c;
+							c.name = x.name;
+							if (x.entry.base == wsledger::Base::Blob) {
+								c.base = changes->baseline(x.id, x.entry.blob);
+								c.known = c.base.has_value();
+							} else {
+								c.known = x.entry.base == wsledger::Base::Absent;
+							}
+							if (x.entry.first < e.first) c.known = false; // as overlapping(): began before this one
+							theirs.push_back(std::move(c));
+						}
+						auto d = std::make_shared<Diffed>();
+						const std::string text = wsfiles::unified(before, now, f.place.rel);
+						if (text.empty()) d->note = "No difference with its baseline.";
+						else d->diff = dm::parse(text);
+						d->owners = wsreview::hunk_owners(*now, d->diff, theirs);
+						// the counts: this workspace's own hunks only
+						f.added = f.removed = 0;
+						for (const dm::Line& l : d->diff.lines) {
+							if (l.hunk < 0 || l.hunk >= static_cast<int>(d->owners.size()) || !d->owners[static_cast<size_t>(l.hunk)].empty()) continue;
+							f.added += l.kind == dm::LineKind::Added ? 1 : 0;
+							f.removed += l.kind == dm::LineKind::Removed ? 1 : 0;
+						}
+						for (const std::string& who : d->owners)
+							if (!who.empty() && std::find(f.others.begin(), f.others.end(), who) == f.others.end()) f.others.push_back(who);
+						f.diffed = std::move(d);
+					}
 				}
 			} else {
 				f.state = f.exists ? '?' : 'D';
@@ -345,7 +410,7 @@ void WorkspaceReview::collect(const std::string& focus) {
 				if (it != before.end()) {
 					f.collapsed = it->second->collapsed;
 					f.show_all = it->second->show_all;
-					if (it->second->key == f.key) f.diffed = it->second->diffed;
+					if (!f.diffed && it->second->key == f.key) f.diffed = it->second->diffed;
 					// marked viewed (folded) or changed again (open again)
 					if (it->second->viewed != f.viewed) f.collapsed = f.viewed;
 				} else {
@@ -354,6 +419,8 @@ void WorkspaceReview::collect(const std::string& focus) {
 				if (!f.diffed) {
 					const auto c = cache_.find(f.entry.path + "\x1f" + f.key);
 					if (c != cache_.end()) f.diffed = c->second;
+				} else if (!f.diffed->owners.empty()) {
+					cache_[f.entry.path + "\x1f" + f.key] = f.diffed; // read with its owners (the other workspaces' hunks)
 				}
 			}
 			files_ = std::move(next);
@@ -437,6 +504,7 @@ void WorkspaceReview::render() {
 		if (!f.entry.session.empty()) text += kDot + bot_name(f.entry.session);
 		else if (f.entry.origin == wsledger::Origin::Editor || f.entry.origin == wsledger::Origin::Claimed) text += std::string(kDot) + "edited by you";
 		if (f.entry.origin == wsledger::Origin::Command) text += " (command)";
+		for (const std::string& who : f.others) text += kDot + who + "'s changes dimmed, not counted";
 		if (notes) text += kDot + plural(notes, "comment");
 		if (f.viewed) text += std::string(kDot) + "Viewed";
 		h.text = std::move(text);
@@ -453,6 +521,17 @@ void WorkspaceReview::render() {
 			} else {
 				const dm::Diff& diff = f.diffed->diff;
 				std::vector<LinePane::Row> lines = diff_rows(diff, f.place.rel, *pane_);
+				// another workspace's hunks: dimmed, their header names it
+				const std::vector<std::string>& owners = f.diffed->owners;
+				for (size_t k = 0; k < lines.size() && k < diff.lines.size(); ++k) {
+					const int hk = diff.lines[k].hunk;
+					if (hk < 0 || hk >= static_cast<int>(owners.size()) || owners[static_cast<size_t>(hk)].empty()) continue;
+					if (diff.lines[k].kind == dm::LineKind::Hunk) lines[k].text += "   " + owners[static_cast<size_t>(hk)] + "'s change (not counted, not reverted here)";
+					else if (lines[k].tint != LinePane::Tint::Header) {
+						lines[k].tint = LinePane::Tint::Muted;
+						lines[k].mark_from = lines[k].mark_to = -1;
+					}
+				}
 				// the comments of this file, under the line they end on (found again by its number)
 				std::map<int, std::vector<int>> under;
 				for (size_t k = 0; k < comments_.size(); ++k) {
@@ -910,10 +989,77 @@ bool WorkspaceReview::can_write(const File& f) {
 	return true;
 }
 
+std::vector<WorkspaceReview::Sibling> WorkspaceReview::siblings_of(const std::string& path) {
+	std::vector<Sibling> out;
+	for (const std::string& id : changes_.sharing(workspace_)) {
+		const wsledger::Entry* e = changes_.fresh_ledger(id).find(path);
+		if (!e) continue;
+		Sibling s;
+		s.id = id;
+		const wslist::Entry* w = app_.workspaces().list().find(id);
+		s.name = w ? w->name : id;
+		s.entry = *e;
+		if (e->base == wsledger::Base::Blob) s.baseline = changes_.baseline(id, e->blob);
+		out.push_back(std::move(s));
+	}
+	return out;
+}
+
+std::vector<wsreview::OtherChange> WorkspaceReview::overlapping(const wsledger::Entry& mine, const std::vector<Sibling>& siblings) const {
+	std::vector<wsreview::OtherChange> out;
+	for (const Sibling& s : siblings) {
+		if (!wsreview::overlaps_in_time(mine, s.entry)) continue;
+		wsreview::OtherChange o;
+		o.name = s.name;
+		if (s.entry.base == wsledger::Base::Blob) {
+			o.base = s.baseline;
+			o.known = s.baseline.has_value();
+		} else {
+			o.known = s.entry.base == wsledger::Base::Absent;
+		}
+		// it began before this one (its view holds this one's changes too) and changed it again since:
+		// what is whose cannot be told apart
+		if (s.entry.first < mine.first) o.known = false;
+		out.push_back(std::move(o));
+	}
+	return out;
+}
+
+std::vector<WorkspaceReview::Sibling> WorkspaceReview::rebase_siblings(const std::string& path, const std::vector<Sibling>& siblings,
+	const std::string& before, const std::optional<std::string>& after) {
+	std::vector<Sibling> changed;
+	if (!after) return changed;
+	for (const Sibling& s : siblings) {
+		if (s.entry.base != wsledger::Base::Blob || !s.baseline) continue;
+		const std::string next = wsreview::rebase(*s.baseline, before, *after);
+		if (next == *s.baseline) continue;
+		changes_.rebase_baseline(s.id, path, next);
+		changed.push_back(s);
+		std::fprintf(stderr, "[test] review: rebased %s's baseline of %s\n", s.name.c_str(), path.c_str());
+	}
+	return changed;
+}
+
+namespace {
+
+std::string names_line(const std::vector<std::string>& names) {
+	std::string out;
+	for (size_t i = 0; i < names.size(); ++i) out += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+	return out;
+}
+
+} // namespace
+
 void WorkspaceReview::revert_hunk(int file, int hunk) {
 	if (file < 0 || file >= static_cast<int>(files_.size())) return;
 	File& f = files_[static_cast<size_t>(file)];
 	if (!f.diffed || hunk < 0 || hunk >= static_cast<int>(f.diffed->diff.hunks.size())) return app_.status("No hunk here to revert.");
+	if (hunk < static_cast<int>(f.diffed->owners.size()) && !f.diffed->owners[static_cast<size_t>(hunk)].empty()) {
+		const std::string& who = f.diffed->owners[static_cast<size_t>(hunk)];
+		app_.status("Hunk {} of {} is {}'s change: not reverted from here (revert it in {}).", hunk + 1, f.place.rel, who, who);
+		std::fprintf(stderr, "[test] review: refused hunk %d of %s (%s's)\n", hunk + 1, f.place.rel.c_str(), who.c_str());
+		return;
+	}
 	if (!can_write(f)) return;
 	bool big = false;
 	const std::optional<std::string> now = wsfiles::read_small(fs::path(f.entry.path), &big);
@@ -924,13 +1070,39 @@ void WorkspaceReview::revert_hunk(int file, int hunk) {
 		collect();
 		return;
 	}
-	Stash s{ f.entry.path, now, f.entry, std::nullopt, std::format("hunk {} of {}", hunk + 1, f.place.rel) };
+	// another workspace that changed this file after this one began: a hunk holding any of its
+	// changes is refused (its work is never undone from here)
+	const std::vector<Sibling> siblings = siblings_of(f.entry.path);
+	const std::vector<wsreview::OtherChange> others = overlapping(f.entry, siblings);
+	if (!others.empty()) {
+		const wsreview::SharedRevert shared = wsreview::revert_shared(*now, *result, others);
+		if (!shared.whole) {
+			std::vector<std::string> who = shared.refused;
+			for (const std::string& k : shared.kept)
+				if (std::find(who.begin(), who.end(), k) == who.end()) who.push_back(k);
+			if (who.empty())
+				for (const wsreview::OtherChange& o : others) who.push_back(o.name);
+			app_.status("Hunk {} of {} is also changed by {}: not reverted (it would undo their work).", hunk + 1, f.place.rel, names_line(who));
+			std::fprintf(stderr, "[test] review: refused hunk %d of %s (also %s's)\n", hunk + 1, f.place.rel.c_str(), names_line(who).c_str());
+			return;
+		}
+	}
+	Stash s{ f.entry.path, now, f.entry, std::nullopt, std::format("hunk {} of {}", hunk + 1, f.place.rel), {} };
 	if (f.entry.base == wsledger::Base::Blob) s.baseline = changes_.baseline(workspace_, f.entry.blob);
 	if (!files::write(fs::path(f.entry.path), *result)) return app_.status("{} could not be written.", f.place.rel);
+	s.siblings = rebase_siblings(f.entry.path, siblings, *now, *result);
 	stash_.push_back(std::move(s));
 	app_.status("Reverted {} \xC2\xB7 Undo Revert puts it back", stash_.back().what);
 	std::fprintf(stderr, "[test] review: reverted %s\n", stash_.back().what.c_str());
-	after_write(f.entry.path);
+	// what is left of its diff is the other workspaces' alone: no longer one of this workspace's changes
+	bool own_left = false;
+	const std::vector<std::string>& owners = f.diffed->owners;
+	for (size_t h = 0; h < f.diffed->diff.hunks.size(); ++h)
+		if (static_cast<int>(h) != hunk && (h >= owners.size() || owners[h].empty())) own_left = true;
+	const std::string path = f.entry.path;
+	const bool theirs_left = !own_left && std::any_of(owners.begin(), owners.end(), [](const std::string& o) { return !o.empty(); });
+	after_write(path);
+	if (theirs_left) changes_.forget({ fs::path(path) });
 }
 
 void WorkspaceReview::revert_file(int file, bool confirmed) {
@@ -943,10 +1115,24 @@ void WorkspaceReview::revert_file(int file, bool confirmed) {
 		if (!base) return app_.status("The baseline of {} is gone: not reverted.", f.place.rel);
 	}
 	if (!can_write(f)) return;
+	// Other workspaces sharing the folder that changed this file after this one began: only this
+	// workspace's own changes go back; theirs stay, a part both changed is refused
+	const std::vector<Sibling> siblings = siblings_of(f.entry.path);
+	const std::vector<wsreview::OtherChange> others = overlapping(f.entry, siblings);
+	std::vector<std::string> other_names;
+	for (const wsreview::OtherChange& o : others) other_names.push_back(o.name);
+	if (!others.empty() && (f.entry.base == wsledger::Base::Absent || f.state == 'D')) {
+		// deleting a file they changed, or bringing back one deleted after they changed it: theirs too
+		app_.status("{} was also changed by {} after this workspace: not reverted (it would undo their work).", f.place.rel, names_line(other_names));
+		std::fprintf(stderr, "[test] review: refused file %s (also %s's)\n", f.place.rel.c_str(), names_line(other_names).c_str());
+		return;
+	}
 	if (!confirmed && confirm_reverts_) {
 		const std::string what = f.state == 'A'   ? std::format("{} is new: reverting deletes it.", f.place.rel)
 								 : f.state == 'D' ? std::format("{} was deleted: reverting brings it back as it was.", f.place.rel)
-												  : std::format("Put {} back as it was before this workspace changed it?", f.place.rel);
+								 : !others.empty()
+									 ? std::format("Put back this workspace's changes to {}? The changes {} made to it stay.", f.place.rel, names_line(other_names))
+									 : std::format("Put {} back as it was before this workspace changed it?", f.place.rel);
 		if (!confirm(app_.window(), "Revert File", what + " Undo Revert puts it back during this session.")) return;
 	}
 	bool big = false;
@@ -954,17 +1140,38 @@ void WorkspaceReview::revert_file(int file, bool confirmed) {
 	if (big) return app_.status("{} is too big to keep for an undo: not reverted.", f.place.rel);
 	const fs::path path(f.entry.path);
 	std::error_code error;
-	if (f.entry.base == wsledger::Base::Absent) {
+	std::optional<std::string> written; // what the file is after (nullopt: deleted)
+	std::string note;
+	bool all_mine_back = false; // what is left of the file's changes is the other workspaces' alone
+	if (!others.empty() && now && base) {
+		const wsreview::SharedRevert shared = wsreview::revert_shared(*now, *base, others);
+		if (!shared.any) {
+			app_.status("Nothing of {} reverted: its changes overlap those of {} (they changed it after this workspace).", f.place.rel,
+				names_line(shared.refused.empty() ? other_names : shared.refused));
+			std::fprintf(stderr, "[test] review: refused file %s (also %s's)\n", f.place.rel.c_str(), names_line(other_names).c_str());
+			return;
+		}
+		if (!shared.kept.empty()) note += std::format(" \xC2\xB7 kept the changes of {}", names_line(shared.kept));
+		if (!shared.refused.empty()) note += std::format(" \xC2\xB7 parts {} also changed were not reverted", names_line(shared.refused));
+		written = shared.text;
+		all_mine_back = shared.refused.empty();
+	} else if (f.entry.base != wsledger::Base::Absent) {
+		written = *base;
+	}
+	if (!written) {
 		fs::remove(path, error);
 		if (error) return app_.status("{} could not be deleted: {}", f.place.rel, error.message());
 	} else {
 		fs::create_directories(path.parent_path(), error);
-		if (!files::write(path, *base)) return app_.status("{} could not be written.", f.place.rel);
+		if (!files::write(path, *written)) return app_.status("{} could not be written.", f.place.rel);
 	}
-	stash_.push_back({ f.entry.path, now, f.entry, base, f.place.rel });
-	app_.status("Reverted {} \xC2\xB7 Undo Revert puts it back", f.place.rel);
-	std::fprintf(stderr, "[test] review: reverted file %s\n", f.place.rel.c_str());
+	std::vector<Sibling> rebased = now ? rebase_siblings(f.entry.path, siblings, *now, written) : std::vector<Sibling>();
+	stash_.push_back({ f.entry.path, now, f.entry, base, f.place.rel, std::move(rebased) });
+	app_.status("Reverted {}{} \xC2\xB7 Undo Revert puts it back", f.place.rel, note);
+	std::fprintf(stderr, "[test] review: reverted file %s%s\n", f.place.rel.c_str(), note.c_str());
 	after_write(f.entry.path);
+	// none of this workspace's changes is left there (the rest is theirs): no longer one of its changes
+	if (all_mine_back) changes_.forget({ path });
 }
 
 void WorkspaceReview::undo_revert() {
@@ -982,6 +1189,8 @@ void WorkspaceReview::undo_revert() {
 	}
 	stash_.pop_back();
 	changes_.restore_entry(workspace_, s.entry, s.baseline);
+	// the other workspaces' baselines as they were before the revert
+	for (const Sibling& sib : s.siblings) changes_.restore_entry(sib.id, sib.entry, sib.baseline);
 	for (auto it = cache_.begin(); it != cache_.end();) it = it->first.starts_with(s.path + "\x1f") ? cache_.erase(it) : std::next(it);
 	app_.docs().reload_changed();
 	app_.status("Revert undone: {}", s.what);
@@ -1099,6 +1308,11 @@ void WorkspaceReview::test(const std::string& what) {
 				f.place.rel.c_str(), f.place.service.c_str(), f.added, f.removed, f.viewed ? 1 : 0, f.collapsed ? 1 : 0,
 				f.diffed ? (f.diffed->note.empty() ? "yes" : f.diffed->note.c_str()) : (f.loading ? "loading" : "no"), f.diffed ? f.diffed->diff.hunks.size() : 0,
 				std::string(wsledger::origin_name(f.entry.origin)).c_str(), f.entry.session.c_str(), header_row(static_cast<int>(i)));
+			if (f.diffed && !f.diffed->owners.empty()) {
+				std::string owners;
+				for (const std::string& o : f.diffed->owners) owners += (owners.empty() ? "" : ",") + (o.empty() ? std::string("own") : o);
+				std::fprintf(stderr, "review:   [%zu] hunks: %s\n", i, owners.c_str());
+			}
 		}
 		for (const wsreview::Comment& c : comments_) std::fprintf(stderr, "review:   comment %s -> %s: %s\n", wsreview::where(c).c_str(), c.session.c_str(), c.text.c_str());
 	} else if (what.starts_with("file:")) {

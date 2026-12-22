@@ -117,12 +117,31 @@ std::wstring command_line(const std::vector<std::string>& argv) {
 }
 
 std::wstring environment_block(const std::vector<std::string>& extra) {
+	// an extra one replaces the editor's of the same name (names are case-insensitive: "PATH" is
+	// "Path"); appended twice, the first one would win and the override be lost
+	auto name_of = [](std::wstring_view entry) {
+		// "=C:=C:\\dir" (a drive's current directory) keeps its leading '='
+		const size_t eq = entry.find(L'=', entry.empty() || entry.front() != L'=' ? 0 : 1);
+		std::wstring name(entry.substr(0, eq == std::wstring_view::npos ? entry.size() : eq));
+		for (wchar_t& c : name) c = static_cast<wchar_t>(towupper(c));
+		return name;
+	};
+	std::vector<std::wstring> wide;
+	std::vector<std::wstring> replaced;
+	for (const auto& e : extra) {
+		wide.push_back(widen(e));
+		replaced.push_back(name_of(wide.back()));
+	}
 	std::wstring block;
 	if (wchar_t* env = GetEnvironmentStringsW()) {
-		for (const wchar_t* p = env; *p; p += wcslen(p) + 1) block.append(p).push_back(L'\0');
+		for (const wchar_t* p = env; *p; p += wcslen(p) + 1) {
+			const std::wstring name = name_of(p);
+			if (std::find(replaced.begin(), replaced.end(), name) != replaced.end()) continue;
+			block.append(p).push_back(L'\0');
+		}
 		FreeEnvironmentStringsW(env);
 	}
-	for (const auto& e : extra) block.append(widen(e)).push_back(L'\0');
+	for (const auto& e : wide) block.append(e).push_back(L'\0');
 	block.push_back(L'\0');
 	return block;
 }

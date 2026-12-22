@@ -244,23 +244,31 @@ struct Server::State {
 	}
 };
 
-std::string endpoint_for_this_process() {
+std::string endpoint_for_pid(long long pid) {
 #ifdef _WIN32
 	std::string user = "user";
 	if (const char* u = std::getenv("USERNAME"); u && *u) user = u;
 	for (char& c : user) {
 		if (c == '\\' || c == '/' || c == ' ') c = '_';
 	}
-	return std::format("\\\\.\\pipe\\odin-{}-{}", user, static_cast<unsigned long>(GetCurrentProcessId()));
+	return std::format("\\\\.\\pipe\\odin-{}-{}", user, static_cast<unsigned long>(pid));
 #else
-	const std::string preferred = files::generic(files::config_dir() / "ipc" / std::format("{}.sock", static_cast<long>(::getpid())));
+	const std::string preferred = files::generic(files::config_dir() / "ipc" / std::format("{}.sock", static_cast<long>(pid)));
 	sockaddr_un probe{};
 	if (preferred.size() + 1 <= sizeof(probe.sun_path)) return preferred;
 	// a socket path has ~100 bytes: a long home folder falls back to the temporary folder
 	std::error_code error;
 	fs::path tmp = fs::temp_directory_path(error);
 	if (error || files::generic(tmp).size() > 60) tmp = "/tmp";
-	return files::generic(tmp / std::format("odin-{}-{}.sock", static_cast<long>(::getuid()), static_cast<long>(::getpid())));
+	return files::generic(tmp / std::format("odin-{}-{}.sock", static_cast<long>(::getuid()), static_cast<long>(pid)));
+#endif
+}
+
+std::string endpoint_for_this_process() {
+#ifdef _WIN32
+	return endpoint_for_pid(static_cast<long long>(GetCurrentProcessId()));
+#else
+	return endpoint_for_pid(static_cast<long long>(::getpid()));
 #endif
 }
 

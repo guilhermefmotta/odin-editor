@@ -8,6 +8,9 @@ name: build
 # once with zig for glibc 2.17+) and its own platform's odin-server. Every run uploads the packages
 # as artifacts; a tag v* also publishes them, with SHA256SUMS.txt, as a GitHub release.
 #
+# ripgrep (Search in Files, the bots' search: src/features/ripgrep) is bundled beside the program: the release
+# pinned by version and SHA-256 in scripts/ripgrep.json, fetched by scripts/fetch_ripgrep.sh (cached in .cache/ripgrep).
+#
 # Crash reports: the optional repository secret ODIN_SENTRY_DSN is compiled in when set
 # (cmake/sentry.cmake reads it from the environment); without it the builds have no Sentry at all.
 on:
@@ -120,6 +123,13 @@ jobs:
       - name: Build
         run: cmake --build build --config $BUILD_TYPE --parallel
 
+      # the pinned ripgrep of this platform: the unit tests compare it with the built-in engine, the package bundles it
+      - name: Fetch ripgrep
+        run: |
+          scripts/fetch_ripgrep.sh native .cache/rg-bin
+          EXE=""; [ "$RUNNER_OS" = Windows ] && EXE=.exe
+          echo "ODIN_RG=${{ github.workspace }}/.cache/rg-bin/rg$EXE" >> "$GITHUB_ENV"
+
       - name: Unit tests
         # the tests' deliberate crashes are not sent to Sentry (the build has the DSN)
         env:
@@ -155,7 +165,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           chmod +x dist/remote/*/odin-server
-          DMG=1 scripts/package_macos.sh build dist
+          REQUIRE_RG=1 DMG=1 scripts/package_macos.sh build dist
           mv dist/odin-editor-macos.zip dist/odin-editor-macos-arm64.zip
           mv dist/odin-editor-macos.dmg dist/odin-editor-macos-arm64.dmg
 
@@ -163,12 +173,12 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           chmod +x dist/remote/*/odin-server
-          scripts/package_linux.sh build dist
+          REQUIRE_RG=1 scripts/package_linux.sh build dist
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: scripts/package_windows.ps1 -Build build -Out dist -Config $env:BUILD_TYPE -Remote dist/remote
+        run: $env:REQUIRE_RG = "1"; scripts/package_windows.ps1 -Build build -Out dist -Config $env:BUILD_TYPE -Remote dist/remote -Rg .cache/rg-bin/rg.exe
 
       - uses: actions/upload-artifact@v4
         with:
@@ -202,7 +212,7 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            Downloads: Linux x86_64 (`.tar.gz`: the program, its `.desktop` file and icons), macOS arm64 (`.dmg` / `.zip`), Windows x64 (`.zip`: `odin-editor.exe` + `odin-server.exe`). Each one carries the remote servers for Linux hosts (x86_64 and arm64). Check the files against `SHA256SUMS.txt`.
+            Downloads: Linux x86_64 (`.tar.gz`: the program, its `.desktop` file and icons), macOS arm64 (`.dmg` / `.zip`), Windows x64 (`.zip`: `odin-editor.exe` + `odin-server.exe`). Each one carries the remote servers for Linux hosts (x86_64 and arm64) and ripgrep for Search in Files. Check the files against `SHA256SUMS.txt`.
 
             The macOS app is not signed nor notarized: the first time, right click Odin.app > Open (or `xattr -dr com.apple.quarantine /Applications/Odin.app`). Linux and Windows need a Vulkan driver (on Linux `libvulkan1` and the GPU's driver, e.g. `mesa-vulkan-drivers`).
           files: artifacts/*

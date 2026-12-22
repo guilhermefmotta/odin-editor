@@ -9,6 +9,8 @@
 #include "git/git.hpp"
 #include "workspace/workspace.hpp"
 #include "remote/host.hpp"
+#include "features/ripgrep.hpp"
+#include "core/log.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -17,6 +19,7 @@
 #include <initializer_list>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace ed {
 
@@ -54,6 +57,14 @@ struct GlobalSearch::Job {
 	// the text of modified open documents: what the user sees, not the disk
 	std::unordered_map<std::string, std::string> overrides;
 	std::shared_ptr<remote::Op> remote_op; // a remote workspace: its server searches
+	// ripgrep (features/ripgrep): its program ("" the built-in engine) and what it is given
+	std::string rg;
+	std::string query;
+	SearchOptions options{};
+	bool respect_gitignore = true;
+	std::string include_text, exclude_text;
+	std::vector<ripgrep::SearchRoot> rg_candidates;
+	std::vector<std::string> excluded_dirs;
 };
 
 void GlobalSearch::cancel() {
@@ -121,6 +132,8 @@ void GlobalSearch::run() {
 	auto job = std::make_shared<Job>();
 	job->generation = generation;
 	job->matcher = Matcher(searched_query_, options_);
+	job->query = searched_query_;
+	job->options = options_;
 	if (!ws.searches_anything()) {
 		set_text(summary_, Workspace::kNothingSearched);
 		return;
@@ -150,9 +163,28 @@ void GlobalSearch::run() {
 		run_remote(job);
 		return;
 	}
+	job->rg = app_.config().search_ripgrep ? ripgrep::locate() : std::string();
 	job_ = job;
 	update_summary(true);
+	if (!job->rg.empty()) {
+		job->respect_gitignore = app_.config().search_respect_gitignore;
+		job->include_text = input_text(include_);
+		job->exclude_text = input_text(exclude_);
+		const WorkspaceRoots& roots = ws.roots();
+		for (const WorkspaceRoot& r : roots.list()) job->rg_candidates.push_back({ r.path, roots.multi() ? r.name + "/" : std::string() });
+		for (const fs::path& c : ws.claude_roots()) job->rg_candidates.push_back({ c, files::generic(c) + "/" });
+		// the search scope's excluded folders with nothing included inside: rg does not walk them
+		const scope::SearchScope& sc = ws.search_scope();
+		for (const scope::Rule& rule : sc.rules()) {
+			if (!rule.include && !rule.path.empty() && !sc.has_included_below(rule.path)) job->excluded_dirs.push_back(rule.path);
+		}
+		run_ripgrep(job);
+		return;
+	}
+	run_builtin(job);
+}
 
+void GlobalSearch::run_builtin(const std::shared_ptr<Job>& job) {
 	// a few workers, each taking every n-th file
 	const int workers = static_cast<int>(std::clamp<unsigned>(std::thread::hardware_concurrency() / 2, 1u, 4u));
 	job->workers_left = workers;
@@ -215,6 +247,106 @@ void GlobalSearch::run() {
 			}
 		});
 	}
+}
+
+// Search in Files with ripgrep: one rg per root (narrowed to the folder holding the files searched), its results
+// kept for the index's files (include / exclude applied: job->files) that are not modified open documents;
+// then the built-in engine for those documents' text and for files no root holds. rg missing, failing or
+// refusing the pattern (Rust's regex dialect): the built-in engine searches instead, as before.
+void GlobalSearch::run_ripgrep(const std::shared_ptr<Job>& job) {
+	run_async([this, job] {
+		auto wanted = std::make_shared<std::unordered_set<std::string>>(job->files.begin(), job->files.end());
+		std::vector<std::string> leftover;
+		const std::vector<ripgrep::SearchRoot> roots = ripgrep::plan_roots(job->rg_candidates, job->files, &leftover);
+		std::vector<FileResult> batch;
+		auto last_post = std::chrono::steady_clock::now();
+		bool posted = false;
+		auto flush = [&] {
+			if (batch.empty()) return;
+			posted = true;
+			post_ui([this, job, batch = std::move(batch)]() mutable {
+				if (job_ == job) add_results(std::move(batch));
+			});
+			batch.clear();
+			last_post = std::chrono::steady_clock::now();
+		};
+		auto add = [&](std::string path, std::vector<text_search::Hit>&& hits) {
+			FileResult r;
+			r.path = std::move(path);
+			r.hits.reserve(hits.size());
+			for (auto& h : hits) r.hits.push_back({ h.line, h.column, h.length, std::move(h.preview) });
+			job->hits += r.hits.size();
+			batch.push_back(std::move(r));
+			if (batch.size() >= kBatchFiles || std::chrono::steady_clock::now() - last_post > kBatchDelay) flush();
+		};
+		ripgrep::Request request;
+		request.pattern = job->query;
+		request.options = job->options;
+		request.max_count = kMaxHitsPerFile;
+		request.max_filesize = job->max_size;
+		request.respect_gitignore = job->respect_gitignore;
+		request.include_types = ripgrep::include_types(job->include_text);
+		for (const ripgrep::SearchRoot& root : roots) {
+			if (job->cancelled || job->hits >= kMaxHits) break;
+			request.globs = ripgrep::globs(job->exclude_text, job->excluded_dirs, root.prefix);
+			std::string path;
+			bool keep = false;
+			std::vector<text_search::Hit> hits;
+			const ripgrep::Result result = ripgrep::run(job->rg, ripgrep::arguments(request), root.dir, &job->cancelled, [&](const ripgrep::Event& e) {
+				switch (e.type) {
+				case ripgrep::Event::Type::Begin:
+					path = ripgrep::index_path(root, e.path);
+					keep = wanted->count(path) && !job->overrides.count(path);
+					hits.clear();
+					break;
+				case ripgrep::Event::Type::Match:
+					if (keep) ripgrep::add_hits(e, hits, kMaxHitsPerFile);
+					break;
+				case ripgrep::Event::Type::End:
+					if (keep && !hits.empty()) add(std::move(path), std::move(hits));
+					hits.clear();
+					keep = false;
+					break;
+				default: break;
+				}
+				return job->hits < kMaxHits;
+			});
+			flush();
+			if (result.outcome == ripgrep::Outcome::Cancelled) return;
+			if (result.outcome == ripgrep::Outcome::RegexError || result.outcome == ripgrep::Outcome::Failed) {
+				static std::atomic<bool> logged{ false };
+				if (result.outcome == ripgrep::Outcome::Failed && !logged.exchange(true))
+					log::warn(std::format("ripgrep: {} failed ({}), searching with the built-in engine", job->rg, result.message));
+				if (!posted) {
+					// nothing shown yet: the built-in engine does the whole search
+					post_ui([this, job] {
+						if (job_ == job) run_builtin(job);
+					});
+					return;
+				}
+			}
+		}
+		// the modified open documents (their text, not the disk's) and the files no root holds
+		if (!job->cancelled && job->hits < kMaxHits) {
+			for (auto& f : ripgrep::override_hits(job->overrides, job->matcher, wanted.get())) add(std::move(f.path), std::move(f.hits));
+			std::string data;
+			for (const std::string& rel : leftover) {
+				if (job->cancelled || job->hits >= kMaxHits) break;
+				if (job->overrides.count(rel)) continue;
+				const fs::path file = job->roots.absolute(rel);
+				std::error_code error;
+				const auto size = fs::file_size(file, error);
+				if (error || size == 0 || (job->max_size && size > job->max_size)) continue;
+				if (!files::read(file, data) || looks_binary(data)) continue;
+				std::vector<text_search::Hit> hits = text_search::search(data, job->matcher, kMaxHitsPerFile);
+				if (!hits.empty()) add(rel, std::move(hits));
+			}
+		}
+		flush();
+		post_ui([this, job] {
+			if (job_ == job) finish(job->generation);
+		});
+	});
 }
 
 void GlobalSearch::add_results(std::vector<FileResult>&& batch) {

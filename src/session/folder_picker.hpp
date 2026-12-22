@@ -1,7 +1,7 @@
 // Where a new AI session runs: a modal with the recent repositories and worktrees (the current
 // file's first), filtered as you type, plus Browse... for any folder and Clone... for a git URL.
 // The session runs on the default engine ([ai] engine), shown at the top, never chosen here
-// ("AI: Switch Engine…" changes it). The chosen folder and engine are handed back; the session
+// ("AI: Default Engine…" changes it). The chosen folder and engine are handed back; the session
 // then opens as its own context.
 //
 // FolderList and default_engine_line() are the pieces "New Workspace" (session/resume_picker)

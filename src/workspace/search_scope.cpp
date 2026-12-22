@@ -2,6 +2,7 @@
 
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "core/path_key.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -23,8 +24,11 @@ std::string normalize(std::string_view path) {
 
 bool is_under(std::string_view path, std::string_view dir) {
 	if (dir.empty()) return true;
-	if (path.size() < dir.size() || path.compare(0, dir.size(), dir) != 0) return false;
-	return path.size() == dir.size() || path[dir.size()] == '/';
+	if (path.size() < dir.size()) return false;
+	// case as the file system has it (core/path_key): "C:/Dev/x" is under "c:/dev" (a Windows path,
+	// every path on Windows and macOS); a POSIX path on Linux compares exactly
+	if (pathkey::compare_normal(path.substr(0, dir.size()), dir) != 0) return false;
+	return path.size() == dir.size() || path[dir.size()] == '/' || dir.back() == '/';
 }
 
 std::string fold(std::string_view text) {
@@ -231,8 +235,14 @@ std::vector<std::string> match_folders(const std::vector<std::string>& folders, 
 	return outermost(std::move(hits));
 }
 
-fs::path file_for(const fs::path& config_dir, const std::string& workspace_key) {
+fs::path legacy_file_for(const fs::path& config_dir, const std::string& workspace_key) {
 	return config_dir / "scope" / std::format("{:016x}.json", std::hash<std::string>{}(workspace_key));
+}
+
+fs::path file_for(const fs::path& config_dir, const std::string& workspace_key) {
+	const fs::path file = config_dir / "scope" / (pathkey::stable_name(workspace_key) + ".json");
+	files::adopt_legacy(file, legacy_file_for(config_dir, workspace_key)); // named by std::hash before: renamed once
+	return file;
 }
 
 bool save(const fs::path& file, const SearchScope& scope) {
@@ -249,6 +259,41 @@ SearchScope load(const fs::path& file) {
 	std::string text;
 	if (!files::read(file, text)) return {};
 	return SearchScope::from_json(text).value_or(SearchScope{});
+}
+
+std::string workspace_key(std::string_view id) { return "odin-workspace:" + std::string(id); }
+
+SearchScope load_workspace(const fs::path& config_dir, std::string_view id, const std::string& legacy_key) {
+	if (id.empty()) return legacy_key.empty() ? SearchScope{} : load(file_for(config_dir, legacy_key));
+	const fs::path own = file_for(config_dir, workspace_key(id));
+	std::error_code error;
+	if (fs::exists(own, error)) return load(own);
+	// the first time: the scope its folder had (kept by folder before)
+	SearchScope s = legacy_key.empty() ? SearchScope{} : load(file_for(config_dir, legacy_key));
+	save_workspace(config_dir, id, s);
+	return s;
+}
+
+bool save_workspace(const fs::path& config_dir, std::string_view id, const SearchScope& scope) {
+	if (id.empty()) return false;
+	const fs::path file = file_for(config_dir, workspace_key(id));
+	std::error_code error;
+	fs::create_directories(file.parent_path(), error);
+	return files::write(file, scope.to_json()); // also when everything is searched: the id has its own now
+}
+
+void forget_workspace(const fs::path& config_dir, std::string_view id) {
+	if (id.empty()) return;
+	std::error_code error;
+	fs::remove(file_for(config_dir, workspace_key(id)), error);
+}
+
+std::string place_owner(std::string_view id) { return "workspace-id:" + std::string(id); }
+
+bool migrate_place(Json& all, const std::string& owner, const std::string& legacy) {
+	if (!all.is_object() || owner.empty() || all.has(owner) || legacy.empty() || !all.has(legacy)) return false;
+	all.set(owner, all[legacy]);
+	return true;
 }
 
 std::vector<std::string> selection_targets(std::vector<std::string> folders) {

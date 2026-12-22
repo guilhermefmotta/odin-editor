@@ -97,6 +97,11 @@ struct Config {
 	bool ligatures = true; // [font] ligatures: the OpenType contextual forms of the font (Fira Code -> != ===)
 	int max_file_size_kb = 16 * 1024;
 	int max_index_entries = 300000; // files and folders the workspace index keeps
+	// [search] ripgrep: Search in Files and the bots' search tool run the bundled ripgrep when it is there
+	// (features/ripgrep; else the built-in engine); respect_gitignore: rg leaves out what .gitignore /
+	// .ignore files ignore (Settings > Files and search)
+	bool search_ripgrep = true;
+	bool search_respect_gitignore = true;
 	// [sessions] show_in_explorer (the older [claude] read too): the explorer's sessions group (the projects sessions work in)
 	bool claude_show_in_explorer = true;
 	// [review] base_branches: what a branch / worktree is compared with in the Changes of a

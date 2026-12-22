@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <cstdint>
 #include <format>
@@ -144,6 +145,8 @@ void Workspace::reindex() {
 			showing_cache_ = false;
 			for (auto& listener : listeners_) listener();
 			app_.status("Indexed {} files.", files_.size());
+			std::fprintf(stderr, "[test] workspace: indexed %zu entries in %.0f ms\n", entries_.size(),
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - index_started_).count());
 		});
 	});
 }
@@ -320,11 +323,19 @@ void Workspace::set_place_scope(const fs::path& folder) {
 //  The search scope (workspace/search_scope)
 // ---------------------------------------------------------------------------
 
+std::string Workspace::scope_key() const {
+	if (roots_.empty()) return {};
+	// a WORKSPACES workspace: its own (by id); else the folder's (no list: tests, an older layout)
+	return tabs_key_.empty() ? files::generic(key()) : scope::workspace_key(tabs_key_);
+}
+
 void Workspace::load_scope() {
-	const std::string key = roots_.empty() ? std::string() : files::generic(this->key());
+	const std::string key = scope_key();
 	if (key == scope_key_) return;
 	scope_key_ = key;
-	scope_ = key.empty() ? scope::SearchScope{} : scope::load(scope::file_for(files::config_dir(), key));
+	if (key.empty()) scope_ = scope::SearchScope{};
+	else if (tabs_key_.empty()) scope_ = scope::load(scope::file_for(files::config_dir(), key));
+	else scope_ = scope::load_workspace(files::config_dir(), tabs_key_, files::generic(this->key())); // moved from the folder's once
 	for (auto& listener : scope_listeners_) listener();
 }
 
@@ -357,7 +368,10 @@ void Workspace::set_search_scope(scope::SearchScope next) {
 	if (next == scope_) return;
 	const scope::SearchScope before = std::move(scope_);
 	scope_ = std::move(next);
-	if (!roots_.empty()) scope::save(scope::file_for(files::config_dir(), files::generic(key())), scope_);
+	if (!roots_.empty()) {
+		if (tabs_key_.empty()) scope::save(scope::file_for(files::config_dir(), files::generic(key())), scope_);
+		else scope::save_workspace(files::config_dir(), tabs_key_, scope_);
+	}
 	if (roots_.empty() || remote()) {
 		// a remote's index is its server's (it walks everything): the scope filters what is searched
 		rebuild_files();
@@ -558,6 +572,27 @@ size_t Workspace::add_folders(const std::vector<fs::path>& paths) {
 	return added;
 }
 
+void Workspace::restore_folders(const std::vector<fs::path>& folders) {
+	if (folders.empty() || remote()) return;
+	std::vector<fs::path> found;
+	std::vector<std::string> names;
+	std::error_code error;
+	for (const fs::path& f : folders) {
+		if (!fs::is_directory(f, error)) continue;
+		const fs::path c = fs::weakly_canonical(f, error);
+		found.push_back(error ? f : c);
+		// the name it has now (a .ced-workspace file's), else its folder's
+		std::string name;
+		for (const WorkspaceRoot& r : roots_.list())
+			if (files::same_path(r.path, found.back())) name = r.name;
+		names.push_back(name);
+	}
+	if (found.empty()) return;
+	WorkspaceRoots next(found, names);
+	if (next == roots_) return;
+	set_roots(std::move(next), file_, false);
+}
+
 void Workspace::set_context_label(std::string label) {
 	if (label == context_label_) return;
 	context_label_ = std::move(label);
@@ -670,6 +705,11 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	// decides which of the window's workspaces it is (one with these folders, or a new one) and switches
 	// to it, which comes back here
 	if (project_change && !switching_to_ && !roots.empty() && app_.workspaces().route_open(roots, file)) return;
+	// another workspace on the very same folders (two workspaces of ~/dev): the index is the same files,
+	// kept (no rescan of a big tree) when the search scope that shaped it is the same too (checked below)
+	const bool same_folders = project_change && other_workspace && !roots_.empty() && roots == roots_ && claude_roots_.empty() && !remote() &&
+		!indexing_ && !entries_.empty() && !std::getenv("ODIN_BENCH_NO_INDEX_REUSE"); // (the benchmark's "before")
+	const std::string old_scope = same_folders ? scope_.to_json() : std::string();
 	if (project_change) {
 		// Claude's projects belong to the workspace being left (its session brings them back)
 		claude_roots_.clear();
@@ -689,6 +729,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	if (switching_to_) {
 		tabs_key_ = *switching_to_;
 		switched_ = true;
+		app_.workspaces().switch_committed(*switching_to_); // the active one from now (not while the unsaved-work question was up)
 	}
 	// the place chosen in PLACES: another project starts with everything; a root added keeps it
 	if (project_change) place_scope_.clear();
@@ -701,13 +742,20 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 		app_.keymap().set_mode(app_.config().keymap);
 	}
 	load_scope(); // this workspace's search scope (before the scan: it skips what is out)
-	++generation_; // a scan of the old roots is dropped
-	generation_alive_->store(generation_);
-	entries_.clear();
-	++index_revision_;
-	files_.clear();
-	app_.explorer().rebuild();
-	reindex();
+	if (same_folders && scope_.to_json() == old_scope) {
+		rebuild_files(); // the index as it is; only what is searched (its tabs' checkboxes) filtered again
+		app_.explorer().rebuild();
+		for (auto& listener : listeners_) listener();
+		std::fprintf(stderr, "[test] workspace: index kept (%zu entries): same folders as the workspace left\n", entries_.size());
+	} else {
+		++generation_; // a scan of the old roots is dropped
+		generation_alive_->store(generation_);
+		entries_.clear();
+		++index_revision_;
+		files_.clear();
+		app_.explorer().rebuild();
+		reindex();
+	}
 	watch_remote();
 	for (auto& listener : changed_listeners_) listener(project_change);
 	if (project_change) {

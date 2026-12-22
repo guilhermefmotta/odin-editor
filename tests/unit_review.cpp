@@ -230,8 +230,129 @@ void test_places_and_filters() {
 
 } // namespace
 
+
+// workspaces sharing a file: a revert puts back only this workspace's changes
+void test_shared_revert() {
+	const std::string orig = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n";
+	const std::string w1 = "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n";       // W1 changed line 2 (first)
+	const std::string both = "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n";    // then W2 line 10
+	// combine: the two edits of a base lined up
+	{
+		const Combined c = combine(w1, orig, both, true);
+		CHECK(c.conflicts == 0);
+		CHECK(c.text == "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n");
+		CHECK(c.theirs_kept);
+		// the final newline is a change of the last line
+		CHECK(combine("a\nx\nb\n", "a\nx\nb", "A\nx\nb\n", true).text == "A\nx\nb");
+		// CRLF kept as it is
+		CHECK(combine("a\r\nb\r\n", "a\r\nB\r\n", "a\r\nb\r\nc\r\n", true).conflicts == 1); // next to each other: a conflict
+		CHECK(combine("a\r\nb\r\nc\r\nd\r\n", "A\r\nb\r\nc\r\nd\r\n", "a\r\nb\r\nc\r\nD\r\n", true).text == "A\r\nb\r\nc\r\nD\r\n");
+		// the same change on both sides: no conflict
+		CHECK(combine("a\n", "b\n", "b\n", true).conflicts == 0);
+	}
+	// W1 reverts its file: W2's line 10 stays, W1's line 2 goes back
+	{
+		const SharedRevert r = revert_shared(both, orig, { { "Workspace 2", w1, true } });
+		CHECK(r.text == "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n");
+		CHECK(r.any);
+		CHECK(!r.whole);
+		CHECK(r.kept == std::vector<std::string>{ "Workspace 2" });
+		CHECK(r.refused.empty());
+	}
+	// no other workspace: a plain revert
+	{
+		const SharedRevert r = revert_shared(both, orig, {});
+		CHECK(r.text == orig);
+		CHECK(r.whole);
+	}
+	// both changed line 2 (W2 after W1): that part is refused, the rest reverted
+	{
+		const std::string w1b = "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n10\n11\nTWELVE\n";
+		const std::string nowb = "1\nTWO!\n3\n4\n5\n6\n7\n8\n9\n10\n11\nTWELVE\n";
+		const SharedRevert r = revert_shared(nowb, orig, { { "Workspace 2", w1b, true } });
+		CHECK(r.text == "1\nTWO!\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n");
+		CHECK(r.refused == std::vector<std::string>{ "Workspace 2" });
+		CHECK(r.any);
+		CHECK(!r.whole);
+	}
+	// a hunk that is all W2's: reverting it changes nothing (refused by the caller)
+	{
+		const std::string target = w1; // `both` with the line-10 hunk undone
+		const SharedRevert r = revert_shared(both, target, { { "Workspace 2", w1, true } });
+		CHECK(!r.any);
+		CHECK(!r.whole);
+	}
+	// a hunk that is W1's own: reverted whole
+	{
+		const std::string target = "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n";
+		const SharedRevert r = revert_shared(both, target, { { "Workspace 2", w1, true } });
+		CHECK(r.whole);
+		CHECK(r.text == target);
+	}
+	// another workspace's baseline not known: nothing reverted
+	{
+		const SharedRevert r = revert_shared(both, orig, { { "Workspace 2", std::nullopt, false } });
+		CHECK(!r.any);
+		CHECK(r.refused == std::vector<std::string>{ "Workspace 2" });
+	}
+	// it created the file (no baseline): every line is its own
+	{
+		const SharedRevert r = revert_shared(both, orig, { { "Workspace 2", std::nullopt, true } });
+		CHECK(!r.any);
+		CHECK(r.refused == std::vector<std::string>{ "Workspace 2" });
+	}
+	// the sibling's baseline after the revert: W1's change taken out of it, its own view intact
+	{
+		const std::string after = "1\n2\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n";
+		CHECK(rebase(w1, both, after) == orig);
+		// a sibling that began before (its baseline older): unchanged
+		CHECK(rebase(orig, both, after) == orig);
+	}
+	// in time: a workspace whose last change came before this one's first is in its baseline already
+	{
+		wsledger::Entry mine, other;
+		mine.first = 100;
+		mine.last = 200;
+		other.first = 10;
+		other.last = 50;
+		CHECK(!overlaps_in_time(mine, other));
+		other.last = 150;
+		CHECK(overlaps_in_time(mine, other));
+		other.first = other.last = 300;
+		CHECK(overlaps_in_time(mine, other));
+	}
+}
+
+// W1's review of a file W2 changed after it: the hunk that is W2's change is W2's (dimmed, not counted,
+// never reverted from W1), W1's own hunk is W1's; consistent with revert_shared
+void test_hunk_owners() {
+	const std::string w1 = "1\nTWO\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n";   // W1 changed line 2 (W2's baseline)
+	const std::string now = "1\nTWO\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n"; // then W2 line 10
+	// W1's diff: its baseline (the original) -> now
+	const diffmodel::Diff diff = diffmodel::parse(
+		"diff --git a/f b/f\n--- a/f\n+++ b/f\n"
+		"@@ -1,5 +1,5 @@\n 1\n-2\n+TWO\n 3\n 4\n 5\n"
+		"@@ -7,6 +7,6 @@\n 7\n 8\n 9\n-10\n+TEN\n 11\n 12\n");
+	CHECK(diff.hunks.size() == 2);
+	const std::vector<std::string> owners = hunk_owners(now, diff, { { "Workspace 2", w1, true } });
+	CHECK(owners == std::vector<std::string>({ "", "Workspace 2" }));
+	// no other workspace (or one that changed it before W1 began): every hunk W1's
+	CHECK(hunk_owners(now, diff, {}) == std::vector<std::string>({ "", "" }));
+	// W2's change not known (no baseline kept): nothing is said to be its (refused on revert, counted here)
+	CHECK(hunk_owners(now, diff, { { "Workspace 2", std::nullopt, false } }) == std::vector<std::string>({ "", "" }));
+	// both changed line 2 (W2 again after W1): the hunk is shared, not W2's alone
+	const std::string now2 = "1\nTWO!\n3\n4\n5\n6\n7\n8\n9\nTEN\n11\n12\n";
+	const diffmodel::Diff diff2 = diffmodel::parse(
+		"diff --git a/f b/f\n--- a/f\n+++ b/f\n"
+		"@@ -1,5 +1,5 @@\n 1\n-2\n+TWO!\n 3\n 4\n 5\n"
+		"@@ -7,6 +7,6 @@\n 7\n 8\n 9\n-10\n+TEN\n 11\n 12\n");
+	CHECK(hunk_owners(now2, diff2, { { "Workspace 2", w1, true } }) == std::vector<std::string>({ "", "Workspace 2" }));
+}
+
 int main() {
+	test_hunk_owners();
 	test_revert_hunk();
+	test_shared_revert();
 	test_viewed();
 	test_comments();
 	test_places_and_filters();

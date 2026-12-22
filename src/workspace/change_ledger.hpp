@@ -95,8 +95,9 @@ bool record(Ledger& ledger, const Change& change);
 bool correct(Ledger& ledger, std::string_view path, std::string_view tool, Base base, std::string blob, bool binary);
 // the path leaves the ledger (Forget, reviewed, back to its baseline)
 bool forget(Ledger& ledger, std::string_view path);
-// a folder deleted or renamed: every path in it leaves the ledger; how many did
-size_t forget_under(Ledger& ledger, std::string_view folder);
+// a folder deleted, renamed or taken out of the workspace: every path in it leaves the ledger (but those
+// in a folder of `keep`: the workspace's other folders, one of them inside it); how many did
+size_t forget_under(Ledger& ledger, std::string_view folder, const std::vector<std::string>& keep = {});
 // ---- reviewed ("Viewed") ----
 
 // what a file is now, to tell whether it changed since it was marked viewed: "h:<hash of its
@@ -110,6 +111,11 @@ bool clear_viewed(Ledger& ledger, std::string_view path);
 bool is_viewed(const Entry& entry, std::string_view stamp_now);
 // an entry put back as it was (an undone revert): replaces the one there; true when it changed
 bool restore(Ledger& ledger, Entry entry);
+
+// A ledger two windows may write (each keeps it in memory, the disk has the last write): the paths
+// `mine` changed since `base` (the ledger as this window last read or wrote it) are mine (added,
+// changed, gone); every other path is as `disk` has it now. Sorted by path.
+Ledger merge(const Ledger& base, const Ledger& mine, const Ledger& disk);
 
 // the blobs the entries refer to (the store deletes the others)
 std::set<std::string> blobs(const Ledger& ledger);
@@ -159,6 +165,20 @@ StampDiff diff(const Stamps& before, const Stamps& after);
 // meanwhile), not the command's.
 std::vector<std::string> attribute(const std::vector<std::string>& moved, int64_t start, int64_t end,
 	const std::vector<const Ledger*>& others);
+// Commands of several workspaces running at once on the same folders each see the others' files move:
+// a file is the command's that most likely wrote it. A command's span: [start, end] (end 0: still
+// running), its workspace, its folders, its command line. Of the commands holding `path` in their
+// folders and `mtime` (ms; < 0 not known: a file deleted, then any time) in their span: those whose
+// command line names the file (its name: "sed -i x a.txt", "rm a.txt") when some do, then the one
+// started last (the latest command at work in that folder when the file was written). Its workspace;
+// "" none. Every command finishing computes the same answer (a running one counts as running on): one claims it.
+struct Span {
+	std::string workspace;
+	int64_t start = 0, end = 0;
+	std::vector<std::string> folders;
+	std::string command;
+};
+std::string writer_of(std::string_view path, int64_t mtime, const std::vector<Span>& spans, int64_t slack = 1500);
 
 // ---- shown ----
 

@@ -33,6 +33,7 @@ Json to_json(const Item& it) {
 	Json j = Json::object({ { "id", it.id }, { "kind", it.kind }, { "title", it.title }, { "body", it.body }, { "session", it.session },
 		{ "who", it.who }, { "emoji", it.emoji }, { "mascot", it.mascot }, { "color", it.color }, { "dir", it.dir }, { "time", it.time } });
 	if (!it.data.is_null()) j.set("data", it.data);
+	if (!it.workspace.empty()) j.set("workspace", Json(it.workspace));
 	return j;
 }
 
@@ -48,6 +49,7 @@ bool from_json(const Json& j, Item& it) {
 	it.mascot = j["mascot"].as_string();
 	it.color = j["color"].as_string();
 	it.dir = j["dir"].as_string();
+	it.workspace = j["workspace"].as_string();
 	it.time = static_cast<int64_t>(j["time"].as_number(0));
 	it.data = j["data"];
 	return true;

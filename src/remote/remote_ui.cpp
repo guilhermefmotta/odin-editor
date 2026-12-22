@@ -10,7 +10,7 @@
 #include "core/process.hpp"
 #include "core/toast.hpp"
 #include "editor/document_manager.hpp"
-#include "features/palette.hpp"
+#include "core/fuzzy.hpp"
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
 #include "remote/devcontainer_ui.hpp"
@@ -638,9 +638,9 @@ void RemoteUi::fill_hosts() {
 	for (const std::string& h : ssh_hosts_) add(h, "SSH: " + h + "   ·   ~/.ssh/config", "A host of ~/.ssh/config: its HostName, User, Port, keys and ProxyJump apply");
 	for (const std::string& d : wsl_distros_) add("wsl://" + d, "WSL: " + d, "A WSL distribution of this computer");
 	std::vector<std::pair<int, HostItem>> hits;
+	const fuzzy::Pattern pattern(query);
 	for (Candidate& c : all) {
-		const int score = query.empty() ? 0 : Palette::fuzzy_score(query, c.match);
-		if (score >= 0) hits.push_back({ score, c.item });
+		if (const std::optional<int> score = pattern.score(c.match)) hits.push_back({ *score, c.item });
 	}
 	if (!query.empty()) std::stable_sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 	host_items_.clear();
@@ -947,9 +947,9 @@ void RemoteUi::fill_recent() {
 	const char* raw = Rtext_input_get_text(recent_input_);
 	const std::string query = raw ? raw : "";
 	std::vector<std::pair<int, RecentItem>> hits;
+	const fuzzy::Pattern pattern(query);
 	auto add = [&](RecentItem item, const std::string& match) {
-		const int score = query.empty() ? 0 : Palette::fuzzy_score(query, match);
-		if (score >= 0) hits.push_back({ score, std::move(item) });
+		if (const std::optional<int> score = pattern.score(match)) hits.push_back({ *score, std::move(item) });
 	};
 	// this computer: the last project
 	if (const std::filesystem::path p = app_.workspace().last_project(); !p.empty() && !remote::is_remote_path(p))

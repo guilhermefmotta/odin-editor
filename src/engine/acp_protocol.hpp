@@ -176,6 +176,7 @@ private:
 		std::string name;
 		std::string out_id; // the id the editor's lines give it (unique across the session's runs)
 		bool announced = false, finished = false;
+		int reused = 0; // the agent's id used again for a new call (a turn's "t-edit" each turn): its own editor id
 	};
 	std::map<std::string, Tool> tools_;
 	std::string out_id(Tool& t, const std::string& id);

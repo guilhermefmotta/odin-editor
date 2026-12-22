@@ -24,6 +24,7 @@ struct Item {
 	std::string session; // the session it is about ("" none)
 	std::string who, emoji, mascot, color; // the teammate (its face)
 	std::string dir;    // the repository / folder
+	std::string workspace; // the name of the workspace its session belongs to ("" none known; WORKSPACES)
 	int64_t time = 0;   // Unix seconds
 	Json data;          // what its actions need (a draft's MR: dir, iid, thread)
 	bool kept = false;  // in inbox.json (not read from the sessions)

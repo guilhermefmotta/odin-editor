@@ -1,6 +1,7 @@
 #include "workspace/file_index.hpp"
 
 #include "core/files.hpp"
+#include "core/path_key.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +21,8 @@ constexpr std::string_view kSkipped[] = {
 bool skipped_dir(std::string_view name) {
 	return std::find(std::begin(kSkipped), std::end(kSkipped), name) != std::end(kSkipped);
 }
+
+std::vector<std::string_view> skipped_dirs() { return { std::begin(kSkipped), std::end(kSkipped) }; }
 
 namespace {
 
@@ -87,7 +90,11 @@ size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::f
 }
 
 fs::path cache_file(const fs::path& workspace_key) {
-	return files::config_dir() / "index" / std::format("{:016x}.txt", std::hash<std::string>{}(files::generic(workspace_key)));
+	const std::string key = files::generic(workspace_key);
+	const fs::path dir = files::config_dir() / "index";
+	const fs::path file = dir / (pathkey::stable_name(key) + ".txt");
+	files::adopt_legacy(file, dir / std::format("{:016x}.txt", std::hash<std::string>{}(key))); // a std::hash name before
+	return file;
 }
 
 // one line per entry: "d|f <depth> <root> <path>"

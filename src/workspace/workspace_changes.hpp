@@ -9,8 +9,8 @@
 // files, deletes and renames while the workspace is shown.
 //
 // "Workspace: Show Changes…" (the WORKSPACES row's menu, the palette): a sheet with the workspace's
-// files and their diffs against the baselines, in git folders and others alike; Forget / Mark
-// Reviewed. When another workspace shares a folder with the one shown, the git views (Git Studio,
+// files and their diffs against the baselines, in git folders and others alike; Mark Reviewed (kept,
+// shown reviewed, out of the pending count until it changes again) / Forget (out of the ledger). When another workspace shares a folder with the one shown, the git views (Git Studio,
 // its Stage All / Commit, the explorer's badges, a session's GIT CHANGES) list its own files, the
 // rest under "Other changes (N)", which can be claimed ("Add to This Workspace").
 //
@@ -21,6 +21,7 @@
 #include "app/module.hpp"
 #include "core/raven.hpp"
 #include "workspace/change_ledger.hpp"
+#include "workspace/folder_snapshot.hpp"
 
 #include <filesystem>
 #include <functional>
@@ -92,7 +93,7 @@ public:
 	// ---- the user ----
 	// a change of another workspace or made outside Odin becomes the shown one's (its baseline: git HEAD, else none)
 	void claim(const std::vector<fs::path>& paths);
-	// out of the shown workspace's ledger (Forget, Mark Reviewed)
+	// out of the shown workspace's ledger (Forget)
 	void forget(const std::vector<fs::path>& paths);
 	// reviewed ("Viewed", kept until the file changes again) on / off: a worker reads their stamps
 	void mark_viewed(const std::vector<fs::path>& paths, bool on);
@@ -102,6 +103,23 @@ public:
 	std::optional<std::string> baseline(const std::string& workspace, const std::string& hash) const;
 	// an entry put back as it was (an undone revert) with its baseline content
 	void restore_entry(const std::string& workspace, const wsledger::Entry& entry, const std::optional<std::string>& baseline);
+	// a workspace closed: its ledger, its baselines and what its sessions asked go (files and memory)
+	void forget_workspace(const std::string& workspace);
+	// a folder taken out of a workspace: its changes leave the workspace's ledger (but those in the folders
+	// it keeps, `remaining`), their baselines with them
+	void folder_left(const std::string& workspace, const std::string& folder, const std::vector<std::string>& remaining);
+	// the workspaces of the list sharing a folder with `workspace`
+	std::vector<std::string> sharing(const std::string& workspace) const;
+	// a ledger as it is on disk now too (another window may have written it): what this window did
+	// not change comes from the disk
+	const wsledger::Ledger& fresh_ledger(const std::string& workspace);
+	// the ledgers another window wrote since this one read them (their file's time moved) read again
+	// and merged (the rows' counts, the views follow); a stat per ledger: on a timer and when the
+	// window comes back
+	void reload_changed();
+	// another workspace's revert changed `path`: its entry's baseline becomes `content` (its own
+	// changes stay its own), and it leaves when the file is that again
+	void rebase_baseline(const std::string& workspace, const std::string& path, const std::string& content);
 	// the sheet of the shown workspace's changes
 	void show();
 	// the review of the shown workspace's changes (workspace/workspace_review)
@@ -126,9 +144,14 @@ private:
 	void on_session_event(const session::AgentSession& s, const engine::Event& e);
 	void tool_started(const session::AgentSession& s, const std::string& workspace, const std::string& id, const std::string& name, const Json& input);
 	void tool_result(const session::AgentSession& s, const std::string& workspace, const std::string& id, const Json& result);
-	void command_started(const session::AgentSession& s, const std::string& workspace, const std::string& id);
+	void command_started(const session::AgentSession& s, const std::string& workspace, const std::string& id, const std::string& line = {});
 	void command_finished(const std::string& id);
+	// what it changed: its repositories through git, its folders outside git against the look taken when it started
+	void finish_command(std::shared_ptr<Command> cmd, int64_t end);
 	void commands_of_session_finished(const std::string& session_key);
+	// an edit tool's result came (or its turn ended): its files leave the ledger when they are their baseline again
+	void edit_finished(const std::string& id);
+	void edits_of_session_finished(const std::string& session_key);
 	std::string workspace_of_session(const std::string& key) const;
 	fs::path tool_path(const session::AgentSession& s, const Json& input) const;
 	// the baseline of `path` read now (UI thread: a small read), recorded when the path is new
@@ -151,8 +174,14 @@ private:
 	std::unique_ptr<Store> store_;
 	std::unique_ptr<WorkspaceReview> review_;
 	std::map<std::string, wsledger::Ledger> ledgers_; // loaded on first use
+	std::map<std::string, wsledger::Ledger> saved_;   // each as this window last read / wrote it (merged on write)
 	std::set<std::string> dirty_;                      // ledgers to write
-	std::map<std::string, std::unique_ptr<Command>> commands_; // tool id -> a command at work
+	std::map<std::string, std::unique_ptr<Command>> commands_; // session key + '\n' + tool id -> a command at work
+	struct PendingEdit {
+		std::string workspace, session;
+		std::vector<std::string> paths;
+	};
+	std::map<std::string, PendingEdit> edits_; // session key + '\n' + tool id -> an edit tool recorded, its result not come yet
 	struct Waiting {
 		std::string what;
 		std::function<void()> action;
@@ -162,6 +191,15 @@ private:
 	bool isolating_ = false;
 	std::string isolated_for_; // the workspace isolating_ was computed for
 	Timer save_timer_, notify_timer_;
+	Timer finish_timer_; // commands ended before the look taken when they started was done
+	Timer watch_timer_;  // reload_changed now and then
+	std::map<std::string, int64_t> disk_mtime_; // each ledger file's time as this window last read / wrote it
+	std::vector<std::pair<std::shared_ptr<Command>, int64_t>> finishing_;
+	// the looks of folders outside git, shared by the commands starting / ending within a moment (wssnap::Looks)
+	std::shared_ptr<wssnap::Looks> looks_ = std::make_shared<wssnap::Looks>();
+	// the commands that finished lately (and those at work: commands_), for wsledger::writer_of
+	std::vector<wsledger::Span> finished_spans_;
+	std::vector<wsledger::Span> spans_now() const;
 	bool started_ = false;
 	// the sheet
 	std::unique_ptr<ModalPanel> modal_;

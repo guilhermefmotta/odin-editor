@@ -307,8 +307,10 @@ void AgentSession::handle(const engine::Event& event) {
 	}
 	// a restart the engine could not resume (an ACP agent without session/load): it goes on afresh,
 	// the conversation so far before the next message
-	if (event.kind == Kind::Notice && event.name == "resume-fallback" && !restart_handoff_.empty()) {
-		handoff_ = std::exchange(restart_handoff_, {});
+	// (no handoff of the restart's: the conversation the editor keeps, seed_)
+	if (event.kind == Kind::Notice && event.name == "resume-fallback") {
+		if (!restart_handoff_.empty()) handoff_ = std::exchange(restart_handoff_, {});
+		else if (handoff_.empty()) seed_pending_ = true;
 		starts_fresh_ = true;
 		carried_sent_ = false;
 		prompt_sent_ = false;
@@ -386,6 +388,14 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	if (!handoff_.empty() && fresh) {
 		injected.handoff += static_cast<int64_t>(handoff_.size());
 		first += std::exchange(handoff_, {}) + "\n\n";
+		seed_pending_ = false;
+	} else if (seed_pending_ && fresh) {
+		// a new engine session continuing a reopened one: the conversation so far (the editor's), once
+		seed_pending_ = false;
+		if (std::string seed = seed_ ? seed_() : std::string(); !seed.empty()) {
+			injected.handoff += static_cast<int64_t>(seed.size());
+			first += seed + "\n\n";
+		}
 	}
 	if (!carried_.empty() && !carried_sent_ && fresh) {
 		carried_sent_ = true;
@@ -451,6 +461,7 @@ void AgentSession::switch_engine(const std::string& engine, std::string handoff)
 	prompt_sent_ = false;
 	in_turn_ = false;
 	handoff_ = std::move(handoff);
+	seed_pending_ = handoff_.empty() && seed_pending_;
 	log::breadcrumb("session", std::format("{} switched to {}", key_.substr(0, 8), engine_id_));
 	set_state(State::Idle);
 	if (on_changed) on_changed();
@@ -469,6 +480,7 @@ void AgentSession::restart_fresh(std::string handoff) {
 	prompt_sent_ = false;
 	in_turn_ = false;
 	handoff_ = std::move(handoff);
+	seed_pending_ = false; // what it carries is the caller's choice (Edit Context, Continue fresh)
 	log::breadcrumb("session", std::format("{} restarted fresh on {}", key_.substr(0, 8), engine_id_));
 	set_state(State::Idle);
 	if (on_changed) on_changed();

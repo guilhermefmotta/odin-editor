@@ -6,6 +6,7 @@
 #include "core/command_registry.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
+#include "core/fuzzy.hpp"
 #include "core/json.hpp"
 #include "core/toml_edit.hpp"
 #include "core/process.hpp"
@@ -156,6 +157,25 @@ void test_files(const ed::fs::path& root) {
 	CHECK(ed::files::write(dir / "a.txt", payload));
 	CHECK(ed::files::read(dir / "a.txt", text) && text == payload);
 	CHECK(!ed::files::read(dir / "does-not-exist.txt", text));
+	// a write leaves no temporary beside the file (its name is this process's and this write's own)
+	for (int i = 0; i < 3; ++i) CHECK(ed::files::write(dir / "a.txt", payload));
+	{
+		std::error_code e;
+		int temporaries = 0;
+		for (ed::fs::directory_iterator it(dir, e), end; !e && it != end; it.increment(e))
+			if (it->path().filename().string().find(".odin.") != std::string::npos) ++temporaries;
+		CHECK(temporaries == 0);
+	}
+#ifndef _WIN32
+	// the file keeps its mode (a script stays executable after a revert / a save)
+	{
+		std::error_code e;
+		ed::fs::permissions(dir / "a.txt", ed::fs::perms::owner_all | ed::fs::perms::group_read | ed::fs::perms::others_read, e);
+		CHECK(ed::files::write(dir / "a.txt", "#!/bin/sh\n"));
+		const ed::fs::perms p = ed::fs::status(dir / "a.txt", e).permissions();
+		CHECK((p & ed::fs::perms::owner_exec) != ed::fs::perms::none);
+	}
+#endif
 
 	std::error_code error;
 	ed::fs::create_directories(dir / "Zeta", error);
@@ -977,11 +997,12 @@ void test_claude_history() {
 	CHECK(relative_time(10000000, 10000000 - 3 * 86400) == "3 d ago");
 	CHECK(relative_time(100000000, 100000000 - 70 * 86400) == "2 mo ago");
 	CHECK(relative_time(5, 0).empty());
-	CHECK(fuzzy_rank("crab", "fix the git-crab graph") > 0);
-	CHECK(fuzzy_rank("xyz", "git-crab") < 0);
-	CHECK(fuzzy_rank("gc", "git-crab") > fuzzy_rank("gc", "logic"));          // starts of words
-	CHECK(fuzzy_rank("graph", "graph view") > fuzzy_rank("graph", "g r a p h")); // runs
-	CHECK(fuzzy_rank("", "anything") == 0);
+	// the session list's matching (core/fuzzy, fzf's algorithm; tests/unit_fuzzy.cpp has the rest)
+	CHECK(ed::fuzzy::score("crab", "fix the git-crab graph").value_or(-1) > 0);
+	CHECK(!ed::fuzzy::score("xyz", "git-crab"));
+	CHECK(ed::fuzzy::score("gc", "git-crab").value_or(-1) > ed::fuzzy::score("gc", "logic").value_or(-1));             // starts of words
+	CHECK(ed::fuzzy::score("graph", "graph view").value_or(-1) > ed::fuzzy::score("graph", "g r a p h").value_or(-1)); // runs
+	CHECK(ed::fuzzy::score("", "anything") == 0);
 }
 
 // Rsyntax_tokenize_line (Raven patch 0010): what the diff view colors with

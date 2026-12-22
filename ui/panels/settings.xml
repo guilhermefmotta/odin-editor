@@ -150,6 +150,8 @@
 					<SpinBox Name="set.maxindex" Width="140"/>
 				</HBox>
 				<Label Class="muted" FontSize="12">Folders like .git, node_modules, target and build are never indexed. Changes to the index size apply to the next scan.</Label>
+				<Checkbox Style="Switch" Name="set.gitignore">Search in Files leaves out what .gitignore ignores</Checkbox>
+				<Label Class="muted" FontSize="12">Search in Files and the bots' search run the bundled ripgrep; it skips the files .gitignore and .ignore files ignore. Off: every indexed file is searched.</Label>
 			</VBox>
 			</ScrollBox>
 			<!-- 5 Review -->

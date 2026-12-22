@@ -6,6 +6,7 @@
 #include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
+#include "core/fuzzy.hpp"
 #include "workspace/workspace.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
@@ -371,6 +372,7 @@ void ResumePicker::scan() {
 				sessions_.push_back(std::move(s));
 			}
 			std::stable_sort(sessions_.begin(), sessions_.end(), [](const PastSession& a, const PastSession& b) { return a.updated > b.updated; });
+			if (host_.scanned) host_.scanned();
 			if (!panel_ || !panel_->visible()) return; // a prefetch: the lists fill when the sheet opens
 			// the folders of the sessions just read join the new-session list (unless the user is in it)
 			if (mode_ == Mode::Workspace && !folders_touched_ && host_.folders) folders_.set(host_.folders());
@@ -421,6 +423,10 @@ void ResumePicker::fill_sessions(const std::string& query) {
 	};
 	std::vector<Hit> hits;
 	hits.reserve(sessions_.size());
+	// core/fuzzy (fzf's matching and search syntax); the folder with fzf's path scheme
+	const fuzzy::Pattern pattern(query), path_pattern(query, fuzzy::Scheme::Path);
+	auto best = [](std::optional<int> a, std::optional<int> b) { return a && b ? std::optional<int>(std::max(*a, *b)) : a ? a : b; };
+	auto plus = [](std::optional<int> a, int bonus) { return a ? std::optional<int>(*a + bonus) : a; };
 	for (size_t i = 0; i < sessions_.size(); ++i) {
 		const PastSession& s = sessions_[i];
 		if (query.empty()) {
@@ -432,11 +438,13 @@ void ResumePicker::fill_sessions(const std::string& query) {
 			hits.push_back({ i, 1000000 });
 			continue;
 		}
-		const int title = std::max(fuzzy_rank(query, s.title), fuzzy_rank(query, s.prompt));
-		const int path = fuzzy_rank(query, s.cwd);
-		const int engine = fuzzy_rank(query, engine_name(s.engine));
-		const int score = std::max({ title >= 0 ? title + 20 : -1, path, engine >= 0 ? engine + 10 : -1 });
-		if (score >= 0) hits.push_back({ i, score });
+		// its name worth the most, then its engine, its folder; else the words spread over them
+		const std::string engine = engine_name(s.engine);
+		std::optional<int> score = plus(best(pattern.score(s.title), pattern.score(s.prompt)), 20);
+		score = best(score, plus(pattern.score(engine), 10));
+		score = best(score, path_pattern.score(s.cwd));
+		if (!score) score = pattern.score(s.title + "  " + engine + "  " + s.cwd);
+		if (score) hits.push_back({ i, *score });
 	}
 	// newest first; with a query, the best matches first and then the newest
 	if (!query.empty()) {

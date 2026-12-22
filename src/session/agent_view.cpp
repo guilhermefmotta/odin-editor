@@ -2,6 +2,7 @@
 #include "workspace/workspace_changes.hpp"
 #include "flow/flow_center.hpp"
 #include "session/handoff.hpp"
+#include "session/session_history.hpp"
 #include "session/context_edit.hpp"
 #include "session/context_editor.hpp"
 #include "core/modal_panel.hpp"
@@ -235,6 +236,10 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	// a record without an engine is Claude Code's (sessions.tsv leaves "claude" out), whatever the default is now
 	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine.empty() ? std::string("claude") : record.engine);
 	session_->set_resume_id(record.claude_id);
+	// the conversation the editor keeps of it (session/session_history), and what a new engine session
+	// that continues it is given first
+	history_path_ = history_file(files::config_dir(), key_);
+	session_->set_seed([this] { return seed_text(); });
 	session_->set_extra_env(app_.bridge().claude_env(key_));
 	session_->set_add_dirs(record.add_dirs); // the workspace's other folders (a multi-folder workspace)
 	if (!record.model.empty()) session_->set_model(record.model);
@@ -255,6 +260,12 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	std::weak_ptr<bool> alive = alive_;
 	session_->on_changed = [this] {
 		if (chat_) chat_->refresh();
+		// what settled is kept as it goes (a step done, an answer ended), a second at most behind: a
+		// crash mid-turn loses no more than that (the rest goes at the turn's end, as before)
+		if (!history_timer_.active())
+			history_timer_.start(1.0, false, [this, alive = std::weak_ptr<bool>(alive_)] {
+				if (const auto a = alive.lock(); a && *a) save_history();
+			});
 		update_activity();
 		update_context(); // the meter moves while it works
 		// Mod+F open on this conversation: its matches again once the stream pauses
@@ -262,6 +273,8 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 			find_timer_.start(0.4, false, [this] { app_.find().refresh_highlights(); });
 	};
 	session_->on_state = [this] {
+		// at rest: what it said is kept (a stop, an exit, a turn's end)
+		if (const auto st = session_->state(); st == AgentSession::State::Idle || st == AgentSession::State::Exited) save_history();
 		check_stuck();
 		update_header();
 		if (ctx_editor_) ctx_editor_->sync(); // its Apply waits for the turn
@@ -287,6 +300,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 				if (const auto a = alive.lock(); a && *a) flush_queue();
 			});
 		sync_record();
+		save_history();
 		ask_title();
 		refresh_changes();
 		if (host_.attention) host_.attention(key_);
@@ -380,17 +394,27 @@ bool AgentView::switch_engine(const std::string& engine_id, std::string handoff)
 }
 
 std::string AgentView::wanted_engine() const {
-	// a bot with an engine of its own keeps it; every other session runs on the engine in use
-	if (!session_->agent().empty())
-		if (const team::Teammate* bot = app_.team().find(session_->agent()); bot && !bot->engine.empty())
-			if (engine::Registry::get().engine(bot->engine).id() == bot->engine) return bot->engine;
-	return engine::Registry::get().default_id();
+	// each session keeps the engine its record names (the default engine is for new sessions only);
+	// "Continue in <engine>" asked for another one: it goes there (once a turn at work is done)
+	if (!target_engine_.empty() && engine::Registry::get().engine(target_engine_).id() == target_engine_) return target_engine_;
+	return session_->engine_id();
+}
+
+void AgentView::continue_on(const std::string& engine_id) {
+	if (engine::Registry::get().engine(engine_id).id() != engine_id) return;
+	target_engine_ = engine_id == session_->engine_id() ? std::string() : engine_id;
+	follow_engine();
+	std::fprintf(stderr, "[test] session %s: continue on %s -> runs on %s%s\n", key_.c_str(), engine_id.c_str(), session_->engine_id().c_str(),
+		follow_pending_ ? " (after this turn)" : "");
+	if (follow_pending_)
+		app_.status("{} goes on in {} once this turn is done.", display_name(), engine::Registry::get().engine(engine_id).name());
 }
 
 void AgentView::follow_engine() {
 	const std::string want = wanted_engine();
 	if (want == session_->engine_id()) {
 		follow_pending_ = false;
+		target_engine_.clear();
 		return;
 	}
 	// a saved conversation still loading, a turn at work: it moves once that is done
@@ -402,7 +426,7 @@ void AgentView::follow_engine() {
 	follow_pending_ = false;
 	const std::vector<Block>& blocks = session_->conversation().blocks();
 	const bool talked = std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.kind == Block::Kind::User; });
-	switch_engine(want, talked ? engine_handoff(want) : std::string());
+	if (switch_engine(want, talked ? engine_handoff(want) : std::string())) target_engine_.clear();
 }
 
 void AgentView::apply_bypass(bool on) {
@@ -444,6 +468,10 @@ std::string AgentView::engine_handoff(const std::string& engine_id) const {
 }
 
 AgentView::~AgentView() {
+	if (session_) {
+		session_->conversation().settle(); // nothing of it runs any more: all of it is kept
+		save_history();
+	}
 	ModalPanel::remove_escape_hook(this);
 	*alive_ = false;
 	if (wake_listener_) power::remove_wake_listener(wake_listener_);
@@ -1203,7 +1231,87 @@ void AgentView::insert_mention(const std::string& text) {
 	focus_composer();
 }
 
-void AgentView::load_transcript(const fs::path& jsonl) {
+void AgentView::load_transcript(const fs::path& jsonl) { load_saved(jsonl, {}); }
+
+void AgentView::save_history() {
+	if (history_path_.empty() || transcript_pending_) return; // a saved conversation still loading: after it
+	const std::vector<Block>& blocks = session_->conversation().blocks();
+	if (blocks.size() < history_written_) {
+		// the conversation was replaced (shorter): written again whole
+		write_history(history_path_, blocks);
+		history_written_ = blocks.size();
+		return;
+	}
+	size_t next = history_written_;
+	const std::string chunk = history_chunk(blocks, history_written_, next);
+	if (!chunk.empty() && !append_history(history_path_, chunk)) return;
+	history_written_ = next;
+}
+
+std::string AgentView::seed_text() const {
+	const std::vector<Block>& blocks = session_->conversation().blocks();
+	if (seed_blocks(blocks).empty()) return {};
+	engine::Registry& registry = engine::Registry::get();
+	HandoffInfo info;
+	info.from_engine = info.to_engine = registry.engine(session_->engine_id()).name();
+	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
+	info.cwd = files::generic(session_->cwd());
+	// the whole conversation kept as a file too (a very long one is referenced there, its latest part inline)
+	std::error_code ec;
+	const fs::path dir = files::config_dir() / "handoffs";
+	fs::create_directories(dir, ec);
+	const fs::path file = dir / std::format("{}-{}.md", static_cast<long long>(power::wall_now()), key_.substr(0, 12));
+	files::write(file, handoff_transcript(seed_blocks(blocks), info));
+	return handoff_wrap(info.from_engine, files::generic(file),
+		seed_handoff(blocks, info, files::generic(file)) + pinned_notes_section(read_pinned_notes(files::config_dir(), key_)));
+}
+
+namespace {
+// the engine's own file of the session, by its id under the history's root when not known (Codex's
+// rollouts: dated folders, the id in the name; read through the index)
+void resolve_source(EngineSource& source) {
+	if (!source.file.empty() || source.search_root.empty() || source.session_id.empty() || source.format.empty()) return;
+	try {
+		for (const TranscriptMeta& m : TranscriptIndex::shared().scan_native(source.search_root, source.format))
+			if (m.id == source.session_id) {
+				source.file = fs::path(m.path);
+				if (source.cwd.empty()) source.cwd = m.cwd;
+				return;
+			}
+	} catch (...) {
+	}
+}
+} // namespace
+
+void AgentView::sync_outside(EngineSource outside) {
+	if (history_path_.empty() || transcript_pending_ || session_->running()) return;
+	save_history(); // what is on screen first
+	const size_t at = session_->conversation().size();
+	run_async([this, alive = std::weak_ptr<bool>(alive_), history = history_path_, outside = std::move(outside), at]() mutable {
+		resolve_source(outside);
+		if (outside.file.empty()) return;
+		std::string kept;
+		if (!files::read(history, kept)) return;
+		size_t imported = 0;
+		std::vector<Block> all = sync_history(history, parse_history(kept), outside, imported);
+		if (imported == 0) return;
+		std::vector<Block> added(all.end() - static_cast<std::ptrdiff_t>(imported), all.end());
+		post_ui([this, alive, added = std::move(added), at] {
+			const auto a = alive.lock();
+			if (!a || !*a || session_->running() || session_->conversation().size() != at) return; // it moved on meanwhile: the next open
+			for (const Block& b : added) session_->conversation().restore_append(b);
+			session_->conversation().add_notice(std::format("{} message{} continued outside Odin added", added.size(), added.size() == 1 ? "" : "s"));
+			history_written_ = session_->conversation().size();
+			if (chat_) {
+				chat_->refresh();
+				chat_->scroll_to_bottom();
+			}
+			update_header();
+		});
+	});
+}
+
+void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 	transcript_pending_ = true;
 	std::weak_ptr<bool> alive = alive_;
 	profile::mark("transcript open");
@@ -1218,7 +1326,8 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 			const bool replacing = transcript_part_;
 			transcript_part_ = part;
 			session_->conversation() = std::move(*conversation);
-			session_->conversation().add_notice(part ? "Saved session · loading earlier messages\xE2\x80\xA6" : "Saved session · your next message resumes it");
+			session_->conversation().add_notice(part ? "Saved session · loading earlier messages\xE2\x80\xA6" : "Saved session · your next message continues it");
+			history_written_ = session_->conversation().size(); // all of it is in the editor's history (or imported there)
 			if (chat_) {
 				if (replacing) chat_->replace_conversation(&session_->conversation());
 				else {
@@ -1236,7 +1345,46 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 			if (follow_pending_ || wanted_engine() != session_->engine_id()) follow_engine();
 		});
 	};
-	run_async([this, alive, jsonl, show] {
+	run_async([this, alive, jsonl, show, history = history_path_, outside = std::move(outside)]() mutable {
+		// the engine's own history of it (to take the turns continued outside Odin): found by its id
+		// when only its folder is known (Codex's rollouts)
+		resolve_source(outside);
+		const bool live = outside.live;
+		auto noted = [live](std::shared_ptr<Conversation>& conversation, size_t imported) {
+			if (imported == 0) return;
+			// the live ACP transcript: what the editor had not kept yet when it stopped (a crash)
+			if (live) conversation->add_notice(std::format("{} step{} not saved before Odin stopped recovered from the session's transcript", imported, imported == 1 ? "" : "s"));
+			else conversation->add_notice(std::format("{} message{} continued outside Odin added", imported, imported == 1 ? "" : "s"));
+		};
+		// the editor's own copy first: what the chat shows, whatever the engine kept
+		if (std::string kept; !history.empty() && files::read(history, kept)) {
+			std::vector<Block> blocks = parse_history(kept);
+			if (!blocks.empty()) {
+				size_t imported = 0;
+				if (!outside.file.empty()) blocks = sync_history(history, blocks, outside, imported);
+				auto conversation = std::make_shared<Conversation>();
+				conversation->restore(std::move(blocks));
+				noted(conversation, imported);
+				show(std::move(conversation), false);
+				return;
+			}
+		}
+		// no copy and no transcript of the editor's shape: the engine's own history imported (a Codex
+		// session run in a terminal)
+		if (std::error_code ec; !outside.file.empty() && !outside.format.empty() && (jsonl.empty() || !fs::exists(jsonl, ec))) {
+			std::string text;
+			if (files::read(outside.file, text)) {
+				std::vector<Block> blocks = engine_blocks(text, outside.format, outside.session_id, outside.cwd);
+				if (!blocks.empty() && !history.empty()) {
+					write_history(history, blocks);
+					if (const auto mark = sync_mark_of(outside.file)) write_sync(history, *mark);
+				}
+				auto conversation = std::make_shared<Conversation>();
+				conversation->restore(std::move(blocks));
+				show(std::move(conversation), false);
+				return;
+			}
+		}
 		auto parse = [](std::string_view text) {
 			auto conversation = std::make_shared<Conversation>();
 			size_t start = 0;
@@ -1285,6 +1433,20 @@ void AgentView::load_transcript(const fs::path& jsonl) {
 			conversation = parse(text);
 		}
 		if (profile::enabled()) std::fprintf(stderr, "[profile] transcript: %zu bytes, %zu blocks\n", text.size(), conversation->size());
+		// imported: the editor keeps it from now on (and what the engine's own history has past it)
+		if (!history.empty() && conversation->size() > 0) {
+			write_history(history, conversation->blocks());
+			std::vector<Block> kept;
+			for (const Block& b : conversation->blocks())
+				if (history_kept(b)) kept.push_back(b);
+			size_t imported = 0;
+			const EngineSource source = outside.file.empty() ? EngineSource{ jsonl, {}, {}, {}, {}, false } : outside;
+			if (!files::is_remote(source.file)) {
+				const std::vector<Block> all = sync_history(history, kept, source, imported);
+				for (size_t i = all.size() - imported; i < all.size(); ++i) conversation->restore_append(all[i]);
+				noted(conversation, imported);
+			}
+		}
 		show(std::move(conversation), false);
 	});
 }
@@ -5352,6 +5514,18 @@ void AgentView::test_session(const std::string& what) {
 	if (what.starts_with("say:")) {
 		set_composer_text(what.substr(4));
 		send();
+	} else if (what == "blocks") { // the conversation shown: one line per block (kind, the head of its text)
+		const std::vector<Block>& blocks = session_->conversation().blocks();
+		std::fprintf(stderr, "sess:blocks key=%s engine=%s id=%s count=%zu\n", key_.c_str(), session_->engine_id().c_str(), session_->session_id().c_str(), blocks.size());
+		for (const Block& b : blocks) {
+			std::string head = b.kind == Block::Kind::Tool ? b.tool_name + " " + b.tool_arg : b.text;
+			for (char& c : head)
+				if (c == '\n') c = ' ';
+			if (head.size() > 70) head = head.substr(0, 70);
+			std::fprintf(stderr, "sess:block %d %s\n", static_cast<int>(b.kind), head.c_str());
+		}
+	} else if (what.starts_with("engine:")) { // "Continue in <engine>" from the engine pill's menu (this session only)
+		if (host_.continue_in) host_.continue_in(key_, what.substr(7));
 	} else if (what == "stuck") {
 		check_stuck();
 	} else if (what == "menu") {

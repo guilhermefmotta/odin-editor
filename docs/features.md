@@ -147,6 +147,15 @@ computed again only when its git files or top-level entries moved (`tests/bench_
 keymaps, Fira Code with ligatures, color emoji, image files opened as pictures, and a Settings
 window (`Mod+,`).
 
+**Fuzzy matching as fzf.** Every picker (quick open, the command palette, `@` symbols, `@file`
+mentions, the bots' `find_files`, the session / workspace / folder / host lists, the slash
+commands) ranks with one port of [fzf](https://github.com/junegunn/fzf)'s algorithm
+(`src/core/fuzzy`): word starts, camelCase and runs score more, gaps cost; file paths use fzf's
+path scheme (ties go to the match nearer the file name, then to the shorter path). fzf's search
+syntax works too: space-separated terms all match (`agent view`), `'exact`, `^prefix`,
+`suffix$`, `!not`, `a | b`; a term with an uppercase letter is case-sensitive, and plain letters
+match accented ones (`cafe` finds `café`).
+
 ## Bots and Maestro
 
 A **bot** is an agent with a face, on any engine: the same Markdown file Claude Code uses
@@ -941,6 +950,18 @@ A scope narrower than everything also bounds the AI sessions of that workspace, 
    relative to the session's folder, capped at ~8k tokens with "N more matches, narrow the query".
    `find_files {query, path?, max_results? (30)}` is quick open's fuzzy match over the same files.
    A session of a workspace not shown has its folders scanned on a worker (scope applied).
+
+**ripgrep.** Search in Files and the `search` tool run the bundled ripgrep (`rg` beside the
+program; `src/features/ripgrep.*`): one `rg --json` per root, narrowed to the folder holding the
+files searched, the index's skipped folders and the scope's excluded folders given as globs, and
+its results kept only for files of the index (the include / exclude fields applied). On top of
+that rg leaves out what `.gitignore` / `.ignore` ignore: `[search] respect_gitignore` (Settings ›
+Files and search; on by default). Modified open documents are searched in their buffer by the
+built-in engine (their on-disk hits dropped), and so is everything when rg is missing
+(`ODIN_RG=none`, `[search] ripgrep = false`), fails, or refuses a pattern std::regex accepts
+(look-ahead, backreferences: Rust's regex dialect is not ECMAScript's), so a bad regex is reported
+as before. Ctrl+F and remote workspaces (their server's own search) do not use it. The bundled
+version and its SHA-256 are pinned in `scripts/ripgrep.json` (`scripts/fetch_ripgrep.sh`).
 
 | | |
 |---|---|

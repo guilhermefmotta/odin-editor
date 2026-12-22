@@ -42,6 +42,8 @@ private:
 	struct Job; // one search: cancelled by a newer one
 
 	void run_remote(const std::shared_ptr<Job>& job);
+	void run_builtin(const std::shared_ptr<Job>& job); // worker threads over the index's files
+	void run_ripgrep(const std::shared_ptr<Job>& job); // features/ripgrep; falls back to run_builtin
 	void replace_remote(const Matcher& matcher, const std::string& with, const std::vector<std::filesystem::path>& paths, int already);
 	void schedule(); // debounced live search
 	void cancel();

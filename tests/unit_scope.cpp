@@ -9,6 +9,7 @@
 #include "features/index_search.hpp"
 
 #include "core/files.hpp"
+#include "core/json.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -88,6 +89,9 @@ void test_rules() {
 	CHECK(ed::scope::normalize("./a//b/") == "a/b");
 	CHECK(ed::scope::normalize("a\\b") == "a/b");
 	CHECK(ed::scope::is_under("a/b", "a") && !ed::scope::is_under("ab", "a") && ed::scope::is_under("x", ""));
+	// absolute Windows paths (a session's folder, a target): case never matters for them; the drive root holds all
+	CHECK(ed::scope::is_under("C:/Dev/Api/x.txt", "c:/dev/api") && !ed::scope::is_under("c:/dev/apis", "C:/dev/api"));
+	CHECK(ed::scope::is_under("C:/dev", "C:/") && !ed::scope::is_under("D:/dev", "c:/"));
 }
 
 void test_matching() {
@@ -520,22 +524,50 @@ void test_index_search(const fs::path& tmp) {
 	q.text = "(";
 	q.regex = true;
 	CHECK(is::grep(files, q).starts_with("Bad regular expression"));
-	// file names, fuzzy: the file name worth more
-	auto score = [](std::string_view query, std::string_view candidate) -> int {
-		size_t at = 0;
-		for (char c : query) {
-			at = candidate.find(c, at);
-			if (at == std::string_view::npos) return -1;
-			++at;
-		}
-		return 100 - static_cast<int>(candidate.size());
-	};
-	const std::string found = is::find_files(files, "bts", 10, score);
+	// file names, fuzzy (core/fuzzy, fzf's path scheme)
+	const std::string found = is::find_files(files, "bts", 10);
 	CHECK(found.starts_with("1 file matches\nsrc/b.ts\n"));
-	CHECK(is::find_files(files, "zzz", 10, score).starts_with("No file"));
+	CHECK(is::find_files(files, "zzz", 10).starts_with("No file"));
+	CHECK(is::find_files(files, "", 10).starts_with("find_files needs a query"));
 }
 
 } // namespace
+
+
+// a WORKSPACES workspace keeps its own scope by id; the folder's is taken once
+void test_workspace_scope(const fs::path& tmp) {
+	using namespace ed::scope;
+	const fs::path config = tmp / "cfg-ws";
+	SearchScope legacy;
+	legacy.only({ "a" });
+	CHECK(save(file_for(config, "/dev"), legacy));
+	// first load of w1 and w2 (both on /dev): each takes the folder's scope
+	CHECK(load_workspace(config, "w1", "/dev") == legacy);
+	CHECK(load_workspace(config, "w2", "/dev") == legacy);
+	// w1 changes its own: w2 keeps its
+	SearchScope mine;
+	mine.only({ "b" });
+	CHECK(save_workspace(config, "w1", mine));
+	CHECK(load_workspace(config, "w1", "/dev") == mine);
+	CHECK(load_workspace(config, "w2", "/dev") == legacy);
+	// everything searched again: kept as such (not taken from the folder again)
+	CHECK(save_workspace(config, "w2", SearchScope{}));
+	CHECK(!load_workspace(config, "w2", "/dev").active());
+	// a workspace closed: its file goes (a new one with that id would take the folder's again)
+	forget_workspace(config, "w1");
+	std::error_code error;
+	CHECK(!fs::exists(file_for(config, workspace_key("w1")), error));
+	CHECK(workspace_key("w1") == "odin-workspace:w1");
+	// PLACES by id, from the folder's once
+	ed::Json all = ed::Json::object({ { "workspace:/dev", ed::Json("/dev/api") } });
+	CHECK(place_owner("w1") == "workspace-id:w1");
+	CHECK(migrate_place(all, place_owner("w1"), "workspace:/dev"));
+	CHECK(all[place_owner("w1")].as_string() == "/dev/api");
+	CHECK(!migrate_place(all, place_owner("w1"), "workspace:/dev")); // once
+	all.set(place_owner("w1"), ed::Json(""));
+	CHECK(!migrate_place(all, place_owner("w1"), "workspace:/dev")); // "everything" chosen since: kept
+	CHECK(!migrate_place(all, place_owner("w9"), "workspace:/none"));
+}
 
 int main() {
 	const fs::path tmp = fs::temp_directory_path() / ("odin_scope_test_" + std::to_string(std::rand()));
@@ -554,6 +586,7 @@ int main() {
 	test_enforcement();
 	test_workspace_map(tmp);
 	test_index_search(tmp);
+	test_workspace_scope(tmp);
 	fs::remove_all(tmp, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

@@ -38,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -68,8 +69,8 @@ public:
 	// `engine`: the engine it runs on ("" the default one, [ai] engine)
 	// (a teammate with an `engine:` of its own runs on it when none is chosen); its key ("" none)
 	std::string new_session(const fs::path& cwd, const std::string& agent = "maestro", const std::string& engine = {});
-	// "Continue in <engine>…" (the engine pill's menu): every session runs on the engine in use, so it
-	// switches it (engine_switch::set_default) and this session, like every open one, goes on there
+	// "Continue in <engine>…" (the engine pill's menu): this session alone goes on there, in place (its
+	// record keeps the engine); the default engine ([ai] engine) stays the one new sessions start on
 	void continue_in(const std::string& key, const std::string& engine);
 	// the session in front (its key, "" none)
 	std::string front_session() const;
@@ -79,13 +80,15 @@ public:
 	// ones it touched) become the workspace, saved per session (session/session_workspace.hpp); its
 	// editor tabs come back and its agent tab is in front. Other sessions keep running.
 	void switch_to_session(const std::string& key, bool start = false);
+	// the workspace a record is pinned to as sessions.tsv has it now (another window may have pinned it)
+	void refresh_pin(session::SessionRecord& record);
 	// "AI: New Session": in the workspace's folders when it has them (no question); a window without a
 	// folder asks where (recent repositories / worktrees, Browse...). The default engine.
 	void choose_new_session();
 	// where a new session can run, most relevant first: the current folder, the recent sessions'
 	// folders (the editor's records, then every engine's history), the workspace's roots
 	std::vector<fs::path> new_session_candidates();
-	// the engine in use changed (engine_switch::set_default): every open session goes on there in place
+	// the default engine changed (engine_switch::set_default): the one new sessions start on; the open ones keep theirs
 	// (AgentView::follow_engine: same tab, the whole conversation carried); the status bar, the list
 	void engine_changed();
 	// Settings › AI's global bypass switch changed: updates open non-background sessions
@@ -97,6 +100,8 @@ public:
 	// the session belongs to the workspace shown now (its own, else its folder's, else the active one);
 	// `listing`: for the lists, where a session no folder of any workspace holds only shows when open
 	bool belongs(const session::SessionRecord& record, bool listing = false) const;
+	// pinned to no workspace (never opened in Odin: an engine's history, a terminal's)
+	bool loose(const session::SessionRecord& record) const;
 	// the session tabs of the shown workspace, in order, and the one in front ("" an editor tab is)
 	std::vector<std::string> shown_sessions(std::string& front) const;
 	// a workspace switched to: its session tabs shown again (reopened from their transcripts when
@@ -104,8 +109,16 @@ public:
 	void show_sessions(const std::vector<std::string>& keys, const std::string& front);
 	// its open sessions: how many, at work, needing the user
 	wslist::Activity activity_of(const std::string& workspace) const;
+	// every workspace's at once (one pass over the open sessions: the WORKSPACES rows, 4 times a second)
+	std::map<std::string, wslist::Activity> activities() const;
+	// EDITOR_RUN "sessbench:<n>": the WORKSPACES rows' activity computed n times, as before (per row: every
+	// open session's record found by a scan of the records) and now (one pass, records by key); on stderr
+	void bench_activity(int n) const;
 	// a workspace closed: its sessions stop
 	void close_sessions_of(const std::string& workspace);
+	// ... and its records are archived (wslist::archived: "closed:<id>"): listed in no workspace (not
+	// in a sibling's "From This Folder" either), still resumable from the resume picker; how many
+	size_t archive_sessions_of(const std::string& workspace);
 	// the session that is the context ("" in project mode)
 	const std::string& context_session() const { return context_key_; }
 	// a session or folder belongs to the open workspace: under one of its roots, or
@@ -193,8 +206,10 @@ public:
 		std::string activity; // "working · 2 agents", "needs you", "2 agents running" (session/activity)
 		bool busy = false;    // something of it runs: its dot pulses
 		bool running = false; // it says it works (working / waiting / starting): its ✕ kills it
+		bool loose = false;   // pinned to no workspace (a past session of its folder): listed apart, pinned when opened
 	};
-	std::vector<SessionRow> explorer_sessions(size_t max = 15) const;
+	// (`total`: how many it has in all, the rows past `max` too)
+	std::vector<SessionRow> explorer_sessions(size_t max = 15, size_t* total = nullptr) const;
 	// its tab (opened, resumed when needed)
 	void open_session(const std::string& key);
 
@@ -202,6 +217,10 @@ public:
 	// the user names a session ("" back to the automatic title): kept in its record (sessions.tsv);
 	// a Claude Code session that runs is renamed there too (its rename_session control request)
 	void rename_session(const std::string& key, const std::string& title);
+	// "Remove from Odin": a session not open goes from the lists with Odin's own files of it (its record,
+	// its conversation copy and sync mark, its pinned notes); the engine's own history is never touched.
+	// false: open, or no such record
+	bool delete_record(const std::string& key);
 	// "Generate Title": the user's name dropped, a new automatic title (Claude Code's
 	// generate_session_title when it runs, else one from the first prompt)
 	void regenerate_title(const std::string& key);
@@ -246,6 +265,8 @@ private:
 	session::SessionRecord* record(const std::string& key);
 	session::SessionRecord* selected();
 	void save() const;
+	// a new record's key ("<seconds>-<n>")
+	std::string fresh_key();
 	void scan_history();
 	// what the history scan found of a transcript (session/session_index)
 	struct HistoryEntry {
@@ -255,6 +276,9 @@ private:
 		int64_t mtime = 0;
 	};
 	void apply_history(const std::vector<HistoryEntry>& found);
+	// the engine's own history of a session (turns continued outside Odin): session/session_history
+	session::EngineSource outside_source(const session::SessionRecord& r, const fs::path& transcript) const;
+	void take_scanned();
 	int history_generation_ = 0;
 	session::AgentView* view_of(const std::string& key);
 public:
@@ -314,12 +338,19 @@ public:
 		std::string engine;       // its engine ("" the teammate's own, else the default one): a delegation's (flow/)
 		std::string model;        // its model ("" the engine's default)
 		std::string origin = "background"; // who started it, for the usage log: "flow", "routine"
+		// the WORKSPACES workspace it belongs to: the one of the session / flow / routine that started it
+		// (pinned there, never the one shown when it starts); "" the one its folder gives
+		std::string workspace;
 	};
 	// started in `cwd` with `prompt`, not in front (its tab opens from AI SESSIONS / the inbox);
 	// `done` when its turn ends: its last words and whether it failed. "" when it could not start.
 	std::string start_background(const fs::path& cwd, const std::string& prompt, const Background& how,
 		std::function<void(const std::string& key, const std::string& said, bool failed)> done);
 	bool session_busy(const std::string& key);
+	// the workspace a session belongs to ("" not known / no WORKSPACES)
+	std::string workspace_of_session(const std::string& key) const;
+	// the workspace something about `folder` happening now belongs to: the shown one when it holds it, else the one holding it
+	std::string workspace_for(const fs::path& folder) const;
 	bool is_background(const std::string& key) const { return quiet_.count(key) > 0; }
 
 	// the editor's approval rules (Settings lists them; "Always allow…" adds one)
@@ -376,11 +407,17 @@ public:
 		fs::path absolute;
 	};
 	void scope_files(const std::string& key, const fs::path& cwd, std::function<void(std::vector<IndexedFile>, WorkspaceRoots)> done);
+	// A workspace not shown: its files as scope_files last read them, kept (a bot's search after search
+	// does not walk its tree each time) until something changes there (its ledger records a change: a
+	// session's edit or command, WorkspaceChanges), its folders or scope change, or kFileListAge passes.
+	void files_changed_in(const std::string& workspace_key);
 	// the workspace map of a session's first-turn instructions ("" no scope)
 	std::string workspace_map_of(const std::string& key);
 	// a session's extra folders and workspace map again (resumed, engine switched, restarted fresh, the
 	// scope changed): its folder stays
 	void apply_scope(const std::string& key);
+	// the scope of a workspace not shown changed (kept in its file): its open sessions' reach follows
+	void scope_changed_for(const std::string& workspace);
 
 private:
 	// a session's folder (`can_move`: one not started yet) and extra folders from the scope; no scope: unchanged
@@ -455,6 +492,28 @@ private:
 
 	fs::path dir_; // ~/.config/odin/claude
 	std::vector<session::SessionRecord> records_;
+	struct FileList {
+		std::string shape; // its folders and scope (another shape: read again)
+		std::shared_ptr<const std::vector<IndexedFile>> files; // null: being read
+		double at = 0;     // when it was read (steady seconds)
+		std::vector<std::function<void(std::vector<IndexedFile>, WorkspaceRoots)>> waiting; // asked while it is read
+	};
+	static constexpr double kFileListAge = 120.0;
+	std::map<std::string, FileList> file_lists_; // by workspace key (scope::workspace_key)
+	// "From This Folder" rows shown (then "Show N more": each click kLooseStep more; back to the first
+	// ones when the workspace changes)
+	static constexpr size_t kLooseStep = 50;
+	size_t loose_limit_ = kLooseStep;
+	// records_ by key (rebuilt when records_ grew, moved or a lookup finds another key at the index)
+	mutable std::unordered_map<std::string, size_t> by_key_;
+	mutable size_t indexed_size_ = 0;
+	mutable const session::SessionRecord* indexed_data_ = nullptr;
+	const session::SessionRecord* lookup(const std::string& key) const;
+	// at start, on a worker, bounded: the conversation copies of deleted sessions, old handoffs
+	void prune_disk();
+	// each record's lines in sessions.tsv as this window last read / wrote them: save() merges with what
+	// another window wrote meanwhile (its records, and ours it changed while we did not)
+	mutable std::map<std::string, std::string> saved_blocks_;
 	std::vector<std::unique_ptr<session::AgentView>> views_;
 	std::vector<fs::path> changes_scope_; // an external panel item's folders
 	std::vector<Live> live_;

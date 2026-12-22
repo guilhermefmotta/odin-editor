@@ -87,7 +87,13 @@ fs::path os_path(const fs::path& path);
 // path relative to root ('/' separators), or the whole path when outside it
 std::string relative_to(const fs::path& path, const fs::path& root);
 std::string name_of(std::string_view path);
+// the same file or folder (core/path_key: separators, a trailing '/', "\\?\", "C:" / "C:/", case
+// as the platform's file system has it); remote paths in their one spelling
 bool same_path(const fs::path& a, const fs::path& b);
+// A file named another way before (a std::hash name, which differs between compilers): when `now`
+// is not there and `old` is, `old` is renamed to `now` (copied when a rename fails). Once only:
+// with `now` there nothing is done. True when it moved.
+bool adopt_legacy(const fs::path& now, const fs::path& old);
 
 } // namespace files
 } // namespace ed

@@ -14,6 +14,8 @@
 
 #include "session/handoff.hpp"
 #include "session/inline_rename.hpp"
+#include "session/context_edit.hpp"
+#include "session/session_history.hpp"
 #include "session/session_index.hpp"
 #include "session/session_workspace.hpp"
 
@@ -23,7 +25,9 @@
 #include "app/layout.hpp"
 #include "app/status_bar.hpp"
 #include "core/command_registry.hpp"
+#include "core/file_lock.hpp"
 #include "core/files.hpp"
+#include "core/log.hpp"
 #include "core/json.hpp"
 #include "core/process.hpp"
 #include "core/profile.hpp"
@@ -38,6 +42,7 @@
 #include "workspace/explorer.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <chrono>
 #include <format>
 #include <set>
@@ -88,6 +93,8 @@ Sessions::~Sessions() = default;
 void Sessions::init() {
 	dir_ = files::config_dir() / "claude";
 	records_ = session::load_records(dir_ / "sessions.tsv");
+	for (const SessionRecord& r : records_)
+		if (std::string block = session::record_block(r); !block.empty()) saved_blocks_[r.key] = std::move(block);
 	approvals_ = std::make_unique<session::Approvals>(app_);
 	// a workspace's change ledger moved (or which workspaces share folders): GIT CHANGES split again
 	app_.workspace_changes().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
@@ -278,6 +285,67 @@ void Sessions::init() {
 	// the history read early, off the UI thread: the start screen and "New Session" folders are ready
 	ensure_picker();
 	picker_->prefetch();
+	prune_disk();
+}
+
+void Sessions::prune_disk() {
+	std::vector<std::string> live;
+	for (const SessionRecord& r : records_) live.push_back(r.key);
+	run_async([live, dir = dir_, config = files::config_dir()]() mutable {
+		// the records another window has too (written since this one read the file)
+		std::string text;
+		files::read(dir / "sessions.tsv", text);
+		for (const auto& [key, block] : session::record_blocks(text)) live.push_back(key);
+		const int64_t now = static_cast<int64_t>(power::wall_now());
+		constexpr size_t kMaxListed = 50000; // a folder that big is listed in part (the rest next time)
+		auto list = [&](const fs::path& folder) {
+			std::vector<session::DiskFile> out;
+			std::error_code error;
+			for (fs::directory_iterator it(folder, error), end; !error && it != end && out.size() < kMaxListed; it.increment(error)) {
+				std::error_code e;
+				if (!it->is_regular_file(e)) continue;
+				out.push_back({ it->path().filename().string(), wsfiles::mtime_ms(it->path()) / 1000 });
+			}
+			return out;
+		};
+		auto remove_all = [](const fs::path& folder, const std::vector<std::string>& names) {
+			size_t n = 0;
+			for (const std::string& name : names) {
+				std::error_code e;
+				if (fs::remove(folder / name, e)) ++n;
+			}
+			return n;
+		};
+		std::vector<std::string> safe;
+		for (const std::string& k : live) safe.push_back(session::safe_key(k));
+		const size_t histories = remove_all(config / "session-history", session::orphan_histories(list(config / "session-history"), safe, now));
+		const size_t handoffs = remove_all(config / "handoffs", session::handoffs_to_prune(list(config / "handoffs"), live, now));
+		if (histories + handoffs > 0) log::info(std::format("sessions: pruned {} conversation copies of deleted sessions, {} old handoffs", histories, handoffs));
+		std::fprintf(stderr, "[test] sessions: pruned %zu history files, %zu handoffs\n", histories, handoffs);
+	});
+}
+
+bool Sessions::delete_record(const std::string& key) {
+	const SessionRecord* r = record(key);
+	if (!r || view_of(key) || live_of(key)) return false;
+	const std::string title = session::shown_title(*r);
+	const auto it = std::find_if(records_.begin(), records_.end(), [&](const SessionRecord& x) { return x.key == key; });
+	records_.erase(it);
+	// its tab in a workspace's list goes too (it is not open: only a stale name)
+	if (selected_key_ == key) selected_key_.clear();
+	save();
+	const fs::path config = files::config_dir();
+	const fs::path history = session::history_file(config, key);
+	std::error_code error;
+	fs::remove(history, error);
+	fs::remove(session::sync_file(history), error);
+	fs::remove(session::pinned_notes_file(config, key), error);
+	log::info(std::format("sessions: {} removed from Odin (its record, conversation copy and notes)", key));
+	std::fprintf(stderr, "[test] sessions: removed %s\n", key.c_str());
+	refresh_list();
+	app_.explorer().refresh_session_rows();
+	app_.status("Removed \"{}\" from Odin", title);
+	return true;
 }
 
 void Sessions::shutdown() {
@@ -339,18 +407,34 @@ void Sessions::workspace_changed(bool switched) {
 			if (r && r->key != context_key_ && !belongs(*r)) v->detach();
 		}
 		selected_key_.clear();
+		loose_limit_ = kLooseStep;
 	}
 	refresh_list();
 	scan_history();
 	update_working();
 }
 
-SessionRecord* Sessions::record(const std::string& key) {
-	for (auto& r : records_) {
-		if (r.key == key) return &r;
+const SessionRecord* Sessions::lookup(const std::string& key) const {
+	if (key.empty() || records_.empty()) return nullptr;
+	auto rebuild = [this] {
+		by_key_.clear();
+		by_key_.reserve(records_.size());
+		for (size_t i = 0; i < records_.size(); ++i) by_key_.emplace(records_[i].key, i); // the first of a key wins (as the scan did)
+		indexed_size_ = records_.size();
+		indexed_data_ = records_.data();
+	};
+	if (indexed_size_ != records_.size() || indexed_data_ != records_.data()) rebuild();
+	auto it = by_key_.find(key);
+	if (it != by_key_.end() && it->second < records_.size() && records_[it->second].key == key) return &records_[it->second];
+	if (it != by_key_.end()) { // records_ changed in place since (an insert that kept its size and storage): again
+		rebuild();
+		it = by_key_.find(key);
+		if (it != by_key_.end()) return &records_[it->second];
 	}
 	return nullptr;
 }
+
+SessionRecord* Sessions::record(const std::string& key) { return const_cast<SessionRecord*>(lookup(key)); }
 
 SessionRecord* Sessions::selected() {
 	if (SessionRecord* r = record(selected_key_)) return r;
@@ -358,7 +442,33 @@ SessionRecord* Sessions::selected() {
 	return nullptr;
 }
 
-void Sessions::save() const { session::save_records(dir_ / "sessions.tsv", records_); }
+std::string Sessions::fresh_key() {
+	// unique among this window's records and the file's (another window may have made one this second)
+	std::string text;
+	files::read(dir_ / "sessions.tsv", text);
+	const std::map<std::string, std::string> on_disk = session::record_blocks(text);
+	for (;;) {
+		std::string key = std::format("{}-{}", now_seconds(), ++counter_);
+		if (!record(key) && !on_disk.count(key)) return key;
+	}
+}
+
+void Sessions::save() const {
+	// another Odin window keeps the same file: read again and merged under its lock (its records
+	// and its changes to ours stay), never the whole file from memory
+	const fs::path file = dir_ / "sessions.tsv";
+	std::error_code error;
+	fs::create_directories(dir_, error);
+	FileLock lock;
+	const bool locked = lock.acquire_wait(dir_ / "sessions.tsv.lock", 500);
+	std::string disk;
+	files::read(file, disk);
+	files::write(file, session::merge_records_text(records_, saved_blocks_, disk));
+	if (locked) lock.release();
+	saved_blocks_.clear();
+	for (const SessionRecord& r : records_)
+		if (std::string block = session::record_block(r); !block.empty()) saved_blocks_[r.key] = std::move(block);
+}
 
 void Sessions::always_allow(const std::string& key, size_t block) {
 	session::AgentView* v = view_of(key);
@@ -404,7 +514,7 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 	const std::string engine_id = engine_for(agent, chosen_engine);
 	fs::path root = session::find_repo_root(cwd);
 	SessionRecord fresh;
-	fresh.key = std::format("{}-{}", now_seconds(), ++counter_);
+	fresh.key = fresh_key();
 	fresh.repo = files::generic(root);
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
@@ -469,13 +579,22 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 }
 
 void Sessions::continue_in(const std::string& key, const std::string& engine_id) {
-	(void)key; // every session follows the engine in use: this one goes along with the others
-	engine_switch::set_default(app_, engine_id);
+	// this session alone moves (its record keeps its engine); the default engine stays the one new
+	// sessions start on
+	session::AgentView* v = view_of(key);
+	if (!v || !v->valid()) {
+		if (!record(key)) return;
+		switch_to_session(key);
+		v = view_of(key);
+	}
+	if (!v || !v->valid()) return;
+	v->continue_on(engine_id);
+	refresh_list();
+	activity_changed();
 }
 
 void Sessions::engine_changed() {
-	for (const auto& v : views_)
-		if (v && v->valid()) v->follow_engine();
+	// the default engine: the one new sessions start on; the open ones keep theirs
 	refresh_list();
 	activity_changed(); // the Bots Board, Background: their cards name the engine
 }
@@ -493,11 +612,44 @@ size_t Sessions::open_session_count() const {
 	return n;
 }
 
+// The engine's own history of a session, where turns continued outside Odin land: Claude Code's
+// transcript (`claude --resume`, Open in Terminal), Codex's rollout (codex in a terminal: found by its id).
+// Another ACP agent's transcript is the editor's own, written live: what a crash cut from the copy's
+// last turn comes from there (session/session_history unsaved_tail); a remote one: not looked at.
+session::EngineSource Sessions::outside_source(const SessionRecord& r, const fs::path& transcript) const {
+	session::EngineSource source;
+	const fs::path where = r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd);
+	if (r.claude_id.empty() || files::is_remote(where)) return source;
+	const engine::Engine& eng = engine::Registry::get().engine(engine::record_engine(r.engine));
+	source.session_id = r.claude_id;
+	source.cwd = files::generic(where);
+	if (eng.profile_of() && eng.profile_of()->kind == engine::EngineKind::Claude) {
+		source.file = transcript.empty() ? eng.history().transcript(where, r.claude_id) : transcript;
+		return source;
+	}
+	if (const engine::NativeHistory native = eng.history().native(); !native.root.empty() && !native.format.empty()) {
+		source.format = native.format;
+		source.search_root = native.root;
+		return source;
+	}
+	// an ACP agent with no history of its own: the transcript the editor writes live as its turns go
+	// (what a crash cut from the copy's last turn is there)
+	if (eng.profile_of() && eng.profile_of()->kind != engine::EngineKind::Claude) {
+		const fs::path live = transcript.empty() ? eng.history().transcript(where, r.claude_id) : transcript;
+		std::error_code error;
+		if (!live.empty() && fs::exists(live, error)) {
+			source.file = live;
+			source.live = true;
+		}
+	}
+	return source;
+}
+
 session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown) {
 	selected_key_ = r.key;
 	// a session opened belongs to a workspace from now on (it stays there when the window switches)
-	if (r.workspace.empty() && app_.workspaces().ready()) {
-		r.workspace = app_.workspaces().workspace_of(r);
+	if (app_.workspaces().ready() && !app_.workspaces().pinned(r)) {
+		r.workspace = app_.workspaces().workspace_of(r); // pinned where it is opened (the workspace shown, when it holds its folder)
 		save_timer_.start(0.4, false, [this] {
 			save();
 			refresh_list();
@@ -506,6 +658,8 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	if (session::AgentView* v = view_of(r.key); v && v->valid()) {
 		if (!shown) return v;
 		v->set_background(false);
+		// its tab was open but idle: the turns continued outside Odin since (a terminal) come in now
+		if (!start) v->sync_outside(outside_source(r, r.transcript.empty() ? fs::path() : fs::path(r.transcript)));
 		v->show();
 		v->focus_composer();
 		refresh_list();
@@ -570,6 +724,33 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	host.always_allow = [this](const std::string& key, size_t block) { always_allow(key, block); };
 	host.continue_in = [this](const std::string& key, const std::string& engine) { continue_in(key, engine); };
 	apply_reach(r, false); // the search scope's folders beside its own (resumed: its folder stays)
+	// a saved session: the engine's transcript of it (where it was written, else found by its id)
+	fs::path transcript;
+	bool seed = false;
+	if (!start) {
+		const engine::Engine& eng = engine::Registry::get().engine(engine::record_engine(r.engine));
+		const fs::path where = r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd);
+		transcript = r.transcript;
+		if (transcript.empty() && !r.claude_id.empty()) transcript = eng.history().transcript(where, r.claude_id);
+		if (!files::is_remote(where) && !r.claude_id.empty()) {
+			std::error_code error;
+			if (transcript.empty() || !fs::exists(transcript, error)) {
+				// moved (the engine wrote it under another spelling of the folder: a symlink, a drive letter's case)
+				if (fs::path found = session::find_transcript(eng.history().root(), r.claude_id); !found.empty()) {
+					transcript = found;
+					r.transcript = files::generic(found);
+				} else if (eng.profile_of() && eng.profile_of()->kind == engine::EngineKind::Claude) {
+					// Claude Code cannot resume a session it has no transcript of: a new one, given the
+					// conversation the editor kept (session/session_history)
+					log::info(std::format("sessions: {} has no transcript of {}: a new session continues it", eng.name(), r.claude_id));
+					session::retire_engine_id(r);
+					r.transcript.clear();
+					transcript.clear();
+					seed = true;
+				}
+			}
+		}
+	}
 	views_.push_back(std::make_unique<session::AgentView>(app_, std::move(host), r));
 	if (zen_) views_.back()->set_zen(true);
 	session::AgentView* v = views_.back().get();
@@ -582,16 +763,11 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	// the workspace map in its first-turn instructions (a search scope set: session/session_scope.cpp)
 	if (std::string map = workspace_map_of(r.key); !map.empty()) v->session().set_system_prompt(std::move(map));
 	if (const session::ClipList* clips = clips_of(r.key)) v->set_clip_count(clips->items().size());
+	if (seed) v->session().seed_next_fresh();
 	if (!shown) return v; // a background session (a routine's): not in the panes
 	v->show();
 	if (start) v->start_now();
-	else {
-		// a saved session: what was said, then the next message resumes it
-		fs::path transcript = r.transcript;
-		if (transcript.empty() && !r.claude_id.empty())
-			transcript = engine::Registry::get().engine(r.engine.empty() ? std::string("claude") : r.engine).history().transcript(r.cwd.empty() ? fs::path(r.repo) : fs::path(r.cwd), r.claude_id);
-		if (!transcript.empty()) v->load_transcript(transcript);
-	}
+	else v->load_saved(transcript, outside_source(r, transcript)); // what was said (the editor's copy, else the transcript, and what the engine has past it), then the next message continues it
 	if (const auto it = pending_drafts_.find(r.key); it != pending_drafts_.end()) {
 		v->set_composer_text(it->second);
 		pending_drafts_.erase(it);
@@ -779,8 +955,14 @@ void Sessions::resume_past(const session::PastSession& session, bool terminal) {
 	// has no folder yet)
 	// A past session resumed from a workspace whose folders hold it comes into that workspace (several
 	// workspaces may share a folder: the one the user is in), unless it is running in another one now
+	// A session pinned to a workspace that still exists (in this window or another) stays there: resuming
+	// it shows that workspace (switch_to_session), it is not moved into the one shown
 	const bool running = view_of(r->key) || live_of(r->key);
-	if (app_.workspaces().ready() && !running && app_.workspace().has_folder() && !app_.workspaces().active_id().empty() &&
+	refresh_pin(*r);
+	const bool pinned = app_.workspaces().ready() && app_.workspaces().pinned(*r);
+	if (pinned) {
+		std::fprintf(stderr, "[test] sessions: %s stays in its workspace %s\n", r->key.c_str(), r->workspace.c_str());
+	} else if (app_.workspaces().ready() && !running && app_.workspace().has_folder() && !app_.workspaces().active_id().empty() &&
 		in_workspace(r->repo, r->cwd)) {
 		r->workspace = app_.workspaces().active_id();
 	} else if (app_.workspaces().ready()) {
@@ -983,13 +1165,14 @@ void Sessions::scan_history() {
 			}
 		}
 		std::sort(found->begin(), found->end(), [](const HistoryEntry& a, const HistoryEntry& b) { return a.mtime > b.mtime; });
-		if (found->size() > 60) found->resize(60);
+		if (found->size() > 400) found->resize(400);
 		return found;
 	};
 	{
 		// stage 1: what the index knows, now (the index files are small; no transcript is touched)
 		profile::Scope time("sessions.index (cached)");
 		apply_history(*collect(false));
+		take_scanned(); // and what every engine's history scan found in its folders (subfolders too)
 		profile::mark("ai sessions listed (index)");
 	}
 	const int generation = ++history_generation_;
@@ -1002,6 +1185,38 @@ void Sessions::scan_history() {
 			profile::mark("ai sessions listed (revalidated)");
 		});
 	});
+}
+
+// Every engine's history read by the picker (session/resume_picker: all projects, in the background since
+// startup): the sessions that ran in a workspace's folders or below them join the records, so the
+// workspace lists them, of any engine, also the ones run before Odin knew the workspace (Codex's own
+// rollouts too: opened from there by their id).
+void Sessions::take_scanned() {
+	if (!picker_ || !app_.workspaces().ready()) return;
+	std::vector<std::string> roots;
+	for (const wslist::Entry& e : app_.workspaces().list().items)
+		for (const std::string& r : e.roots) roots.push_back(r);
+	for (const WorkspaceRoot& r : app_.workspace().roots().list()) roots.push_back(files::generic(r.path));
+	if (roots.empty()) return;
+	std::vector<HistoryEntry> found;
+	for (const session::PastSession& p : picker_->sessions()) {
+		if (p.id.empty() || p.cwd.empty() || p.transcript.empty() || files::is_remote(fs::path(p.cwd))) continue;
+		if (std::none_of(roots.begin(), roots.end(), [&](const std::string& r) { return wslist::path_in(r, p.cwd); })) continue;
+		HistoryEntry f;
+		f.id = p.id;
+		f.engine = p.engine == "claude" ? std::string() : p.engine;
+		f.title = p.prompt.empty() ? p.title : p.prompt;
+		if (!p.prompt.empty() && p.title != p.prompt && p.title != session::derive_title(p.prompt)) f.claude_title = p.title;
+		// an engine's own native history (Codex's rollout) is no transcript of the editor's shape: the
+		// session opens from it by its id (Sessions::outside_source), then the editor keeps it
+		f.transcript = p.native_format.empty() ? p.transcript : std::string();
+		f.cwd = p.cwd;
+		const bool known = std::any_of(records_.begin(), records_.end(), [&](const SessionRecord& r) { return r.claude_id == p.id; });
+		f.repo = known ? p.cwd : files::generic(session::find_repo_root(fs::path(p.cwd)));
+		f.mtime = p.updated;
+		found.push_back(std::move(f));
+	}
+	if (!found.empty()) apply_history(found);
 }
 
 void Sessions::apply_history(const std::vector<HistoryEntry>& found) {
@@ -1249,7 +1464,7 @@ void Sessions::update_status_bar() {
 	else if (paused) text = paused_until > 0 ? std::format("\xE2\x8F\xB8 {} paused until {}", who, session::clock_label(paused_until, now_seconds()))
 										   : std::format("\xE2\x8F\xB8 {} paused (usage limit)", who);
 	else if (open) text = std::format("✦ {} idle", who);
-	// no session: the default engine, what new sessions run on (a click switches it: "AI: Switch Engine...")
+	// no session: the default engine, what new sessions run on (a click switches it: "AI: Default Engine...")
 	else text = "✦ " + engine::Registry::get().short_name(engine::Registry::get().default_id());
 	app_.status_bar().set_claude(text);
 	if (summary_ != R_INVALID_ID) {
@@ -1281,13 +1496,27 @@ void Sessions::refresh_list() {
 		const session::AgentView* v = view_of(r->key);
 		return (v && v->valid()) || live_of(r->key) != nullptr;
 	};
-	// open first, then the most recent
+	// the workspace's own (open first, then the most recent), then its folder's pinned to no workspace
 	std::stable_sort(shown.begin(), shown.end(), [&](SessionRecord* a, SessionRecord* b) {
+		if (const bool xa = loose(*a), xb = loose(*b); xa != xb) return xb;
 		const bool la = running(a), lb = running(b);
 		if (la != lb) return la;
 		return a->updated > b->updated;
 	});
+	bool loose_header = false;
+	size_t loose_rows = 0, more = 0;
 	for (SessionRecord* r : shown) {
+		// "From This Folder" (an engine's whole history of a big folder: thousands): the first rows, then
+		// "Show N more" (sorted: they are the last ones)
+		if (loose(*r) && r->key != selected_key_ && ++loose_rows > loose_limit_) {
+			++more;
+			continue;
+		}
+		if (loose(*r) && !std::exchange(loose_header, true)) {
+			static constexpr std::string_view kHeader =
+				R"(<Label Class="dim" FontSize="11" Slot.Padding="10,10,0,2" Tooltip="Past sessions of this folder, not in any workspace yet. Opening one adds it to this workspace.">From This Folder</Label>)";
+			if (const Rid h = Rwidget_create_from_xml(kHeader.data(), kHeader.size()); h != R_INVALID_ID) Rwidget_add_child(list_, h);
+		}
 		const bool open = running(r);
 		const char* dot_class = !open ? (r->history ? "t-violet" : "dim")
 						: r->status == Status::Working ? "t-emerald" : r->status == Status::Waiting ? "t-amber" : "t-cyan";
@@ -1319,6 +1548,22 @@ void Sessions::refresh_list() {
 			"\nclick: open · double-click / F2: rename · right click: more";
 		Rwidget_set_tooltip(row, tip.c_str());
 	}
+	if (more > 0) {
+		const std::string xml = std::format(R"(<Button Style="Flat" Tooltip="More past sessions of this folder"><Label Class="dim" FontSize="11" Slot.Padding="10,2">Show {} moreâ¦</Label></Button>)",
+			std::min(more, kLooseStep));
+		if (const Rid b = Rwidget_create_from_xml(xml.c_str(), xml.size()); b != R_INVALID_ID) {
+			Rwidget_add_child(list_, b);
+			Rbutton_set_clicked_callback(b, [](Rid, void* user_data) {
+				auto* self = static_cast<Sessions*>(user_data);
+				post_ui([self] {
+					self->loose_limit_ += kLooseStep;
+					self->refresh_list();
+				});
+			}, this);
+		}
+	}
+	if (loose_rows > 0) std::fprintf(stderr, "[test] sessions: list rows %zu (from this folder %zu shown, %zu more)\n", shown.size() - more,
+		std::min(loose_rows, loose_limit_), more);
 }
 
 // a row of the list: double-click or F2 renames it in place, a right click opens its menu
@@ -1639,6 +1884,8 @@ Json read_place_scopes() {
 
 std::string Sessions::scope_owner() const {
 	if (!context_key_.empty()) return "session:" + context_key_;
+	// a WORKSPACES workspace's own (two on one folder each have theirs); else the folder's
+	if (app_.workspaces().ready() && !app_.workspaces().active_id().empty()) return scope::place_owner(app_.workspaces().active_id());
 	return "workspace:" + files::generic(app_.workspace().key());
 }
 
@@ -1679,7 +1926,10 @@ void Sessions::restore_place() {
 	const std::string owner = scope_owner();
 	if (owner == scope_restored_for_ || working_.empty()) return;
 	scope_restored_for_ = owner;
-	const std::string saved = read_place_scopes()[owner].as_string();
+	Json all = read_place_scopes();
+	// kept by the folder before: taken by the workspace's id the first time
+	if (scope::migrate_place(all, owner, "workspace:" + files::generic(app_.workspace().key()))) files::write(place_scope_file(), all.dump() + "\n");
+	const std::string saved = all[owner].as_string();
 	if (saved.empty()) {
 		if (!selected_place_.empty()) apply_place({}, false, false);
 		return;
@@ -1692,7 +1942,7 @@ void Sessions::restore_place() {
 	}
 }
 
-std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max) const {
+std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max, size_t* total) const {
 	std::vector<SessionRow> rows;
 	std::vector<std::pair<const SessionRecord*, bool>> shown;
 	for (const auto& r : records_) {
@@ -1708,9 +1958,12 @@ std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max) const 
 	std::stable_sort(shown.begin(), shown.end(), [this](const auto& a, const auto& b) {
 		const bool ca = a.first->key == context_key_, cb = b.first->key == context_key_;
 		if (ca != cb) return ca; // the context's session first
+		// the workspace's own, then its folder's pinned to no workspace (apart)
+		if (const bool la = loose(*a.first), lb = loose(*b.first); la != lb) return lb;
 		if (a.second != b.second) return a.second;
 		return a.first->updated > b.first->updated;
 	});
+	if (total) *total = shown.size();
 	for (const auto& [r, open] : shown) {
 		if (rows.size() >= max) break;
 		SessionRow row;
@@ -1721,6 +1974,7 @@ std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max) const 
 		if (const std::optional<remote::Split> at = remote::split_path(where)) row.host = at->target.label(); // a remote session's host
 		row.status = r->status;
 		row.open = open;
+		row.loose = loose(*r);
 		for (const auto& view : views_) {
 			if (view->key() == r->key && view->valid()) {
 				row.activity = view->activity_summary();
@@ -1778,6 +2032,7 @@ void Sessions::ensure_picker() {
 	host.open_folder = [this] { app_.workspace().choose_folder(); };
 	host.back_to_project = [this] { app_.commands().run("context.back_to_project"); };
 	host.engine_settings = [this] { app_.commands().run("settings.ai"); };
+	host.scanned = [this] { take_scanned(); };
 	picker_ = std::make_unique<session::ResumePicker>(app_, std::move(host));
 }
 
@@ -1835,13 +2090,20 @@ void Sessions::choose_new_session() {
 
 bool Sessions::belongs(const SessionRecord& r, bool listing) const {
 	if (!app_.workspaces().ready()) return in_workspace(r.repo, r.cwd);
-	bool by_active = false;
-	if (app_.workspaces().workspace_of(r, &by_active) != app_.workspaces().active_id()) return false;
-	// no workspace's folder holds it (an older record of another project): in the lists only when
-	// open (the callers check), or when the workspace has no folder to go by
-	if (listing && by_active && r.workspace.empty()) return !app_.workspace().has_folder();
-	return true;
+	if (listing) {
+		// the lists: its own sessions (pinned to it), and the ones of its folders pinned to no workspace
+		// (apart); never another workspace's, even on the same folder
+		if (app_.workspaces().listing_of(r) != wslist::Listing::No) return true;
+		// no workspace's folder holds it (an older record of another project): in the lists only when
+		// open (the callers check), or when the workspace has no folder to go by
+		bool by_active = false;
+		return !app_.workspaces().pinned(r) && app_.workspaces().workspace_of(r, &by_active) == app_.workspaces().active_id() && by_active &&
+			!app_.workspace().has_folder();
+	}
+	return app_.workspaces().workspace_of(r) == app_.workspaces().active_id();
 }
+
+bool Sessions::loose(const SessionRecord& r) const { return app_.workspaces().ready() && !app_.workspaces().pinned(r); }
 
 std::vector<std::string> Sessions::shown_sessions(std::string& front) const {
 	std::vector<std::string> out;
@@ -1852,9 +2114,7 @@ std::vector<std::string> Sessions::shown_sessions(std::string& front) const {
 	const Rid front_tab = active >= 0 ? Rtab_view_get_tab(pane.tabs, active) : R_INVALID_ID;
 	for (const auto& v : views_) {
 		if (!v || !v->valid() || !v->in_panes()) continue;
-		const SessionRecord* r = nullptr;
-		for (const auto& rec : records_)
-			if (rec.key == v->key()) r = &rec;
+		const SessionRecord* r = lookup(v->key());
 		if (!r || !belongs(*r)) continue;
 		out.push_back(v->key());
 		if (front_tab != R_INVALID_ID && v->root() == front_tab) front = v->key();
@@ -1877,21 +2137,49 @@ void Sessions::show_sessions(const std::vector<std::string>& keys, const std::st
 }
 
 wslist::Activity Sessions::activity_of(const std::string& workspace) const {
-	wslist::Activity a;
-	if (!app_.workspaces().ready()) return a;
+	const std::map<std::string, wslist::Activity> all = activities();
+	const auto it = all.find(workspace);
+	return it == all.end() ? wslist::Activity{} : it->second;
+}
+
+void Sessions::bench_activity(int n) const {
+	using clock = std::chrono::steady_clock;
+	const auto& items = app_.workspaces().list().items;
+	size_t sink = 0;
+	// before: per workspace row, every view's record by a linear scan of the records (the last match), then its workspace
+	const auto t0 = clock::now();
+	for (int i = 0; i < n; ++i)
+		for (const wslist::Entry& e : items)
+			for (const auto& v : views_) {
+				if (!v || !v->valid()) continue;
+				const SessionRecord* r = nullptr;
+				for (const auto& rec : records_)
+					if (rec.key == v->key()) r = &rec;
+				if (r && app_.workspaces().workspace_of(*r) == e.id) ++sink;
+			}
+	const auto t1 = clock::now();
+	for (int i = 0; i < n; ++i) sink += activities().size();
+	const auto t2 = clock::now();
+	const double before = std::chrono::duration<double, std::micro>(t1 - t0).count() / n, after = std::chrono::duration<double, std::micro>(t2 - t1).count() / n;
+	std::fprintf(stderr, "[bench] activity: %zu workspaces, %zu records, %zu open sessions: before %.1f us, now %.1f us per update (x%.1f) [%zu]\n", items.size(),
+		records_.size(), views_.size(), before, after, after > 0 ? before / after : 0.0, sink);
+}
+
+std::map<std::string, wslist::Activity> Sessions::activities() const {
+	std::map<std::string, wslist::Activity> out;
+	if (!app_.workspaces().ready()) return out;
 	for (const auto& v : views_) {
 		if (!v || !v->valid()) continue;
-		const SessionRecord* r = nullptr;
-		for (const auto& rec : records_)
-			if (rec.key == v->key()) r = &rec;
-		if (!r || app_.workspaces().workspace_of(*r) != workspace) continue;
+		const SessionRecord* r = lookup(v->key());
+		if (!r) continue;
+		wslist::Activity& a = out[app_.workspaces().workspace_of(*r)];
 		++a.sessions;
 		if (v->stuck().kind != session::StuckKind::None) ++a.stuck;
 		const auto st = v->session().state();
 		if (st == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0 || r->status == Status::Waiting) ++a.waiting;
 		else if (v->busy() || st == session::AgentSession::State::Working || r->status == Status::Working) ++a.working;
 	}
-	return a;
+	return out;
 }
 
 void Sessions::close_sessions_of(const std::string& workspace) {
@@ -1911,13 +2199,46 @@ void Sessions::close_sessions_of(const std::string& workspace) {
 	app_.explorer().refresh_session_rows();
 }
 
+size_t Sessions::archive_sessions_of(const std::string& workspace) {
+	if (workspace.empty()) return 0;
+	size_t n = 0;
+	for (SessionRecord& r : records_) {
+		if (r.workspace != workspace) continue;
+		r.workspace = wslist::archived(workspace);
+		++n;
+	}
+	if (n) save();
+	refresh_list();
+	app_.explorer().refresh_session_rows();
+	return n;
+}
+
+void Sessions::refresh_pin(SessionRecord& r) {
+	// another window may have opened (and pinned) it since this one read sessions.tsv
+	for (const SessionRecord& d : session::load_records(dir_ / "sessions.tsv")) {
+		if (d.key != r.key) continue;
+		if (!d.workspace.empty() && d.workspace != r.workspace && app_.workspaces().ready() && wslist::pinned(app_.workspaces().list(), d.workspace))
+			r.workspace = d.workspace;
+		return;
+	}
+}
+
 void Sessions::switch_to_session(const std::string& key, bool start) {
 	SessionRecord* r = record(key);
 	if (!r) return;
 	selected_key_ = key;
 	// its workspace shown first (WORKSPACES): its folders, its tabs, its other sessions
 	if (app_.workspaces().ready()) {
+		if (!view_of(key)) refresh_pin(*r);
 		const std::string ws = app_.workspaces().workspace_of(*r);
+		// open in another Odin window (its workspace is held there): that window is asked to show it,
+		// it is not opened (and pinned) here too
+		if (!ws.empty() && ws != app_.workspaces().active_id() && app_.workspaces().held_elsewhere(ws)) {
+			const wslist::Entry* e = app_.workspaces().list().find(ws);
+			app_.status("{} is open in another Odin window ({}): that window was asked to show it.", session::shown_title(*r), e ? e->name : ws);
+			app_.workspaces().ask_owner_to_focus(ws, key);
+			return;
+		}
 		if (!ws.empty() && ws != app_.workspaces().active_id() && !app_.workspaces().activate(ws)) return;
 		r = record(key); // (the switch read the history: the records may have moved)
 		if (!r) return;
@@ -2144,10 +2465,7 @@ void Sessions::engine_titled(const std::string& key, const std::string& title, c
 }
 
 std::string Sessions::session_line(const std::string& key, const std::string& time) const {
-	const SessionRecord* r = nullptr;
-	for (const auto& rec : records_) {
-		if (rec.key == key) r = &rec;
-	}
+	const SessionRecord* r = lookup(key);
 	if (!r) return time;
 	const std::string where = r->cwd.empty() ? r->repo : r->cwd;
 	std::string project = fs::path(r->repo.empty() ? where : r->repo).filename().string();
@@ -2229,6 +2547,7 @@ void Sessions::session_menu(const std::string& key, float x, float y, std::funct
 	} else if (r) {
 		Rmenu_add_separator(session_menu_);
 		add("Open in Terminal", 13);
+		if (!live_of(key)) add("Remove from Odin\xE2\x80\xA6", 20);
 	}
 	Rmenu_open(session_menu_, app_.window(), x, y);
 }
@@ -2253,6 +2572,11 @@ void Sessions::on_session_menu(Rid item, void* user_data) {
 		case 4: self->rename_session(key, {}); break;
 		case 10: case 11: case 12: case 14: case 15: self->session_control(key, static_cast<int>(id)); break;
 		case 13: self->open_in_terminal(key); break;
+		case 20:
+			if (const SessionRecord* r = self->record(key); r && confirm(self->app_.window(), "Remove from Odin",
+				"Remove \"" + session::shown_title(*r) + "\" from Odin? Its conversation copy and notes kept by Odin are deleted; the engine's own history stays."))
+				self->delete_record(key);
+			break;
 		default: break;
 		}
 	});
@@ -2670,13 +2994,16 @@ std::string Sessions::start_background(const fs::path& cwd, const std::string& p
 	if (cwd.empty() || prompt.empty()) return {};
 	const fs::path root = session::find_repo_root(cwd);
 	SessionRecord fresh;
-	fresh.key = std::format("{}-{}", now_seconds(), ++counter_);
+	fresh.key = fresh_key();
 	fresh.repo = files::generic(root.empty() ? cwd : root);
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
 	fresh.agent = how.agent;
 	fresh.auto_title = how.title; // the routine's name for it (the user can rename it)
 	fresh.prompt = prompt.substr(0, 2000);
+	// pinned to the workspace of who started it (a flow of a session in the background, a routine of
+	// a workspace left meanwhile), never the one shown now
+	if (!how.workspace.empty() && app_.workspaces().ready() && app_.workspaces().list().find(how.workspace)) fresh.workspace = how.workspace;
 	session::refresh_title(fresh);
 	fresh.mode = how.mode.empty() || how.mode == "bypassPermissions" ? std::string("default") : how.mode;
 	if (const std::string& id = engine::Registry::get().engine(engine_for(how.agent, how.engine)).id(); id != "claude") fresh.engine = id;
@@ -2725,6 +3052,20 @@ std::string Sessions::start_background(const fs::path& cwd, const std::string& p
 	return key;
 }
 
+std::string Sessions::workspace_of_session(const std::string& key) const {
+	if (key.empty() || !app_.workspaces().ready()) return {};
+	const SessionRecord* r = find_record(key);
+	return r ? app_.workspaces().workspace_of(*r) : std::string();
+}
+
+std::string Sessions::workspace_for(const fs::path& folder) const {
+	if (!app_.workspaces().ready()) return {};
+	SessionRecord probe;
+	probe.cwd = files::generic(folder);
+	if (!folder.empty() && !files::is_remote(folder)) probe.repo = files::generic(session::find_repo_root(folder));
+	return app_.workspaces().workspace_of(probe);
+}
+
 // ---- the Agents Board ----
 
 std::vector<session::AgentView*> Sessions::open_views() {
@@ -2737,9 +3078,7 @@ std::vector<session::AgentView*> Sessions::open_views() {
 
 const SessionRecord* Sessions::find_record(const std::string& id) const {
 	if (id.empty()) return nullptr;
-	for (const auto& r : records_) {
-		if (r.key == id) return &r;
-	}
+	if (const SessionRecord* r = lookup(id)) return r;
 	return session::record_of_engine_id(const_cast<std::vector<SessionRecord>&>(records_), id);
 }
 

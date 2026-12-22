@@ -170,8 +170,15 @@ bool AcpEngineSession::start(const StartParams& params) {
 			env.push_back("PATH=" + pick.bin.string() + (path && *path ? std::string(1, sep) + path : std::string()));
 			// npx / node themselves from there too (the PATH lookup of the spawn is the editor's)
 			std::error_code error;
-			for (const char* tool : { "node", "npx", "npm" })
-				if (!argv.empty() && argv[0] == tool && fs::exists(pick.bin / tool, error)) argv[0] = (pick.bin / tool).string();
+			// (on Windows the runnable ones are node.exe, npx.cmd, npm.cmd: the bare "npx" beside them
+			// is a shell script CreateProcess cannot start)
+#ifdef _WIN32
+			const std::pair<const char*, const char*> tools[] = { { "node", "node.exe" }, { "npx", "npx.cmd" }, { "npm", "npm.cmd" } };
+#else
+			const std::pair<const char*, const char*> tools[] = { { "node", "node" }, { "npx", "npx" }, { "npm", "npm" } };
+#endif
+			for (const auto& [tool, file] : tools)
+				if (!argv.empty() && argv[0] == tool && fs::exists(pick.bin / file, error)) argv[0] = (pick.bin / file).string();
 		} else if (!pick.ok) {
 			im.node_problem = std::format(
 				"{} needs Node.js {} or newer{}. Install a newer one (`nvm install 22`, `brew install node` or nodejs.org), then start the session again.",

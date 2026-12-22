@@ -334,16 +334,18 @@ already) still gets the carried persona and instructions with that first message
 
 ## Switching engine (Mod+Alt+E)
 
-"AI: Switch Engine…" (`Mod+Alt+E`, or a click on the engine in the status bar) changes the engine
-in use, and **every session follows it in place** (`AgentView::follow_engine`): same tab, same name,
-the conversation stays on screen, only the engine behind it changes (`AgentSession::switch_engine`).
+"AI: Default Engine…" (`Mod+Alt+E`, or a click on the engine in the status bar) changes the engine
+**new sessions start on** (`[ai] engine`). Each session keeps the engine its record names
+(`sessions.tsv`): the open ones are not moved.
+
+*Continue in <engine>…* in a session's header moves **that session alone** in place
+(`AgentView::continue_on` / `follow_engine`): same tab, same name, the conversation stays on screen,
+only the engine behind it changes (`AgentSession::switch_engine`) and its record keeps the new one.
 The new engine gets the whole conversation (every request, answer and step; `session/handoff`
 `handoff_prompt`) unseen, before your next message; up to ~400 KB goes inline, a longer one is
 referenced in `<config>/handoffs/<time>-<key>.md` with its latest part inline (a copy is always
-written there). A session busy with a turn moves once the turn ends; a saved one moves when it is
-opened. A session run by a bot with an `engine:` of its own stays on that engine. Read back from a
-transcript (a restart), the handoff shows as one line, "Earlier on <engine>…", not as your message.
-*Continue in <engine>…* in a session's header switches the engine in use the same way.
+written there). A session busy with a turn moves once the turn ends. Read back from a transcript (a
+restart), the handoff shows as one line, "Earlier on <engine>…", not as your message.
 
 ## Usage in the status bar
 

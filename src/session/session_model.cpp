@@ -172,23 +172,83 @@ void retire_engine_id(SessionRecord& record) {
 	record.claude_id.clear();
 }
 
-void save_records(const fs::path& file, const std::vector<SessionRecord>& records) {
-	std::string out = "# Odin - AI sessions, every engine (generated)\n";
-	for (const auto& r : records) {
-		if (r.history && r.reviewed.empty() && r.custom_title.empty() && r.workspace.empty()) continue; // found on disk: nothing of ours to keep
-		out += std::format("session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", escape(r.key), escape(r.repo), escape(r.claude_id),
-			escape(r.base_rev), status_key(r.status), r.started, r.updated, escape(r.title), escape(r.message), escape(r.transcript),
-			escape(r.cwd), escape(r.model), escape(r.mode), escape(r.agent));
-		// the engine column only when not Claude Code's (a record's "" is Claude Code): files stay as they were
-		if (const std::string e = engine::stored_engine(r.engine); !e.empty()) out += "\t" + escape(e);
-		out += "\n";
-		if (!r.custom_title.empty() || !r.auto_title.empty() || !r.prompt.empty())
-			out += std::format("names\t{}\t{}\t{}\t{}\n", escape(r.custom_title), escape(r.auto_title), escape(r.prompt), escape(r.claude_seen));
-		for (const auto& path : r.reviewed) out += "reviewed\t" + escape(path) + "\n";
-		for (const auto& id : r.past_ids) out += "past\t" + escape(id) + "\n";
-		for (const auto& dir : r.add_dirs) out += "dir\t" + escape(dir) + "\n";
-		if (!r.workspace.empty()) out += "ws\t" + escape(r.workspace) + "\n";
+namespace {
+constexpr std::string_view kRecordsHeader = "# Odin - AI sessions, every engine (generated)\n";
+}
+
+std::string record_block(const SessionRecord& r) {
+	if (r.history && r.reviewed.empty() && r.custom_title.empty() && r.workspace.empty()) return {}; // found on disk: nothing of ours to keep
+	std::string out = std::format("session\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", escape(r.key), escape(r.repo), escape(r.claude_id),
+		escape(r.base_rev), status_key(r.status), r.started, r.updated, escape(r.title), escape(r.message), escape(r.transcript),
+		escape(r.cwd), escape(r.model), escape(r.mode), escape(r.agent));
+	// the engine column only when not Claude Code's (a record's "" is Claude Code): files stay as they were
+	if (const std::string e = engine::stored_engine(r.engine); !e.empty()) out += "\t" + escape(e);
+	out += "\n";
+	if (!r.custom_title.empty() || !r.auto_title.empty() || !r.prompt.empty())
+		out += std::format("names\t{}\t{}\t{}\t{}\n", escape(r.custom_title), escape(r.auto_title), escape(r.prompt), escape(r.claude_seen));
+	for (const auto& path : r.reviewed) out += "reviewed\t" + escape(path) + "\n";
+	for (const auto& id : r.past_ids) out += "past\t" + escape(id) + "\n";
+	for (const auto& dir : r.add_dirs) out += "dir\t" + escape(dir) + "\n";
+	if (!r.workspace.empty()) out += "ws\t" + escape(r.workspace) + "\n";
+	return out;
+}
+
+std::map<std::string, std::string> record_blocks(std::string_view text) {
+	std::map<std::string, std::string> out;
+	std::string* current = nullptr;
+	size_t pos = 0;
+	while (pos < text.size()) {
+		const size_t nl = text.find('\n', pos);
+		const size_t end = nl == std::string_view::npos ? text.size() : nl + 1;
+		const std::string_view line = text.substr(pos, end - pos);
+		pos = end;
+		if (line.starts_with("session\t")) {
+			const std::string_view rest = line.substr(8);
+			const size_t tab = rest.find_first_of("\t\n");
+			const std::string key = unescape(std::string(rest.substr(0, tab)));
+			current = key.empty() ? nullptr : &out[key];
+			if (current) current->clear();
+		}
+		if (!current || line.starts_with("#") || line.empty()) continue;
+		current->append(line);
+		if (current->back() != '\n') current->push_back('\n');
 	}
+	return out;
+}
+
+std::string merge_records_text(const std::vector<SessionRecord>& mine, const std::map<std::string, std::string>& base, std::string_view disk) {
+	std::map<std::string, std::string> on_disk = record_blocks(disk);
+	std::string out(kRecordsHeader);
+	for (const SessionRecord& r : mine) {
+		const std::string block = record_block(r);
+		const auto b = base.find(r.key);
+		const bool changed_here = b == base.end() ? !block.empty() : b->second != block;
+		const auto d = on_disk.find(r.key);
+		if (!changed_here && d != on_disk.end()) out += d->second;
+		else out += block;
+		if (d != on_disk.end()) on_disk.erase(d);
+	}
+	// another window's records (made there): kept, in the file's order; one this window had (in `base`)
+	// and has no more was deleted here (Remove from Odin): it goes
+	std::map<std::string, std::string> left = std::move(on_disk);
+	std::erase_if(left, [&](const auto& kv) { return base.count(kv.first) > 0; });
+	size_t pos = 0;
+	while (pos < disk.size()) {
+		const size_t nl = disk.find('\n', pos);
+		const size_t end = nl == std::string_view::npos ? disk.size() : nl + 1;
+		const std::string_view line = disk.substr(pos, end - pos);
+		pos = end;
+		if (!line.starts_with("session\t")) continue;
+		const std::string_view rest = line.substr(8);
+		const std::string key = unescape(std::string(rest.substr(0, rest.find_first_of("\t\n"))));
+		if (const auto it = left.find(key); it != left.end()) out += it->second;
+	}
+	return out;
+}
+
+void save_records(const fs::path& file, const std::vector<SessionRecord>& records) {
+	std::string out(kRecordsHeader);
+	for (const auto& r : records) out += record_block(r);
 	// a first run: the folder does not exist yet
 	std::error_code error;
 	fs::create_directories(file.parent_path(), error);
@@ -421,32 +481,6 @@ std::string relative_time(int64_t now, int64_t then) {
 	if (d < 86400 * 30) return std::format("{} d ago", d / 86400);
 	if (d < 86400 * 365) return std::format("{} mo ago", d / (86400 * 30));
 	return std::format("{} y ago", d / (86400 * 365));
-}
-
-int fuzzy_rank(std::string_view query, std::string_view text) {
-	if (query.empty()) return 0;
-	auto lower = [](char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); };
-	auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
-	int score = 0, run = 0;
-	size_t t = 0;
-	for (size_t q = 0; q < query.size(); ++q) {
-		const char want = lower(query[q]);
-		if (want == ' ') continue; // spaces separate words of the query
-		size_t found = std::string_view::npos;
-		for (size_t k = t; k < text.size(); ++k) {
-			if (lower(text[k]) == want) {
-				found = k;
-				break;
-			}
-		}
-		if (found == std::string_view::npos) return -1;
-		run = found == t && q > 0 ? run + 1 : 0;
-		score += 10 + run * 15;                                   // runs of characters
-		if (found == 0 || !word(text[found - 1])) score += 25;    // starts of words
-		score -= static_cast<int>(std::min<size_t>(found - t, 20)); // gaps cost a little
-		t = found + 1;
-	}
-	return std::max(1, score - static_cast<int>(std::min<size_t>(text.size(), 200) / 20));
 }
 
 namespace {
@@ -977,6 +1011,18 @@ ReviewBase choose_review_base(const fs::path& root, const std::vector<std::strin
 // ---------------------------------------------------------------------------
 //  Places
 // ---------------------------------------------------------------------------
+
+fs::path find_transcript(const fs::path& root, const std::string& id) {
+	if (root.empty() || id.empty() || id.find_first_of("/\\") != std::string::npos) return {};
+	std::error_code error;
+	for (fs::directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
+		std::error_code ec;
+		if (!it->is_directory(ec)) continue;
+		const fs::path candidate = it->path() / (id + ".jsonl");
+		if (fs::is_regular_file(candidate, ec)) return candidate;
+	}
+	return {};
+}
 
 bool never_a_place(const fs::path& dir, const fs::path& home) {
 	if (dir.empty()) return true;

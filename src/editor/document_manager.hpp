@@ -109,6 +109,7 @@ private:
 	void open_context_menu(Document& doc, const REvent& event);
 	void clean_before_save(Document& doc);
 	bool formatting_before_save_ = false, format_requested_ = false;
+	bool closing_all_ = false; // close_all at work: no tabs save per closed one
 	Rid code_font_ = R_INVALID_ID;
 	// most recently used tab contents, most recent first (Ctrl+Tab)
 	void touch_mru(Rid content);

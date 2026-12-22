@@ -47,7 +47,7 @@ private:
 	enum Field {
 		kTab2, kTab4, kTab8, kTab, kIndent, kNumbers, kWrap, kFormat, kTrim, kNewline,
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
-		kKeymap, kMaxFile, kMaxIndex, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
+		kKeymap, kMaxFile, kMaxIndex, kGitignore, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
 		kAiDefault, kAiBypass, kAiScope, kAiRefresh, kAiEdit, kAiSave, kAiSetup,
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,

@@ -12,7 +12,7 @@
 	<VBox Name="resume.newbox" Spacing="6">
 		<HBox Spacing="6">
 			<Label Name="resume.engine.title" Slot.VAlign="Center" Slot.Fill="1">New session in…</Label>
-			<Button Name="resume.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine every new session runs on (AI: Switch Engine…, Mod+Alt+E)">Change default…</Button>
+			<Button Name="resume.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine every new session runs on (AI: Default Engine…, Mod+Alt+E)">Change default…</Button>
 			<Button Name="resume.browse" Style="Flat" Tooltip="Start the session in any folder">Browse…</Button>
 			<Button Name="resume.clone" Style="Flat" Tooltip="Clone a repository (a git URL, or yours on GitHub / GitLab), then start the session in it">Clone…</Button>
 		</HBox>

@@ -4,8 +4,17 @@
 // workspace's own entries and the others (conflicts always shown); what a command changed from
 // size / time snapshots and the paths another workspace changed meanwhile left out; the JSON kept.
 #include "workspace/change_ledger.hpp"
+#include "workspace/folder_snapshot.hpp"
 
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <thread>
+
+#include <algorithm>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -79,6 +88,12 @@ void test_record() {
 	CHECK(forget_under(l, "/dev/api") == 2);
 	CHECK(l.files.size() == 1 && l.files[0].path == "/dev/web/b.txt");
 	CHECK(forget_under(l, "/dev/we") == 0);
+	// a folder taken out of the workspace: its entries go, but those of a folder the workspace keeps inside it
+	record(l, change("/dev/web/keep/k.txt", Base::Absent, "", 5));
+	record(l, change("/dev/web/c.txt", Base::Absent, "", 5));
+	CHECK(forget_under(l, "/dev/web", { "/dev/web/keep", "/elsewhere" }) == 2);
+	CHECK(l.files.size() == 1 && l.files[0].path == "/dev/web/keep/k.txt");
+	CHECK(forget_under(l, "") == 0);
 }
 
 void test_back_to_baseline() {
@@ -208,7 +223,194 @@ void test_persistence() {
 
 } // namespace
 
+
+// two windows write one ledger: each keeps the paths it changed, the rest as the disk has it
+void test_merge() {
+	using namespace ed::wsledger;
+	auto entry = [](const char* path, int64_t last) {
+		Entry e;
+		e.path = path;
+		e.base = Base::Absent;
+		e.first = 1;
+		e.last = last;
+		return e;
+	};
+	Ledger base;
+	base.files = { entry("/d/a", 1), entry("/d/b", 1), entry("/d/c", 1) };
+	Ledger mine = base;
+	mine.files[0].last = 5;                      // a changed here
+	mine.files.erase(mine.files.begin() + 1);    // b forgotten here
+	mine.files.push_back(entry("/d/m", 2));      // m new here
+	Ledger disk = base;
+	disk.files[2].last = 9;                      // c changed by the other window
+	disk.files.push_back(entry("/d/o", 3));      // o new there
+	disk.files[0].last = 7;                      // a changed there too: here wins (this window's write)
+	const Ledger out = merge(base, mine, disk);
+	CHECK(out.files.size() == 4);
+	CHECK(out.find("/d/a") && out.find("/d/a")->last == 5);
+	CHECK(!out.find("/d/b"));
+	CHECK(out.find("/d/c") && out.find("/d/c")->last == 9);
+	CHECK(out.find("/d/m") != nullptr);
+	CHECK(out.find("/d/o") != nullptr);
+	// sorted by path, as find needs it
+	CHECK(std::is_sorted(out.files.begin(), out.files.end(), [](const Entry& x, const Entry& y) { return x.path < y.path; }));
+	// gone from the disk (forgotten there) and not changed here: gone
+	Ledger disk2 = base;
+	disk2.files.erase(disk2.files.begin() + 2);
+	CHECK(!merge(base, base, disk2).find("/d/c"));
+	// nothing changed anywhere: the disk's
+	CHECK(merge(base, base, base) == base);
+}
+
+// a shell command's changes in folders outside git: the look when it started against the one when it ended
+void test_snapshot_compare() {
+	using wssnap::Change;
+	wssnap::Snapshot before, after;
+	before.files = { { "/dev/notes/a.md", { 1000, 10 } }, { "/dev/notes/b.md", { 1000, 20 } }, { "/dev/notes/gone.md", { 1000, 5 } },
+		{ "/dev/notes/late.md", { 5000, 7 } } };
+	after.files = { { "/dev/notes/a.md", { 1000, 10 } }, { "/dev/notes/b.md", { 6000, 21 } }, { "/dev/notes/new.md", { 6000, 1 } },
+		{ "/dev/notes/late.md", { 5000, 7 } } };
+	// started at 4000: b changed, new made, gone deleted; late changed before the first look ran (at or after the start)
+	const std::vector<wssnap::Found> found = wssnap::compare(before, after, 4000);
+	CHECK(found.size() == 4);
+	CHECK(found == std::vector<wssnap::Found>({ { "/dev/notes/b.md", Change::Changed }, { "/dev/notes/gone.md", Change::Deleted },
+		{ "/dev/notes/late.md", Change::Changed }, { "/dev/notes/new.md", Change::Added } }));
+	// the first look cut short: a file it did not see is "changed" only when its time says so (no baseline either way)
+	before.complete = false;
+	const std::vector<wssnap::Found> cut = wssnap::compare(before, after, 4000);
+	CHECK(std::find(cut.begin(), cut.end(), wssnap::Found{ "/dev/notes/new.md", Change::Changed }) != cut.end());
+	// the second look cut short: nothing reported deleted
+	before.complete = true;
+	after.complete = false;
+	const std::vector<wssnap::Found> cut2 = wssnap::compare(before, after, 4000);
+	CHECK(std::none_of(cut2.begin(), cut2.end(), [](const wssnap::Found& f) { return f.change == Change::Deleted; }));
+}
+
+// a look at real folders: the skipped folders and a repository inside left out, the limit
+void test_snapshot_take() {
+	namespace fs = std::filesystem;
+	const fs::path dir = fs::temp_directory_path() / "odin-snapshot-test";
+	std::error_code error;
+	fs::remove_all(dir, error);
+	auto put = [&](const fs::path& p, const char* text) {
+		fs::create_directories(p.parent_path(), error);
+		std::ofstream(p) << text;
+	};
+	put(dir / "notes" / "a.md", "a");
+	put(dir / "notes" / "deep" / "x" / "b.md", "b");
+	put(dir / "node_modules" / "pkg" / "i.js", "x");
+	put(dir / "svc" / "main.go", "package main");
+	const std::string root = fs::weakly_canonical(dir, error).generic_string();
+	auto skip = [](std::string_view name) { return name == "node_modules"; };
+	const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	wssnap::Snapshot s = wssnap::take({ root }, { root + "/svc" }, skip, 100);
+	CHECK(s.complete && s.files.size() == 2);
+	CHECK(s.files.count(root + "/notes/a.md") && s.files.count(root + "/notes/deep/x/b.md"));
+	CHECK(s.files.size() == 2 && s.files.begin()->second.size == 1);
+	// a file's time is the system clock's (compared with a command's start)
+	CHECK(s.files.size() == 2 && std::llabs(s.files.begin()->second.mtime - static_cast<long long>(now)) < 60 * 1000);
+	// the same folder given twice (or one inside another): looked at once
+	CHECK(wssnap::take({ root, root + "/notes" }, { root + "/svc" }, skip, 100).files.size() == 2);
+	// the limit
+	wssnap::Snapshot cut = wssnap::take({ root }, {}, skip, 1);
+	CHECK(!cut.complete && cut.files.size() == 1);
+	// a command's change found by comparing two looks
+	const wssnap::Snapshot before = wssnap::take({ root }, { root + "/svc" }, skip, 100);
+	std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	const auto start = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	put(dir / "notes" / "deep" / "x" / "b.md", "bb");
+	put(dir / "notes" / "c.md", "c");
+	fs::remove(dir / "notes" / "a.md", error);
+	const std::vector<wssnap::Found> found = wssnap::compare(before, wssnap::take({ root }, { root + "/svc" }, skip, 100), start);
+	CHECK(found.size() == 3);
+	CHECK(found.size() == 3 && found[0].change == wssnap::Change::Deleted && found[1].change == wssnap::Change::Added && found[2].change == wssnap::Change::Changed);
+	fs::remove_all(dir, error);
+}
+
+// Windows paths (pure text: on every platform): one entry per file however a tool spelled it; covers,
+// split and forget_under see them all (the ledger compares paths as core/path_key does)
+void test_windows_paths() {
+	Ledger l;
+	CHECK(record(l, change("C:\\Dev\\Api\\a.txt", Base::Blob, "h1", 1)));
+	CHECK(!record(l, change("c:/dev/api/a.txt", Base::Blob, "h2", 1))); // the same file, same time: nothing new
+	CHECK(record(l, change("\\\\?\\C:\\DEV\\api\\a.txt", Base::Blob, "h3", 2))); // later: its time moves
+	CHECK(l.files.size() == 1 && l.files[0].blob == "h1" && l.files[0].last == 2);
+	CHECK(l.find("c:\\dev\\api\\A.TXT") != nullptr);
+	CHECK(covers(l, "c:/dev/api") && covers(l, "C:\\DEV") && covers(l, "C:"));
+	CHECK(!covers(l, "c:/dev/ap") && !covers(l, "D:/dev/api"));
+	// git lists the repository's paths relative to "c:/dev/api": the entry is the workspace's own
+	gitmodel::StatusEntry e;
+	e.path = "a.txt";
+	e.kind = gitmodel::EntryKind::Ordinary;
+	e.worktree = 'M';
+	CHECK(split("c:\\dev\\api\\", { e }, l).mine.size() == 1);
+	CHECK(set_viewed(l, "C:/DEV/API/a.txt", "h:x", 5) && l.files[0].viewed == "h:x");
+	CHECK(correct(l, "c:/dev/api/a.txt", "", Base::Blob, "z", false) == false); // no tool: not that call's
+	// a merge keeps one entry for the file written two ways in two windows
+	Ledger disk;
+	record(disk, change("c:/dev/api/a.txt", Base::Blob, "h1", 1));
+	record(disk, change("c:/dev/api/b.txt", Base::Blob, "h1", 1));
+	const Ledger merged = merge(Ledger{}, l, disk);
+	CHECK(merged.files.size() == 2);
+	CHECK(forget_under(l, "c:\\dev") == 1 && l.files.empty());
+	CHECK(forget(disk, "C:\\DEV\\API\\B.txt") && disk.files.size() == 1);
+}
+
+// two workspaces' commands at once on one folder: each file is claimed by one of them, the same answer
+// whichever finishes first
+void test_writer_of() {
+	const std::vector<Span> running = { { "w1", 1000, 0, { "/dev" } }, { "w2", 5000, 0, { "/dev" } } };
+	const std::vector<Span> w2_done = { { "w1", 1000, 0, { "/dev" } }, { "w2", 5000, 9000, { "/dev" } } };
+	const std::vector<Span> both_done = { { "w1", 1000, 12000, { "/dev" } }, { "w2", 5000, 9000, { "/dev" } } };
+	// written before w2 began: w1's (whoever finishes first)
+	CHECK(writer_of("/dev/a.txt", 2000, running) == "w1" && writer_of("/dev/a.txt", 2000, both_done) == "w1");
+	// written while both ran: the one started last (w2), the same answer at either end
+	CHECK(writer_of("/dev/b.txt", 7000, w2_done) == "w2" && writer_of("/dev/b.txt", 7000, both_done) == "w2");
+	// written after w2 ended (past its slack): w1's
+	CHECK(writer_of("/dev/c.txt", 11000, both_done) == "w1");
+	// outside every command's folders: nobody's; deleted (no time), two candidates naming none: not known
+	CHECK(writer_of("/elsewhere/x", 7000, both_done).empty() && writer_of("/dev/b.txt", -1, both_done).empty());
+	// the command line names the file: that command's, whichever started last
+	std::vector<Span> named = both_done;
+	named[0].command = "echo hi >> /dev/b.txt && echo x >> 'a.txt'";
+	named[1].command = "make -C /dev";
+	CHECK(writer_of("/dev/b.txt", 7000, named) == "w1" && writer_of("/dev/a.txt", 7000, named) == "w1");
+	CHECK(writer_of("/dev/b.txt", -1, named) == "w1"); // deleted ("rm b.txt"): named
+	CHECK(writer_of("/dev/ab.txt", 7000, named) == "w2"); // "b.txt" is not "ab.txt": no name, the latest
+	named[1].command = "touch b.txt2";
+	CHECK(writer_of("/dev/b.txt", 7000, named) == "w1");
+	// Windows spellings of the folder
+	CHECK(writer_of("c:/Dev/x.txt", 7000, { { "w3", 6000, 0, { "C:\\dev" } } }) == "w3");
+}
+
+// looks of folders shared by commands starting / ending within a moment
+void test_looks() {
+	wssnap::Looks looks;
+	const std::string key = wssnap::look_key({ "/dev/a", "/dev/b" }, { "/dev/a/repo" });
+	CHECK(key == wssnap::look_key({ "/dev/b/", "/dev/a" }, { "/dev/a/repo" })); // order and a trailing '/' do not matter
+	CHECK(key != wssnap::look_key({ "/dev/a" }, {}));
+	auto first = std::make_shared<wssnap::Look>(10'000);
+	looks.add(key, first, 10'000);
+	CHECK(looks.find(key, 9'000, 10'500) == first);           // a command starting 0.5 s after it began: shared
+	CHECK(!looks.find(key, 10'100, 12'000));                   // begun before the window
+	CHECK(!looks.find(key, 9'000, 10'500, true));              // being taken: not for an "after"
+	first->set(wssnap::Snapshot{});
+	CHECK(looks.find(key, 9'000, 10'500, true) == first && first->ready());
+	CHECK(!looks.find("other", 0, 99'999));
+	looks.ended(key, 10'200);
+	CHECK(looks.last_end(key) == 10'200 && looks.last_end("other") == 0);
+	CHECK(!looks.find(key, std::max<int64_t>(10'500 - 1'500, looks.last_end(key) + 1), 10'500)); // it misses that command's work
+	looks.add(key, std::make_shared<wssnap::Look>(30'000), 30'000); // older ones forgotten
+	CHECK(looks.size() == 1);
+}
+
 int main() {
+	test_looks();
+	test_writer_of();
+	test_windows_paths();
+	test_snapshot_compare();
+	test_snapshot_take();
+	test_merge();
 	test_record();
 	test_back_to_baseline();
 	test_hash();

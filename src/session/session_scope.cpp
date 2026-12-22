@@ -14,6 +14,8 @@
 #include "workspace/workspaces_panel.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 
 namespace ed {
 
@@ -43,7 +45,7 @@ std::optional<Sessions::ScopeOf> Sessions::scope_of_record(const SessionRecord& 
 		of.roots = ws.roots();
 		of.scope = ws.search_scope();
 		of.top_folders = ws.top_folders();
-		of.workspace_key = files::generic(ws.key());
+		of.workspace_key = ws.scope_key();
 		of.active = true;
 	} else {
 		const wslist::Entry* e = app_.workspaces().list().find(id);
@@ -59,10 +61,16 @@ std::optional<Sessions::ScopeOf> Sessions::scope_of_record(const SessionRecord& 
 		if (folders.empty())
 			for (const std::string& root : e->roots) folders.emplace_back(root);
 		of.roots = WorkspaceRoots(folders, names);
-		of.workspace_key = files::generic(fs::path(e->file.empty() ? e->roots.front() : e->file));
-		of.scope = scope::load(scope::file_for(files::config_dir(), of.workspace_key));
+		// its own scope (by its id: another workspace on the same folder has its own)
+		of.workspace_key = scope::workspace_key(id);
+		of.scope = scope::load_workspace(files::config_dir(), id, files::generic(fs::path(e->file.empty() ? e->roots.front() : e->file)));
 	}
-	if (of.roots.root_of(cwd) < 0) return std::nullopt; // a worktree elsewhere, another project: not this scope's
+	if (of.roots.root_of(cwd) < 0) {
+		// a folder written another way than the roots (/tmp is /private/tmp on macOS): as they have it
+		std::error_code error;
+		const fs::path canonical = fs::weakly_canonical(cwd, error);
+		if (error || of.roots.root_of(canonical) < 0) return std::nullopt; // a worktree elsewhere, another project: not this scope's
+	}
 	if (of.top_folders.empty() && !of.roots.multi()) {
 		if (const auto it = other_tops_.find(of.workspace_key); it != other_tops_.end()) of.top_folders = it->second;
 	}
@@ -174,7 +182,7 @@ void Sessions::warm_scope_details() {
 	of.roots = ws.roots();
 	of.scope = ws.search_scope();
 	of.top_folders = ws.roots().multi() ? scope::root_paths(ws.roots()) : ws.top_folders();
-	of.workspace_key = files::generic(ws.key());
+	of.workspace_key = ws.scope_key();
 	of.active = true;
 	std::vector<std::string> missing;
 	for (const std::string& t : scope::top_in_scope(of.scope, scope::root_paths(of.roots))) {
@@ -197,6 +205,16 @@ void Sessions::apply_scope(const std::string& key) {
 	v->session().set_system_prompt(workspace_map_of(key));
 }
 
+void Sessions::scope_changed_for(const std::string& workspace) {
+	std::vector<std::string> keys;
+	for (const auto& v : views_) {
+		if (!v || !v->valid()) continue;
+		const SessionRecord* r = find_record(v->key());
+		if (r && app_.workspaces().ready() && app_.workspaces().workspace_of(*r) == workspace) keys.push_back(v->key());
+	}
+	for (const std::string& k : keys) apply_scope(k);
+}
+
 void Sessions::scope_files(const std::string& key, const fs::path& cwd, std::function<void(std::vector<IndexedFile>, WorkspaceRoots)> done) {
 	std::optional<ScopeOf> of;
 	if (const std::string k = resolve_session(key, cwd); !k.empty()) of = scope_of(k);
@@ -216,9 +234,26 @@ void Sessions::scope_files(const std::string& key, const fs::path& cwd, std::fun
 		done(std::move(list), ws.roots());
 		return;
 	}
-	// another workspace's: its folders read now (what is out of scope never walked)
+	// another workspace's: its folders read on a worker (what is out of scope never walked), kept for the
+	// next search (until something changes there); asked again while it is read: answered with that read
+	std::string shape = of->scope.to_json();
+	for (const WorkspaceRoot& r : of->roots.list()) shape += "\n" + files::generic(r.path) + "|" + r.name;
+	const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	FileList& cached = file_lists_[of->workspace_key];
+	if (cached.shape == shape && cached.files && now - cached.at < kFileListAge) {
+		std::fprintf(stderr, "[test] scope: files of %s from the cache (%zu)\n", of->workspace_key.c_str(), cached.files->size());
+		done(*cached.files, of->roots);
+		return;
+	}
+	if (cached.shape == shape && !cached.files && !cached.waiting.empty()) {
+		cached.waiting.push_back(std::move(done)); // being read
+		return;
+	}
+	cached = FileList{};
+	cached.shape = shape;
+	cached.waiting.push_back(std::move(done));
 	std::weak_ptr<bool> alive = alive_;
-	run_async([alive, roots = of->roots, sc = of->scope, done = std::move(done)] {
+	run_async([this, alive, roots = of->roots, sc = of->scope, wkey = of->workspace_key, shape] {
 		std::vector<file_index::ScanRoot> scan_roots;
 		for (size_t i = 0; i < roots.size(); ++i) {
 			const WorkspaceRoot& r = roots.list()[i];
@@ -232,12 +267,26 @@ void Sessions::scope_files(const std::string& key, const fs::path& cwd, std::fun
 					if (!e.is_dir && sc.in_scope(e.path)) list->push_back({ std::move(e.path), {} });
 				return true;
 			});
-		post_ui([alive, list, roots, done] {
+		post_ui([this, alive, list, roots, wkey, shape] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
-			done(std::move(*list), roots);
+			std::vector<std::function<void(std::vector<IndexedFile>, WorkspaceRoots)>> waiting;
+			const auto it = file_lists_.find(wkey);
+			if (it != file_lists_.end() && it->second.shape == shape) {
+				waiting = std::move(it->second.waiting);
+				it->second.waiting.clear();
+				it->second.files = list;
+				it->second.at = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+			}
+			for (auto& w : waiting) w(*list, roots);
 		});
 	});
+}
+
+void Sessions::files_changed_in(const std::string& workspace_key) {
+	const auto it = file_lists_.find(workspace_key);
+	if (it == file_lists_.end()) return;
+	if (it->second.files) file_lists_.erase(it); // read again at the next search (one being read: its answer stands)
 }
 
 } // namespace ed

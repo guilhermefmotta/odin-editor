@@ -57,6 +57,9 @@ public:
 	// the ledger or the workspace shown changed: the files read again (the open tab only)
 	void refresh();
 
+	// a workspace closed: the review it kept (comments, reverts to undo) goes
+	void forget_workspace(const std::string& id) { kept_.erase(id); }
+
 	// EDITOR_RUN "review:<what>": open, dump, file:<n>, next, prev, nexthunk, prevhunk, viewed,
 	// select:<a>:<b> (rows of the cursor's file from its bar), comment:<text>, send, revert-hunk[:<n>],
 	// revert-file, undo, filter:<text>, who:<all|bots|commands|me|session:<key>>, collapse, expand, showall
@@ -66,6 +69,9 @@ private:
 	struct Diffed {
 		diffmodel::Diff diff;
 		std::string note; // "" a diff; else why there is none
+		// per hunk: "" this workspace's, else the workspace sharing the folder whose change it is
+		// (wsreview::hunk_owners: dimmed, out of the counts, not reverted from here)
+		std::vector<std::string> owners;
 	};
 	struct File {
 		wsledger::Entry entry;
@@ -76,6 +82,7 @@ private:
 		bool viewed = false, exists = false;
 		bool collapsed = false, show_all = false, loading = false;
 		std::shared_ptr<const Diffed> diffed;
+		std::vector<std::string> others; // the workspaces whose hunks are in its diff (named on its bar)
 	};
 	enum class RowKind { File, Line, Info, More, Note, Gap };
 	struct Ref {
@@ -84,12 +91,19 @@ private:
 		RowKind kind = RowKind::Gap;
 		int comment = -1; // RowKind::Note: index in comments_
 	};
+	// another workspace's entry for the same file (a workspace sharing a folder with this one)
+	struct Sibling {
+		std::string id, name;
+		wsledger::Entry entry;
+		std::optional<std::string> baseline; // Base::Blob: its content (nullopt: gone)
+	};
 	struct Stash { // a revert, to undo
 		std::string path;
 		std::optional<std::string> content; // the file before the revert (nullopt: it was not there)
 		wsledger::Entry entry;
 		std::optional<std::string> baseline;
 		std::string what;
+		std::vector<Sibling> siblings; // their entries before the revert rebased their baselines
 	};
 
 	bool build();
@@ -116,6 +130,13 @@ private:
 	// the current file's hunk under the cursor (-1 none)
 	int hunk_at_cursor(int& file) const;
 	bool can_write(const File& f);
+	// the other workspaces' entries for `path` (freshly read: another window may keep them)
+	std::vector<Sibling> siblings_of(const std::string& path);
+	// those whose changes may hold parts of this one's (see wsreview::overlaps_in_time), as the revert needs them
+	std::vector<wsreview::OtherChange> overlapping(const wsledger::Entry& mine, const std::vector<Sibling>& siblings) const;
+	// the file went from `before` to `after` (a revert here): the siblings' baselines follow; their old entries
+	std::vector<Sibling> rebase_siblings(const std::string& path, const std::vector<Sibling>& siblings, const std::string& before,
+		const std::optional<std::string>& after);
 	void revert_hunk(int file, int hunk);
 	void revert_file(int file, bool confirmed);
 	void undo_revert();
@@ -145,6 +166,13 @@ private:
 	std::vector<int> header_rows_; // per file: its bar's row (-1 not shown)
 	std::vector<wsreview::Comment> comments_;
 	std::vector<Stash> stash_;
+	// the other workspaces' reviews while another one is shown (by workspace id)
+	struct Kept {
+		std::vector<wsreview::Comment> comments;
+		std::vector<Stash> stash;
+		wsreview::Filter filter;
+	};
+	std::map<std::string, Kept> kept_;
 	std::map<std::string, std::shared_ptr<const Diffed>> cache_; // path + key -> its diff
 	wsreview::Filter filter_state_;
 	std::vector<std::string> who_sessions_; // the who combo's session items (index - 4)

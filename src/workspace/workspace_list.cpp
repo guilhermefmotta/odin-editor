@@ -1,6 +1,10 @@
 #include "workspace/workspace_list.hpp"
 
+#include "core/fuzzy.hpp"
+#include "core/path_key.hpp"
+
 #include <algorithm>
+#include <cctype>
 #include <format>
 
 namespace ed::wslist {
@@ -94,25 +98,16 @@ std::vector<std::string> names(const List& list, std::string_view except) {
 	return out;
 }
 
-std::string normal(std::string_view path) {
-	std::string p(path);
-	std::replace(p.begin(), p.end(), '\\', '/');
-	while (p.size() > 1 && p.back() == '/' && !(p.size() == 3 && p[1] == ':')) p.pop_back();
-	return p;
-}
+std::string normal(std::string_view path) { return pathkey::normal(path); }
 
-bool path_in(std::string_view root, std::string_view path) {
-	if (root.empty() || path.empty()) return false;
-	const std::string r = normal(root), p = normal(path);
-	if (p == r) return true;
-	if (p.size() <= r.size() || !p.starts_with(r)) return false;
-	return r.back() == '/' || p[r.size()] == '/';
-}
+bool path_in(std::string_view root, std::string_view path) { return pathkey::under(root, path); }
+
+bool same_path(std::string_view a, std::string_view b) { return pathkey::same(a, b); }
 
 bool same_roots(const std::vector<std::string>& a, const std::vector<std::string>& b) {
 	if (a.size() != b.size()) return false;
 	for (size_t i = 0; i < a.size(); ++i)
-		if (normal(a[i]) != normal(b[i])) return false;
+		if (!same_path(a[i], b[i])) return false;
 	return true;
 }
 
@@ -131,7 +126,7 @@ std::string add(List& list, const std::vector<std::string>& roots, int64_t now_m
 	for (const std::string& r : roots) {
 		if (r.empty()) continue;
 		const std::string n = normal(r);
-		if (std::find(e.roots.begin(), e.roots.end(), n) == e.roots.end()) e.roots.push_back(n);
+		if (std::none_of(e.roots.begin(), e.roots.end(), [&](const std::string& x) { return same_path(x, n); })) e.roots.push_back(n);
 	}
 	list.items.push_back(std::move(e));
 	return list.items.back().id;
@@ -169,7 +164,7 @@ bool add_root(List& list, std::string_view id, std::string_view path) {
 	Entry* e = list.find(id);
 	if (!e || path.empty()) return false;
 	const std::string n = normal(path);
-	if (std::find(e->roots.begin(), e->roots.end(), n) != e->roots.end()) return false;
+	if (std::any_of(e->roots.begin(), e->roots.end(), [&](const std::string& r) { return same_path(r, n); })) return false;
 	e->roots.push_back(n);
 	return true;
 }
@@ -184,9 +179,10 @@ bool remove_root(List& list, std::string_view id, size_t index) {
 std::string with_roots(const List& list, const std::vector<std::string>& roots) {
 	if (roots.empty()) return {};
 	if (const Entry* a = list.active_entry(); a && same_roots(a->roots, roots)) return a->id;
+	const Entry* best = nullptr;
 	for (const Entry& e : list.items)
-		if (same_roots(e.roots, roots)) return e.id;
-	return {};
+		if (same_roots(e.roots, roots) && (!best || e.used > best->used)) best = &e;
+	return best ? best->id : std::string();
 }
 
 std::string owner_of(const List& list, std::string_view cwd, std::string_view repo, const ReposOf& repos_of) {
@@ -209,14 +205,40 @@ std::string owner_of(const List& list, std::string_view cwd, std::string_view re
 	if (where.empty() || !repos_of) return {};
 	for (const Entry& e : list.items)
 		for (const std::string& r : repos_of(e))
-			if (!r.empty() && normal(r) == where) consider(e, where.size());
+			if (!r.empty() && same_path(r, where)) consider(e, where.size());
 	return best;
+}
+
+bool holds(const Entry& e, std::string_view cwd, std::string_view repo, const ReposOf& repos_of) {
+	if (!cwd.empty())
+		for (const std::string& r : e.roots)
+			if (path_in(r, cwd)) return true;
+	const std::string where = normal(repo.empty() ? cwd : repo);
+	if (where.empty() || !repos_of) return false;
+	for (const std::string& r : repos_of(e))
+		if (!r.empty() && same_path(r, where)) return true;
+	return false;
 }
 
 Assignment assign(const List& list, std::string_view named, std::string_view cwd, std::string_view repo, const ReposOf& repos_of) {
 	if (!named.empty() && list.find(named)) return { std::string(named), Why::Named };
+	// not pinned: where the user is, when its folders hold it (several workspaces on one folder: the one
+	// shown, never another one's), else the workspace of its folder
+	if (const Entry* a = list.active_entry(); a && holds(*a, cwd, repo, repos_of)) return { a->id, Why::Folder };
 	if (std::string owner = owner_of(list, cwd, repo, repos_of); !owner.empty()) return { std::move(owner), Why::Folder };
 	return { list.active, Why::Active };
+}
+
+bool pinned(const List& list, std::string_view named) { return !named.empty() && list.find(named) != nullptr; }
+
+std::string archived(std::string_view id) { return "closed:" + std::string(id); }
+bool is_archived(std::string_view named) { return named.starts_with("closed:"); }
+
+Listing listing(const List& list, std::string_view named, std::string_view cwd, std::string_view repo, const ReposOf& repos_of) {
+	if (pinned(list, named)) return named == list.active ? Listing::Own : Listing::No;
+	if (is_archived(named)) return Listing::No; // its workspace was closed: the resume picker has it
+	const Entry* a = list.active_entry();
+	return a && holds(*a, cwd, repo, repos_of) ? Listing::Folder : Listing::No;
 }
 
 void add_session(List& list, std::string_view id, const std::string& key) {
@@ -232,6 +254,35 @@ void remove_session(List& list, const std::string& key) {
 		std::erase(e.sessions, key);
 		if (e.front == key) e.front.clear();
 	}
+}
+
+std::vector<std::string> keep_missing(const std::vector<std::string>& stored, const std::vector<std::string>& now,
+	const std::function<bool(const std::string&)>& exists) {
+	std::vector<std::string> out = now;
+	auto has = [&](const std::string& r) { return std::any_of(out.begin(), out.end(), [&](const std::string& o) { return same_path(o, r); }); };
+	for (size_t i = 0; i < stored.size(); ++i) {
+		const std::string& r = stored[i];
+		if (r.empty() || has(r) || (exists && exists(r))) continue;
+		// after the stored folder before it (its place in the list), else first
+		size_t at = 0;
+		for (size_t k = i; k-- > 0;) {
+			const auto it = std::find_if(out.begin(), out.end(), [&](const std::string& o) { return same_path(o, stored[k]); });
+			if (it != out.end()) {
+				at = static_cast<size_t>(it - out.begin()) + 1;
+				break;
+			}
+		}
+		out.insert(out.begin() + static_cast<std::ptrdiff_t>(std::min(at, out.size())), r);
+	}
+	return out;
+}
+
+std::vector<std::string> missing_roots(const Entry& e, const std::function<bool(const std::string&)>& exists) {
+	std::vector<std::string> out;
+	if (!exists) return out;
+	for (const std::string& r : e.roots)
+		if (!exists(r)) out.push_back(r);
+	return out;
 }
 
 std::string folders_line(const Entry& e) {
@@ -250,14 +301,48 @@ std::string sessions_line(const Activity& a) {
 	return out;
 }
 
+bool matches(const Entry& e, std::string_view query) {
+	// the name and its folders as one line (fzf's way): every term of the query somewhere in it
+	std::string hay = e.name;
+	for (const std::string& r : e.roots) hay += "  " + r;
+	return fuzzy::score(query, hay).has_value();
+}
+
+List merge(const List& base, const List& mine, const List& disk) {
+	List out;
+	for (const Entry& m : mine.items) {
+		const Entry* b = base.find(m.id);
+		const Entry* d = disk.find(m.id);
+		if (!b || !(*b == m)) out.items.push_back(m); // made or changed here
+		else if (d) out.items.push_back(*d);         // as the other window left it
+		// unchanged here and gone from the disk: closed in another window
+	}
+	for (const Entry& d : disk.items) {
+		if (out.find(d.id) || mine.find(d.id)) continue;
+		if (base.find(d.id)) continue; // closed here
+		out.items.push_back(d);        // made in another window
+	}
+	// two windows each made a "Workspace 2": the one made here takes the next free default name
+	for (Entry& e : out.items) {
+		if (e.custom || disk.find(e.id)) continue;
+		const std::vector<std::string> used = names(out, e.id);
+		if (std::find(used.begin(), used.end(), e.name) != used.end()) e.name = default_name(used);
+	}
+	out.active = !mine.active.empty() && out.find(mine.active) ? mine.active : disk.active;
+	if (!out.find(out.active)) out.active = out.items.empty() ? std::string() : out.items.front().id;
+	return out;
+}
+
 Json to_json(const List& list) {
 	Json items = Json::array();
 	for (const Entry& e : list.items) {
 		Json roots = Json::array(), sessions = Json::array();
 		for (const std::string& r : e.roots) roots.push(Json(r));
 		for (const std::string& s : e.sessions) sessions.push(Json(s));
-		items.push(Json::object({ { "id", e.id }, { "name", e.name }, { "custom", e.custom }, { "roots", std::move(roots) },
-			{ "file", e.file }, { "sessions", std::move(sessions) }, { "front", e.front } }));
+		Json item = Json::object({ { "id", e.id }, { "name", e.name }, { "custom", e.custom }, { "roots", std::move(roots) },
+			{ "file", e.file }, { "sessions", std::move(sessions) }, { "front", e.front } });
+		if (e.used > 0) item.set("used", Json(static_cast<long long>(e.used)));
+		items.push(std::move(item));
 	}
 	return Json::object({ { "version", 1 }, { "active", list.active }, { "workspaces", std::move(items) } });
 }
@@ -280,6 +365,7 @@ std::optional<List> parse(std::string_view text) {
 			if (s.is_string() && !s.as_string().empty() && std::find(e.sessions.begin(), e.sessions.end(), s.as_string()) == e.sessions.end())
 				e.sessions.push_back(s.as_string());
 		e.front = w["front"].as_string();
+		e.used = std::max<int64_t>(0, static_cast<int64_t>(w["used"].as_number()));
 		if (std::find(e.sessions.begin(), e.sessions.end(), e.front) == e.sessions.end()) e.front.clear();
 		list.items.push_back(std::move(e));
 	}

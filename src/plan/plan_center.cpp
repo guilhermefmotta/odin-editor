@@ -8,6 +8,7 @@
 #include "plan/plan_review.hpp"
 #include "session/agent_view.hpp"
 #include "session/sessions.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "team/team.hpp"
 #include "team/teammate.hpp"
 
@@ -116,6 +117,20 @@ std::vector<const Plan*> PlanCenter::recent(size_t max) const {
 		if (!p.versions.empty()) out.push_back(&p);
 	std::sort(out.begin(), out.end(), [](const Plan* a, const Plan* b) { return a->updated > b->updated; });
 	if (out.size() > max) out.resize(max);
+	return out;
+}
+
+std::vector<const Plan*> PlanCenter::recent_in(const std::string& workspace, size_t max, size_t* hidden) const {
+	std::vector<const Plan*> out = recent(plans_.size());
+	size_t left_out = 0;
+	if (!workspace.empty()) {
+		left_out = static_cast<size_t>(std::erase_if(out, [&](const Plan* p) {
+			const std::string ws = p->session_key.empty() ? std::string() : app_.sessions().workspace_of_session(p->session_key);
+			return !ws.empty() && ws != workspace;
+		}));
+	}
+	if (out.size() > max) out.resize(max);
+	if (hidden) *hidden = left_out;
 	return out;
 }
 
@@ -369,15 +384,18 @@ void PlanCenter::open(const std::string& plan_id) {
 	review_->open(plan_id);
 }
 
-void PlanCenter::choose() {
+void PlanCenter::choose(bool all_workspaces) {
 	for (session::AgentView* v : app_.sessions().open_views())
 		if (v && v->valid()) scan_view(*v);
-	const std::vector<const Plan*> list = recent(12);
-	if (list.empty()) {
+	size_t hidden = 0;
+	const std::string shown = all_workspaces ? std::string() : app_.workspaces().active_id();
+	const std::vector<const Plan*> list = recent_in(shown, 12, &hidden);
+	std::fprintf(stderr, "[test] plans: %zu listed, %zu of other workspaces%s\n", list.size(), hidden, all_workspaces ? " (all workspaces)" : "");
+	if (list.empty() && hidden == 0) {
 		app_.status("No plans yet: a session in plan mode, an agent's plan or a plan file a session writes shows up here.");
 		return;
 	}
-	if (list.size() == 1) {
+	if (list.size() == 1 && hidden == 0) {
 		open(list.front()->id);
 		return;
 	}
@@ -395,6 +413,14 @@ void PlanCenter::choose() {
 			if (i >= self->menu_ids_.size()) return;
 			const std::string id = self->menu_ids_[i];
 			post_ui([self, id] { self->open(id); });
+		}, this);
+	}
+	if (hidden > 0) {
+		if (!list.empty()) Rmenu_add_separator(menu_);
+		const Rid all = Rmenu_add_item(menu_, std::format("All Workspaces ({} more)\xE2\x80\xA6", hidden).c_str());
+		Rmenu_item_set_clicked_callback(all, [](Rid, void* u) {
+			auto* self = static_cast<PlanCenter*>(u);
+			post_ui([self] { self->choose(true); });
 		}, this);
 	}
 	int w = 0, h = 0;
@@ -749,8 +775,8 @@ void PlanCenter::test(const std::string& what) {
 		else open(list.front()->id);
 		return;
 	}
-	if (what == "choose") {
-		choose();
+	if (what == "choose" || what == "choose-all") {
+		choose(what == "choose-all");
 		return;
 	}
 	if (what.starts_with("file:")) {

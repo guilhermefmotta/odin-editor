@@ -21,6 +21,7 @@
 #include "editor/document_manager.hpp"
 #include "remote/host.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "app/layout.hpp"
 #include "app/settings_modal.hpp"
 #include "assistant/assistant.hpp"
@@ -35,10 +36,16 @@
 #include "git/status_engine.hpp"
 #include "git/repo_files.hpp"
 #include "features/index_search.hpp"
-#include "features/palette.hpp"
 #include "workspace/scope_reach.hpp"
+#include "workspace/file_index.hpp"
+#include "workspace/search_scope.hpp"
+#include "workspace/workspace_list.hpp"
+#include "session/session_model.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <memory>
+#include <optional>
 #include <format>
 
 #ifdef _WIN32
@@ -270,6 +277,13 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		app_.browser().tool(method, params, [reply = std::move(reply)](Json result) { reply(Json::object({ { "result", std::move(result) } })); });
 		return;
 	}
+	// another Odin window was asked to show a workspace this one has open (one workspace, one window):
+	// this window shows it and comes forward
+	if (method == "focus_workspace") {
+		const bool ok = app_.workspaces().focus_from_other_window(params["id"].as_string(), params["session"].as_string());
+		reply(ok ? Json::object({ { "result", Json::object({ { "shown", true } }) } }) : Json::object({ { "error", "not open in this window" } }));
+		return;
+	}
 	if (method == "ping") {
 		reply(Json::object({ { "result", Json::object({ { "pid", this_pid() } }) } }));
 		return;
@@ -389,12 +403,15 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		index_tool(method, params, std::move(reply));
 		return;
 	}
+	if (method == "search_scope_set") {
+		search_scope_set(params, std::move(reply));
+		return;
+	}
 	if (team_tool(method, params, reply)) return;
 	if (engine_tool(method, params, reply)) return;
 	Json result;
 	if (method == "run_targets") result = run_targets();
-	else if (method == "search_scope_get") result = search_scope_get();
-	else if (method == "search_scope_set") result = search_scope_set(params);
+	else if (method == "search_scope_get") result = search_scope_get(params);
 	else if (method == "editor_commands") result = editor_commands(params);
 	else if (method == "open_git") result = open_git(params);
 	else if (method == "open_view") result = open_view(params);
@@ -466,7 +483,15 @@ std::string join(const std::vector<std::string>& list, size_t at_most = 12) {
 // search / find_files (features/index_search): the index of the calling session's workspace, in scope, read on a worker
 void EditorBridge::index_tool(const std::string& method, const Json& params, ipc::Server::Reply reply) {
 	auto answer = [reply](std::string out, bool error) { reply(Json::object({ { "result", text(out, error) } })); };
-	if (app_.workspace().remote()) {
+	// the calling session's workspace decides (a session of a local workspace in the background searches
+	// even when the shown one is remote, and the other way round)
+	const std::string ws = caller_workspace(params);
+	bool remote_ws = app_.workspace().remote();
+	if (!ws.empty() && ws != app_.workspaces().active_id()) {
+		const wslist::Entry* e = app_.workspaces().list().find(ws);
+		remote_ws = e && !e->roots.empty() && files::is_remote(fs::path(e->roots.front()));
+	}
+	if (remote_ws) {
 		answer(method + " searches a local workspace's index; on a remote, use your own search tools there.", true);
 		return;
 	}
@@ -486,6 +511,10 @@ void EditorBridge::index_tool(const std::string& method, const Json& params, ipc
 	q.context = std::clamp(params["context"].as_int(1), 0, 10);
 	q.max_file_size = static_cast<std::uintmax_t>(std::max(0, app_.config().max_file_size_kb)) * 1024u;
 	if (q.max_file_size == 0) q.max_file_size = 2u * 1024u * 1024u;
+	if (method == "search" && app_.config().search_ripgrep) {
+		q.rg = ripgrep::locate();
+		q.respect_gitignore = app_.config().search_respect_gitignore;
+	}
 	app_.sessions().scope_files(params["session"].as_string(), cwd,
 		[method, q, cwd, under, answer](std::vector<Sessions::IndexedFile> list, WorkspaceRoots roots) mutable {
 			if (list.empty()) {
@@ -523,11 +552,13 @@ void EditorBridge::index_tool(const std::string& method, const Json& params, ipc
 							files::generic(under));
 						error = true;
 					} else if (method == "search") {
+						if (!q.rg.empty()) {
+							for (const WorkspaceRoot& r : roots.list()) q.roots.push_back({ r.path, roots.multi() ? r.name + "/" : std::string() });
+						}
 						result = index_search::grep(files_list, q);
 						error = result.starts_with("Bad regular expression") || result.starts_with("search needs");
 					} else {
-						result = index_search::find_files(files_list, q.text, q.max_results,
-						[](std::string_view a, std::string_view b) { return Palette::fuzzy_score(a, b); }, q.under);
+						result = index_search::find_files(files_list, q.text, q.max_results, q.under);
 					}
 				}
 				post_ui([answer, result = std::move(result), error] { answer(result, error); });
@@ -535,71 +566,177 @@ void EditorBridge::index_tool(const std::string& method, const Json& params, ipc
 		});
 }
 
-Json EditorBridge::search_scope_get() {
-	const Workspace& ws = app_.workspace();
-	if (!ws.has_folder()) return text("No folder is open.", true);
-	const scope::SearchScope& sc = ws.search_scope();
+std::string EditorBridge::caller_workspace(const Json& params, std::string* key_out) const {
+	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	if (key_out) *key_out = key;
+	if (key.empty() || !app_.workspaces().ready()) return {};
+	const session::SessionRecord* r = app_.sessions().find_record(key);
+	return r ? app_.workspaces().workspace_of(*r) : std::string();
+}
+
+namespace {
+
+// a workspace's top folders as index paths (several roots: their names; one: its folders)
+std::vector<std::string> tops_of(const WorkspaceRoots& roots) {
+	if (roots.multi()) return scope::root_paths(roots);
+	std::vector<std::string> out;
+	if (roots.empty()) return out;
+	std::error_code error;
+	for (fs::directory_iterator it(roots.list().front().path, error), end; !error && it != end; it.increment(error)) {
+		std::error_code e;
+		if (!it->is_directory(e)) continue;
+		const std::string name = it->path().filename().string();
+		if (!Workspace::skipped_dir(name)) out.push_back(name);
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+Json scope_result(const std::string& folder, const scope::SearchScope& sc, const std::vector<std::string>& tops) {
 	Json rules = Json::array();
 	for (const scope::Rule& r : sc.rules()) rules.push(Json::object({ { "path", r.path.empty() ? std::string("(everything)") : r.path }, { "include", r.include } }));
 	Json in = Json::array(), out = Json::array();
-	const std::vector<std::string> tops = ws.top_folders();
 	for (const std::string& f : tops) (sc.state(f) == scope::State::Out ? out : in).push(f);
-	Json result = Json::object({ { "workspace", files::generic(ws.folder()) }, { "active", sc.active() },
+	return Json::object({ { "workspace", folder }, { "active", sc.active() },
 		{ "summary", sc.active() ? std::format("{} · {} of {} top folders in scope", sc.chip_text(), sc.count_in(tops), tops.size())
 								 : std::format("Every folder is searched ({} top folders)", tops.size()) },
 		{ "rules", std::move(rules) }, { "top_in_scope", std::move(in) }, { "top_excluded", std::move(out) } });
-	return text(result.dump());
 }
 
-Json EditorBridge::search_scope_set(const Json& params) {
-	Workspace& ws = app_.workspace();
-	if (!ws.has_folder()) return text("No folder is open.", true);
-	const std::vector<std::string> folders = ws.index_folders();
+// search_scope_set's arguments applied to `before`: the folders named (`folders`: the index's, `relative`:
+// an absolute path made an index path, nullopt outside; "" the whole workspace)
+struct ScopeEdit {
+	scope::SearchScope next;
+	std::string error, card, op;
+	std::vector<std::string> named;
+};
+ScopeEdit edit_scope(const Json& params, const std::vector<std::string>& folders, const std::function<std::optional<std::string>(const fs::path&)>& relative,
+	const scope::SearchScope& before) {
+	ScopeEdit out;
 	std::vector<std::string> unmatched;
-	// a pattern -> the folders it names (index paths)
 	auto resolve = [&](const std::vector<std::string>& patterns) {
-		std::vector<std::string> out;
+		std::vector<std::string> list;
 		for (std::string p : patterns) {
 			if (p.size() > 1 && p[0] == '~' && p[1] == '/') p = files::generic(files::home()) + p.substr(1);
 			if (fs::path(p).is_absolute()) {
-				const std::string rel = ws.relative(fs::path(p));
-				// the workspace's root itself: everything
-				if (rel.empty() || files::same_path(fs::path(p), ws.folder())) {
-					out.push_back("");
-					continue;
+				if (const auto rel = relative(fs::path(p))) {
+					if (rel->empty()) {
+						list.push_back(""); // the workspace's root itself: everything
+						continue;
+					}
+					p = *rel;
 				}
-				p = rel;
 			}
 			std::vector<std::string> hits = scope::match_folders(folders, p);
 			if (hits.empty()) unmatched.push_back(p);
-			out.insert(out.end(), hits.begin(), hits.end());
+			list.insert(list.end(), hits.begin(), hits.end());
 		}
-		return out;
+		return list;
 	};
 	const std::vector<std::string> only_p = strings_of(params["only"]), include_p = strings_of(params["include"]), exclude_p = strings_of(params["exclude"]);
 	const bool reset = params["reset"].as_bool();
-	if (!reset && only_p.empty() && include_p.empty() && exclude_p.empty())
-		return text("search_scope_set needs include, exclude, only (folder names, paths or globs) or reset: true.", true);
+	if (!reset && only_p.empty() && include_p.empty() && exclude_p.empty()) {
+		out.error = "search_scope_set needs include, exclude, only (folder names, paths or globs) or reset: true.";
+		return out;
+	}
 	const std::vector<std::string> only = resolve(only_p), include = resolve(include_p), exclude = resolve(exclude_p);
-	if (!unmatched.empty())
-		return text(std::format("No folder of the workspace matches {} (nothing changed). search_scope_get lists the top folders.", join(unmatched)), true);
-	const scope::SearchScope before = ws.search_scope();
-	scope::SearchScope next = before;
-	if (reset) next.reset();
-	if (!only_p.empty()) next.only(only);
-	if (!exclude.empty()) next.exclude(exclude);
-	if (!include.empty()) next.include(include);
-	ws.set_search_scope(next);
-	// the card: what was asked, how many folders it named
-	const std::string op = !only_p.empty() ? "only" : !exclude_p.empty() && include_p.empty() ? "exclude" : !include_p.empty() ? "include" : "reset";
+	if (!unmatched.empty()) {
+		out.error = std::format("No folder of the workspace matches {} (nothing changed). search_scope_get lists the top folders.", join(unmatched));
+		return out;
+	}
+	out.next = before;
+	if (reset) out.next.reset();
+	if (!only_p.empty()) out.next.only(only);
+	if (!exclude.empty()) out.next.exclude(exclude);
+	if (!include.empty()) out.next.include(include);
+	out.op = !only_p.empty() ? "only" : !exclude_p.empty() && include_p.empty() ? "exclude" : !include_p.empty() ? "include" : "reset";
 	const std::vector<std::string>& patterns = !only_p.empty() ? only_p : !exclude_p.empty() && include_p.empty() ? exclude_p : include_p;
-	const size_t named = !only_p.empty() ? only.size() : op == "exclude" ? exclude.size() : include.size();
-	const std::string card = assistant::scope_card(op, patterns, named);
-	app_.assistant().record(params["session"].as_string(), card, before);
-	const std::vector<std::string> tops = ws.top_folders();
-	std::vector<std::string> named_list = !only_p.empty() ? only : op == "exclude" ? exclude : include;
-	return text(std::format("{}: {}. Now: {} ({} of {} top folders in scope). The user can undo it.", card, join(named_list),
-		next.active() ? next.chip_text() : std::string("every folder searched"), next.count_in(tops), tops.size()));
+	const size_t named = !only_p.empty() ? only.size() : out.op == "exclude" ? exclude.size() : include.size();
+	out.card = assistant::scope_card(out.op, patterns, named);
+	out.named = !only_p.empty() ? only : out.op == "exclude" ? exclude : include;
+	return out;
+}
+
+std::string scope_done(const ScopeEdit& e, const std::vector<std::string>& tops) {
+	return std::format("{}: {}. Now: {} ({} of {} top folders in scope). The user can undo it.", e.card, join(e.named),
+		e.next.active() ? e.next.chip_text() : std::string("every folder searched"), e.next.count_in(tops), tops.size());
+}
+
+} // namespace
+
+Json EditorBridge::search_scope_get(const Json& params) {
+	std::string key;
+	const std::string ws_id = caller_workspace(params, &key);
+	if (!ws_id.empty() && ws_id != app_.workspaces().active_id()) {
+		// a session of a workspace not shown: its own workspace's scope
+		const std::optional<Sessions::ScopeOf> of = app_.sessions().scope_of(key);
+		if (!of) return text("This session's workspace has no local folder to scope (a remote one, or the session works outside its folders).", true);
+		const std::vector<std::string> tops = of->top_folders.empty() ? tops_of(of->roots) : of->top_folders;
+		return text(scope_result(scope::absolute_of(of->roots, ""), of->scope, tops).dump());
+	}
+	const Workspace& ws = app_.workspace();
+	if (!ws.has_folder()) return text("No folder is open.", true);
+	return text(scope_result(files::generic(ws.folder()), ws.search_scope(), ws.top_folders()).dump());
+}
+
+void EditorBridge::search_scope_set(const Json& params, ipc::Server::Reply reply) {
+	auto answer = [reply](const Json& result) { reply(Json::object({ { "result", result } })); };
+	std::string key;
+	const std::string ws_id = caller_workspace(params, &key);
+	if (!ws_id.empty() && ws_id != app_.workspaces().active_id()) {
+		// a session of a workspace not shown: its own workspace's scope, its folders read on a worker
+		const std::optional<Sessions::ScopeOf> of = app_.sessions().scope_of(key);
+		if (!of) {
+			answer(text("This session's workspace has no local folder to scope (a remote one, or the session works outside its folders).", true));
+			return;
+		}
+		std::weak_ptr<bool> alive = alive_;
+		run_async([this, alive, params, answer, ws_id, key, roots = of->roots, before = of->scope] {
+			std::vector<file_index::ScanRoot> scan_roots;
+			for (size_t i = 0; i < roots.size(); ++i) {
+				const WorkspaceRoot& r = roots.list()[i];
+				if (roots.multi()) scan_roots.push_back({ r.path, r.name + "/", static_cast<int>(i), r.name, 1 });
+				else scan_roots.push_back({ r.path, "", 0, "", 0 });
+			}
+			auto folders = std::make_shared<std::vector<std::string>>();
+			if (roots.multi()) *folders = scope::root_paths(roots);
+			file_index::scan(scan_roots, 300000, &file_index::skipped_dir, [](std::string_view) { return false; }, [&](std::vector<IndexEntry>&& batch) {
+				for (IndexEntry& e : batch)
+					if (e.is_dir) folders->push_back(std::move(e.path));
+				return true;
+			});
+			std::sort(folders->begin(), folders->end());
+			folders->erase(std::unique(folders->begin(), folders->end()), folders->end());
+			post_ui([this, alive, params, answer, ws_id, key, roots, before, folders] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				const ScopeEdit e = edit_scope(params, *folders, [&](const fs::path& p) { return scope::index_of(roots, files::generic(p)); }, before);
+				if (!e.error.empty()) return answer(text(e.error, true));
+				scope::save_workspace(files::config_dir(), ws_id, e.next);
+				app_.sessions().scope_changed_for(ws_id);
+				// the card's undo puts that workspace's scope back (not the shown one's)
+				app_.assistant().record_change(params["session"].as_string(), e.card, [this, ws_id, before] {
+					scope::save_workspace(files::config_dir(), ws_id, before);
+					app_.sessions().scope_changed_for(ws_id);
+				});
+				answer(text(scope_done(e, tops_of(roots))));
+			});
+		});
+		return;
+	}
+	Workspace& ws = app_.workspace();
+	if (!ws.has_folder()) return answer(text("No folder is open.", true));
+	const scope::SearchScope before = ws.search_scope();
+	const ScopeEdit e = edit_scope(params, ws.index_folders(), [&](const fs::path& p) -> std::optional<std::string> {
+		if (files::same_path(p, ws.folder())) return std::string();
+		const std::string rel = ws.relative(p);
+		if (rel.empty()) return std::string(); // the workspace's root itself: everything
+		return rel;
+	}, before);
+	if (!e.error.empty()) return answer(text(e.error, true));
+	ws.set_search_scope(e.next);
+	app_.assistant().record(params["session"].as_string(), e.card, before);
+	answer(text(scope_done(e, ws.top_folders())));
 }
 
 Json EditorBridge::editor_commands(const Json& params) {

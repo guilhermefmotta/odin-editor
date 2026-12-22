@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds dist/windows/odin-editor.exe on macOS / Linux with MinGW-w64
+# Builds dist/windows/odin-editor.exe (and dist/windows/rg.exe: ripgrep's pinned release, scripts/fetch_ripgrep.sh)
+# on macOS / Linux with MinGW-w64
 # (`brew install mingw-w64`, or the distribution's mingw-w64 package; GCC 13+).
 #   scripts/build_windows_mingw.sh [build-dir]    (JOBS=n to set the number of compilers)
 # ODIN_SYMBOLS=1: compiled with -g, the DWARF split into dist/windows/odin-editor.exe.debug (for
@@ -15,6 +16,7 @@ JOBS="${JOBS:-$( (sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4) 
 cmake --build "$BUILD" --parallel "$JOBS"
 mkdir -p dist/windows
 cp "$BUILD/odin-editor.exe" dist/windows/odin-editor.exe
+scripts/fetch_ripgrep.sh windows-x86_64 dist/windows >/dev/null || echo "warning: no rg.exe (Search in Files uses its built-in engine)" >&2
 rm -f dist/windows/odin-editor.exe.debug
 if [ "$SYMBOLS" = "ON" ]; then
 	x86_64-w64-mingw32-objcopy --only-keep-debug dist/windows/odin-editor.exe dist/windows/odin-editor.exe.debug

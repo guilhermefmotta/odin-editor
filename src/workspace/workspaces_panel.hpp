@@ -9,8 +9,13 @@
 // Double-click / F2: rename in place; right click: Switch To, Rename…, Add Folder…, Remove
 // Folder…, Close Workspace. "+": New Workspace (its folder, then a first AI session there).
 //
-// The list and the active workspace are kept in <config>/workspaces.json (by the first window:
-// another Odin window running at the same time keeps its own list for its life, not written).
+// The list and the active workspace are kept in <config>/workspaces.json. Several Odin windows may
+// run at once: each writes the file read again and merged under a short lock (workspaces.json.lock,
+// core/file_lock), so a workspace made or changed in one is never lost by another's write
+// (wslist::merge). A workspace opens in ONE window only: the window showing it (or running its
+// sessions) holds an OS lock on <config>/workspaces/<id>.lock; another window asked to show it
+// asks that one to come forward with it (the IPC "focus_workspace") and stays where it is. Its
+// tabs file, change ledger and session tabs have a single writer so.
 #pragma once
 
 #include "app/module.hpp"
@@ -30,6 +35,7 @@ namespace session {
 struct SessionRecord;
 }
 class WorkspaceRoots;
+class FileLock;
 
 namespace fs = std::filesystem;
 
@@ -62,12 +68,38 @@ public:
 	// the workspace a session belongs to: the one its record names, else the one whose folders hold
 	// it, else the active one (`by_active` then)
 	std::string workspace_of(const session::SessionRecord& record, bool* by_active = nullptr) const;
+	// how the active workspace lists it: its own, from its folder (pinned to no workspace), not at all
+	wslist::Listing listing_of(const session::SessionRecord& record) const;
+	// pinned to a workspace (that still exists)
+	bool pinned(const session::SessionRecord& record) const;
 	// the workspace a session in `folder` goes in: the one holding it; the active one when it has no
 	// folder yet (it takes `folder`); else a new one with it when `create`, else the active one
 	std::string workspace_for_folder(const fs::path& folder, bool create);
 	// New Workspace: a workspace with `folder` (the active one takes it when it has none), switched
 	// to, its first AI session started there (on `engine`, "" the default one) when `with_session`
 	void new_workspace(const fs::path& folder, const std::string& engine, bool with_session = true);
+
+	// Workspace::switch_to: the user did not cancel (no unsaved work kept the tabs) and the window is
+	// about to show `id`: it becomes the active one only now (rows drawn while the unsaved-changes
+	// question is up still show the one that was active)
+	void switch_committed(const std::string& id);
+	// Exit / the close button: the shown workspace's session tabs captured before the editor tabs
+	// close (closing them can bring a session tab in front); `frozen` until the window goes (false:
+	// the user cancelled the quit)
+	void capture_for_quit(bool frozen);
+
+	// another Odin window holds that workspace (it is open there)
+	bool held_elsewhere(const std::string& id);
+	// another window asked (IPC focus_workspace): this window shows that workspace and comes forward
+	// (and that session of it in front, when `session` is given)
+	bool focus_from_other_window(const std::string& id, const std::string& session = {});
+	// the window holding `id` is asked to show it (and `session` in it); on a worker: an IPC call
+	void ask_owner_to_focus(const std::string& id, const std::string& session = {});
+	// workspaces.json read again: what another window made or changed comes in (nothing written);
+	// a folder of the shown workspace that was missing and is back opens again
+	void sync();
+	// the shown workspace's folders that are missing on disk now (kept in it, shown "missing")
+	std::vector<std::string> missing_roots() const;
 
 	void rename(const std::string& id, const std::string& text);
 	// its sessions stopped (asked first when some are open), its entry gone; the active one: the
@@ -85,9 +117,18 @@ public:
 
 private:
 	void load();
-	void save() const;
+	void save();
+	// this window holds the workspace's lock (taken now when free); false: another window has it
+	bool hold(const std::string& id);
+	void let_go(const std::string& id);
+	// a workspace closed: its files (tabs, change ledger and baselines, search scope) go
+	void forget_files(const std::string& id);
 	void save_soon();
+	// a missing folder of the shown workspace is back: it opens again (true)
+	bool reopen_missing();
 	void workspace_changed(bool switched);
+	// folders that left a workspace (the user removed them): their changes leave its ledger
+	void roots_left(const std::string& id, const std::vector<std::string>& before, const std::vector<std::string>& after);
 	// the active workspace's session tabs as they are now (before it is left / saved)
 	void capture();
 	void refresh_repos();
@@ -98,9 +139,13 @@ private:
 	static int on_row_event(Rid row, const REvent* event, void* user_data);
 
 	wslist::List list_;
+	wslist::List base_;      // the list as this window last read / wrote workspaces.json (save merges)
+	std::map<std::string, std::unique_ptr<FileLock>> held_; // the workspaces this window holds (open here)
 	bool applied_ = false;   // the active workspace's folders are the window's (set by activate)
-	bool owner_ = false;     // this window keeps workspaces.json (no other running window does)
+	bool owner_ = false;     // this window keeps workspaces.json (holds workspaces.lock; no other running window does)
+	std::unique_ptr<FileLock> lock_;
 	bool started_ = false;
+	bool testing_ = false; // EDITOR_RUN close: no dialog
 	std::map<std::string, std::vector<std::string>> repos_; // a workspace's folders' repositories
 	std::map<std::string, wslist::Activity> activity_;      // its open AI sessions, now
 	Rid list_box_ = R_INVALID_ID;
@@ -113,6 +158,13 @@ private:
 	Rid menu_ = R_INVALID_ID;
 	size_t menu_index_ = 0;
 	Timer save_timer_, activity_timer_;
+	bool capture_frozen_ = false; // capture_for_quit: the tabs as they were before close_all
+	// whether each local folder of the workspaces is on disk, as a worker last found it (a slow
+	// network mount never stalls the rows); a folder not checked yet reads as there
+	std::map<std::string, bool> root_on_disk_;
+	bool roots_checking_ = false, roots_again_ = false, rows_from_check_ = false;
+	bool cached_exists(const std::string& root) const;
+	void check_roots();
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

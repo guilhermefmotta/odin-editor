@@ -2,7 +2,9 @@
 
 #include "app/editor_app.hpp"
 #include "app/session.hpp"
+#include "core/file_lock.hpp"
 #include "core/files.hpp"
+#include "core/ipc.hpp"
 #include "core/log.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -14,24 +16,19 @@
 #include "session/session_workspace.hpp"
 #include "session/sessions.hpp"
 #include "workspace/explorer.hpp"
+#include "workspace/search_scope.hpp"
 #include "workspace/sidebar_layout.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspace_review.hpp"
 #include "workspace/workspace_roots.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <cerrno>
-#include <csignal>
-#include <unistd.h>
-#endif
+#include <optional>
 
 namespace ed {
 
@@ -43,27 +40,31 @@ int64_t now_ms() {
 
 fs::path list_file() { return files::config_dir() / "workspaces.json"; }
 fs::path lock_file() { return files::config_dir() / "workspaces.lock"; }
+fs::path list_write_lock() { return files::config_dir() / "workspaces.json.lock"; }
+// held by the window a workspace is open in, for as long as it is
+fs::path workspace_lock(const std::string& id) { return files::config_dir() / "workspaces" / (id + ".lock"); }
 
-long long this_pid() {
-#ifdef _WIN32
-	return static_cast<long long>(GetCurrentProcessId());
-#else
-	return static_cast<long long>(::getpid());
-#endif
+std::optional<wslist::List> read_list() {
+	std::string text;
+	if (!files::read(list_file(), text)) return std::nullopt;
+	return wslist::parse(text);
 }
 
-bool pid_alive(long long pid) {
-	if (pid <= 0) return false;
-#ifdef _WIN32
-	HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
-	if (!h) return GetLastError() == ERROR_ACCESS_DENIED;
-	DWORD code = 0;
-	const bool running = GetExitCodeProcess(h, &code) && code == STILL_ACTIVE;
-	CloseHandle(h);
-	return running;
-#else
-	return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
-#endif
+// workspaces.json there but not readable as a list (cut short, edited by hand): kept aside as
+// workspaces.json.bad-<ms> before a new list replaces it (the user's workspaces may be recovered from it)
+void back_up_unreadable() {
+	std::error_code error;
+	if (!fs::exists(list_file(), error)) return;
+	std::string text;
+	if (files::read(list_file(), text) && wslist::parse(text)) return; // readable after all
+	static std::string kept; // the text kept aside already (load, then the first save: once)
+	if (text == kept) return;
+	kept = text;
+	const fs::path bad = list_file().string() + std::format(".bad-{}", static_cast<long long>(now_ms()));
+	fs::copy_file(list_file(), bad, fs::copy_options::skip_existing, error);
+	if (error) log::warn(std::format("workspaces: workspaces.json unreadable, and it could not be kept aside ({})", error.message()));
+	else log::warn(std::format("workspaces: workspaces.json unreadable: kept as {}, starting a new list", files::generic(bad)));
+	std::fprintf(stderr, "[test] workspaces: unreadable list kept as %s\n", files::generic(bad).c_str());
 }
 
 std::string escape_xml(std::string_view text) {
@@ -86,6 +87,22 @@ std::string root_form(const fs::path& folder) {
 	return wslist::normal(files::generic(error ? folder : c));
 }
 
+// a stored folder is there (a remote one is taken as there: its host says when it is reached)
+bool root_exists(const std::string& root) {
+	if (root.empty()) return false;
+	if (remote::is_remote_path(fs::path(root))) return true;
+	std::error_code error;
+	return fs::is_directory(fs::path(root), error);
+}
+
+// the stored folders that are on disk now, in their order
+std::vector<std::string> present_roots(const std::vector<std::string>& roots) {
+	std::vector<std::string> out;
+	for (const std::string& r : roots)
+		if (root_exists(r)) out.push_back(r);
+	return out;
+}
+
 std::vector<std::string> generic_roots(const WorkspaceRoots& roots) {
 	std::vector<std::string> out;
 	for (const WorkspaceRoot& r : roots.list()) out.push_back(wslist::normal(files::generic(r.path)));
@@ -94,7 +111,7 @@ std::vector<std::string> generic_roots(const WorkspaceRoots& roots) {
 
 } // namespace
 
-WorkspacesPanel::WorkspacesPanel(EditorApp& app) : Module(app) {}
+WorkspacesPanel::WorkspacesPanel(EditorApp& app) : Module(app), lock_(std::make_unique<FileLock>()) {}
 WorkspacesPanel::~WorkspacesPanel() = default;
 
 void WorkspacesPanel::init() {
@@ -148,40 +165,156 @@ void WorkspacesPanel::shutdown() {
 	if (started_) {
 		capture();
 		save();
-		if (owner_) {
-			std::string text;
-			if (files::read(lock_file(), text) && std::atoll(text.c_str()) == this_pid()) {
-				std::error_code error;
-				fs::remove(lock_file(), error);
-			}
-		}
 	}
+	lock_->release(); // the next window keeps the list (the OS lets it go too when this one dies)
+	owner_ = false;
+	// its workspaces may open in another window now
+	for (auto& [id, lock] : held_) lock->release();
+	held_.clear();
 	started_ = false;
 }
 
 // ---- the list, kept ----
 
 void WorkspacesPanel::load() {
-	// one window keeps the list: the first one; another running at the same time has its own
+	// the first window holds workspaces.lock for its life (an OS lock: a crash lets it go); every
+	// window writes the list through a merge (save), so this only tells which one came first
+	owner_ = lock_->acquire(lock_file());
+	if (!owner_) log::info(std::format("workspaces: another window ({}) runs too; the list is merged on each write", FileLock::holder_pid(lock_file())));
 	std::string text;
-	const long long holder = files::read(lock_file(), text) ? std::atoll(text.c_str()) : 0;
-	owner_ = holder == 0 || holder == this_pid() || !pid_alive(holder);
-	if (!owner_) {
-		log::info(std::format("workspaces: the list is kept by window {}; this one has its own", holder));
-		return;
-	}
-	std::error_code error;
-	fs::create_directories(files::config_dir(), error);
-	files::write(lock_file(), std::to_string(this_pid()) + "\n");
 	if (files::read(list_file(), text)) {
 		if (auto read = wslist::parse(text)) list_ = std::move(*read);
-		else log::warn("workspaces: workspaces.json unreadable, starting a new list");
+		else back_up_unreadable();
+	}
+	base_ = list_;
+	// the workspace last shown is open in another window (this one started beside it): not this one's
+	if (!list_.active.empty() && !hold(list_.active)) {
+		log::info(std::format("workspaces: {} is open in another window", list_.active));
+		list_.active.clear();
 	}
 }
 
-void WorkspacesPanel::save() const {
-	if (!owner_) return;
-	files::write(list_file(), wslist::to_json(list_).dump() + "\n");
+void WorkspacesPanel::save() {
+	// read again and merged under the list's lock: what another window made, changed or closed
+	// since this one read it stays (it writes its own workspaces only)
+	FileLock lock;
+	const bool locked = lock.acquire_wait(list_write_lock(), 500);
+	const std::optional<wslist::List> read = read_list();
+	if (!read) back_up_unreadable(); // (a missing file: nothing to keep)
+	const wslist::List disk = read.value_or(base_);
+	const wslist::List merged = wslist::merge(base_, list_, disk);
+	std::error_code error;
+	fs::create_directories(list_file().parent_path(), error);
+	files::write(list_file(), wslist::to_json(merged).dump() + "\n");
+	if (locked) lock.release();
+	base_ = merged;
+	const std::string active = list_.active; // the one this window shows (each window its own)
+	const bool others = !(merged.items == list_.items);
+	list_ = merged;
+	list_.active = active;
+	if (others && started_) {
+		refresh_repos();
+		post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a = alive.lock(); a && *a) rebuild_rows();
+		});
+	}
+}
+
+std::vector<std::string> WorkspacesPanel::missing_roots() const {
+	const wslist::Entry* a = list_.active_entry();
+	return a ? wslist::missing_roots(*a, [this](const std::string& r) { return cached_exists(r); }) : std::vector<std::string>();
+}
+
+bool WorkspacesPanel::reopen_missing() {
+	if (!started_ || !applied_) return false;
+	const wslist::Entry* a = list_.active_entry();
+	if (!a) return false;
+	const std::vector<std::string> present = present_roots(a->roots);
+	if (present.empty() || wslist::same_roots(generic_roots(app_.workspace().roots()), present)) return false;
+	// a folder of the workspace is there again (a drive mounted, a folder moved back)
+	bool back = false;
+	for (const std::string& r : present)
+		if (app_.workspace().roots().root_of(fs::path(r)) < 0) back = true;
+	if (!back) return false;
+	log::info(std::format("workspaces: a missing folder of {} is back", a->name));
+	std::fprintf(stderr, "[test] workspaces: missing folder back in %s\n", a->id.c_str());
+	if (!app_.workspace().has_folder()) {
+		applied_ = false; // none of its folders was open: opened as a switch does
+		return activate(a->id);
+	}
+	std::vector<fs::path> folders;
+	for (const std::string& r : present) folders.emplace_back(r);
+	app_.workspace().restore_folders(folders);
+	return true;
+}
+
+void WorkspacesPanel::sync() {
+	if (!started_) return;
+	reopen_missing();
+	const std::optional<wslist::List> disk = read_list();
+	if (!disk) return;
+	wslist::List merged = wslist::merge(base_, list_, *disk);
+	base_ = *disk;
+	merged.active = list_.active;
+	if (merged == list_) return;
+	list_ = std::move(merged);
+	refresh_repos();
+	rebuild_rows();
+}
+
+bool WorkspacesPanel::hold(const std::string& id) {
+	if (id.empty()) return false;
+	if (held_.count(id)) return true;
+	auto lock = std::make_unique<FileLock>();
+	if (!lock->acquire(workspace_lock(id))) return false;
+	held_[id] = std::move(lock);
+	return true;
+}
+
+void WorkspacesPanel::let_go(const std::string& id) {
+	const auto it = held_.find(id);
+	if (it == held_.end()) return;
+	it->second->release();
+	held_.erase(it);
+	log::info(std::format("workspaces: {} may open in another window now", id));
+}
+
+bool WorkspacesPanel::held_elsewhere(const std::string& id) {
+	if (id.empty() || held_.count(id)) return false;
+	FileLock probe;
+	if (!probe.acquire(workspace_lock(id))) return true;
+	probe.release(false);
+	return false;
+}
+
+void WorkspacesPanel::ask_owner_to_focus(const std::string& id, const std::string& session) {
+	const long long pid = FileLock::holder_pid(workspace_lock(id));
+	if (pid <= 0) return;
+	const std::string endpoint = ipc::endpoint_for_pid(pid);
+	std::fprintf(stderr, "[test] workspaces: %s is open in window %lld: asked it to show it%s%s\n", id.c_str(), pid, session.empty() ? "" : " with session ",
+		session.c_str());
+	std::weak_ptr<bool> alive = alive_;
+	run_async([alive, id, session, endpoint] {
+		ipc::Client client(endpoint);
+		std::string error;
+		Json params = Json::object({ { "id", id } });
+		if (!session.empty()) params.set("session", Json(session));
+		const std::optional<Json> r = client.call("focus_workspace", params, error);
+		if (r) return;
+		post_ui([alive, error] {
+			if (const auto a = alive.lock(); a && *a) log::warn("workspaces: the window that has it did not answer (" + error + ")");
+		});
+	});
+}
+
+bool WorkspacesPanel::focus_from_other_window(const std::string& id, const std::string& session) {
+	std::fprintf(stderr, "[test] workspaces: another window asks to show %s%s%s\n", id.c_str(), session.empty() ? "" : " with session ", session.c_str());
+	if (!started_ || !list_.find(id) || !held_.count(id)) return false;
+	const bool ok = id == list_.active || activate(id);
+	// the session it asked for in front (its tab here: shown, not opened a second time elsewhere)
+	if (ok && !session.empty() && app_.sessions().find_record(session)) app_.sessions().open_session(session);
+	Rwindow_focus(app_.window());
+	return ok;
 }
 
 void WorkspacesPanel::save_soon() {
@@ -193,10 +326,65 @@ void WorkspacesPanel::save_soon() {
 
 void WorkspacesPanel::capture() {
 	wslist::Entry* a = list_.active_entry();
-	if (!a || !applied_) return;
+	if (!a || !applied_ || capture_frozen_) return;
 	std::string front;
 	a->sessions = app_.sessions().shown_sessions(front);
 	a->front = front;
+}
+
+void WorkspacesPanel::capture_for_quit(bool frozen) {
+	if (frozen) {
+		capture_frozen_ = false;
+		capture();
+		save(); // as they are now: what closing the editor tabs does next is not the user's layout
+	}
+	capture_frozen_ = frozen;
+}
+
+void WorkspacesPanel::roots_left(const std::string& id, const std::vector<std::string>& before, const std::vector<std::string>& after) {
+	for (const std::string& r : before)
+		if (std::none_of(after.begin(), after.end(), [&](const std::string& x) { return wslist::same_path(x, r); }))
+			app_.workspace_changes().folder_left(id, r, after);
+}
+
+void WorkspacesPanel::switch_committed(const std::string& id) {
+	if (!started_ || id.empty() || !list_.find(id)) return;
+	list_.active = id;
+}
+
+bool WorkspacesPanel::cached_exists(const std::string& root) const {
+	const auto it = root_on_disk_.find(root);
+	return it == root_on_disk_.end() || it->second;
+}
+
+void WorkspacesPanel::check_roots() {
+	if (roots_checking_) {
+		roots_again_ = true;
+		return;
+	}
+	std::vector<std::string> roots;
+	for (const wslist::Entry& e : list_.items) roots.insert(roots.end(), e.roots.begin(), e.roots.end());
+	if (roots.empty()) return;
+	roots_checking_ = true;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, roots = std::move(roots)] {
+		auto found = std::make_shared<std::map<std::string, bool>>();
+		for (const std::string& r : roots) (*found)[r] = root_exists(r);
+		post_ui([this, alive, found] {
+			if (const auto a = alive.lock(); !a || !*a) return;
+			roots_checking_ = false;
+			const bool changed = std::any_of(found->begin(), found->end(), [&](const auto& kv) { return cached_exists(kv.first) != kv.second; });
+			root_on_disk_ = std::move(*found);
+			const bool again = std::exchange(roots_again_, false);
+			if (changed) {
+				rows_from_check_ = !again;
+				rebuild_rows();
+				rows_from_check_ = false;
+			} else if (again) {
+				check_roots();
+			}
+		});
+	});
 }
 
 void WorkspacesPanel::refresh_repos() {
@@ -233,13 +421,25 @@ std::string WorkspacesPanel::workspace_of(const session::SessionRecord& r, bool*
 	return a.id;
 }
 
-std::string WorkspacesPanel::workspace_for_folder(const fs::path& folder, bool create) {
-	const std::string where = root_form(folder);
-	const std::string repo = files::is_remote(folder) ? std::string() : wslist::normal(files::generic(session::find_repo_root(folder)));
-	const std::string owner = wslist::owner_of(list_, where, repo, [this](const wslist::Entry& e) {
+wslist::Listing WorkspacesPanel::listing_of(const session::SessionRecord& r) const {
+	return wslist::listing(list_, r.workspace, r.cwd.empty() ? r.repo : r.cwd, r.repo, [this](const wslist::Entry& e) {
 		const auto it = repos_.find(e.id);
 		return it == repos_.end() ? std::vector<std::string>() : it->second;
 	});
+}
+
+bool WorkspacesPanel::pinned(const session::SessionRecord& r) const { return wslist::pinned(list_, r.workspace); }
+
+std::string WorkspacesPanel::workspace_for_folder(const fs::path& folder, bool create) {
+	const std::string where = root_form(folder);
+	const std::string repo = files::is_remote(folder) ? std::string() : wslist::normal(files::generic(session::find_repo_root(folder)));
+	const wslist::ReposOf repos_of = [this](const wslist::Entry& e) {
+		const auto it = repos_.find(e.id);
+		return it == repos_.end() ? std::vector<std::string>() : it->second;
+	};
+	// the workspace shown holds it: there (another workspace on the same folder has its own sessions)
+	if (const wslist::Entry* a = list_.active_entry(); a && wslist::holds(*a, where, repo, repos_of)) return a->id;
+	const std::string owner = wslist::owner_of(list_, where, repo, repos_of);
 	if (!owner.empty()) return owner;
 	if (wslist::Entry* a = list_.active_entry(); a && a->roots.empty()) {
 		a->roots = { where };
@@ -293,15 +493,23 @@ bool WorkspacesPanel::activate(const std::string& id) {
 	if (!started_) return false;
 	const wslist::Entry* target = list_.find(id);
 	if (!target) return false;
-	if (applied_ && id == list_.active && wslist::same_roots(generic_roots(app_.workspace().roots()), target->roots)) {
+	// (a folder missing on disk is kept in the entry, not opened: the ones there are compared)
+	if (applied_ && id == list_.active && wslist::same_roots(generic_roots(app_.workspace().roots()), present_roots(target->roots))) {
 		rebuild_rows();
 		return true;
 	}
+	// one workspace opens in one window: another window has it, so that one is asked to show it
+	if (!hold(id)) {
+		app_.status("{} is open in another Odin window: that window was asked to show it.", target->name);
+		ask_owner_to_focus(id);
+		rebuild_rows();
+		return false;
+	}
 	// the workspace left: its session tabs as they are
+	const auto switch_started = std::chrono::steady_clock::now();
 	capture();
 	const std::string previous = list_.active;
 	const bool was_applied = applied_;
-	list_.active = id;
 	std::vector<fs::path> folders;
 	for (const std::string& r : target->roots) folders.emplace_back(r);
 	const fs::path file = target->file.empty() ? fs::path() : fs::path(target->file);
@@ -311,20 +519,27 @@ bool WorkspacesPanel::activate(const std::string& id) {
 		const auto at = remote::split_path(folders.front());
 		const auto host = at ? remote::host_by_key(at->target.key()) : nullptr;
 		if (at && (!host || !host->connected())) {
+			list_.active = id;
 			app_.remote().open_folder(folders.front());
 			rebuild_rows();
 			return true;
 		}
 	}
+	// (it becomes the active one once the user did not cancel: switch_committed)
 	if (!app_.workspace().switch_to(folders, file, id, !was_applied)) {
 		list_.active = previous;
+		if (id != previous) let_go(id);
 		app_.status("Stayed in {}: the switch was cancelled.", name());
 		rebuild_rows();
 		return false;
 	}
+	list_.active = id; // (switch_committed did; the same folders and tabs key: no set_roots, no commit)
 	applied_ = true;
-	// its folders as the window has them now (canonical; a folder gone left out)
-	if (wslist::Entry* e = list_.find(id); e && app_.workspace().has_folder()) e->roots = generic_roots(app_.workspace().roots());
+	if (wslist::Entry* e = list_.find(id)) e->used = now_ms(); // `odin <its folder>` prefers it among same-folder workspaces
+	// its folders as the window has them now (canonical); one missing on disk stays in the entry (shown
+	// "missing"), opened again when it is back
+	if (wslist::Entry* e = list_.find(id); e && app_.workspace().has_folder())
+		e->roots = wslist::keep_missing(e->roots, generic_roots(app_.workspace().roots()), root_exists);
 	refresh_repos();
 	// its AI session tabs (the running ones shown again, the others reopened from their transcripts),
 	// and what was in front
@@ -340,8 +555,16 @@ bool WorkspacesPanel::activate(const std::string& id) {
 	rebuild_rows();
 	app_.refresh_chrome();
 	app_.status("Workspace: {}", name());
+	std::fprintf(stderr, "[test] workspaces: switch to %s took %.1f ms\n", id.c_str(),
+		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - switch_started).count());
 	// what its sessions asked to show while it was in the background (a file, a diff, a question)
 	app_.workspace_changes().run_waiting(id);
+	// the one left: nothing of it runs here any more (no session, nothing waiting): another window may open it
+	if (!previous.empty() && previous != id && app_.sessions().activity_of(previous).sessions == 0 &&
+		app_.workspace_changes().waiting(previous) == 0) {
+		save(); // its tabs as they are, before another window may take it
+		let_go(previous);
+	}
 	return true;
 }
 
@@ -349,11 +572,18 @@ bool WorkspacesPanel::restore() {
 	if (!started_) return false;
 	const wslist::Entry* a = list_.active_entry();
 	if (!a || a->roots.empty()) return false;
+	// open in another window already (this one was started beside it): the start sheet instead
+	if (!hold(a->id)) {
+		log::info(std::format("workspaces: {} is open in another window; not restored here", a->name));
+		list_.active.clear();
+		return false;
+	}
 	return activate(a->id);
 }
 
 void WorkspacesPanel::new_workspace(const fs::path& folder, const std::string& engine, bool with_session) {
 	if (folder.empty()) return;
+	sync(); // what another window made (its names: the new one's default name is free)
 	const std::string where = root_form(folder);
 	std::string id;
 	bool made = false;
@@ -382,11 +612,14 @@ void WorkspacesPanel::workspace_changed(bool) {
 	if (!a && ws.has_folder()) {
 		// none yet (the list was empty): this one is the first
 		list_.active = wslist::add(list_, generic_roots(ws.roots()), now_ms());
+		hold(list_.active);
 		a = list_.active_entry();
 		applied_ = true;
 	}
 	if (a && applied_ && ws.has_folder()) {
-		a->roots = generic_roots(ws.roots());
+		const std::vector<std::string> before = a->roots;
+		a->roots = wslist::keep_missing(a->roots, generic_roots(ws.roots()), root_exists);
+		roots_left(a->id, before, a->roots);
 		a->file = ws.file().empty() || session::is_session_workspace(ws.file()) ? std::string() : files::generic(ws.file());
 	}
 	refresh_repos();
@@ -402,8 +635,9 @@ void WorkspacesPanel::sessions_changed() {
 
 void WorkspacesPanel::update_activity() {
 	if (!started_) return;
-	std::map<std::string, wslist::Activity> now;
-	for (const wslist::Entry& e : list_.items) now[e.id] = app_.sessions().activity_of(e.id);
+	std::map<std::string, wslist::Activity> now = app_.sessions().activities(); // one pass for every row
+	std::erase_if(now, [this](const auto& kv) { return !list_.find(kv.first); });
+	for (const wslist::Entry& e : list_.items) now.try_emplace(e.id);
 	if (now == activity_) return;
 	activity_ = std::move(now);
 	rebuild_rows();
@@ -413,6 +647,7 @@ void WorkspacesPanel::update_activity() {
 
 void WorkspacesPanel::rebuild_rows() {
 	if (!started_) return;
+	if (!rows_from_check_) check_roots(); // which folders are missing: found on a worker, the rows again when it changed
 	app_.workspace_changes().workspaces_changed(); // which workspaces share folders now
 	app_.explorer().set_section_count(sidebar::kWorkspaces, std::to_string(list_.items.size()));
 	if (list_box_ == R_INVALID_ID || !app_.explorer().panel_shown(sidebar::kWorkspaces)) return;
@@ -437,8 +672,12 @@ void WorkspacesPanel::rebuild_rows() {
 		if (const std::string s = wslist::sessions_line(act); !s.empty()) line += " \xC2\xB7 " + s;
 		if (asks > 0 && act.waiting == 0) line += " \xC2\xB7 needs you";
 		if (const std::string c = wsledger::changes_line(app_.workspace_changes().ledger(w.id).files.size()); !c.empty()) line += " \xC2\xB7 " + c;
+		const std::vector<std::string> missing = wslist::missing_roots(w, [this](const std::string& r) { return cached_exists(r); });
+		if (!missing.empty())
+			line += missing.size() == w.roots.size() ? std::string(" \xC2\xB7 missing") : std::format(" \xC2\xB7 {} missing", missing.size());
 		std::string tip;
-		for (const std::string& r : w.roots) tip += r + "\n";
+		for (const std::string& r : w.roots)
+			tip += r + (std::find(missing.begin(), missing.end(), r) != missing.end() ? "  (missing: not on disk now; back when it is)\n" : "\n");
 		if (w.roots.empty()) tip += "No folder yet\n";
 		if (asks > 0) tip += std::format("{} request{} of its sessions wait{} for it\n", asks, asks == 1 ? "" : "s", asks == 1 ? "s" : "");
 		tip += current ? "Shown now \xC2\xB7 double-click: rename \xC2\xB7 right click: more"
@@ -579,8 +818,13 @@ void WorkspacesPanel::close(const std::string& id) {
 	const wslist::Entry* e = list_.find(id);
 	if (!e) return;
 	const std::string shown = e->name;
+	if (held_elsewhere(id)) {
+		app_.status("{} is open in another Odin window: close it there.", shown);
+		std::fprintf(stderr, "[test] workspaces: close refused, %s is open in another window\n", id.c_str());
+		return;
+	}
 	const wslist::Activity act = app_.sessions().activity_of(id);
-	if (act.sessions > 0 && !confirm(app_.window(), "Close Workspace",
+	if (act.sessions > 0 && !testing_ && !confirm(app_.window(), "Close Workspace",
 			std::format("Close {}? Its {} AI session{} stop{} (they stay in the history, to resume later).", shown, act.sessions,
 				act.sessions == 1 ? "" : "s", act.sessions == 1 ? "s" : "")))
 		return;
@@ -598,14 +842,30 @@ void WorkspacesPanel::close(const std::string& id) {
 		}
 	}
 	app_.sessions().close_sessions_of(id);
+	// its sessions stay resumable (the resume picker) but no workspace lists them: not another
+	// workspace's "From This Folder" either
+	const size_t archived = app_.sessions().archive_sessions_of(id);
 	wslist::remove(list_, id);
 	if (list_.active.empty()) applied_ = false;
+	forget_files(id);
+	std::fprintf(stderr, "[test] workspaces: closed %s (%zu session(s) archived)\n", id.c_str(), archived);
 	refresh_repos();
 	save_soon();
 	update_activity();
 	rebuild_rows();
 	app_.refresh_chrome();
 	app_.status("Closed {}", shown);
+}
+
+void WorkspacesPanel::forget_files(const std::string& id) {
+	app_.session().forget_tabs(fs::path("odin-workspace:" + id));
+	app_.workspace_changes().forget_workspace(id);
+	scope::forget_workspace(files::config_dir(), id);
+	activity_.erase(id);
+	repos_.erase(id);
+	let_go(id);
+	std::error_code error;
+	fs::remove(workspace_lock(id), error);
 }
 
 void WorkspacesPanel::add_folder(const std::string& id) {
@@ -646,7 +906,10 @@ void WorkspacesPanel::remove_folder(const std::string& id, float x, float y) {
 					self->app_.workspace().remove_folder(static_cast<size_t>(index));
 					return;
 				}
+				const wslist::Entry* e = self->list_.find(p.id);
+				const std::vector<std::string> before = e ? e->roots : std::vector<std::string>();
 				if (wslist::remove_root(self->list_, p.id, static_cast<size_t>(index))) {
+					if (const wslist::Entry* now = self->list_.find(p.id)) self->roots_left(p.id, before, now->roots);
 					self->refresh_repos();
 					self->save_soon();
 					self->rebuild_rows();
@@ -664,6 +927,24 @@ void WorkspacesPanel::test(const std::string& what) {
 		const size_t i = static_cast<size_t>(std::atoi(n.c_str()));
 		return i < list_.items.size() ? list_.items[i].id : std::string();
 	};
+	if (what.starts_with("bench:")) { // the rows rebuilt n times: the folders' existence on disk (before) / cached (now)
+		const int n = std::max(1, std::atoi(what.substr(6).c_str()));
+		using clock = std::chrono::steady_clock;
+		size_t sink = 0;
+		const auto t0 = clock::now();
+		for (int i = 0; i < n; ++i)
+			for (const wslist::Entry& w : list_.items) sink += wslist::missing_roots(w, root_exists).size();
+		const auto t1 = clock::now();
+		for (int i = 0; i < n; ++i)
+			for (const wslist::Entry& w : list_.items) sink += wslist::missing_roots(w, [this](const std::string& r) { return cached_exists(r); }).size();
+		const auto t2 = clock::now();
+		for (int i = 0; i < n; ++i) rebuild_rows();
+		const auto t3 = clock::now();
+		auto us = [n](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count() / n; };
+		std::fprintf(stderr, "[bench] rows: %zu workspaces: folder checks on disk %.1f us, cached %.1f us; whole rebuild (cached) %.1f us [%zu]\n",
+			list_.items.size(), us(t0, t1), us(t1, t2), us(t2, t3), sink);
+		return;
+	}
 	if (what == "dump") {
 		std::fprintf(stderr, "workspaces: active=%s name=\"%s\" owner=%d applied=%d\n", list_.active.c_str(), name().c_str(), owner_ ? 1 : 0, applied_ ? 1 : 0);
 		for (const wslist::Entry& w : list_.items) {
@@ -671,15 +952,23 @@ void WorkspacesPanel::test(const std::string& what) {
 			const wslist::Activity act = it == activity_.end() ? wslist::Activity{} : it->second;
 			std::string keys;
 			for (const std::string& k : w.sessions) keys += (keys.empty() ? "" : ",") + k;
-			std::fprintf(stderr, "workspaces: row \"%s\" %s | %s | tabs=[%s] front=%s%s\n", w.name.c_str(), wslist::folders_line(w).c_str(),
-				wslist::sessions_line(act).c_str(), keys.c_str(), w.front.c_str(), w.id == list_.active ? " (active)" : "");
+			std::string roots;
+			for (const std::string& r : w.roots) roots += (roots.empty() ? "" : ",") + r + (root_exists(r) ? "" : "(missing)");
+			std::fprintf(stderr, "workspaces: row \"%s\" %s | %s | tabs=[%s] front=%s%s roots=[%s]\n", w.name.c_str(), wslist::folders_line(w).c_str(),
+				wslist::sessions_line(act).c_str(), keys.c_str(), w.front.c_str(), w.id == list_.active ? " (active)" : "", roots.c_str());
 		}
 		std::string docs;
 		for (const auto& doc : app_.docs().all())
 			if (!doc->untitled()) docs += (docs.empty() ? "" : ",") + doc->path().filename().string();
 		std::fprintf(stderr, "workspaces: docs=[%s]\n", docs.c_str());
 		for (const Sessions::SessionRow& r : app_.sessions().explorer_sessions(50))
-			std::fprintf(stderr, "workspaces: ai-sessions row \"%s\" %s%s\n", r.title.c_str(), r.folder.c_str(), r.open ? " (open)" : "");
+			std::fprintf(stderr, "workspaces: ai-sessions row \"%s\" %s%s%s\n", r.title.c_str(), r.folder.c_str(), r.open ? " (open)" : "", r.loose ? " (from folder)" : "");
+	} else if (what == "sync") { // as when the window comes forward again
+		sync();
+	} else if (what == "window-folders") {
+		std::string out;
+		for (const WorkspaceRoot& r : app_.workspace().roots().list()) out += (out.empty() ? "" : ",") + files::generic(r.path);
+		std::fprintf(stderr, "workspaces: window folders=[%s]\n", out.c_str());
 	} else if (what.starts_with("rename:")) {
 		if (!list_.active.empty()) rename(list_.active, what.substr(7));
 	} else if (what.starts_with("click:")) {
@@ -694,8 +983,13 @@ void WorkspacesPanel::test(const std::string& what) {
 		new_workspace(fs::path(what.substr(5)), {}, false);
 	} else if (what.starts_with("add:")) {
 		if (applied_) app_.workspace().add_folder(fs::path(what.substr(4)));
+	} else if (what.starts_with("remove-folder:")) { // the shown workspace's folder n taken out (its menu's "Remove <folder>")
+		const size_t n = static_cast<size_t>(std::atoi(what.substr(14).c_str()));
+		if (applied_) app_.workspace().remove_folder(n);
 	} else if (what.starts_with("close:")) {
+		testing_ = true; // no dialog: the test's answer is yes
 		if (const std::string id = nth(what.substr(6)); !id.empty()) close(id);
+		testing_ = false;
 	}
 }
 

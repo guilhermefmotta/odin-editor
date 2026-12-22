@@ -28,6 +28,8 @@
 #include "workspace/workspaces_panel.hpp"
 
 #include <algorithm>
+#include <utility>
+#include <cstdio>
 #include <cstring>
 #include <cmath>
 #include <cctype>
@@ -63,6 +65,7 @@ bool contains_ci(std::string_view haystack, std::string_view needle) {
 
 class Explorer::WorkspaceSource : public TreeSource {
 public:
+	static constexpr int kMissingRoot = -100; // a row of a workspace folder missing on disk (no path, nothing under it)
 	WorkspaceSource(EditorApp& app, const Explorer& explorer) : app_(app), explorer_(explorer) {}
 
 	// folder (shown path) -> entry indexes; the Claude group's entries (root -1) left out
@@ -89,7 +92,22 @@ public:
 	std::vector<TreeRow> roots() override {
 		if (!explorer_.filter_text_.empty()) return filtered();
 		// a place chosen in PLACES: its folder's content
-		return children_of(app_.workspace().place_scope_key());
+		std::vector<TreeRow> rows = children_of(app_.workspace().place_scope_key());
+		// the workspace's folders missing on disk now (kept in it: they open again when they are back)
+		if (app_.workspace().place_scope_key().empty() && app_.workspaces().ready()) {
+			for (const std::string& missing : app_.workspaces().missing_roots()) {
+				TreeRow row;
+				row.key = "\x01missing:" + missing;
+				row.label = leaf_of(missing);
+				if (row.label.empty()) row.label = missing;
+				row.is_dir = true;
+				row.dim = true;
+				row.pill = "missing";
+				row.kind = kMissingRoot;
+				rows.push_back(std::move(row));
+			}
+		}
+		return rows;
 	}
 	std::vector<TreeRow> children(const TreeRow& parent) override { return children_of(parent.key); }
 
@@ -570,7 +588,17 @@ void Explorer::update_headers() {
 //  The search scope (workspace/search_scope)
 // ---------------------------------------------------------------------------
 
+void Explorer::test_dump() {
+	if (!files_) return;
+	files_->update_rows([](TreeRow& row) {
+		if (row.key.find('/') != std::string::npos && !row.key.starts_with("\x01")) return;
+		std::fprintf(stderr, "explorer: row \"%s\"%s%s%s\n", row.label.c_str(), row.is_dir ? " dir" : "", row.dim ? " dim" : "",
+			row.pill.empty() ? "" : (" pill=" + row.pill).c_str());
+	});
+}
+
 void Explorer::scope_look(TreeRow& row) const {
+	if (row.key.starts_with("\x01missing:")) return; // a workspace folder missing on disk: dim, "missing"
 	const scope::SearchScope& sc = app_.workspace().search_scope();
 	if (!row.is_dir || row.kind < 0 || !app_.workspace().has_folder()) {
 		row.check = -1;
@@ -1201,10 +1229,19 @@ void Explorer::refresh_sessions() {
 	kill_bindings_.clear();
 	session_rows_.clear();
 	busy_dots_.clear();
-	const auto rows = app_.sessions().explorer_sessions();
-	sessions_count_ = rows.size();
+	size_t total = 0;
+	const auto rows = app_.sessions().explorer_sessions(15, &total);
+	sessions_count_ = total;
+	bool loose_header = false;
 	for (size_t i = 0; i < rows.size(); ++i) {
 		const auto& r = rows[i];
+		// the past sessions of its folders pinned to no workspace (several workspaces may share a folder):
+		// apart, under their own heading; opening one pins it here
+		if (r.loose && !std::exchange(loose_header, true)) {
+			static constexpr std::string_view kHeader =
+				R"(<Label Class="dim" FontSize="10" Slot.Padding="6,8,0,2" Tooltip="Past sessions of this folder, not in any workspace yet. Opening one adds it to this workspace.">From This Folder</Label>)";
+			if (const Rid h = Rwidget_create_from_xml(kHeader.data(), kHeader.size()); h != R_INVALID_ID) Rwidget_add_child(sessions_list_, h);
+		}
 		const char* dot_class = !r.open ? "dim" : r.status == session::Status::Working ? "t-emerald" : r.status == session::Status::Waiting ? "t-amber" : "t-cyan";
 		// the delegated / queued sessions' marks off the title ("⇶ Revi · ☰ Task q14 from Maestro (your
 		// queue) — thread q14" reads "Revi · Task q14 from Maestro"): no raw symbol glyphs in the row
@@ -1284,6 +1321,18 @@ void Explorer::refresh_sessions() {
 			Rbutton_set_clicked_callback(k, &Explorer::on_session_kill, &kill_bindings_.back());
 		}
 		session_rows_[r.key] = row;
+	}
+	// more than fit here: every session of the workspace in the AI Sessions panel
+	if (total > rows.size()) {
+		const std::string xml = std::format(
+			R"(<Button Name="sessions.all" Style="Flat" Tooltip="Every AI session of this workspace, any engine"><Label Class="dim" FontSize="11" Slot.Padding="20,2">Show All {} Sessions</Label></Button>)", total);
+		if (const Rid more = Rwidget_create_from_xml(xml.c_str(), xml.size()); more != R_INVALID_ID) {
+			Rwidget_add_child(sessions_list_, more);
+			Rbutton_set_clicked_callback(more, [](Rid, void* user_data) {
+				auto* self = static_cast<Explorer*>(user_data);
+				post_ui([self] { self->app_.layout().open_panel(ToolPanel::Claude); });
+			}, this);
+		}
 	}
 	// the dot of a session at work pulses (a timer only while one works: no frame when idle)
 	if (busy_dots_.empty()) {

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "session/agent_session.hpp"
+#include "session/session_history.hpp"
 #include "engine/engine.hpp"
 #include "session/ai_changes.hpp"
 #include "session/changes_tree.hpp"
@@ -116,6 +117,18 @@ public:
 	void start_now();
 	// a saved session: its transcript rendered from the .jsonl, the next turn resumes it
 	void load_transcript(const fs::path& jsonl);
+	// A saved session reopened: the conversation the editor kept (session/session_history), else the
+	// engine's transcript `jsonl` (a session from before that copy: imported into it). Both missing: an
+	// empty chat.
+	// `outside`: the engine's own history of it, whose turns continued outside Odin (`claude --resume`, a
+	// terminal) the copy takes (session/session_history: sync_history)
+	void load_saved(const fs::path& jsonl, EngineSource outside = {});
+	// an open tab (not at work): the turns continued outside Odin since, taken now
+	void sync_outside(EngineSource outside);
+	// the conversation's settled blocks written to the editor's history (what is new since the last write)
+	void save_history();
+	// the conversation so far as a new engine session's first message (session/session_history)
+	std::string seed_text() const;
 	// "@path " typed into the composer
 	void insert_mention(const std::string& text);
 	// at the message box's caret (a clip inserted)
@@ -145,10 +158,11 @@ public:
 	// stays on screen; `handoff` (the conversation as text) goes before the next message to the new
 	// engine, unseen. false when it already runs there or the engine is unknown.
 	bool switch_engine(const std::string& engine, std::string handoff);
-	// Every session runs on the engine in use (Registry::default_id; a bot with an engine of its own:
-	// that one). Called when it changes (the engine switch, Mod+Alt+E), before a message is sent and
-	// once a saved conversation is loaded: a session elsewhere switches in place with its whole
-	// conversation; a busy one (a turn at work, a transcript loading) once that is done.
+	// Each session runs on its own engine (its record's; the default engine, Mod+Alt+E, is the one NEW
+	// sessions start on). "Continue in <engine>" (continue_on) moves this session alone: it switches in
+	// place with its whole conversation, a busy one (a turn at work, a transcript loading) once that is
+	// done. follow_engine runs that pending move (before a message is sent, after a load).
+	void continue_on(const std::string& engine_id);
 	void follow_engine();
 	std::string wanted_engine() const;
 	// updates this session's permission mode when Settings › AI's global bypass switch changes
@@ -280,6 +294,8 @@ private:
 	void apply_persona(const std::string& agent);
 	std::string engine_handoff(const std::string& engine) const; // the hidden handoff (session/handoff)
 	bool follow_pending_ = false; // follow_engine waits for the turn / the transcript
+	Timer history_timer_;         // the conversation's settled blocks appended to its history as it goes
+	std::string target_engine_;   // "Continue in <engine>": where this session goes (only this one)
 	std::string base() const;
 	std::vector<fs::path> workspace_root_paths() const;
 	std::vector<fs::path> scope_filter_;
@@ -380,6 +396,8 @@ private:
 	int files_generation_ = 0;
 	bool refreshing_ = false, refresh_again_ = false;
 	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
+	fs::path history_path_;           // <config>/session-history/<key>.jsonl
+	size_t history_written_ = 0;      // the blocks up to here are in it
 	bool transcript_part_ = false;    // the chat shows a long transcript's newest part, the whole is on its way
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	Rid tests_button_ = R_INVALID_ID, all_button_ = R_INVALID_ID;

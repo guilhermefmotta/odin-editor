@@ -62,6 +62,7 @@ class ExternalPanels;
 class Toast;
 class RemoteUi;
 class WorkspacesPanel;
+class WorkspaceStart;
 class WorkspaceChanges;
 namespace browser {
 class Browser;
@@ -194,6 +195,7 @@ private:
 	std::unique_ptr<Workspace> workspace_;
 	std::unique_ptr<Explorer> explorer_;
 	std::unique_ptr<WorkspacesPanel> workspaces_;
+	std::unique_ptr<WorkspaceStart> workspace_start_; // the Workspaces sheet (launch, Workspace: Open Workspace…)
 	std::unique_ptr<WorkspaceChanges> workspace_changes_;
 	std::unique_ptr<Outline> outline_;
 	std::unique_ptr<FindWidget> find_;

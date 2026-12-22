@@ -43,6 +43,8 @@ struct ScanRoot {
 // folders never descended (.git, node_modules, build...): the index, search in files, the remote
 // server's index, search and watcher
 bool skipped_dir(std::string_view name);
+// the names skipped_dir() takes (ripgrep's globs for the same folders)
+std::vector<std::string_view> skipped_dirs();
 
 // a batch of new entries; returns false to stop the scan
 using Emit = std::function<bool(std::vector<IndexEntry>&& batch)>;

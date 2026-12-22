@@ -4,7 +4,7 @@
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
-#include "features/palette.hpp"
+#include "core/fuzzy.hpp"
 #include "session/attachments.hpp"
 #include "workspace/file_kind_ui.hpp"
 #include "workspace/file_look.hpp"
@@ -21,41 +21,34 @@ constexpr size_t kMaxRecent = 8;
 // above this many entries the scoring runs on a worker (a keystroke stays instant)
 constexpr size_t kSyncLimit = 20000;
 
-struct Candidate {
-	std::string path; // relative to the session's folder
-	int score = 0;
-};
-
-// fuzzy over the whole path, with a bonus when the name alone matches (as the palette)
-int score_of(const std::string& query, const std::string& path) {
-	if (query.empty()) return 0;
-	int score = Palette::fuzzy_score(query, path);
-	std::string_view base(path);
-	if (!base.empty() && base.back() == '/') base.remove_suffix(1);
-	if (const size_t slash = base.rfind('/'); slash != std::string_view::npos) base = base.substr(slash + 1);
-	if (const int b = Palette::fuzzy_score(query, base); b >= 0) score = std::max(score, b + 60);
-	return score;
+// a path as matched: a folder without its trailing '/' (fzf's pathname tiebreak looks after the last one)
+std::string_view match_text(std::string_view path) {
+	if (!path.empty() && path.back() == '/') path.remove_suffix(1);
+	return path;
 }
 
+// fzf's path scheme over the whole path (core/fuzzy, as quick open): a word start after '/' counts the
+// most, ties go to the match nearer the file name, then to the shorter path
 std::vector<std::string> rank(const std::string& query, std::vector<std::string> paths, std::vector<std::string> first) {
-	std::vector<Candidate> hits;
+	const fuzzy::Pattern pattern(query, fuzzy::Scheme::Path);
+	std::vector<fuzzy::Hit> hits;
 	hits.reserve(std::min<size_t>(paths.size(), 4096));
-	for (auto& path : paths) {
-		const int s = score_of(query, path);
-		if (s >= 0) hits.push_back({ std::move(path), s });
+	for (uint32_t i = 0; i < paths.size(); ++i) {
+		std::optional<fuzzy::Hit> hit = pattern.hit(match_text(paths[i]), i);
+		if (!hit) continue;
+		if (pattern.empty()) hit->length = static_cast<uint16_t>(std::min<size_t>(paths[i].size(), 0xFFFF)); // shorter first
+		// open files first
+		if (std::find(first.begin(), first.end(), paths[i]) != first.end()) hit->score += 1000;
+		hits.push_back(*hit);
 	}
-	// open files first when nothing is typed yet, then by score, then shorter paths
-	auto boost = [&](const std::string& p) { return std::find(first.begin(), first.end(), p) != first.end() ? 1000 : 0; };
 	const size_t keep = std::min(hits.size(), kMaxShown);
-	std::partial_sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(keep), hits.end(), [&](const Candidate& a, const Candidate& b) {
-		const int sa = a.score + boost(a.path), sb = b.score + boost(b.path);
-		if (sa != sb) return sa > sb;
-		if (a.path.size() != b.path.size()) return a.path.size() < b.path.size();
-		return a.path < b.path;
+	std::partial_sort(hits.begin(), hits.begin() + static_cast<std::ptrdiff_t>(keep), hits.end(), [&](const fuzzy::Hit& a, const fuzzy::Hit& b) {
+		if (a.score != b.score || a.pathname != b.pathname || a.length != b.length) return fuzzy::better(a, b);
+		return paths[a.index] < paths[b.index];
 	});
 	std::vector<std::string> out;
 	out.reserve(keep);
-	for (size_t i = 0; i < keep; ++i) out.push_back(std::move(hits[i].path));
+	for (size_t i = 0; i < keep; ++i) out.push_back(std::move(paths[hits[i].index]));
 	return out;
 }
 
@@ -174,7 +167,7 @@ void MentionPicker::fill(const std::string& query) {
 	std::vector<Row> head, tail;
 	if (attached) {
 		for (const std::string& name : attached())
-			if (query.empty() || score_of(query, name) >= 0) head.push_back({ RowKind::Attached, name });
+			if (fuzzy::score(query, match_text(name), fuzzy::Scheme::Path)) head.push_back({ RowKind::Attached, name });
 	}
 	if (recent) {
 		std::vector<std::string> list = recent();

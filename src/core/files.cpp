@@ -1,7 +1,9 @@
 #include "core/files.hpp"
+#include "core/path_key.hpp"
 #include "core/brand.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <clocale>
 #include <format>
@@ -15,6 +17,9 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#endif
+#ifndef _WIN32
+#include <unistd.h>
 #endif
 
 namespace ed::files {
@@ -144,9 +149,16 @@ bool read(const fs::path& path, std::string& out) {
 
 bool write(const fs::path& path, std::string_view data) {
 	if (remote_uri(path)) return file_routing().write && file_routing().write(path, data); // never "./ssh:/host/..." on this disk
-	// write a sibling then rename: a crash never leaves half a file
+	// write a sibling then rename: a crash never leaves half a file. Its name is this process's and
+	// this write's own (two windows, or two threads, writing the same file never share a temporary)
+	static std::atomic<unsigned long long> counter{ 0 };
+#ifdef _WIN32
+	const unsigned long long pid = GetCurrentProcessId();
+#else
+	const unsigned long long pid = static_cast<unsigned long long>(::getpid());
+#endif
 	fs::path temporary = path;
-	temporary += ".odin.tmp";
+	temporary += std::format(".odin.{}.{}.tmp", pid, ++counter);
 	{
 		std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
 		if (!file) return false;
@@ -154,6 +166,11 @@ bool write(const fs::path& path, std::string_view data) {
 		if (!file) return false;
 	}
 	std::error_code error;
+#ifndef _WIN32
+	// the file keeps its mode (an executable script stays executable)
+	if (const fs::file_status st = fs::status(path, error); !error && fs::is_regular_file(st)) fs::permissions(temporary, st.permissions(), error);
+	error.clear();
+#endif
 	fs::rename(temporary, path, error);
 	if (error) {
 		// some file systems refuse to replace: fall back to writing in place
@@ -367,15 +384,19 @@ std::string name_of(std::string_view path) {
 bool same_path(const fs::path& a, const fs::path& b) {
 	// remote paths: one spelling ("ssh:/h/x" is "ssh://h/x"), compared as they are (POSIX)
 	if (remote_uri(a) || remote_uri(b)) return remote_canonical(generic(a)) == remote_canonical(generic(b));
-#if defined(_WIN32) || defined(__APPLE__)
-	// case-insensitive file systems by default
-	const std::string x = generic(a), y = generic(b);
-	return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](char c, char d) {
-		return std::tolower(static_cast<unsigned char>(c)) == std::tolower(static_cast<unsigned char>(d));
-	});
-#else
-	return a == b;
-#endif
+	if (a.empty() || b.empty()) return a.empty() && b.empty();
+	return pathkey::same(generic(a), generic(b));
+}
+
+bool adopt_legacy(const fs::path& now, const fs::path& old) {
+	if (now.empty() || old.empty() || now == old) return false;
+	std::error_code error;
+	if (fs::exists(now, error) || !fs::exists(old, error)) return false;
+	fs::rename(old, now, error);
+	if (!error) return true;
+	error.clear();
+	fs::copy_file(old, now, fs::copy_options::skip_existing, error);
+	return !error;
 }
 
 } // namespace ed::files

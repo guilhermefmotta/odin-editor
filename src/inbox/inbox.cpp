@@ -8,6 +8,7 @@
 #include "session/chat_view.hpp"
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/process.hpp"
@@ -24,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <map>
@@ -285,8 +287,19 @@ void Inbox::refresh() {
 		it.data = Json::object({ { "actions", std::move(acts) } });
 		list.push_back(std::move(it));
 	}
+	// the workspace each item's session belongs to (several workspaces may share a folder: the folder
+	// alone does not tell which one asks)
+	if (app_.workspaces().ready()) {
+		for (inbox::Item& it : list) {
+			if (it.session.empty()) continue;
+			const std::string id = app_.sessions().workspace_of_session(it.session);
+			if (const wslist::Entry* e = id.empty() ? nullptr : app_.workspaces().list().find(id)) it.workspace = e->name;
+		}
+	}
 	inbox::sort_items(list);
 	items_ = std::move(list);
+	for (const inbox::Item& it : items_)
+		if (!it.workspace.empty()) std::fprintf(stderr, "[test] inbox: %s in workspace \"%s\"\n", it.id.c_str(), it.workspace.c_str());
 	count_ = items_.size();
 	update_badge();
 	// a routine's session asks: its face says it (a shown session's prompt is told by its tab)
@@ -304,7 +317,8 @@ void Inbox::update_badge() {
 }
 
 void Inbox::notify(const inbox::Item& it) {
-	const std::string text = std::format("{} {} {}", it.emoji, it.who.empty() ? std::string("Agent") : it.who, it.title);
+	std::string text = std::format("{} {} {}", it.emoji, it.who.empty() ? std::string("Agent") : it.who, it.title);
+	if (!it.workspace.empty() && app_.workspaces().list().items.size() > 1) text += " \xC2\xB7 " + it.workspace;
 	const std::string id = it.id;
 	const Rid face = it.mascot.empty() ? R_INVALID_ID : app_.team().texture(it.mascot, it.color);
 	auto go = [this, id] {
@@ -325,6 +339,10 @@ void Inbox::notify(const inbox::Item& it) {
 void Inbox::add(inbox::Item it, bool notify_user) {
 	if (it.time == 0) it.time = now_seconds();
 	if (it.who.empty() && !it.mascot.empty()) it.who = "Agent";
+	if (it.workspace.empty() && !it.session.empty() && app_.workspaces().ready()) { // kept with it (its session may go)
+		const std::string id = app_.sessions().workspace_of_session(it.session);
+		if (const wslist::Entry* e = id.empty() ? nullptr : app_.workspaces().list().find(id)) it.workspace = e->name;
+	}
 	const bool fresh = store_.find(it.id) == nullptr;
 	const inbox::Item copy = it;
 	if (!store_.add(std::move(it))) return; // dismissed before
@@ -622,6 +640,7 @@ void Inbox::fill_list() {
 		if (it.kind == "permission") quick = { { "deny", "Deny" }, { "allow", "Allow" } };
 		else if (acts.size() >= shown) quick.assign(acts.end() - static_cast<std::ptrdiff_t>(shown), acts.end());
 		std::string where = it.dir.empty() ? std::string() : fs::path(it.dir).filename().string();
+		if (!it.workspace.empty()) where = where.empty() ? it.workspace : it.workspace + " \xC2\xB7 " + where;
 		RichList::Seg meta{ where.empty() ? ago(it.time, now) : where + " \xC2\xB7 " + ago(it.time, now), RichList::Tone::Dim };
 		meta.fill = true;
 		meta.size = -1.0f;

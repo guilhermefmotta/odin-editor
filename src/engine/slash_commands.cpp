@@ -1,5 +1,7 @@
 #include "engine/slash_commands.hpp"
 
+#include "core/fuzzy.hpp"
+
 #include <algorithm>
 #include <cctype>
 
@@ -194,27 +196,36 @@ Route route(std::string_view text, const std::vector<Command>& commands) {
 
 std::vector<const Command*> filter(const std::vector<Command>& commands, std::string_view query, size_t max) {
 	const std::string q = lower(query);
+	// the name or an alias fuzzy (core/fuzzy: fzf's score; a prefix scores the most), best first; then
+	// the commands whose description has the query (3 characters at least)
+	const fuzzy::Pattern pattern(query);
 	struct Hit {
 		const Command* c;
 		int rank;
+		int score;
 	};
 	std::vector<Hit> hits;
 	for (const Command& c : commands) {
-		const std::string n = lower(c.name);
-		int rank = -1;
-		if (q.empty()) rank = c.kind == Command::Kind::UiAction ? 1 : 2;
-		else if (n.starts_with(q)) rank = 0;
-		else {
+		int rank = -1, score = 0;
+		if (q.empty()) {
+			rank = c.kind == Command::Kind::UiAction ? 1 : 2;
+		} else {
+			std::optional<int> best = pattern.score(c.name);
 			for (const std::string& a : c.aliases) {
-				if (lower(a).starts_with(q)) rank = 1;
+				if (const std::optional<int> s = pattern.score(a); s && (!best || *s > *best)) best = s;
 			}
-			if (rank < 0 && n.find(q) != std::string::npos) rank = 2;
-			if (rank < 0 && q.size() >= 3 && lower(c.description).find(q) != std::string::npos) rank = 3;
+			if (best) {
+				rank = 0;
+				score = *best;
+			} else if (q.size() >= 3 && lower(c.description).find(q) != std::string::npos) {
+				rank = 3;
+			}
 		}
-		if (rank >= 0) hits.push_back({ &c, rank });
+		if (rank >= 0) hits.push_back({ &c, rank, score });
 	}
 	std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
 		if (a.rank != b.rank) return a.rank < b.rank;
+		if (a.score != b.score) return a.score > b.score;
 		return a.c->name < b.c->name;
 	});
 	std::vector<const Command*> out;

@@ -52,6 +52,54 @@ bool matches(const wsledger::Entry& entry, std::string_view rel, const Filter& f
 // hunk says (the file changed since the diff was made).
 std::optional<std::string> revert_hunk(std::string_view text, const diffmodel::Diff& diff, int hunk);
 
+// ---- revert, when other workspaces changed the same file ----
+//
+// Workspaces sharing a folder may each have changed one file. A revert in one of them puts back
+// only its own changes: the parts another workspace changed after this one began (that one's
+// view: its baseline -> the file now) stay. A part both changed is refused (named), never undone.
+
+// The 3-way combination of two edits of `base`: `ours` and `theirs` lined up on it (lines with
+// their ends, so a final newline is a change too); a part both changed differently (or next to
+// each other) is a conflict and takes `theirs` when `conflict_theirs`, else `ours`.
+struct Combined {
+	std::string text;
+	int conflicts = 0;
+	bool theirs_kept = false; // a part only `theirs` changed went in
+};
+Combined combine(std::string_view base, std::string_view ours, std::string_view theirs, bool conflict_theirs);
+
+// another workspace's change to the file
+struct OtherChange {
+	std::string name;                // the workspace's name (for messages)
+	std::optional<std::string> base; // its baseline (nullopt: the file did not exist then)
+	bool known = true;               // false: no baseline kept (too big, binary, a command outside git)
+};
+// the other workspace's change may hold parts of this one's: it changed the file after this one
+// began (its last change at or after this one's first). One whose last change came before is in
+// this one's baseline already (a plain revert keeps it).
+bool overlaps_in_time(const wsledger::Entry& mine, const wsledger::Entry& other);
+
+struct SharedRevert {
+	std::string text;                // what the file becomes
+	bool any = false;                // something changed (text != now)
+	bool whole = false;              // all that was asked (text == target)
+	std::vector<std::string> kept;   // workspaces whose own changes were kept (each once)
+	std::vector<std::string> refused; // workspaces whose changes overlap what was asked: those parts not reverted
+};
+// `target`: what a plain revert would make of `now` (the baseline, or `now` with a hunk undone)
+SharedRevert revert_shared(std::string_view now, std::string_view target, const std::vector<OtherChange>& others);
+
+// Whose each hunk of this workspace's diff (its baseline -> `now`) is, as revert_shared sees it: ""
+// this workspace's own (or a part both changed: refused on revert, counted here), else the name of
+// the other workspace whose change it is entirely (reverting it here would put back nothing: their
+// work is kept). The review dims those, leaves them out of its counts, never reverts them.
+std::vector<std::string> hunk_owners(std::string_view now, const diffmodel::Diff& diff, const std::vector<OtherChange>& others);
+
+// Another workspace's baseline after the file went from `now` to `after` (a revert made elsewhere):
+// the same edit applied to it where it applies, so its view (baseline -> file) still shows only its
+// own changes. Parts it cannot take stay as they were.
+std::string rebase(std::string_view base, std::string_view now, std::string_view after);
+
 // ---- comments to the bots ----
 
 struct Comment {

@@ -1,6 +1,7 @@
 #include "workspace/workspace_changes.hpp"
 
 #include "app/editor_app.hpp"
+#include "core/file_lock.hpp"
 #include "core/files.hpp"
 #include "core/log.hpp"
 #include "core/modal_panel.hpp"
@@ -17,6 +18,8 @@
 #include "session/changes_tree.hpp"
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
+#include "workspace/folder_snapshot.hpp"
+#include "workspace/search_scope.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_review.hpp"
 #include "workspace/workspaces_panel.hpp"
@@ -25,9 +28,11 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <format>
+#include <limits>
 
 namespace ed {
 
@@ -208,13 +213,42 @@ struct WorkspaceChanges::Store {
 		return out;
 	}
 
-	// the baselines no entry refers to any more
-	void collect(const std::string& id, const std::set<std::string>& used) const {
+	// the ledger on disk now (another window may have written it since)
+	std::optional<wsledger::Ledger> read_ledger(const std::string& id) const {
+		std::string text;
+		if (id.empty() || !files::read(ledger_file(id), text)) return std::nullopt;
+		return wsledger::parse(text);
+	}
+
+	// The baselines no entry refers to any more: neither `used` (this window's) nor the ledger on disk
+	// (another window's), nor one written in the last minute (its ledger may not be on disk yet)
+	void collect(const std::string& id, std::set<std::string> used) const {
+		if (id.empty()) return;
+		if (const auto on_disk = read_ledger(id)) {
+			const std::set<std::string> theirs = wsledger::blobs(*on_disk);
+			used.insert(theirs.begin(), theirs.end());
+		}
+		const int64_t young = now_ms() - 60 * 1000;
 		std::error_code error;
 		for (fs::directory_iterator it(dir / id, error), end; !error && it != end; it.increment(error)) {
 			const fs::path p = it->path();
-			if (p.extension() == ".z" && !used.count(p.stem().string())) fs::remove(p, error);
+			if (p.extension() != ".z" || used.count(p.stem().string())) continue;
+			if (mtime_ms(p) >= young) continue;
+			std::error_code e;
+			fs::remove(p, e);
 		}
+		std::error_code e;
+		if (fs::is_empty(dir / id, e) && !e) fs::remove(dir / id, e);
+	}
+
+	// A baseline replaced (a tool call's result gave the content before it after all: wsledger::correct)
+	// goes now, however young (collect keeps young ones: their ledger may not be on disk yet), unless an
+	// entry of `used` or of the ledger on disk refers to it (a workspace opens in one window only)
+	void drop(const std::string& id, const std::string& hash, std::set<std::string> used) const {
+		if (id.empty() || hash.empty() || used.count(hash)) return;
+		if (const auto on_disk = read_ledger(id); on_disk && wsledger::blobs(*on_disk).count(hash)) return;
+		std::error_code e;
+		fs::remove(blob_file(id, hash), e);
 	}
 
 	// bytes on disk (the report's storage overhead)
@@ -238,7 +272,32 @@ struct WorkspaceChanges::Command {
 	std::vector<fs::path> folders;
 	std::vector<gitstatus::RepoInfo> repos;
 	std::set<std::string> before; // its repositories' changed files when it started (absolute)
+	std::set<std::string> before_gone; // of them, those deleted already then (their absence is not the command's doing)
+	std::string look_key;         // its folders outside git (wssnap::look_key)
+	std::string line;             // its command line (wsledger::writer_of: the files it names)
+	// what a worker read when it started: its folders outside git (wssnap: a look shared with the commands
+	// starting within a moment of it), and the statuses of its repositories the window had none of (a
+	// workspace in the background: not the window's)
+	struct Start {
+		std::atomic<bool> git_ready{ false };
+		std::shared_ptr<wssnap::Look> look; // its own (taken by its worker) or another command's
+		bool own_look = false;
+		std::set<std::string> before, gone;
+		long long ms = 0;
+		bool ready() const { return git_ready.load(std::memory_order_acquire) && look && look->ready(); }
+	};
+	std::shared_ptr<Start> at_start = std::make_shared<Start>();
+	// the look after it ended, begun when it ended (its worker takes it): the "before" of a command of
+	// the same folders starting a moment later too (commands run one after another share it)
+	std::shared_ptr<wssnap::Look> after;
+	int waited = 0; // command_finished retries while the start's look is not done
 };
+
+namespace {
+constexpr size_t kMaxSnapshotFiles = 50000; // a folder outside git bigger than this: what was seen is compared
+constexpr int64_t kShareLookMs = 1500; // a look begun at most this long before a command starts is its "before" too
+bool deleted_status(const gitmodel::StatusEntry& e) { return e.index == 'D' || e.worktree == 'D'; }
+}
 
 WorkspaceChanges::WorkspaceChanges(EditorApp& app) : Module(app), store_(std::make_unique<Store>()) {}
 WorkspaceChanges::~WorkspaceChanges() { *alive_ = false; }
@@ -255,6 +314,9 @@ void WorkspaceChanges::init() {
 	review_ = std::make_unique<WorkspaceReview>(app_, *this);
 	review_->init();
 	started_ = true;
+	// another window's writes to the ledgers (a workspace sharing a folder, a revert there rebasing one
+	// of this window's): a look at their times now and then (a stat each), and when the window comes back
+	watch_timer_.start(2.0, true, [this] { reload_changed(); });
 }
 
 void WorkspaceChanges::shutdown() {
@@ -262,6 +324,9 @@ void WorkspaceChanges::shutdown() {
 	session::AgentSession::set_event_observer({});
 	save_timer_.cancel();
 	notify_timer_.cancel();
+	finish_timer_.cancel();
+	watch_timer_.cancel();
+	finishing_.clear();
 	if (started_) save_now();
 	started_ = false;
 	tree_.reset();
@@ -275,14 +340,45 @@ std::string WorkspaceChanges::active() const { return app_.workspaces().active_i
 const wsledger::Ledger& WorkspaceChanges::ledger(const std::string& id) {
 	auto it = ledgers_.find(id);
 	if (it == ledgers_.end()) {
-		wsledger::Ledger l;
-		std::string text;
-		if (!id.empty() && files::read(store_->ledger_file(id), text)) {
-			if (auto read = wsledger::parse(text)) l = std::move(*read);
-		}
+		if (!id.empty()) disk_mtime_[id] = mtime_ms(store_->ledger_file(id));
+		wsledger::Ledger l = store_->read_ledger(id).value_or(wsledger::Ledger{});
+		saved_[id] = l;
 		it = ledgers_.emplace(id, std::move(l)).first;
 	}
 	return it->second;
+}
+
+const wsledger::Ledger& WorkspaceChanges::fresh_ledger(const std::string& id) {
+	ledger(id);
+	if (id.empty()) return ledgers_[id];
+	disk_mtime_[id] = mtime_ms(store_->ledger_file(id));
+	const wsledger::Ledger disk = store_->read_ledger(id).value_or(wsledger::Ledger{});
+	wsledger::Ledger& mine = ledgers_[id];
+	wsledger::Ledger merged = wsledger::merge(saved_[id], mine, disk);
+	saved_[id] = disk;
+	if (!(merged == mine)) {
+		mine = std::move(merged);
+		notify_timer_.start(0.2, false, [this] {
+			for (const auto& l : listeners_) l();
+			app_.workspaces().rebuild_rows();
+		});
+	}
+	return mine;
+}
+
+void WorkspaceChanges::reload_changed() {
+	if (!started_) return;
+	std::vector<std::string> moved;
+	for (const auto& [id, l] : ledgers_) {
+		if (id.empty() || dirty_.count(id)) continue; // this window writes it soon (merged then)
+		const auto it = disk_mtime_.find(id);
+		const int64_t now = mtime_ms(store_->ledger_file(id));
+		if (it == disk_mtime_.end() || it->second != now) moved.push_back(id);
+	}
+	for (const std::string& id : moved) {
+		std::fprintf(stderr, "[test] changes: %s's ledger changed on disk: read again\n", id.c_str());
+		fresh_ledger(id);
+	}
 }
 
 bool WorkspaceChanges::mine(const fs::path& path) const {
@@ -378,7 +474,21 @@ void WorkspaceChanges::record_content(const std::string& workspace, const fs::pa
 		}
 	}
 	bool any = false;
-	if (correct) any = wsledger::correct(l, p, tool, base, blob, binary);
+	if (correct) {
+		const wsledger::Entry* e = l.find(p);
+		const std::string old_blob = e && e->tool == tool && e->base == wsledger::Base::Blob ? e->blob : std::string();
+		any = wsledger::correct(l, p, tool, base, blob, binary);
+		// the baseline read when the call came is nobody's now: not left behind in the store
+		if (any && !old_blob.empty() && old_blob != blob) {
+			const std::set<std::string> used = wsledger::blobs(l);
+			const fs::path dir = store_->dir;
+			run_async([dir, workspace, old_blob, used] {
+				Store s;
+				s.dir = dir;
+				s.drop(workspace, old_blob, used);
+			});
+		}
+	}
 	if (!any) {
 		wsledger::Change c{ p, origin, base, blob, binary, now_ms(), session, correct ? std::string() : tool };
 		any = wsledger::record(l, c);
@@ -389,6 +499,7 @@ void WorkspaceChanges::record_content(const std::string& workspace, const fs::pa
 void WorkspaceChanges::changed(const std::string& workspace) {
 	dirty_.insert(workspace);
 	save_soon();
+	app_.sessions().files_changed_in(scope::workspace_key(workspace)); // a bot's search of it reads its files again
 	// the views follow, a burst of changes at a time
 	notify_timer_.start(0.2, false, [this] {
 		for (const auto& l : listeners_) l();
@@ -407,11 +518,28 @@ void WorkspaceChanges::save_now() {
 		if (it == ledgers_.end() || id.empty()) continue;
 		std::error_code error;
 		fs::create_directories(store_->dir, error);
-		if (it->second.files.empty()) {
+		// another window may have written it since it was read (a workspace shown there, a revert there
+		// rebasing this one): read again and merged under its lock, so no window's entries are lost
+		FileLock lock;
+		const bool locked = lock.acquire_wait(store_->dir / (id + ".lock"), 500);
+		const wsledger::Ledger disk = store_->read_ledger(id).value_or(wsledger::Ledger{});
+		wsledger::Ledger merged = wsledger::merge(saved_[id], it->second, disk);
+		if (merged.files.empty()) {
 			fs::remove(store_->ledger_file(id), error);
-			fs::remove_all(store_->dir / id, error);
 		} else {
-			files::write(store_->ledger_file(id), wsledger::to_json(it->second).dump() + "\n");
+			files::write(store_->ledger_file(id), wsledger::to_json(merged).dump() + "\n");
+		}
+		disk_mtime_[id] = mtime_ms(store_->ledger_file(id)); // this window's own write: not "another window's"
+		if (locked) lock.release();
+		saved_[id] = merged;
+		it->second = std::move(merged);
+		if (it->second.files.empty()) {
+			const fs::path dir = store_->dir;
+			run_async([dir, id] {
+				Store s;
+				s.dir = dir;
+				s.collect(id, {});
+			});
 		}
 	}
 	dirty_.clear();
@@ -467,13 +595,20 @@ fs::path WorkspaceChanges::tool_path(const session::AgentSession& s, const Json&
 	return local_canonical(path.lexically_normal());
 }
 
+// a tool call's key: the session's and the call's id (ACP engines number their calls per session: two
+// sessions can both have a "call_1" at work)
+static std::string tool_key(const std::string& session, const std::string& id) { return session + '\n' + id; }
+
 void WorkspaceChanges::on_session_event(const session::AgentSession& s, const engine::Event& e) {
 	using Kind = engine::Event::Kind;
 	if (e.kind == Kind::ToolStarted || e.kind == Kind::ToolFinished) {
 		const std::string ws = workspace_of_session(s.key());
 		if (ws.empty()) return;
 		if (e.kind == Kind::ToolStarted) tool_started(s, ws, e.id, e.name, e.json);
-		else command_finished(e.id);
+		else {
+			command_finished(tool_key(s.key(), e.id));
+			edit_finished(tool_key(s.key(), e.id));
+		}
 		return;
 	}
 	if (e.kind != Kind::Line) return;
@@ -481,6 +616,7 @@ void WorkspaceChanges::on_session_event(const session::AgentSession& s, const en
 	const std::string& type = line["type"].as_string();
 	if (type == "result") {
 		commands_of_session_finished(s.key());
+		edits_of_session_finished(s.key());
 		return;
 	}
 	if (type != "assistant" && type != "user") return;
@@ -496,7 +632,10 @@ void WorkspaceChanges::on_session_event(const session::AgentSession& s, const en
 		else {
 			const std::string id = item["tool_use_id"].as_string();
 			tool_result(s, ws, id, line["toolUseResult"]);
-			command_finished(id);
+			command_finished(tool_key(s.key(), id));
+			// whatever the result (done, failed, denied before it ran): the files it was about are
+			// compared with their baselines again, so an edit that did not happen leaves no change behind
+			edit_finished(tool_key(s.key(), id));
 		}
 	}
 }
@@ -505,7 +644,16 @@ void WorkspaceChanges::tool_started(const session::AgentSession& s, const std::s
 	const Json& input) {
 	if (is_edit_tool(name)) {
 		const fs::path path = tool_path(s, input);
-		if (!path.empty()) record_now(workspace, path, wsledger::Origin::Ai, s.key(), id);
+		if (!path.empty()) {
+			record_now(workspace, path, wsledger::Origin::Ai, s.key(), id);
+			// recorded before the user allowed it (a permission asked): its result checks it again
+			if (!id.empty()) {
+				PendingEdit& pending = edits_[tool_key(s.key(), id)];
+				pending.workspace = workspace;
+				pending.session = s.key();
+				if (const std::string g = generic(path); std::find(pending.paths.begin(), pending.paths.end(), g) == pending.paths.end()) pending.paths.push_back(g);
+			}
+		}
 		// a move: where it goes is new
 		if (name == "Move") {
 			const std::string to = input["destination"].as_string().empty() ? input["new_path"].as_string() : input["destination"].as_string();
@@ -517,7 +665,7 @@ void WorkspaceChanges::tool_started(const session::AgentSession& s, const std::s
 		}
 		return;
 	}
-	if (is_command_tool(name) && name != "BashOutput" && !id.empty() && !commands_.count(id)) command_started(s, workspace, id);
+	if (is_command_tool(name) && name != "BashOutput" && !id.empty() && !commands_.count(tool_key(s.key(), id))) command_started(s, workspace, id, input["command"].as_string());
 }
 
 void WorkspaceChanges::tool_result(const session::AgentSession& s, const std::string& workspace, const std::string& id, const Json& result) {
@@ -534,8 +682,24 @@ void WorkspaceChanges::tool_result(const session::AgentSession& s, const std::st
 	check_back(workspace, { generic(path) });
 }
 
-void WorkspaceChanges::command_started(const session::AgentSession& s, const std::string& workspace, const std::string& id) {
+void WorkspaceChanges::edit_finished(const std::string& id) {
+	const auto it = edits_.find(id);
+	if (it == edits_.end()) return;
+	PendingEdit done = std::move(it->second);
+	edits_.erase(it);
+	check_back(done.workspace, std::move(done.paths));
+}
+
+void WorkspaceChanges::edits_of_session_finished(const std::string& session_key) {
+	std::vector<std::string> ids;
+	for (const auto& [id, e] : edits_)
+		if (e.session == session_key) ids.push_back(id);
+	for (const std::string& id : ids) edit_finished(id);
+}
+
+void WorkspaceChanges::command_started(const session::AgentSession& s, const std::string& workspace, const std::string& id, const std::string& line) {
 	auto cmd = std::make_unique<Command>();
+	cmd->line = line;
 	cmd->workspace = workspace;
 	cmd->session = s.key();
 	cmd->start = now_ms();
@@ -554,17 +718,69 @@ void WorkspaceChanges::command_started(const session::AgentSession& s, const std
 			}
 		}
 	}
-	if (const auto own = gitfiles::locate(s.cwd())) {
-		const bool known = std::any_of(cmd->repos.begin(), cmd->repos.end(), [&](const gitstatus::RepoInfo& r) { return files::same_path(r.root, own->root); });
+	// (canonical, as the status engine and the ledger have paths: /tmp is /private/tmp on macOS)
+	if (auto own = gitfiles::locate(local_canonical(s.cwd()))) {
+		own->root = local_canonical(own->root);
+		const bool known = std::any_of(cmd->repos.begin(), cmd->repos.end(),
+			[&](const gitstatus::RepoInfo& r) { return files::same_path(local_canonical(r.root), own->root); });
 		if (!known) cmd->repos.push_back(*own);
 	}
-	// what was changed already (the statuses known now: no git run)
+	// what was changed already (the statuses known now: no git run); a repository the window has no
+	// status of (a workspace in the background, a folder not shown) is read by the worker below
+	std::vector<gitstatus::RepoInfo> unknown;
 	for (const gitstatus::RepoInfo& r : cmd->repos) {
 		const gitstatus::SnapshotPtr snap = app_.git().repo_status(r.root);
-		if (!snap || !snap->ok) continue;
-		for (const gitmodel::StatusEntry& e : snap->status.entries) cmd->before.insert(generic(r.root / fs::path(e.path)));
+		if (!snap || !snap->ok) {
+			unknown.push_back(r);
+			continue;
+		}
+		for (const gitmodel::StatusEntry& e : snap->status.entries) {
+			const std::string p = generic(r.root / fs::path(e.path));
+			cmd->before.insert(p);
+			if (deleted_status(e)) cmd->before_gone.insert(p);
+		}
 	}
-	commands_[id] = std::move(cmd);
+	// its folders outside its repositories, as they are now: its own folders, whichever workspace is shown.
+	// A look of the same folders begun a moment ago (another command of a session running several at
+	// once, the "after" of the command that just ended) is this one's too: no walk of its own
+	std::vector<std::string> folders, repos;
+	for (const fs::path& f : cmd->folders) folders.push_back(generic(f));
+	for (const gitstatus::RepoInfo& r : cmd->repos) repos.push_back(generic(r.root));
+	cmd->look_key = wssnap::look_key(folders, repos);
+	const std::shared_ptr<Command::Start> at = cmd->at_start;
+	at->look = looks_->find(cmd->look_key, std::max(cmd->start - kShareLookMs, looks_->last_end(cmd->look_key)), cmd->start);
+	if (!at->look) {
+		at->look = std::make_shared<wssnap::Look>(cmd->start);
+		at->own_look = true;
+		looks_->add(cmd->look_key, at->look, cmd->start);
+	}
+	std::fprintf(stderr, "[test] command of %s started at %lld (look %s)\n", workspace.c_str(), static_cast<long long>(cmd->start), at->own_look ? "own" : "shared");
+	const auto engine = app_.git().engine();
+	run_async([at, folders, repos, unknown, engine] {
+		const auto t0 = std::chrono::steady_clock::now();
+		if (at->own_look) at->look->set(wssnap::take(folders, repos, [](std::string_view name) { return Workspace::skipped_dir(name); }, kMaxSnapshotFiles));
+		for (const gitstatus::RepoInfo& r : unknown) {
+			const gitstatus::SnapshotPtr snap = engine ? engine->refresh_now(r, true) : nullptr;
+			if (!snap || !snap->ok) continue;
+			for (const gitmodel::StatusEntry& e : snap->status.entries) {
+				const std::string p = generic(r.root / fs::path(e.path));
+				at->before.insert(p);
+				if (deleted_status(e)) at->gone.insert(p);
+			}
+		}
+		at->ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+		at->git_ready.store(true, std::memory_order_release);
+	});
+	commands_[tool_key(s.key(), id)] = std::move(cmd);
+}
+
+std::vector<wsledger::Span> WorkspaceChanges::spans_now() const {
+	std::vector<wsledger::Span> out = finished_spans_;
+	for (const auto& [id, c] : commands_) {
+		out.push_back({ c->workspace, c->start, 0, {}, c->line });
+		for (const fs::path& f : c->folders) out.back().folders.push_back(generic(f));
+	}
+	return out;
 }
 
 void WorkspaceChanges::commands_of_session_finished(const std::string& session_key) {
@@ -579,32 +795,46 @@ void WorkspaceChanges::command_finished(const std::string& id) {
 	if (it == commands_.end()) return;
 	std::shared_ptr<Command> cmd(std::move(it->second));
 	commands_.erase(it);
-	// the index's files under its folders outside its repositories (the folders that are no
-	// repository: notes/, docs/ of ~/dev); its repositories come from git
-	std::vector<std::string> loose;
-	std::vector<std::string> loose_dirs;
-	{
-		const Workspace& ws = app_.workspace();
-		std::vector<std::string> folders, repos;
-		for (const fs::path& f : cmd->folders) folders.push_back(generic(f));
-		for (const gitstatus::RepoInfo& r : cmd->repos) repos.push_back(generic(r.root));
-		constexpr size_t kMaxLoose = 20000;
-		for (const IndexEntry& e : ws.entries()) {
-			if (loose.size() >= kMaxLoose) break;
-			const std::string abs = e.root < 0 ? e.path : generic(ws.absolute(e.path));
-			const bool in = std::any_of(folders.begin(), folders.end(), [&](const std::string& f) { return wslist::path_in(f, abs); });
-			if (!in || std::any_of(repos.begin(), repos.end(), [&](const std::string& r) { return wslist::path_in(r, abs); })) continue;
-			(e.is_dir ? loose_dirs : loose).push_back(abs);
-		}
-	}
-	const auto engine = app_.git().engine();
 	const int64_t end = now_ms();
+	looks_->ended(cmd->look_key, end); // a look begun before now misses what it did: no later command's "before"
+	cmd->after = std::make_shared<wssnap::Look>(end);
+	looks_->add(cmd->look_key, cmd->after, end);
+	finish_command(std::move(cmd), end);
+}
+
+void WorkspaceChanges::finish_command(std::shared_ptr<Command> cmd, int64_t end) {
+	// the look taken when it started is not done yet (a big folder): a moment later (a few seconds at most)
+	if (!cmd->at_start->ready() && cmd->waited < 100) {
+		++cmd->waited;
+		finishing_.emplace_back(std::move(cmd), end);
+		if (!finish_timer_.active())
+			finish_timer_.start(0.1, false, [this] {
+				auto waiting = std::move(finishing_);
+				finishing_.clear();
+				for (auto& [c, at] : waiting) finish_command(std::move(c), at);
+			});
+		return;
+	}
+	const bool looked = cmd->at_start->ready();
+	if (cmd->at_start->git_ready.load(std::memory_order_acquire)) {
+		cmd->before.insert(cmd->at_start->before.begin(), cmd->at_start->before.end());
+		cmd->before_gone.insert(cmd->at_start->gone.begin(), cmd->at_start->gone.end());
+	}
+	// the span it ran (another workspace's command finishing later tells whose a file is: writer_of)
+	finished_spans_.push_back({ cmd->workspace, cmd->start, end, {}, cmd->line });
+	for (const fs::path& f : cmd->folders) finished_spans_.back().folders.push_back(generic(f));
+	std::erase_if(finished_spans_, [&](const wsledger::Span& sp) { return end - sp.end > 10 * 60 * 1000; });
+	std::vector<std::string> folders, repos;
+	for (const fs::path& f : cmd->folders) folders.push_back(generic(f));
+	for (const gitstatus::RepoInfo& r : cmd->repos) repos.push_back(generic(r.root));
+	const auto engine = app_.git().engine();
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, cmd, loose = std::move(loose), loose_dirs = std::move(loose_dirs), engine, end] {
+	run_async([this, alive, cmd, folders, repos, looked, engine, end] {
 		struct Found {
 			std::string path;
 			wsledger::Base base = wsledger::Base::None;
 			std::optional<std::string> content; // Base::Blob
+			int64_t mtime = -1; // when it was written (-1: gone)
 		};
 		auto found = std::make_shared<std::vector<Found>>();
 		const auto scan_started = std::chrono::steady_clock::now();
@@ -639,6 +869,8 @@ void WorkspaceChanges::command_finished(const std::string& id) {
 				for (const std::string& p : paths) {
 					const bool was = cmd->before.count(p) || (dir && cmd->before.count(abs));
 					if (was && !moved(fs::path(p))) continue; // changed before the command, not by it
+					// deleted before it started, and still: not the command's (no time moved: it is just gone)
+					if (was && cmd->before_gone.count(p) && mtime_ms(fs::path(p)) < 0) continue;
 					if (!seen.insert(p).second) continue;
 					Found f;
 					f.path = p;
@@ -648,40 +880,52 @@ void WorkspaceChanges::command_finished(const std::string& id) {
 						f.base = wsledger::Base::Blob; // HEAD's (the content before it when it was clean)
 						f.content = std::move(head);
 					}
+					f.mtime = mtime_ms(fs::path(p));
 					found->push_back(std::move(f));
 				}
 			}
 		}
-		for (const std::string& p : loose) {
-			const int64_t t = mtime_ms(fs::path(p));
-			if (t >= 0 && t < since) continue;
-			if (!seen.insert(p).second) continue;
-			found->push_back({ p, wsledger::Base::None, std::nullopt }); // deleted or changed: no baseline outside git
-		}
-		// new files in the folders outside git that moved (one level of each)
-		std::set<std::string> known(loose.begin(), loose.end());
-		known.insert(loose_dirs.begin(), loose_dirs.end());
-		for (const std::string& d : loose_dirs) {
-			const int64_t t = mtime_ms(fs::path(d));
-			if (t < since) continue;
-			std::error_code error;
-			for (fs::directory_iterator it(fs::path(d), error), stop; !error && it != stop; it.increment(error)) {
-				const std::string p = generic(it->path());
-				if (known.count(p) || !it->is_regular_file(error) || !seen.insert(p).second) continue;
-				found->push_back({ p, wsledger::Base::Absent, std::nullopt });
+		// its folders outside git: looked at again (the look begun when it ended: a command starting
+		// next waits for it as its own "before") and compared with the look taken when it started
+		size_t stat_count = 0;
+		std::shared_ptr<wssnap::Look> after = cmd->after;
+		if (!after) after = std::make_shared<wssnap::Look>(end);
+		if (!after->ready()) after->set(wssnap::take(folders, repos, [](std::string_view name) { return Workspace::skipped_dir(name); }, kMaxSnapshotFiles));
+		if (looked) {
+			const wssnap::Snapshot& later = after->snapshot();
+			stat_count = later.files.size();
+			for (const wssnap::Found& c : wssnap::compare(cmd->at_start->look->snapshot(), later, cmd->start)) {
+				if (!seen.insert(c.path).second) continue;
+				// new: nothing before it; changed or deleted: no baseline outside git
+				const auto stamp = later.files.find(c.path);
+				found->push_back({ c.path, c.change == wssnap::Change::Added ? wsledger::Base::Absent : wsledger::Base::None, std::nullopt,
+					stamp == later.files.end() ? -1 : stamp->second.mtime });
 			}
 		}
 		const long long scan_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - scan_started).count();
-		const size_t stat_count = loose.size() + loose_dirs.size();
 		post_ui([this, alive, cmd, found, end, scan_ms, stat_count] {
 			if (const auto a = alive.lock(); !a || !*a) return;
 			std::vector<std::string> paths;
 			for (const Found& f : *found) paths.push_back(f.path);
-			// what another workspace's session changed meanwhile was that one's
+			// what another workspace's session changed meanwhile was that one's (since its look began: a
+			// shared one may have begun a moment before the command)
 			std::vector<const wsledger::Ledger*> others;
 			for (const auto& [id, l] : ledgers_)
 				if (id != cmd->workspace) others.push_back(&l);
-			const std::vector<std::string> mine = wsledger::attribute(paths, cmd->start, end, others);
+			const int64_t from = std::min(cmd->start, cmd->at_start->look ? cmd->at_start->look->begun_ms() : cmd->start);
+			std::vector<std::string> mine = wsledger::attribute(paths, from, end, others);
+			// another workspace's command at work in the same folder then: the file is the one's that most
+			// likely wrote it (the same answer when that one finishes: never both)
+			const std::vector<wsledger::Span> spans = spans_now();
+			size_t theirs = 0;
+			std::erase_if(mine, [&](const std::string& p) {
+				const auto f = std::find_if(found->begin(), found->end(), [&](const Found& x) { return x.path == p; });
+				const std::string writer = wsledger::writer_of(p, f == found->end() ? -1 : f->mtime, spans);
+				const bool other = !writer.empty() && writer != cmd->workspace;
+				theirs += other ? 1 : 0;
+				return other;
+			});
+			if (theirs > 0) std::fprintf(stderr, "[test] command of %s: %zu file(s) left to another workspace's command\n", cmd->workspace.c_str(), theirs);
 			const std::set<std::string> keep(mine.begin(), mine.end());
 			for (const Found& f : *found) {
 				if (!keep.count(f.path)) continue;
@@ -699,8 +943,11 @@ void WorkspaceChanges::command_finished(const std::string& id) {
 					if (wsledger::record(ledgers_[cmd->workspace], c)) changed(cmd->workspace);
 				}
 			}
-			std::fprintf(stderr, "[test] command of %s: %zu moved, %zu its own (ran %lld ms; checked %zu repos + %zu loose paths in %lld ms)\n",
-				cmd->workspace.c_str(), paths.size(), mine.size(), static_cast<long long>(end - cmd->start), cmd->repos.size(), stat_count, scan_ms);
+			const wssnap::Snapshot* first = cmd->at_start->look && cmd->at_start->look->ready() ? &cmd->at_start->look->snapshot() : nullptr;
+			std::fprintf(stderr, "[test] command of %s: %zu moved, %zu its own (ran %lld ms; checked %zu repos + %zu loose paths in %lld ms; first look %lld ms%s, %zu files%s)\n",
+				cmd->workspace.c_str(), paths.size(), mine.size(), static_cast<long long>(end - cmd->start), cmd->repos.size(), stat_count, scan_ms,
+				cmd->at_start->ms, cmd->at_start->own_look ? "" : ", shared", first ? first->files.size() : size_t{ 0 },
+				first && !first->complete ? ", cut" : "");
 			if (!mine.empty()) {
 				log::info(std::format("workspace changes: a command changed {} file(s) for {}", mine.size(), cmd->workspace));
 				check_back(cmd->workspace, mine);
@@ -857,6 +1104,61 @@ void WorkspaceChanges::restore_entry(const std::string& ws, const wsledger::Entr
 	if (wsledger::restore(ledgers_[ws], std::move(e))) changed(ws);
 }
 
+void WorkspaceChanges::forget_workspace(const std::string& ws) {
+	if (ws.empty()) return;
+	ledgers_.erase(ws);
+	saved_.erase(ws);
+	dirty_.erase(ws);
+	waiting_.erase(ws);
+	for (auto it = commands_.begin(); it != commands_.end();) it = it->second->workspace == ws ? commands_.erase(it) : std::next(it);
+	for (auto it = edits_.begin(); it != edits_.end();) it = it->second.workspace == ws ? edits_.erase(it) : std::next(it);
+	if (review_) review_->forget_workspace(ws);
+	if (isolated_for_ == ws) isolated_for_.clear();
+	// its baselines are its own folder's (content-addressed per workspace): no other ledger refers to them
+	std::error_code error;
+	fs::remove(store_->ledger_file(ws), error);
+	fs::remove_all(store_->dir / ws, error);
+	fs::remove(store_->dir / (ws + ".lock"), error);
+	log::info(std::format("workspace changes: {} closed, its ledger and baselines removed", ws));
+	for (const auto& l : listeners_) l();
+}
+
+void WorkspaceChanges::folder_left(const std::string& ws, const std::string& folder, const std::vector<std::string>& remaining) {
+	if (ws.empty() || folder.empty()) return;
+	ledger(ws);
+	wsledger::Ledger& l = ledgers_[ws];
+	const size_t n = wsledger::forget_under(l, folder, remaining);
+	std::fprintf(stderr, "[test] workspace changes: %s left %s: %zu change(s) forgotten\n", ws.c_str(), folder.c_str(), n);
+	if (n == 0) return;
+	const std::set<std::string> used = wsledger::blobs(l);
+	const fs::path dir = store_->dir;
+	run_async([dir, ws, used] {
+		Store s;
+		s.dir = dir;
+		s.collect(ws, used);
+	});
+	changed(ws);
+}
+
+std::vector<std::string> WorkspaceChanges::sharing(const std::string& ws) const {
+	if (ws.empty() || !app_.workspaces().ready()) return {};
+	return wsledger::sharing(app_.workspaces().list(), ws);
+}
+
+void WorkspaceChanges::rebase_baseline(const std::string& ws, const std::string& path, const std::string& content) {
+	if (ws.empty()) return;
+	ledger(ws);
+	wsledger::Ledger& l = ledgers_[ws];
+	wsledger::Entry* e = l.find(wslist::normal(path));
+	if (!e || e->base != wsledger::Base::Blob) return;
+	const std::string blob = store_->put(ws, content);
+	if (blob.empty() || blob == e->blob) return;
+	e->blob = blob;
+	e->tool.clear(); // known now: no later tool result corrects it
+	changed(ws);
+	check_back(ws, { e->path });
+}
+
 // ---- sessions of a workspace not shown ----
 
 bool WorkspaceChanges::defer(const std::string& session_key, const std::string& what, std::function<void()> action) {
@@ -953,7 +1255,13 @@ bool WorkspaceChanges::build() {
 		if (t.group == "other") {
 			add("Add to This Workspace", [](Rid, void*) { self->claim(menu_paths); });
 		} else {
-			add("Mark Reviewed", [](Rid, void*) { self->forget(menu_paths); });
+			// reviewed: kept in the ledger (its baseline, its diff), shown reviewed and out of the pending
+			// count until it changes again; Forget: out of the workspace's changes altogether
+			const bool all_viewed = !menu_paths.empty() && std::all_of(menu_paths.begin(), menu_paths.end(), [this](const fs::path& p) {
+				return std::any_of(rows_.begin(), rows_.end(), [&](const Row& r) { return !r.other && r.viewed && files::same_path(fs::path(r.path), p); });
+			});
+			if (all_viewed) add("Mark Not Reviewed", [](Rid, void*) { self->mark_viewed(menu_paths, false); });
+			else add("Mark Reviewed", [](Rid, void*) { self->mark_viewed(menu_paths, true); });
 			add("Not This Workspace's (Forget)", [](Rid, void*) { self->forget(menu_paths); });
 		}
 	};
@@ -962,8 +1270,8 @@ bool WorkspaceChanges::build() {
 			auto* self = static_cast<WorkspaceChanges*>(u);
 			std::vector<fs::path> all;
 			for (const Row& r : self->rows_)
-				if (!r.other) all.emplace_back(r.path);
-			self->forget(all);
+				if (!r.other && !r.viewed) all.emplace_back(r.path);
+			self->mark_viewed(all, true); // kept (their diffs stay), out of the pending count
 		}, this);
 	}
 	if (const Rid b = find_widget(root_, "wsch.done"); b != R_INVALID_ID)
@@ -1054,11 +1362,12 @@ void WorkspaceChanges::fill() {
 			std::vector<session::ChangesTree::Group> groups;
 			std::vector<session::ChangesTree::File> files;
 			std::map<std::string, size_t> group_of; // the folder a file is under -> its group
-			size_t mine = 0, other = 0;
+			size_t mine = 0, other = 0, reviewed = 0;
 			for (const Row& r : rows_) {
 				std::string group = "other", rel = r.path;
 				if (!r.other) {
 					++mine;
+					reviewed += r.viewed ? 1 : 0;
 					std::string root;
 					for (const std::string& ro : roots)
 						if (wslist::path_in(ro, r.path) && ro.size() > root.size()) root = ro;
@@ -1096,11 +1405,13 @@ void WorkspaceChanges::fill() {
 			const wslist::Entry* e = app_.workspaces().list().find(ws);
 			std::string summary = mine == 0 ? std::string("No change made by this workspace yet.")
 											 : std::format("{} file{} changed by {}", mine, mine == 1 ? "" : "s", e ? e->name : std::string("this workspace"));
+			if (reviewed > 0) summary += std::format(" ({} reviewed)", reviewed);
 			if (bytes > 0) summary += std::format(" \xC2\xB7 baselines {} KB", (bytes + 1023) / 1024);
 			if (isolating_) summary += " \xC2\xB7 other workspaces share its folders: their changes are not counted here";
 			set_text(find_widget(root_, "wsch.summary"), summary);
-			Rwidget_set_enabled(find_widget(root_, "wsch.reviewed"), mine > 0 ? R_TRUE : R_FALSE);
-			modal_->set_badge(mine > 0 ? std::to_string(mine) : std::string());
+			const size_t pending = mine - reviewed;
+			Rwidget_set_enabled(find_widget(root_, "wsch.reviewed"), pending > 0 ? R_TRUE : R_FALSE);
+			modal_->set_badge(pending > 0 ? std::to_string(pending) : std::string());
 		});
 	});
 }
@@ -1162,10 +1473,16 @@ void WorkspaceChanges::test(const std::string& what) {
 		}
 		for (const Row& r : rows_)
 			std::fprintf(stderr, "changes: sheet %s%c %s +%d -%d%s\n", r.other ? "other " : "", r.state, r.path.c_str(), r.added, r.removed, r.viewed ? " reviewed" : "");
+	} else if (what == "reload") { // as when the window comes back
+		reload_changed();
 	} else if (what == "show") {
 		show();
 	} else if (what.starts_with("forget:")) {
 		forget({ fs::path(what.substr(7)) });
+	} else if (what.starts_with("reviewed:")) { // the sheet's "Mark Reviewed" on a file
+		mark_viewed({ fs::path(what.substr(9)) }, true);
+	} else if (what.starts_with("unreviewed:")) {
+		mark_viewed({ fs::path(what.substr(11)) }, false);
 	} else if (what.starts_with("claim:")) {
 		claim({ fs::path(what.substr(6)) });
 	} else if (what.starts_with("diff:")) {

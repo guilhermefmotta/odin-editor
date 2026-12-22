@@ -69,8 +69,8 @@ struct Route {
 };
 Route route(std::string_view text, const std::vector<Command>& commands);
 
-// The composer's list for what was typed after "/": names starting with it first, then names and
-// descriptions containing it; at most `max`
+// The composer's list for what was typed after "/": names and aliases matching it fuzzy (core/fuzzy,
+// fzf's score: a name starting with it first), then descriptions containing it; at most `max`
 std::vector<const Command*> filter(const std::vector<Command>& commands, std::string_view query, size_t max = 60);
 // one row of that list: "/compact <instructions>  —  Free up context…"
 std::string row_text(const Command& c, size_t width = 110);

@@ -8,6 +8,8 @@
 // (app/editor_bridge.cpp); tested in tests/unit_scope.cpp.
 #pragma once
 
+#include "features/ripgrep.hpp"
+
 #include <atomic>
 #include <filesystem>
 #include <string>
@@ -31,14 +33,18 @@ struct Query {
 	int context = 1;
 	size_t max_chars = 32000; // ~8k tokens
 	std::uintmax_t max_file_size = 2u * 1024u * 1024u;
+	// ripgrep (features/ripgrep): its program ("" the built-in search) and the folders it runs in (the
+	// workspace's roots: index path = prefix + path below the folder); .gitignore respected or not
+	std::string rg;
+	std::vector<ripgrep::SearchRoot> roots;
+	bool respect_gitignore = true;
 };
 
 // `files` searched in order; "" when the query is empty or a bad regex says so in the text
 std::string grep(const std::vector<File>& files, const Query& query, const std::atomic<bool>* cancelled = nullptr);
 
-// fuzzy file names (quick open's score: the whole path, the file name worth more), best first
-using Scorer = int (*)(std::string_view query, std::string_view candidate);
-std::string find_files(const std::vector<File>& files, std::string_view query, size_t max_results, Scorer score, std::string_view under = {},
+// fuzzy file names, best first: quick open's ranking (core/fuzzy, fzf's path scheme and search syntax)
+std::string find_files(const std::vector<File>& files, std::string_view query, size_t max_results, std::string_view under = {},
 	size_t max_chars = 32000);
 
 } // namespace ed::index_search

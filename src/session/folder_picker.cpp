@@ -9,7 +9,7 @@
 #include "core/raven.hpp"
 #include "engine/engine.hpp"
 #include "engine/engine_detect.hpp"
-#include "features/palette.hpp"
+#include "core/fuzzy.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -58,25 +58,19 @@ void FolderList::set(const std::vector<fs::path>& candidates) {
 }
 
 void FolderList::fill(Rid list, const std::string& query) {
-	struct Hit {
-		size_t index;
-		int score;
-	};
-	std::vector<Hit> hits;
+	std::vector<fuzzy::Hit> hits;
+	// fzf's path scheme over the folder's path (core/fuzzy): a match in its last name ranks first;
+	// nothing typed: the recent order
+	const fuzzy::Pattern pattern(query, fuzzy::Scheme::Path);
 	for (size_t i = 0; i < candidates_.size(); ++i) {
-		if (query.empty()) {
-			hits.push_back({ i, 0 });
-			continue;
-		}
-		const int name = Palette::fuzzy_score(query, files::generic(candidates_[i].filename()));
-		const int path = Palette::fuzzy_score(query, files::generic(candidates_[i]));
-		const int score = std::max(name >= 0 ? name + 40 : -1, path);
-		if (score >= 0) hits.push_back({ i, score });
+		std::string path = files::generic(candidates_[i]);
+		while (path.size() > 1 && path.back() == '/') path.pop_back();
+		if (const auto hit = pattern.hit(path, static_cast<uint32_t>(i))) hits.push_back(*hit);
 	}
-	if (!query.empty()) std::stable_sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return a.score > b.score; });
+	std::sort(hits.begin(), hits.end(), fuzzy::better);
 	shown_.clear();
 	texts_.clear();
-	for (const Hit& h : hits) {
+	for (const fuzzy::Hit& h : hits) {
 		const fs::path& p = candidates_[h.index];
 		texts_.push_back(files::generic(p.filename()) + "   \xC2\xB7   " + shown_path(p.parent_path()));
 		shown_.push_back(h.index);

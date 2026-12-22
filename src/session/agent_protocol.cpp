@@ -209,6 +209,21 @@ void Conversation::clear() {
 	slash_args_.clear();
 }
 
+void Conversation::restore_append(Block block) {
+	if (block.state == Block::State::Running) block.state = Block::State::Done;
+	if (prompt_.empty() && block.kind == Block::Kind::User) prompt_ = block.text;
+	blocks_.push_back(std::move(block));
+}
+
+void Conversation::restore(std::vector<Block> blocks) {
+	clear();
+	blocks_ = std::move(blocks);
+	for (Block& b : blocks_) {
+		if (b.state == Block::State::Running) b.state = Block::State::Done;
+		if (prompt_.empty() && b.kind == Block::Kind::User) prompt_ = b.text;
+	}
+}
+
 // "[image: shot.png]" lines the composer used to add under the text
 std::string without_image_lines(std::string_view text) {
 	std::string out;

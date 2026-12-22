@@ -22,6 +22,7 @@
 
 namespace ed {
 
+class Json;
 namespace fs = std::filesystem;
 
 namespace scope {
@@ -97,6 +98,23 @@ std::vector<std::string> match_folders(const std::vector<std::string>& folders, 
 fs::path file_for(const fs::path& config_dir, const std::string& workspace_key);
 bool save(const fs::path& file, const SearchScope& scope);
 SearchScope load(const fs::path& file); // empty when missing or unreadable
+
+// A WORKSPACES workspace keeps its own scope, by its id (two workspaces on one folder each have
+// theirs): the key "odin-workspace:<id>". Its file is written even when everything is searched (it
+// tells the scope was moved to the id). Before, scopes were kept by the folder (`legacy_key`, the
+// workspace's folder or .ced-workspace file): read once from there when the id has none yet (the
+// folder's file stays: another workspace on that folder takes it the same way).
+std::string workspace_key(std::string_view id);
+SearchScope load_workspace(const fs::path& config_dir, std::string_view id, const std::string& legacy_key);
+bool save_workspace(const fs::path& config_dir, std::string_view id, const SearchScope& scope);
+// a workspace closed: its scope file goes
+void forget_workspace(const fs::path& config_dir, std::string_view id);
+
+// PLACES' choice (<config>/place-scope.json, {"<owner>": "<folder>"}) of a workspace is kept by its id:
+// owner "workspace-id:<id>"; it was kept by the folder ("workspace:<folder>", `legacy`). The id's
+// entry, else (the first time) the legacy one copied to it. True when `all` changed (to write back).
+std::string place_owner(std::string_view id);
+bool migrate_place(Json& all, const std::string& owner, const std::string& legacy);
 
 // The folders a selection in the tree acts on: its folders, each once, the ones inside
 // another of them dropped (the outer one covers them). Sorted.

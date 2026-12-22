@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Workspaces sheet (src/workspace/workspace_start.cpp), the content of a modal: shown at launch
+  when there is a workspace, and by "Workspace: Open Workspace…". Every workspace, the last active
+  one selected; Up / Down move, Enter opens, Esc closes (an empty editor). New Workspace… opens the
+  New Workspace sheet (a folder and a first AI session).
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<TextInput Name="wsstart.filter" Placeholder="Filter by name or folder…"/>
+	<HBox Spacing="6">
+		<Label Name="wsstart.title" Slot.VAlign="Center">Open a workspace</Label>
+		<Label Name="wsstart.count" Class="muted" FontSize="11" Slot.VAlign="Center" Slot.Fill="1"> </Label>
+	</HBox>
+	<Border Class="group" Padding="2" Slot.Fill="1"><VBox Name="wsstart.list" Slot.Fill="1" MinHeight="160"/></Border>
+	<HBox Spacing="6">
+		<Button Name="wsstart.new" Style="Flat" Tooltip="A new workspace: its folder and a first AI session">New Workspace…</Button>
+		<Spacer Slot.Fill="1"/>
+		<Label Name="wsstart.hint" Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter open · Esc close</Label>
+		<Button Name="wsstart.open" Style="Primary" Tooltip="Switch this window to the selected workspace">Open</Button>
+	</HBox>
+</VBox>

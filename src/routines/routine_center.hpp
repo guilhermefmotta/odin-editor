@@ -70,6 +70,7 @@ private:
 		std::string dir;
 		std::map<std::string, std::string> vars;
 		std::string dedupe;
+		std::string workspace; // the workspace it was triggered in (a queued run starts there later, whatever is shown then)
 	};
 	struct State {
 		std::string last_result; // "draft ready", "done", "failed", "skipped: cooldown"

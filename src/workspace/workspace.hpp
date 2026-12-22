@@ -54,6 +54,9 @@ public:
 	void add_folder(const fs::path& path);
 	// several at once (one rescan); the ones already in are skipped. Returns how many joined.
 	size_t add_folders(const std::vector<fs::path>& paths);
+	// the workspace's folders again, in this order (one missing on disk came back), without leaving
+	// it: its tabs stay
+	void restore_folders(const std::vector<fs::path>& folders);
 	// A Claude session as the context: the header shows its name instead of the folders'.
 	// Cleared when a project (folder / workspace file that is not a session's) opens.
 	void set_context_label(std::string label);
@@ -124,6 +127,8 @@ public:
 	// (each folder's checkbox), kept per workspace. Out-of-scope folders are not even walked by
 	// the scan; a change re-reads only the folders that came back in (no full rescan).
 	const scope::SearchScope& search_scope() const { return scope_; }
+	// the key its scope is kept under: the WORKSPACES id's ("odin-workspace:<id>"), else the folder's
+	std::string scope_key() const;
 	void set_search_scope(scope::SearchScope next);
 	// an entry of the index quick open, search in files, mentions and the filter look in
 	bool in_search_scope(const IndexEntry& e) const { return e.root < 0 || !scope_.active() || scope_.in_scope(e.path); }

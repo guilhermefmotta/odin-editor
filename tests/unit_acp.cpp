@@ -385,6 +385,33 @@ void test_client_fs() {
 	CHECK(sent(t).size() == 1 && sent(t)[0]["error"]["code"].as_int() == -32601);
 }
 
+// an agent that gives each turn's steps the same ids ("t-edit" every turn): each call is its own step
+// (the chat and the transcript keep both; a crash recovery from the transcript finds both)
+void test_reused_tool_ids() {
+	Harness h;
+	engine::acp::Options o;
+	o.cwd = "/proj";
+	Out out;
+	h.client.begin(o, out);
+	h.feed(result(0, *Json::parse(R"({"protocolVersion":1,"agentCapabilities":{}})")));
+	h.feed(result(1, *Json::parse(R"({"sessionId":"s"})")));
+	for (int turn = 0; turn < 2; ++turn) {
+		h.feed(update("s", *Json::parse(R"({"sessionUpdate":"tool_call","toolCallId":"t-test","title":"Run the tests","kind":"execute","status":"in_progress","rawInput":{"command":"make"}})")));
+		h.feed(update("s", *Json::parse(R"({"sessionUpdate":"tool_call_update","toolCallId":"t-test","status":"completed","rawOutput":{"output":"ok"}})")));
+	}
+	std::vector<std::string> ids;
+	for (const std::string& l : h.transcript) {
+		const auto j = Json::parse(l);
+		if (!j || (*j)["type"].as_string() != "assistant") continue;
+		for (const Json& c : (*j)["message"]["content"].items())
+			if (c["type"].as_string() == "tool_use") ids.push_back(c["id"].as_string());
+	}
+	CHECK(ids.size() == 2 && ids[0] != ids[1]);
+	size_t tools = 0;
+	for (const session::Block& b : h.chat.blocks()) tools += b.kind == session::Block::Kind::Tool ? 1 : 0;
+	CHECK(tools == 2);
+}
+
 void test_kiro(const fs::path& dir) {
 	using namespace engine::kiro;
 	const fs::path home = dir / "home", kiro = home / ".kiro", proj = dir / "proj";
@@ -608,6 +635,7 @@ int main() {
 	test_model_variants();
 	test_permission_options();
 	test_client_fs();
+	test_reused_tool_ids();
 	test_kiro(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);

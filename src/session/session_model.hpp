@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -114,6 +115,15 @@ std::string head_branch(const fs::path& dir);
 // sessions.tsv in the editor's claude folder (one record per line, reviewed files after it)
 std::vector<SessionRecord> load_records(const fs::path& file);
 void save_records(const fs::path& file, const std::vector<SessionRecord>& records);
+// One record's lines in sessions.tsv ("" when nothing of it is kept: found on disk, nothing of ours)
+std::string record_block(const SessionRecord& record);
+// sessions.tsv's records as their lines, by key (the file's text as it is: another window wrote it)
+std::map<std::string, std::string> record_blocks(std::string_view text);
+// sessions.tsv as two windows keep it (each its records in memory; the file has the last write):
+// the records `mine` changed since `base` (their blocks when this window last read / wrote the
+// file) are mine; the others as `disk` (the file's text now) has them; a record only on disk (made
+// by another window) stays, one in `base` this window no longer has (deleted here) goes. The file's text.
+std::string merge_records_text(const std::vector<SessionRecord>& mine, const std::map<std::string, std::string>& base, std::string_view disk);
 
 // ---- generated files ----
 // writes claude-hooks.json and the status-hook script into dir (every run, so they match the build)
@@ -143,9 +153,6 @@ std::string decode_project_folder(std::string_view name, const std::function<boo
 std::string transcript_cwd(std::string_view head);
 // "just now", "5 min ago", "2 h ago", "3 d ago", "4 mo ago", "2 y ago"
 std::string relative_time(int64_t now, int64_t then);
-// fuzzy match of a query in a text, case-insensitive: -1 when the characters are not
-// all there in order; higher for runs, starts of words and earlier matches
-int fuzzy_rank(std::string_view query, std::string_view text);
 struct TranscriptInfo {
 	std::string title;                     // first user prompt
 	std::vector<std::string> edited_files; // file_path of Edit / Write / MultiEdit / NotebookEdit, in order
@@ -265,6 +272,10 @@ std::string fit_place_detail(const std::string& repo, bool worktree, const std::
 
 // repository root above dir (a .git folder or file), dir itself when none
 fs::path find_repo_root(const fs::path& dir);
+// an engine's transcript of session `id` in any folder of its history `root` (<root>/<folder>/<id>.jsonl):
+// one written under another spelling of its folder ("/private/tmp/x" for "/tmp/x", "c:\\x" for
+// "C:\\x"). Empty: none.
+fs::path find_transcript(const fs::path& root, const std::string& id);
 std::string sh_quote(std::string_view s);
 
 

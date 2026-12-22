@@ -1,8 +1,13 @@
 #include "workspace/review_model.hpp"
 
+#include "git/merge3.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace ed::wsreview {
 
@@ -217,5 +222,131 @@ std::vector<std::pair<std::string, std::vector<Comment>>> by_session(const std::
 }
 
 std::string progress(size_t viewed, size_t total) { return std::format("{}/{} reviewed", viewed, total); }
+
+// ---- revert, when other workspaces changed the same file ----
+
+namespace {
+
+// lines with their ends ("a\n", "b\r\n", a last "c" without): joined back they are the text
+std::vector<std::string> lines_with_ends(std::string_view text) {
+	std::vector<std::string> out;
+	size_t pos = 0;
+	while (pos < text.size()) {
+		const size_t nl = text.find('\n', pos);
+		const size_t end = nl == std::string_view::npos ? text.size() : nl + 1;
+		out.emplace_back(text.substr(pos, end - pos));
+		pos = end;
+	}
+	return out;
+}
+
+void add_once(std::vector<std::string>& list, const std::string& name) {
+	if (std::find(list.begin(), list.end(), name) == list.end()) list.push_back(name);
+}
+
+} // namespace
+
+Combined combine(std::string_view base_text, std::string_view ours_text, std::string_view theirs_text, bool conflict_theirs) {
+	const std::vector<std::string> base = lines_with_ends(base_text), ours = lines_with_ends(ours_text), theirs = lines_with_ends(theirs_text);
+	const std::vector<merge3::Hunk> ho = merge3::diff_lines(base, ours), ht = merge3::diff_lines(base, theirs);
+	Combined out;
+	auto append = [&](const std::vector<std::string>& from, int a, int b) {
+		for (int k = a; k < b; ++k) out.text += from[static_cast<size_t>(k)];
+	};
+	size_t i = 0, j = 0;
+	int at = 0; // the base lines copied so far
+	int delta_o = 0, delta_t = 0; // side line - base line, outside the hunks seen so far
+	while (i < ho.size() || j < ht.size()) {
+		const bool from_o = j >= ht.size() || (i < ho.size() && ho[i].b.start <= ht[j].b.start);
+		merge3::Range chunk = from_o ? ho[i].b : ht[j].b;
+		std::vector<const merge3::Hunk*> in_o, in_t;
+		if (from_o) in_o.push_back(&ho[i++]);
+		else in_t.push_back(&ht[j++]);
+		// grow while a hunk of either side overlaps or touches it (as git merges: next to each other is a conflict)
+		for (bool grew = true; grew;) {
+			grew = false;
+			auto touches = [&](const merge3::Hunk& h) { return h.b.start <= chunk.end && chunk.start <= h.b.end; };
+			while (i < ho.size() && touches(ho[i])) {
+				chunk.start = std::min(chunk.start, ho[i].b.start);
+				chunk.end = std::max(chunk.end, ho[i].b.end);
+				in_o.push_back(&ho[i++]);
+				grew = true;
+			}
+			while (j < ht.size() && touches(ht[j])) {
+				chunk.start = std::min(chunk.start, ht[j].b.start);
+				chunk.end = std::max(chunk.end, ht[j].b.end);
+				in_t.push_back(&ht[j++]);
+				grew = true;
+			}
+		}
+		auto side_range = [&](const std::vector<const merge3::Hunk*>& in, int& delta) {
+			merge3::Range r{ chunk.start + delta, chunk.end + delta };
+			if (!in.empty()) {
+				r.start = in.front()->s.start - (in.front()->b.start - chunk.start);
+				const int after = in.back()->s.end - in.back()->b.end;
+				r.end = chunk.end + after;
+				delta = after;
+			}
+			return r;
+		};
+		const merge3::Range ro = side_range(in_o, delta_o), rt = side_range(in_t, delta_t);
+		append(base, at, chunk.start);
+		at = chunk.end;
+		if (in_t.empty()) {
+			append(ours, ro.start, ro.end);
+		} else if (in_o.empty()) {
+			append(theirs, rt.start, rt.end);
+			out.theirs_kept = true;
+		} else {
+			const bool same = ro.size() == rt.size() && std::equal(ours.begin() + ro.start, ours.begin() + ro.end, theirs.begin() + rt.start);
+			if (!same) {
+				++out.conflicts;
+				if (conflict_theirs) out.theirs_kept = true;
+			}
+			if (same || !conflict_theirs) append(ours, ro.start, ro.end);
+			else append(theirs, rt.start, rt.end);
+		}
+	}
+	append(base, at, static_cast<int>(base.size()));
+	return out;
+}
+
+bool overlaps_in_time(const wsledger::Entry& mine, const wsledger::Entry& other) { return other.last >= mine.first; }
+
+SharedRevert revert_shared(std::string_view now, std::string_view target, const std::vector<OtherChange>& others) {
+	SharedRevert out;
+	out.text = std::string(target);
+	for (const OtherChange& o : others) {
+		if (out.text == now) break; // nothing left to revert
+		if (!o.known) {
+			// what it changed is not known: all of the file may be its
+			add_once(out.refused, o.name);
+			out.text = std::string(now);
+			break;
+		}
+		// its changes (its baseline -> now) put back into what the revert makes; a part both changed: now's
+		const Combined c = combine(o.base ? std::string_view(*o.base) : std::string_view(), out.text, now, true);
+		if (c.conflicts > 0) add_once(out.refused, o.name);
+		else if (c.theirs_kept && c.text != out.text) add_once(out.kept, o.name);
+		out.text = c.text;
+	}
+	out.any = out.text != now;
+	out.whole = out.text == target;
+	return out;
+}
+
+std::vector<std::string> hunk_owners(std::string_view now, const diffmodel::Diff& diff, const std::vector<OtherChange>& others) {
+	std::vector<std::string> out(diff.hunks.size());
+	if (others.empty()) return out;
+	for (size_t h = 0; h < diff.hunks.size(); ++h) {
+		const std::optional<std::string> target = revert_hunk(now, diff, static_cast<int>(h));
+		if (!target) continue;
+		const SharedRevert r = revert_shared(now, *target, others);
+		if (!r.any && r.refused.empty() && !r.kept.empty()) out[h] = r.kept.front();
+	}
+	return out;
+}
+
+std::string rebase(std::string_view base, std::string_view now, std::string_view after) { return combine(now, base, after, false).text; }
 
 } // namespace ed::wsreview

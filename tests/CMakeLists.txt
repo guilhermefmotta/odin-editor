@@ -2,6 +2,7 @@
 add_executable(editor_unit_tests
 	unit_core.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/config.cpp
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
 	${PROJECT_SOURCE_DIR}/src/core/log.cpp
@@ -89,6 +90,8 @@ add_executable(editor_scope_tests
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
 	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
 	${PROJECT_SOURCE_DIR}/src/features/index_search.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/features/ripgrep.cpp
 	${PROJECT_SOURCE_DIR}/src/features/text_search.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/assistant/assistant_model.cpp
@@ -206,6 +209,7 @@ add_executable(editor_acp_tests
 	unit_acp.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/kiro_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
@@ -246,6 +250,7 @@ add_executable(editor_attachments_tests
 	${PROJECT_SOURCE_DIR}/src/session/doc_extract.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -286,6 +291,7 @@ add_executable(editor_usage_log_tests
 	${PROJECT_SOURCE_DIR}/src/engine/context_window.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -326,6 +332,7 @@ add_executable(editor_context_edit_tests
 	${PROJECT_SOURCE_DIR}/src/engine/context_window.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -356,6 +363,27 @@ if(MSVC)
 endif()
 add_test(NAME unit_context_edit COMMAND editor_context_edit_tests)
 
+# The conversation the editor keeps of every session (any engine): lines written and read back, a turn at
+# work left for later, the file, a transcript imported, the seed of a new engine session continuing a
+# reopened one, on the same engine or another, and the turns continued outside Odin merged in (a Claude Code
+# transcript, a Codex rollout) once (src/session/session_history)
+get_target_property(ODIN_HISTORY_TEST_SOURCES editor_context_edit_tests SOURCES)
+list(REMOVE_ITEM ODIN_HISTORY_TEST_SOURCES unit_context_edit.cpp)
+add_executable(editor_session_history_tests
+	unit_session_history.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_history.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
+	${ODIN_HISTORY_TEST_SOURCES})
+target_include_directories(editor_session_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_session_history_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_session_history_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_session_history_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_session_history COMMAND editor_session_history_tests)
+
 # The AI engines as data, the engine choice, the handoff to another engine, and a Codex-shaped ACP
 # adapter (tests/fakes/fake_codex_acp.py) through the ACP client (src/engine, src/session/handoff)
 add_executable(editor_engines_tests
@@ -367,6 +395,7 @@ add_executable(editor_engines_tests
 	${PROJECT_SOURCE_DIR}/src/session/handoff.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -909,6 +938,7 @@ add_executable(editor_flow_tests
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -965,6 +995,7 @@ add_executable(editor_agentmsg_tests
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
@@ -1017,10 +1048,13 @@ endif()
 add_test(NAME unit_sidebar COMMAND editor_sidebar_tests)
 
 # WORKSPACES (several per window, one shown): default names "Workspace N", list operations, which
-# workspace a session belongs to, workspaces.json read back, a .ced-workspace file's name (src/workspace/workspace_list)
+# workspace a session belongs to, workspaces.json read back, a .ced-workspace file's name (src/workspace/workspace_list),
+# the start sheet's filter, workspaces.lock held / let go (src/core/file_lock)
 add_executable(editor_workspaces_tests
 	unit_workspaces.cpp
+	${PROJECT_SOURCE_DIR}/src/core/file_lock.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_roots.cpp
 	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
@@ -1039,7 +1073,10 @@ add_test(NAME unit_workspaces COMMAND editor_workspaces_tests)
 add_executable(editor_change_ledger_tests
 	unit_change_ledger.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/change_ledger.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/folder_snapshot.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
 target_include_directories(editor_change_ledger_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -1056,8 +1093,10 @@ add_test(NAME unit_change_ledger COMMAND editor_change_ledger_tests)
 add_executable(editor_review_tests
 	unit_review.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/review_model.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/change_ledger.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/git/diff_model.cpp
 	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
@@ -1108,3 +1147,39 @@ add_executable(odin_theme_convert
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
 target_include_directories(odin_theme_convert PRIVATE ${PROJECT_SOURCE_DIR}/src)
 set_target_properties(odin_theme_convert PROPERTIES OUTPUT_NAME odin-theme-convert)
+# ripgrep behind Search in Files and the bots' search (features/ripgrep): its --json read, the command line, the
+# globs, the roots, the dirty-buffer merge; against the built-in engine with the real rg when there is one
+# (ODIN_RG, else PATH; skipped without)
+add_executable(editor_ripgrep_tests
+	unit_ripgrep.cpp
+	${PROJECT_SOURCE_DIR}/src/features/ripgrep.cpp
+	${PROJECT_SOURCE_DIR}/src/features/index_search.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/features/text_search.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/search_scope.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_ripgrep_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_ripgrep_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_ripgrep_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_ripgrep_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_ripgrep COMMAND editor_ripgrep_tests)
+set_tests_properties(unit_ripgrep PROPERTIES TIMEOUT 120)
+# core/fuzzy: the port of fzf's matching and ranking (fzf's own algo_test.go cases, the search syntax,
+# UTF-8, the ranking of paths). bench_fuzzy: quick open's matching over 300k synthetic paths, before /
+# after, and `bench_fuzzy filter QUERY [path|default]` to compare with `fzf --filter` (not a test)
+add_executable(editor_fuzzy_tests unit_fuzzy.cpp ${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp)
+add_executable(bench_fuzzy bench_fuzzy.cpp ${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp)
+foreach(target editor_fuzzy_tests bench_fuzzy)
+	target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+	if(MSVC)
+		target_compile_options(${target} PRIVATE /W4 /utf-8 /permissive-)
+	endif()
+endforeach()
+add_test(NAME unit_fuzzy COMMAND editor_fuzzy_tests)

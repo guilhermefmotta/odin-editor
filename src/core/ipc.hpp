@@ -49,6 +49,8 @@ inline const std::vector<std::string>& session_env_names() {
 
 // this process's endpoint name
 std::string endpoint_for_this_process();
+// another Odin process's (its pid: another window, to ask it something)
+std::string endpoint_for_pid(long long pid);
 // <config>/ipc/current.json
 fs::path current_file();
 
