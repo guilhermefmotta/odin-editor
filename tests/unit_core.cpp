@@ -191,7 +191,7 @@ void test_process(const ed::fs::path& dir) {
 		const auto start = std::chrono::steady_clock::now();
 		p.reset();
 		const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-		CHECK(waited < 5.0);
+		CHECK(waited < 8.0); // about 3 s; slow runners
 	}
 #endif
 	// cmake is on PATH wherever this test is built

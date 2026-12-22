@@ -623,7 +623,12 @@ public:
 		// a program that ignores SIGTERM (or is stuck) would keep the reader, and whoever destroys
 		// this (the UI thread), waiting for ever: 2 s to end, then SIGKILL
 		for (int i = 0; i < 40 && running_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		if (running_) kill();
+		if (running_) {
+			kill();
+			// what it started may still hold stdout: the reader gives up at its next quiet poll
+			for (int i = 0; i < 10 && running_; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			out_stop_ = true;
+		}
 		finish(reader_);
 		err_stop_ = true;
 		finish(err_reader_);
@@ -686,6 +691,7 @@ public:
 					break;
 				}
 				if (ready == 0) {
+					if (out_stop_) break;
 					if (!reaped) {
 						int status = 0;
 						const pid_t w = waitpid(pid_, &status, WNOHANG);
@@ -738,6 +744,7 @@ private:
 	pid_t pid_ = -1;
 	int in_ = -1;
 	std::atomic<bool> err_stop_{ false }; // the stderr reader ends at its next quiet poll
+	std::atomic<bool> out_stop_{ false }; // so does the stdout one (killed, the pipe held by what it left)
 	std::thread reader_, err_reader_;
 	std::atomic<bool> running_{ false };
 	std::mutex write_mutex_;

@@ -45,8 +45,11 @@ int64_t mtime_ms(const fs::path& path, uintmax_t* size = nullptr) {
 		*size = fs::is_regular_file(path, error) ? fs::file_size(path, error) : 0;
 		if (error) *size = 0;
 	}
-	const auto sys = std::chrono::file_clock::to_sys(t);
-	return std::chrono::duration_cast<std::chrono::milliseconds>(sys.time_since_epoch()).count();
+	// milliseconds since 1970: file_clock::to_sys is missing from MSVC, so the offset between the
+	// clocks (whole seconds, measured once) keeps the same file time giving the same number
+	using namespace std::chrono;
+	static const seconds offset = round<seconds>(system_clock::now().time_since_epoch() - fs::file_time_type::clock::now().time_since_epoch());
+	return duration_cast<milliseconds>(t.time_since_epoch() + offset).count();
 }
 
 std::string generic(const fs::path& p) { return wslist::normal(files::generic(p)); }
