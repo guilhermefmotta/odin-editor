@@ -192,6 +192,10 @@ std::optional<Event> parse_event(std::string_view line) {
 	else if (type == "summary") e.type = Event::Type::Summary;
 	const Json& data = (*json)["data"];
 	e.path = data_of(data["path"]);
+#ifdef _WIN32
+	// --json gives the path as rg walked it (".\\src\\a.c"): --path-separator does not apply there
+	std::replace(e.path.begin(), e.path.end(), '\\', '/');
+#endif
 	if (e.path.starts_with("./")) e.path.erase(0, 2);
 	e.lines = data_of(data["lines"]);
 	e.line_number = data["line_number"].as_int(0);
