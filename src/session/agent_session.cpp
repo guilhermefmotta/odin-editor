@@ -6,6 +6,7 @@
 #include "core/log.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
+#include "session/direct_route.hpp"
 
 #include <cstdio>
 #include <ctime>
@@ -352,13 +353,7 @@ void AgentSession::handle(const engine::Event& event) {
 	}
 }
 
-bool AgentSession::send(const std::string& text) { return send(text, {}); }
-
-bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images) { return send(text, images, {}); }
-
-bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
-	if (text.empty() && images.empty() && files.empty()) return false;
-	if (!running() && !start()) return false;
+void AgentSession::show_user(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
 	// the chat shows the images themselves above the text
 	std::vector<BlockImageRef> shown;
 	for (const ImageAttachment& image : images) {
@@ -372,6 +367,29 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	for (const FileAttachment& f : files)
 		attached.push_back({ f.name, f.path, f.text_path, attachment_kind(fs::path(f.path)), human_size(f.size), 0 });
 	conversation_.add_user(text, std::move(shown), std::move(attached));
+}
+
+void AgentSession::add_local_user(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files, const std::string& agent) {
+	const size_t before = conversation_.size();
+	show_user(text, images, files);
+	for (size_t i = conversation_.size(); i-- > before;) {
+		Block& b = conversation_.block(i);
+		if (b.kind != Block::Kind::User) continue;
+		b.agent = agent;
+		++b.revision;
+		break;
+	}
+	if (on_changed) on_changed();
+}
+
+bool AgentSession::send(const std::string& text) { return send(text, {}); }
+
+bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images) { return send(text, images, {}); }
+
+bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
+	if (text.empty() && images.empty() && files.empty()) return false;
+	if (!running() && !start()) return false;
+	show_user(text, images, files);
 	conversation_.activity().begin_turn();
 	in_turn_ = true;
 	stopped_by_user_ = false;
@@ -414,11 +432,34 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 		system_counted_ = true;
 		injected.instructions += static_cast<int64_t>(system_prompt_.size());
 	}
+	// what happened in this chat without the engine (a message sent straight to a bot): told before the message
+	if (!notes_.empty()) {
+		std::vector<std::string> texts;
+		for (auto& [k, t] : notes_) texts.push_back(std::move(t));
+		notes_.clear();
+		const std::string block = notes_block(texts);
+		injected.other += static_cast<int64_t>(block.size());
+		first += block;
+	}
 	if (files.empty() && images.empty()) backend_->send(first.empty() ? text : first + text, images);
 	else backend_->send_files(first.empty() ? text : first + text, images, files);
 	set_state(State::Working);
 	if (on_changed) on_changed();
 	return true;
+}
+
+void AgentSession::set_note(const std::string& key, std::string text) {
+	for (auto& [k, t] : notes_) {
+		if (k == key) {
+			t = std::move(text);
+			return;
+		}
+	}
+	notes_.emplace_back(key, std::move(text));
+}
+
+bool AgentSession::note_pending(const std::string& key) const {
+	return std::any_of(notes_.begin(), notes_.end(), [&](const auto& n) { return n.first == key; });
 }
 
 void AgentSession::interrupt() {

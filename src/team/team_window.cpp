@@ -499,6 +499,7 @@ void TeamWindow::build_form() {
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Kept</Label>
 					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in Odin's settings (every project)">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project ({}): everyone on the repository gets it">project</Button>
 					<Label Name="f.kept.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
+				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Direct</Label><Checkbox Name="f.askdirect" Text="Ask before direct messages" Tooltip="&quot;@bot …&quot; typed in a chat goes straight to this bot; on: a small confirmation first"/></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
 				<HBox Spacing="8" Slot.Padding="68,0,0,0">{}</HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Skills</Label>
@@ -534,6 +535,7 @@ void TeamWindow::build_form() {
 	f_skills_ = Rwidget_find(form_, "f.skills");
 	f_skills_note_ = Rwidget_find(form_, "f.skills.note");
 	f_all_tools_ = Rwidget_find(form_, "t.all");
+	f_ask_direct_ = Rwidget_find(form_, "f.askdirect");
 	for (Rid input : { f_name_, f_role_, f_description_, f_color_, f_skills_ }) Rtext_input_set_changed_callback(input, &TeamWindow::on_text, this);
 	f_instructions_ = Rtext_editor_create(nullptr);
 	Rtext_editor_set_line_numbers(f_instructions_, R_FALSE);
@@ -677,6 +679,7 @@ void TeamWindow::fill_form(const team::Teammate& t) {
 	Rtext_input_set_text(f_color_, t.color.c_str());
 	Rtext_editor_set_text(f_instructions_, t.instructions.c_str());
 	Rcheckbox_set_checked(f_all_tools_, t.tools.empty() ? R_TRUE : R_FALSE);
+	if (f_ask_direct_ != R_INVALID_ID) Rcheckbox_set_checked(f_ask_direct_, t.ask_direct ? R_TRUE : R_FALSE);
 	for (auto& [name, box] : f_tools_)
 		Rcheckbox_set_checked(box, std::find(t.tools.begin(), t.tools.end(), name) != t.tools.end() ? R_TRUE : R_FALSE);
 	std::string skills;
@@ -732,6 +735,7 @@ void TeamWindow::set_form_readonly(bool readonly) {
 	Rtext_editor_set_read_only(f_instructions_, readonly ? R_TRUE : R_FALSE);
 	Rwidget_set_opacity(f_instructions_, readonly ? 0.55f : 1.0f);
 	Rwidget_set_enabled(f_all_tools_, readonly ? R_FALSE : R_TRUE);
+	if (f_ask_direct_ != R_INVALID_ID) Rwidget_set_enabled(f_ask_direct_, readonly ? R_FALSE : R_TRUE);
 	for (auto& [name, box] : f_tools_) Rwidget_set_enabled(box, readonly ? R_FALSE : R_TRUE);
 	for (auto& [value, button] : f_scope_btns_) Rwidget_set_enabled(button, readonly ? R_FALSE : R_TRUE);
 	Rwidget_set_enabled(Rwidget_find(form_, "f.draft"), readonly ? R_FALSE : R_TRUE);
@@ -808,6 +812,7 @@ team::Teammate TeamWindow::read_form() const {
 	if (team::parse_hex(color)) t.color = color;
 	const char* body = Rtext_editor_get_text(f_instructions_);
 	t.instructions = body ? body : "";
+	if (f_ask_direct_ != R_INVALID_ID) t.ask_direct = Rcheckbox_is_checked(f_ask_direct_) != R_FALSE;
 	t.tools.clear();
 	if (!Rcheckbox_is_checked(f_all_tools_))
 		for (const auto& [name, box] : f_tools_) {

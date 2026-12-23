@@ -942,6 +942,181 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 	return false;
 }
 
+// ---------------------------------------------------------------------------
+//  A message sent straight to bots ("@frontend fix x" in a chat)
+// ---------------------------------------------------------------------------
+
+std::vector<std::string> FlowCenter::direct(const DirectSend& send, std::vector<std::string>& errors) {
+	std::vector<std::string> ids;
+	if (!orch_ || send.session.empty()) return ids;
+	session::AgentView* chat = app_.sessions().session_view(send.session);
+	// the chat's engine, copied: starting a bot adds a record (the records move, a pointer would dangle)
+	std::string chat_engine = engine::Registry::get().default_id();
+	if (const session::SessionRecord* rec = app_.sessions().find_record(send.session)) chat_engine = engine::record_engine(rec->engine);
+	std::string cwd = files::generic(app_.sessions().session_folder(send.session));
+	if (cwd.empty()) cwd = files::generic(app_.workspace().current_root());
+	std::weak_ptr<bool> alive = alive_;
+	for (const DirectSend::Item& item : send.items) {
+		const session::DirectTarget& target = item.target;
+		const team::Teammate* t = app_.team().find(target.id);
+		if (!t || !t->enabled || t->orchestrator) {
+			errors.push_back(std::format("no bot \"{}\"", target.id));
+			continue;
+		}
+		flow::DelegateArgs a;
+		a.caller = send.session;
+		a.teammate = t->id;
+		a.teammate_name = t->name;
+		// the bot's own engine and model, else the chat's engine: never a workflow stage's (no flow here)
+		const team::RunOn run = team::delegate_run({}, std::nullopt, { t->engine, t->model }, chat_engine, engine::Registry::get().default_id());
+		a.engine = run.engine;
+		a.model = run.model;
+		if (!engine_known(a.engine)) {
+			errors.push_back(t->name + ": " + flow::unknown_engine_message(a.engine, engine_ids()));
+			continue;
+		}
+		a.engine_name = engine::Registry::get().short_name(a.engine);
+		a.task = item.task;
+		a.context = "The user sent this to you directly from their chat: no orchestrator, no workflow, no reviewer. Do it yourself, end to end, then report.";
+		if (!item.context.empty()) a.context += "\n\n" + item.context; // a message to several bots: what the others do
+		a.files = send.files;
+		a.cwd = cwd;
+		a.caller_name = "The user";
+		a.direct = true;
+		a.vocab = vocab_of(app_.team(), a.user_vocab);
+		a.rules = flow::project_rules(fs::path(cwd), a.engine, a.rules_source);
+		if (chat) a.mode = chat->session().permission_mode();
+		// "@frontend" again: its session of this chat goes on (it remembers), unless "@frontend!" or it is still at work
+		const std::string slot = send.session + "\n" + t->id;
+		if (!target.fresh) {
+			if (const auto it = direct_sessions_.find(slot); it != direct_sessions_.end() && app_.sessions().session_view(it->second) && !app_.sessions().session_busy(it->second))
+				a.resume = it->second;
+		}
+		std::string error;
+		const std::string id = orch_->delegate(std::move(a), error);
+		if (id.empty()) {
+			errors.push_back(t->name + ": " + error);
+			continue;
+		}
+		direct_runs_[id] = { send.session, t->id, item.task };
+		if (const flow::Delegation* d = orch_->delegation(id); d && !d->callee.empty()) direct_sessions_[slot] = d->callee;
+		// the session's model hears of it before its next message (replaced by the result once it ends)
+		if (chat) chat->session().set_note(id, session::direct_note(t->id, item.task, "running", {}, {}));
+		orch_->when_done(id, [this, alive, id](const flow::Delegation& d) {
+			if (const auto a2 = alive.lock(); a2 && *a2) direct_done(id, d);
+		});
+		ids.push_back(id);
+	}
+	return ids;
+}
+
+void FlowCenter::direct_done(const std::string& id, const flow::Delegation& d) {
+	const auto it = direct_runs_.find(id);
+	if (it == direct_runs_.end()) return;
+	const DirectRun run = it->second;
+	direct_runs_.erase(it);
+	if (!d.callee.empty()) direct_sessions_[run.caller + "\n" + run.bot] = d.callee;
+	session::AgentView* chat = app_.sessions().session_view(run.caller);
+	if (!chat) return;
+	const char* state = d.outcome.state == flow::NodeState::Done ? "done" : d.outcome.state == flow::NodeState::Stopped ? "stopped" : "failed";
+	const flow::FriendlyReport f = flow::friendly_report(d.outcome.report);
+	std::string summary = f.body.empty() ? d.outcome.report : f.body;
+	if (summary.empty()) summary = d.outcome.note;
+	const std::string note = session::direct_note(run.bot, run.task, state, d.outcome.status_word, summary);
+	// not told yet that it started: told how it ended instead; told already: its end follows
+	chat->session().set_note(chat->session().note_pending(id) ? id : id + ".end", note);
+	// its report in the chat: an informational badge when it did not end well (never blocks), and
+	// "Send to Review" (the workflow's reviewer, else Maestro) for when the user wants the usual checks
+	bool user = false;
+	const std::string kind = flow::status_kind(d.outcome.status_word, vocab_of(app_.team(), user));
+	std::string badge;
+	if (d.outcome.state == flow::NodeState::Done && (kind == "warn" || kind == "error"))
+		badge = std::format("\xE2\x9A\xA0 _ended with STATUS {} (for your information)_", d.outcome.status_word);
+	session::Conversation& conv = chat->session().conversation();
+	for (size_t i = 0; i < conv.size(); ++i) {
+		session::Block& b = conv.block(i);
+		if (b.kind != session::Block::Kind::Text || b.tool_id != "report-dlg-" + id) continue;
+		std::string tail = (badge.empty() ? std::string() : "\n\n" + badge);
+		if (d.outcome.state == flow::NodeState::Done && !run.review) tail += std::string(badge.empty() ? "\n\n" : " \xC2\xB7 ") + "[Send to Review](odin-review:" + id + ")";
+		b.text += tail;
+		if (!b.expanded.empty()) b.expanded += tail;
+		++b.revision;
+	}
+	if (chat->session().on_changed) chat->session().on_changed();
+	chat->save_history(); // the exchange (the message, the report) in the session's editor history
+}
+
+bool FlowCenter::send_to_review(const std::string& id) {
+	const flow::Delegation* d = orch_ ? orch_->delegation(id) : nullptr;
+	if (!d || !d->done) {
+		app_.status("That run is not known any more (Odin restarted since): ask the reviewer yourself");
+		return false;
+	}
+	session::AgentView* chat = app_.sessions().session_view(d->caller);
+	if (!chat) return false;
+	const team::Teammate& bot = app_.team().who(d->outcome.teammate);
+	std::string files;
+	for (const std::string& f : d->outcome.files) files += "- " + f + "\n";
+	const std::string what = std::format("@{} ({}) did this, sent to it directly by the user: \"{}\".\nFiles it changed:\n{}", d->outcome.teammate, bot.name,
+		one_line(d->args.task, 400), files.empty() ? std::string("(none recorded)\n") : files);
+	// the reviewer of the user's workflow (a stage named review / revisão / QA)
+	std::string reviewer;
+	if (const team::WorkflowProfile* wf = app_.team().workflow()) {
+		std::vector<std::pair<std::string, std::vector<std::string>>> stages;
+		for (const auto& s : wf->stages) stages.emplace_back(s.name, s.agents);
+		reviewer = session::review_agent(stages);
+	}
+	const team::Teammate* rt = reviewer.empty() ? nullptr : app_.team().find(reviewer);
+	if (rt && rt->enabled && !rt->orchestrator) {
+		DirectSend send;
+		send.session = d->caller;
+		send.files = d->outcome.files;
+		DirectSend::Item item;
+		item.target.id = rt->id;
+		item.target.fresh = true;
+		item.task = "Review the changes below and report what must change (or that they are fine).\n\n" + what;
+		item.context = "Its report:\n" + d->outcome.report;
+		send.items.push_back(std::move(item));
+		std::vector<std::string> errors;
+		const std::string who = rt->id;
+		chat->session().add_local_user(std::format("@{} review what @{} did", who, d->outcome.teammate), {}, {}, who);
+		const auto started = direct(send, errors);
+		for (const std::string& rid : started)
+			if (auto r = direct_runs_.find(rid); r != direct_runs_.end()) r->second.review = true;
+		if (!errors.empty()) chat->session().conversation().add_notice("Could not send it to review: " + errors.front(), true);
+		chat->save_history();
+		app_.status("Sent to review: @{}", who);
+		return !started.empty();
+	}
+	// no reviewer in the workflow: the session's agent (Maestro) is asked, a turn of its own
+	const bool sent = chat->say("Review this, please (delegate it to the right reviewer, or review it yourself), and tell me what must change.\n\n" + what +
+		"\nIts report:\n" + d->outcome.report);
+	app_.status("{} {} for review", sent ? "Sent to" : "Could not send it to", app_.team().who(chat->session().agent()).name);
+	return sent;
+}
+
+std::string FlowCenter::direct_session(const std::string& session, const std::string& bot) const {
+	const auto it = direct_sessions_.find(session + "\n" + bot);
+	return it == direct_sessions_.end() ? std::string() : it->second;
+}
+
+bool FlowCenter::stop_card(const std::string& task_id) {
+	if (!orch_ || !task_id.starts_with("dlg-")) return false;
+	const flow::Delegation* d = orch_->delegation(task_id.substr(4));
+	if (!d) return false;
+	if (!d->done) orch_->cancel_delegation(d->id);
+	return true;
+}
+
+bool FlowCenter::open_card(const std::string& task_id) {
+	if (!orch_ || !task_id.starts_with("dlg-")) return false;
+	const flow::Delegation* d = orch_->delegation(task_id.substr(4));
+	if (!d) return false;
+	if (!d->callee.empty()) app_.sessions().open_session(d->callee);
+	else app_.status("{} has not started yet (queued)", app_.team().who(d->outcome.teammate).name);
+	return true;
+}
+
 std::vector<flow::Loaded> FlowCenter::flows() {
 	std::vector<std::pair<fs::path, std::string>> dirs = { { files::config_dir() / "flows", "user" } };
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) dirs.push_back({ r.path / ".odin" / "flows", "project" });
@@ -1189,7 +1364,8 @@ void FlowCenter::mirror(const std::string& id, const std::string& what, const st
 	if (!v) return;
 	session::Conversation& conv = v->session().conversation();
 	const std::string tool = d->tool_use_id.empty() ? "dlg-" + id : d->tool_use_id;
-	const std::string badge = "on " + d->outcome.engine + (d->outcome.model.empty() ? "" : " \xC2\xB7 " + d->outcome.model);
+	// sent straight to the bot by the user: "direct" leads its badge (the chat's header says so, not "via <caller>")
+	const std::string badge = std::string(d->args.direct ? "direct \xC2\xB7 " : "") + "on " + d->outcome.engine + (d->outcome.model.empty() ? "" : " \xC2\xB7 " + d->outcome.model);
 	engine::Event e;
 	e.id = "dlg-" + id;
 	e.tool_id = tool;
@@ -1989,6 +2165,20 @@ void FlowCenter::test(const std::string& what) {
 	if (what.starts_with("send:")) {
 		// send:<text>, a message from the user to the session in front
 		if (session::AgentView* v = app_.sessions().focus_view()) v->session().send(what.substr(5));
+		return;
+	}
+	if (what.starts_with("review:")) { // review:d1, "Send to Review" of a direct run's report clicked (tests)
+		std::fprintf(stderr, "[test] review %s -> %d\n", what.substr(7).c_str(), send_to_review(what.substr(7)) ? 1 : 0);
+		return;
+	}
+	if (what.starts_with("workflow:")) { // workflow:<file>, the workflow profile replaced by that JSON (tests)
+		std::string json, error;
+		const bool ok = files::read(fs::path(what.substr(9)), json) && app_.team().edit_workflow(json, error);
+		std::fprintf(stderr, "[test] workflow -> %d %s\n", ok ? 1 : 0, error.c_str());
+		return;
+	}
+	if (what.starts_with("stopcard:")) { // stopcard:dlg-d1, a delegation card's ✕ without its confirmation (tests)
+		std::fprintf(stderr, "[test] stopcard %s -> %d\n", what.substr(9).c_str(), stop_card(what.substr(9)) ? 1 : 0);
 		return;
 	}
 	if (what == "auto") {

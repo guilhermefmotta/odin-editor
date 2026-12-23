@@ -1,7 +1,8 @@
 // The explorer page of the sidebar: stacked sections in a vertical splitter,
 // each resizable and collapsible to its header row (ui/workspace.xml, sb.explorer):
 //   TEAM & AGENTS     the teammates (filled by Team; not collapsible)
-//   FILE EXPLORER     the workspace's folders (lazy tree from the file index), its filter
+//   FILE EXPLORER     the workspace's folders (lazy tree from the file index), its filter; off by
+//                     default: the same tree (files.body) is the Files modal (View: Files…, show_files)
 //   PLACES            the repository checkouts and worktrees the Claude sessions
 //                     work in (one row each, named by branch); a click shows it in Changes
 //   AI SESSIONS       the Claude sessions of this workspace (a click opens the session)
@@ -36,6 +37,8 @@
 
 namespace ed {
 
+class ModalPanel;
+
 class Explorer : public Module {
 public:
 	// after a frame: the PLACES rows are fitted again when their width changed (labels never cut the base)
@@ -45,7 +48,19 @@ public:
 	void init() override;
 
 	void rebuild(); // from the workspace index (it calls this when a scan ends)
+	// selects the file in the tree as it is now (the sidebar's FILE EXPLORER or the open Files modal)
 	void reveal(std::string_view relative_path);
+	// "Reveal in Explorer": the FILE EXPLORER panel when it is on, else the Files modal, the file selected
+	void reveal_file(std::string_view relative_path);
+
+	// ---- the Files modal (View: Files…): the workspace's tree, its filter, its places ----
+	// the tree, the filter (focused), new file / folder, SESSION PLACES moved into a modal while it
+	// is open; `relative_path` selected in it ("" the open file's row)
+	void show_files(std::string_view relative_path = {});
+	void close_files();
+	bool files_open() const;
+	// tests (EDITOR_RUN "files:show|hide|dump|filter:<text>|open:<n>|select:<n>|reveal:<path>")
+	void files_test(const std::string& command);
 	// tests (EDITOR_RUN "treeselect:a|b"): these FILE EXPLORER rows selected
 	void select_rows(const std::vector<std::string>& keys) {
 		if (files_) files_->select_keys(keys);
@@ -83,6 +98,8 @@ public:
 	std::string panel_title(const std::string& id) const; // "File Explorer"
 	// not hidden by the user (and there: LIVE AGENTS only with its panel on)
 	bool panel_shown(std::string_view id) const;
+	// the file tree does its work (built, badges, places): its sidebar panel is on or the modal open
+	bool files_live() const { return panel_shown(sidebar::kFiles) || files_modal_open_; }
 	const sidebar::Layout& layout() const { return layout_; }
 	// the configuration's [sidebar] applied now: panes moved, hidden ones out, their work stopped
 	void apply_layout();
@@ -151,6 +168,16 @@ private:
 	// the selected row of either tree, and its file on disk
 	const TreeRow* selected() const;
 	static void on_filter_changed(Rid input, const char* text, void* user_data);
+
+	// the Files modal: files.body moves between the FILE EXPLORER pane and the modal's content
+	std::unique_ptr<ModalPanel> files_modal_;
+	bool files_modal_open_ = false;
+	Rid files_body_ = R_INVALID_ID, files_hint_ = R_INVALID_ID;
+	void build_files_modal();
+	void files_modal_closed();
+	void open_from_tree(const TreeRow& row, bool keep_open);
+	Rid files_host() const; // what the SESSION PLACES rows are fitted to: the sidebar, else the modal
+	static int on_filter_key(Rid input, const REvent* event, void* user_data);
 
 	std::unique_ptr<WorkspaceSource> files_source_;
 	std::unique_ptr<FileTreeView> files_;

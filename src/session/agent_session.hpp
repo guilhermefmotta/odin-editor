@@ -110,6 +110,13 @@ public:
 	ContextView context() const;
 	// what Odin added to the prompts of the turn at work / the last one (characters)
 	const Injected& injected() const { return turn_injected_; }
+	// Notes the engine gets before the next user message (once): what happened in this chat without it (a
+	// message sent straight to a bot, session/direct_route). A note of the same key not sent yet is replaced.
+	void set_note(const std::string& key, std::string text);
+	// a user message shown and kept in the chat WITHOUT going to the engine (one sent straight to a bot:
+	// `agent` the bot's id, its first mention a link there)
+	void add_local_user(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files, const std::string& agent);
+	bool note_pending(const std::string& key) const;
 	// the usage log's title and origin of a session (the app sets it: Sessions knows them)
 	using UsageDescriber = std::function<void(const AgentSession& session, std::string& title, std::string& origin)>;
 	static void set_usage_describer(UsageDescriber describer);
@@ -252,6 +259,8 @@ private:
 	void log_compactions();
 	UsageMeta usage_meta() const;
 	std::string handoff_; // switch_engine: before the next first message
+	std::vector<std::pair<std::string, std::string>> notes_; // set_note: key, text (in order)
+	void show_user(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files);
 	std::function<std::string()> seed_; // set_seed
 	bool seed_pending_ = false;         // the next fresh send carries seed_()
 	std::string system_prompt_, mcp_config_;

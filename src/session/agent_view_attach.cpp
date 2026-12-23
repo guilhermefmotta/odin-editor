@@ -272,6 +272,20 @@ void AgentView::update_tokens() {
 	if (composer_ == R_INVALID_ID) return;
 	const std::vector<std::string> names = attachment_names();
 	std::vector<int> ranges;
+	// the bots the message goes straight to (session/direct_route): its leading mentions and later requests'
+	if (const char* all = Rtext_editor_get_text(composer_); all && std::string_view(all).find_first_not_of(" \t\n") != std::string_view::npos &&
+		all[std::string_view(all).find_first_not_of(" \t\n")] == '@') {
+		const std::string_view text(all);
+		for (const auto& [from, to] : direct_ranges(text, direct_bots())) {
+			// the offsets in the whole text -> line, column (bytes)
+			const size_t nl = from == 0 ? std::string_view::npos : text.rfind('\n', static_cast<size_t>(from) - 1);
+			const int line = static_cast<int>(std::count(text.begin(), text.begin() + from, '\n'));
+			const int start = nl == std::string_view::npos ? 0 : static_cast<int>(nl + 1);
+			ranges.push_back(line);
+			ranges.push_back(from - start);
+			ranges.push_back(to - start);
+		}
+	}
 	if (!names.empty()) {
 		const int lines = Rtext_editor_get_line_count(composer_);
 		for (int l = 0; l < lines; ++l) {

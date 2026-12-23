@@ -8,6 +8,7 @@
 #include "core/raven.hpp"
 #include "features/global_search.hpp"
 #include "git/git.hpp"
+#include "workspace/explorer.hpp"
 
 namespace ed {
 
@@ -55,8 +56,9 @@ void Layout::init() {
 	c.add("debug.show", "Debugger", "Mod+Shift+D", [this] { toggle_panel(ToolPanel::Debug); });
 	c.add("claude.sessions", "AI Sessions", "Mod+Shift+C", [this] { toggle_panel(ToolPanel::Claude); });
 	c.add("tabs.show", "Show Open Tabs...", "Mod+Shift+A", [this] { open_tabs(); });
-	c.add("view.sidebar", "Toggle Explorer", "Mod+B", [this] { toggle_explorer(); });
-	c.add("explorer.show", "Show Explorer", "Mod+;", [this] { show_explorer(true); });
+	c.add("view.sidebar", "Toggle Sidebar", "Mod+B", [this] { toggle_explorer(); });
+	// the explorer's key opens the file tree, a modal now (View: Files…, Mod+Shift+E; workspace/explorer.cpp)
+	c.add("explorer.show", "", "Mod+;", [this] { app_.explorer().show_files(); });
 	c.add("view.outline", "Toggle Outline Panel", "Mod+Alt+O", [this] { show_outline(!outline_wanted_); });
 	c.add("view.bottom", "Toggle Bottom Panel", "Mod+J", [this] { toggle_bottom(); });
 	c.add("view.bottom_hide", "Hide Bottom Panel", "", [this] { show_bottom(false); });
@@ -82,7 +84,7 @@ void Layout::init() {
 	// the engines: the default one, what is installed, commands, models (Codex, Gemini CLI...)
 	c.add("settings.ai", "Settings: AI Engines...", "", [this] { open_settings(SettingsModal::kAiSection); });
 	// the old ids (keymaps, buttons, muscle memory): not listed in the palette (no title)
-	c.add("sidebar.explorer", "", "", [this] { show_explorer(true); });
+	c.add("sidebar.explorer", "", "", [this] { app_.explorer().show_files(); });
 	c.add("sidebar.search", "", "", [this] { open_panel(ToolPanel::Search); });
 	c.add("sidebar.git", "", "", [this] { open_panel(ToolPanel::Git); });
 	c.add("sidebar.debug", "", "", [this] { open_panel(ToolPanel::Debug); });

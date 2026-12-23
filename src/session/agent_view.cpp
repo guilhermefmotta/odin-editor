@@ -708,8 +708,12 @@ void AgentView::build() {
 		const team::Teammate* who = team.find(agent);
 		const team::Teammate& t = who ? *who : main;
 		ChatView::Speaker s{ team.texture(t.mascot, t.color), t.name, std::string() };
-		const std::string via = who && who != &main ? "via " + main.name : agent;
-		s.via = task.empty() ? via : via + " \xC2\xB7 " + task;
+		// a bot the user messaged straight (session/direct_route): its badge starts with "direct", no "via" the session's agent
+		if (task.starts_with("direct \xC2\xB7 ")) s.via = task;
+		else {
+			const std::string via = who && who != &main ? "via " + main.name : agent;
+			s.via = task.empty() ? via : via + " \xC2\xB7 " + task;
+		}
 		if (const auto c = team::parse_hex(t.color)) {
 			s.r = c->r;
 			s.g = c->g;
@@ -753,7 +757,7 @@ void AgentView::build() {
 	{
 		// the engine the session runs on names it (Claude, Codex, Gemini, Kiro...)
 		const std::string who = engine::Registry::get().short_name(session_->engine_id());
-		Rtext_editor_set_placeholder(composer_, std::format("Message {}… (@ mentions a file)", who).c_str());
+		Rtext_editor_set_placeholder(composer_, std::format("Message {}… (@ a file, or @bot to send straight to a bot)", who).c_str());
 	}
 	Rwidget_set_event_callback(composer_, &AgentView::on_composer_event, this);
 	Rwidget_add_child(find_widget(root_, "agent.composer"), composer_);
@@ -762,6 +766,7 @@ void AgentView::build() {
 	mentions_ = std::make_unique<MentionPicker>(app_, composer_, find_widget(root_, "agent.mentions.box"), find_widget(root_, "agent.mentions"),
 		session_->cwd());
 	wire_attachments(); // its attachment rows, recent attachments, Browse… (agent_view_attach.cpp)
+	wire_direct();      // its bots: "@frontend fix x" goes straight to that bot (agent_view_direct.cpp)
 	Rtext_editor_set_changed_callback(composer_, [](Rid, void* user_data) {
 		auto* self = static_cast<AgentView*>(user_data);
 		self->mentions_->update();
@@ -1488,6 +1493,9 @@ void AgentView::send() {
 		app_.status("Loading the session's earlier messages: send again in a moment.");
 		return;
 	}
+	// "@frontend fix x": straight to that bot, run by the editor, never this session's model (busy or not;
+	// agent_view_direct.cpp, session/direct_route)
+	if (!text.empty() && text.front() == '@' && send_direct(text, images, attached)) return;
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) {
 		// a turn at work: Odin holds the message (the chip above the composer: Send Now / Cancel) and sends
 		// it when the turn ends; never written into an engine that may not read it (a stuck one), never lost
@@ -3329,6 +3337,12 @@ void AgentView::stop_task(const std::string& key) {
 	}
 	if (!t || t->state != SideTask::State::Running) return;
 	const std::string what = !t->description.empty() ? t->description : !t->command.empty() ? t->command : t->task_id;
+	// a bot the editor runs for this chat (a delegation, a message sent straight to it): the editor stops it
+	if (t->task_id.starts_with("dlg-")) {
+		if (confirm(app_.window(), "Stop the bot", std::format("Stop \"{}\"? Its work so far stays; it does not finish.", shorten(what, 80))))
+			app_.flows().stop_card(t->task_id);
+		return;
+	}
 	if (t->kind == SideTask::Kind::Agent &&
 		!confirm(app_.window(), "Stop the bot", std::format("Stop \"{}\"? Its work so far stays; it does not finish.", shorten(what, 80))))
 		return;
@@ -3355,6 +3369,8 @@ void AgentView::open_task(const std::string& id) {
 		if ((!t.tool_use_id.empty() && t.tool_use_id == id) || (!t.task_id.empty() && t.task_id == id)) task = &t;
 	}
 	if (!task) return;
+	// a bot the editor runs for this chat: its own session
+	if (task->task_id.starts_with("dlg-") && app_.flows().open_card(task->task_id)) return;
 	if (task->kind != SideTask::Kind::Agent) {
 		if (!task->output_file.empty()) app_.docs().open(fs::path(task->output_file));
 		return;

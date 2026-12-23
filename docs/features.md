@@ -20,11 +20,17 @@ engine) and opens it; one no history has is resumed by that engine in the curren
 button) continues it in a terminal with its engine's own CLI (`claude --resume`, `codex resume`,
 `agy --conversation`, `kiro-cli chat --resume-id`, `opencode --session`: the profile's
 `resume_args`), hidden for an engine without one (Gemini CLI). The sidebar shows the session's
-TEAM, the file tree, the WORKSPACES (this window's workspaces), the AI SESSIONS, LIVE BOTS (sessions of any engine running outside
-this window) and the current file's symbols. Settings › Sidebar switches each panel off (a
-hidden panel does no work) and orders them by dragging; a right click on a panel's header
-hides it, "+ Panels…" at the bottom brings it back (`[sidebar] order / hidden` in
-editor.toml). Each panel keeps its rows inside its own height and scrolls them (a long team,
+TEAM, the WORKSPACES (this window's workspaces), the AI SESSIONS and the current file's symbols.
+The file tree is a modal, **Files** (View: Files…, `Mod+Shift+E`, also `Mod+;`): the workspace's
+folders (every root, git badges, missing folders), its filter focused as it opens (Up / Down walk
+the tree, Enter opens the file and closes it, `Mod+Enter` opens it and keeps it, Esc), the new
+file / new folder buttons, SESSION PLACES above the tree and the same right-click menu as before;
+"Reveal in Files" (a diff's menu, `explorer.reveal`) opens it with the file selected. Settings ›
+Sidebar switches each panel off (a hidden panel does no work) and orders them by dragging; FILE
+EXPLORER (the same tree, docked) and LIVE BOTS (sessions of any engine running outside this
+window) are off by default and can be turned on there (`[sidebar] shown`; layouts saved before
+have them off too). A right click on a panel's header hides it, "+ Panels…" at the bottom brings
+it back (`[sidebar] order / hidden / shown` in editor.toml). Each panel keeps its rows inside its own height and scrolls them (a long team,
 a 1x screen at the 1.15 scale Odin starts with there).
 
 **Workspaces, in one window.** A workspace is a chosen set of folders with its own editor tabs and
@@ -75,7 +81,7 @@ includes these folders (…), you may read and edit them" (the chat shows only w
 the editor lets it write files there. The folders go with the session (`dir` lines in
 sessions.tsv): resumed, or switched to another engine, it still has them, and its places keep them.
 
-**Session places.** At the top of the FILE EXPLORER, a collapsible "SESSION PLACES" group
+**Session places.** At the top of the file tree (the Files modal, or the FILE EXPLORER panel when on), a collapsible "SESSION PLACES" group
 lists the repositories and worktrees the session works in (added by themselves as it edits,
 creates a worktree or runs git, or by hand), each with its branch, a "principal" badge on the
 main checkout and its +/− counts. A click on one searches only there (the search scope's
@@ -520,6 +526,61 @@ The full guide is [flows.md](flows.md). In short:
   delegations, steps and bots as a live left-to-right graph, each node with its handoff package
   ("Context sent").
 
+### Message a bot directly (`@frontend fix the button`)
+
+For a simple job that does not need the whole workflow (stages, reviewers, loops), type the bot's
+name at the start of a message in any session's chat — usually the Maestro one — and the editor
+sends it straight to that bot. The session's own model gets **no turn** for it: no orchestrator,
+no workflow stage, no reviewer loop.
+
+- **Picking the bot**: `@` at the start of the message lists the team's bots first (avatar, role,
+  fuzzy on id / name / role), then the files and attachments as before. Choosing one writes
+  `@frontend` as a pill. Bots are only offered (and only route) at the start of the message.
+- **The rule**: only a message that *starts* with a bot mention is a direct message (else it goes
+  to the session's model as typed). It is split into requests at each later bot mention that starts
+  one: at the start of a line or a sentence, after a connector (`e`, `and`, `,`, `;`, `&`), or right
+  after another split mention. Each bot gets the text up to the next split, with connectors trimmed
+  at its edges (`e`, `and`, `,`, `;`, `&`, `também`, `too`):
+  `@frontend faz um infinity scroll no componente X e @backend muda o endpoint Y para aceitar paginação`
+  → frontend: "faz um infinity scroll no componente X", backend: "muda o endpoint Y para aceitar
+  paginação". A mention matches the bot's id or its name, any case; `@frontend:` / `@frontend,` work.
+- **Shared and referenced**: mentions with no text between them share the next text
+  (`@frontend @backend do Y`, `@frontend e @backend revisem o contrato` → both get it). A bot named
+  inside a request as a reference does not split (`compatível com o que o @backend fizer`); to keep
+  one that would split, write `\@backend` (sent as `@backend`). A bot with no text of its own
+  (`@frontend do X and @backend`) keeps the message in the box. A bot named twice gets both parts.
+- **Several bots** run at once (the orchestration cap queues the rest), each with its own live card
+  and report. Each also gets, as context (not as its task), the whole message and what the others
+  were asked ("Coordinated request: @backend was asked: …"), so they agree on what they share (an
+  endpoint's contract).
+- **Follow-ups**: `@frontend` again in the same chat continues that bot's session (resumed: it
+  remembers the earlier task). `@frontend!` starts a fresh session. A session still at work is not
+  interrupted: the new task gets a fresh session. (The pairing is kept while Odin runs; after a
+  restart the next `@frontend` starts fresh.)
+- **How it runs**: the same machinery as Maestro's `delegate` — a background session as that bot,
+  on the bot's own engine and model (else the chat's engine), its persona (the engine's native agent
+  when it has one, else the bot's carried definition), in the chat's folder and workspace, with the
+  chat's permission mode. The message's attachments go with it (as files it reads); `@path`
+  mentions stay in the task. Its permission prompts show in the chat as for delegated bots.
+- **In the chat**: the message (`You → @frontend · direct`, the mention links to the bot's
+  session), a live card while it works (its step, elapsed time, ✕ to stop it, a click opens its
+  full session), then its report inline with the STATUS badge.
+- **Context**: the exchange (message and report) is kept in the session's editor history, and the
+  session's model is told of it before your next message to it — a compact note such as
+  `[Direct to @frontend] task: "fix the button" → READY: fixed the handler…` (or "still running"
+  when it has not ended yet) — so Maestro knows what happened if you keep talking to it.
+- Works whatever engine the chat or the bot runs on (Claude Code, Codex / ACP agents, others).
+- **Optional guardrails** (direct stays direct; nothing here blocks by default):
+  - **Send to Review** under a finished direct run's report: only when clicked, its changes (the
+    files its session changed) and report go to the reviewer of your workflow (the first agent of a
+    stage named review / revisão / QA in the workflow profile) as a fresh direct run in this chat;
+    without one, the chat's own agent (Maestro) gets a "review this" message (a turn of its own).
+  - **Ask before direct messages** (a bot's form, *Direct*; frontmatter `ask-direct: true`; off by
+    default): sending `@that-bot …` asks for a confirmation first.
+  - **Badges** on the report, informational only: "⚠ ended with STATUS BLOCKED" when the bot ends
+    with a STATUS that is not an ok word. (Bots have no file scope of their own yet, so there is no
+    "changed files outside its scope" badge.)
+
 ## Routines in the background
 
 Routines (`Routines...` in the command palette) are bots that run by themselves: on a
@@ -595,7 +656,7 @@ installed engine (installed / not installed / not available) with an **Engines�
 ids of before (`claude.integration.install`, `.uninstall`, `.install_remote`) stay as aliases of
 Claude Code's plugin.
 
-**LIVE BOTS** shows sessions running outside this window: Odin's own in its other windows (every
+**LIVE BOTS** (a sidebar panel, off by default: Settings › Sidebar turns it on) shows sessions running outside this window: Odin's own in its other windows (every
 engine, each with its engine as a badge) and Claude Code's in a terminal, through the plugin's
 hooks. Codex, Gemini CLI and Kiro have hooks of their own, but Odin's integration does not install
 any (it would mean editing their config files): their sessions in a terminal do not show there.
@@ -882,7 +943,7 @@ args = ["acp"]
 ## Search scope
 
 With a workspace of ~90 repositories (`~/dev`), searching everything is noise. Every folder row
-of the FILE EXPLORER has a checkbox: checked folders are searched, unchecked ones are not —
+of the file tree (Files, `Mod+Shift+E`) has a checkbox: checked folders are searched, unchecked ones are not —
 quick open (`Mod+P`), Search in Files (`Mod+Shift+F`), symbol search, `@file` mentions in the
 composer and the explorer's filter all skip them. An excluded folder stays in the tree, dimmed
 with an `excluded` pill, so it is one click to bring it back; a folder that is partly in (a

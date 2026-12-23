@@ -1,6 +1,8 @@
 // "@" in the composer of an agent tab: what a message can refer to, filtered fuzzily as the user
 // types ("@agvw" finds src/session/agent_view.cpp), shown above the composer:
 //
+//   Bots                the team's bots, first, when the "@" starts the message (only bot mentions
+//                       before it): "@frontend fix x" goes straight to that bot (session/direct_route)
 //   Attached            the message's attachments (pasted / dropped images, documents): "@name"
 //   Files               the workspace's files and folders: below the session's folder as paths
 //                       relative to it (what Claude Code reads), the workspace's other folders as
@@ -48,6 +50,13 @@ public:
 	std::function<std::vector<fs::path>()> browse;
 	// the folders the session reaches besides `cwd` (a file outside them is attached, not mentioned)
 	std::function<std::vector<std::string>()> reach;
+	// the bots a message can go to straight (their avatar, role; whether this chat has a session of
+	// theirs that "@id" continues)
+	struct Bot {
+		std::string id, name, role, mascot, color;
+		bool continues = false;
+	};
+	std::function<std::vector<Bot>()> bots;
 
 	// the composer's text changed: open, filter or close
 	void update();
@@ -70,11 +79,12 @@ private:
 		int line = 0, from = 0, to = 0; // from: the '@'; to: the caret (bytes)
 		std::string query;
 	};
-	enum class RowKind { Header, Attached, Path, Recent, Browse };
+	enum class RowKind { Header, Bot, Attached, Path, Recent, Browse };
 	struct Row {
 		RowKind kind = RowKind::Path;
-		std::string text; // a token name, a path (relative to cwd_ or absolute; '/' at the end of folders)
+		std::string text; // a token name, a path (relative to cwd_ or absolute; '/' at the end of folders), a bot's id
 	};
+	std::vector<Bot> shown_bots_; // the bots of the rows shown (their faces, roles)
 	bool token_at_caret(Token& token) const;
 	void fill(const std::string& query);
 	void show_rows(std::vector<Row> rows);

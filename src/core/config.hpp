@@ -135,9 +135,9 @@ struct Config {
 	// [sessions] integration_panel (the older [claude] read too): the Live Bots panel fed by the editor's
 	// own sessions (every engine, every window) and Claude Code's Odin plugin hooks
 	bool claude_integration_panel = true;
-	// [sidebar] order / hidden: the sidebar's panels, in the user's order, and the ones hidden
-	// (workspace/sidebar_layout.hpp; Settings › Sidebar)
-	std::vector<std::string> sidebar_order, sidebar_hidden;
+	// [sidebar] order / hidden / shown: the sidebar's panels, in the user's order, the ones hidden,
+	// the ones off by default turned on (workspace/sidebar_layout.hpp; Settings › Sidebar)
+	std::vector<std::string> sidebar_order, sidebar_hidden, sidebar_shown;
 
 	void load_file(const fs::path& path); // lays the file over the current values
 	static fs::path user_file();

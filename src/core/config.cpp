@@ -123,6 +123,7 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "sidebar") {
 			if (key == "order") sidebar_order = array(raw);
 			else if (key == "hidden") sidebar_hidden = array(raw);
+			else if (key == "shown") sidebar_shown = array(raw);
 		} else if (section == "review") {
 			if (key == "base_branches") {
 				std::vector<std::string> list = array(raw);
@@ -265,7 +266,7 @@ bool Config::write_default(const Config& c) {
 		"# A sidebar panel drawn from a JSON file another program writes (README: External panels);\n"
 		"# its actions run `action` + <action id> <item id>.\n"
 		"# [[panels]]\n# id = \"tickets\"\n# title = \"Tickets\"\n# source = \"C:/path/to/state.json\"\n"
-		"# action = [\"node\", \"C:/path/to/action.js\"]\n# shortcut = \"Mod+Shift+E\"\n",
+		"# action = [\"node\", \"C:/path/to/action.js\"]\n# shortcut = \"Mod+Alt+T\"\n",
 		c.theme, c.tab_size, c.use_spaces, c.line_numbers, c.word_wrap, keymap, c.font_size, c.max_file_size_kb, c.max_index_entries));
 	return fs::exists(path, error);
 }

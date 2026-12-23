@@ -21,7 +21,8 @@ talks to a network or to the real Claude Code.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
   marketplaces added).
 - `claude -p` with a prompt on stdin (drafts): a fixed answer.
-"makeplan": the planner of Plan Review (see planner_mode).
+"makeplan": the planner of Plan Review (see planner_mode). A bot's handoff (it asks for a `STATUS: <word>` line):
+the answer ends with "STATUS: READY".
 FAKE_CLAUDE_LOG (a file) gets every line the host sent; FAKE_CLAUDE_ARGV_LOG every start's argv and cwd."""
 import json, os, socket, subprocess, sys, time
 
@@ -565,6 +566,9 @@ def turn(prompt, content=None):
         keep(done)
     marked = call_mcp("mark_for_review", {"files": [{"path": readme, "note": "edited on the remote"}], "summary": "README on " + socket.gethostname()})
     text = "Done on the remote host in %s. mark_for_review: %s" % (cwd, marked)
+    # a bot's handoff asks for a STATUS line (flow/flow_model's report contract): it ends with one
+    if "`STATUS: <word>`" in prompt:
+        text += "\n\nSTATUS: READY"
     usage = usage_now(prompt)
     answer = {"type": "assistant", "message": {"id": "msg_answer", "role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": text}],
                                                "usage": usage}}

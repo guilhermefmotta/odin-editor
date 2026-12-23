@@ -221,7 +221,7 @@
 			<VBox Slot.Padding="0,0,10,0" Spacing="10">
 				<Label Class="section">SESSIONS</Label>
 				<Checkbox Style="Switch" Name="set.claude.explorer">Show the sessions' places in the explorer</Checkbox>
-				<Checkbox Style="Switch" Name="set.claude.panel">Live Bots panel: sessions running outside this window (Odin's in other windows, every engine; Claude Code's in a terminal, through its Odin plugin)</Checkbox>
+				<Checkbox Style="Switch" Name="set.claude.panel">Live Bots panel: sessions running outside this window (Odin's in other windows, every engine; Claude Code's in a terminal, through its Odin plugin); off in the sidebar until turned on in Settings › Sidebar</Checkbox>
 				<Checkbox Style="Switch" Name="set.claude.awake">Keep the computer awake while a session works (the screen may still sleep)</Checkbox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Stalled after (minutes, 0 never)</Label>
@@ -267,7 +267,7 @@
 						<Label Class="muted" FontSize="12">action (program and arguments, one per line or quoted)</Label>
 						<TextInput Name="set.panel.action" Placeholder="node C:/path/script.js"/>
 						<Label Class="muted" FontSize="12">shortcut</Label>
-						<TextInput Name="set.panel.shortcut" Placeholder="Mod+Shift+E"/>
+						<TextInput Name="set.panel.shortcut" Placeholder="Mod+Alt+T"/>
 						<HBox Spacing="6">
 							<Spacer Slot.Fill="1"/>
 							<Button Name="set.panel.save" Style="Primary">Save Panel</Button>

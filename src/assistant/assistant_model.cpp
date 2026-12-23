@@ -12,7 +12,7 @@ bool is_assistant_key(std::string_view key) { return key.starts_with(kKeyPrefix)
 
 const std::vector<std::string>& view_names() {
 	static const std::vector<std::string> names = { "pipelines", "merge_requests", "containers", "run", "board", "background", "inbox",
-		"routines", "team", "flows", "hub", "engines", "mcp_servers", "connectors", "skills", "search", "explorer", "git", "terminal", "settings", "settings:<section>", "shortcuts", "sessions" };
+		"routines", "team", "flows", "hub", "engines", "mcp_servers", "connectors", "skills", "search", "explorer", "files", "git", "terminal", "settings", "settings:<section>", "shortcuts", "sessions" };
 	return names;
 }
 
@@ -34,7 +34,7 @@ std::string system_prompt(const PromptContext& c) {
 		for (const std::string& r : c.roots) p += " " + r;
 		p += ")";
 	}
-	p += std::format("\n- {} folders at the top of the File Explorer; search scope: {}\n", c.top_folders, c.scope.empty() ? std::string("every folder") : c.scope);
+	p += std::format("\n- {} folders at the top of the file tree (View: Files); search scope: {}\n", c.top_folders, c.scope.empty() ? std::string("every folder") : c.scope);
 	if (!c.engine.empty()) p += "- you run on " + c.engine + " (the user's default engine)\n";
 	if (!c.repos.empty()) {
 		p += "- repositories (branch):";

@@ -1216,7 +1216,7 @@ Json EditorBridge::open_view(const Json& params) {
 		{ "containers", { "containers.show", "Containers" } }, { "run", { "run.show", "Run" } }, { "board", { "board.show", "the Bots Board" } },
 		{ "background", { "background.show", "Background" } }, { "inbox", { "inbox.show", "Waiting for You" } }, { "routines", { "routines.show", "Routines" } },
 		{ "team", { "team.show", "Team" } }, { "flows", { "flows.show", "the flow graph" } }, { "hub", { "ai.mcp_servers", "the AI hub (MCP Servers)" } }, { "engines", { "ai.engines", "Engines" } }, { "connectors", { "ai.mcp_servers", "MCP Servers (every engine's)" } }, { "mcp_servers", { "ai.mcp_servers", "MCP Servers (every engine's)" } }, { "skills", { "ai.skills", "Skills (every engine's)" } },
-		{ "search", { "search.show", "Search in Files" } }, { "explorer", { "sidebar.explorer", "the File Explorer" } }, { "git", { "git.studio", "Git Studio" } },
+		{ "search", { "search.show", "Search in Files" } }, { "explorer", { "sidebar.explorer", "Files" } }, { "files", { "files.show", "Files" } }, { "git", { "git.studio", "Git Studio" } },
 		{ "terminal", { "terminal.toggle", "the terminal" } }, { "sessions", { "claude.sessions", "the AI sessions" } },
 		{ "shortcuts", { "settings.shortcuts", "Keyboard Shortcuts" } } };
 	for (const auto& [key, what] : views) {

@@ -260,6 +260,55 @@ void FileTreeView::reveal(const std::vector<std::string>& keys) {
 	refresh_folder_icons();
 }
 
+std::vector<Rid> FileTreeView::shown_items() const {
+	std::vector<Rid> out;
+	if (tree_ == R_INVALID_ID) return out;
+	std::vector<Rid> stack;
+	for (int i = Rtree_view_get_item_count(tree_); i-- > 0;) stack.push_back(Rtree_view_get_item(tree_, i));
+	while (!stack.empty()) {
+		const Rid item = stack.back();
+		stack.pop_back();
+		if (!Rtree_item_is_valid(item) || !Rtree_item_get_user_handle(item)) continue; // a placeholder
+		out.push_back(item);
+		if (!Rtree_item_is_expanded(item)) continue;
+		for (int i = Rtree_item_get_child_count(item); i-- > 0;) stack.push_back(Rtree_item_get_child(item, i));
+	}
+	return out;
+}
+
+bool FileTreeView::step(int delta) {
+	const std::vector<Rid> items = shown_items();
+	if (items.empty()) return false;
+	const Rid current = Rtree_view_get_selected_item(tree_);
+	const auto it = std::find(items.begin(), items.end(), current);
+	int at = 0;
+	if (it != items.end())
+		at = std::clamp(static_cast<int>(it - items.begin()) + delta, 0, static_cast<int>(items.size()) - 1);
+	const Rid next = items[static_cast<size_t>(at)];
+	Rtree_view_clear_selection(tree_);
+	Rtree_view_set_selected_item(tree_, next);
+	Rtree_view_scroll_to_item(tree_, next);
+	return true;
+}
+
+const TreeRow* FileTreeView::first_file() const {
+	for (const Rid item : shown_items()) {
+		const auto* node = static_cast<const Node*>(Rtree_item_get_user_handle(item));
+		if (node && !node->row.is_dir) return &node->row;
+	}
+	return nullptr;
+}
+
+void FileTreeView::each_row(const std::function<void(const TreeRow&, int depth)>& visit) const {
+	for (const Rid item : shown_items()) {
+		const auto* node = static_cast<const Node*>(Rtree_item_get_user_handle(item));
+		if (!node) continue;
+		int depth = 0;
+		for (Rid up = Rtree_item_get_parent(item); up != R_INVALID_ID; up = Rtree_item_get_parent(up)) ++depth;
+		visit(node->row, depth);
+	}
+}
+
 void FileTreeView::on_activated(Rid, Rid item, void* user_data) {
 	auto* self = static_cast<FileTreeView*>(user_data);
 	auto* node = static_cast<Node*>(Rtree_item_get_user_handle(item));

@@ -37,8 +37,12 @@ std::vector<Presence> presence(const session::Activity& activity, const std::vec
 	// the side work first: whom the main one may be waiting on
 	std::vector<Presence> side;
 	std::vector<const Teammate*> helpers;
+	bool waits = false; // some side work the main one waits for (not only bots the user messaged straight)
 	for (const SideTask& t : activity.tasks()) {
 		if (t.state != SideTask::State::Running) continue;
+		// a bot the user sent a message straight to (session/direct_route: its badge starts with "direct · "):
+		// shown working, but the session's own agent does not wait for it
+		if (!t.description.starts_with("direct \xC2\xB7 ")) waits = true;
 		const Teammate& who = owner(t, team, main);
 		Presence p;
 		p.who = &who;
@@ -88,6 +92,7 @@ std::vector<Presence> presence(const session::Activity& activity, const std::vec
 		m.text = activity.tool() == "AskUserQuestion" ? std::format("{} is asking you", main.name) : std::format("{} needs you", main.name);
 		break;
 	case Activity::Phase::Idle:
+		if (!side.empty() && !waits) return side; // only bots messaged straight: the main one is idle
 		if (!side.empty()) {
 			m.state = Presence::State::WaitingOthers;
 			std::vector<const Teammate*> others;

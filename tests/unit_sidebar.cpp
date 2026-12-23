@@ -40,7 +40,43 @@ void test_defaults() {
 	Layout none;
 	CHECK(none.is_default());
 	CHECK(none.arrange(d) == d); // nothing written: the default order
-	for (const std::string& id : d) CHECK(!none.is_hidden(id));
+	// FILE EXPLORER (the Files modal has the tree) and LIVE BOTS are off by default, the others on
+	for (const std::string& id : d) CHECK(none.is_hidden(id) == (id == "files" || id == "live"));
+	CHECK(off_by_default("files") && off_by_default("live") && !off_by_default("team") && !off_by_default("outline"));
+}
+
+void test_off_by_default() {
+	using namespace ed::sidebar;
+	// a layout saved by an older version (no `shown`): the two panels are hidden there too, the
+	// rest of it (order, hidden) kept as it was
+	const Layout old = normalized({ "files", "team", "live", "ai" }, { "outline" });
+	CHECK(old.is_hidden("files") && old.is_hidden("live") && old.is_hidden("outline"));
+	CHECK(!old.is_hidden("team") && !old.is_hidden("ai") && !old.is_hidden("workspaces"));
+	CHECK((old.order == Ids{ "files", "team", "live", "ai" }));
+	// turned on again (Settings › Sidebar): written to `shown`, and it stays on
+	Layout l = old;
+	CHECK(l.set_hidden("files", false));
+	CHECK(!l.is_hidden("files") && l.is_hidden("live"));
+	CHECK((l.shown == Ids{ "files" }));
+	CHECK(!l.set_hidden("files", false)); // no change
+	const Layout reread = normalized(l.order, l.hidden, l.shown);
+	CHECK(!reread.is_hidden("files") && reread.is_hidden("live"));
+	CHECK(!reread.is_default());
+	// off again: out of `shown`, nothing added to `hidden`
+	CHECK(l.set_hidden("files", true));
+	CHECK(l.is_hidden("files") && l.shown.empty() && (l.hidden == Ids{ "outline" }));
+	// an older `hidden` entry for it goes with turning it on (hidden wins otherwise)
+	Layout h = normalized({}, { "live" }, {});
+	CHECK(h.is_hidden("live"));
+	CHECK(h.set_hidden("live", false));
+	CHECK(!h.is_hidden("live") && h.hidden.empty() && (h.shown == Ids{ "live" }));
+	// `shown` only turns on the panels that are off by default; blanks, repeats, old ids cleaned
+	const Layout s = normalized({}, {}, { "team", " live", "live", "panel.claude", "", "outline" });
+	CHECK((s.shown == Ids{ "live" }));
+	CHECK(normalized({}, {}, { "team" }).is_default());
+	// reset (the default layout): both off again
+	Layout reset;
+	CHECK(reset.is_hidden("files") && reset.is_hidden("live"));
 }
 
 void test_parse() {
@@ -49,7 +85,8 @@ void test_parse() {
 	const Layout l = normalized({ " files", "", "panel.claude", "files", "team" }, { "outline", "outline", "claude", " " });
 	CHECK((l.order == Ids{ "files", "live", "team" }));
 	CHECK((l.hidden == Ids{ "outline", "live" }));
-	CHECK(l.is_hidden("live") && l.is_hidden("outline") && !l.is_hidden("files"));
+	CHECK(l.is_hidden("live") && l.is_hidden("outline") && !l.is_hidden("team"));
+	CHECK(l.is_hidden("files")); // off by default (no `shown`)
 	CHECK(!l.is_default());
 	CHECK(normalized({}, {}).is_default());
 	// PLACES, a panel of older versions (now SESSION PLACES in FILE EXPLORER): dropped from both lists
@@ -112,6 +149,7 @@ void test_config_round_trip(const std::filesystem::path& dir) {
 	std::string text = "# mine\n[editor]\ntab_size = 2\n";
 	text = ed::toml_edit::set(text, "sidebar", "order", ed::toml_edit::string_array({ "files", "team", "panel.x" }));
 	text = ed::toml_edit::set(text, "sidebar", "hidden", ed::toml_edit::string_array({ "outline" }));
+	text = ed::toml_edit::set(text, "sidebar", "shown", ed::toml_edit::string_array({ "files" }));
 	CHECK(text.find("# mine") != std::string::npos);
 	const std::filesystem::path file = dir / "editor.toml";
 	{
@@ -122,18 +160,21 @@ void test_config_round_trip(const std::filesystem::path& dir) {
 	c.load_file(file);
 	CHECK((c.sidebar_order == Ids{ "files", "team", "panel.x" }));
 	CHECK((c.sidebar_hidden == Ids{ "outline" }));
+	CHECK((c.sidebar_shown == Ids{ "files" }));
+	CHECK(!ed::sidebar::normalized(c.sidebar_order, c.sidebar_hidden, c.sidebar_shown).is_hidden("files"));
 	CHECK(c.tab_size == 2);
 	// reset: both lists empty again
 	text = ed::toml_edit::set(text, "sidebar", "order", ed::toml_edit::string_array({}));
 	text = ed::toml_edit::set(text, "sidebar", "hidden", ed::toml_edit::string_array({}));
+	text = ed::toml_edit::set(text, "sidebar", "shown", ed::toml_edit::string_array({}));
 	{
 		std::ofstream out(file, std::ios::binary);
 		out << text;
 	}
 	ed::Config fresh;
 	fresh.load_file(file);
-	CHECK(fresh.sidebar_order.empty() && fresh.sidebar_hidden.empty());
-	CHECK(ed::sidebar::normalized(fresh.sidebar_order, fresh.sidebar_hidden).is_default());
+	CHECK(fresh.sidebar_order.empty() && fresh.sidebar_hidden.empty() && fresh.sidebar_shown.empty());
+	CHECK(ed::sidebar::normalized(fresh.sidebar_order, fresh.sidebar_hidden, fresh.sidebar_shown).is_default());
 }
 
 void test_live_agents() {
@@ -180,6 +221,7 @@ int main() {
 	test_parse();
 	test_order();
 	test_hidden();
+	test_off_by_default();
 	test_config_round_trip(dir);
 	test_live_agents();
 	std::filesystem::remove_all(dir, error);

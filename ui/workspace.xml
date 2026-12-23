@@ -4,8 +4,9 @@
 
   Regions, by Name (src/ modules fill them):
     header        breadcrumb, quick switcher, status badges           main.c
-    sidebar.box   the sidebar's panels (TEAM, PLACES, FILE EXPLORER, AI SESSIONS, LIVE BOTS, OUTLINE),
-                  toggled with Mod+B                                   explorer.cpp
+    sidebar.box   the sidebar's panels (TEAM, WORKSPACES, AI SESSIONS, OUTLINE; FILE EXPLORER and
+                  LIVE BOTS when turned on), toggled with Mod+B         explorer.cpp
+    (the file tree: the Files modal, View: Files…, Mod+Shift+E; its widgets are files.body below)
     (Search, Git Studio, Debugger and AI sessions are modals over the
      editor: core/modal_panel.cpp, ui/panels/search.xml...)
     toolbar       file chips, command palette, keymap mode, splits    main.c
@@ -29,7 +30,7 @@
 			<HBox Slot.Fill="1" Slot.VAlign="Center">
 				<!-- cut at its bounds: a long folder / session name never runs under the quick switcher -->
 				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0" Clip="true">
-					<Button Name="header.explorer" Style="Flat" Class="active" OnClicked="view.sidebar" Tooltip="Show / hide the explorer (Mod+B)" Slot.VAlign="Center"><Image Source="icons/sidebar_left.svg" TintText="true" Width="16" Height="16"/></Button>
+					<Button Name="header.explorer" Style="Flat" Class="active" OnClicked="view.sidebar" Tooltip="Show / hide the sidebar (Mod+B)" Slot.VAlign="Center"><Image Source="icons/sidebar_left.svg" TintText="true" Width="16" Height="16"/></Button>
 					<!-- where the workspace runs (src/remote/remote_ui.cpp): Local, SSH: host, WSL: distro; its state as a dot -->
 					<Button Name="header.target" Style="Flat" OnClicked="remote.menu" Tooltip="Where the workspace runs: this computer, a host over SSH, WSL" Slot.VAlign="Center">
 						<HBox Spacing="5">
@@ -114,6 +115,9 @@
 										<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Name="sec.files.count" Class="muted" FontSize="10"/></Border>
 										<Checkbox Name="sec.files.search" Slot.VAlign="Center" Tooltip="Include in search (⌘P, global search, references)"/>
 									</HBox>
+									<!-- the tree and all around it: here when the FILE EXPLORER panel is on (Settings › Sidebar), moved
+									     into the Files modal while that is open (View: Files…, src/workspace/explorer.cpp show_files) -->
+									<VBox Name="files.body" Slot.Fill="1">
 									<!-- the project: its folder, its branch, new file / folder, refresh, collapse all; the filter -->
 									<HBox Slot.Padding="12,0,8,4" Spacing="2">
 										<Image Source="icons/files.svg" TintText="true" Width="14" Height="14" Slot.VAlign="Center"/>
@@ -144,6 +148,9 @@
 										<ScrollBox Name="places.scroll"><VBox Name="places.list" Spacing="1" Slot.Padding="0,0,4,2"/></ScrollBox>
 									</VBox>
 									<TreeView Name="explorer" Slot.Fill="1"/>
+									<!-- the Files modal only: its keys -->
+									<Label Name="files.hint" Class="dim" FontSize="11" Visibility="Collapsed" Slot.HAlign="Right" Slot.Padding="12,4,14,0"/>
+									</VBox>
 								</VBox>
 								<VBox Name="sec.ai" Clip="true" Slot.Fill="1">
 									<HBox Name="sec.ai.bar" Spacing="4" Slot.Padding="6,6,10,2">

@@ -309,7 +309,7 @@ Json Server::tools() {
 			return Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", description } });
 		};
 		list.push(tool("search_scope_set", "Set the search scope",
-			"Narrow or widen what the editor searches (the File Explorer's folder checkboxes): folders out of scope are not indexed nor "
+			"Narrow or widen what the editor searches (the folder checkboxes of the file tree, View: Files): folders out of scope are not indexed nor "
 			"searched, and stay in the tree dimmed. Each entry is a folder path (relative to the workspace, or absolute), a glob "
 			"(\"*-worker\") or a word that matches every folder whose name holds it, accents and case ignored (\"apuracao\" matches "
 			"\"apuracao-api\" and \"Apuração\"). Applied in order: reset, only, exclude, include. The user can undo it.",
@@ -343,7 +343,7 @@ Json Server::tools() {
 	}
 	list.push(tool("open_view", "Open a view",
 		"Open one of the editor's views: pipelines, merge_requests, containers, run, board, background, inbox, routines, team, flows, hub, "
-		"engines, connectors, skills, search, explorer, git, terminal, sessions, shortcuts, settings, or settings:<section> (editor, appearance, "
+		"engines, connectors, skills, search, explorer (the Files modal), files, git, terminal, sessions, shortcuts, settings, or settings:<section> (editor, appearance, "
 		"keymap, shortcuts, files, git, ai, sessions, panels, remote, privacy, account).",
 		schema({ { "name", prop("string", "The view (\"pipelines\", \"settings:ai\")") } }, { "name" }), true));
 	list.push(tool("open_workspace", "Open a workspace",

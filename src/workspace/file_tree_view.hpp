@@ -82,6 +82,13 @@ public:
 	// the selection; empty: none
 	void set_active(std::vector<std::string> keys);
 	size_t top_level_count() const { return top_level_; }
+	// the selection moved `delta` rows among the rows shown (open folders' children), the first row
+	// when none is selected; true when a row is selected afterwards (the Files modal's arrow keys)
+	bool step(int delta);
+	// the first file row shown, top to bottom (Enter in a filter with nothing selected); null: none
+	const TreeRow* first_file() const;
+	// every row shown (filter results, open folders' children), top to bottom, with its depth (tests)
+	void each_row(const std::function<void(const TreeRow&, int depth)>& visit) const;
 
 	std::function<void(const TreeRow&)> on_open;                       // a file activated
 	std::function<void()> on_select;                                    // the selection changed
@@ -101,6 +108,7 @@ private:
 	void populate(Node* node);
 	void check_expanded();
 	void apply_look(Node& node);
+	std::vector<Rid> shown_items() const; // the rows on screen when scrolled to (open folders' children)
 	void refresh_folder_icons();
 	std::vector<std::string> active_; // folders, then the file
 

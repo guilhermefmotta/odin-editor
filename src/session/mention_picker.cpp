@@ -6,6 +6,8 @@
 #include "editor/document_manager.hpp"
 #include "core/fuzzy.hpp"
 #include "session/attachments.hpp"
+#include "session/direct_route.hpp"
+#include "team/team.hpp"
 #include "workspace/file_kind_ui.hpp"
 #include "workspace/file_look.hpp"
 #include "workspace/workspace.hpp"
@@ -163,6 +165,34 @@ void MentionPicker::fill(const std::string& query) {
 		std::string rel = files::relative_to(doc->path(), cwd_.empty() ? root : cwd_);
 		if (!rel.empty() && rel.front() != '/' && !rel.starts_with("..")) open.push_back(std::move(rel));
 	}
+	// the bots, when the "@" starts the message (what routes it straight to them): first
+	std::vector<Row> bot_rows;
+	shown_bots_.clear();
+	if (bots) {
+		std::vector<Bot> all = bots();
+		std::vector<session::BotRef> refs;
+		std::vector<session::BotOption> options;
+		for (const Bot& b : all) {
+			refs.push_back({ b.id, b.name });
+			options.push_back({ b.id, b.name, b.role });
+		}
+		// where the "@" is in the whole message (a later line's request too)
+		std::string upto;
+		for (int l = 0; l < token_.line; ++l) {
+			const char* t = Rtext_editor_get_line(composer_, l);
+			upto += std::string(t ? t : "") + "\n";
+		}
+		const char* line = Rtext_editor_get_line(composer_, token_.line);
+		upto += std::string(line ? line : "").substr(0, static_cast<size_t>(token_.from));
+		const int at = static_cast<int>(upto.size());
+		upto += "@";
+		if (session::leading_position(upto, at, refs)) {
+			for (size_t i : session::rank_bots(query, options)) {
+				bot_rows.push_back({ RowKind::Bot, all[i].id });
+				shown_bots_.push_back(all[i]);
+			}
+		}
+	}
 	// the message's attachments and the recent ones: few, scored here
 	std::vector<Row> head, tail;
 	if (attached) {
@@ -174,14 +204,18 @@ void MentionPicker::fill(const std::string& query) {
 		std::vector<std::string> ranked = rank(query, std::move(list), {});
 		for (size_t i = 0; i < ranked.size() && tail.size() < kMaxRecent; ++i) tail.push_back({ RowKind::Recent, ranked[i] });
 	}
-	auto show = [this, head = std::move(head), tail = std::move(tail)](std::vector<std::string> ranked) {
+	auto show = [this, bot_rows = std::move(bot_rows), head = std::move(head), tail = std::move(tail)](std::vector<std::string> ranked) {
 		std::vector<Row> rows;
+		if (!bot_rows.empty()) {
+			rows.push_back({ RowKind::Header, "Bots \xC2\xB7 straight to them, not through this session" });
+			rows.insert(rows.end(), bot_rows.begin(), bot_rows.end());
+		}
 		if (!head.empty()) {
 			rows.push_back({ RowKind::Header, "Attached" });
 			rows.insert(rows.end(), head.begin(), head.end());
 		}
 		if (!ranked.empty()) {
-			if (!head.empty() || !tail.empty()) rows.push_back({ RowKind::Header, "Files" });
+			if (!head.empty() || !tail.empty() || !bot_rows.empty()) rows.push_back({ RowKind::Header, "Files" });
 			for (std::string& p : ranked) rows.push_back({ RowKind::Path, std::move(p) });
 		}
 		if (!tail.empty()) {
@@ -225,6 +259,16 @@ void MentionPicker::show_rows(std::vector<Row> rows) {
 		switch (row.kind) {
 		case RowKind::Header: label = row.text; break;
 		case RowKind::Attached: label = "@" + row.text; break;
+		case RowKind::Bot: {
+			label = "@" + row.text;
+			for (const Bot& b : shown_bots_) {
+				if (b.id != row.text) continue;
+				if (!b.name.empty() && b.name != b.id) label += "  " + b.name;
+				hint = b.role.empty() ? std::string() : b.role;
+				hint += std::string(hint.empty() ? "" : " \xC2\xB7 ") + (b.continues ? "@" + b.id + "! starts fresh" : "new session");
+			}
+			break;
+		}
 		case RowKind::Browse:
 			label = row.text;
 			hint = "any file on this computer";
@@ -262,6 +306,14 @@ void MentionPicker::show_rows(std::vector<Row> rows) {
 				Rtree_item_set_icon_tint(item, ar, ag, ab, 1.0f);
 			}
 			Rtree_item_set_text_color(item, ar, ag, ab, 1.0f);
+			continue;
+		}
+		if (row.kind == RowKind::Bot) {
+			for (const Bot& b : shown_bots_) {
+				if (b.id != row.text) continue;
+				if (const Rid face = app_.team().texture(b.mascot, b.color); face != R_INVALID_ID) Rtree_item_set_icon(item, face, 0, 0, 1, 1);
+				if (b.continues) Rtree_item_set_badge(item, "continues", ar, ag, ab, 1.0f);
+			}
 			continue;
 		}
 		const bool folder = !row.text.empty() && row.text.back() == '/';
@@ -397,6 +449,7 @@ void MentionPicker::accept(int index) {
 		return name.empty() ? std::string() : "@" + name + " ";
 	};
 	switch (row.kind) {
+	case RowKind::Bot: write_token("@" + row.text + " ", false); return;
 	case RowKind::Attached: write_token("@" + row.text + " ", false); return;
 	case RowKind::Recent: {
 		if (std::string t = attach_token(fs::path(row.text)); !t.empty()) write_token(t, false);
@@ -433,7 +486,7 @@ void MentionPicker::accept(int index) {
 std::string MentionPicker::dump() const {
 	std::string out;
 	for (const Row& r : rows_) {
-		const char k = r.kind == RowKind::Header ? 'H' : r.kind == RowKind::Attached ? 'A' : r.kind == RowKind::Path ? 'P' : r.kind == RowKind::Recent ? 'R' : 'B';
+		const char k = r.kind == RowKind::Header ? 'H' : r.kind == RowKind::Bot ? 'T' : r.kind == RowKind::Attached ? 'A' : r.kind == RowKind::Path ? 'P' : r.kind == RowKind::Recent ? 'R' : 'B';
 		out += std::string(1, k) + " " + r.text + "\n";
 	}
 	return out;

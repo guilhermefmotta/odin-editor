@@ -41,6 +41,9 @@ struct Teammate {
 	// who it is on an engine other than Claude Code (team/persona.hpp): "" auto (the engine's own agent of
 	// its name, else its definition carried), "carry", "native:<the engine's agent>" (frontmatter `persona:`)
 	std::string persona;
+	// "@id ..." sent straight to it from a chat (session/direct_route) asks first (frontmatter `ask-direct: true`;
+	// default off: a direct message goes straight)
+	bool ask_direct = false;
 	std::string mascot = "maestro"; // ui/icons/mascots/<mascot>.svg
 	std::string color = "#a78bfa";  // its body color (any "#rrggbb")
 	Tone tone = Tone::Animated;

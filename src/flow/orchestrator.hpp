@@ -116,6 +116,8 @@ struct DelegateArgs {
 	std::string rules, rules_source; // the project's rules (a non-Claude engine)
 	std::string report;        // the report asked for: "full", "light", "" auto (flow_model's light_report)
 	bool worktree = false;     // a worktree / folder of its own was given
+	std::string resume;        // the session of an earlier delegation to continue (it remembers), "" a new one
+	bool direct = false;       // the user sent it straight to the bot from the caller's chat (session/direct_route)
 };
 
 struct Delegation {

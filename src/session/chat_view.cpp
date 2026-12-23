@@ -1050,7 +1050,17 @@ void ChatView::layout_block(size_t index, float width) {
 	switch (b.kind) {
 	case Block::Kind::User: {
 		const float max_w = std::min(inner * 0.75f, 720.0f);
-		header("You", Style::Strong, true);
+		// a message sent straight to bots (session/direct_route): who it went to, past the session's model
+		if (b.agent.empty()) header("You", Style::Strong, true);
+		else {
+			std::string to;
+			for (size_t at = 0; at <= b.agent.size();) {
+				const size_t comma = std::min(b.agent.find(',', at), b.agent.size());
+				if (comma > at) to += (to.empty() ? "@" : ", @") + b.agent.substr(at, comma - at);
+				at = comma + 1;
+			}
+			header("You \xE2\x86\x92 " + to + " \xC2\xB7 direct", Style::Strong, true);
+		}
 		// the pictures and the files attached (session/attachments), one row above the bubble
 		const bool any_file = std::any_of(b.files.begin(), b.files.end(), [](const AttachedFile& f) { return f.image == 0; });
 		l.thumbs_h = b.images.empty() && !any_file ? 0.0f : kThumbH + 8.0f;
@@ -2281,7 +2291,9 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				const Rgba line_color = r.state == LiveRow::State::WaitingYou ? kAmber : r.state == LiveRow::State::Failed ? kRed
 					: r.state == LiveRow::State::Done ? kGreen : fade(text, 0.92f);
 				const std::string head = r.name + "  ";
-				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f;
+				// a one-task bubble's ✕ (or "stopping…") at the right of its line: room for it
+				const float line_stop_w = !r.line_stoppable ? 0.0f : r.line_stopping ? advance(ui_font_, fs, "stopping\xE2\x80\xA6") + 8.0f : 26.0f;
+				float w = advance(ui_font_, fs, head) + advance(ui_font_, font_size_, r.line) + 2.0f * kLivePad + 4.0f + line_stop_w;
 				for (const LiveRow::Step& st : r.plan) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + st.text) + 2.0f * kLivePad + 8.0f);
 				for (const LiveRow::Sub& sb : r.subs) w = std::max(w, advance(ui_font_, fs, "\xE2\x97\x8B  " + sb.text) + 2.0f * kLivePad + 24.0f);
 				// the notice's buttons: its own, else a stall's Resume / Stop
@@ -2309,7 +2321,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				draw(ui_font_, fs, x + kLivePad + 2.0f, ty + 1.0f, head, c);
 				{
 					// the line fitted to the bubble: long paths and commands never run past it
-					const float room = w - 2.0f * kLivePad - 4.0f - advance(ui_font_, fs, head);
+					const float room = w - 2.0f * kLivePad - 4.0f - advance(ui_font_, fs, head) - line_stop_w;
 					const Measure measure = [&](std::string_view piece) { return advance(ui_font_, font_size_, piece); };
 					draw(ui_font_, font_size_, x + kLivePad + 2.0f + advance(ui_font_, fs, head), ty - 1.0f, ellipsize_end(r.line, room, measure), line_color);
 				}
@@ -2715,6 +2727,10 @@ bool ChatView::handle(const REvent& event) {
 							if (on_open_image && k < b.images.size()) on_open_image(b.images[k]);
 						} else if (link.url.starts_with("odin-attachment:")) { // an "@name" of a file attached to it
 							if (on_open_location) on_open_location(fs::path(link.url.substr(16)), 0, 0, 0, false);
+						} else if (link.url.starts_with("odin-bot:")) { // an "@bot" a message went to: its session
+							if (on_open_bot) on_open_bot(link.url.substr(9));
+						} else if (link.url.starts_with("odin-review:")) { // "Send to Review" of a direct run's report
+							if (on_send_review) on_send_review(link.url.substr(12));
 						}
 						else if (link.url.starts_with("odin-diff:")) {
 							if (on_open_diff) on_open_diff(link.url.substr(10));
@@ -3200,6 +3216,23 @@ void ChatView::find_links(size_t index) {
 				const auto it = std::find(names.begin(), names.end(), name);
 				if (it != names.end())
 					l.links.push_back({ line_start + static_cast<size_t>(from), line_start + static_cast<size_t>(to), {}, 0, 0, 0, targets[static_cast<size_t>(it - names.begin())] });
+			}
+			line_start = line_end + 1;
+		}
+	}
+	// a message sent straight to bots: its leading "@bot" mentions link to the bot's session
+	if (b.kind == Block::Kind::User && !b.agent.empty()) {
+		std::vector<std::string> ids;
+		for (size_t at = 0; at <= b.agent.size();) {
+			const size_t comma = std::min(b.agent.find(',', at), b.agent.size());
+			if (comma > at) ids.push_back(b.agent.substr(at, comma - at));
+			at = comma + 1;
+		}
+		for (size_t line_start = 0; line_start <= source.size();) {
+			const size_t line_end = std::min(source.find('\n', line_start), source.size());
+			for (const auto& [from, to] : token_ranges(std::string_view(source).substr(line_start, line_end - line_start), ids)) {
+				const size_t f = line_start + static_cast<size_t>(from), t = line_start + static_cast<size_t>(to);
+				l.links.push_back({ f, t, {}, 0, 0, 0, "odin-bot:" + source.substr(f + 1, t - f - 1) });
 			}
 			line_start = line_end + 1;
 		}

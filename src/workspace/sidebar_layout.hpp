@@ -3,9 +3,13 @@
 //   [sidebar]
 //   order = ["team", "files", "workspaces", "ai", "live", "outline"]
 //   hidden = ["outline"]
+//   shown = ["files"]
 // A hidden panel leaves the layout and does no work (no refresh, no watch). Ids the editor
 // does not know (an external panel not configured any more, one of a newer version) are
 // kept as they are written; a panel missing from `order` takes its default place.
+// FILE EXPLORER and LIVE BOTS are off by default (the file tree is the Files modal, View: Files…):
+// they show only when `shown` names them. Layouts written before had no `shown`, so they hide
+// there too without a migration step; turning one on in Settings › Sidebar writes `shown`.
 //
 // Pure code (no Raven): unit-tested.
 #pragma once
@@ -16,17 +20,20 @@
 
 namespace ed::sidebar {
 
-inline constexpr const char* kFiles = "files";     // FILE EXPLORER (the project's folders, its filter)
+inline constexpr const char* kFiles = "files";     // FILE EXPLORER (the project's folders, its filter); off by default
 inline constexpr const char* kTeam = "team";       // TEAM & AGENTS
 inline constexpr const char* kPlaces = "places";   // (retired: SESSION PLACES is part of FILE EXPLORER; dropped from old lists)
 inline constexpr const char* kWorkspaces = "workspaces"; // WORKSPACES (this window's workspaces, one shown)
 inline constexpr const char* kAi = "ai";           // AI SESSIONS
-inline constexpr const char* kLive = "live";       // LIVE AGENTS (was "Claude", section "panel.claude")
+inline constexpr const char* kLive = "live";       // LIVE BOTS (was "Claude", section "panel.claude"); off by default
 inline constexpr const char* kOutline = "outline"; // OUTLINE / SYMBOLS
 
 struct PanelInfo {
 	std::string id, title, description;
 };
+
+// a panel the sidebar leaves out unless the user turns it on (Layout::shown): FILE EXPLORER, LIVE BOTS
+bool off_by_default(std::string_view id);
 
 // the built-in panels, in their default order (external panels go before OUTLINE / SYMBOLS)
 const std::vector<PanelInfo>& builtin_panels();
@@ -39,6 +46,7 @@ std::vector<std::string> default_order(const std::vector<std::string>& externals
 struct Layout {
 	std::vector<std::string> order;  // as written (unknown ids kept); empty: the default order
 	std::vector<std::string> hidden; // ids hidden
+	std::vector<std::string> shown;  // panels off by default (off_by_default) the user turned on
 
 	bool is_hidden(std::string_view id) const;
 	// true when it changed
@@ -49,11 +57,11 @@ struct Layout {
 	// `id` moved to position `to` of arrange(present) (clamped); the order is written out in full
 	// from then on, the unknown ids it held kept at the end. True when it changed.
 	bool move(const std::vector<std::string>& present, std::string_view id, size_t to);
-	bool is_default() const { return order.empty() && hidden.empty(); }
+	bool is_default() const { return order.empty() && hidden.empty() && shown.empty(); }
 	bool operator==(const Layout&) const = default;
 };
 
 // from the editor.toml lists: blanks and repeats dropped, older ids renamed ("panel.claude" -> "live")
-Layout normalized(std::vector<std::string> order, std::vector<std::string> hidden);
+Layout normalized(std::vector<std::string> order, std::vector<std::string> hidden, std::vector<std::string> shown = {});
 
 } // namespace ed::sidebar

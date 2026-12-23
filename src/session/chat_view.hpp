@@ -101,6 +101,10 @@ public:
 	std::function<void(size_t block)> on_open_skill;
 	// a picture of a user message clicked: shown whole
 	std::function<void(const BlockImageRef& image)> on_open_image;
+	// an "@bot" of a message sent straight to bots clicked (session/direct_route): the bot's id
+	std::function<void(const std::string& bot)> on_open_bot;
+	// "Send to Review" of a direct run's report clicked: its delegation id
+	std::function<void(const std::string& id)> on_send_review;
 	// a file named in the text was clicked (absolute path, 1-based line / column, 0 = none;
 	// end_line: the last line of a range ":32-36", 0 = none; other_pane: Mod+click)
 	std::function<void(const std::filesystem::path& path, int line, int column, int end_line, bool other_pane)> on_open_location;

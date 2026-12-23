@@ -12,6 +12,7 @@
 #include "core/raven.hpp"
 #include "flow/flow_view.hpp"
 #include "flow/orchestrator.hpp"
+#include "session/direct_route.hpp"
 
 #include <Raven.h>
 
@@ -39,6 +40,33 @@ public:
 
 	// the MCP tools (src/app/editor_bridge): true when `method` is one of them (answered through reply)
 	bool dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply);
+
+	// ---- a message sent straight to bots from a chat ("@frontend fix x": session/direct_route) ----
+	// Each bot runs the task as a delegation of that chat's session, routed by the editor (never through
+	// the session's model, no workflow stage): its live card and its report in that chat, its prompts
+	// there, the bot's own engine / model / persona, in the session's folder and workspace. The bot's
+	// earlier session of this chat is continued (resumed) unless the target is fresh ("@frontend!") or it is
+	// still at work. The session's model is told of it before its next message (AgentSession's notes).
+	struct DirectSend {
+		std::string session;                     // the chat it was typed in
+		struct Item {
+			session::DirectTarget target;
+			std::string task;    // its part of the message (its context blocks too)
+			std::string context; // a message to several: the whole message, the others' parts (coordination_context)
+		};
+		std::vector<Item> items;                 // one per bot, all started at once
+		std::vector<std::string> files;          // what it attached, as files the bots read (absolute)
+	};
+	// the delegations started (one per bot that could start; why the others could not in `errors`)
+	std::vector<std::string> direct(const DirectSend& send, std::vector<std::string>& errors);
+	// the bot's session of a chat's direct messages ("" none)
+	std::string direct_session(const std::string& session, const std::string& bot) const;
+	// a delegation's card in a chat (task id "dlg-<id>"): stopped / its session opened; false when not one
+	bool stop_card(const std::string& task_id);
+	// "Send to Review" of a finished direct run's report: its changes and report to the workflow's reviewer
+	// (a stage named review / revisão / QA), else to the chat's own agent (Maestro) as a message; only when clicked
+	bool send_to_review(const std::string& id);
+	bool open_card(const std::string& task_id);
 
 	// the Flow tab of the Agents Board: built into `parent` once
 	void build_view(Rid parent);
@@ -104,6 +132,14 @@ private:
 
 	std::unique_ptr<AppHost> host_;
 	std::unique_ptr<flow::Orchestrator> orch_;
+	// the direct messages at work (by delegation id) and each chat's bot sessions ("<chat>\n<bot>" -> its key)
+	struct DirectRun {
+		std::string caller, bot, task;
+		bool review = false; // a "Send to Review" run: its own report offers no review
+	};
+	std::map<std::string, DirectRun> direct_runs_;
+	std::map<std::string, std::string> direct_sessions_;
+	void direct_done(const std::string& id, const flow::Delegation& d);
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	// the Flow tab
 	Rid root_ = R_INVALID_ID, summary_label_ = R_INVALID_ID, session_btn_ = R_INVALID_ID;

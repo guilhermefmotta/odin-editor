@@ -441,6 +441,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("assistant:")) assistant_->ask(std::string(command.substr(10))); // a message to the Odin Assistant (tests)
 			else if (command.starts_with("ascard:")) assistant_->test(std::string(command.substr(7))); // the assistant's newest card: apply, cancel, undo, dump
 			else if (command == "explorer:dump") explorer_->test_dump(); // the FILE EXPLORER's top rows
+			else if (command.starts_with("files:")) explorer_->files_test(std::string(command.substr(6))); // the Files modal: show, hide, dump, filter:<t>, select:<n>, open:<n>, reveal:<path>
 			else if (command.starts_with("treeselect:")) { // treeselect:a|b, FILE EXPLORER rows selected (several: what Mod+click does)
 				std::vector<std::string> keys;
 				std::string_view rest = command.substr(11);

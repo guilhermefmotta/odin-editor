@@ -52,7 +52,8 @@ The command palette (`Mod+Shift+P`) lists every command with its keys.
 | `Ctrl+Space` | Completion |
 | `Mod+\`, `Mod+Shift+W`, `Mod+O` | Split, close split, next pane |
 | `Mod+PgUp` / `PgDn`, `Ctrl+Tab` | Previous / next tab, recent tab |
-| `Mod+B`, `Mod+;`, `Mod+Alt+O`, `Mod+J` | Toggle sidebar, explorer, outline, bottom panel |
+| `Mod+B`, `Mod+Alt+O`, `Mod+J` | Toggle sidebar, outline, bottom panel |
+| `Mod+Shift+E` (also `Mod+;`) | Files: the file tree in a modal (type to filter, Enter opens, `Mod+Enter` opens and keeps it, Esc) |
 | `` Ctrl+` ``, `` Ctrl+Shift+` `` | Toggle terminal, new terminal |
 | `F5`, `F9`, `F10`, `F11`, `Shift+F5` | Debug: start / continue, breakpoint, step over, step in, stop |
 | `Mod+=`, `Mod+-`, `Mod+0` | Zoom |
@@ -191,7 +192,7 @@ id = "tickets"
 title = "Tickets"
 source = "/path/to/tickets-state.json"
 action = ["node", "/path/to/tickets-action.js"]   # + <action.id> <item.id>
-shortcut = "Mod+Shift+E"   # optional: toggles the section
+shortcut = "Mod+Alt+T"     # optional: toggles the section
 ```
 
 The file (format version 1; only `version`, `items[].id`, `items[].label` and `items[].state`

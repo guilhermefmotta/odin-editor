@@ -1183,3 +1183,11 @@ foreach(target editor_fuzzy_tests bench_fuzzy)
 	endif()
 endforeach()
 add_test(NAME unit_fuzzy COMMAND editor_fuzzy_tests)
+# A message sent straight to a bot from a chat ("@frontend fix x", src/session/direct_route): the routing
+# rule, the composer's pills, where the @ list offers bots and their ranking, the note the session's model gets
+add_executable(editor_direct_route_tests unit_direct_route.cpp ${PROJECT_SOURCE_DIR}/src/session/direct_route.cpp ${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp)
+target_include_directories(editor_direct_route_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(MSVC)
+	target_compile_options(editor_direct_route_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_direct_route COMMAND editor_direct_route_tests)

@@ -621,13 +621,12 @@ void DiffView::open_context_menu(Tab& tab, int row, float x, float y) {
 	}
 	if (has_file) {
 		Rmenu_add_separator(m);
-		add(m, "Reveal in Explorer", "", [this, file] {
+		add(m, "Reveal in Files", "", [this, file] {
 			if (app_.workspace().roots().root_of(file) < 0) {
 				app_.status("{} is outside the workspace.", files::generic(file));
 				return;
 			}
-			app_.layout().show_explorer(true);
-			app_.explorer().reveal(app_.workspace().relative(file));
+			app_.explorer().reveal_file(app_.workspace().relative(file)); // the Files modal (or the FILE EXPLORER panel)
 		});
 	}
 	Rmenu_open(m, app_.window(), x, y);

@@ -11,6 +11,7 @@
 #include "session/ai_changes.hpp"
 #include "session/changes_tree.hpp"
 #include "session/chat_view.hpp"
+#include "session/direct_route.hpp"
 #include "session/session_model.hpp"
 #include "session/image_preview.hpp"
 #include "session/question_dialog.hpp"
@@ -357,6 +358,14 @@ private:
 	void composer_cleared(); // the message went: the @ list closed, no pills left
 	void add_file_chips();    // the files' chips (show_attachments, after the images')
 	bool test_attach(const std::string& what); // EDITOR_RUN sess:attach:..., mention:, pick:, attachments
+	// ---- a message sent straight to bots ("@frontend fix x", agent_view_direct.cpp, session/direct_route) ----
+	// the bots "@" can address: the team's enabled ones but the orchestrator
+	std::vector<BotRef> direct_bots() const;
+	// a message starting with bot mentions: run by the editor (flow/flow_center's direct), shown here as
+	// sent to them, never this session's model's turn; false when it is not one (it goes as usual)
+	bool send_direct(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& attached);
+	void wire_direct();                       // the @ list's bots, the chat's "@bot" links
+	void open_bot(const std::string& bot);    // an "@bot" of a sent message: its session of this chat
 	std::vector<Rid> attachment_buttons_; // their × buttons, in the same order
 	std::vector<BlockImageRef> attachment_refs_; // their pictures (thumbnails), in the same order
 	std::vector<Rid> attachment_thumbs_;         // the thumbnail buttons, in the same order

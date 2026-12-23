@@ -13,6 +13,7 @@
 #include "core/profile.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
+#include "core/modal_panel.hpp"
 #include "core/process.hpp"
 #include "core/toml_edit.hpp"
 #include "core/ui_kit.hpp"
@@ -246,14 +247,13 @@ void Explorer::init() {
 	root_label_ = app_.widget("explorer.root");
 	branch_label_ = app_.widget("explorer.branch");
 	Rtext_input_set_changed_callback(filter_, &Explorer::on_filter_changed, this);
+	Rwidget_set_event_callback(filter_, &Explorer::on_filter_key, this); // arrows and Enter: the tree
 
 	files_source_ = std::make_unique<WorkspaceSource>(app_, *this);
 	files_ = std::make_unique<FileTreeView>(app_, app_.widget("explorer"), *files_source_);
 	places_list_ = app_.widget("places.list");
 	sessions_list_ = app_.widget("ai.list");
-	files_->on_open = [this](const TreeRow& row) {
-		if (!row.path.empty()) app_.docs().open(row.path);
-	};
+	files_->on_open = [this](const TreeRow& row) { open_from_tree(row, false); };
 	files_->on_select = [this] { last_focus_ = files_.get(); };
 	// the search scope: several folders selected (Mod+click, Shift+click), each one's checkbox, Space
 	files_->set_multi_select(true);
@@ -261,6 +261,19 @@ void Explorer::init() {
 		if (row.is_dir && row.kind >= 0) scope_op(ScopeOp::Toggle, { row.key });
 	};
 	files_->on_key = [this](const REvent& event) {
+		// the Files modal: Mod+Enter opens the file and keeps the modal (Enter opens it and closes it)
+		if (files_modal_open_ && (event.key == R_KEY_ENTER || event.key == R_KEY_KP_ENTER) && (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER))) {
+			if (const TreeRow* r = files_->selected(); r && !r->is_dir) {
+				const TreeRow row = *r;
+				open_from_tree(row, true);
+				return true;
+			}
+			return false;
+		}
+		if (files_modal_open_ && event.key == R_KEY_ESCAPE) {
+			close_files();
+			return true;
+		}
 		if (event.key != R_KEY_SPACE || event.modifiers != 0) return false;
 		std::vector<std::string> folders = selected_folders();
 		if (folders.empty()) return false;
@@ -276,6 +289,7 @@ void Explorer::init() {
 		open_context_menu(x, y);
 	};
 	build_sections();
+	build_files_modal();
 	apply_layout();
 	app_.workspace().on_indexed([this] { rebuild(); });
 
@@ -301,12 +315,26 @@ void Explorer::init() {
 	c.add("explorer.copy_relative", "Copy Relative Path", "", [this] {
 		if (const TreeRow* r = selected()) Rclipboard_set_text(r->key.c_str());
 	});
-	c.add("explorer.reveal", "Reveal Current File in Explorer", "", [this] {
-		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
-			app_.layout().show_explorer(true);
-			set_collapsed(kFiles, false, true);
-			reveal(app_.workspace().relative(doc->path()));
-		}
+	c.add("explorer.reveal", "Reveal Current File in Files", "", [this] {
+		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) reveal_file(app_.workspace().relative(doc->path()));
+	});
+	// the file tree as a modal (the FILE EXPLORER panel is off by default): Mod+Shift+E, and the old
+	// "Show Explorer" key (Mod+;, app/layout.cpp)
+	c.add("files.show", "View: Files\xE2\x80\xA6", "Mod+Shift+E", [this] {
+		if (files_open()) close_files();
+		else show_files();
+	});
+	c.add("explorer.reveal_os", "Reveal Selection in the File Manager", "", [this] {
+		const TreeRow* r = selected();
+		if (!r || r->path.empty()) return;
+#ifdef __APPLE__
+		std::vector<std::string> argv = { "open", "-R", files::generic(r->path) };
+#elif defined(_WIN32)
+		std::vector<std::string> argv = { "explorer", "/select," + r->path.string() };
+#else
+		std::vector<std::string> argv = { "xdg-open", files::generic(r->path.parent_path()) };
+#endif
+		run_async([argv] { Process::run(argv, {}); });
 	});
 	c.add("explorer.search_here", "Search in Folder", "", [this] { app_.commands().run("search.show"); });
 	// the search scope (docs/features.md "Search scope"): what the selection's folders do
@@ -569,7 +597,8 @@ void Explorer::update_headers() {
 	any_open = any_open || team;
 	// the panels the user hid: "+ Panels… (n hidden)" brings them back
 	size_t hidden_count = 0;
-	for (const std::string& id : panel_ids()) hidden_count += layout_.is_hidden(id) ? 1 : 0;
+	// (the panels off by default are not counted: they are not missing, only not turned on)
+	for (const std::string& id : panel_ids()) hidden_count += layout_.is_hidden(id) && !sidebar::off_by_default(id) ? 1 : 0;
 	set_visible(hidden_row_, hidden_count > 0);
 	set_text(hidden_label_, std::format("+  Panels\xE2\x80\xA6  ({} hidden)", hidden_count));
 	// every section collapsed: the strip of headers is all there is
@@ -934,7 +963,7 @@ void Explorer::arrange_panes() {
 
 void Explorer::apply_layout() {
 	const Config& c = app_.config();
-	sidebar::Layout next = sidebar::normalized(c.sidebar_order, c.sidebar_hidden);
+	sidebar::Layout next = sidebar::normalized(c.sidebar_order, c.sidebar_hidden, c.sidebar_shown);
 	const sidebar::Layout before = layout_;
 	const bool first = !layout_applied_;
 	layout_applied_ = true;
@@ -971,6 +1000,7 @@ void Explorer::commit_layout(sidebar::Layout next) {
 	Config& c = app_.config();
 	c.sidebar_order = next.order;
 	c.sidebar_hidden = next.hidden;
+	c.sidebar_shown = next.shown;
 	// the user's editor.toml (comments and other keys kept)
 	const fs::path path = Config::user_file();
 	Config::write_default(c);
@@ -978,6 +1008,7 @@ void Explorer::commit_layout(sidebar::Layout next) {
 	files::read(path, text);
 	text = toml_edit::set(std::move(text), "sidebar", "order", toml_edit::string_array(next.order));
 	text = toml_edit::set(std::move(text), "sidebar", "hidden", toml_edit::string_array(next.hidden));
+	text = toml_edit::set(std::move(text), "sidebar", "shown", toml_edit::string_array(next.shown));
 	files::write(path, text);
 	apply_layout();
 }
@@ -1010,8 +1041,8 @@ void Explorer::rebuild() {
 	Workspace& ws = app_.workspace();
 	set_text(root_label_, ws.display_name());
 	set_text(branch_label_, app_.git().branch());
-	// FILE EXPLORER hidden: no tree (built when it shows again)
-	if (panel_shown(sidebar::kFiles)) {
+	// FILE EXPLORER hidden and the Files modal closed: no tree (built when one shows)
+	if (files_live()) {
 		files_source_->index();
 		// several roots: each one starts open
 		std::vector<std::string> open;
@@ -1060,7 +1091,7 @@ std::string escape_xml(std::string_view text) {
 // PLACES: one row per checkout / worktree, named by its branch; "<repo> · worktree · vs base" under
 // it; counts and "x/y reviewed" on the right; the selected one (shown in Changes) highlighted
 void Explorer::refresh_places() {
-	if (places_list_ == R_INVALID_ID || !panel_shown(sidebar::kFiles)) return;
+	if (places_list_ == R_INVALID_ID || !files_live()) return;
 	Rwidget_clear_children(places_list_);
 	place_bindings_.clear();
 	file_bindings_.clear();
@@ -1074,7 +1105,7 @@ void Explorer::refresh_places() {
 	places_width_ = lw;
 	{
 		float sx = 0, sy = 0, sh = 0;
-		Rwidget_get_rect(splitter_, &sx, &sy, &places_outer_width_, &sh);
+		Rwidget_get_rect(files_host(), &sx, &sy, &places_outer_width_, &sh);
 	}
 	auto measure10 = [](std::string_view text) {
 		float w = 0, h = 0;
@@ -1209,10 +1240,14 @@ void Explorer::refit() {
 	// the sidebar's width, not a list's: a list's changes with its scroll bar, which a rebuild
 	// shows or hides (a rebuild every frame, a busy CPU)
 	float x = 0, y = 0, w = 0, h = 0;
+	// SESSION PLACES: fitted to where the tree is (the sidebar, or the Files modal)
+	Rwidget_get_rect(files_host(), &x, &y, &w, &h);
+	if (w > 0 && files_live()) {
+		if (places_list_ != R_INVALID_ID && places_count_ > 0 && std::fabs(w - places_outer_width_) > 4.0f) refresh_places();
+		if (places_count_ >= 2) cap_places(); // the section's height changed (the splitter dragged, the window)
+	}
 	Rwidget_get_rect(splitter_, &x, &y, &w, &h);
 	if (w <= 0) return;
-	if (places_list_ != R_INVALID_ID && places_count_ > 0 && std::fabs(w - places_outer_width_) > 4.0f) refresh_places();
-	if (places_count_ >= 2) cap_places(); // the section's height changed (the splitter dragged, the window)
 	// AI SESSIONS: its lines fitted again when the sidebar's width changed
 	if (sessions_list_ != R_INVALID_ID && std::fabs(w - sessions_outer_width_) > 4.0f) {
 		sessions_outer_width_ = w;
@@ -1454,7 +1489,7 @@ void Explorer::on_session_clicked(Rid, void* user_data) {
 }
 
 void Explorer::reveal(std::string_view relative_path) {
-	if (!filter_text_.empty() || !panel_shown(sidebar::kFiles)) return;
+	if (!filter_text_.empty() || !files_live()) return;
 	const std::string path(relative_path);
 	std::vector<std::string> chain;
 	size_t start = 0;
@@ -1464,7 +1499,7 @@ void Explorer::reveal(std::string_view relative_path) {
 }
 
 void Explorer::mark_active() {
-	if (!files_ || !panel_shown(sidebar::kFiles)) return;
+	if (!files_ || !files_live()) return;
 	std::vector<std::string> chain;
 	if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
 		const std::string path = app_.workspace().relative(doc->path());
@@ -1484,7 +1519,7 @@ void Explorer::set_git_statuses(std::unordered_map<std::string, char> statuses) 
 	for (const auto& [path, badge] : git_) {
 		for (size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1)) git_dirs_.insert(path.substr(0, slash));
 	}
-	if (panel_shown(sidebar::kFiles)) files_->refresh_badges();
+	if (files_live()) files_->refresh_badges();
 	set_text(branch_label_, app_.git().branch());
 }
 
@@ -1496,6 +1531,205 @@ void Explorer::on_filter_changed(Rid, const char* text, void* user_data) {
 		self->files_source_->index();
 		self->files_->rebuild();
 	});
+}
+
+// ---------------------------------------------------------------------------
+//  The Files modal (View: Files…)
+// ---------------------------------------------------------------------------
+// The FILE EXPLORER panel is off by default: the same tree, its filter, its new file / folder
+// buttons and SESSION PLACES (files.body) move into a modal while it is open and back into the
+// panel's pane when it closes, so the context menu, the search scope, the git badges and the
+// missing-folder rows are the panel's own. The filter has the keyboard: type to filter, Up / Down
+// walk the tree, Enter opens the file and closes the modal, Mod+Enter opens it and keeps it, Esc.
+
+void Explorer::build_files_modal() {
+	files_body_ = app_.widget("files.body");
+	files_hint_ = app_.widget("files.hint");
+	const Rid find = app_.widget("findwidget");
+	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+	if (files_body_ == R_INVALID_ID || overlay == R_INVALID_ID) return;
+	files_modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Files", "files", "files.content");
+	files_modal_->set_size_policy("files", 0.42f, 0.8f);
+	files_modal_->on_open = [this] {
+		if (filter_ == R_INVALID_ID) return;
+		Rwidget_focus(filter_);
+		Rtext_input_select_all(filter_);
+	};
+	files_modal_->on_close = [this] { files_modal_closed(); };
+	set_text(files_hint_, std::format("\xE2\x86\x91\xE2\x86\x93 move \xC2\xB7 Enter open \xC2\xB7 {} open, keep this \xC2\xB7 right-click for more \xC2\xB7 Esc",
+		CommandRegistry::display("Mod+Enter")));
+}
+
+bool Explorer::files_open() const { return files_modal_ && files_modal_->visible(); }
+
+Rid Explorer::files_host() const { return files_modal_open_ && files_modal_ ? files_modal_->content() : splitter_; }
+
+void Explorer::show_files(std::string_view relative_path) {
+	if (!files_modal_ || files_body_ == R_INVALID_ID) return;
+	if (!files_modal_open_) {
+		files_modal_open_ = true;
+		Rwidget_add_child(files_modal_->content(), files_body_);
+		Rslot_set_fill(files_body_, 1.0f);
+		set_visible(files_hint_, true);
+		// a fresh look each time: no filter left from before (a reveal needs the whole tree)
+		if (filter_ != R_INVALID_ID) Rtext_input_set_text(filter_, "");
+		filter_timer_.cancel(); // (setting the text may have started it)
+		filter_text_.clear();
+		rebuild(); // the tree, its badges, SESSION PLACES (not built while the panel was off)
+		files_modal_->set_badge(std::to_string(app_.workspace().files().size()));
+	} else if (!relative_path.empty() && !filter_text_.empty()) {
+		if (filter_ != R_INVALID_ID) Rtext_input_set_text(filter_, "");
+		filter_timer_.cancel(); // (setting the text may have started it)
+		filter_text_.clear();
+		files_source_->index();
+		files_->rebuild();
+		mark_active();
+	}
+	files_modal_->open();
+	std::string target(relative_path);
+	if (target.empty()) {
+		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) {
+			const std::string rel = app_.workspace().relative(doc->path());
+			if (!rel.empty() && !rel.starts_with("..") && !fs::path(rel).is_absolute()) target = rel;
+		}
+	}
+	if (!target.empty()) reveal(target);
+	last_focus_ = files_.get();
+}
+
+void Explorer::close_files() {
+	if (files_modal_) files_modal_->close();
+}
+
+void Explorer::files_modal_closed() {
+	if (!files_modal_open_) return;
+	files_modal_open_ = false;
+	set_visible(files_hint_, false);
+	// back into the FILE EXPLORER pane, after its header row
+	const Rid pane = sections_[kFiles].pane;
+	if (pane != R_INVALID_ID && files_body_ != R_INVALID_ID) {
+		Rwidget_insert_child(pane, files_body_, std::min(1, Rwidget_get_child_count(pane)));
+		Rslot_set_fill(files_body_, 1.0f);
+	}
+	// the panel off: the filter typed in the modal does not stay applied to a tree nobody sees
+	if (!panel_shown(sidebar::kFiles) && !filter_text_.empty()) {
+		if (filter_ != R_INVALID_ID) Rtext_input_set_text(filter_, "");
+		filter_timer_.cancel(); // (setting the text may have started it)
+		filter_text_.clear();
+	}
+	if (panel_shown(sidebar::kFiles)) refresh_places(); // fitted to the sidebar again
+}
+
+void Explorer::reveal_file(std::string_view relative_path) {
+	if (panel_shown(sidebar::kFiles) && !files_open()) {
+		app_.layout().show_explorer(true);
+		set_collapsed(kFiles, false, true);
+		reveal(relative_path);
+		return;
+	}
+	show_files(relative_path);
+}
+
+void Explorer::open_from_tree(const TreeRow& row, bool keep_open) {
+	if (row.path.empty() || row.is_dir) return;
+	const fs::path path = row.path;
+	if (files_modal_open_ && !keep_open) close_files();
+	app_.docs().open(path);
+	// kept open: the keyboard stays in the modal (the filter, or the tree it was on)
+	if (files_modal_open_ && keep_open) {
+		const Rid focused = Rwindow_get_focused_widget(app_.window());
+		if (focused != files_->widget() && filter_ != R_INVALID_ID) Rwidget_focus(filter_);
+	}
+}
+
+int Explorer::on_filter_key(Rid, const REvent* event, void* user_data) {
+	auto* self = static_cast<Explorer*>(user_data);
+	if (event->type != R_EVENT_KEY_DOWN || !self->files_) return R_FALSE;
+	switch (event->key) {
+	case R_KEY_ESCAPE:
+		// the field would keep Esc: the modal closes (in the sidebar, Esc is the field's)
+		if (!self->files_modal_open_) return R_FALSE;
+		self->close_files();
+		return R_TRUE;
+	case R_KEY_DOWN:
+	case R_KEY_UP:
+	case R_KEY_PAGE_DOWN:
+	case R_KEY_PAGE_UP: {
+		// a filter typed a moment ago: its rows first
+		if (self->filter_timer_.active()) {
+			self->filter_timer_.cancel();
+			self->files_source_->index();
+			self->files_->rebuild();
+		}
+		const int step = event->key == R_KEY_DOWN ? 1 : event->key == R_KEY_UP ? -1 : event->key == R_KEY_PAGE_DOWN ? 10 : -10;
+		// nothing selected yet: Down takes the first file of the results (the first row otherwise)
+		if (!self->files_->selected() && event->key == R_KEY_DOWN) {
+			if (const TreeRow* first = self->files_->first_file(); first && !self->filter_text_.empty()) {
+				self->files_->select_keys({ first->key });
+				return R_TRUE;
+			}
+		}
+		self->files_->step(self->files_->selected() ? step : 0);
+		self->last_focus_ = self->files_.get();
+		return R_TRUE;
+	}
+	case R_KEY_ENTER:
+	case R_KEY_KP_ENTER: {
+		if (self->filter_timer_.active()) {
+			self->filter_timer_.cancel();
+			self->files_source_->index();
+			self->files_->rebuild();
+		}
+		const TreeRow* row = self->files_->selected();
+		if (!row || row->is_dir) row = self->files_->first_file();
+		if (!row) return R_TRUE;
+		const TreeRow copy = *row;
+		self->open_from_tree(copy, (event->modifiers & (R_MOD_CTRL | R_MOD_SUPER)) != 0);
+		return R_TRUE;
+	}
+	default: return R_FALSE;
+	}
+}
+
+void Explorer::files_test(const std::string& command) {
+	if (command == "show") show_files();
+	else if (command == "hide") close_files();
+	else if (command.starts_with("reveal:")) reveal_file(command.substr(7));
+	else if (command.starts_with("filter:")) {
+		const std::string text = command.substr(7);
+		if (filter_ != R_INVALID_ID) Rtext_input_set_text(filter_, text.c_str());
+		filter_timer_.cancel();
+		filter_text_ = text;
+		files_source_->index();
+		files_->rebuild();
+	} else if (command.starts_with("select:") || command.starts_with("open:")) {
+		// the n-th row shown (1-based); open: Enter on it (the file opens, the modal closes)
+		const bool open = command.starts_with("open:");
+		const int n = std::atoi(command.c_str() + (open ? 5 : 7));
+		files_->select_keys({});
+		files_->step(0);
+		files_->step(std::max(0, n - 1));
+		if (open) {
+			if (const TreeRow* r = files_->selected()) {
+				const TreeRow row = *r;
+				open_from_tree(row, false);
+			}
+		}
+	} else if (command == "dump") {
+		std::fprintf(stderr, "files: modal %s, sidebar panel %s, filter \"%s\"\n", files_open() ? "open" : "closed",
+			panel_shown(sidebar::kFiles) ? "on" : "off", filter_text_.c_str());
+		int count = 0;
+		files_->each_row([this, &count](const TreeRow& row, int depth) {
+			if (++count > 60) return;
+			const char git = files_source_->badge(row);
+			std::fprintf(stderr, "files: %*s%s%s%s%s\n", depth * 2, "", row.label.c_str(), row.is_dir ? "/" : "",
+				row.pill.empty() ? "" : (" [" + row.pill + "]").c_str(), git ? (std::string(" (") + git + ")").c_str() : "");
+		});
+		if (const TreeRow* r = files_->selected()) std::fprintf(stderr, "files: selected %s\n", r->key.c_str());
+		if (Document* doc = app_.docs().current(); doc && !doc->untitled())
+			std::fprintf(stderr, "files: current %s\n", app_.workspace().relative(doc->path()).c_str());
+		std::fprintf(stderr, "files: places %zu\n", places_count_);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1683,6 +1917,7 @@ void Explorer::open_context_menu(float x, float y) {
 		add("Rename...", "explorer.rename");
 		add("Delete", "explorer.delete");
 		Rmenu_add_separator(menu_);
+		add("Reveal in File Manager", "explorer.reveal_os");
 		add("Copy Path", "explorer.copy_path");
 		add("Copy Relative Path", "explorer.copy_relative");
 		add("Search in Folder", "explorer.search_here");

@@ -301,6 +301,7 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	req.mode = args.mode;
 	req.timeout_s = args.timeout_s;
 	req.vocab = args.vocab;
+	req.resume = args.resume;
 	d.args = std::move(args);
 	delegations_[id] = std::move(d);
 	changed(gs);

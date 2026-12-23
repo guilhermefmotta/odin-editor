@@ -38,10 +38,10 @@ bool contains(const std::vector<std::string>& list, std::string_view id) { retur
 const std::vector<PanelInfo>& builtin_panels() {
 	static const std::vector<PanelInfo> panels = {
 		{ kTeam, "Team & Bots", "Your bots and what each one does now" },
-		{ kFiles, "File Explorer", "The project's folders, its filter and the new file / folder buttons" },
+		{ kFiles, "File Explorer", "Off by default (View: Files\xE2\x80\xA6 shows the tree in a modal): the project's folders, its filter, new file / folder" },
 		{ kWorkspaces, "Workspaces", "This window's workspaces (folders, tabs, AI sessions): a click switches to one" },
 		{ kAi, "AI Sessions", "The sessions of this workspace, on every engine" },
-		{ kLive, "Live Bots", "Bots running outside this window (a terminal, another window), on every engine" },
+		{ kLive, "Live Bots", "Off by default: bots running outside this window (a terminal, another window), on every engine" },
 		{ kOutline, "Outline / Symbols", "The symbols of the current file" },
 	};
 	return panels;
@@ -69,10 +69,24 @@ std::vector<std::string> default_order(const std::vector<std::string>& externals
 	return out;
 }
 
-bool Layout::is_hidden(std::string_view id) const { return contains(hidden, id); }
+bool off_by_default(std::string_view id) { return id == kFiles || id == kLive; }
+
+bool Layout::is_hidden(std::string_view id) const {
+	if (off_by_default(id)) return !contains(shown, id) || contains(hidden, id);
+	return contains(hidden, id);
+}
 
 bool Layout::set_hidden(std::string_view id, bool hide) {
 	if (id.empty() || is_hidden(id) == hide) return false;
+	if (off_by_default(id)) {
+		// on only while `shown` names it (an older `hidden` entry goes with turning it on)
+		if (hide) std::erase(shown, std::string(id));
+		else {
+			std::erase(hidden, std::string(id));
+			shown.emplace_back(id);
+		}
+		return true;
+	}
 	if (hide) hidden.emplace_back(id);
 	else std::erase(hidden, std::string(id));
 	return true;
@@ -120,10 +134,13 @@ bool Layout::move(const std::vector<std::string>& present, std::string_view id, 
 	return changed;
 }
 
-Layout normalized(std::vector<std::string> order, std::vector<std::string> hidden) {
+Layout normalized(std::vector<std::string> order, std::vector<std::string> hidden, std::vector<std::string> shown) {
 	Layout l;
 	l.order = clean(std::move(order));
 	l.hidden = clean(std::move(hidden));
+	// only the panels that are off by default are turned on by it
+	l.shown = clean(std::move(shown));
+	std::erase_if(l.shown, [](const std::string& id) { return !off_by_default(id); });
 	return l;
 }
 
