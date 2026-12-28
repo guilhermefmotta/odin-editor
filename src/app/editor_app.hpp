@@ -64,6 +64,7 @@ class RemoteUi;
 class WorkspacesPanel;
 class WorkspaceStart;
 class WorkspaceChanges;
+class ClaimsCenter;
 namespace browser {
 class Browser;
 }
@@ -101,6 +102,8 @@ public:
 	WorkspacesPanel& workspaces() { return *workspaces_; }
 	// what each workspace changed, and the git views filtered by it when workspaces share folders (workspace/workspace_changes)
 	WorkspaceChanges& workspace_changes() { return *workspace_changes_; }
+	// the live file claims and the bots at work per folder (workspace/claims_center)
+	ClaimsCenter& claims() { return *claims_; }
 	// Plan Review: the planners' plans, reviewed and grilled with them (src/plan)
 	plan::PlanCenter& plans() { return *plans_; }
 	Outline& outline() { return *outline_; }
@@ -197,6 +200,7 @@ private:
 	std::unique_ptr<WorkspacesPanel> workspaces_;
 	std::unique_ptr<WorkspaceStart> workspace_start_; // the Workspaces sheet (launch, Workspace: Open Workspace…)
 	std::unique_ptr<WorkspaceChanges> workspace_changes_;
+	std::unique_ptr<ClaimsCenter> claims_;
 	std::unique_ptr<Outline> outline_;
 	std::unique_ptr<FindWidget> find_;
 	std::unique_ptr<GlobalSearch> global_search_;

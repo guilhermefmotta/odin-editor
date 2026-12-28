@@ -36,6 +36,8 @@ public:
 	void answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 		const std::string& suggestions_json, const std::string& deny_message) override;
 	void answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) override;
+	// a PreToolUse hook callback (the edit tools, registered at the handshake): the editor's file claims
+	void answer_tool_gate(const std::string& request_id, const std::string& decision, const std::string& reason) override;
 	void answer_questions(const std::string& request_id, const std::string& input_json,
 		const std::vector<std::pair<std::string, std::string>>& answers) override;
 	// control requests of `claude -p` (see engine/slash_commands.hpp and docs/engines.md):

@@ -87,11 +87,11 @@ void test_mcp_protocol() {
 	// tools/list: the tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 57); // 29 + search, find_files (features/index_search) + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
+	CHECK(tools.size() == 59); // 29 + claims_list, claim_files (src/workspace/claims_center) + search, find_files (features/index_search) + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
 	// the tool list is pinned with the plugin's version: a tool added or removed -> raise
 	// kPluginVersion too (an installed plugin is then updated quietly at startup, so the terminal's
 	// Claude and the sessions get the new list) and the count above
-	CHECK(std::string(ed::panels::kPluginVersion) == "2.4.0");
+	CHECK(std::string(ed::panels::kPluginVersion) == "2.5.0");
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
@@ -151,9 +151,15 @@ void test_mcp_protocol() {
 		if (n == "engine_setup_get") CHECK(t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"][0].as_string() == "engine");
 		if (n == "engine_mcp_add") CHECK(!t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"].size() == 3 && t["inputSchema"]["properties"]["args"]["type"].as_string() == "array");
 		if (n == "engine_mcp_remove") CHECK(!t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"].size() == 2);
+		// the live file claims: a read-only list, a reservation of paths
+		if (n == "claims_list") CHECK(t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["properties"]["path"]["type"].as_string() == "string");
+		if (n == "claim_files") CHECK(!t["annotations"]["readOnlyHint"].as_bool() && t["inputSchema"]["required"][0].as_string() == "paths");
 		// the skills a bot relies on (checked against its engine's)
 		if (n == "teammate_set" || n == "teammate_create") CHECK(t["inputSchema"]["properties"]["skills"]["type"].as_string() == "array");
 	}
+	// claims_list goes to the editor with the session
+	r = parse(server.handle(R"({"jsonrpc":"2.0","id":63,"method":"tools/call","params":{"name":"claims_list","arguments":{}}})"));
+	CHECK(editor.last_method == "claims_list" && editor.last_params["session"].as_string() == "s-1");
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":62,"method":"tools/call","params":{"name":"engine_mcp_add","arguments":{"engine":"codex","name":"fs","command":"npx","args":["-y","x"]}}})"));
 	CHECK(editor.last_method == "engine_mcp_add" && editor.last_params["args"].size() == 2 && editor.last_params["session"].as_string() == "s-1");
 	// "substitui o Revi pelo agy no review": the ops go to the editor as given, with the session

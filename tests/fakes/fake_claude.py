@@ -15,7 +15,8 @@ talks to a network or to the real Claude Code.
   "multiedit:<a>+<b>" Edits each of those files (its 2nd line changed, a line added at the end; made
   when missing: a Write that creates it), "rmcmd:<a>+<b>" a Bash call that deletes them (the review tests),
   "lineedit:<a>@<n>" an Edit of line n of that file alone (workspaces sharing a file); "wait:<s>" pauses
-  first; "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG).
+  first, "linger:<s>" after the edits; the host's PreToolUse hooks (initialize's "hooks": Odin's file claims) are
+  asked before each multiedit write, their answer awaited ($FAKE_CLAUDE_HOOK_LOG gets each decision); "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG).
   "big" / "huge" in a prompt fill the context to 85% / 92% ("overflow": 214k, past the 200k it reports), and read README.md (~9k tokens),
   run a command that fails, read README.md again; "/compact" answers with a compact_boundary.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
@@ -117,6 +118,7 @@ def call_mcp(tool, arguments):
 
 
 pending = []  # lines read while waiting for a control_response
+hooks = []    # the host's PreToolUse hooks (initialize's "hooks"): [(matcher, callback id)]
 
 
 def read_line():
@@ -129,6 +131,58 @@ def read_line():
         with open(log_path, "a") as f:
             f.write(line)
     return line
+
+
+def read_fresh():
+    """the next line from the host itself (not one put aside: waiting for an answer, the others wait in `pending`)"""
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    if log_path:
+        with open(log_path, "a") as f:
+            f.write(line)
+    return line
+
+
+def pre_tool_use(name, tool_input, tid):
+    """Claude Code's PreToolUse hook callbacks the host registered (Odin's file claims): asked before the tool
+    runs, the answer awaited (it may come much later: an edit held for another bot). "allow" / "ask" / "deny"."""
+    import re
+    decision = "allow"
+    for n, (matcher, callback) in enumerate(hooks):
+        if not re.fullmatch(matcher, name):
+            continue
+        rid = "hook-%s-%d" % (tid, n)
+        send({"type": "control_request", "request_id": rid, "request": {"subtype": "hook_callback", "callback_id": callback, "tool_use_id": tid,
+              "input": {"hook_event_name": "PreToolUse", "session_id": session, "cwd": cwd, "tool_name": name, "tool_input": tool_input,
+                        "tool_use_id": tid}}})
+        while True:
+            m = json.loads(read_fresh())
+            if m.get("type") == "control_response" and m.get("response", {}).get("request_id") == rid:
+                out = m.get("response", {}).get("response", {}).get("hookSpecificOutput", {}) or {}
+                d = out.get("permissionDecision")
+                if d in ("deny", "ask"):
+                    decision = d
+                break
+            pending.append(json.dumps(m) + "\n")
+        if decision == "deny":
+            break
+    if decision == "ask":
+        # a permission prompt, as Claude Code raises one when a hook says "ask"
+        rid = "perm-" + tid
+        send({"type": "control_request", "request_id": rid, "request": {"subtype": "can_use_tool", "tool_name": name, "input": tool_input,
+              "tool_use_id": tid}})
+        while True:
+            m = json.loads(read_fresh())
+            if m.get("type") == "control_response" and m.get("response", {}).get("request_id") == rid:
+                body = m.get("response", {}).get("response", {}) or {}
+                decision = "allow" if body.get("behavior") == "allow" else "deny"
+                break
+            pending.append(json.dumps(m) + "\n")
+    if os.environ.get("FAKE_CLAUDE_HOOK_LOG"):
+        with open(os.environ["FAKE_CLAUDE_HOOK_LOG"], "a") as f:
+            f.write(json.dumps({"session": session, "tool": name, "file": tool_input.get("file_path", ""), "decision": decision, "at": time.time()}) + "\n")
+    return decision
 
 
 context = [24000]  # what the fake's context window holds (its usage lines say it)
@@ -464,12 +518,32 @@ def turn(prompt, content=None):
             use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [tool]}}
             send(dict(use, session_id=session))
             keep(dict(use, timestamp=now()))
+            # the host's PreToolUse hook first (it may hold the edit until another bot is done with the file)
+            if pre_tool_use(tool["name"], tool["input"], tid) == "deny":
+                res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": tid, "content": "Denied by a hook.", "is_error": True}]}}
+                send(dict(res, session_id=session))
+                keep(res)
+                continue
+            # held: the file may have changed meanwhile (another bot's edit): this edit applies to it as it is now
+            if os.path.exists(path):
+                before = open(path).read()
+                lines = before.splitlines()
+                if len(lines) >= 2:
+                    lines[1] = lines[1] + " // changed by the bot"
+                lines.append("added by the bot")
+                after = "\n".join(lines) + "\n"
+                result = {"filePath": path, "originalFile": before}
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w", newline="\n").write(after)
             res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": result}
             send(dict(res, session_id=session))
             keep(res)
+    # "linger:<s>": the turn goes on that long after its edits (its file claims stay)
+    for word in prompt.split():
+        if word.startswith("linger:"):
+            time.sleep(float(word[7:]))
     # "lineedit:<a>@<n>": an Edit of that file's line n alone (1-based: " // edited by the bot" added to it)
     for word in prompt.split():
         if not word.startswith("lineedit:") or "@" not in word:
@@ -593,6 +667,11 @@ while True:
         sub = msg.get("request", {}).get("subtype")
         body = {}
         if sub == "initialize":
+            for event, matchers in ((msg.get("request", {}).get("hooks") or {}).items()):
+                if event == "PreToolUse":
+                    for m in matchers or []:
+                        for cb in m.get("hookCallbackIds", []):
+                            hooks.append((m.get("matcher") or ".*", cb))
             body = {"models": [{"value": "default", "displayName": "Default (Opus 5.5)", "resolvedModel": "claude-opus-5-5"},
                                {"value": "haiku", "displayName": "Haiku", "resolvedModel": "claude-haiku"}],
                     "current_permission_mode": "default", "commands": []}

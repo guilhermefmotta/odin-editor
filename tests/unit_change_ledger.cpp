@@ -404,7 +404,65 @@ void test_looks() {
 	CHECK(looks.size() == 1);
 }
 
+// every session that wrote a file is kept, the first one stays `session` (an older Odin reads it)
+void test_writers() {
+	Ledger l;
+	Change a = change("/w/shared.txt", Base::Blob, "h0", 1000);
+	a.session = "A1";
+	a.bot = "maestro";
+	a.tool = "t1";
+	CHECK(record(l, a));
+	const Entry* e = l.find("/w/shared.txt");
+	CHECK(e && e->writers.size() == 1 && e->writers[0].session == "A1" && e->writers[0].bot == "maestro");
+	// a second bot writes it: it joins, the baseline and the first session stay
+	Change b = change("/w/shared.txt", Base::Blob, "other", 2000);
+	b.session = "A2";
+	b.bot = "fixo";
+	b.tool = "t9";
+	CHECK(record(l, b));
+	e = l.find("/w/shared.txt");
+	CHECK(e && e->session == "A1" && e->blob == "h0" && e->tool == "t1" && e->last == 2000);
+	CHECK(e && e->writers.size() == 2 && e->writers[1].session == "A2" && e->writers[1].first == 2000 && e->writers[1].bot == "fixo");
+	CHECK(writer_sessions(*e) == std::vector<std::string>({ "A1", "A2" }));
+	CHECK(written_by(*e, "A2") && written_by(*e, "A1") && !written_by(*e, "A3") && !written_by(*e, ""));
+	// the first one again: its own time moves, no third writer
+	Change a2 = change("/w/shared.txt", Base::None, {}, 3000);
+	a2.session = "A1";
+	CHECK(record(l, a2));
+	e = l.find("/w/shared.txt");
+	CHECK(e && e->writers.size() == 2 && e->writers[0].last == 3000 && e->writers[1].last == 2000);
+	// the same moment again by another session: still recorded as a writer
+	Change c = change("/w/shared.txt", Base::None, {}, 3000);
+	c.session = "A3";
+	CHECK(record(l, c));
+	CHECK(l.find("/w/shared.txt")->writers.size() == 3);
+	// the editor's change (no session) adds no writer
+	CHECK(record(l, change("/w/shared.txt", Base::None, {}, 4000, Origin::Editor)));
+	CHECK(l.find("/w/shared.txt")->writers.size() == 3);
+	// kept in the JSON and read back
+	const auto back = parse(to_json(l).dump());
+	CHECK(back && *back == l);
+	// an older Odin's entry (no "writers"): its session is its only writer, the next one joins after it
+	const auto old = parse(R"({"version":1,"files":[{"path":"/w/a.txt","origin":"ai","base":"absent","first":10,"last":20,"session":"S1"}]})");
+	CHECK(old && old->find("/w/a.txt") && old->find("/w/a.txt")->writers.empty());
+	CHECK(old && writer_sessions(*old->find("/w/a.txt")) == std::vector<std::string>({ "S1" }));
+	Ledger o = *old;
+	Change s2 = change("/w/a.txt", Base::None, {}, 30);
+	s2.session = "S2";
+	CHECK(record(o, s2));
+	CHECK(writer_sessions(*o.find("/w/a.txt")) == std::vector<std::string>({ "S1", "S2" }));
+	CHECK(o.find("/w/a.txt")->writers[0].first == 10 && o.find("/w/a.txt")->writers[0].last == 20);
+	// the editor's own entry first, a bot after: the bot is a writer, `session` stays the editor's ("")
+	Ledger m;
+	CHECK(record(m, change("/w/m.txt", Base::Absent, {}, 5, Origin::Editor)));
+	Change bot = change("/w/m.txt", Base::None, {}, 6);
+	bot.session = "B1";
+	CHECK(record(m, bot));
+	CHECK(m.find("/w/m.txt")->session.empty() && writer_sessions(*m.find("/w/m.txt")) == std::vector<std::string>({ "B1" }));
+}
+
 int main() {
+	test_writers();
 	test_looks();
 	test_writer_of();
 	test_windows_paths();

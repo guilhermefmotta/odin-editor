@@ -501,7 +501,7 @@ void WorkspaceReview::render() {
 		else if (f.state == '?') text += "changed, no baseline  ";
 		if (f.entry.base == wsledger::Base::None && f.state == 'D') text += "(no baseline)  ";
 		else if (f.state != '?') text += std::format("+{} {}{}", f.added, kMinus, f.removed);
-		if (!f.entry.session.empty()) text += kDot + bot_name(f.entry.session);
+		if (!f.entry.session.empty() || !f.entry.writers.empty()) text += kDot + writers_line(f.entry);
 		else if (f.entry.origin == wsledger::Origin::Editor || f.entry.origin == wsledger::Origin::Claimed) text += std::string(kDot) + "edited by you";
 		if (f.entry.origin == wsledger::Origin::Command) text += " (command)";
 		for (const std::string& who : f.others) text += kDot + who + "'s changes dimmed, not counted";
@@ -761,7 +761,8 @@ void WorkspaceReview::sync_list_to_view() {
 void WorkspaceReview::fill_who() {
 	std::vector<std::string> sessions;
 	for (const File& f : files_)
-		if (!f.entry.session.empty() && std::find(sessions.begin(), sessions.end(), f.entry.session) == sessions.end()) sessions.push_back(f.entry.session);
+		for (const std::string& key : wsledger::writer_sessions(f.entry)) // every bot that wrote a file, not only the first
+			if (std::find(sessions.begin(), sessions.end(), key) == sessions.end()) sessions.push_back(key);
 	if (sessions == who_sessions_ && Rcombo_box_get_item_count(who_) > 0) return;
 	who_sessions_ = sessions;
 	Rcombo_box_clear_items(who_);
@@ -794,6 +795,20 @@ std::string WorkspaceReview::bot_name(const std::string& key) const {
 	if (!r) return "a bot";
 	if (const team::Teammate* t = app_.team().find(r->agent.empty() ? std::string("maestro") : r->agent); t && !t->name.empty()) return t->name;
 	return r->agent.empty() ? std::string("Maestro") : r->agent;
+}
+
+std::string WorkspaceReview::writers_line(const wsledger::Entry& entry) const {
+	const std::vector<std::string> keys = wsledger::writer_sessions(entry);
+	if (keys.size() <= 1) return keys.empty() ? std::string() : bot_name(keys.front());
+	// several bots wrote it: each with its session's title ("Maestro (Fix login), Fixo (Lint)")
+	std::string out;
+	for (const std::string& key : keys) {
+		std::string title = app_.sessions().session_title(key);
+		if (title.size() > 28) title = title.substr(0, 27) + "\xE2\x80\xA6";
+		if (!out.empty()) out += ", ";
+		out += bot_name(key) + (title.empty() ? std::string() : " (" + title + ")");
+	}
+	return out;
 }
 
 std::string WorkspaceReview::front_session() const {
@@ -1308,6 +1323,11 @@ void WorkspaceReview::test(const std::string& what) {
 				f.place.rel.c_str(), f.place.service.c_str(), f.added, f.removed, f.viewed ? 1 : 0, f.collapsed ? 1 : 0,
 				f.diffed ? (f.diffed->note.empty() ? "yes" : f.diffed->note.c_str()) : (f.loading ? "loading" : "no"), f.diffed ? f.diffed->diff.hunks.size() : 0,
 				std::string(wsledger::origin_name(f.entry.origin)).c_str(), f.entry.session.c_str(), header_row(static_cast<int>(i)));
+			if (const std::vector<std::string> w = wsledger::writer_sessions(f.entry); w.size() > 1) {
+				std::string list;
+				for (const std::string& k : w) list += (list.empty() ? "" : ",") + k;
+				std::fprintf(stderr, "review:   [%zu] writers=%s (%s)\n", i, list.c_str(), writers_line(f.entry).c_str());
+			}
 			if (f.diffed && !f.diffed->owners.empty()) {
 				std::string owners;
 				for (const std::string& o : f.diffed->owners) owners += (owners.empty() ? "" : ",") + (o.empty() ? std::string("own") : o);

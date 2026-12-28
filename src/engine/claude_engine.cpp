@@ -197,7 +197,12 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 	if (!im.process) return false;
 	// the host's handshake: models, the permission mode in use, commands
 	im.init_request = im.next_request_id();
-	im.write(session::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", Json() }, { "perTaskStopAffordance", Json(true) } })));
+	// a PreToolUse hook on the edit tools, answered by the editor (its file claims: workspace/claims_center):
+	// it comes before the write whatever the permission mode (accept edits, bypass), and its answer can wait
+	// (an edit held until another bot is done with the file); the timeout is well past the longest hold
+	Json hooks = Json::object({ { "PreToolUse", Json::array({ Json::object({ { "matcher", session::kClaimHookMatcher },
+		{ "hookCallbackIds", Json::array({ Json(session::kClaimHookId) }) }, { "timeout", 600 } }) }) } });
+	im.write(session::control_request_line(im.init_request, Json::object({ { "subtype", "initialize" }, { "hooks", std::move(hooks) }, { "perTaskStopAffordance", Json(true) } })));
 	return true;
 }
 
@@ -304,6 +309,16 @@ void ClaudeEngineSession::Impl::handle(std::string_view text, std::vector<Event>
 			Event e;
 			e.kind = Event::Kind::ApprovalRequest;
 			e.json = std::move(*value);
+			out.push_back(std::move(e));
+		} else if (subtype == "hook_callback" && line["request"]["callback_id"].as_string() == session::kClaimHookId) {
+			// an edit about to run: the editor's file claims answer it (answer_tool_gate)
+			const Json& input = line["request"]["input"];
+			Event e;
+			e.kind = Event::Kind::ToolGate;
+			e.id = line["request_id"].as_string();
+			e.name = input["tool_name"].as_string();
+			e.tool_id = !input["tool_use_id"].as_string().empty() ? input["tool_use_id"].as_string() : line["request"]["tool_use_id"].as_string();
+			e.json = input["tool_input"].is_object() ? input["tool_input"] : Json::object();
 			out.push_back(std::move(e));
 		} else {
 			// anything else the CLI asks the host (hook callbacks, MCP): not handled here
@@ -412,6 +427,10 @@ bool ClaudeEngineSession::generate_title(const std::string& description, bool pe
 void ClaudeEngineSession::answer_permission(const std::string& request_id, bool allow, bool always, const std::string& input_json,
 	const std::string& suggestions_json, const std::string& deny_message) {
 	impl_->write(session::permission_response_line(request_id, allow, input_json, suggestions_json, always, deny_message));
+}
+
+void ClaudeEngineSession::answer_tool_gate(const std::string& request_id, const std::string& decision, const std::string& reason) {
+	impl_->write(session::hook_response_line(request_id, decision, reason));
 }
 
 void ClaudeEngineSession::answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) {

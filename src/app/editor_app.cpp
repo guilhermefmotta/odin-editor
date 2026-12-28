@@ -68,6 +68,7 @@
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
+#include "workspace/claims_center.hpp"
 #include "workspace/workspace_review.hpp"
 #include "workspace/workspace_start.hpp"
 #include "workspace/workspaces_panel.hpp"
@@ -569,6 +570,7 @@ int EditorApp::run_automated(int frames) {
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
+			else if (command.starts_with("claims:")) claims_->test(std::string(command.substr(7))); // the live file claims: dump, claim:<session>:<path>, release:<session>
 			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
 			else if (command.starts_with("wsstart:")) workspace_start_->test(std::string(command.substr(8))); // the Workspaces sheet: show, dump, open, new, filter:<text>, select:<n>
@@ -848,6 +850,8 @@ int EditorApp::run(int argc, char** argv) {
 	assistant_ = std::make_unique<Assistant>(*this); // the Odin Assistant (the sparkle beside Settings)
 	modules_.push_back(assistant_.get());
 	modules_.push_back(workspace_changes_.get());
+	claims_ = std::make_unique<ClaimsCenter>(*this); // the live file claims (before the sessions' first edits: init sets the gate)
+	modules_.push_back(claims_.get());
 	modules_.push_back(workspaces_.get());
 	workspace_start_ = std::make_unique<WorkspaceStart>(*this); // the Workspaces sheet: after WORKSPACES (its list)
 	modules_.push_back(workspace_start_.get());

@@ -145,6 +145,8 @@ private:
 	void comment(const std::optional<std::string>& text);
 	void send_comments();
 	std::string bot_name(const std::string& session_key) const;
+	// who wrote a file: its bot, or every bot that did with its session's title ("Maestro (A1), Fixo (A2)")
+	std::string writers_line(const wsledger::Entry& entry) const;
 	std::string front_session() const;
 	void fill_who();
 	void sync_list_to_view();

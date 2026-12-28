@@ -1218,6 +1218,8 @@ void Service::on_events(const std::string& run_id, std::vector<engine::Event> ev
 		switch (e.kind) {
 		case engine::Event::Kind::Line: read_line(run, e.json); break;
 		case engine::Event::Kind::ApprovalRequest: permission(run, e.json); break;
+		// the editor's file claims are the editor's: the service's runs edit on (their permission check follows)
+		case engine::Event::Kind::ToolGate: run.session->answer_tool_gate(e.id, "", ""); break;
 		case engine::Event::Kind::Notice:
 			// an engine without stream-json says a usage limit as an error notice (ACP)
 			if (e.error) run.limits.notice(e.text, now_seconds(), session::system_zone_offset());

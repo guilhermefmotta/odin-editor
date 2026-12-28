@@ -1117,6 +1117,18 @@ std::string control_request_line(std::string_view request_id, Json request) {
 	return line.dump() + "\n";
 }
 
+std::string hook_response_line(std::string_view request_id, std::string_view decision, std::string_view reason) {
+	Json answer = Json::object();
+	if (decision == "ask" || decision == "deny") {
+		Json out = Json::object({ { "hookEventName", "PreToolUse" }, { "permissionDecision", Json(decision) } });
+		if (!reason.empty()) out.set("permissionDecisionReason", Json(reason));
+		answer.set("hookSpecificOutput", std::move(out));
+	}
+	Json line = Json::object({ { "type", "control_response" },
+		{ "response", Json::object({ { "subtype", "success" }, { "request_id", Json(request_id) }, { "response", std::move(answer) } }) } });
+	return line.dump() + "\n";
+}
+
 std::string elicitation_response_line(std::string_view request_id, bool accept, std::string_view schema_json) {
 	Json answer = Json::object({ { "action", Json(accept ? "accept" : "decline") } });
 	if (accept) {
@@ -2049,6 +2061,7 @@ bool Conversation::apply(const engine::Event& e) {
 	case Kind::AuthUrl:
 	case Kind::Status:
 	case Kind::OpResult:
+	case Kind::ToolGate:
 	case Kind::Exited: return false; // the session's business, not the conversation's
 	}
 	return false;

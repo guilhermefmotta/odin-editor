@@ -432,6 +432,12 @@ void WorkspaceChanges::refresh_isolation() {
 //  Recording
 // ---------------------------------------------------------------------------
 
+std::string WorkspaceChanges::bot_of(const std::string& session) const {
+	if (session.empty()) return {};
+	const session::SessionRecord* rec = app_.sessions().find_record(session);
+	return rec ? rec->agent : std::string();
+}
+
 void WorkspaceChanges::record_now(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::string& session,
 	const std::string& tool) {
 	if (workspace.empty() || path.empty() || files::is_remote(path)) return;
@@ -442,13 +448,17 @@ void WorkspaceChanges::record_now(const std::string& workspace, const fs::path& 
 		wsledger::Change c;
 		c.path = p;
 		c.now = now_ms();
+		// another session writing it too: one more writer of the entry (its baseline stays the first's)
+		c.session = session;
+		c.tool = tool;
+		c.bot = bot_of(session);
 		if (wsledger::record(l, c)) changed(workspace);
 		return;
 	}
 	bool big = false;
 	const std::optional<std::string> now = read_small(path, &big);
 	if (big) {
-		wsledger::Change c{ p, origin, wsledger::Base::None, {}, true, now_ms(), session, tool };
+		wsledger::Change c{ p, origin, wsledger::Base::None, {}, true, now_ms(), session, tool, bot_of(session) };
 		if (wsledger::record(l, c)) changed(workspace);
 		return;
 	}
@@ -490,7 +500,7 @@ void WorkspaceChanges::record_content(const std::string& workspace, const fs::pa
 		}
 	}
 	if (!any) {
-		wsledger::Change c{ p, origin, base, blob, binary, now_ms(), session, correct ? std::string() : tool };
+		wsledger::Change c{ p, origin, base, blob, binary, now_ms(), session, correct ? std::string() : tool, bot_of(session) };
 		any = wsledger::record(l, c);
 	}
 	if (any) changed(workspace);

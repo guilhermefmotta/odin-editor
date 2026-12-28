@@ -223,6 +223,10 @@ void test_places_and_filters() {
 	f.who = Who::Session;
 	f.session = "s-2";
 	CHECK(matches(cmd, "a", f) && !matches(ai, "a", f));
+	// a file two bots wrote: each one's filter shows it
+	ai.writers = { { "s-1", "maestro", 1, 2, {} }, { "s-3", "fixo", 3, 4, {} } };
+	f.session = "s-3";
+	CHECK(matches(ai, "a", f) && !matches(cmd, "a", f));
 	f = Filter{};
 	f.text = "API  src";
 	CHECK(matches(ai, "api/src/a.ts", f) && !matches(ai, "web/src/a.ts", f) && !matches(ai, "api/lib/a.ts", f));

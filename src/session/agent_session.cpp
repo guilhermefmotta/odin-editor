@@ -56,6 +56,75 @@ AgentSession::EventObserver& event_observer() {
 
 void AgentSession::set_event_observer(EventObserver observer) { event_observer() = std::move(observer); }
 
+namespace {
+std::vector<AgentSession::EventObserver>& event_listeners() {
+	static std::vector<AgentSession::EventObserver> listeners;
+	return listeners;
+}
+AgentSession::ToolGate& tool_gate() {
+	static AgentSession::ToolGate gate;
+	return gate;
+}
+// an edit request's key for the claims: its tool call, else its request
+std::string gate_key(const std::string& tool_use_id, const std::string& request_id) { return tool_use_id.empty() ? "r:" + request_id : tool_use_id; }
+} // namespace
+
+void AgentSession::add_event_listener(EventObserver observer) { event_listeners().push_back(std::move(observer)); }
+void AgentSession::set_tool_gate(ToolGate gate) { tool_gate() = std::move(gate); }
+
+void AgentSession::gate_tool(const engine::Event& e) {
+	const std::string request = e.id, key = gate_key(e.tool_id, e.id);
+	if (!tool_gate()) {
+		if (backend_) backend_->answer_tool_gate(request, "", "");
+		return;
+	}
+	std::weak_ptr<bool> alive = alive_;
+	auto once = std::make_shared<bool>(false);
+	const engine::EngineSession* asked = backend_.get(); // a restarted process: the answer goes nowhere
+	tool_gate()(*this, e.name, e.json, e.tool_id, [this, alive, once, request, key, asked](GateAnswer a) {
+		const auto al = alive.lock();
+		if (!al || !*al || *once) return;
+		*once = true;
+		if (!backend_ || backend_.get() != asked) return;
+		gated_.insert(key); // its permission request (when one comes) is not held again
+		if (a.kind == GateAnswer::Kind::Ask) gate_asks_[key] = a.why;
+		backend_->answer_tool_gate(request, a.kind == GateAnswer::Kind::Go ? "" : a.kind == GateAnswer::Kind::Ask ? "ask" : "deny", a.why);
+	});
+}
+
+bool AgentSession::hold_for_claims(const engine::Event& event) {
+	const Json& req = event.json["request"];
+	if (!tool_gate() || req["subtype"].as_string() != "can_use_tool") return false;
+	const std::string tool = req["tool_name"].as_string();
+	if (!is_edit_tool(tool)) return false;
+	const std::string request = event.json["request_id"].as_string();
+	const std::string key = gate_key(req["tool_use_id"].as_string(), request);
+	if (gated_.count(key)) return false; // the hook (or the claims, once) let it go already
+	if (held_.count(request)) return true; // the same request again while it waits
+	held_[request] = event;
+	std::weak_ptr<bool> alive = alive_;
+	auto once = std::make_shared<bool>(false);
+	const engine::EngineSession* asked = backend_.get();
+	tool_gate()(*this, tool, req["input"], req["tool_use_id"].as_string(), [this, alive, once, request, key, asked](GateAnswer a) {
+		const auto al = alive.lock();
+		if (!al || !*al || *once) return;
+		*once = true;
+		const auto it = held_.find(request);
+		if (it == held_.end()) return;
+		engine::Event ev = std::move(it->second);
+		held_.erase(it);
+		if (!backend_ || backend_.get() != asked) return;
+		gated_.insert(key);
+		if (a.kind == GateAnswer::Kind::Deny) {
+			backend_->answer_permission(request, false, false, ev.json["request"]["input"].dump(), {}, a.why);
+			return;
+		}
+		if (a.kind == GateAnswer::Kind::Ask) gate_asks_[key] = a.why;
+		handle(ev); // shown / answered now as any request
+	});
+	return true;
+}
+
 AgentSession::AgentSession(std::string key, fs::path cwd, std::string engine)
 	: key_(std::move(key)), engine_id_(engine::Registry::get().engine(engine).id()), cwd_(std::move(cwd)) {}
 
@@ -210,6 +279,11 @@ void AgentSession::handle(const engine::Event& event) {
 	// the workspaces' change ledgers see every session's tool calls, before they are applied here
 	if (event.kind == Kind::Line || event.kind == Kind::ToolStarted || event.kind == Kind::ToolFinished)
 		if (const EventObserver& observe = event_observer()) observe(*this, event);
+	for (const EventObserver& listen : event_listeners()) listen(*this, event);
+	if (event.kind == Kind::ToolGate) {
+		gate_tool(event);
+		return;
+	}
 	// the session's life in the crash reports' breadcrumbs: names and codes, never a prompt, an
 	// answer or a tool's input
 	switch (event.kind) {
@@ -232,12 +306,27 @@ void AgentSession::handle(const engine::Event& event) {
 		return;
 	}
 	if (event.kind == Kind::ApprovalRequest) {
+		// an edit another bot's file claim holds: not shown nor answered until the claims say so
+		if (hold_for_claims(event)) return;
 		const size_t before = conversation_.size();
 		conversation_.apply(event.json);
 		if (conversation_.size() == before) {
 			// one already shown (the same request_id again): it waits for the user, the state says so
 			if (conversation_.pending_approvals() > 0 && state_ != State::Waiting) set_state(State::Waiting);
 			return;
+		}
+		// the file claims ask the user (another bot edits the file): the card says so, no rule answers it
+		{
+			Block& b = conversation_.block(conversation_.size() - 1);
+			const auto ask = b.kind == Block::Kind::Approval ? gate_asks_.find(gate_key(b.tool_id, b.request_id)) : gate_asks_.end();
+			if (ask != gate_asks_.end()) {
+				b.text = ask->second; // the card's reason line
+				++b.revision;
+				gate_asks_.erase(ask);
+				set_state(State::Waiting);
+				if (on_approval) on_approval();
+				return;
+			}
 		}
 		// a rule of the editor answers it: no prompt (an MCP server's elicitation: always the user)
 		if (approver()) {

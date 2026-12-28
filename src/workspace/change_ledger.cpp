@@ -42,12 +42,59 @@ Entry* Ledger::find(std::string_view path) {
 
 const Entry* Ledger::find(std::string_view path) const { return const_cast<Ledger*>(this)->find(path); }
 
+namespace {
+
+// `session` wrote the entry at `now`: joins its writers, or its last time moves (not when `only_new`: a
+// change at the entry's own time again). True when it changed.
+bool note_writer(Entry& e, const Change& c, bool only_new) {
+	if (c.session.empty()) return false;
+	// an entry of an older Odin (no list): its first session is its first writer
+	if (e.writers.empty() && !e.session.empty()) e.writers.push_back({ e.session, {}, e.first, e.last, {} });
+	for (Writer& w : e.writers) {
+		if (w.session != c.session) continue;
+		if (only_new) return false;
+		bool changed = false;
+		if (c.now > w.last) {
+			w.last = c.now;
+			changed = true;
+		}
+		if (w.bot.empty() && !c.bot.empty()) {
+			w.bot = c.bot;
+			changed = true;
+		}
+		if (!c.tool.empty() && w.tool != c.tool) {
+			w.tool = c.tool;
+			changed = true;
+		}
+		return changed;
+	}
+	e.writers.push_back({ c.session, c.bot, c.now, c.now, c.tool });
+	return true;
+}
+
+} // namespace
+
+std::vector<std::string> writer_sessions(const Entry& entry) {
+	std::vector<std::string> out;
+	for (const Writer& w : entry.writers)
+		if (!w.session.empty() && std::find(out.begin(), out.end(), w.session) == out.end()) out.push_back(w.session);
+	if (out.empty() && !entry.session.empty()) out.push_back(entry.session);
+	return out;
+}
+
+bool written_by(const Entry& entry, std::string_view session) {
+	if (session.empty()) return false;
+	if (entry.session == session) return true;
+	return std::any_of(entry.writers.begin(), entry.writers.end(), [&](const Writer& w) { return w.session == session; });
+}
+
 bool record(Ledger& ledger, const Change& c) {
 	if (c.path.empty()) return false;
 	const std::string path = wslist::normal(c.path);
 	auto it = lower(ledger.files, path);
 	if (it != ledger.files.end() && same(it->path, path)) {
-		if (it->last == c.now) return false;
+		const bool writer = note_writer(*it, c, it->last == c.now);
+		if (it->last == c.now) return writer;
 		it->last = std::max(it->last, c.now);
 		// changed again after it was reviewed: to be reviewed again
 		if (!it->viewed.empty() && c.now > it->viewed_at) {
@@ -65,6 +112,7 @@ bool record(Ledger& ledger, const Change& c) {
 	e.first = e.last = c.now;
 	e.session = c.session;
 	e.tool = c.tool;
+	if (!c.session.empty()) e.writers.push_back({ c.session, c.bot, c.now, c.now, c.tool });
 	ledger.files.insert(it, std::move(e));
 	return true;
 }
@@ -326,6 +374,16 @@ Json to_json(const Ledger& ledger) {
 			f.set("viewed", Json(e.viewed));
 			f.set("viewed_at", Json(static_cast<long long>(e.viewed_at)));
 		}
+		if (!e.writers.empty()) {
+			Json writers = Json::array();
+			for (const Writer& w : e.writers) {
+				Json one = Json::object({ { "session", w.session }, { "first", static_cast<long long>(w.first) }, { "last", static_cast<long long>(w.last) } });
+				if (!w.bot.empty()) one.set("bot", Json(w.bot));
+				if (!w.tool.empty()) one.set("tool", Json(w.tool));
+				writers.push(std::move(one));
+			}
+			f.set("writers", std::move(writers));
+		}
 		files.push(std::move(f));
 	}
 	return Json::object({ { "version", 1 }, { "files", std::move(files) } });
@@ -351,6 +409,11 @@ std::optional<Ledger> parse(std::string_view text) {
 		e.tool = f["tool"].as_string();
 		e.viewed = f["viewed"].as_string();
 		e.viewed_at = e.viewed.empty() ? 0 : static_cast<int64_t>(f["viewed_at"].as_number());
+		for (const Json& w : f["writers"].items()) {
+			if (!w.is_object() || w["session"].as_string().empty()) continue;
+			e.writers.push_back({ w["session"].as_string(), w["bot"].as_string(), static_cast<int64_t>(w["first"].as_number()),
+				static_cast<int64_t>(w["last"].as_number()), w["tool"].as_string() });
+		}
 		const auto it = lower(ledger.files, e.path);
 		if (it != ledger.files.end() && same(it->path, e.path)) continue;
 		ledger.files.insert(it, std::move(e));

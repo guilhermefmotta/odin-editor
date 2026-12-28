@@ -1474,7 +1474,13 @@ std::string handoff_prompt(const Handoff& h) {
 		out += "\n## Files to start from\n";
 		for (size_t i = 0; i < h.files.size() && i < 40; ++i) out += "- " + h.files[i] + "\n";
 	}
-	if (!h.cwd.empty()) out += "\nYou work in " + h.cwd + ", the caller's checkout: read the files yourself, `git diff` shows the work in progress.\n";
+	if (!h.cwd.empty()) {
+		out += "\nYou work in " + h.cwd + ", the caller's checkout: read the files yourself, `git diff` shows the work in progress.\n";
+		// other bots may edit the same checkout now (workspace/claims): the claims tell who edits what
+		if (!h.worktree)
+			out += "Other bots may be at work in this folder too: Odin's `claims_list` tool shows the files they are editing now "
+				   "(`claim_files` reserves yours before a long edit); an edit of a file another bot is editing may wait until it is done.\n";
+	}
 	if (!h.rules.empty()) out += "\n## The project's rules (" + (h.rules_source.empty() ? std::string("CLAUDE.md") : h.rules_source) + ", follow them)\n" + h.rules + "\n";
 	if (!h.skills.empty()) out += "\n" + h.skills;
 	out += "\n" + (light ? report_contract_light(h.vocab, h.user_vocab) : report_contract(h.vocab, h.user_vocab));
