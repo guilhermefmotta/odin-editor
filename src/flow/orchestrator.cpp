@@ -137,7 +137,7 @@ void Orchestrator::note_agent(const std::string& session, const AgentEvent& even
 	if (apply_event(graph_for(gs), e, root)) changed(gs);
 }
 
-std::vector<LaunchRequest> Orchestrator::queued() const {
+std::vector<LaunchRequest> Orchestrator::queued_requests() const {
 	std::vector<LaunchRequest> out;
 	out.reserve(queue_.size());
 	for (const Pending& p : queue_) out.push_back(p.request);

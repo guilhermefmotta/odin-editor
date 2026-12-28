@@ -411,7 +411,10 @@ void ActivityHub::list_queued() {
 	const int64_t now = now_seconds();
 	// the orchestrator's launches that wait for a slot
 	size_t n = 0;
-	for (const flow::LaunchRequest& r : app_.flows().orchestrator().queued()) {
+	// same order as queued_requests(): the claims' / folder limit's reason a launch waits
+	const std::vector<flow::Orchestrator::Queued> why = app_.flows().orchestrator().queued();
+	for (const flow::LaunchRequest& r : app_.flows().orchestrator().queued_requests()) {
+		const std::string reason = n < why.size() ? why[n].reason : std::string();
 		Item item;
 		item.id = std::format("queued:flow:{}", r.node_id.empty() ? std::to_string(n) : r.node_id);
 		++n;
@@ -423,7 +426,8 @@ void ActivityHub::list_queued() {
 		item.model = r.model;
 		item.title = r.title.empty() ? one_line(r.prompt, 80) : r.title;
 		item.folder = r.cwd;
-		item.snippet = std::format("waits for a slot ({} at once)", app_.flows().orchestrator().max_parallel());
+		item.snippet = !reason.empty() ? reason
+			: std::format("waits for a slot ({} at once)", app_.flows().orchestrator().max_parallel());
 		place(item, r.caller, r.cwd);
 		const Item* old = model_.find(item.id);
 		item.since = old ? old->since : now;
