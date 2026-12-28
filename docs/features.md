@@ -19,8 +19,8 @@ resumes it. "AI: Resume Session by ID…" takes an id or the resume line an engi
 engine) and opens it; one no history has is resumed by that engine in the current folder. A session resumes on its own engine; Mod+Enter (and the panel's and the tab's Terminal
 button) continues it in a terminal with its engine's own CLI (`claude --resume`, `codex resume`,
 `agy --conversation`, `kiro-cli chat --resume-id`, `opencode --session`: the profile's
-`resume_args`), hidden for an engine without one (Gemini CLI). The sidebar shows the session's
-TEAM, the WORKSPACES (this window's workspaces), the AI SESSIONS and the current file's symbols.
+`resume_args`), hidden for an engine without one (Gemini CLI). The sidebar shows the WORKSPACES
+(this window's workspaces, each with the bots working in it), the AI SESSIONS and the current file's symbols.
 The file tree is a modal, **Files** (View: Files…, `Mod+Shift+E`, also `Mod+;`): the workspace's
 folders (every root, git badges, missing folders), its filter focused as it opens (Up / Down walk
 the tree, Enter opens the file and closes it, `Mod+Enter` opens it and keeps it, Esc), the new
@@ -31,7 +31,8 @@ EXPLORER (the same tree, docked) and LIVE BOTS (sessions of any engine running o
 window) are off by default and can be turned on there (`[sidebar] shown`; layouts saved before
 have them off too). A right click on a panel's header hides it, "+ Panels…" at the bottom brings
 it back (`[sidebar] order / hidden / shown` in editor.toml). Each panel keeps its rows inside its own height and scrolls them (a long team,
-a 1x screen at the 1.15 scale Odin starts with there).
+a 1x screen at the 1.15 scale Odin starts with there). The TEAM & BOTS section is gone (its bots show under
+their workspace, below); a layout that still names `team` is read without it.
 
 **Workspaces, in one window.** A workspace is a chosen set of folders with its own editor tabs and
 its own AI sessions; a window has several and shows one at a time. Their names are "Workspace 1",
@@ -52,7 +53,21 @@ Workspace", "Workspace: Next / Previous Workspace".
   needs you". The "needs you" toast's Open switches to that workspace and puts the session in front.
   An older record (before workspaces) belongs to the workspace whose folders hold its folder, else to
   the active one (listed there only while it is open).
-- **New Workspace** ("+" of WORKSPACES, or the command): the New Workspace sheet asks for its folder
+- **Bots under each workspace.** Below a workspace's row, the bots working there, from the activity
+  model (the same items as the Activity modal): the bot's mascot (small) and name, what it works on and
+  its state: ◆ needs you (permission, question), ● working 2m, ⚠ stuck, ! error, ☰ queued, ✓ done (not
+  seen yet); "☰ 2" when the bot has tasks in its queue. Idle open sessions wait behind "+2 idle". A
+  click goes to it (its workspace, its tab, the card that waits); hovering a row shows ✕ to stop it. The
+  bots are open under the workspace shown and any workspace that needs you, folded under the others;
+  ▾ / ▸ before the row's dot folds them, kept per workspace.
+- **Jump to what needs you.** A click on a row that needs you puts the waiting session in front (not
+  the tab that was in front there); **Go to Next Needs You** (`Mod+Alt+N`) cycles every bot waiting for
+  you across workspaces.
+- **Where TEAM & BOTS went.** WORKSPACES' "+" has New Workspace…, New Session, New Bot… and Team…; a
+  right click on the title bar's Activity pill has Activity…, Go to Next Needs You, Team…, New Bot… and
+  Bots Board…; the Team window stays `Mod+Shift+T` (its "now" shows who works). Users who had the section
+  see a one-time hint.
+- **New Workspace** ("+" of WORKSPACES › New Workspace…, or the command): the New Workspace sheet asks for its folder
   (the list, Browse…, Clone…); a new workspace with that folder is made **in this window**, switched
   to, and its first AI session starts there. Resuming a past session from the sheet puts it in the
   workspace that holds its folder, else in a new one for it. Open Folder (and a recent project, Back
@@ -445,7 +460,7 @@ counts agree.
 
 ## Bots Board
 
-`Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & BOTS in the sidebar) opens a large sheet with
+`Mod+Alt+B` (the toolbar's ▦, Bots Board… in the Activity pill's right-click menu) opens a large sheet with
 every bot at work and every task they did.
 
 ![Bots Board, light](images/board-light.png)

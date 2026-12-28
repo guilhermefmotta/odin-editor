@@ -111,10 +111,7 @@
 							     a right click on a header hides one. Arranged by src/workspace/explorer.cpp (apply_layout). -->
 							<Splitter Name="explorer.sections" Orientation="Vertical" Slot.Fill="1" MinPaneSize="30">
 								<!-- every section clips to its height (Clip): what does not fit scrolls inside it, never drawn over the next one -->
-								<!-- TEAM & AGENTS: the teammates (the center of the app): their mascots, who works now on what -->
-								<VBox Name="sec.team" Clip="true" Slot.Fill="1">
-									<VBox Name="team.strip" Spacing="4" Slot.Fill="1" Slot.Padding="6,6,10,6"/>
-								</VBox>
+								<!-- (TEAM & BOTS is gone: the bots show under each WORKSPACES row, src/workspace/workspace_bots) -->
 								<VBox Name="sec.files" Clip="true" Slot.Fill="2">
 									<HBox Name="sec.files.bar" Spacing="4" Slot.Padding="6,6,10,2">
 										<Button Name="sec.files.toggle" Style="Flat" OnClicked="explorer.section.files" Slot.Fill="1" Tooltip="Collapse / expand"><Label Name="sec.files.label" Class="section">▾  FILE EXPLORER</Label></Button>

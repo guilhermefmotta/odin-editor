@@ -39,6 +39,7 @@ struct Entry {
 	std::vector<std::string> sessions; // its AI session tabs, in order
 	std::string front;       // the session tab that was in front ("" an editor tab)
 	int64_t used = 0;        // when a window last switched to it (ms since the epoch; 0 never / an older file)
+	int bots = -1;           // its bots under its WORKSPACES row: -1 the default (open when shown / needing you), 0 folded, 1 open
 
 	bool operator==(const Entry&) const = default;
 };

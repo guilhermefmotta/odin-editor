@@ -342,6 +342,7 @@ Json to_json(const List& list) {
 		Json item = Json::object({ { "id", e.id }, { "name", e.name }, { "custom", e.custom }, { "roots", std::move(roots) },
 			{ "file", e.file }, { "sessions", std::move(sessions) }, { "front", e.front } });
 		if (e.used > 0) item.set("used", Json(static_cast<long long>(e.used)));
+		if (e.bots >= 0) item.set("bots", Json(e.bots > 0));
 		items.push(std::move(item));
 	}
 	return Json::object({ { "version", 1 }, { "active", list.active }, { "workspaces", std::move(items) } });
@@ -366,6 +367,7 @@ std::optional<List> parse(std::string_view text) {
 				e.sessions.push_back(s.as_string());
 		e.front = w["front"].as_string();
 		e.used = std::max<int64_t>(0, static_cast<int64_t>(w["used"].as_number()));
+		if (w["bots"].is_bool()) e.bots = w["bots"].as_bool() ? 1 : 0;
 		if (std::find(e.sessions.begin(), e.sessions.end(), e.front) == e.sessions.end()) e.front.clear();
 		list.items.push_back(std::move(e));
 	}

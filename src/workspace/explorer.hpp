@@ -1,10 +1,10 @@
 // The explorer page of the sidebar: stacked sections in a vertical splitter,
 // each resizable and collapsible to its header row (ui/workspace.xml, sb.explorer):
-//   TEAM & AGENTS     the teammates (filled by Team; not collapsible)
 //   FILE EXPLORER     the workspace's folders (lazy tree from the file index), its filter; off by
 //                     default: the same tree (files.body) is the Files modal (View: Files…, show_files)
 //   PLACES            the repository checkouts and worktrees the Claude sessions
 //                     work in (one row each, named by branch); a click shows it in Changes
+//   WORKSPACES        this window's workspaces, the bots working in each (WorkspacesPanel)
 //   AI SESSIONS       the Claude sessions of this workspace (a click opens the session)
 //   OUTLINE / SYMBOLS the current file's symbols (filled by Outline) A collapsed section
 // leaves the splitter and its header waits in the strip under it; collapsed
@@ -223,7 +223,7 @@ private:
 	// the layout: the user's, the TEAM pane, the "+ Panels…" row, the menus of a header
 	sidebar::Layout layout_;
 	bool layout_applied_ = false;
-	Rid team_pane_ = R_INVALID_ID, hidden_row_ = R_INVALID_ID, hidden_label_ = R_INVALID_ID;
+	Rid hidden_row_ = R_INVALID_ID, hidden_label_ = R_INVALID_ID;
 	Rid panel_menu_ = R_INVALID_ID;
 	struct HeaderBinding {
 		Explorer* self;

@@ -31,8 +31,9 @@ void test_defaults() {
 	using namespace ed::sidebar;
 	const Ids d = default_order({ "panel.ci", "panel.jira" });
 	// the built-in ones in the order they always had, the external ones before OUTLINE
-	CHECK((d == Ids{ "team", "files", "workspaces", "ai", "live", "panel.ci", "panel.jira", "outline" }));
+	CHECK((d == Ids{ "files", "workspaces", "ai", "live", "panel.ci", "panel.jira", "outline" }));
 	CHECK(!builtin("places")); // SESSION PLACES lives in FILE EXPLORER
+	CHECK(!builtin("team"));   // TEAM & BOTS: its bots under each WORKSPACES row now
 	CHECK(default_order({}).size() == builtin_panels().size());
 	CHECK(builtin("live") && builtin("live")->title == "Live Bots");
 	CHECK(!builtin("claude") && !builtin("panel.ci"));
@@ -42,7 +43,7 @@ void test_defaults() {
 	CHECK(none.arrange(d) == d); // nothing written: the default order
 	// FILE EXPLORER (the Files modal has the tree) and LIVE BOTS are off by default, the others on
 	for (const std::string& id : d) CHECK(none.is_hidden(id) == (id == "files" || id == "live"));
-	CHECK(off_by_default("files") && off_by_default("live") && !off_by_default("team") && !off_by_default("outline"));
+	CHECK(off_by_default("files") && off_by_default("live") && !off_by_default("workspaces") && !off_by_default("outline"));
 }
 
 void test_off_by_default() {
@@ -51,8 +52,8 @@ void test_off_by_default() {
 	// rest of it (order, hidden) kept as it was
 	const Layout old = normalized({ "files", "team", "live", "ai" }, { "outline" });
 	CHECK(old.is_hidden("files") && old.is_hidden("live") && old.is_hidden("outline"));
-	CHECK(!old.is_hidden("team") && !old.is_hidden("ai") && !old.is_hidden("workspaces"));
-	CHECK((old.order == Ids{ "files", "team", "live", "ai" }));
+	CHECK(!old.is_hidden("ai") && !old.is_hidden("workspaces"));
+	CHECK((old.order == Ids{ "files", "live", "ai" })); // TEAM & BOTS (retired) dropped
 	// turned on again (Settings › Sidebar): written to `shown`, and it stays on
 	Layout l = old;
 	CHECK(l.set_hidden("files", false));
@@ -83,16 +84,21 @@ void test_parse() {
 	using namespace ed::sidebar;
 	// blanks, spaces and repeats dropped; the older id of LIVE AGENTS renamed
 	const Layout l = normalized({ " files", "", "panel.claude", "files", "team" }, { "outline", "outline", "claude", " " });
-	CHECK((l.order == Ids{ "files", "live", "team" }));
+	CHECK((l.order == Ids{ "files", "live" }));
 	CHECK((l.hidden == Ids{ "outline", "live" }));
-	CHECK(l.is_hidden("live") && l.is_hidden("outline") && !l.is_hidden("team"));
+	CHECK(l.is_hidden("live") && l.is_hidden("outline") && !l.is_hidden("ai"));
 	CHECK(l.is_hidden("files")); // off by default (no `shown`)
 	CHECK(!l.is_default());
 	CHECK(normalized({}, {}).is_default());
 	// PLACES, a panel of older versions (now SESSION PLACES in FILE EXPLORER): dropped from both lists
 	const Layout old = normalized({ "team", "places", "files" }, { "places" });
-	CHECK((old.order == Ids{ "team", "files" }));
+	CHECK((old.order == Ids{ "files" }));
 	CHECK(old.hidden.empty());
+	// TEAM & BOTS (retired: its bots under each WORKSPACES row): an order / hidden / shown naming it reads
+	// as if it did not (a config that hid it is the default layout; nothing counted hidden)
+	const Layout team = normalized({ "team" }, { "team" }, { "team" });
+	CHECK(team.is_default());
+	CHECK((normalized({ "ai", "team", "files" }, { "team", "outline" }).hidden == Ids{ "outline" }));
 }
 
 void test_order() {
@@ -101,31 +107,31 @@ void test_order() {
 	// the ones named first as named; the others after the panel before them by default
 	Layout l;
 	l.order = { "outline", "files" };
-	CHECK((l.arrange(present) == Ids{ "team", "outline", "files", "workspaces", "ai", "live", "panel.ci" }));
+	CHECK((l.arrange(present) == Ids{ "outline", "files", "workspaces", "ai", "live", "panel.ci" }));
 	// each unnamed one right after the panel before it by default, wherever that one went
-	l.order = { "ai", "team" };
-	CHECK((l.arrange(present) == Ids{ "ai", "live", "panel.ci", "outline", "team", "files", "workspaces" }));
+	l.order = { "ai", "files" };
+	CHECK((l.arrange(present) == Ids{ "ai", "live", "panel.ci", "outline", "files", "workspaces" }));
 	// the usual case: a full order saved, then a new external panel: after its neighbour (LIVE AGENTS)
-	l.order = { "outline", "files", "live", "ai", "team" };
-	CHECK((l.arrange(present) == Ids{ "outline", "files", "workspaces", "live", "panel.ci", "ai", "team" }));
+	l.order = { "outline", "files", "live", "ai" };
+	CHECK((l.arrange(present) == Ids{ "outline", "files", "workspaces", "live", "panel.ci", "ai" }));
 	// a panel not there now (LIVE AGENTS off, a panel removed) is skipped but kept in the order
-	l.order = { "panel.gone", "files", "team" };
-	const Ids few = { "team", "files", "outline" };
-	CHECK((l.arrange(few) == Ids{ "files", "outline", "team" }));
+	l.order = { "panel.gone", "files", "ai" };
+	const Ids few = { "ai", "files", "outline" };
+	CHECK((l.arrange(few) == Ids{ "files", "outline", "ai" }));
 	// moving: the order written in full, unknown ids kept at the end
 	CHECK(l.move(few, "outline", 0));
-	CHECK((l.arrange(few) == Ids{ "outline", "files", "team" }));
-	CHECK((l.order == Ids{ "outline", "files", "team", "panel.gone" }));
+	CHECK((l.arrange(few) == Ids{ "outline", "files", "ai" }));
+	CHECK((l.order == Ids{ "outline", "files", "ai", "panel.gone" }));
 	CHECK(!l.move(few, "outline", 0));   // already there
 	CHECK(!l.move(few, "missing", 1));   // not a panel there
 	CHECK(l.move(few, "outline", 99));   // clamped to the end
-	CHECK((l.arrange(few) == Ids{ "files", "team", "outline" }));
+	CHECK((l.arrange(few) == Ids{ "files", "ai", "outline" }));
 	// a move from the default order writes it out; to the same place changes nothing
 	Layout d;
-	CHECK(!d.move(present, "team", 0));
+	CHECK(!d.move(present, "files", 0));
 	CHECK(d.order.empty());
-	CHECK(d.move(present, "team", 2));
-	CHECK((d.arrange(present) == Ids{ "files", "workspaces", "team", "ai", "live", "panel.ci", "outline" }));
+	CHECK(d.move(present, "files", 2));
+	CHECK((d.arrange(present) == Ids{ "workspaces", "ai", "files", "live", "panel.ci", "outline" }));
 }
 
 void test_hidden() {
@@ -139,9 +145,9 @@ void test_hidden() {
 	CHECK((l.hidden == Ids{ "panel.unknown" }));
 	CHECK(!l.set_hidden("", true));
 	// hidden panels keep their place in the order
-	l.order = { "files", "team" };
+	l.order = { "files", "ai" };
 	l.set_hidden("files", true);
-	CHECK(l.arrange({ "team", "files" }).front() == "files");
+	CHECK(l.arrange({ "ai", "files" }).front() == "files");
 }
 
 void test_config_round_trip(const std::filesystem::path& dir) {
@@ -159,6 +165,8 @@ void test_config_round_trip(const std::filesystem::path& dir) {
 	ed::Config c;
 	c.load_file(file);
 	CHECK((c.sidebar_order == Ids{ "files", "team", "panel.x" }));
+	// a config written before TEAM & BOTS went (its id in the order): read without it, nothing breaks
+	CHECK((ed::sidebar::normalized(c.sidebar_order, c.sidebar_hidden, c.sidebar_shown).order == Ids{ "files", "panel.x" }));
 	CHECK((c.sidebar_hidden == Ids{ "outline" }));
 	CHECK((c.sidebar_shown == Ids{ "files" }));
 	CHECK(!ed::sidebar::normalized(c.sidebar_order, c.sidebar_hidden, c.sidebar_shown).is_hidden("files"));
