@@ -364,6 +364,22 @@ public:
 	void always_allow(const std::string& key, size_t block);
 	// the session the editor shows (the context's, else the one selected): what the team does now
 	session::AgentView* focus_view();
+	// ---- docs/plans/multitasking.md M1 (session/sessions_keep.cpp) ----
+	// a tab of the panes is being closed (its ✕, Mod+W): true when it is a session's that goes on at work
+	// out of the panes (its widget kept, the tab taken out after); false: it closes as any tab (an idle
+	// session's process ends; what its composer and queue held is kept for its next opening)
+	bool tab_closing(Rid content);
+	// whose presence the sidebar's TEAM & BOTS shows: the session tab in front, else the focus session when
+	// its tab is in the panes; nullptr: none (the rows say idle)
+	session::AgentView* presence_view();
+	// the TEAM & BOTS rows follow presence_view() now (a tab switched, closed, another workspace)
+	void sync_presence();
+	// the status bar's "needs you": the next session waiting for an answer, in front (its workspace shown,
+	// the request scrolled to). false: none waits
+	bool open_waiting();
+	// tests (EDITOR_RUN mt:<what>): dump (the open sessions: in the panes or not, at work, in front; TEAM &
+	// BOTS rows), open:<title> (a session of the lists opened by its title), stop:<title> (its Stop), needs (open_waiting)
+	void test_multitask(const std::string& what);
 	// a session's view ("" or not open: nullptr) — the Builds modal stops one of its commands
 	session::AgentView* session_view(const std::string& key) { return view_of(key); }
 	// told when a session's activity changed (its step, its agents)

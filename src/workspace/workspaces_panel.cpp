@@ -143,7 +143,7 @@ void WorkspacesPanel::init() {
 	const std::string content_xml = R"(<ScrollBox><VBox Name="workspaces.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>)";
 	const Rid content = Rwidget_create_from_xml(content_xml.c_str(), content_xml.size());
 	const std::string plus_xml =
-		R"(<Button Style="Flat" OnClicked="workspace.new" Tooltip="New workspace: its folder and a first AI session, in this window">+</Button>)";
+		R"(<Button Style="Flat" OnClicked="workspace.new" Tooltip="New workspace: its folder, in this window; its sessions start from AI SESSIONS">+</Button>)";
 	const Rid plus = Rwidget_create_from_xml(plus_xml.c_str(), plus_xml.size());
 	if (content != R_INVALID_ID) {
 		list_box_ = Rwidget_find(content, "workspaces.list");
@@ -661,7 +661,7 @@ void WorkspacesPanel::rebuild_rows() {
 	bindings_.clear();
 	rows_.clear();
 	if (list_.items.empty()) {
-		const std::string xml = R"(<Label Class="dim" FontSize="11" Wrap="true" Slot.Padding="6,4">No workspace yet: + starts one (its folder, a first AI session).</Label>)";
+		const std::string xml = R"(<Label Class="dim" FontSize="11" Wrap="true" Slot.Padding="6,4">No workspace yet: + starts one (its folder).</Label>)";
 		if (const Rid hint = Rwidget_create_from_xml(xml.c_str(), xml.size()); hint != R_INVALID_ID) Rwidget_add_child(list_box_, hint);
 		return;
 	}
@@ -983,7 +983,7 @@ void WorkspacesPanel::test(const std::string& what) {
 		Rwindow_get_size(app_.window(), &width, &height);
 		open_menu(static_cast<size_t>(std::atoi(what.substr(5).c_str())), 120.0f, static_cast<float>(height) * 0.45f);
 	} else if (what.starts_with("new:")) {
-		new_workspace(fs::path(what.substr(4)), {}, true);
+		new_workspace(fs::path(what.substr(4)), {}, false);
 	} else if (what.starts_with("open:")) {
 		new_workspace(fs::path(what.substr(5)), {}, false);
 	} else if (what.starts_with("add:")) {

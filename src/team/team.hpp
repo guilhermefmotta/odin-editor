@@ -136,6 +136,12 @@ public:
 	// the sidebar's TEAM: its mascots and, while a session works, who does what
 	// (rows of team/presence from the session in front; spin: the animation step)
 	void show_presence(const std::vector<struct PresenceLine>& lines, int spin);
+	// tests: each row's teammate and what its second line says now ("working… 3s", its role)
+	std::vector<std::pair<std::string, std::string>> presence_rows() const {
+		std::vector<std::pair<std::string, std::string>> out;
+		for (size_t i = 0; i < strip_ids_.size(); ++i) out.emplace_back(strip_ids_[i], i < strip_texts_.size() ? strip_texts_[i] : std::string());
+		return out;
+	}
 	void refresh_strip();
 	bool strip_hidden(); // the user hid TEAM & AGENTS (Settings › Sidebar)
 	// the sidebar's TEAM rows fitted to its width again (called every frame; cheap when unchanged)

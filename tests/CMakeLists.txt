@@ -374,6 +374,7 @@ add_executable(editor_session_history_tests
 	unit_session_history.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_history.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
+	${PROJECT_SOURCE_DIR}/src/session/view_state.cpp
 	${ODIN_HISTORY_TEST_SOURCES})
 target_include_directories(editor_session_history_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(editor_session_history_tests PRIVATE raven::raven)

@@ -19,6 +19,7 @@
 #include "session/session_history.hpp"
 #include "session/session_index.hpp"
 #include "session/session_workspace.hpp"
+#include "session/view_state.hpp"
 
 #include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
@@ -136,8 +137,8 @@ void Sessions::init() {
 	c.add("claude.new", "AI: New Session (in this workspace)", "", [this] { choose_new_session(); });
 	// the primary way in: a workspace is an AI session, a new one on the default engine in a folder
 	// or one of any engine's to resume (one sheet: session/resume_picker, Workspace mode)
-	// WORKSPACES: another workspace in this window (its folder, a first AI session), switched to
-	c.add("workspace.new", "New Workspace\xE2\x80\xA6 (its folder and a first AI session, in this window)", "", [this] { show_start_screen(); });
+	// WORKSPACES: another workspace in this window (its folder), switched to
+	c.add("workspace.new", "New Workspace\xE2\x80\xA6 (its folder, in this window)", "", [this] { show_start_screen(); });
 	session::BuildLog::set_patterns(app_.config().build_patterns);
 	builds_ = std::make_unique<session::BuildCenter>(app_, [this] {
 		std::vector<session::BuildCenter::Source> out;
@@ -253,6 +254,10 @@ void Sessions::init() {
 		else app_.status("No AI session in front: open one, then edit its context.");
 	});
 	c.add("claude.resume_id", "AI: Resume Session by ID\xE2\x80\xA6 (claude --resume, codex resume, any engine)", "", [this] { resume_by_id(); });
+	// the status bar's AI item: the session that needs you (the next one again), else the default engine
+	c.add("ai.status", "AI: Go to the Session That Needs You", "", [this] {
+		if (!open_waiting()) app_.commands().run("ai.engine");
+	});
 	c.add("claude.switch", "AI: Switch Session\xE2\x80\xA6", "", [this] {
 		ensure_picker();
 		picker_->open(session::ResumePicker::Mode::Switch);
@@ -345,6 +350,7 @@ bool Sessions::delete_record(const std::string& key) {
 	fs::remove(history, error);
 	fs::remove(session::sync_file(history), error);
 	fs::remove(session::pinned_notes_file(config, key), error);
+	fs::remove(session::view_state_file(config, key), error); // its unsent draft
 	log::info(std::format("sessions: {} removed from Odin (its record, conversation copy and notes)", key));
 	std::fprintf(stderr, "[test] sessions: removed %s\n", key.c_str());
 	refresh_list();
@@ -417,6 +423,7 @@ void Sessions::workspace_changed(bool switched) {
 	refresh_list();
 	scan_history();
 	update_working();
+	if (switched) sync_presence(); // the sessions left are not in front any more
 }
 
 const SessionRecord* Sessions::lookup(const std::string& key) const {
@@ -710,6 +717,7 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	host.closed = [this](const std::string& key) {
 		close_view(key);
 		refresh_list();
+		sync_presence(); // its TEAM & BOTS rows go with it
 	};
 	host.open_terminal = [this](const std::string& key) { open_in_terminal(key); };
 	host.groups_changed = [this](const std::string&) { update_working(); };
@@ -777,7 +785,7 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	if (const auto it = pending_drafts_.find(r.key); it != pending_drafts_.end()) {
 		v->set_composer_text(it->second);
 		pending_drafts_.erase(it);
-	}
+	} else v->restore_view_state(); // what was typed (and queued) when its tab closed
 	v->focus_composer();
 	refresh_list();
 	return v;
@@ -1026,7 +1034,16 @@ void Sessions::session_control(const std::string& key, int what) {
 		}
 	switch (what) {
 	case 10: v->stop_turn(); break;
-	case 11: v->force_stop(); break;
+	case 11:
+		v->force_stop();
+		// a closed tab's bot that went on at work: stopped, it goes (a saved session, reopened from its row)
+		if (!v->in_panes() && !is_background(key)) {
+			close_view(key);
+			refresh_list();
+			app_.explorer().refresh_session_rows();
+			return;
+		}
+		break;
 	case 12: v->restart_session(); break;
 	case 13: v->open_in_terminal(); break;
 	case 14: v->show_pending(); break;
@@ -2026,11 +2043,11 @@ void Sessions::ensure_picker() {
 	};
 	host.resume = [this](const session::PastSession& session, bool terminal) { resume_past(session, terminal); };
 	host.folders = [this] { return new_session_candidates(); };
-	// New Workspace: a workspace with that folder in this window (WORKSPACES), switched to, its first
-	// session there; the active one takes the folder when it has none yet
+	// New Workspace: a workspace with that folder in this window (WORKSPACES), switched to (no session
+	// started in it by itself); the active one takes the folder when it has none yet
 	host.start_new = [this](const fs::path& folder, const std::string& engine) {
 		if (picker_ && picker_->mode() == session::ResumePicker::Mode::Workspace && app_.workspaces().ready())
-			app_.workspaces().new_workspace(folder, engine, true);
+			app_.workspaces().new_workspace(folder, engine, false); // no empty "New session": the user starts one
 		else new_session(folder, "maestro", engine);
 	};
 	// a workspace without a session: Open Folder (a new workspace with it, see WorkspacesPanel::route_open)
@@ -2046,7 +2063,7 @@ void Sessions::ensure_picker() {
 void Sessions::show_start_screen() {
 	ensure_picker();
 	picker_->open(session::ResumePicker::Mode::Workspace);
-	if (app_.workspace().has_folder()) app_.status("New workspace: choose its folder; it opens in this window (WORKSPACES) with a first AI session there, or resume a past session");
+	if (app_.workspace().has_folder()) app_.status("New workspace: choose its folder; it opens in this window (WORKSPACES), or resume a past session");
 	else app_.status("Start a session in a folder, or resume one \xC2\xB7 Esc: an empty editor (Mod+Shift+R sessions, Mod+Shift+K open folder)");
 }
 

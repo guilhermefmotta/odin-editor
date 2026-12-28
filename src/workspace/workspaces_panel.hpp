@@ -76,8 +76,9 @@ public:
 	// folder yet (it takes `folder`); else a new one with it when `create`, else the active one
 	std::string workspace_for_folder(const fs::path& folder, bool create);
 	// New Workspace: a workspace with `folder` (the active one takes it when it has none), switched
-	// to, its first AI session started there (on `engine`, "" the default one) when `with_session`
-	void new_workspace(const fs::path& folder, const std::string& engine, bool with_session = true);
+	// to, its first AI session started there (on `engine`, "" the default one) only when `with_session` (none by
+	// default: an empty "New session" counted as one, docs/plans/multitasking.md M1)
+	void new_workspace(const fs::path& folder, const std::string& engine, bool with_session = false);
 
 	// Workspace::switch_to: the user did not cancel (no unsaved work kept the tabs) and the window is
 	// about to show `id`: it becomes the active one only now (rows drawn while the unsaved-changes

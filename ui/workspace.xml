@@ -349,7 +349,7 @@
 				<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>
 				<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, bots, builds, pipelines, Run, routines (Mod+Alt+G)"/>
 				<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="The agent's builds and tests (Mod+Shift+B)"/>
-				<Button Name="status.claude" Style="Flat" Class="t-violet" OnClicked="ai.engine" Tooltip="The AI sessions' state and the default engine: click to switch the engine new sessions run on (Mod+Alt+E)"/>
+				<Button Name="status.claude" Style="Flat" Class="t-violet" OnClicked="ai.status" Tooltip="The AI sessions' state: click to go to the session that needs you (again: the next one); with none waiting, switch the engine new sessions run on (Mod+Alt+E)"/>
 				<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 				<Label Name="status.indent" Class="muted" FontSize="12" Slot.VAlign="Center"/>
 			</HBox>

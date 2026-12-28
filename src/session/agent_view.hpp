@@ -113,6 +113,15 @@ public:
 	void detach();
 	// its tab is in one of the panes (a session opened here, wherever it runs)
 	bool in_panes() const;
+	// it has work under way a closed tab must not end: a turn, a question / permission waiting, background
+	// tasks, queued messages, a usage-limit pause that resumes by itself (docs/plans/multitasking.md B2b)
+	bool keeps_running() const;
+	// the composer's text and the queued messages kept for when its view is built again (session/view_state);
+	// given back into the composer by restore_view_state (false: nothing was kept)
+	void save_view_state() const;
+	bool restore_view_state();
+	// the sidebar's TEAM & BOTS rows pushed again (or left alone when it is not the session in front)
+	void refresh_presence();
 	void focus_composer();
 	// starts Claude now (a new session: its models and permission mode show at once)
 	void start_now();

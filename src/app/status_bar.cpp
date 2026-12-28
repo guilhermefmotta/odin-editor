@@ -76,7 +76,9 @@ void StatusBar::show_claude() {
 	if (session::AgentView* v = started_ ? app_.sessions().focus_view() : nullptr; v && v->valid()) {
 		if (const std::string ctx = v->context_text(); !ctx.empty()) tip += "\nContext of the session in front: " + ctx;
 	}
-	tip += "\nClick to switch the engine new sessions run on (Mod+Alt+E); what every engine spent: AI: Token Usage\xE2\x80\xA6";
+	tip += claude_text_.find("needs you") != std::string::npos
+		? "\nClick to go to the session that needs you (again: the next one); what every engine spent: AI: Token Usage\xE2\x80\xA6"
+		: "\nClick to switch the engine new sessions run on (Mod+Alt+E); what every engine spent: AI: Token Usage\xE2\x80\xA6";
 	set_text(claude_, text);
 	Rwidget_set_tooltip(claude_, tip.c_str());
 	set_class(claude_, "t-red", percent >= 95);
