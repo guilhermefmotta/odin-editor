@@ -443,6 +443,24 @@ counts agree.
   across restarts (`<config>/activity.json`). Delegations and flow steps report to the chat that started
   them, so their end is not unread on its own.
 
+## Workspace Board
+
+**Workspaces: Board…** (`Mod+Alt+Shift+K`, or **Board…** in the Workspaces table) shows every workspace as
+a card in a kanban: **Todo · In progress · In review · Done**, with a **Pinned** strip on top.
+
+- A card's column comes from what happens in it: **In progress** while a bot works, is queued, needs you or
+  looks stuck; **In review** when its change ledger has files not reviewed yet; **Done** when it has sessions
+  and nothing left to review; **Todo** when it has no session yet. Done cards not active for two weeks are
+  behind **Show Older**.
+- Drag a card to another column to put it there yourself ("set by you"; kept in `workspaces.json`). Your
+  column holds until the workspace moves on: a bot starting in it, or its state reaching or passing your
+  column, puts it back on automatic. **Reset to Automatic** in the card's menu (`…` or a right click) does it
+  by hand. Drag a card to **Pinned** (or **Pin to the Top**) to keep it in the strip.
+- Each card shows the repository and branch, when it was last active, `+N files` changed, and its bots (the
+  bot's face, ● working, ◆ needs you, ✓ done, ! stuck, the task, the engine when not Claude Code, the model
+  and how long). Click a bot to jump to it; click the card to open the workspace.
+- The search box filters by name, folders, branch and the bots' names and tasks (fzf's syntax).
+
 ## Bots Board
 
 `Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & BOTS in the sidebar) opens a large sheet with

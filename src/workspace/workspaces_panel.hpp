@@ -103,6 +103,9 @@ public:
 	std::vector<std::string> missing_roots() const;
 
 	void rename(const std::string& id, const std::string& text);
+	// the Workspace board's column override ("" automatic; `from` the derived column it had then) and
+	// pin, saved with the list; false: no such workspace or nothing changed
+	bool set_board_state(const std::string& id, const std::string& stage, const std::string& from, bool pinned);
 	// its sessions stopped (asked first when some are open, unless `ask` is false: the caller asked),
 	// its entry gone; the active one: the window switches to another first (none left: no folder)
 	void close(const std::string& id, bool ask = true);

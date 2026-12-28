@@ -342,6 +342,11 @@ Json to_json(const List& list) {
 		Json item = Json::object({ { "id", e.id }, { "name", e.name }, { "custom", e.custom }, { "roots", std::move(roots) },
 			{ "file", e.file }, { "sessions", std::move(sessions) }, { "front", e.front } });
 		if (e.used > 0) item.set("used", Json(static_cast<long long>(e.used)));
+		if (!e.stage.empty()) {
+			item.set("stage", Json(e.stage));
+			item.set("stage_from", Json(e.stage_from));
+		}
+		if (e.pinned) item.set("pinned", Json(true));
 		items.push(std::move(item));
 	}
 	return Json::object({ { "version", 1 }, { "active", list.active }, { "workspaces", std::move(items) } });
@@ -366,6 +371,9 @@ std::optional<List> parse(std::string_view text) {
 				e.sessions.push_back(s.as_string());
 		e.front = w["front"].as_string();
 		e.used = std::max<int64_t>(0, static_cast<int64_t>(w["used"].as_number()));
+		e.stage = w["stage"].as_string();
+		if (!e.stage.empty()) e.stage_from = w["stage_from"].as_string();
+		e.pinned = w["pinned"].as_bool();
 		if (std::find(e.sessions.begin(), e.sessions.end(), e.front) == e.sessions.end()) e.front.clear();
 		list.items.push_back(std::move(e));
 	}

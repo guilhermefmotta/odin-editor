@@ -52,6 +52,7 @@
 		<TextInput Name="wsman.filter" Placeholder="Filter by name, folder or branch…" Slot.Fill="1"/>
 		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Sort by</Label>
 		<ComboBox Name="wsman.sort" Width="140" Slot.VAlign="Center" Tooltip="The table's order"/>
+		<Button Name="wsman.board" Style="Flat" OnClicked="workspace.board" Slot.VAlign="Center" Tooltip="Every workspace as a card: Todo, In progress, In review, Done (Workspaces: Board…)">Board…</Button>
 	</HBox>
 	<VBox Name="wsman.head" Height="26" Slot.Padding="12,0,12,0"/>
 	<Border Class="group" Padding="2" Slot.Fill="1" Slot.Padding="12,0,12,0"><VBox Name="wsman.list" Slot.Fill="1" MinHeight="150"/></Border>

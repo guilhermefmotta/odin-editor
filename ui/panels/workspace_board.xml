@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Workspace board (src/workspace/workspace_board.cpp), the content of a modal: "Workspaces: Board…".
+  Every workspace as a card in the column its activity puts it in (Todo · In progress · In review · Done),
+  pinned ones in a strip on top, a search over names, folders, branches and the bots' tasks. The cards
+  are painted by workspace_board_view (dragged between columns, to Pinned).
+-->
+<VBox Spacing="0">
+	<HBox Spacing="8" Slot.Padding="16,10,16,6">
+		<TextInput Name="wsboard.filter" Placeholder="Search workspaces, folders, branches and bots…" Slot.Fill="1"/>
+		<Button Name="wsboard.older" Style="Flat" Visibility="Collapsed" Slot.VAlign="Center" Tooltip="Show the Done workspaces not active for two weeks">Show Older</Button>
+		<Button Name="wsboard.table" Style="Flat" Slot.VAlign="Center" Tooltip="Every workspace in a table, with sizes on disk (Workspace: Manage Workspaces…)">Table…</Button>
+	</HBox>
+	<VBox Name="wsboard.canvas" Slot.Fill="1" MinHeight="240"/>
+	<HBox Spacing="6" Slot.Padding="16,6,16,10">
+		<Label Name="wsboard.count" Class="dim" FontSize="11" Slot.VAlign="Center"> </Label>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Click a card to open it · drag it to another column or to Pinned · Esc close</Label>
+	</HBox>
+</VBox>
