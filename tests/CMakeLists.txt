@@ -1088,6 +1088,21 @@ if(MSVC)
 endif()
 add_test(NAME unit_change_ledger COMMAND editor_change_ledger_tests)
 
+# Live file claims (src/workspace/claims): set / refreshed / released, stale ones and dead windows,
+# the bots at work per folder, the merge of two windows' tables, the overlap setting, the JSON
+add_executable(editor_claims_tests
+	unit_claims.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/claims.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_claims_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_claims_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_claims_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_claims COMMAND editor_claims_tests)
+
 # A workspace's review (src/workspace/review_model, the ledger's "viewed"): a hunk undone in a text,
 # the reviewed state reset by a later change, the comments' message per session, services and filters
 add_executable(editor_review_tests

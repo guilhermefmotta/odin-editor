@@ -293,14 +293,7 @@ AgentMessages::~AgentMessages() { *alive_ = false; }
 void AgentMessages::init() {
 	host_ = std::make_unique<AppHost>(*this);
 	router_ = std::make_unique<Router>(*host_, files::config_dir() / "queues");
-	Limits l;
-	const Config& cfg = app_.config();
-	l.concurrency = cfg.agents_queue_concurrency;
-	l.max_depth = cfg.agents_max_depth;
-	l.per_thread = cfg.agents_per_thread;
-	l.per_minute = cfg.agents_per_minute;
-	l.ping_pong = cfg.agents_ping_pong;
-	router_->set_limits(l);
+	limits_changed();
 	router_->load();
 	changed();
 	app_.commands().add("agents.queues", "Bots: Show the Queues (each bot's waiting tasks)", "", [this] { open_queue({}); });
@@ -311,6 +304,19 @@ void AgentMessages::init() {
 	pump_timer_.start(2.0, true, [this, alive] {
 		if (const auto a = alive.lock(); a && *a) router_->pump();
 	});
+	schedule_pump();
+}
+
+void AgentMessages::limits_changed() {
+	if (!router_) return;
+	Limits l;
+	const Config& cfg = app_.config();
+	l.concurrency = cfg.agents_queue_concurrency;
+	l.max_depth = cfg.agents_max_depth;
+	l.per_thread = cfg.agents_per_thread;
+	l.per_minute = cfg.agents_per_minute;
+	l.ping_pong = cfg.agents_ping_pong;
+	router_->set_limits(l);
 	schedule_pump();
 }
 

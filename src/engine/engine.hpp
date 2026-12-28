@@ -108,6 +108,9 @@ struct Event {
 		Status,          // json: {model, context: {totalTokens, maxTokens, percentage, categories}, cost_text}
 		OpResult,        // name: the operation ("mcp_reconnect", "mcp_toggle", "mcp_authenticate", "login"),
 		                 // id: its MCP server, error, text: what went wrong / what it says
+		ToolGate,        // id: the request to answer (answer_tool_gate), name: the tool, tool_id: its call,
+		                 // json: its input. An edit about to run, whatever the permission mode (Claude Code:
+		                 // a PreToolUse hook): the editor's file claims let it go, hold it, ask or deny it
 	};
 	Kind kind = Kind::Notice;
 	Json json;
@@ -193,6 +196,11 @@ public:
 	// the content its schema's defaults give) or decline
 	virtual void answer_elicitation(const std::string& request_id, bool accept, const std::string& schema_json) {
 		(void)request_id, (void)accept, (void)schema_json;
+	}
+	// the answer to a ToolGate: "" let it go (the engine's own permission check follows), "ask" the
+	// user decides (a permission prompt comes), "deny" it does not run; `reason` what the bot is told
+	virtual void answer_tool_gate(const std::string& request_id, const std::string& decision, const std::string& reason) {
+		(void)request_id, (void)decision, (void)reason;
 	}
 	// the answers to a question ({question, answer})
 	virtual void answer_questions(const std::string& request_id, const std::string& input_json,

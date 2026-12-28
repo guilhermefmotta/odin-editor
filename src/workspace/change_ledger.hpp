@@ -24,8 +24,11 @@
 // Kept in <config>/workspace-changes/<workspace id>.json:
 //   { "version": 1, "files": [ { "path": "/dev/api/a.txt", "origin": "ai", "base": "blob",
 //     "blob": "9f..", "first": 1765960000000, "last": 1765960100000, "session": "1765-1",
-//     "viewed": "h:9f..", "viewed_at": 1765960200000 } ] }
-// ("viewed" / "viewed_at" only when set: an older Odin reads the file as before, and drops them.)
+//     "viewed": "h:9f..", "viewed_at": 1765960200000, "writers": [ { "session": "1765-1", "bot": "maestro",
+//     "first": 1765960000000, "last": 1765960100000 }, { "session": "1765-2", ... } ] } ] }
+// ("viewed" / "viewed_at" / "writers" only when set: an older Odin reads the file as before, and drops them.)
+// `session` stays the first writer (what an older Odin reads); `writers` holds EVERY session that
+// wrote the file, in the order they first did (two bots on one file: both show in the review).
 //
 // Pure (no files, no UI): unit-tested in tests/unit_change_ledger.cpp.
 #pragma once
@@ -54,6 +57,15 @@ enum class Base {
 	Blob,   // its content then: `blob`
 };
 
+// one session that wrote a file of the ledger
+struct Writer {
+	std::string session; // its key
+	std::string bot;     // its bot's id when known ("" a plain session)
+	int64_t first = 0, last = 0;
+	std::string tool;    // its last tool call on the file
+	bool operator==(const Writer&) const = default;
+};
+
 struct Entry {
 	std::string path; // absolute, '/' separators
 	Origin origin = Origin::Ai;
@@ -65,9 +77,14 @@ struct Entry {
 	std::string tool;     // the tool call whose baseline was read before its result came (it may correct it)
 	std::string viewed;   // marked reviewed: the file's stamp then (stamp_of); "" not reviewed
 	int64_t viewed_at = 0; // when (a change recorded after it resets it)
+	std::vector<Writer> writers; // every AI session that wrote it, first one first (`session` is writers[0])
 
 	bool operator==(const Entry&) const = default;
 };
+// the sessions that wrote the entry, first one first (`session` alone for an entry with no writers list)
+std::vector<std::string> writer_sessions(const Entry& entry);
+// `session` is one of the entry's writers
+bool written_by(const Entry& entry, std::string_view session);
 
 struct Ledger {
 	std::vector<Entry> files; // sorted by path
@@ -86,9 +103,11 @@ struct Change {
 	bool binary = false;
 	int64_t now = 0;
 	std::string session, tool;
+	std::string bot; // the session's bot ("" none known)
 };
 // The path joins the ledger with its baseline; already there: it keeps the baseline of the first
-// change (only its time moves, and a "viewed" older than this change is reset). True when the ledger changed.
+// change (only its time moves, and a "viewed" older than this change is reset), and a session that
+// had not written it yet joins its writers. True when the ledger changed.
 bool record(Ledger& ledger, const Change& change);
 // the tool call `tool` that recorded `path` gives the content before it after all (its result's
 // originalFile): the baseline it read is replaced. False when the entry is not that call's.

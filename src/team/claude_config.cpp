@@ -331,7 +331,9 @@ std::string delegation_section(const std::vector<Teammate>& roster, std::string_
 		   "- Read the STATUS line of each report and act on it as the user's workflow says.\n"
 		   "- Talking to a bot (a question, a file to look at) or lining work up for it: `message_agent` {to, text, "
 		   "expect_reply?} (its running session gets it, else its queue starts one), `reply` {message_id, text}, `inbox_agent`; "
-		   "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n";
+		   "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n"
+		   "- Bots at work in the same folder at once: `claims_list` shows the files the others are editing now (a bot editing a "
+		   "file claims it until its turn ends; an edit of a claimed file may wait for the other bot), `claim_files` reserves yours.\n";
 	if (!other.empty()) {
 		out += "Bots on other engines:";
 		for (size_t i = 0; i < other.size() && i < 20; ++i) {

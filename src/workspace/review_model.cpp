@@ -82,7 +82,7 @@ bool matches(const wsledger::Entry& entry, std::string_view rel, const Filter& f
 		if (entry.origin != Origin::Editor && entry.origin != Origin::Claimed) return false;
 		break;
 	case Who::Session:
-		if (entry.session != filter.session) return false;
+		if (!wsledger::written_by(entry, filter.session)) return false; // any of its writers
 		break;
 	}
 	if (filter.text.empty()) return true;

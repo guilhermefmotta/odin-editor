@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "workspace/claims_center.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "core/log.hpp"
 #include "core/brand.hpp"
@@ -130,7 +131,7 @@ bool remote_allowed(const std::string& method) {
 		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type", "delegate", "delegation_wait", "delegation_status",
 		"delegation_cancel", "run_flow", "flow_wait", "message_agent", "reply", "inbox_agent", "queue_task", "queue_status", "search_scope_get",
 		"search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "team_list", "engines_list", "workflow_get",
-		"teammate_set", "teammate_create", "workflow_set" };
+		"teammate_set", "teammate_create", "workflow_set", "claims_list", "claim_files" };
 	for (const char* t : tools)
 		if (method == t) return true;
 	return false;
@@ -315,6 +316,8 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	if (app_.flows().dispatch(method, params, reply)) return;
 	// agent-to-agent messages and queues (src/agentmsg): message_agent, reply, inbox_agent, queue_task, queue_status
 	if (app_.agentmsg().dispatch(method, params, reply)) return;
+	// the live file claims (src/workspace/claims_center): claims_list, claim_files
+	if (app_.claims().dispatch(method, params, reply)) return;
 	if (method == "ask_user") {
 		Question q;
 		q.session = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));

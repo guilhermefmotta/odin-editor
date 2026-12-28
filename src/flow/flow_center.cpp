@@ -18,6 +18,7 @@
 #include "app/status_bar.hpp"
 #include "team/team.hpp"
 #include "team/workflow.hpp"
+#include "workspace/claims_center.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -153,6 +154,7 @@ public:
 			key = app_.sessions().start_background(fs::path(r.cwd), r.prompt, how, {});
 		}
 		if (key.empty()) return fail("the session could not start in " + r.cwd);
+		app_.claims().starting(key, r.cwd); // counted in its folder at once (the per-folder limit)
 		auto run = std::make_unique<Running>();
 		run->key = key;
 		run->node = r.node_id;
@@ -184,6 +186,15 @@ public:
 			if (running_.empty()) c_.activity_timer_.cancel();
 		});
 		return key;
+	}
+
+	std::string folder_wait(const std::string& cwd, const std::vector<std::string>& waiting) override { return app_.claims().folder_wait(cwd, waiting); }
+
+	// the steps / delegations' lines again (an edit held for another bot's file claim shows as their step)
+	void refresh_progress() {
+		std::vector<std::string> keys;
+		for (const auto& [k, r] : running_) keys.push_back(k);
+		for (const std::string& k : keys) progress(k);
 	}
 
 	void cancel(const std::string& node) override {
@@ -424,6 +435,8 @@ public:
 		std::string short_step = step;
 		// "Running Bash: npm test · 41s": the step without its ticking time
 		if (const size_t dot = short_step.rfind(" \xC2\xB7 "); dot != std::string::npos) short_step = short_step.substr(0, dot);
+		// an edit held for another bot's file claim: "waiting: Revi is editing api.go"
+		if (const std::string held = app_.claims().waiting_reason(key); !held.empty()) short_step = held;
 		if (short_step.empty() || short_step == it->second->last_step) return;
 		it->second->last_step = short_step;
 		if (it->second->progress) it->second->progress(short_step);
@@ -528,6 +541,13 @@ void FlowCenter::init() {
 	host_ = std::make_unique<AppHost>(*this);
 	orch_ = std::make_unique<flow::Orchestrator>(*host_, graphs_dir());
 	orch_->set_max_parallel(app_.config().flows_max_parallel);
+	// the file claims changed: a held edit shows on its bot's bubble; a folder with room again starts what waits
+	app_.claims().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
+		const auto a = alive.lock();
+		if (!a || !*a || !orch_) return;
+		host_->refresh_progress();
+		orch_->repump();
+	});
 	app_.commands().add("flows.run", "Flows: Run\xE2\x80\xA6 (a flow of bots on several engines)", "", [this] { run_from_palette(); });
 	app_.commands().add("flows.show", "Flows: Show the Flow Graph (the session's delegations and bots)", "", [this] { open({}); });
 	app_.commands().add("flows.new", "Flows: New Flow from a Template\xE2\x80\xA6", "", [this] {

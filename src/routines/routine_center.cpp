@@ -19,6 +19,7 @@
 #include "core/ui_kit.hpp"
 #include "inbox/inbox.hpp"
 #include "team/team.hpp"
+#include "workspace/claims_center.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -91,6 +92,10 @@ RoutineCenter::RoutineCenter(EditorApp& app) : Module(app) {}
 RoutineCenter::~RoutineCenter() { *alive_ = false; }
 
 void RoutineCenter::init() {
+	// a folder with room again (workspace/claims_center): the routines waiting for it start
+	app_.claims().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a && !queue_.empty()) pump();
+	});
 	auto& c = app_.commands();
 	c.add("routines.show", "Routines... (bots that run by themselves: on a failed pipeline, a comment, a schedule)", "", [this] { open(); });
 	// the background service: routines go on with the editor closed (daemon/)
@@ -557,6 +562,14 @@ void RoutineCenter::start(Pending p) {
 	}
 	const Routine* r = find(p.key);
 	if (!r) return;
+	// the per-folder limit (workspace/claims_center): too many bots at work in its folder, it waits its turn
+	if (const std::string why = app_.claims().folder_wait(p.dir); !why.empty()) {
+		if (queue_.size() < kMaxQueued) {
+			queue_.push_back(std::move(p));
+			set_result(queue_.back().key, "queued: " + why);
+		}
+		return;
+	}
 	std::string note;
 	Sessions::Background how;
 	how.agent = agent_for(*r, note);
@@ -583,12 +596,14 @@ void RoutineCenter::start(Pending p) {
 		return;
 	}
 	running_[key] = session;
+	app_.claims().starting(session, p.dir); // counted in its folder at once
 	set_result(key, note.empty() ? std::string("running") : "running (" + note + ")", session);
 	runs_changed();
 }
 
 void RoutineCenter::pump() {
-	while (!queue_.empty() && running_.size() < kMaxRunning) {
+	// each waiting one tried once (one whose folder is full goes back to the end)
+	for (size_t tries = queue_.size(); tries > 0 && !queue_.empty() && running_.size() < kMaxRunning; --tries) {
 		Pending p = std::move(queue_.front());
 		queue_.pop_front();
 		if (running_.count(p.key)) {

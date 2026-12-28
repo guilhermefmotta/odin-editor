@@ -12,8 +12,10 @@
 #include <algorithm>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -193,6 +195,22 @@ public:
 	// workspace/workspace_changes), UI thread; set once by the app
 	using EventObserver = std::function<void(const AgentSession& session, const engine::Event& event)>;
 	static void set_event_observer(EventObserver observer);
+	// more observers of every session's events, every kind (the file claims: a turn's end, the process
+	// gone), after the one above; added once by the app
+	static void add_event_listener(EventObserver observer);
+	// The editor's file claims (workspace/claims_center), asked before an edit tool runs: Claude Code's
+	// PreToolUse hook (any permission mode, engine::Event::ToolGate), another engine's permission request
+	// for an edit (held before it is shown or answered). `answer` once, now or later: Go (the tool goes
+	// on), Ask (the user decides; the card says `why`), Deny (it does not run; `why` the bot is told).
+	struct GateAnswer {
+		enum class Kind { Go, Ask, Deny } kind = Kind::Go;
+		std::string why;
+	};
+	using ToolGate = std::function<void(AgentSession& session, const std::string& tool, const Json& input, const std::string& tool_use_id,
+		std::function<void(GateAnswer)> answer)>;
+	static void set_tool_gate(ToolGate gate);
+	// edits held by the file claims (a permission request not shown yet), for the views
+	size_t held_edits() const { return held_.size(); }
 
 	// UI thread: blocks changed (repaint), the state changed, a turn ended,
 	// a tool wrote files, an approval is waiting
@@ -240,6 +258,12 @@ private:
 	static ModelsObserver& models_observer();
 	void on_events(std::vector<engine::Event> events);
 	void handle(const engine::Event& event);
+	// the file claims (set_tool_gate): Claude Code's hook answered; another engine's edit request held
+	void gate_tool(const engine::Event& event);
+	bool hold_for_claims(const engine::Event& event);
+	std::set<std::string> gated_;                 // edits the claims let go (tool_use_id, else "r:" + request id)
+	std::map<std::string, std::string> gate_asks_; // edits the claims ask the user about: why
+	std::map<std::string, engine::Event> held_;    // request id -> a permission request held by the claims
 	void set_state(State state);
 	engine::StartParams params() const;
 	bool takes_system_prompt() const; // the engine reads StartParams::system_prompt itself

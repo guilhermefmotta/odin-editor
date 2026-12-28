@@ -127,6 +127,12 @@ struct Config {
 	int agents_per_thread = 24;
 	int agents_per_minute = 12;
 	int agents_ping_pong = 10;
+	// [agents] overlap: a bot about to edit a file another session is editing (workspace/claims):
+	// "auto" (hold the bots' own runs, warn in the user's sessions), "warn", "ask", "hold", "off"
+	std::string agents_overlap = "auto";
+	// [agents] max_per_folder: bots at work at once in one folder (its repository), the user's sessions
+	// counted; a delegation / flow step / queued task over it waits with its reason shown. 0: no limit
+	int agents_max_per_folder = 3;
 	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;

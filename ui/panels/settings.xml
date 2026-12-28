@@ -188,6 +188,23 @@
 					<Checkbox Style="Switch" Name="set.ai.scope" Slot.VAlign="Center" Tooltip="With a search scope set in the Explorer, Odin denies an agent's Read, Grep, Glob, Edit or Write in a folder out of scope (on every engine, bypass mode too). Tools an engine runs without asking are limited only by where the session runs and its instructions.">Keep agents inside the search scope</Checkbox>
 					<Spacer Slot.Fill="1"/>
 				</HBox>
+				<Label Class="section" Slot.Padding="0,8,0,0">PARALLEL WORK</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Two bots on one file</Label>
+					<ComboBox Name="set.ai.overlap" Width="320" Tooltip="A bot about to edit a file another bot (in any workspace or window sharing the folder) is editing"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Bots at once in one folder</Label>
+					<SpinBox Name="set.ai.perfolder" Width="90" Tooltip="Your sessions, delegations, direct @bot runs, flow steps, queued tasks and routines in the same folder (its repository). 0: no limit"/>
+					<Label Class="muted" FontSize="12" Slot.VAlign="Center">0: no limit</Label>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Delegated bots at once</Label>
+					<SpinBox Name="set.ai.parallel" Width="90" Tooltip="Delegations, direct @bot runs and flow steps running at once, all folders ([flows] max_parallel)"/>
+					<Label Slot.VAlign="Center" Width="150" Slot.Padding="16,0,0,0">Tasks at once per bot</Label>
+					<SpinBox Name="set.ai.queue" Width="90" Tooltip="Tasks of one bot's queue running at once ([agents] queue_concurrency)"/>
+				</HBox>
+				<Label Class="muted" FontSize="12" Wrap="true">A bot editing a file claims it until its turn ends: other bots, workspaces and windows sharing the folder see it (bots can ask with claims_list). A bot over a limit waits its turn, the reason on its card.</Label>
 				<VBox Name="set.ai.engines" Spacing="6"/>
 				<Label Class="section" Slot.Padding="0,8,0,0">ENGINE SETTINGS</Label>
 				<HBox Spacing="8">

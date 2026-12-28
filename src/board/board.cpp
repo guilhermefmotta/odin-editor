@@ -1,4 +1,5 @@
 #include "board/board.hpp"
+#include "workspace/claims_center.hpp"
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 
@@ -512,6 +513,12 @@ void Board::collect_live() {
 			main.state = Live::State::Working;
 			main.step = act.label(now);
 			if (const std::string plan = act.plan_line(); !plan.empty()) main.step += " \xC2\xB7 " + plan;
+			show = true;
+		}
+		// an edit held for another bot's file claim (workspace/claims_center): "waiting: Revi is editing api.go"
+		if (const std::string held = app_.claims().waiting_reason(v->key()); !held.empty() && (main.state == Live::State::Working || !show)) {
+			main.state = Live::State::Working;
+			main.step = held;
 			show = true;
 		}
 		if (show) live_.push_back(std::move(main));
@@ -1481,6 +1488,7 @@ void Board::test(const std::string& what) {
 			std::fprintf(stderr, "board task %s %s %s files=%zu commits=%zu checks=%zu mrs=%zu tokens=%lld | %s\n", board::kind_key(t->kind),
 				board::outcome_key(t->outcome), who_of(*t).c_str(), t->files.size(), t->commits.size(), t->checks.size(), t->mrs.size(),
 				static_cast<long long>(t->tokens()), t->title.c_str());
+		for (const Live& l : live_) std::fprintf(stderr, "board live %d %s | %s\n", static_cast<int>(l.state), l.who.c_str(), l.step.c_str());
 	}
 }
 

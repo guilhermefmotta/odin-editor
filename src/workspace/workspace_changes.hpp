@@ -153,6 +153,7 @@ private:
 	void edit_finished(const std::string& id);
 	void edits_of_session_finished(const std::string& session_key);
 	std::string workspace_of_session(const std::string& key) const;
+	std::string bot_of(const std::string& session) const; // its bot's id ("" none)
 	fs::path tool_path(const session::AgentSession& s, const Json& input) const;
 	// the baseline of `path` read now (UI thread: a small read), recorded when the path is new
 	void record_now(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::string& session, const std::string& tool);

@@ -355,6 +355,14 @@ std::string control_log_line(std::string_view direction, const Json& line);
 std::string elicitation_response_line(std::string_view request_id, bool accept, std::string_view schema_json);
 std::string permission_response_line(std::string_view request_id, bool allow, std::string_view input_json,
 	std::string_view suggestions_json, bool always, std::string_view deny_message = {});
+// The editor's PreToolUse hook on the edit tools (registered at the handshake: initialize's "hooks"),
+// for its file claims (workspace/claims_center): Claude Code sends a control request "hook_callback"
+// with this callback id before such a tool runs, in any permission mode, and waits for the answer.
+inline constexpr const char* kClaimHookId = "odin-claims";
+inline constexpr const char* kClaimHookMatcher = "Edit|Write|MultiEdit|NotebookEdit";
+// the answer to that hook: `decision` "" no decision (the tool goes on through Claude Code's own
+// permission check), "ask" (a permission prompt with `reason`), "deny" (it does not run; `reason` the bot is told)
+std::string hook_response_line(std::string_view request_id, std::string_view decision, std::string_view reason);
 
 // AskUserQuestion: Claude's questions come as a can_use_tool request for that tool; the host
 // answers "allow" with the input plus `answers` ({question text: answer}) — Claude Code then

@@ -99,6 +99,13 @@ public:
 		std::string teammate, engine, model, title;
 	};
 	virtual SessionFace session_face(const std::string& session) { (void)session; return {}; }
+	// "" a bot may start in `cwd` now, else why it waits (the per-folder limit, workspace/claims: "3 bots
+	// already at work in api"); the bots this orchestrator runs there are counted by the host too, but
+	// `waiting`: sessions waiting on a delegation of theirs (their place is lent to it)
+	virtual std::string folder_wait(const std::string& cwd, const std::vector<std::string>& waiting) {
+		(void)cwd, (void)waiting;
+		return {};
+	}
 	virtual int64_t now() = 0;
 };
 
@@ -135,8 +142,25 @@ public:
 	Orchestrator(Host& host, fs::path graphs_dir);
 	~Orchestrator();
 
-	void set_max_parallel(int n) { max_parallel_ = n < 1 ? 1 : n; }
+	// live: more room starts what waits at once
+	void set_max_parallel(int n) {
+		max_parallel_ = n < 1 ? 1 : n;
+		pump();
+	}
 	int max_parallel() const { return max_parallel_; }
+	// what waits for a place may start now (a folder's bots finished, a setting changed)
+	void repump() { pump(); }
+	// a launch waiting for a place: its node, who, where, why it waits, its place in the queue (1 first)
+	struct Queued {
+		std::string node_id, session, teammate, cwd, title, reason, delegation;
+		int position = 0;
+	};
+	std::vector<Queued> queued() const;
+	// the launches running now, but the parents waiting on a child of theirs (their place is lent to it)
+	int active() const { return active_; }
+	int busy() const;
+	// the sessions running for this orchestrator that wait on a delegation of their own
+	std::vector<std::string> lent() const;
 	void set_max_depth(int n) { max_depth_ = n; }
 	// the STATUS words of the user (their CLAUDE.md), else READY / BLOCKED / ERROR
 	void set_vocabulary(Vocabulary vocab, bool user) {
@@ -264,6 +288,9 @@ private:
 	std::map<std::string, std::unique_ptr<Run>> runs_;
 	std::deque<Pending> queue_;
 	int active_ = 0;
+	std::map<std::string, std::string> active_keys_; // the sessions of the launches running now -> their node ("<graph>\n<node>")
+	std::map<std::string, std::string> queue_reason_; // a queued node ("<graph>\n<node>") -> why it waits now
+	std::string delegation_of_node(const std::string& graph, const std::string& node) const;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

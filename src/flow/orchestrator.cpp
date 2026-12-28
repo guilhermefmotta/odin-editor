@@ -156,27 +156,70 @@ void Orchestrator::submit(LaunchRequest request, std::function<void(const std::s
 	pump();
 }
 
+// A parent bot waiting on a delegation of its own keeps its session but lends its place to the child:
+// with every place taken by parents waiting on children that wait for a place, nothing would ever run.
+std::vector<std::string> Orchestrator::lent() const {
+	std::vector<std::string> out;
+	for (const auto& [key, node] : active_keys_) {
+		(void)node;
+		for (const auto& [id, d] : delegations_) {
+			(void)id;
+			if (!d.done && d.caller == key) {
+				out.push_back(key);
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+int Orchestrator::busy() const { return std::max(0, active_ - static_cast<int>(lent().size())); }
+
+std::string Orchestrator::delegation_of_node(const std::string& graph, const std::string& node) const {
+	for (const auto& [id, d] : delegations_)
+		if (d.session == graph && d.node_id == node) return id;
+	return {};
+}
+
 void Orchestrator::pump() {
-	while (active_ < max_parallel_ && !queue_.empty()) {
-		Pending p = std::move(queue_.front());
-		queue_.pop_front();
+	while (!queue_.empty()) {
+		if (busy() >= max_parallel_) break;
+		// the first one whose folder has room (the per-folder limit); the others keep their place
+		auto pick = queue_.end();
+		const std::vector<std::string> waiting = lent();
+		for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+			const std::string why = host_.folder_wait(it->request.cwd, waiting);
+			const std::string nk = it->request.session + "\n" + it->request.node_id;
+			if (why.empty()) {
+				pick = it;
+				break;
+			}
+			queue_reason_[nk] = "queued: " + why;
+		}
+		if (pick == queue_.end()) break;
+		Pending p = std::move(*pick);
+		queue_.erase(pick);
 		++active_;
 		const std::string node_id = p.request.node_id, gs = p.request.session;
+		queue_reason_.erase(gs + "\n" + node_id);
 		if (Node* n = graph_for(gs).node(node_id)) {
 			n->state = NodeState::Running;
 			n->start = host_.now();
+			if (n->note.starts_with("queued:")) n->note.clear();
 			changed(gs);
 		}
 		auto once = std::make_shared<bool>(false);
 		// a host that answers inside launch(): the answer waits until the session is recorded
 		auto in_launch = std::make_shared<bool>(true);
 		auto early = std::make_shared<std::optional<LaunchResult>>();
+		auto launched = std::make_shared<std::string>(); // its session's key, once known
 		std::weak_ptr<bool> alive = alive_;
-		auto finish = std::make_shared<std::function<void(LaunchResult)>>([this, alive, once, d = std::move(p.done)](LaunchResult r) {
+		auto finish = std::make_shared<std::function<void(LaunchResult)>>([this, alive, once, launched, d = std::move(p.done)](LaunchResult r) {
 			const auto a = alive.lock();
 			if (!a || !*a || *once) return;
 			*once = true;
 			--active_;
+			if (!launched->empty()) active_keys_.erase(*launched);
 			d(std::move(r));
 			pump();
 		});
@@ -193,6 +236,8 @@ void Orchestrator::pump() {
 			session_node_[key] = node_id;
 			session_graph_[key] = gs;
 			node_session_[gs + "\n" + node_id] = key;
+			*launched = key;
+			active_keys_[key] = gs + "\n" + node_id;
 			if (Node* n = graph_for(gs).node(node_id)) {
 				n->session = key;
 				changed(gs);
@@ -205,13 +250,43 @@ void Orchestrator::pump() {
 			return; // finish pumped already
 		}
 	}
-	// what waits for a free place
+	// what waits for a place, and why: on its node, in its caller's bubble (a delegation)
 	for (const Pending& p : queue_) {
-		if (Node* n = graph_for(p.request.session).node(p.request.node_id); n && n->note.empty()) {
-			n->note = std::format("queued: {} bots run at most at once", max_parallel_);
-			changed(p.request.session);
-		}
+		const std::string nk = p.request.session + "\n" + p.request.node_id;
+		std::string why = queue_reason_.count(nk) ? queue_reason_[nk] : std::string();
+		if (why.empty() || busy() >= max_parallel_) why = std::format("queued: {} bots run at most at once", max_parallel_);
+		queue_reason_[nk] = why;
+		Node* n = graph_for(p.request.session).node(p.request.node_id);
+		if (!n || n->note == why) continue;
+		n->note = why;
+		changed(p.request.session);
+		if (const std::string id = delegation_of_node(p.request.session, p.request.node_id); !id.empty()) host_.delegation_event(id, "progress", why);
 	}
+	// the reasons of what does not wait any more
+	for (auto it = queue_reason_.begin(); it != queue_reason_.end();) {
+		const bool waits = std::any_of(queue_.begin(), queue_.end(), [&](const Pending& p) { return p.request.session + "\n" + p.request.node_id == it->first; });
+		it = waits ? std::next(it) : queue_reason_.erase(it);
+	}
+}
+
+std::vector<Orchestrator::Queued> Orchestrator::queued() const {
+	std::vector<Queued> out;
+	int position = 0;
+	for (const Pending& p : queue_) {
+		Queued q;
+		q.node_id = p.request.node_id;
+		q.session = p.request.session;
+		q.teammate = p.request.teammate;
+		q.cwd = p.request.cwd;
+		q.title = p.request.title;
+		const std::string nk = p.request.session + "\n" + p.request.node_id;
+		const auto r = queue_reason_.find(nk);
+		q.reason = r == queue_reason_.end() ? std::string() : r->second;
+		q.delegation = delegation_of_node(p.request.session, p.request.node_id);
+		q.position = ++position;
+		out.push_back(std::move(q));
+	}
+	return out;
 }
 
 // ---------------------------------------------------------------------------

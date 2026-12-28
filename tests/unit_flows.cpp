@@ -571,6 +571,9 @@ struct ScriptHost : Host {
 	std::vector<std::string> removed;
 	int64_t clock = 1000;
 	int keys = 0;
+	std::function<std::string(const std::string&)> folder; // the per-folder limit's answer ("" room)
+	std::vector<std::pair<std::string, std::string>> progress_events; // delegation id, text
+	std::string folder_wait(const std::string& cwd, const std::vector<std::string>&) override { return folder ? folder(cwd) : std::string(); }
 	std::string launch(const LaunchRequest& r, std::function<void(const std::string&)>, std::function<void(LaunchResult)> done) override {
 		const std::string key = r.resume.empty() ? std::format("k{}", ++keys) : r.resume;
 		launched.push_back({ r, done, key });
@@ -771,6 +774,79 @@ void test_orchestrator_script(const fs::path& dir) {
 		DelegateArgs deep = nested;
 		deep.caller = host.launched.back().key;
 		CHECK(o.delegate(deep, error).empty() && error.find("too deep") != std::string::npos);
+	}
+	// a parent waiting on its child lends its place: two places, two bots delegating one each, nothing stuck
+	{
+		ScriptHost host;
+		Orchestrator o(host, {});
+		o.set_max_parallel(2);
+		std::vector<std::string> ids;
+		for (int i = 0; i < 2; ++i) {
+			DelegateArgs a;
+			a.caller = "caller";
+			a.teammate = "revi";
+			a.task = std::format("parent {}", i);
+			a.cwd = files::generic(work);
+			std::string error;
+			ids.push_back(o.delegate(a, error));
+		}
+		CHECK(host.launched.size() == 2 && o.busy() == 2);
+		// each parent delegates to a child: both children start (their parents wait on them)
+		std::vector<std::string> kids;
+		for (int i = 0; i < 2; ++i) {
+			DelegateArgs a;
+			a.caller = host.launched[static_cast<size_t>(i)].key;
+			a.teammate = "testa";
+			a.task = std::format("child {}", i);
+			a.cwd = files::generic(work);
+			std::string error;
+			kids.push_back(o.delegate(a, error));
+		}
+		CHECK(host.launched.size() == 4);
+		CHECK(o.active() == 4 && o.busy() == 2); // the parents' places are lent to their children
+		CHECK(o.queued().empty());
+		// a third top-level delegation waits: the children hold the places
+		DelegateArgs third;
+		third.caller = "caller";
+		third.teammate = "revi";
+		third.task = "third";
+		third.cwd = files::generic(work);
+		std::string error;
+		const std::string tid = o.delegate(third, error);
+		CHECK(host.launched.size() == 4 && o.queued().size() == 1 && o.queued()[0].position == 1);
+		CHECK(o.queued()[0].reason == "queued: 2 bots run at most at once" && o.queued()[0].delegation == tid);
+		// a child ends: its parent works again (its place back), still no room for the third
+		host.finish(2, said("done\nSTATUS: READY"));
+		CHECK(o.delegation(kids[0])->done && host.launched.size() == 4);
+		// the parent ends: the third starts
+		host.finish(0, said("done\nSTATUS: READY"));
+		CHECK(host.launched.size() == 5 && o.queued().empty());
+		CHECK(host.launched.back().request.prompt.find("third") != std::string::npos);
+	}
+	// the per-folder limit: a folder full waits with its reason, another folder goes on; room again: it starts
+	{
+		ScriptHost host;
+		Orchestrator o(host, {});
+		o.set_max_parallel(8);
+		bool full = true;
+		host.folder = [&](const std::string& cwd) { return full && cwd.ends_with("/api") ? std::string("3 bots already at work in api") : std::string(); };
+		DelegateArgs a;
+		a.caller = "caller";
+		a.teammate = "revi";
+		a.task = "in api";
+		a.cwd = files::generic(work / "api");
+		std::string error;
+		const std::string waiting = o.delegate(a, error);
+		a.task = "in web";
+		a.cwd = files::generic(work / "web");
+		o.delegate(a, error);
+		CHECK(host.launched.size() == 1 && host.launched[0].request.cwd.ends_with("/web"));
+		CHECK(o.queued().size() == 1 && o.queued()[0].reason == "queued: 3 bots already at work in api");
+		CHECK(o.graph("caller")->node(o.delegation(waiting)->node_id)->note == "queued: 3 bots already at work in api");
+		full = false;
+		o.repump();
+		CHECK(host.launched.size() == 2 && o.queued().empty());
+		CHECK(o.graph("caller")->node(o.delegation(waiting)->node_id)->note.empty());
 	}
 	// a fan-out: user picks; judge picks; merge: all (dual review)
 	{

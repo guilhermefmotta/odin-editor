@@ -29,6 +29,8 @@ public:
 	explicit AgentMessages(EditorApp& app);
 	~AgentMessages() override;
 	void init() override;
+	// [agents] queue_concurrency and the other limits changed (Settings): applied now, what waits may start
+	void limits_changed();
 	void shutdown() override;
 
 	// the MCP tools (app/editor_bridge): true when `method` is one of them (answered through reply)

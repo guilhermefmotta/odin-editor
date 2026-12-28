@@ -14,6 +14,9 @@
 #include "core/theme_library.hpp"
 #include "browser/browser_page.hpp"
 #include "account/account.hpp"
+#include "agentmsg/agentmsg_center.hpp"
+#include "flow/flow_center.hpp"
+#include "flow/orchestrator.hpp"
 #include "hub/hub.hpp"
 #include "session/sessions.hpp"
 #include "core/crash.hpp"
@@ -152,6 +155,12 @@ bool SettingsModal::build() {
 	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
 	bind_check("set.ai.bypass", kAiBypass);
 	bind_check("set.ai.scope", kAiScope);
+	// parallel work (workspace/claims_center, flow/orchestrator, agentmsg): applied live
+	bind_combo("set.ai.overlap", kAiOverlap,
+		{ "Automatic: bots wait, your sessions warn", "Warn both bots", "Ask me", "Wait until the other is done", "Allow (no check)" });
+	bind_spin("set.ai.perfolder", kAiPerFolder, 0, 64, 1, 0);
+	bind_spin("set.ai.parallel", kAiParallel, 1, 16, 1, 0);
+	bind_spin("set.ai.queue", kAiQueue, 1, 16, 1, 0);
 	bind_button("set.ai.refresh", kAiRefresh);
 	bind_button("set.ai.setup", kAiSetup);
 	bind_button("set.ai.save", kAiSave);
@@ -361,6 +370,16 @@ void SettingsModal::fill() {
 	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
 	Rcheckbox_set_checked(find("set.ai.bypass"), c.ai_bypass_permissions);
 	Rcheckbox_set_checked(find("set.ai.scope"), c.ai_enforce_scope);
+	{
+		static const char* const kOverlap[] = { "auto", "warn", "ask", "hold", "off" };
+		int overlap = 0;
+		for (int i = 0; i < 5; ++i)
+			if (c.agents_overlap == kOverlap[i]) overlap = i;
+		Rcombo_box_set_selected(find("set.ai.overlap"), overlap);
+	}
+	Rspin_box_set_value(find("set.ai.perfolder"), c.agents_max_per_folder);
+	Rspin_box_set_value(find("set.ai.parallel"), c.flows_max_parallel);
+	Rspin_box_set_value(find("set.ai.queue"), c.agents_queue_concurrency);
 	fill_ai();
 	// what is installed, looked at again each time Settings opens (in the background)
 	engine::Detector::get().refresh(engine::Registry::get().profiles(), [this, alive = std::weak_ptr<bool>(alive_)] {
@@ -838,6 +857,28 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		write("ai", "enforce_scope", toml_edit::boolean(c.ai_enforce_scope));
 		app_.status(c.ai_enforce_scope ? "Agents are kept inside the search scope (their file tools outside it are denied)."
 									   : "Agents may read and search outside the search scope.");
+		break;
+	case kAiOverlap: {
+		static const char* const kOverlap[] = { "auto", "warn", "ask", "hold", "off" };
+		if (index < 0 || index > 4) break;
+		c.agents_overlap = kOverlap[index];
+		write("agents", "overlap", toml_edit::quote(c.agents_overlap));
+		break;
+	}
+	case kAiPerFolder:
+		c.agents_max_per_folder = std::clamp(static_cast<int>(std::lround(number)), 0, 64);
+		write("agents", "max_per_folder", std::to_string(c.agents_max_per_folder));
+		app_.flows().orchestrator().repump(); // more room: what waits starts now
+		break;
+	case kAiParallel:
+		c.flows_max_parallel = std::clamp(static_cast<int>(std::lround(number)), 1, 16);
+		write("flows", "max_parallel", std::to_string(c.flows_max_parallel));
+		app_.flows().orchestrator().set_max_parallel(c.flows_max_parallel);
+		break;
+	case kAiQueue:
+		c.agents_queue_concurrency = std::clamp(static_cast<int>(std::lround(number)), 1, 16);
+		write("agents", "queue_concurrency", std::to_string(c.agents_queue_concurrency));
+		app_.agentmsg().limits_changed();
 		break;
 	case kAiEdit:
 		if (!filling_ && index >= 0) show_ai_engine(index);
