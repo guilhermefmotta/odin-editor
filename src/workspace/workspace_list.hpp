@@ -8,7 +8,8 @@
 //   { "version": 1, "active": "w1a2b3-1",
 //     "workspaces": [ { "id": "w1a2b3-1", "name": "Workspace 1", "custom": false,
 //                       "roots": ["/src/api", "/src/web"], "file": "",
-//                       "sessions": ["1765960000-1", "h-abc"], "front": "h-abc", "used": 1765960000000 } ] }
+//                       "sessions": ["1765960000-1", "h-abc"], "front": "h-abc", "used": 1765960000000,
+//                       "stage": "done", "stage_from": "in-review", "pinned": true } ] }
 // `sessions`: its AI session tabs (open when it was left), in order; `front`: the one in front
 // ("" an editor tab was). A session record names its workspace (sessions.tsv "ws" line); an
 // older record without one belongs to the workspace whose folders hold it, else the active one.
@@ -39,6 +40,10 @@ struct Entry {
 	std::vector<std::string> sessions; // its AI session tabs, in order
 	std::string front;       // the session tab that was in front ("" an editor tab)
 	int64_t used = 0;        // when a window last switched to it (ms since the epoch; 0 never / an older file)
+	// the Workspace board (workspace/workspace_board): the column the user dragged it to ("todo",
+	// "in-progress", "in-review", "done"; "" the derived one), the derived column it had then, pinned
+	std::string stage, stage_from;
+	bool pinned = false;
 
 	bool operator==(const Entry&) const = default;
 };

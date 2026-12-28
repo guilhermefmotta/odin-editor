@@ -819,6 +819,18 @@ void WorkspacesPanel::rename(const std::string& id, const std::string& text) {
 	if (e) app_.status("Workspace: {}", e->name);
 }
 
+bool WorkspacesPanel::set_board_state(const std::string& id, const std::string& stage, const std::string& from, bool pinned) {
+	wslist::Entry* e = list_.find(id);
+	if (!e) return false;
+	const std::string kept_from = stage.empty() ? std::string() : from;
+	if (e->stage == stage && e->stage_from == kept_from && e->pinned == pinned) return false;
+	e->stage = stage;
+	e->stage_from = kept_from;
+	e->pinned = pinned;
+	save_soon();
+	return true;
+}
+
 void WorkspacesPanel::close(const std::string& id, bool ask) {
 	const wslist::Entry* e = list_.find(id);
 	if (!e) return;

@@ -1094,6 +1094,27 @@ if(MSVC)
 endif()
 add_test(NAME unit_workspace_manager COMMAND editor_workspace_manager_tests)
 
+# The Workspace board (src/workspace/workspace_board_model, docs/plans/multitasking.md B1c): derived columns,
+# the user's override and when the derived state clears it, Pinned, search over the bots too, older Done cards
+add_executable(editor_workspace_board_tests
+	unit_workspace_board.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_board_model.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_manager_model.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/activity/activity_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_workspace_board_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_workspace_board_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_workspace_board_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_workspace_board COMMAND editor_workspace_board_tests)
+
 # A workspace's change ledger (workspaces sharing folders each show their own changes): baselines,
 # corrections, forgetting, which workspaces share a folder, a status split, a command's changes (src/workspace/change_ledger)
 add_executable(editor_change_ledger_tests
