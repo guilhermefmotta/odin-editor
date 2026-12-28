@@ -255,6 +255,7 @@ std::string Team::skills_handoff(const team::Teammate& t, const std::string& eng
 
 void Team::changed() {
 	agents_dirty_ = true;
+	write_redirects(); // the plugin's hook reads which bots Claude Code must not run itself
 	refresh_strip();
 	for (const auto& fn : listeners_) fn();
 }
@@ -509,7 +510,9 @@ std::string Team::agents_file() {
 		std::string extra;
 		// Claude Code's --agents file: the roster written for a Claude Code session
 		const std::vector<team::Teammate> roster = roster_for_agents({}, extra, "claude");
-		files::write(file, team::agents_json(roster, notes, extra));
+		// a bot assigned to another engine: a relay of its name that delegates through Odin (--agents wins over
+		// the user's and the project's agents of that name)
+		files::write(file, team::with_relays(team::agents_json(roster, notes, extra), redirects()));
 		agents_dirty_ = false;
 		agents_path_ = files::generic(file);
 	}
@@ -618,8 +621,14 @@ std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
 	std::string extra;
 	// the editor's Claude Code plugin: the roster written for a Claude Code session
 	const std::vector<team::Teammate> roster = roster_for_agents(kPrefix, extra, "claude");
+	const std::vector<team::Redirect> moved = redirects();
 	for (const auto& t : roster) {
 		if (!team::editor_own(t) || !t.enabled) continue;
+		// assigned to another engine: published as a relay that delegates through Odin (the hook's fallback)
+		if (const team::Redirect* r = team::redirect_for(moved, t.id); r && !t.orchestrator) {
+			out.emplace_back(t.id + ".md", team::relay_markdown(*r));
+			continue;
+		}
 		team::Teammate copy = t;
 		copy.instructions = team::full_prompt(t, notes_file(t), notes(t));
 		if (t.orchestrator && !extra.empty()) copy.instructions += "\n" + extra;

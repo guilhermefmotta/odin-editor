@@ -29,7 +29,7 @@ inline constexpr const char* kLegacyMarketplace = "custom-editor";
 inline constexpr const char* kLegacyPlugin = "custom-editor-events";
 // raised whenever the plugin's files change, the MCP server's tool list included (unit_mcp pins
 // the list): an installed older version is updated at startup (quietly, through the claude CLI)
-inline constexpr const char* kPluginVersion = "2.5.0";
+inline constexpr const char* kPluginVersion = "2.6.0";
 // the MCP server's tools as Claude Code names them through the plugin (mcp__plugin_odin_odin__*):
 // what --disallowedTools takes to hide them when a session gets the running editor's own server
 inline constexpr const char* kPluginToolsPrefix = "mcp__plugin_odin_odin";
@@ -51,6 +51,18 @@ std::string hook_script();
 std::string session_context();
 // the SessionStart hook's script: prints the context as hook JSON when an editor runs, else nothing
 std::string session_start_script();
+// ---- bots assigned to another engine (team/bot_move.hpp, M10) ----
+// <config>/bot-redirects.json: the bots Claude Code must not run as its own sub-agents (the Team writes it
+// whenever the team changes); read by the plugin's PreToolUse hook on Task / Agent
+fs::path bot_redirects_file();
+// the hook's command: `<exe> --bot-redirect-hook` (the editor's own program, no window)
+std::string redirect_hook_command(const fs::path& exe);
+// `odin-editor --bot-redirect-hook`: reads the hook's payload on stdin and prints the decision (a deny
+// with the reason for a redirected bot while an editor runs; nothing otherwise). Always exits 0.
+int run_bot_redirect_hook();
+// the plugin's hooks.json (Stop, SubagentStop, Notification, SessionStart and the PreToolUse redirect)
+std::string plugin_hooks_json(const fs::path& exe);
+
 // the plugin's .mcp.json: the editor's own program as the MCP server (`<exe> --mcp`)
 std::string mcp_json(const fs::path& exe);
 // a session's --mcp-config: `<exe> --mcp` as the server `name`, with `env` (NAME=value: the

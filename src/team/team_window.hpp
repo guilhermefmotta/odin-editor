@@ -5,6 +5,8 @@
 // lint of the definition and "Draft with AI".
 #pragma once
 
+#include "team/bot_move.hpp"
+#include "team/bot_sheet.hpp"
 #include "team/model_choices.hpp"
 #include "team/teammate.hpp"
 #include "team/workflow.hpp"
@@ -34,8 +36,16 @@ public:
 	void edit_new(const team::Teammate* from = nullptr);
 	void edit(const std::string& id);
 	// tests and screenshots (EDITOR_RUN "team:..."): open, new, edit:<id>, engine:<id>, model:<value>,
-	// modelpopup, card:<id>, persona:<v>, personapopup, save, profile, dump
+	// modelpopup, card:<id>, persona:<v>, personapopup, save, profile, dump; and a bot's move (M10):
+	// move:<id>:<engine>:<model>, publish:<id>, testrun:<id>[:<sample file>], sheet:<button label>, sheet:dump
 	void test(const std::string& command);
+	// a bot moved to another engine / model (its card's popup): a rule of the workflow it breaks asked first,
+	// then the change, its skills published there, the workflow file's lines offered as a diff
+	void move_bot(const std::string& id, const std::string& engine, const std::string& model, bool reset = false, bool confirmed = false);
+	// its card's Publish: the skills it uses copied to its engine (an edited copy asked first)
+	void publish_skills(const std::string& id);
+	// its card's Test run: the sheet with a sample (the last commit's diff, or `sample`), then both reports
+	void test_run(const std::string& id, const std::string& sample = {});
 
 private:
 	void build_roster();
@@ -109,6 +119,23 @@ private:
 	std::vector<std::pair<std::string, Rid>> f_tone_btns_, f_scope_btns_, f_mascot_btns_;
 	team::Teammate editing_;
 	bool editing_existing_ = false;
+
+	// ---- a bot's move between engines (M10) ----
+	std::unique_ptr<BotSheet> sheet_;
+	BotSheet& sheet();
+	// the engine / model a bot ran on before its last move here (the test run compares with it)
+	std::map<std::string, team::RunNames> moved_from_;
+	// a test run in flight: the bot, the sample, the reports so far (engine id -> run)
+	struct TestRunState {
+		std::string bot, sample, hash;
+		std::string engine, compare; // the engines: the bot's now, the one compared with ("" none)
+		std::map<std::string, team::TestRun> runs;
+		int pending = 0;
+	};
+	TestRunState trial_;
+	void run_test();
+	void show_test_run();
+	void start_trial_run(const std::string& engine, const std::string& model);
 
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

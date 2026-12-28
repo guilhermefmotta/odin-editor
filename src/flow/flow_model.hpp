@@ -362,6 +362,9 @@ struct Outcome {
 	int64_t tokens = 0, seconds = 0;
 };
 std::string outcome_text(const Outcome& outcome);
+// what actually ran (the session's engine name, the model it reported) in the outcome: the engine and model
+// it names are the ones that ran; when they are not the ones asked for, its note says so ("" each: unknown)
+void note_ran(Outcome& outcome, const std::string& engine_ran, const std::string& model_ran);
 
 // a budget's verdict on what was spent: "" within it, else why not
 std::string over_budget(const Budget& budget, double cost_usd, int64_t tokens, int steps);

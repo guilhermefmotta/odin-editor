@@ -1508,6 +1508,25 @@ std::string outcome_text(const Outcome& o) {
 	return out;
 }
 
+void note_ran(Outcome& o, const std::string& engine_ran, const std::string& model_ran) {
+	auto lower = [](std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		return s;
+	};
+	std::vector<std::string> asked;
+	if (!engine_ran.empty() && !o.engine.empty() && lower(engine_ran) != lower(o.engine)) asked.push_back(o.engine);
+	// a model asked for that the one reported does not contain ("astra" runs as "gpt-6.3-astra": the same)
+	if (!model_ran.empty() && !o.model.empty() && lower(model_ran).find(lower(o.model)) == std::string::npos &&
+		lower(o.model).find(lower(model_ran)) == std::string::npos)
+		asked.push_back(o.model);
+	if (!engine_ran.empty()) o.engine = engine_ran;
+	if (!model_ran.empty()) o.model = model_ran;
+	if (!asked.empty()) {
+		const std::string line = "Ran on " + o.engine + (o.model.empty() ? std::string() : " (" + o.model + ")") + ", not " + join(asked, " / ") + " as asked.";
+		o.note = o.note.empty() ? line : line + " " + o.note;
+	}
+}
+
 std::string over_budget(const Budget& b, double cost, int64_t tokens, int steps) {
 	if (b.max_cost_usd > 0 && cost > b.max_cost_usd) return std::format("budget exceeded: {} spent, the limit is {}", cost_text(cost), cost_text(b.max_cost_usd));
 	if (b.max_tokens > 0 && tokens > b.max_tokens) return std::format("budget exceeded: {} tokens used, the limit is {}", tokens, b.max_tokens);

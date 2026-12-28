@@ -108,6 +108,9 @@ public:
 	std::string skills(const std::string& teammate, const std::string& engine) override {
 		const team::Teammate* t = app_.team().find(teammate);
 		if (!t) return {};
+		// its skills follow it: the missing / outdated ones copied to that engine's skills folder before it runs
+		// (never over a copy the user edited; team_moves.cpp)
+		if (const std::string on = app_.team().skills_engine(*t, engine); on != "claude") app_.team().publish_bot_skills(*t, on);
 		// a carried persona has them in its definition already (Team::persona_plan): said once
 		if (app_.team().persona_plan(*t, app_.team().skills_engine(*t, engine)).kind == team::PersonaPlan::Kind::Carried) return {};
 		return app_.team().skills_handoff(*t, engine);
@@ -509,6 +512,9 @@ public:
 			const session::Conversation& conv = v->session().conversation();
 			res.cost_usd = std::max(0.0, conv.last_turn().cost_usd - r->cost_base);
 			res.tokens = conv.last_turn().input_tokens + conv.last_turn().output_tokens;
+			// what actually ran: its card and report name it (a silent fallback shows)
+			res.engine_ran = engine::Registry::get().short_name(engine::record_engine(v->session().engine_id()));
+			res.model_ran = conv.info().model;
 			const fs::path cwd(r->request.cwd);
 			for (const auto& [path, n] : conv.edited()) {
 				(void)n;

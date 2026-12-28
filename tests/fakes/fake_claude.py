@@ -55,7 +55,12 @@ if args and args[0] == "plugin":
     sys.exit(0)
 
 if "--input-format" not in args:
-    sys.stdin.read()
+    prompt = sys.stdin.read()
+    if "This is a TEST RUN of a bot" in prompt:  # a bot's test run (the Team's Test run): a review of the sample
+        skills = [l[len("## Skill: "):].strip() for l in prompt.splitlines() if l.startswith("## Skill: ")]
+        print("Claude review (fake, model %s).\nSkills loaded: %s.\nFindings: none.\nSTATUS: APPROVED"
+              % (arg("--model") or "default", ", ".join(skills) if skills else "none"))
+        sys.exit(0)
     print("TITLE: Fake title\n\nA fake description.")
     sys.exit(0)
 

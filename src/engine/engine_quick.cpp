@@ -50,7 +50,7 @@ std::vector<std::string> argv_for(const std::string& id, std::vector<std::string
 	if (a.empty()) return {};
 	if (id == "claude") {
 		a.push_back("-p");
-		const std::string model = !r.claude_model.empty() ? r.claude_model : r.tier == Tier::Cheap ? std::string("haiku") : std::string();
+		const std::string model = !r.claude_model.empty() ? r.claude_model : !r.model.empty() ? r.model : r.tier == Tier::Cheap ? std::string("haiku") : std::string();
 		if (!model.empty()) a.insert(a.end(), { "--model", model });
 		if (r.json) a.insert(a.end(), { "--output-format", "json" });
 		// no tools, no MCP, nothing kept: an answer only
@@ -60,6 +60,7 @@ std::vector<std::string> argv_for(const std::string& id, std::vector<std::string
 	}
 	if (id == "codex") {
 		a.insert(a.end(), { "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never" });
+		if (!r.model.empty()) a.insert(a.end(), { "-m", r.model });
 		if (r.tier == Tier::Cheap) a.insert(a.end(), { "-c", "model_reasoning_effort=\"low\"" });
 		a.insert(a.end(), { "--output-last-message", kQuickOutFile, "-" });
 		return a;
