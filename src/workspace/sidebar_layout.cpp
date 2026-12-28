@@ -22,9 +22,9 @@ std::vector<std::string> clean(std::vector<std::string> ids) {
 	std::vector<std::string> out;
 	for (std::string& raw : ids) {
 		std::string id = renamed(trimmed(raw));
-		// PLACES is a group of the FILE EXPLORER now ("Session places"): an older order / hidden list
-		// naming it is read without it
-		if (id == kPlaces) continue;
+		// PLACES is a group of the FILE EXPLORER now ("Session places"), TEAM & BOTS' bots show under
+		// each WORKSPACES row: an older order / hidden / shown list naming them is read without them
+		if (id == kPlaces || id == kTeam) continue;
 		if (id.empty() || std::find(out.begin(), out.end(), id) != out.end()) continue;
 		out.push_back(std::move(id));
 	}
@@ -37,9 +37,8 @@ bool contains(const std::vector<std::string>& list, std::string_view id) { retur
 
 const std::vector<PanelInfo>& builtin_panels() {
 	static const std::vector<PanelInfo> panels = {
-		{ kTeam, "Team & Bots", "Your bots and what each one does now" },
 		{ kFiles, "File Explorer", "Off by default (View: Files\xE2\x80\xA6 shows the tree in a modal): the project's folders, its filter, new file / folder" },
-		{ kWorkspaces, "Workspaces", "This window's workspaces (folders, tabs, AI sessions): a click switches to one" },
+		{ kWorkspaces, "Workspaces", "This window's workspaces (folders, tabs, AI sessions) and the bots working in each: a click switches to one" },
 		{ kAi, "AI Sessions", "The sessions of this workspace, on every engine" },
 		{ kLive, "Live Bots", "Off by default: bots running outside this window (a terminal, another window), on every engine" },
 		{ kOutline, "Outline / Symbols", "The symbols of the current file" },

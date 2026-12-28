@@ -44,6 +44,7 @@ struct Entry {
 	// "in-progress", "in-review", "done"; "" the derived one), the derived column it had then, pinned
 	std::string stage, stage_from;
 	bool pinned = false;
+	int bots = -1;           // its bots under its WORKSPACES row: -1 the default (open when shown / needing you), 0 folded, 1 open
 
 	bool operator==(const Entry&) const = default;
 };

@@ -24,7 +24,6 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <ctime>
@@ -34,13 +33,6 @@ namespace ed {
 
 namespace {
 
-// a teammate's engine / model badge (TEAM rows): "Codex · astra", "Claude · fable"; "" on the session's engine with its default model
-std::string runs_on(const team::Teammate& t) {
-	if (t.engine.empty() && t.model.empty()) return {};
-	std::string out = t.engine.empty() ? std::string() : engine::Registry::get().short_name(t.engine);
-	if (!t.model.empty()) out += (out.empty() ? "" : " \xC2\xB7 ") + t.model;
-	return out;
-}
 // whose configuration the team reads: the engine in use's (its own agents, skills, MCP servers and
 // instructions, as its engine::Setup knows them), whatever engine that is
 std::string config_id() { return engine::Registry::get().engine().id(); }
@@ -48,20 +40,6 @@ std::shared_ptr<const engine::Setup> config_setup() { return engine::setup_of(co
 } // namespace
 
 namespace {
-
-std::string esc(std::string_view text) {
-	std::string out;
-	for (char c : text) {
-		switch (c) {
-		case '&': out += "&amp;"; break;
-		case '<': out += "&lt;"; break;
-		case '>': out += "&gt;"; break;
-		case '"': out += "&quot;"; break;
-		default: out += c;
-		}
-	}
-	return out;
-}
 
 fs::path personal_dir() { return files::config_dir() / "teammates"; }
 
@@ -256,7 +234,6 @@ std::string Team::skills_handoff(const team::Teammate& t, const std::string& eng
 void Team::changed() {
 	agents_dirty_ = true;
 	write_redirects(); // the plugin's hook reads which bots Claude Code must not run itself
-	refresh_strip();
 	for (const auto& fn : listeners_) fn();
 }
 
@@ -688,203 +665,22 @@ fs::path Team::mascot_png(const team::Teammate& t) {
 
 namespace ed {
 
-// TEAM in the sidebar: a header, the mascots in a row (a click: the Team window), and while a
-// session works, one line per active teammate.
-// TEAM & AGENTS hidden by the user (Settings › Sidebar: its pane out of the layout): no work for it
-bool Team::strip_hidden() {
-	const Rid pane = app_.widget("sec.team");
-	return pane != R_INVALID_ID && Rwidget_get_visibility(pane) != R_VISIBLE;
-}
-
-void Team::refresh_strip() {
-	if (strip_hidden()) return; // hidden (Settings › Sidebar): built when it shows again
-	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) {
-		strip_ = app_.widget("team.strip");
-		if (strip_ == R_INVALID_ID) return;
-		strip_signature_.clear();
-	}
-	std::string signature;
-	for (const auto& t : members_) {
-		if (t.enabled) signature += t.id + t.mascot + t.color + t.name + ";";
-	}
-	if (signature == strip_signature_) return;
-	strip_signature_ = signature;
-	Rwidget_clear_children(strip_);
-	strip_avatars_.clear();
-	strip_ids_.clear();
-	size_t enabled = 0;
-	for (const auto& t : members_) enabled += t.enabled ? 1 : 0;
-	const std::string head = std::format(
-		R"x(<HBox Spacing="4">
-			<Button Style="Flat" OnClicked="team.show" Slot.Fill="1" Tooltip="Your team: who does what (Mod+Shift+T)"><Label Class="section">TEAM &amp; BOTS</Label></Button>
-			<Border Class="chip" Padding="6,0" Slot.VAlign="Center"><Label Class="muted" FontSize="10">{}</Label></Border>
-			<Button Style="Flat" OnClicked="board.show" Tooltip="Bots Board: what every bot does now, every task done (Mod+Alt+B)">▦</Button>
-			<Button Style="Flat" OnClicked="team.new" Tooltip="New Bot...">+</Button>
-		</HBox>)x",
-		enabled);
-	if (const Rid h = Rwidget_create_from_xml(head.c_str(), head.size()); h != R_INVALID_ID) Rwidget_add_child(strip_, h);
-	// one row per teammate, in a list that scrolls: mascot, name and role, what it does now
-	// it fills the section and scrolls inside it: a section shorter than its rows (a 1x screen at
-	// [ui] scale 1.15, a long team) keeps them in it instead of drawing them over the next section
-	const std::string list = R"(<ScrollBox Slot.Fill="1"><VBox Name="team.rows" Spacing="0"/></ScrollBox>)";
-	const Rid scroll = Rwidget_create_from_xml(list.c_str(), list.size());
-	const Rid rows = scroll != R_INVALID_ID ? Rwidget_find(scroll, "team.rows") : R_INVALID_ID;
-	if (scroll != R_INVALID_ID) Rwidget_add_child(strip_, scroll);
-	strip_states_.clear();
-	strip_marks_.clear();
-	strip_texts_.clear();
-	strip_queues_.clear();
-	strip_kills_.clear();
-	for (const auto& t : members_) {
-		if (!t.enabled || rows == R_INVALID_ID) continue;
-		const std::string xml = std::format(
-			R"xml(<Button Name="tm.{0}" Style="Flat" Tooltip="{1} · {2}"><HBox Spacing="8" Slot.Padding="4,2,4,2">
-				<Image Name="img" Width="22" Height="22" Slot.VAlign="Center"/>
-				<VBox Spacing="0" Slot.Fill="1" Slot.VAlign="Center">
-					<Label FontSize="12" Wrap="false">{1}</Label>
-					<Label Name="state" Class="dim" FontSize="10" Wrap="false">{3}</Label>
-				</VBox>
-				<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center" Visibility="{5}"><Label Class="t-cyan" FontSize="9">{4}</Label></Border>
-				<Border Name="qbox" Class="chip-amber" Padding="5,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue: Bots Board › Queue"><Label Name="q" Class="t-amber" FontSize="9"></Label></Border>
-				<Label Name="word" Class="dim" FontSize="10" Slot.VAlign="Center">idle</Label>
-				<Label Name="dot" Class="t-emerald" FontSize="9" Slot.VAlign="Center" Visibility="Collapsed">●</Label>
-				<Button Name="kill" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Stop {1} (kills its session)"><Image Source="{6}" TintText="true" Width="10" Height="10"/></Button>
-			</HBox></Button>)xml",
-			t.id, esc(t.name), esc(t.role), esc(t.role), esc(runs_on(t)), runs_on(t).empty() ? "Collapsed" : "Visible",
-			esc(files::generic(app_.ui_dir() / "icons" / "close.svg")));
-		const Rid r = Rwidget_create_from_xml(xml.c_str(), xml.size());
-		if (r == R_INVALID_ID) continue;
-		Rwidget_add_child(rows, r);
-		const Rid img = Rwidget_find(r, "img");
-		if (img != R_INVALID_ID) Rimage_set_texture(img, texture(t.mascot, t.color));
-		strip_avatars_.emplace_back(t.id, img);
-		strip_ids_.push_back(t.id);
-		strip_states_.emplace_back(Rwidget_find(r, "state"), t.role);
-		strip_marks_.emplace_back(Rwidget_find(r, "dot"), Rwidget_find(r, "word"));
-		strip_queues_.emplace_back(Rwidget_find(r, "qbox"), Rwidget_find(r, "q"));
-		strip_kills_.push_back({ this, Rwidget_find(r, "kill"), t.id, t.name, {}, {} });
-		if (strip_kills_.back().button != R_INVALID_ID) Rbutton_set_clicked_callback(strip_kills_.back().button, &Team::on_strip_kill, &strip_kills_.back());
-		Rbutton_set_clicked_callback(r, &Team::on_strip_click, this);
-	}
-	strip_lines_ = R_INVALID_ID; // what each one does shows in its own row
-	set_queue_counts(queue_counts_);
-}
-
-void Team::set_queue_counts(std::map<std::string, size_t> counts) {
-	queue_counts_ = std::move(counts);
-	for (size_t i = 0; i < strip_ids_.size() && i < strip_queues_.size(); ++i) {
-		const auto& [box, label] = strip_queues_[i];
-		const size_t n = queue_count(strip_ids_[i]);
-		set_visible(box, n > 0);
-		if (n > 0) set_text(label, std::format("{} queued", n));
-	}
-}
-
-void Team::on_strip_kill(Rid, void* user_data) {
-	const StripKill k = *static_cast<const StripKill*>(user_data); // copied: the rows may be rebuilt
-	post_ui([k] {
-		Sessions& sessions = k.self->app_.sessions();
-		if (k.session.empty()) return;
-		if (!k.task.empty()) {
-			// a bot working inside the session (a subagent, a delegation): that task stops, the session goes on
-			if (session::AgentView* v = sessions.session_view(k.session)) v->stop_task(k.task);
-			k.self->app_.status("Stopping {} (its task in the session)", k.name);
-			return;
-		}
-		sessions.session_control(k.session, 11);
-	});
-}
-
-void Team::on_strip_click(Rid, void* user_data) {
-	auto* self = static_cast<Team*>(user_data);
-	post_ui([self] { self->app_.commands().run("team.show"); });
-}
-
-// a row's second line fitted to the sidebar's width, with an ellipsis (Raven's labels just clip)
-std::string Team::fit_strip_text(const std::string& text) {
-	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) return text;
-	float x = 0, y = 0, w = 0, h = 0;
-	Rwidget_get_rect(strip_, &x, &y, &w, &h);
-	strip_width_ = w;
-	if (w <= 0.0f) return session::middle_ellipsis(text, 48);
-	const float room = std::max(40.0f, w - 22.0f - 8.0f - 8.0f - 16.0f - 14.0f); // avatar, spacing, row padding, scroll bar
-	const session::Measure measure = [](std::string_view piece) {
-		float pw = 0, ph = 0;
-		Rfont_measure_text(Rfont_get_default(), 10.0f, std::string(piece).c_str(), &pw, &ph);
-		return pw;
-	};
-	return session::ellipsize_end(text, room, measure);
-}
-
-// the sidebar was resized: the rows' lines fitted again (cheap when the width did not change)
-void Team::refit_strip() {
-	if (strip_hidden()) return;
-	if (strip_ == R_INVALID_ID || !Rwidget_is_valid(strip_)) return;
-	float x = 0, y = 0, w = 0, h = 0;
-	Rwidget_get_rect(strip_, &x, &y, &w, &h);
-	if (w <= 0.0f || std::fabs(w - strip_width_) < 4.0f) return;
-	for (size_t i = 0; i < strip_states_.size(); ++i) {
-		const auto& [label, role] = strip_states_[i];
-		if (label == R_INVALID_ID) continue;
-		set_text(label, fit_strip_text(i < strip_texts_.size() && !strip_texts_[i].empty() ? strip_texts_[i] : role));
-	}
-}
-
+// The team's presence: what each teammate does in the session in front (team/presence, already
+// worded), kept as data. The sidebar's TEAM & BOTS rows are gone (docs/plans/multitasking.md B5): the bots
+// show under each WORKSPACES row (src/workspace/workspace_bots), the Team window has its own "now".
 void Team::show_presence(const std::vector<PresenceLine>& lines, int spin) {
-	if (strip_hidden()) return; // hidden: no rows to update
-	refresh_strip();
 	(void)spin;
-	// each teammate's row says what it does now (its role when it does nothing)
-	for (size_t i = 0; i < strip_ids_.size() && i < strip_states_.size(); ++i) {
-		const auto& [label, role] = strip_states_[i];
-		if (label == R_INVALID_ID) continue;
-		const auto it = std::find_if(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == strip_ids_[i]; });
-		// the name is on the row already: "Maestro is waiting..." -> "waiting..."
-		std::string text = it != lines.end() ? it->text : role;
+	presence_.clear();
+	for (const auto& t : members_) {
+		if (!t.enabled) continue;
+		const auto it = std::find_if(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == t.id; });
+		// the name goes: "Maestro is waiting..." -> "waiting..."
+		std::string text = it != lines.end() ? it->text : t.role;
 		if (it != lines.end()) {
-			const auto m = std::find_if(members_.begin(), members_.end(), [&](const team::Teammate& t) { return t.id == strip_ids_[i]; });
-			if (m != members_.end() && text.starts_with(m->name + " is ")) text = text.substr(m->name.size() + 4);
-			else if (m != members_.end() && text.starts_with(m->name + " ")) text = text.substr(m->name.size() + 1);
+			if (text.starts_with(t.name + " is ")) text = text.substr(t.name.size() + 4);
+			else if (text.starts_with(t.name + " ")) text = text.substr(t.name.size() + 1);
 		}
-		if (i >= strip_texts_.size()) strip_texts_.resize(i + 1);
-		strip_texts_[i] = session::compact_step(text);
-		set_text(label, fit_strip_text(strip_texts_[i]));
-		// state 4: waiting for you; 7: paused by a usage limit (until its reset)
-		const bool amber = it != lines.end() && (it->state == 4 || it->state == 7);
-		set_class(label, "t-amber", amber);
-		set_class(label, "t-cyan", it != lines.end() && !amber);
-		set_class(label, "dim", it == lines.end());
-		// at the right: a dot of its state (green at work, amber waiting for you), else "idle"
-		if (i < strip_marks_.size()) {
-			const auto& [dot, word] = strip_marks_[i];
-			const bool working = it != lines.end() && !amber;
-			const bool waiting = amber;
-			set_visible(dot, working || waiting);
-			set_class(dot, "t-emerald", working);
-			set_class(dot, "t-amber", waiting);
-			set_visible(word, !working);
-			set_text(word, it != lines.end() && it->state == 7 ? "paused" : waiting ? "waiting" : "idle");
-			set_class(word, "t-amber", waiting);
-			set_class(word, "dim", !waiting);
-		}
-		// its ✕ while it works or waits: stops it (the session in front, or its task there)
-		if (i < strip_kills_.size()) {
-			StripKill& k = strip_kills_[i];
-			const bool live = it != lines.end() && !it->session.empty() && (it->state <= 4 || it->state == 7);
-			k.session = live ? it->session : std::string();
-			k.task = live ? it->task : std::string();
-			set_visible(k.button, live);
-			if (live && k.button != R_INVALID_ID)
-				Rwidget_set_tooltip(k.button, (k.task.empty() ? std::format("Stop {} (kills its session)", k.name) : std::format("Stop {}'s task (the session goes on)", k.name)).c_str());
-		}
-	}
-	// the ones at work bob in their rows
-	for (const auto& [id, img] : strip_avatars_) {
-		if (img == R_INVALID_ID) continue;
-		const bool busy = std::any_of(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == id && l.state <= 2; });
-		const float dy = busy && (spin % 4 == 1 || spin % 4 == 2) ? 2.0f : 0.0f;
-		Rslot_set_padding(img, 0.0f, 0.0f, 0.0f, dy);
-		Rwidget_set_opacity(img, lines.empty() || busy || std::any_of(lines.begin(), lines.end(), [&](const PresenceLine& l) { return l.id == id; }) ? 1.0f : 0.55f);
+		presence_.emplace_back(t.id, session::compact_step(text));
 	}
 }
 

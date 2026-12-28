@@ -586,7 +586,7 @@ void ActivityHub::apply_shell() {
 			for (const char* t : { "amber", "red", "emerald", "cyan" }) set_class(chip, ("chip-" + std::string(t)).c_str(), std::string_view(tone) == t);
 			set_class(chip, "chip", idle);
 		}
-		std::string tip = "Activity (Mod+Alt+A): every bot in every workspace";
+		std::string tip = "Activity (Mod+Alt+A): every bot in every workspace \xC2\xB7 right click: Team, Bots Board";
 		if (!idle) {
 			tip += "\n";
 			if (c.needs_you) tip += std::format("\n\xE2\x97\x86 {} need{} you", c.needs_you, c.needs_you == 1 ? "s" : "");

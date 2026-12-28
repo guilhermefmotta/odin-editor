@@ -133,21 +133,13 @@ public:
 	// a PNG of it for desktop notifications (<config>/cache/mascots/<mascot>-<color>.png)
 	fs::path mascot_png(const team::Teammate& t);
 
-	// the sidebar's TEAM: its mascots and, while a session works, who does what
-	// (rows of team/presence from the session in front; spin: the animation step)
+	// who does what in the session in front (rows of team/presence; spin: the animation step), kept as
+	// data: the sidebar's TEAM & BOTS is gone, the bots show under each WORKSPACES row
 	void show_presence(const std::vector<struct PresenceLine>& lines, int spin);
-	// tests: each row's teammate and what its second line says now ("working… 3s", its role)
-	std::vector<std::pair<std::string, std::string>> presence_rows() const {
-		std::vector<std::pair<std::string, std::string>> out;
-		for (size_t i = 0; i < strip_ids_.size(); ++i) out.emplace_back(strip_ids_[i], i < strip_texts_.size() ? strip_texts_[i] : std::string());
-		return out;
-	}
-	void refresh_strip();
-	bool strip_hidden(); // the user hid TEAM & AGENTS (Settings › Sidebar)
-	// the sidebar's TEAM rows fitted to its width again (called every frame; cheap when unchanged)
-	void refit_strip();
-	// each teammate's queued tasks (agentmsg): a count on its TEAM row (none: hidden)
-	void set_queue_counts(std::map<std::string, size_t> counts);
+	// tests: each enabled teammate and what it does now ("working… 3s", else its role)
+	const std::vector<std::pair<std::string, std::string>>& presence_rows() const { return presence_; }
+	// each teammate's queued tasks (agentmsg): "☰ n" on its rows under WORKSPACES
+	void set_queue_counts(std::map<std::string, size_t> counts) { queue_counts_ = std::move(counts); }
 	size_t queue_count(const std::string& id) const {
 		auto it = queue_counts_.find(id);
 		return it == queue_counts_.end() ? 0 : it->second;
@@ -223,26 +215,8 @@ private:
 	std::list<std::string> texture_order_; // most recently used first (the cache is bounded)
 	std::vector<std::function<void()>> listeners_;
 	bool agents_dirty_ = true;
-	Rid strip_ = R_INVALID_ID, strip_lines_ = R_INVALID_ID;
-	std::vector<std::pair<std::string, Rid>> strip_avatars_; // id, image
-	std::string strip_signature_;
-	static void on_strip_click(Rid, void* user_data);
-	std::vector<std::string> strip_ids_;
-	std::vector<std::pair<Rid, std::string>> strip_states_; // a row's state label, the teammate's role
-	std::vector<std::pair<Rid, Rid>> strip_marks_; // a row's state dot and its word ("idle", "waiting")
-	std::vector<std::string> strip_texts_; // what each row's second line says, before fitting
-	// a row's ✕ (while it works): what it stops (the session, a side task of it)
-	struct StripKill {
-		Team* self = nullptr;
-		Rid button = R_INVALID_ID;
-		std::string id, name, session, task;
-	};
-	std::deque<StripKill> strip_kills_;
-	static void on_strip_kill(Rid button, void* user_data);
+	std::vector<std::pair<std::string, std::string>> presence_; // a teammate -> what it does now (show_presence)
 	std::map<std::string, size_t> queue_counts_;            // a teammate -> its queued tasks (agentmsg)
-	std::vector<std::pair<Rid, Rid>> strip_queues_;          // a row's queue chip and its label
-	float strip_width_ = 0.0f;
-	std::string fit_strip_text(const std::string& text);
 	std::string agents_path_;
 	bool starter_pack_ = false; // off until the user turns it on: the roster is their own agents and Maestro
 	std::vector<team::Skill> skills_;

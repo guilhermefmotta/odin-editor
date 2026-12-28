@@ -4,10 +4,11 @@
 // place (Workspace::switch_to): its folders become the explorer's roots, its tabs come back, its
 // AI session tabs show and AI SESSIONS lists its sessions. The panels stay as they are. The
 // sessions of the other workspaces go on running in the background: their row shows how many
-// are open and whether one works or needs the user.
+// are open and whether one works or needs the user; under it, the bots working there
+// (workspace/workspace_bots: TEAM & BOTS' place now). A row that needs the user fronts what waits.
 //
 // Double-click / F2: rename in place; right click: Switch To, Rename…, Add Folder…, Remove
-// Folder…, Close Workspace. "+": New Workspace (its folder, then a first AI session there).
+// Folder…, Close Workspace. "+": New Workspace…, New Session, New Bot…, Team….
 //
 // The list and the active workspace are kept in <config>/workspaces.json. Several Odin windows may
 // run at once: each writes the file read again and merged under a short lock (workspaces.json.lock,
@@ -36,6 +37,7 @@ struct SessionRecord;
 }
 class WorkspaceRoots;
 class FileLock;
+class WorkspaceBots;
 
 namespace fs = std::filesystem;
 
@@ -114,6 +116,8 @@ public:
 	// a session opened, closed, or its state changed: the rows and the saved list follow
 	void sessions_changed();
 	void rebuild_rows();
+	// its bots under its row folded (0), open (1), as by default (-1): kept in workspaces.json
+	void set_bots_open(const std::string& id, int open);
 
 	// EDITOR_RUN "workspaces:dump", "rename:<name>", "click:<n>", "menu:<n>", "new:<folder>",
 	// "add:<folder>", "close:<n>", "rename-row:<n>"
@@ -148,6 +152,7 @@ private:
 	bool applied_ = false;   // the active workspace's folders are the window's (set by activate)
 	bool owner_ = false;     // this window keeps workspaces.json (holds workspaces.lock; no other running window does)
 	std::unique_ptr<FileLock> lock_;
+	std::unique_ptr<WorkspaceBots> bots_; // the bots under each row (B5, B2e)
 	bool started_ = false;
 	bool testing_ = false; // EDITOR_RUN close: no dialog
 	std::map<std::string, std::vector<std::string>> repos_; // a workspace's folders' repositories

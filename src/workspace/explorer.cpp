@@ -23,7 +23,6 @@
 #include "git/git.hpp"
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
-#include "team/team.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspaces_panel.hpp"
@@ -454,8 +453,6 @@ void Explorer::build_sections() {
 		bind_header(s.head, s.id);
 		bind_header(s.strip_head, s.id);
 	}
-	team_pane_ = app_.widget("sec.team");
-	bind_header(team_pane_, sidebar::kTeam);
 	hidden_row_ = app_.widget("sidebar.hidden");
 	hidden_label_ = app_.widget("sidebar.hidden.label");
 	auto& c = app_.commands();
@@ -591,10 +588,6 @@ void Explorer::update_headers() {
 		if (x.count_label != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label), !x.count.empty());
 		if (x.count_label2 != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label2), !x.count.empty());
 	}
-	// TEAM & AGENTS: open, or hidden by the user
-	const bool team = !layout_.is_hidden(sidebar::kTeam);
-	set_visible(team_pane_, team);
-	any_open = any_open || team;
 	// the panels the user hid: "+ Panels… (n hidden)" brings them back
 	size_t hidden_count = 0;
 	// (the panels off by default are not counted: they are not missing, only not turned on)
@@ -938,8 +931,7 @@ void Explorer::arrange_panes() {
 	int pane_at = 0, strip_at = 0;
 	for (const std::string& id : layout_.arrange(panel_ids())) {
 		Rid pane = R_INVALID_ID, head = R_INVALID_ID;
-		if (id == sidebar::kTeam) pane = team_pane_;
-		else if (const ExtraSection* x = extra(id)) {
+		if (const ExtraSection* x = extra(id)) {
 			pane = x->pane;
 			head = x->strip_head;
 		} else {
@@ -985,8 +977,6 @@ void Explorer::panel_visibility_changed(const std::string& id, bool shown) {
 		if (shown) rebuild(); // (its SESSION PLACES too: rebuild refreshes them)
 	} else if (id == sidebar::kAi) {
 		if (shown) refresh_claude();
-	} else if (id == sidebar::kTeam) {
-		if (shown) app_.team().refresh_strip();
 	} else if (id == sidebar::kOutline) {
 		if (shown) app_.outline().rebuild_mini();
 	} else if (id == sidebar::kWorkspaces) {

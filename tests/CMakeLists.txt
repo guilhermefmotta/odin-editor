@@ -1261,6 +1261,15 @@ if(MSVC)
 	target_compile_options(editor_activity_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_activity COMMAND editor_activity_tests)
+# The bots under each WORKSPACES row (src/workspace/workspace_bots_model, docs/plans/multitasking.md B5, B2e):
+# rows from the activity model, "+N idle", open by default when shown / needing you, Mod+Alt+N's cycle
+add_executable(editor_workspace_bots_tests unit_workspace_bots.cpp ${PROJECT_SOURCE_DIR}/src/workspace/workspace_bots_model.cpp
+	${PROJECT_SOURCE_DIR}/src/activity/activity_model.cpp ${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_workspace_bots_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(MSVC)
+	target_compile_options(editor_workspace_bots_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_workspace_bots COMMAND editor_workspace_bots_tests)
 # Bots that move between engines (M10: team/bot_move, engine/bot_skills): the skills a bot uses and their
 # publishing to an engine's folder in a temporary home (stamped, edited copies kept), the redirect of Claude
 # Code's own sub-agent calls (the plugin's PreToolUse hook, the relays), the workflow file's drift and

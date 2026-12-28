@@ -20,6 +20,7 @@
 #include "workspace/search_scope.hpp"
 #include "workspace/sidebar_layout.hpp"
 #include "workspace/workspace.hpp"
+#include "workspace/workspace_bots.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspace_review.hpp"
 #include "workspace/workspace_roots.hpp"
@@ -112,7 +113,7 @@ std::vector<std::string> generic_roots(const WorkspaceRoots& roots) {
 
 } // namespace
 
-WorkspacesPanel::WorkspacesPanel(EditorApp& app) : Module(app), lock_(std::make_unique<FileLock>()) {}
+WorkspacesPanel::WorkspacesPanel(EditorApp& app) : Module(app), lock_(std::make_unique<FileLock>()), bots_(std::make_unique<WorkspaceBots>(app, *this)) {}
 WorkspacesPanel::~WorkspacesPanel() = default;
 
 void WorkspacesPanel::init() {
@@ -143,7 +144,7 @@ void WorkspacesPanel::init() {
 	const std::string content_xml = R"(<ScrollBox><VBox Name="workspaces.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>)";
 	const Rid content = Rwidget_create_from_xml(content_xml.c_str(), content_xml.size());
 	const std::string plus_xml =
-		R"(<Button Style="Flat" OnClicked="workspace.new" Tooltip="New workspace: its folder, in this window; its sessions start from AI SESSIONS">+</Button>)";
+		R"(<Button Name="workspaces.plus" Style="Flat" OnClicked="workspaces.plus_menu" Tooltip="New Workspace, New Session, New Bot…">+</Button>)";
 	const Rid plus = Rwidget_create_from_xml(plus_xml.c_str(), plus_xml.size());
 	if (content != R_INVALID_ID) {
 		list_box_ = Rwidget_find(content, "workspaces.list");
@@ -158,6 +159,7 @@ void WorkspacesPanel::init() {
 	app_.activity().model().subscribe([this] {
 		if (!activity_timer_.active()) activity_timer_.start(0.05, false, [this] { update_activity(); });
 	});
+	bots_->init(); // the bots under each row (B5)
 	started_ = true;
 	refresh_repos();
 	rebuild_rows();
@@ -167,6 +169,7 @@ void WorkspacesPanel::shutdown() {
 	*alive_ = false;
 	save_timer_.cancel();
 	activity_timer_.cancel();
+	bots_->shutdown();
 	if (started_) {
 		capture();
 		save();
@@ -660,6 +663,7 @@ void WorkspacesPanel::rebuild_rows() {
 	Rwidget_clear_children(list_box_);
 	bindings_.clear();
 	rows_.clear();
+	bots_->begin();
 	if (list_.items.empty()) {
 		const std::string xml = R"(<Label Class="dim" FontSize="11" Wrap="true" Slot.Padding="6,4">No workspace yet: + starts one (its folder).</Label>)";
 		if (const Rid hint = Rwidget_create_from_xml(xml.c_str(), xml.size()); hint != R_INVALID_ID) Rwidget_add_child(list_box_, hint);
@@ -689,13 +693,14 @@ void WorkspacesPanel::rebuild_rows() {
 					   : "click: switch to it \xC2\xB7 double-click: rename \xC2\xB7 right click: more";
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Class="{}" Tooltip="{}"><HBox Spacing="6" Slot.Padding="2,2">
+				<Button Name="ws.fold" Style="Flat" Slot.VAlign="Center" Tooltip="Show / hide its bots"><Label Class="dim" FontSize="12" MinWidth="10">{}</Label></Button>
 				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
 				<VBox Slot.Fill="1" Spacing="0">
 					<Label Name="workspace.title" FontSize="12" Wrap="false">{}</Label>
 					<Label Class="dim" FontSize="10" Wrap="false">{}</Label>
 				</VBox>
 			</HBox></Button>)",
-			current ? "active" : "", escape_xml(tip), dot_class, "\xE2\x97\x8F", escape_xml(w.name), escape_xml(line));
+			current ? "active" : "", escape_xml(tip), bots_->disclosure(w, current), dot_class, "\xE2\x97\x8F", escape_xml(w.name), escape_xml(line));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(list_box_, row);
@@ -703,6 +708,7 @@ void WorkspacesPanel::rebuild_rows() {
 		Rbutton_set_clicked_callback(row, &WorkspacesPanel::on_row_clicked, &bindings_.back());
 		Rwidget_set_event_callback(row, &WorkspacesPanel::on_row_event, &bindings_.back());
 		rows_.push_back(row);
+		bots_->add(list_box_, row, w, current); // its bots below it
 	}
 }
 
@@ -711,7 +717,10 @@ void WorkspacesPanel::on_row_clicked(Rid, void* user_data) {
 	WorkspacesPanel* self = b->self;
 	const size_t index = b->index;
 	post_ui([self, index] {
-		if (index < self->list_.items.size()) self->activate(self->list_.items[index].id);
+		if (index >= self->list_.items.size()) return;
+		// a row that needs the user fronts what waits there (B2e), else it switches as usual
+		const std::string id = self->list_.items[index].id;
+		if (!self->bots_->front_waiting(id)) self->activate(id);
 	});
 }
 
@@ -944,6 +953,10 @@ void WorkspacesPanel::test(const std::string& what) {
 		const size_t i = static_cast<size_t>(std::atoi(n.c_str()));
 		return i < list_.items.size() ? list_.items[i].id : std::string();
 	};
+	if (what.starts_with("bots:")) { // the bots under the rows (workspace/workspace_bots)
+		bots_->test(what.substr(5));
+		return;
+	}
 	if (what.starts_with("bench:")) { // the rows rebuilt n times: the folders' existence on disk (before) / cached (now)
 		const int n = std::max(1, std::atoi(what.substr(6).c_str()));
 		using clock = std::chrono::steady_clock;
@@ -1008,6 +1021,14 @@ void WorkspacesPanel::test(const std::string& what) {
 		if (const std::string id = nth(what.substr(6)); !id.empty()) close(id);
 		testing_ = false;
 	}
+}
+
+void WorkspacesPanel::set_bots_open(const std::string& id, int open) {
+	wslist::Entry* e = list_.find(id);
+	if (!e || e->bots == open) return;
+	e->bots = open;
+	save_soon();
+	rebuild_rows();
 }
 
 } // namespace ed
