@@ -24,7 +24,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <format>
+#include <optional>
+#include <set>
 
 namespace ed {
 
@@ -51,6 +54,8 @@ enum Action {
 	kUseAgy,     // the form's engine: Antigravity instead of the legacy Gemini CLI
 	kOpenFile,       // the form's "Open file": the definition of an agent the editor did not make
 	kPublish,        // Odin's bots written into the engine in use as its own agents (Kiro, Antigravity, OpenCode)
+	kSkillsPublish,  // a card's Publish: the skills the bot uses copied to its engine
+	kTestRun,        // a card's Test run
 };
 
 
@@ -203,6 +208,7 @@ void TeamWindow::fill_roster() {
 		set_text(Rwidget_find(roster_, "team.intro"),
 			std::format("Every agent your {} has (yours, the project's{}) is a bot on the team: Maestro orchestrates them all. Their files are never changed by Odin.",
 				team.config_engine_name(), team.config_engine_id() == "claude" ? ", your plugins'" : ""));
+	team.skill_sources(true); // the skills Odin can read, once for every card
 	Group groups[] = { { "MAESTRO AND ODIN'S BOTS", {} }, { user_title.c_str(), {} }, { project_title.c_str(), {} }, { "FROM YOUR PLUGINS", {} } };
 	for (const auto& t : team.members()) {
 		if (!filter_text_.empty()) {
@@ -221,12 +227,37 @@ void TeamWindow::fill_roster() {
 		const team::Teammate& t = *tp;
 		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
 		std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), tools, scope_name(t.scope));
-		// the skills it relies on, each its engine lacks flagged (a warning: it still runs)
-		if (!t.skills.empty()) {
-			const auto& by_engine = team.engine_skills();
-			meta += std::format(" \xC2\xB7 {}skills: {}", team.missing_skills(t).empty() ? "" : "\xE2\x9A\xA0 ",
-				team::declared_skills_text(t, team::skills_of(by_engine, team.skills_engine(t))));
+		// the skills it uses and where they stand on its engine: a line of their own below (skills follow the bot)
+		std::string skills_line;
+		bool skills_publish = false;
+		if (!t.orchestrator) {
+			const std::string on = team.skills_engine(t);
+			const std::string on_name = engine::Registry::get().short_name(on);
+			const team::SkillUse use = team.skills_used(t);
+			if (!use.names.empty()) {
+				const engine::BotSkillsStatus st = team.bot_skills(t);
+				std::string names;
+				for (const auto& n : use.names) names += (names.empty() ? "" : ", ") + n;
+				if (st.dir.empty()) {
+					skills_line = std::format("Skills: {} \xC2\xB7 {} keeps no skills folder (named in its handoff)", names, on_name);
+				} else {
+					std::string missing, edited;
+					for (const engine::BotSkill& b : st.skills) {
+						if (b.state == engine::SkillState::Missing || b.state == engine::SkillState::Unknown) missing += (missing.empty() ? "" : ", ") + b.name;
+						if (b.state == engine::SkillState::Edited) edited += (edited.empty() ? "" : ", ") + b.name;
+					}
+					skills_line = std::format("{}Skills: {} of {} available on {}", missing.empty() ? "" : "\xE2\x9A\xA0 ", st.available(), st.skills.size(), on_name);
+					if (!missing.empty()) skills_line += " \xC2\xB7 missing: " + missing;
+					if (!edited.empty()) skills_line += " \xC2\xB7 edited there: " + edited;
+					skills_publish = st.publishable() > 0;
+				}
+				if (use.how == "detected") skills_line += " (found in its prompt)";
+			} else if (!t.engine.empty() && on != "claude") {
+				skills_line = "Skills: none declared or found in its prompt \xC2\xB7 which does it use? Set them in Edit...";
+			}
 		}
+		std::string warnings;
+		for (const std::string& w : team.redirect_warnings(t)) warnings += (warnings.empty() ? "" : "\n") + w;
 		// engine · model: one popup button on a row of its own (every engine, each with its models); an
 		// agent the editor did not make gets an override for Odin, its own file untouched
 		const bool own = team.owns_file(t);
@@ -255,6 +286,7 @@ void TeamWindow::fill_roster() {
 				<VBox Spacing="2">
 					<Button Name="c.edit" Style="Flat">Edit...</Button>
 					<Button Name="c.queue" Style="Flat" Tooltip="Its queue of tasks: reorder, pause, reassign">Queue</Button>
+					<Button Name="c.test" Style="Flat" Tooltip="Run it once on its engine on a sample and compare with the engine it ran on before" Visibility="{}">Test run...</Button>
 					<Button Name="c.dup" Style="Flat">Duplicate</Button>
 					<Button Name="c.toggle" Style="Flat" Visibility="{}">{}</Button>
 					<Button Name="c.remove" Style="Flat" Visibility="{}">{}</Button>
@@ -265,9 +297,14 @@ void TeamWindow::fill_roster() {
 				<Button Name="c.run" Slot.VAlign="Center" Slot.Fill="1"><Label Wrap="true">{}</Label></Button>
 				<Label Class="dim" FontSize="11" Slot.VAlign="Center" Wrap="true" MaxWidth="160">{}</Label>
 			</HBox>
+			<HBox Name="c.skills.box" Spacing="6" Slot.Padding="62,0,0,0" Visibility="Collapsed">
+				<Label Name="c.skills" Class="dim" FontSize="11" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
+				<Button Name="c.skills.publish" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Copy the skills it uses to its engine's skills folder (never over a copy you edited without asking)">Publish</Button>
+			</HBox>
+			<Border Name="c.warn.box" Class="chip-amber" Padding="6,4" Slot.Padding="62,0,0,0" Visibility="Collapsed"><Label Name="c.warn" Class="t-amber" FontSize="11" Wrap="true"/></Border>
 			<Label Class="dim" FontSize="11" Slot.Padding="62,0,0,0" Wrap="true" Visibility="{}">{}</Label></VBox></Border>)x",
 			t.enabled ? "1" : "0.5", "", esc(t.name), esc(t.role), esc(t.scope == team::Scope::Plugin ? std::string("plugin") : t.scope == team::Scope::User ? (user_dir.empty() ? std::string("yours") : user_dir) : std::string(scope_name(t.scope))), esc(cut(t.description, 180)), esc(meta),
-			t.orchestrator ? "Collapsed" : "Visible", t.enabled ? "Disable" : "Enable", removable ? "Visible" : "Collapsed",
+			t.orchestrator ? "Collapsed" : "Visible", t.orchestrator ? "Collapsed" : "Visible", t.enabled ? "Disable" : "Enable", removable ? "Visible" : "Collapsed",
 			t.scope == team::Scope::BuiltIn ? "Reset" : "Remove", esc(badge), esc(override_note), persona.empty() ? "Collapsed" : "Visible", esc(persona));
 		const Rid card = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (card == R_INVALID_ID) continue;
@@ -284,6 +321,17 @@ void TeamWindow::fill_roster() {
 		bind("c.edit", kEdit);
 		bind("c.queue", kQueue);
 		bind("c.run", kCardRun);
+		bind("c.test", kTestRun);
+		bind("c.skills.publish", kSkillsPublish);
+		if (!skills_line.empty()) {
+			set_visible(Rwidget_find(card, "c.skills.box"), true);
+			set_text(Rwidget_find(card, "c.skills"), skills_line);
+			set_visible(Rwidget_find(card, "c.skills.publish"), skills_publish);
+		}
+		if (!warnings.empty()) {
+			set_visible(Rwidget_find(card, "c.warn.box"), true);
+			set_text(Rwidget_find(card, "c.warn"), "\xE2\x9A\xA0 " + warnings);
+		}
 		// its queue: how many tasks wait, the next one
 		if (const size_t n = app_.agentmsg().pending(t.id); n > 0) {
 			std::string next;
@@ -361,6 +409,8 @@ void TeamWindow::on_click(Rid, void* user_data) {
 		case kNew: self->edit_new(); break;
 		case kEdit: self->edit(value); break;
 		case kCardRun: self->card_menu(value); break;
+		case kSkillsPublish: self->publish_skills(value); break;
+		case kTestRun: self->test_run(value); break;
 		case kQueue:
 			if (self->roster_modal_) self->roster_modal_->close();
 			self->app_.agentmsg().open_queue(value);
@@ -1157,18 +1207,13 @@ void TeamWindow::card_menu(const std::string& id, Rid anchor) {
 			edit(who);
 			return;
 		}
-		std::string engine, model, error;
+		std::string engine, model;
 		if (v != "reset") {
 			const size_t nl = v.find('\n');
 			engine = v.substr(0, nl);
 			model = nl == std::string::npos ? std::string() : v.substr(nl + 1);
 		}
-		if (!team_.set_engine_model(who, engine, model, error)) {
-			app_.status("Team: {}", error);
-		} else if (const team::Teammate* now = team_.find(who)) {
-			app_.status("Team: {} runs on {}{}", now->name, run_badge(*now), team_.owns_file(*now) ? "" : " (an override for Odin; its own file is unchanged)");
-		}
-		fill_roster();
+		move_bot(who, engine, model, v == "reset");
 	});
 	if (!own) {
 		const Rid note = Rmenu_add_item(menu, "An override for Odin (its own file stays as it is)");
@@ -1228,6 +1273,26 @@ void TeamWindow::test(const std::string& command) {
 			select_persona(static_cast<int>(at - f_persona_values_.begin()));
 		}
 	} else if (command == "personapopup") click(f_persona_);
+	else if (command.starts_with("move:")) {
+		// move:<id>:<engine>:<model> (a pick in its card's popup, with what follows: rules, skills, the workflow's diff)
+		const std::string rest = command.substr(5);
+		const size_t a = rest.find(':'), b = rest.find(':', a + 1);
+		if (a != std::string::npos)
+			move_bot(rest.substr(0, a), rest.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1), b == std::string::npos ? std::string() : rest.substr(b + 1));
+	} else if (command.starts_with("publish:")) publish_skills(command.substr(8));
+	else if (command.starts_with("testrun:")) {
+		// testrun:<id>[:<a file whose text is the sample>]
+		const std::string rest = command.substr(8);
+		const size_t colon = rest.find(':');
+		std::string sample;
+		if (colon != std::string::npos) files::read(fs::path(rest.substr(colon + 1)), sample);
+		test_run(rest.substr(0, colon), sample);
+	} else if (command == "sheet:dump") {
+		if (sheet_) sheet_->dump();
+		else std::fprintf(stderr, "[botsheet] open=0\n");
+	} else if (command.starts_with("sheet:")) {
+		if (!sheet_ || !sheet_->press(command.substr(6))) std::fprintf(stderr, "[botsheet] no button %s\n", command.substr(6).c_str());
+	}
 	else if (command == "save") save_form();
 	else if (command == "review") team_.review_workflow(true);
 	else if (command == "profile") show_profile();
@@ -1248,6 +1313,17 @@ void TeamWindow::test(const std::string& command) {
 		for (const auto& m : team_.members()) {
 			std::fprintf(stderr, "[team] member %s engine=%s model=%s own=%d override=%d badge=%s\n", m.id.c_str(), m.engine.c_str(), m.model.c_str(),
 				team_.owns_file(m) ? 1 : 0, team_.overridden(m.id) ? 1 : 0, run_badge(m).c_str());
+			if (m.orchestrator) continue;
+			// where its skills stand on its engine, what its card warns of (M10)
+			const team::SkillUse use = team_.skills_used(m);
+			if (!use.names.empty()) {
+				const engine::BotSkillsStatus st = team_.bot_skills(m);
+				std::string states;
+				for (const auto& b : st.skills) states += (states.empty() ? "" : ",") + b.name + "=" + engine::state_key(b.state);
+				std::fprintf(stderr, "[team] skills %s how=%s on=%s available=%zu/%zu %s\n", m.id.c_str(), use.how.c_str(), team_.skills_engine(m).c_str(),
+					st.available(), st.skills.size(), states.c_str());
+			}
+			for (const std::string& w : team_.redirect_warnings(m)) std::fprintf(stderr, "[team] warn %s %s\n", m.id.c_str(), w.c_str());
 		}
 	}
 }
@@ -1313,6 +1389,337 @@ void TeamWindow::show_profile() {
 	}
 	app_.docs().open(file);
 	app_.status("Maestro's workflow profile (a read-only copy: it is read again from your setup on its own).");
+}
+
+} // namespace ed
+
+// ---------------------------------------------------------------------------
+//  A bot's move between engines (M10): rules, skills, the workflow's lines, test runs
+// ---------------------------------------------------------------------------
+
+namespace ed {
+
+namespace {
+
+std::string run_label(const team::RunNames& r) {
+	return engine::Registry::get().short_name(r.engine) + (r.model.empty() ? std::string(" \xC2\xB7 default model") : " \xC2\xB7 " + r.model);
+}
+
+std::string joined(const std::vector<std::string>& list) {
+	std::string out;
+	for (const auto& s : list) out += (out.empty() ? "" : ", ") + s;
+	return out;
+}
+
+} // namespace
+
+BotSheet& TeamWindow::sheet() {
+	if (!sheet_) {
+		if (overlay_ == R_INVALID_ID) {
+			const Rid find = app_.widget("findwidget");
+			overlay_ = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+		}
+		sheet_ = std::make_unique<BotSheet>(app_, overlay_);
+	}
+	return *sheet_;
+}
+
+void TeamWindow::move_bot(const std::string& id, const std::string& engine, const std::string& model, bool reset, bool confirmed) {
+	const team::Teammate* t = team_.find(id);
+	if (!t) return;
+	const team::RunNames before = team_.run_names(t->engine, t->model);
+	const std::string name = t->name;
+	// a rule of the user's workflow against it ("no Codex/Astra for the adversary"): asked first, with the line
+	if (!reset && !confirmed) {
+		const team::RunNames want = team_.run_names(engine, model);
+		const std::vector<Team::RuleHit> hits = team_.rule_violations(*t, want);
+		if (!hits.empty()) {
+			std::vector<BotSheet::Section> sections;
+			sections.push_back({ BotSheet::Section::Kind::Text, {},
+				std::format("Your workflow says otherwise for {}. Moving it to {} goes against {}:", name, run_label(want),
+					hits.size() == 1 ? "this rule" : "these rules") });
+			for (const Team::RuleHit& h : hits) {
+				BotSheet::Section s;
+				s.heading = std::format("{}, line {}", h.file.filename().string(), h.rule.line);
+				s.text = h.rule.text;
+				s.warn = true;
+				sections.push_back(std::move(s));
+			}
+			sections.push_back({ BotSheet::Section::Kind::Text, {}, "Odin does not change the rule. Move it anyway, or keep it where it runs?" });
+			sheet().show(std::format("Move {}?", name), std::move(sections),
+				{ { "Cancel", nullptr }, { "Move anyway", [this, id, engine, model] { move_bot(id, engine, model, false, true); }, true } });
+			return;
+		}
+	}
+	std::string error;
+	if (!team_.set_engine_model(id, reset ? std::string() : engine, reset ? std::string() : model, error)) {
+		app_.status("Team: {}", error);
+		fill_roster();
+		return;
+	}
+	const team::Teammate* now = team_.find(id);
+	if (!now) return;
+	const team::RunNames after = team_.run_names(now->engine, now->model);
+	app_.status("Team: {} runs on {}{}", now->name, run_badge(*now), team_.owns_file(*now) ? "" : " (an override for Odin; its own file is unchanged)");
+	if (before.engine != after.engine || before.model != after.model) moved_from_[id] = before;
+	std::vector<BotSheet::Section> sections;
+	std::vector<BotSheet::Button> buttons;
+	// its skills follow it: copied to the new engine (an edited copy there is asked first)
+	if (before.engine != after.engine) {
+		const engine::BotSkillsPublish r = team_.publish_bot_skills(*now);
+		const std::string where = engine::Registry::get().short_name(after.engine);
+		if (!r.written.empty())
+			sections.push_back({ BotSheet::Section::Kind::Text, "Skills", std::format("Published the skills it uses to {}: {} ({}).", where, joined(r.written), files::generic(r.dir)) });
+		if (!r.edited.empty()) {
+			BotSheet::Section s{ BotSheet::Section::Kind::Text, "Skills edited on " + where,
+				std::format("You edited {} on {} since Odin published {}: left as {}.", joined(r.edited), where, r.edited.size() == 1 ? "it" : "them",
+					r.edited.size() == 1 ? "it is" : "they are") };
+			s.warn = true;
+			sections.push_back(std::move(s));
+			const std::set<std::string> names(r.edited.begin(), r.edited.end());
+			buttons.push_back({ "Overwrite edited skills", [this, id, names] {
+								   if (const team::Teammate* b = team_.find(id)) {
+									   const auto w = team_.publish_bot_skills(*b, {}, names);
+									   app_.status("Team: {}", w.ok ? "skills published again: " + joined(w.written) : w.error);
+								   }
+								   fill_roster();
+							   } });
+		}
+		if (!r.unknown.empty()) {
+			BotSheet::Section s{ BotSheet::Section::Kind::Text, "Skills not found",
+				std::format("Odin found no {} anywhere it reads: {} is told to do that part another way or report it.", joined(r.unknown), now->name) };
+			s.warn = true;
+			sections.push_back(std::move(s));
+		}
+		if (!r.ok && !r.error.empty() && !team_.skills_used(*now).names.empty())
+			sections.push_back({ BotSheet::Section::Kind::Text, "Skills", std::format("{}: its skills are named in its handoff instead.", r.error) });
+	}
+	// the workflow file's lines that still name it on its old engine / model: a diff, applied only when asked
+	const std::vector<Team::DocDrift> drift = team_.workflow_drift(*now, before, after);
+	if (!drift.empty()) {
+		std::string files_named;
+		for (const Team::DocDrift& d : drift) {
+			files_named += (files_named.empty() ? "" : ", ") + d.file.filename().string();
+			sections.push_back({ BotSheet::Section::Kind::Text, files::generic(d.file),
+				std::format("{} still {} {} on {}. Update {} for {}?", d.file.filename().string(), d.edits.size() == 1 ? "has a line that names" : "has lines that name",
+					now->name, run_label(before), d.edits.size() == 1 ? "it" : "them", run_label(after)) });
+			sections.push_back({ BotSheet::Section::Kind::Code, {}, d.diff });
+		}
+		buttons.insert(buttons.begin(), BotSheet::Button{ "Not now", nullptr });
+		buttons.push_back({ "Update " + files_named, [this, drift] {
+							   std::string err;
+							   if (team_.apply_drift(drift, err)) app_.status("Team: updated {} file{}", drift.size(), drift.size() == 1 ? "" : "s");
+							   else app_.status("Team: {}", err);
+						   },
+			true });
+	}
+	// called natively where Odin cannot redirect it, the hook missing: said with the rest
+	const std::vector<std::string> warnings = team_.redirect_warnings(*now);
+	for (const std::string& w : warnings) {
+		BotSheet::Section s{ BotSheet::Section::Kind::Text, {}, w };
+		s.warn = true;
+		sections.push_back(std::move(s));
+	}
+	fill_roster();
+	if (sections.empty()) return;
+	if (drift.empty()) buttons.push_back({ "Done", nullptr, true });
+	sheet().show(std::format("{} now runs on {}", now->name, run_label(after)), std::move(sections), std::move(buttons));
+}
+
+void TeamWindow::publish_skills(const std::string& id) {
+	const team::Teammate* t = team_.find(id);
+	if (!t) return;
+	const engine::BotSkillsPublish r = team_.publish_bot_skills(*t);
+	const std::string where = engine::Registry::get().short_name(team_.skills_engine(*t));
+	if (!r.ok) {
+		app_.status("Team: {}", r.error);
+		return;
+	}
+	app_.status("Team: {}", r.written.empty() ? std::format("{}'s skills were already on {}", t->name, where)
+											 : std::format("published {} to {} ({})", joined(r.written), where, files::generic(r.dir)));
+	if (!r.edited.empty()) {
+		const std::set<std::string> names(r.edited.begin(), r.edited.end());
+		BotSheet::Section s{ BotSheet::Section::Kind::Text, {},
+			std::format("You edited {} on {} since Odin published {}. Overwrite with Odin's copy of the source, or keep yours?", joined(r.edited), where,
+				r.edited.size() == 1 ? "it" : "them") };
+		s.warn = true;
+		sheet().show("Skills edited on " + where, { s },
+			{ { "Keep mine", nullptr },
+				{ "Overwrite", [this, id, names] {
+					 if (const team::Teammate* b = team_.find(id)) {
+						 const auto w = team_.publish_bot_skills(*b, {}, names);
+						 app_.status("Team: {}", w.ok ? "published again: " + joined(w.written) : w.error);
+					 }
+					 fill_roster();
+				 },
+					true } });
+	}
+	fill_roster();
+}
+
+void TeamWindow::test_run(const std::string& id, const std::string& sample) {
+	const team::Teammate* t = team_.find(id);
+	if (!t) return;
+	trial_ = TestRunState{};
+	trial_.bot = id;
+	trial_.sample = sample;
+	trial_.engine = team_.skills_engine(*t);
+	// compared with: the engine it ran on before its last move, else its newest other engine's run
+	if (const auto it = moved_from_.find(id); it != moved_from_.end() && it->second.engine != trial_.engine) trial_.compare = it->second.engine;
+	if (trial_.compare.empty()) {
+		for (const team::TestRun& r : team_.test_runs(id))
+			if (r.engine != trial_.engine) {
+				trial_.compare = r.engine;
+				break;
+			}
+	}
+	if (trial_.compare.empty() && trial_.engine != "claude") trial_.compare = "claude";
+	show_test_run();
+	if (!sample.empty()) return;
+	// the sample: the last commit's diff of the workspace's first folder (a chosen one is pasted over it)
+	const auto setup = team_.setup_context();
+	const fs::path root = setup.project();
+	if (root.empty()) return;
+	std::weak_ptr<bool> alive = alive_;
+	run_async([this, alive, root, id] {
+		const ProcessResult r = Process::run({ "git", "-C", files::generic(root), "show", "--format=commit %h %s%n", "--patch", "--no-color", "HEAD" }, root);
+		std::string diff = r.started && r.exit_code == 0 ? r.out : std::string();
+		if (diff.size() > 16000) diff = diff.substr(0, 16000) + "\n[... cut: the sample is the first 16000 characters]\n";
+		post_ui([this, alive, id, diff] {
+			const auto a = alive.lock();
+			if (!a || !*a || trial_.bot != id || !trial_.sample.empty() || diff.empty()) return;
+			trial_.sample = diff;
+			show_test_run();
+		});
+	});
+}
+
+void TeamWindow::show_test_run() {
+	const team::Teammate* t = team_.find(trial_.bot);
+	if (!t) return;
+	engine::Registry& reg = engine::Registry::get();
+	const std::string now_name = reg.short_name(trial_.engine) + (t->model.empty() ? "" : " \xC2\xB7 " + t->model);
+	std::vector<BotSheet::Section> sections;
+	sections.push_back({ BotSheet::Section::Kind::Text, {},
+		std::format("Runs {} once on {} on this sample (read only, no tools) with the skills it has there, and shows its report next to {} for the same sample.",
+			t->name, now_name, trial_.compare.empty() ? std::string("its last other engine's") : reg.short_name(trial_.compare) + "'s") });
+	BotSheet::Section input{ BotSheet::Section::Kind::Input, "Sample", trial_.sample };
+	input.lines = 8;
+	sections.push_back(std::move(input));
+	const std::string hash = team::input_hash(trial_.sample);
+	const std::vector<team::TestRun> stored = team_.test_runs(trial_.bot);
+	auto report_of = [&](const std::string& engine) -> std::optional<team::TestRun> {
+		if (auto it = trial_.runs.find(engine); it != trial_.runs.end() && trial_.hash == hash) return it->second;
+		for (const team::TestRun& r : stored)
+			if (r.engine == engine && r.input_hash == hash) return r;
+		return std::nullopt;
+	};
+	auto title_of = [&](const std::string& engine, const std::optional<team::TestRun>& r) {
+		if (!r) return reg.short_name(engine) + (trial_.pending > 0 ? std::string(" \xC2\xB7 running...") : std::string(" \xC2\xB7 not run yet"));
+		std::string s = (r->engine_name.empty() ? reg.short_name(r->engine) : r->engine_name) + " \xC2\xB7 " + (r->model.empty() ? std::string("default model") : r->model);
+		s += " \xC2\xB7 effort " + (r->effort.empty() ? std::string("default") : r->effort);
+		s += " \xC2\xB7 skills: " + (r->skills.empty() ? std::string("none") : joined(r->skills));
+		if (!r->ok) s += " \xC2\xB7 failed";
+		return s;
+	};
+	const auto mine = report_of(trial_.engine);
+	const auto theirs = trial_.compare.empty() ? std::optional<team::TestRun>() : report_of(trial_.compare);
+	if (mine || theirs || trial_.pending > 0) {
+		BotSheet::Section cols{ BotSheet::Section::Kind::Columns, "Reports" };
+		cols.left_title = trial_.compare.empty() ? std::string("Before: none to compare with") : "Before \xC2\xB7 " + title_of(trial_.compare, theirs);
+		cols.text = theirs ? (theirs->ok ? theirs->report : "Failed: " + theirs->error) : std::string();
+		cols.right_title = "Now \xC2\xB7 " + title_of(trial_.engine, mine);
+		cols.right = mine ? (mine->ok ? mine->report : "Failed: " + mine->error) : std::string();
+		cols.lines = 14;
+		sections.push_back(std::move(cols));
+	}
+	sheet().show(std::format("Test run \xC2\xB7 {}", t->name), std::move(sections),
+		{ { "Close", nullptr }, { trial_.pending > 0 ? "Running..." : "Run test", [this] { run_test(); }, true, true } });
+}
+
+void TeamWindow::run_test() {
+	if (trial_.pending > 0) return;
+	const team::Teammate* t = team_.find(trial_.bot);
+	if (!t) return;
+	if (sheet_) trial_.sample = sheet_->input();
+	if (trial_.sample.empty()) {
+		app_.status("Team: paste a sample to run the test on");
+		return;
+	}
+	trial_.hash = team::input_hash(trial_.sample);
+	trial_.runs.clear();
+	start_trial_run(trial_.engine, t->model);
+	// the engine compared with: run too when it has no report for this sample yet
+	if (!trial_.compare.empty()) {
+		bool have = false;
+		for (const team::TestRun& r : team_.test_runs(trial_.bot)) have = have || (r.engine == trial_.compare && r.input_hash == trial_.hash);
+		if (!have) {
+			const auto from = moved_from_.find(trial_.bot);
+			start_trial_run(trial_.compare, from != moved_from_.end() && from->second.engine == trial_.compare ? from->second.model : std::string());
+		}
+	}
+	show_test_run();
+}
+
+void TeamWindow::start_trial_run(const std::string& engine_id, const std::string& model) {
+	const team::Teammate* t = team_.find(trial_.bot);
+	if (!t) return;
+	// the skills it has on that engine, given whole (what a session there would load)
+	std::vector<std::pair<std::string, std::string>> skills;
+	std::vector<std::string> names;
+	const engine::BotSkillsStatus st = team_.bot_skills(*t, engine_id);
+	for (const engine::BotSkill& b : st.skills) {
+		if (b.state == engine::SkillState::Missing || b.state == engine::SkillState::Unknown) continue;
+		std::string text;
+		if (!files::read(b.target / "SKILL.md", text) && !b.source.empty()) files::read(b.source / "SKILL.md", text);
+		if (text.empty()) continue;
+		if (text.size() > 12000) text = text.substr(0, 12000);
+		skills.emplace_back(b.name, text);
+		names.push_back(b.name);
+	}
+	std::string prompt = t->instructions;
+	if (prompt.empty()) prompt = t->description;
+	engine::QuickRequest req;
+	req.prompt = team::test_run_prompt(prompt, skills, trial_.sample);
+	req.tier = engine::Tier::Default;
+	req.model = model;
+	team::TestRun run;
+	run.bot = t->id;
+	run.engine = engine_id;
+	run.model = model;
+	run.effort = "default";
+	run.input_hash = trial_.hash;
+	run.input_title = team::input_title(trial_.sample);
+	run.skills = names;
+	const fs::path cwd = files::config_dir() / "cache" / "test-runs";
+	std::weak_ptr<bool> alive = alive_;
+	const std::string hash = trial_.hash, bot = trial_.bot;
+	++trial_.pending;
+	const engine::QuickCommand cmd = engine::quick_prompt_async(engine_id, req, cwd, [this, alive, run, hash, bot, asked = engine_id](engine::QuickResult r) mutable {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		// the engine that actually answered (a fallback shows)
+		if (!r.engine_id.empty()) run.engine = r.engine_id;
+		run.engine_name = r.name;
+		run.ok = r.ok;
+		run.report = r.text;
+		run.error = r.error;
+		run.time = static_cast<int64_t>(std::time(nullptr));
+		team_.save_test_run(run);
+		std::fprintf(stderr, "[testrun] %s on %s ok=%d skills=%s\n", run.bot.c_str(), run.engine.c_str(), run.ok ? 1 : 0, joined(run.skills).c_str());
+		if (trial_.bot != bot || trial_.hash != hash) return;
+		trial_.runs[asked] = run;
+		trial_.pending = std::max(0, trial_.pending - 1);
+		show_test_run();
+	});
+	if (!cmd.error.empty()) {
+		--trial_.pending;
+		run.ok = false;
+		run.error = cmd.error;
+		run.time = static_cast<int64_t>(std::time(nullptr));
+		trial_.runs[engine_id] = run;
+		std::fprintf(stderr, "[testrun] %s on %s cannot run: %s\n", run.bot.c_str(), engine_id.c_str(), cmd.error.c_str());
+	}
 }
 
 } // namespace ed

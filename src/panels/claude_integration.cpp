@@ -5,6 +5,7 @@
 #include "core/json.hpp"
 #include "core/process.hpp"
 #include "engine/engine.hpp"
+#include "team/bot_move.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -265,6 +266,47 @@ std::string plugin_agents_hash() {
 	return std::format("{:016x}", h).substr(0, 8);
 }
 
+fs::path bot_redirects_file() { return files::config_dir() / "bot-redirects.json"; }
+
+std::string redirect_hook_command(const fs::path& exe) {
+	// forward slashes: the same text in Git Bash, cmd and PowerShell; quoted only when it must be (a quoted
+	// program is no command in PowerShell)
+	const std::string path = files::generic(exe);
+	const bool quote = path.find_first_of(" \t'\"&;()") != std::string::npos;
+	return (quote ? "\"" + path + "\"" : path) + " --bot-redirect-hook";
+}
+
+std::string plugin_hooks_json(const fs::path& exe) {
+	auto entry = [](const char* event) {
+		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook_command(event)));
+	};
+	const std::string session_start = std::format("    \"SessionStart\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]",
+		json_string(hook_command("SessionStart", "session-start")));
+	// a bot assigned to another engine, called with Claude Code's own Task / Agent tool: denied, and the model
+	// told to delegate it through Odin (team/bot_move.hpp)
+	const std::string redirect = std::format("    \"PreToolUse\": [ {{ \"matcher\": \"Task|Agent\", \"hooks\": [ {{ \"type\": \"command\", \"timeout\": 10, \"command\": {} }} ] }} ]",
+		json_string(redirect_hook_command(exe)));
+	return std::format("{{\n  \"hooks\": {{\n{},\n{},\n{},\n{},\n{}\n  }}\n}}\n", entry("Stop"), entry("SubagentStop"), entry("Notification"), session_start, redirect);
+}
+
+int run_bot_redirect_hook() {
+	std::string input;
+	char buf[4096];
+	for (size_t n; (n = std::fread(buf, 1, sizeof(buf), stdin)) > 0;) {
+		input.append(buf, n);
+		if (input.size() > 4u * 1024u * 1024u) break;
+	}
+	std::string redirects;
+	if (!files::read(bot_redirects_file(), redirects)) return 0;
+	// an editor to take the delegation: the one that started this Claude (its endpoint), or one running
+	std::error_code ec;
+	const bool running = brand::env("IPC") != nullptr || fs::exists(files::config_dir() / "ipc" / "current.json", ec);
+	const std::string out = team::redirect_hook_output(redirects, input, running);
+	if (!out.empty()) std::fwrite(out.data(), 1, out.size(), stdout);
+	std::fflush(stdout);
+	return 0;
+}
+
 bool write_plugin_files() {
 	const fs::path root = plugin_root();
 	const fs::path plugin = root / kPlugin;
@@ -279,12 +321,7 @@ bool write_plugin_files() {
 	const std::string manifest = std::format(
 		"{{\n  \"name\": \"{}\",\n  \"version\": \"{}\",\n  \"description\": \"Odin: the editor's MCP tools for Claude (review, status, questions) and the events of the Claude panel\"\n}}\n",
 		kPlugin, plugin_agents_hash().empty() ? std::string(kPluginVersion) : std::string(kPluginVersion) + "+" + plugin_agents_hash());
-	auto entry = [](const char* event) {
-		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook_command(event)));
-	};
-	const std::string session_start = std::format("    \"SessionStart\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]",
-		json_string(hook_command("SessionStart", "session-start")));
-	const std::string hooks = std::format("{{\n  \"hooks\": {{\n{},\n{},\n{},\n{}\n  }}\n}}\n", entry("Stop"), entry("SubagentStop"), entry("Notification"), session_start);
+	const std::string hooks = plugin_hooks_json(files::executable_path());
 	const std::string context = Json::object({ { "hookSpecificOutput",
 		Json::object({ { "hookEventName", "SessionStart" }, { "additionalContext", session_context() } }) } }).dump() + "\n";
 	bool ok = files::write(root / ".claude-plugin" / "marketplace.json", marketplace);

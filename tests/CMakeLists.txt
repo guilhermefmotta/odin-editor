@@ -69,7 +69,8 @@ add_executable(editor_mcp_tests
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
-	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp)
+	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp)
 target_include_directories(editor_mcp_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 find_package(Threads REQUIRED)
 target_link_libraries(editor_mcp_tests PRIVATE Threads::Threads)
@@ -443,6 +444,7 @@ add_executable(editor_engine_setup_tests
 	${PROJECT_SOURCE_DIR}/src/engine/kiro_model.cpp
 	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp
 	${PROJECT_SOURCE_DIR}/src/team/claude_config.cpp
 	${PROJECT_SOURCE_DIR}/src/team/persona.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
@@ -935,6 +937,7 @@ add_executable(editor_flow_tests
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
@@ -992,6 +995,7 @@ add_executable(editor_agentmsg_tests
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
@@ -1191,3 +1195,28 @@ if(MSVC)
 	target_compile_options(editor_direct_route_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_direct_route COMMAND editor_direct_route_tests)
+# Bots that move between engines (M10: team/bot_move, engine/bot_skills): the skills a bot uses and their
+# publishing to an engine's folder in a temporary home (stamped, edited copies kept), the redirect of Claude
+# Code's own sub-agent calls (the plugin's PreToolUse hook, the relays), the workflow file's drift and
+# engine rules, test runs, the engine / model a delegation actually ran on
+add_executable(editor_bot_move_tests
+	unit_bot_move.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/bot_skills.cpp
+	${PROJECT_SOURCE_DIR}/src/flow/flow_model.cpp
+	${PROJECT_SOURCE_DIR}/src/flow/flow_yaml.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
+	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_bot_move_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_bot_move_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_bot_move_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_bot_move_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_bot_move COMMAND editor_bot_move_tests)

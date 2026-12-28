@@ -43,6 +43,8 @@ struct LaunchResult {
 	double cost_usd = 0.0;
 	int64_t tokens = 0;
 	std::vector<std::string> files; // changed (absolute or relative to its cwd)
+	// what actually ran (its session's engine and the model it reported): a silent fallback shows ("" unknown)
+	std::string engine_ran, model_ran;
 };
 
 // a fan-out's branch, as the merge sees it

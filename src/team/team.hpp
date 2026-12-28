@@ -5,7 +5,9 @@
 // Hands them to Claude (an --agents file), draws their mascots in any color, keeps their notes.
 #pragma once
 
+#include "engine/bot_skills.hpp"
 #include "engine/engine_setup.hpp"
+#include "team/bot_move.hpp"
 #include "team/claude_config.hpp"
 #include "team/persona.hpp"
 #include "team/teammate.hpp"
@@ -20,6 +22,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -144,6 +147,45 @@ public:
 		return it == queue_counts_.end() ? 0 : it->second;
 	}
 
+	// ---- bots that move between engines (team/bot_move.hpp, engine/bot_skills.hpp; src/team/team_moves.cpp) ----
+	// every skill Odin can read (each engine's skills folders, the projects', the plugins', Odin's own): where a
+	// bot's skills are published from. Read again with `refresh` (files: cheap, a few folders)
+	const std::vector<engine::SkillSource>& skill_sources(bool refresh = false) const;
+	// the skills the bot uses: its `skills:`, else the known skills its prompt names
+	team::SkillUse skills_used(const team::Teammate& t) const;
+	// where they stand on `engine` ("" its own): available there, missing, edited since Odin published them
+	engine::BotSkillsStatus bot_skills(const team::Teammate& t, const std::string& engine = {}) const;
+	// published into that engine's skills folder: the missing and outdated ones; an edited copy only when named in
+	// `overwrite` (the user said so)
+	engine::BotSkillsPublish publish_bot_skills(const team::Teammate& t, const std::string& engine = {}, const std::set<std::string>& overwrite = {});
+	// the bots Claude Code's own Task / Agent calls are redirected for (<config>/bot-redirects.json, the
+	// plugin's PreToolUse hook; the relays of the sessions' --agents file)
+	std::vector<team::Redirect> redirects() const;
+	// what its card warns of: an engine that calls it natively and cannot be redirected (Kiro, Antigravity),
+	// Claude Code without Odin's plugin (only the sessions Odin starts are redirected then)
+	std::vector<std::string> redirect_warnings(const team::Teammate& t) const;
+	// how an engine and model read in a document ("codex", "Codex", "astra"); "" engine: the default one
+	team::RunNames run_names(const std::string& engine, const std::string& model) const;
+	// the workflow files (the config engine's instructions: CLAUDE.md, AGENTS.md...) that name the bot with its
+	// engine / model as it was, and the lines to update for `after` (offered as a diff, never applied silently)
+	struct DocDrift {
+		fs::path file;
+		std::vector<team::LineEdit> edits;
+		std::string diff;
+	};
+	std::vector<DocDrift> workflow_drift(const team::Teammate& t, const team::RunNames& before, const team::RunNames& after) const;
+	// the user applied them: each file rewritten with its edits (a line changed since is left as it is)
+	bool apply_drift(const std::vector<DocDrift>& drift, std::string& error);
+	// the engine rules of the workflow files a run of the bot on `run` breaks
+	struct RuleHit {
+		fs::path file;
+		team::EngineRule rule;
+	};
+	std::vector<RuleHit> rule_violations(const team::Teammate& t, const team::RunNames& run) const;
+	// a bot's test runs (<config>/teammates/test-runs/<id>.json), newest first
+	std::vector<team::TestRun> test_runs(const std::string& id) const;
+	void save_test_run(const team::TestRun& run);
+
 	// ---- the user's own workflow (team/workflow) ----
 	// the profile of their setup: reviewed once per setup (a cheap model, in the background), a
 	// heuristic one meanwhile; nullopt before anything was read
@@ -201,6 +243,11 @@ private:
 	std::vector<std::string> mcp_servers_;
 	std::vector<team::EngineSkills> engine_skills_;
 	int skills_generation_ = 0;
+	mutable std::vector<engine::SkillSource> skill_sources_;
+	mutable bool skill_sources_read_ = false;
+	// <config>/bot-redirects.json written again (the team changed)
+	void write_redirects();
+	std::string redirects_written_;
 	// every engine a bot runs on (and Claude Code, the default one): their skills read again on a worker
 	void refresh_engine_skills();
 	std::string discovery_stamp_; // the agent folders' times when read: a session start reads them again when they moved

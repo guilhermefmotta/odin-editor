@@ -192,6 +192,7 @@ public:
 		return out;
 	}
 	fs::path global_instructions(const fs::path& home) const override { return team::claude_dir(home) / "CLAUDE.md"; }
+	fs::path skills_folder(const SetupContext& ctx) const override { return team::claude_dir(ctx.home) / "skills"; }
 	std::vector<SetupItem> skills(const SetupContext& ctx) const override {
 		std::vector<SetupItem> out;
 		for (const hub::SkillFile& s : hub::all_skills(team::claude_dir(ctx.home), ctx.roots, ctx.editor_skills))
@@ -272,6 +273,7 @@ public:
 		return { cli(), "mcp", "remove", name };
 	}
 	std::vector<SetupItem> skills(const SetupContext& ctx) const override { return skills_in(codex_home(ctx.home) / "skills", "user"); }
+	fs::path skills_folder(const SetupContext& ctx) const override { return codex_home(ctx.home) / "skills"; }
 	fs::path config_dir(const fs::path& home) const override { return codex_home(home); }
 	fs::path global_instructions(const fs::path& home) const override { return codex_home(home) / "AGENTS.md"; }
 	// config.toml's [mcp_servers.<name>] tables (listing runs the CLI: not for the roster)
@@ -320,6 +322,7 @@ public:
 		return { cli(), "mcp", "remove", name };
 	}
 	std::vector<SetupItem> skills(const SetupContext& ctx) const override { return skills_in(ctx.home / ".gemini" / "config" / "skills", "global"); }
+	fs::path skills_folder(const SetupContext& ctx) const override { return ctx.home / ".gemini" / "config" / "skills"; }
 	// a workspace's .agents/agents (or .agent, _agents, _agent), the machine's ~/.gemini/config/agents (where Odin
 	// publishes) and ~/.agents/agents
 	std::vector<team::AgentDir> agent_dirs(const SetupContext& ctx) const override {
@@ -590,6 +593,7 @@ std::vector<SetupModel> Setup::models() const {
 std::vector<McpEntry> Setup::mcp_servers(const SetupContext&, std::string&) const { return {}; }
 std::vector<SetupItem> Setup::agents(const SetupContext& ctx) const { return items_of(native_agents(ctx)); }
 std::vector<SetupItem> Setup::skills(const SetupContext&) const { return {}; }
+fs::path Setup::skills_folder(const SetupContext&) const { return {}; }
 
 // ---------------------------------------------------------------------------
 //  What the team reads: the user's agents and skills, the instructions; Odin's bots published

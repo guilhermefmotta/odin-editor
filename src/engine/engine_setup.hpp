@@ -171,6 +171,9 @@ public:
 	OpResult remove_mcp(const SetupContext& ctx, const std::string& name, const std::string& scope, const fs::path& project = {}) const;
 	virtual std::vector<SetupItem> agents(const SetupContext& ctx) const;
 	virtual std::vector<SetupItem> skills(const SetupContext& ctx) const;
+	// where the skills a bot uses are published when it runs on this engine (engine/bot_skills): Claude Code
+	// ~/.claude/skills, Codex $CODEX_HOME/skills, Antigravity ~/.gemini/config/skills; "" it keeps none
+	virtual fs::path skills_folder(const SetupContext& ctx) const;
 	// `servers`: mcp_servers' answer (Odin's MCP server among them, or not)
 	virtual SetupIntegration integration(const SetupContext& ctx, const std::vector<McpEntry>& servers) const;
 	virtual OpResult install_integration(const SetupContext& ctx) const;

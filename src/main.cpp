@@ -9,6 +9,7 @@
 #include "daemon/daemon_client.hpp"
 #include "daemon/daemon_model.hpp"
 #include "mcp/mcp_server.hpp"
+#include "panels/claude_integration.hpp"
 #include "remote/protocol.hpp"
 #include "remote/host_routines.hpp"
 #include "remote/server.hpp"
@@ -31,6 +32,8 @@ int main(int argc, char** argv) {
 	std::vector<char*> rest = { argv[0] };
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--mcp") == 0) return ed::mcp::run_stdio();
+		// Claude Code's PreToolUse hook on Task / Agent (Odin's plugin): a bot assigned to another engine is delegated
+		if (std::strcmp(argv[i], "--bot-redirect-hook") == 0) return ed::panels::run_bot_redirect_hook();
 		if (std::strcmp(argv[i], "--remote-server") == 0) {
 			ed::crash_upload::start_process("server", "odin-server"); // crash reports, <config>/logs/odin-server.log
 			ed::remote::install_host_routines(); // daemon/*: the routines service of this host

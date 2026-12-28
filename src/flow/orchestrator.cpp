@@ -345,6 +345,7 @@ void Orchestrator::finish_delegation(const std::string& id, const LaunchResult& 
 	o.tokens = r.tokens;
 	o.seconds = host_.now() - d.started;
 	o.note = r.error;
+	note_ran(o, r.engine_ran, r.model_ran);
 	if (Node* n = graph_for(d.session).node(d.node_id)) {
 		n->state = o.state;
 		n->end = host_.now();

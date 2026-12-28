@@ -37,6 +37,7 @@ struct QuickRequest {
 	std::string system_prompt; // Claude: --system-prompt; the others: before the prompt
 	Tier tier = Tier::Cheap;
 	std::string claude_model;  // Claude only: this model instead of the tier's ("" the tier's)
+	std::string model;         // Codex: its -m (a bot's test run on its model); Claude: as claude_model ("" the tier's)
 	bool json = false;         // Claude: --output-format json (the answer in its envelope's "result")
 };
 

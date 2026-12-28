@@ -91,7 +91,7 @@ void test_mcp_protocol() {
 	// the tool list is pinned with the plugin's version: a tool added or removed -> raise
 	// kPluginVersion too (an installed plugin is then updated quietly at startup, so the terminal's
 	// Claude and the sessions get the new list) and the count above
-	CHECK(std::string(ed::panels::kPluginVersion) == "2.4.0");
+	CHECK(std::string(ed::panels::kPluginVersion) == "2.5.0");
 	std::vector<std::string> names;
 	for (const Json& t : tools.items()) {
 		names.push_back(t["name"].as_string());
