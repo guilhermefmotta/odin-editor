@@ -294,6 +294,14 @@ It is written on detach/close/quit (debounced while typing) and restored in `ope
 
 - Extend the navigation history (`outline.cpp jump_back/forward`, Mod+[ / Mod+]) with entries `{kind: session, key, scroll anchor}` and `{kind: workspace, id}`, pushed on switches. "Where was I?" then works across code, chats and workspaces.
 
+> **As built (M6, `src/nav/`):** the keys above were taken (`Ctrl+\`` toggles the terminal, `Ctrl+Tab` is the recent
+> tab, `Mod+Alt+S` Save All), so the switcher is **Ctrl+R** (⌃R on macOS: VS Code's Open Recent, with its
+> hold-Ctrl quick navigation; a focused terminal / vim / emacs keeps its own Ctrl+R) and Back / Forward over
+> sessions and workspaces is **⌃- / ⌃⇧-** on macOS, **Alt+Left / Alt+Right** elsewhere (VS Code's and the
+> browsers'), caught before text fields (a terminal keeps them). `Mod+[` / `Mod+]` stay the code jumps (a
+> separate history). The MRU list is `<config>/places-mru.json`; the chat's place joins M1's
+> `<config>/session-view/<key>.json`. Benchmark: `bench_switch` (ctest).
+
 **2e. Jump to what needs you.**
 
 - A WORKSPACES row that says "needs you" fronts the waiting session, not the last front tab.

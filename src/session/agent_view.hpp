@@ -16,6 +16,7 @@
 #include "session/image_preview.hpp"
 #include "session/question_dialog.hpp"
 #include "session/stuck.hpp"
+#include "session/view_state.hpp"
 #include "hub/hub_model.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
@@ -120,6 +121,10 @@ public:
 	// given back into the composer by restore_view_state (false: nothing was kept)
 	void save_view_state() const;
 	bool restore_view_state();
+	// where its chat is now (scroll anchor, cards opened, selection: docs/plans/multitasking.md M6), and put
+	// back (once its saved conversation is shown when it is still loading)
+	ViewPlace chat_place() const;
+	void set_chat_place(const ViewPlace& place);
 	// the sidebar's TEAM & BOTS rows pushed again (or left alone when it is not the session in front)
 	void refresh_presence();
 	void focus_composer();
@@ -416,6 +421,8 @@ private:
 	bool transcript_pending_ = false; // load_transcript in progress: the first Changes refresh waits for it
 	fs::path history_path_;           // <config>/session-history/<key>.jsonl
 	size_t history_written_ = 0;      // the blocks up to here are in it
+	std::optional<ViewPlace> pending_place_; // set_chat_place before its saved conversation was shown (M6)
+	void apply_pending_place();
 	bool transcript_part_ = false;    // the chat shows a long transcript's newest part, the whole is on its way
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	Rid tests_button_ = R_INVALID_ID, all_button_ = R_INVALID_ID;

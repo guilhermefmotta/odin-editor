@@ -33,6 +33,8 @@
 
 namespace ed::session {
 
+struct ViewPlace;
+
 class ChatView : public FindTarget {
 public:
 	ChatView(Rid ui_font, Rid code_font, float font_size);
@@ -193,6 +195,11 @@ public:
 	std::function<void(size_t block, const std::string& text)> on_save_clip;
 	// scrolls to a block (its top near the top of the view); false when it is not there
 	bool scroll_to_block(size_t block);
+	// where the view is (docs/plans/multitasking.md B2a, session/chat_view_place.cpp): the block at its top
+	// and the offset into it (or following the bottom), the cards / turns / step groups opened or folded by
+	// hand, the selection; restore_place puts it back (the scroll at the next layout)
+	ViewPlace place() const;
+	void restore_place(const ViewPlace& place);
 	// the text of a block as it would be copied
 	std::string block_text(size_t block) const;
 	// where relative paths in the text are looked for, in order (session folder, repository, workspace)
