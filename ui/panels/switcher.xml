@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The place switcher (src/nav/switcher.cpp), a HUD from Ctrl+R: the sessions and workspaces most recently
+  used across every workspace, newest first. Hold Ctrl and press R again to step, release to go; or type
+  to filter, ↑↓ move, Enter go, Esc close.
+-->
+<VBox Name="switcher.root" Spacing="8" Slot.Padding="12,8,12,10">
+	<TextInput Name="switcher.filter" Placeholder="Go to a session or workspace…"/>
+	<VBox Name="switcher.list" Slot.Fill="1" MinHeight="160"/>
+	<Label Name="switcher.hint" Class="dim" FontSize="11" Wrap="false">⌃R again: next · release ⌃: go · ↑↓ move · Enter go · type to filter · Esc close</Label>
+</VBox>

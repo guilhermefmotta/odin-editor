@@ -30,18 +30,38 @@ void AgentView::save_view_state() const {
 		if (const char* raw = Rtext_editor_get_text(composer_)) state.draft = raw;
 	}
 	for (const Queued& q : queue_) state.queued.push_back(q.text);
+	state.place = chat_place(); // where its chat was (M6)
 	ed::session::save_view_state(view_state_file(files::config_dir(), key_), state);
 }
 
 bool AgentView::restore_view_state() {
 	const std::optional<ViewState> state = take_view_state(view_state_file(files::config_dir(), key_));
 	if (!state) return false;
+	if (!state->place.empty()) set_chat_place(state->place); // once its saved conversation is shown
 	const std::string text = view_state_composer_text(*state);
-	if (text.empty()) return false;
+	if (text.empty()) return !state->place.empty();
 	set_composer_text(text);
 	if (!state->queued.empty())
 		app_.status("{} message{} queued before its tab closed: back in the composer, not sent", state->queued.size(), state->queued.size() == 1 ? "" : "s");
 	return true;
+}
+
+ViewPlace AgentView::chat_place() const {
+	if (pending_place_) return *pending_place_; // not put back yet: still what it was
+	return chat_ ? chat_->place() : ViewPlace{};
+}
+
+void AgentView::set_chat_place(const ViewPlace& place) {
+	pending_place_ = place;
+	if (!transcript_pending_) apply_pending_place();
+}
+
+void AgentView::apply_pending_place() {
+	if (!pending_place_ || !chat_) return;
+	const ViewPlace place = std::move(*pending_place_);
+	pending_place_.reset();
+	chat_->restore_place(place);
+	update_bottom_button();
 }
 
 void AgentView::refresh_presence() { update_presence(Activity::now()); }

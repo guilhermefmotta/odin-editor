@@ -476,6 +476,28 @@ a card in a kanban: **Todo · In progress · In review · Done**, with a **Pinne
   and how long). Click a bot to jump to it; click the card to open the workspace.
 - The search box filters by name, folders, branch and the bots' names and tasks (fzf's syntax).
 
+## Back to where you were
+
+Moving between sessions and workspaces keeps your place (`src/nav/`, `session/view_state`):
+
+- **A chat keeps its place.** Closing a session's tab or quitting Odin keeps, besides the draft and the
+  queued messages, where its chat was: the message at the top of the view and how far into it (or "at the
+  bottom, following"), the cards you opened or folded, the turns and step groups opened, the selection.
+  Reopening the tab (after a restart too) puts it back, even when the conversation read again has a
+  notice more or less before it (blocks are found by their index and a fingerprint of what they say).
+  Kept in `<config>/session-view/<key>.json` with the draft.
+- **Switch To** (`⌃R` on macOS, `Ctrl+R` elsewhere, VS Code's Open Recent keys): a HUD with the sessions
+  and workspaces you used last, across every workspace, newest first, each with its bot, title,
+  workspace and activity mark ("needs you" stands out). The place before this one is selected: hold Ctrl,
+  press R again to step (Shift+R back), let go to switch. Or type to filter (fzf's ranking), ↑↓, Enter,
+  Esc. Workspaces and open sessions you have not visited are listed after, so typing finds any of them.
+  A focused terminal, vim or emacs keeps its own Ctrl+R. The order is kept in `<config>/places-mru.json`.
+- **Back / Forward** over sessions and workspaces: `⌃-` / `⌃⇧-` on macOS, `Alt+Left` / `Alt+Right`
+  elsewhere (VS Code's and the browsers' keys; `Mod+[` / `Mod+]` stay the code jumps). Back returns to the
+  session (or workspace) you left, its chat where it was then. A place counts once it was in front for a
+  quarter second, so a workspace switch records only where it ends. These keys work in text fields too; a
+  focused terminal keeps them.
+
 ## Bots Board
 
 `Mod+Alt+B` (the toolbar's ▦, Bots Board… in the Activity pill's right-click menu) opens a large sheet with

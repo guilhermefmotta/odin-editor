@@ -10,6 +10,7 @@
 #include "board/board.hpp"
 #include "board/background.hpp"
 #include "activity/activity_hub.hpp"
+#include "nav/places.hpp"
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 #include <ctime>
@@ -173,6 +174,7 @@ void EditorApp::refresh_chrome() {
 		else set_visible(widget("header.inspector.badge"), false);
 		sessions_->sync_presence(); // the team's presence: the session now in front (none: idle)
 	}
+	if (places_) places_->observe(); // the recent places, Back / Forward (src/nav)
 }
 
 void EditorApp::quit() {
@@ -333,6 +335,7 @@ int EditorApp::on_window_event(Rid window, const REvent* event, void* user_data)
 	if (ShortcutsPage::on_window_event(*event)) return R_TRUE; // Settings > Keyboard Shortcuts takes the keys pressed
 	if (Draggable::on_window_event(*event)) return R_TRUE; // a panel dragged by its header
 	if (ModalPanel::on_window_event(window, *event)) return R_TRUE; // resizing, Esc, a click outside
+	if (Places::on_window_event(window, *event)) return R_TRUE; // Back / Forward before a text field eats the keys (src/nav)
 	// Cmd / Ctrl held over a word: it shows as a link (Mod+click goes to its definition)
 	if (auto* app = static_cast<EditorApp*>(user_data); app && app->docs_) app->docs_->link_hover(*event);
 	if (event->type != R_EVENT_TEXT) return R_FALSE;
@@ -542,6 +545,7 @@ int EditorApp::run_automated(int frames) {
 				RoutineCenter::test_signal(spec);
 			}
 			else if (command.starts_with("bg:")) background_->test(std::string(command.substr(3))); // the Background drawer: open, select:n, dump
+			else if (command.starts_with("places:")) places_->test(std::string(command.substr(7))); // recent places, switcher, back / forward (src/nav): dump, switcher[:quick], step, release, filter:<t>, enter, back, forward, chat, bench:<n>
 			else if (command.starts_with("activity:")) activity_->test(std::string(command.substr(9))); // the activity model / modal: dump, open, close, pill, act:<n>:<allow|deny|stop|read|open>, select:<n>, key:<a|d|s|r|space|tab|enter>, filter:<t>
 			else if (command.starts_with("team:")) team_->test(std::string(command.substr(5))); // team:open, team:new, team:edit:<id>, team:engine:<id>, team:model:<v>, team:modelpopup, team:card:<id>, team:persona:<v>, team:profile, team:dump
 			else if (command.starts_with("amsg:")) agentmsg_->test(std::string(command.substr(5))); // amsg:demo, amsg:queue[:teammate], amsg:act:<id>:<action>, amsg:dump
@@ -826,6 +830,7 @@ int EditorApp::run(int argc, char** argv) {
 	board_ = std::make_unique<Board>(*this);
 	background_ = std::make_unique<Background>(*this);
 	activity_ = std::make_unique<ActivityHub>(*this); // the one activity model (src/activity): before the surfaces that read it
+	places_ = std::make_unique<Places>(*this);
 	flows_ = std::make_unique<FlowCenter>(*this);
 	agentmsg_ = std::make_unique<AgentMessages>(*this);
 	routines_ = std::make_unique<RoutineCenter>(*this);
@@ -837,7 +842,7 @@ int EditorApp::run(int argc, char** argv) {
 	browser_ = std::make_unique<browser::Browser>(*this);
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
-		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), sessions_.get(), activity_.get(),
+		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), sessions_.get(), activity_.get(), places_.get(),
 		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), account_.get(), account_drawer_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), background_.get(), session_.get(), panels_.get(), remote_.get() };
 
 	modules_.push_back(browser_.get());

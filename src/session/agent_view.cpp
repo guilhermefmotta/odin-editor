@@ -1350,6 +1350,7 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 			update_activity();
 			if (part) return;
 			transcript_pending_ = false;
+			apply_pending_place(); // where its chat was when it closed (M6): now that it is all there
 			refresh_changes();
 			if (follow_pending_ || wanted_engine() != session_->engine_id()) follow_engine();
 		});
