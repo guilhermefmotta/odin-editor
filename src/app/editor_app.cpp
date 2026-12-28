@@ -70,6 +70,7 @@
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspace_review.hpp"
 #include "workspace/workspace_start.hpp"
+#include "workspace/workspace_manager.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "remote/remote_ui.hpp"
 
@@ -572,6 +573,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
 			else if (command.starts_with("wsstart:")) workspace_start_->test(std::string(command.substr(8))); // the Workspaces sheet: show, dump, open, new, filter:<text>, select:<n>
+			else if (command.starts_with("wsmanage:")) workspace_manager_->test(std::string(command.substr(9))); // the Workspaces table: open, dump, select:<n>, sort:<k>, filter:<t>, check:<n>, zoom:<n>|out, more, refresh, enter, reveal, close-selected
 			else if (command.starts_with("scope:")) { // the search scope (tests): scope:only:a+b, scope:exclude:a+b, scope:reset, scope:dump, scope:deny:<tool>:<path>
 				const std::string arg(command.substr(6));
 				auto list = [](std::string_view text) {
@@ -851,6 +853,8 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(workspaces_.get());
 	workspace_start_ = std::make_unique<WorkspaceStart>(*this); // the Workspaces sheet: after WORKSPACES (its list)
 	modules_.push_back(workspace_start_.get());
+	workspace_manager_ = std::make_unique<WorkspaceManager>(*this); // the Workspaces table: after WORKSPACES (its list) and Sessions
+	modules_.push_back(workspace_manager_.get());
 	plans_ = std::make_unique<plan::PlanCenter>(*this); // Plan Review (src/plan): after the sessions
 	modules_.push_back(plans_.get());
 	register_commands();
