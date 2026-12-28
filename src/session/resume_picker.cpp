@@ -333,7 +333,8 @@ void ResumePicker::open(Mode mode) {
 
 void ResumePicker::show_engine() {
 	engine_ = default_engine_line();
-	set_text(engine_title_, std::format("New session on {} in\xE2\x80\xA6", engine_.name.empty() ? std::string("the default engine") : engine_.name));
+	// a folder picked here makes the workspace; its sessions start from AI SESSIONS (none by itself)
+	set_text(engine_title_, std::format("New workspace in\xE2\x80\xA6 (sessions on {})", engine_.name.empty() ? std::string("the default engine") : engine_.name));
 	// the title names the engine: the status line says only what is found of it
 	std::string status = engine_.text;
 	if (!engine_.name.empty() && status.starts_with(engine_.name)) {

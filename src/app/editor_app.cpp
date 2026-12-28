@@ -167,6 +167,7 @@ void EditorApp::refresh_chrome() {
 	if (sessions_) {
 		if (session::AgentView* v = sessions_->focus_view()) v->update_inspector(false);
 		else set_visible(widget("header.inspector.badge"), false);
+		sessions_->sync_presence(); // TEAM & BOTS: the session now in front (none: idle rows)
 	}
 }
 
@@ -500,6 +501,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("ctx-edit:")) { // ctx-edit:drop:<n> / note:<text> / rewind:<n> / apply / dump... (session/context_editor)
 				if (session::AgentView* v = sessions_->focus_view()) v->test_context_edit(std::string(command.substr(9)));
 			}
+			else if (command.starts_with("mt:")) sessions_->test_multitask(std::string(command.substr(3))); // multitasking (M1): dump, open:<title>, needs
 			else if (command.starts_with("opensession:")) sessions_->open_session(std::string(command.substr(12))); // a session of the lists by its key, opened (tests)
 			else if (command.starts_with("sessbench:")) sessions_->bench_activity(std::max(1, std::atoi(std::string(command.substr(10)).c_str()))); // WORKSPACES rows' activity, before / now (benchmark)
 			else if (command.starts_with("sessionremove:")) sessions_->delete_record(std::string(command.substr(14))); // "Remove from Odin" without its dialog (tests)

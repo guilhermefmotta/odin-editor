@@ -6,6 +6,7 @@
 #include "session/handoff.hpp"
 #include "session/session_history.hpp"
 #include "session/session_model.hpp"
+#include "session/view_state.hpp"
 #include "core/files.hpp"
 
 #include <algorithm>
@@ -438,7 +439,42 @@ void test_prune() {
 	CHECK(std::find(pruned.begin(), pruned.end(), "109-1765960000-9.md") == pruned.end()); // the newest stay
 }
 
+// a closed tab's unsent draft and queued messages (session/view_state): kept, given back once, never an empty file
+void test_view_state() {
+	using ed::session::ViewState;
+	ViewState s;
+	s.draft = "my unfinished draft\nwith \"quotes\" and ünïcode";
+	s.queued = { "then run the tests", "  ", "and commit" };
+	const std::optional<ViewState> back = ed::session::parse_view_state(ed::session::view_state_json(s));
+	CHECK(back && back->draft == s.draft);
+	CHECK(back && back->queued == (std::vector<std::string>{ "then run the tests", "and commit" })); // blank ones dropped
+	CHECK(back && ed::session::view_state_composer_text(*back) == s.draft + "\n\nthen run the tests\n\nand commit");
+	CHECK(!ed::session::parse_view_state("not json"));
+	CHECK(ed::session::parse_view_state("{}") && ed::session::parse_view_state("{}")->empty());
+	ViewState queued_only;
+	queued_only.queued = { "only queued" };
+	CHECK(ed::session::view_state_composer_text(queued_only) == "only queued");
+	ViewState blank;
+	blank.draft = " \n\t";
+	CHECK(blank.empty());
+	// the file: <config>/session-view/<key>.json; read once (then gone); empty: no file
+	std::error_code ec;
+	const fs::path config = fs::temp_directory_path() / "odin-view-state-test";
+	fs::remove_all(config, ec);
+	const fs::path file = ed::session::view_state_file(config, "1765960000-1");
+	CHECK(file == config / "session-view" / "1765960000-1.json");
+	CHECK(ed::session::view_state_file(config, "").empty());
+	CHECK(ed::session::view_state_file(config, "../x").empty());
+	CHECK(ed::session::save_view_state(file, s) && fs::exists(file, ec));
+	const std::optional<ViewState> taken = ed::session::take_view_state(file);
+	CHECK(taken && taken->draft == s.draft && taken->queued.size() == 2);
+	CHECK(!fs::exists(file, ec) && !ed::session::take_view_state(file));
+	CHECK(ed::session::save_view_state(file, s) && ed::session::save_view_state(file, ViewState{}) && !fs::exists(file, ec)); // emptied: removed
+	fs::remove_all(config, ec);
+}
+
 int main() {
+	test_view_state();
 	test_prune();
 	test_pins_kept();
 	test_lines();

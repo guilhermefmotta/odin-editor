@@ -13,7 +13,7 @@
 	</HBox>
 	<Border Class="group" Padding="2" Slot.Fill="1"><VBox Name="wsstart.list" Slot.Fill="1" MinHeight="160"/></Border>
 	<HBox Spacing="6">
-		<Button Name="wsstart.new" Style="Flat" Tooltip="A new workspace: its folder and a first AI session">New Workspace…</Button>
+		<Button Name="wsstart.new" Style="Flat" Tooltip="A new workspace: its folder, in this window">New Workspace…</Button>
 		<Spacer Slot.Fill="1"/>
 		<Label Name="wsstart.hint" Class="dim" FontSize="11" Slot.VAlign="Center">↑↓ move · Enter open · Esc close</Label>
 		<Button Name="wsstart.open" Style="Primary" Tooltip="Switch this window to the selected workspace">Open</Button>

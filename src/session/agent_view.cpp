@@ -317,7 +317,9 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		refresh_changes();
 	};
 	session_->on_approval = [this] {
-		if (!background_) show();
+		// never brought forward by itself: not into the workspace shown when it belongs to another (its
+		// WORKSPACES row and the inbox say it needs you), nor over the tab being worked in (its tab mark,
+		// the toast and the status bar's "needs you" lead to it)
 		if (host_.attention) host_.attention(key_);
 		// a question from Claude is answered in the chat (its options are buttons there); the
 		// dialog opens from "Other answer..." for a typed one
@@ -477,6 +479,7 @@ AgentView::~AgentView() {
 	if (wake_listener_) power::remove_wake_listener(wake_listener_);
 	if (busy_reported_) power::set_busy(key_, false);
 	if (root_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(root_)) {
+		save_view_state(); // what was typed and queued comes back when it opens again
 		// dropped while its tab is open (continued in a terminal): the tab goes too
 		Rwidget_set_destroy_callback(root_, nullptr, nullptr);
 		if (composer_ != R_INVALID_ID && Rwidget_is_valid(composer_)) Rwidget_set_event_callback(composer_, nullptr, nullptr);
@@ -1333,6 +1336,7 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 			session_->conversation() = std::move(*conversation);
 			session_->conversation().add_notice(part ? "Saved session · loading earlier messages\xE2\x80\xA6" : "Saved session · your next message continues it");
 			history_written_ = session_->conversation().size(); // all of it is in the editor's history (or imported there)
+			blocks_seen_ = session_->conversation().size(); // what was said before is not new
 			if (chat_) {
 				if (replacing) chat_->replace_conversation(&session_->conversation());
 				else {
@@ -4647,7 +4651,7 @@ void AgentView::update_presence(double now) {
 	if (chat_) chat_->refresh();
 	(void)shown;
 	// the sidebar's TEAM follows the session in front
-	if (app_.sessions().focus_view() == this) {
+	if (app_.sessions().presence_view() == this) {
 		std::vector<PresenceLine> lines;
 		for (const auto& p : rows) lines.push_back({ p.who->id, p.who->mascot, p.who->color, p.text, static_cast<int>(p.state), key_, p.task });
 		// paused by a usage limit: its row says until when (state 7: paused)
@@ -5568,6 +5572,19 @@ void AgentView::test_session(const std::string& what) {
 	} else if (what == "top") {
 		if (chat_) chat_->scroll_to_top();
 		update_bottom_button();
+	} else if (what == "close-tab") { // its tab's ✕ (docs/plans/multitasking.md B2b: a working one goes on)
+		app_.docs().close_tab(root_);
+	} else if (what == "draft") { // the composer's text
+		const char* raw = composer_ != R_INVALID_ID && Rwidget_is_valid(composer_) ? Rtext_editor_get_text(composer_) : nullptr;
+		std::string text = raw ? raw : "";
+		for (char& c : text)
+			if (c == '\n') c = '|';
+		std::fprintf(stderr, "sess:draft key=%s \"%s\"\n", key_.c_str(), text.c_str());
+	} else if (what == "unseen") { // the scroll-to-bottom button's "N new"
+		const size_t n = session_->conversation().size();
+		const bool following = chat_ && chat_->following();
+		std::fprintf(stderr, "sess:unseen key=%s blocks=%zu seen=%zu following=%d new=%zu\n", key_.c_str(), n, blocks_seen_, following ? 1 : 0,
+			!following && n > blocks_seen_ ? n - blocks_seen_ : 0);
 	} else if (what == "dump") {
 		const auto st = static_cast<int>(session_->state());
 		std::fprintf(stderr, "sess:dump key=%s state=%d running=%d pid=%lld alive=%d in_turn=%d pending=%zu queued=%zu stuck=%d \"%s\" following=%d last=%.1fs\n",

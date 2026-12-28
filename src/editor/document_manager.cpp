@@ -473,7 +473,8 @@ bool DocumentManager::close_all() {
 int DocumentManager::on_tab_close(Rid, int, Rid content, void* user_data) {
 	auto* self = static_cast<DocumentManager*>(user_data);
 	Document* doc = self->find_editor(content);
-	if (!doc) return R_TRUE;
+	// a session's tab whose bot is at work: it goes on out of the panes (taken out after this returns)
+	if (!doc) return self->app_.sessions().tab_closing(content) ? R_FALSE : R_TRUE;
 	if (!self->confirm_close(*doc)) return R_FALSE;
 	self->forget(*doc);
 	// the tab view deletes the page after this returns
@@ -554,6 +555,7 @@ void DocumentManager::show_tab(Rid content) {
 bool DocumentManager::close_tab(Rid content) {
 	if (Document* doc = find_editor(content)) return close(doc); // asks about unsaved edits
 	if (pane_of_tab(content) < 0) return false;
+	if (app_.sessions().tab_closing(content)) return true; // a session at work: on out of the panes
 	Rwidget_destroy(content); // an agent / diff tab: its owner sees its widget go
 	return true;
 }
@@ -782,7 +784,11 @@ void DocumentManager::init() {
 	// Mod+W closes what is in front: a sheet / drawer / modal first, the tab when none is open
 	c.add("file.close", "Close Tab (or the sheet in front)", "Mod+W", [this] {
 		if (ModalPanel::close_front(app_.window())) return;
-		close(current());
+		// the tab in front, whatever it holds: a document (asks about unsaved edits), a session (one at
+		// work goes on in the background), a diff
+		const Rid tabs = pane(active_pane()).tabs;
+		const int index = Rtab_view_get_active(tabs);
+		if (index >= 0) close_tab(Rtab_view_get_tab(tabs, index));
 	});
 	c.add("file.reload", "Reload File From Disk", "", [this] {
 		Document* doc = current();
