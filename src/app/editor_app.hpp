@@ -54,6 +54,7 @@ class Assistant;
 class Inbox;
 class Board;
 class Background;
+class ActivityHub;
 class FlowCenter;
 class AgentMessages;
 class RoutineCenter;
@@ -128,6 +129,8 @@ public:
 	Inbox& inbox() { return *inbox_; }
 	Board& board() { return *board_; }
 	Background& background() { return *background_; }
+	// the one activity model of every bot in every workspace, its pill and the Activity modal (src/activity)
+	ActivityHub& activity() { return *activity_; }
 	FlowCenter& flows() { return *flows_; }
 	AgentMessages& agentmsg() { return *agentmsg_; }
 	RoutineCenter& routines() { return *routines_; }
@@ -224,6 +227,7 @@ private:
 	std::unique_ptr<Inbox> inbox_;
 	std::unique_ptr<Board> board_;
 	std::unique_ptr<Background> background_;
+	std::unique_ptr<ActivityHub> activity_;
 	bool wait_flows_ = false; // EDITOR_RUN's flowwait: the list waits for the flows to end
 	std::unique_ptr<FlowCenter> flows_; // multi-engine orchestration (src/flow)
 	std::unique_ptr<AgentMessages> agentmsg_; // agent-to-agent messages and queues (src/agentmsg)

@@ -1,5 +1,5 @@
 // The Odin Assistant (docs/features.md "Odin Assistant"): a chat about the APP itself, in a drawer
-// opened by the sparkle beside the Settings gear (palette "Ask Odin…", Mod+Alt+A).
+// opened by the sparkle beside the Settings gear (palette "Ask Odin…", Mod+Alt+Shift+A).
 //
 // It runs one session of its own on the user's default engine (Settings › AI), in the workspace's
 // root, with a system prompt about Odin's capabilities (assistant_model) that tells it to act

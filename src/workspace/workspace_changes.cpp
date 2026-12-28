@@ -1,4 +1,5 @@
 #include "workspace/workspace_changes.hpp"
+#include "activity/activity_hub.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/file_lock.hpp"
@@ -1177,7 +1178,8 @@ bool WorkspaceChanges::defer(const std::string& session_key, const std::string& 
 		action();
 		return false;
 	}
-	waiting_[ws].push_back({ what, std::move(action) });
+	waiting_[ws].push_back({ what, std::move(action), session_key });
+	publish_waiting();
 	log::info(std::format("workspace changes: {} waits for {} ({})", what, ws, waiting_[ws].size()));
 	std::fprintf(stderr, "[test] deferred to %s: %s\n", ws.c_str(), what.c_str());
 	const wslist::Entry* e = app_.workspaces().list().find(ws);
@@ -1185,6 +1187,14 @@ bool WorkspaceChanges::defer(const std::string& session_key, const std::string& 
 	app_.workspaces().rebuild_rows();
 	app_.toast().show(Toast::Kind::Info, std::format("{}: a session asks to {}", name, what), "Switch", [this, ws] { app_.workspaces().activate(ws); }, 8.0);
 	return true;
+}
+
+void WorkspaceChanges::publish_waiting() {
+	std::map<std::string, int> per_session;
+	for (const auto& [ws, list] : waiting_)
+		for (const Waiting& w : list)
+			if (!w.session.empty()) ++per_session[w.session];
+	app_.activity().set_asks("deferred", per_session);
 }
 
 bool WorkspaceChanges::in_background(const std::string& session_key) const {
@@ -1203,6 +1213,7 @@ void WorkspaceChanges::run_waiting(const std::string& workspace) {
 	if (it == waiting_.end()) return;
 	std::vector<Waiting> list = std::move(it->second);
 	waiting_.erase(it);
+	publish_waiting();
 	for (Waiting& w : list) {
 		std::fprintf(stderr, "[test] run waiting %s: %s\n", workspace.c_str(), w.what.c_str());
 		if (w.action) w.action();

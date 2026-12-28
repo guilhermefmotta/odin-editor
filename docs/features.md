@@ -420,6 +420,29 @@ before the log's first line, as **estimated** turns (no cost; the window guessed
 calls from the `tool_use` / `tool_result` blocks), marked "(estimated)". `editor_usage_tests
 --fixture <file>` writes a made-up month (several engines, bots, flows, compactions) to try it.
 
+## Activity
+
+One activity model (`src/activity/`) keeps every bot at work in every workspace: your sessions,
+delegated bots, direct `@bot` runs, flow steps, routines and tasks queued for a bot. Each has one state,
+by priority: **needs you** (a permission, a question, an MCP `ask_user` / `request_approval`, a request
+waiting in a workspace you are not in, `set_status waiting`, a usage limit that will not resume by
+itself), **error** (its turn failed or its engine died mid-turn), **stuck**, **working**, **queued**,
+**done · unread** (it finished while you were not looking) and idle. The status bar, WORKSPACES rows, the
+Background drawer's count, the Bots Board's live cards and the inbox's prompts all read it, so their
+counts agree.
+
+- **The pill** in the title bar, right of the Quick Switcher: `◆ 2  ● 3  ✓ 1  ! 1` (needs you, working,
+  done unread, stuck or failed); a dim ✦ when nothing runs. While Odin is not in front, the Dock badge
+  shows how many need you.
+- **Activity** (`Mod+Alt+A`, or a click on the pill): one row per bot across all workspaces, needs-you
+  first, with its face, title, workspace and folder, what it does now, how long, and the engine and model
+  that actually run it. Keys: ↑↓, Enter jumps there (its workspace, its tab, the card that waits), A
+  allow, D deny, S stop, R mark read, Space a preview of its last lines, Tab the next group; typing
+  filters; it pins like the Board.
+- "Done · unread" and "error" clear once the session is shown for a second (or marked read) and are kept
+  across restarts (`<config>/activity.json`). Delegations and flow steps report to the chat that started
+  them, so their end is not unread on its own.
+
 ## Bots Board
 
 `Mod+Alt+B` (the toolbar's ▦, or ▦ beside TEAM & BOTS in the sidebar) opens a large sheet with
@@ -1032,7 +1055,7 @@ version and its SHA-256 are pinned in `scripts/ripgrep.json` (`scripts/fetch_rip
 ## Odin Assistant
 
 A chat about the APP itself: the sparkle beside the Settings gear (palette "Ask Odin…",
-`Mod+Alt+A` — `Mod+Shift+A` is Show Open Tabs) opens it in a drawer. It runs one session of
+`Mod+Alt+Shift+A` — `Mod+Shift+A` is Show Open Tabs, `Mod+Alt+A` the Activity modal) opens it in a drawer. It runs one session of
 its own on your default engine (Settings › AI; Claude Code unless changed) in the workspace's
 root, with a system prompt that explains Odin and tells it to act through Odin's MCP tools. It
 is not one of your AI SESSIONS (never listed, never restored with them); **New Chat** starts over.

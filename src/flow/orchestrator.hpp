@@ -205,6 +205,8 @@ public:
 	std::string graph_session_of(const std::string& session) const;
 	// any node still running (the view ticks its elapsed times)
 	bool running() const;
+	// the launches waiting for a slot ([flows] max_parallel), oldest first (activity/: Queued items)
+	std::vector<LaunchRequest> queued() const;
 	// the host's word on a running node: waiting (a permission, a usage limit), stalled, running again
 	void set_node_phase(const std::string& session, const std::string& node_id, NodeState state, const std::string& why);
 	// a run's notebook file ("" none)

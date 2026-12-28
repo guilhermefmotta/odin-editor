@@ -1206,3 +1206,11 @@ if(MSVC)
 	target_compile_options(editor_direct_route_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_direct_route COMMAND editor_direct_route_tests)
+# The one activity model (src/activity/activity_model, docs/plans/multitasking.md B0): states by priority,
+# incremental updates, per-workspace counts, the Activity modal's order, finished / seen across restarts
+add_executable(editor_activity_tests unit_activity.cpp ${PROJECT_SOURCE_DIR}/src/activity/activity_model.cpp ${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_activity_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(MSVC)
+	target_compile_options(editor_activity_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_activity COMMAND editor_activity_tests)

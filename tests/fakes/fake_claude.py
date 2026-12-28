@@ -203,7 +203,7 @@ def usage_now(prompt):
 
 def stuck_mode(prompt):
     """A turn that hangs: "hangtool" (a Bash call whose result never comes, stdin no longer read),
-    "hangsilent" (nothing after the init line), "exitmid" (dies mid-turn), "exitleak" (dies mid-turn while a
+    "hangsilent" (nothing after the init line), "exitmid" (dies mid-turn), "dieafter:<s>" (dies mid-turn after s seconds), "exitleak" (dies mid-turn while a
     child it started keeps its stdout open), "longturn:<s>" (a turn that talks every second for s seconds,
     then ends), "question" (an AskUserQuestion asked, its answer awaited). True when the turn was handled."""
     words = prompt.split()
@@ -215,6 +215,15 @@ def stuck_mode(prompt):
             keep(dict(use, timestamp=now()))
         while True:  # stdin is not read any more: what the host sends waits in the pipe
             time.sleep(3600)
+    # "dieafter:<s>": works s seconds, then dies mid-turn like "exitmid" (a session out of sight fails)
+    for w in words:
+        if w.startswith("dieafter:"):
+            send({"type": "assistant", "message": {"id": "msg_dying", "role": "assistant", "model": "claude-opus-5-5",
+                  "content": [{"type": "text", "text": "Working on it..."}]}, "session_id": session})
+            time.sleep(float(w[9:] or "3"))
+            sys.stderr.write("fake claude: died mid-turn\n")
+            sys.stderr.flush()
+            os._exit(1)
     if "exitmid" in words or "exitleak" in words:
         send({"type": "assistant", "message": {"id": "msg_dying", "role": "assistant", "model": "claude-opus-5-5",
               "content": [{"type": "text", "text": "Working on it..."}]}, "session_id": session})

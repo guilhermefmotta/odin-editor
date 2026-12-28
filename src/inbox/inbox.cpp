@@ -1,4 +1,5 @@
 #include "inbox/inbox.hpp"
+#include "activity/activity_hub.hpp"
 #include "core/brand.hpp"
 #include "remote/remote_routines.hpp"
 
@@ -101,6 +102,22 @@ void Inbox::init() {
 	app_.sessions().on_activity([this, alive = std::weak_ptr<bool>(alive_)] {
 		if (const auto a = alive.lock(); a && *a) schedule_refresh();
 	});
+	// the sessions' prompts come from the activity model (src/activity): again when it changed
+	// (only when what waits changed: the prompts, the states that need the user)
+	app_.activity().model().subscribe([this, alive = std::weak_ptr<bool>(alive_), last = std::make_shared<std::string>()] {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		std::string sig;
+		for (const activity::Item* i : app_.activity().model().sorted()) {
+			if (i->state != activity::State::NeedsYou && i->state != activity::State::Stuck) break;
+			sig += i->id + ':' + std::to_string(static_cast<int>(i->need)) + ':';
+			for (const activity::Prompt& p : i->prompts) sig += std::to_string(p.block) + ',';
+			sig += '\n';
+		}
+		if (sig == *last) return;
+		*last = std::move(sig);
+		schedule_refresh();
+	});
 	// a watched pipeline failed: kept until dismissed
 	signal_id_ = signals::subscribe([this](const signals::Signal& s) {
 		if (s.kind != "pipeline_failed") return;
@@ -169,6 +186,13 @@ const inbox::Item* Inbox::item(const std::string& id) const {
 
 void Inbox::refresh() {
 	const int64_t now = now_seconds();
+	// the approvals tools asked for (MCP request_approval) need the user: the activity model counts them
+	{
+		std::map<std::string, int> asks;
+		for (const Approval& a : approvals_)
+			if (!a.session.empty()) ++asks[a.session];
+		app_.activity().set_asks("mcp-approval", asks);
+	}
 	std::set<std::string> before;
 	for (const inbox::Item& it : items_) before.insert(it.id);
 	std::vector<inbox::Item> list = store_.items();
