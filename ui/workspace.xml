@@ -56,6 +56,12 @@
 					</HBox>
 				</Button>
 				<HBox Spacing="6" Slot.Fill="1" Slot.VAlign="Center" Slot.Padding="8,0">
+					<!-- Activity (src/activity): every bot of every workspace in one pill: ◆ needs you, ● working, ✓ done unread, ! stuck / failed; a click or Mod+Alt+A opens the Activity modal -->
+					<Button Name="tb.activity" Style="Flat" OnClicked="activity.show" Slot.VAlign="Center" Tooltip="Activity (Mod+Alt+A): every bot in every workspace">
+						<Border Name="tb.activity.chip" Class="chip" Padding="8,2">
+							<Label Name="tb.activity.text" Class="dim" FontSize="11" Wrap="false">✦</Label>
+						</Border>
+					</Button>
 					<Spacer Slot.Fill="1"/>
 					<Border Name="badge.lsp.box" Class="chip-emerald" Padding="8,3" Slot.VAlign="Center">
 						<Label Name="badge.lsp" Class="t-emerald" FontSize="11">● LSP off</Label>
@@ -69,7 +75,7 @@
 						</HBox>
 					</Button>
 					<!-- the Odin Assistant (src/assistant): a chat about the app that acts in it, in a drawer -->
-					<Button Name="header.assistant" Style="Flat" OnClicked="assistant.open" Tooltip="Ask Odin… the assistant for the app itself (Mod+Alt+A)"><Image Source="icons/sparkle.svg" TintText="true" Width="17" Height="17"/></Button>
+					<Button Name="header.assistant" Style="Flat" OnClicked="assistant.open" Tooltip="Ask Odin… the assistant for the app itself (Mod+Alt+Shift+A)"><Image Source="icons/sparkle.svg" TintText="true" Width="17" Height="17"/></Button>
 					<Button Style="Flat" OnClicked="settings.open" Tooltip="Settings"><Image Source="icons/settings.svg" TintText="true" Width="17" Height="17"/></Button>
 					<!-- the account (src/account/account_drawer.cpp): the profile picture or initials, the license's dot; opens the Account drawer -->
 					<Button Name="header.account" Style="Flat" OnClicked="account.drawer" Tooltip="Account">

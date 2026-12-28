@@ -1,4 +1,5 @@
 #include "board/background.hpp"
+#include "activity/activity_hub.hpp"
 #include "engine/engine.hpp"
 #include "core/brand.hpp"
 
@@ -127,6 +128,9 @@ void Background::init() {
 	});
 	jobs::on_change([this, alive] {
 		if (const auto a = alive.lock(); a && *a) schedule();
+	});
+	app_.activity().model().subscribe([this, alive] {
+		if (const auto a = alive.lock(); a && *a) update_status();
 	});
 	query_service();
 	schedule();
@@ -369,8 +373,14 @@ void Background::collect() {
 void Background::update_status() {
 	if (status_ == R_INVALID_ID || !Rwidget_is_valid(status_)) status_ = app_.widget("status.background");
 	if (status_ == R_INVALID_ID) return;
-	const std::string label = board::status_label(layout_);
-	const bool needs = layout_.waiting > 0;
+	// the bots at work / needing the user: the activity model's counts (src/activity), as the pill, the
+	// status bar and WORKSPACES say them (a bot that asks is not also counted as working)
+	board::Layout counted = layout_;
+	const activity::Counts c = app_.activity().counts();
+	counted.working = static_cast<size_t>(c.working);
+	counted.waiting = static_cast<size_t>(c.needs_you);
+	const std::string label = board::status_label(counted);
+	const bool needs = counted.waiting > 0;
 	Rbutton_set_text(status_, label.c_str());
 	Rwidget_set_tooltip(status_, board::status_tooltip(layout_).c_str());
 	set_class(status_, "t-amber", needs);

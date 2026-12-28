@@ -55,8 +55,8 @@ Assistant::~Assistant() = default;
 
 void Assistant::init() {
 	auto& c = app_.commands();
-	// Mod+Shift+A is Show Open Tabs: the assistant takes Mod+Alt+A
-	c.add("assistant.open", "Ask Odin\xE2\x80\xA6 (the Odin Assistant: a chat about the app that acts in it)", "Mod+Alt+A", [this] { toggle(); });
+	// Mod+Shift+A is Show Open Tabs, Mod+Alt+A the Activity modal (src/activity): the assistant takes Mod+Alt+Shift+A
+	c.add("assistant.open", "Ask Odin\xE2\x80\xA6 (the Odin Assistant: a chat about the app that acts in it)", "Mod+Alt+Shift+A", [this] { toggle(); });
 	c.add("assistant.new", "Odin Assistant: New Conversation", "", [this] {
 		reset();
 		open();

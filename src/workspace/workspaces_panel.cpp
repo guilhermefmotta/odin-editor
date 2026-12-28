@@ -1,4 +1,5 @@
 #include "workspace/workspaces_panel.hpp"
+#include "activity/activity_hub.hpp"
 
 #include "app/editor_app.hpp"
 #include "app/session.hpp"
@@ -152,6 +153,10 @@ void WorkspacesPanel::init() {
 	app_.workspace().on_changed([this](bool switched) { workspace_changed(switched); });
 	app_.sessions().on_activity([this] {
 		activity_timer_.start(0.25, false, [this] { update_activity(); });
+	});
+	// the rows' counts are the activity model's (src/activity): again when it changed
+	app_.activity().model().subscribe([this] {
+		if (!activity_timer_.active()) activity_timer_.start(0.05, false, [this] { update_activity(); });
 	});
 	started_ = true;
 	refresh_repos();

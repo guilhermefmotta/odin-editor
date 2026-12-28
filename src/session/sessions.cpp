@@ -1,4 +1,5 @@
 #include "session/sessions.hpp"
+#include "activity/activity_hub.hpp"
 #include "flow/flow_center.hpp"
 #include "flow/orchestrator.hpp"
 #include "workspace/workspace_changes.hpp"
@@ -96,6 +97,10 @@ void Sessions::init() {
 	for (const SessionRecord& r : records_)
 		if (std::string block = session::record_block(r); !block.empty()) saved_blocks_[r.key] = std::move(block);
 	approvals_ = std::make_unique<session::Approvals>(app_);
+	// the status bar's counts come from the one activity model (src/activity): again when it changed
+	app_.activity().model().subscribe([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) update_status_bar();
+	});
 	// a workspace's change ledger moved (or which workspaces share folders): GIT CHANGES split again
 	app_.workspace_changes().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
 		if (alive.expired()) return;
@@ -691,6 +696,7 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	host.record = [this](const std::string& key) { return record(key); };
 	host.changed = [this](const std::string& key) {
 		if (SessionRecord* rec = record(key)) rec->updated = now_seconds();
+		app_.activity().touch(key); // its activity item read again (coalesced)
 		activity_changed();
 		// many changes per second while streaming: one save, one list
 		save_timer_.start(0.4, false, [this] {
@@ -779,6 +785,7 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 
 void Sessions::close_view(const std::string& key) {
 	std::erase_if(views_, [&](const std::unique_ptr<session::AgentView>& v) { return v->key() == key; });
+	app_.activity().closed(key);
 	if (SessionRecord* r = record(key)) r->status = Status::Stopped;
 	update_status_bar();
 	if (app_.workspaces().ready()) app_.workspaces().sessions_changed();
@@ -1059,6 +1066,7 @@ void Sessions::refit() {
 }
 
 void Sessions::attention(const std::string& key) {
+	app_.activity().touch(key);
 	activity_changed(); // the inbox counts again
 	if (quiet_.count(key)) return; // a routine's session: its routine tells
 	const SessionRecord* r = record(key);
@@ -1424,37 +1432,34 @@ void Sessions::notify(const std::string& title, const std::string& body, const f
 // The status bar counts every running session (one of another project may ask for
 // you); the panel counts the open workspace's.
 void Sessions::update_status_bar() {
-	int working = 0, waiting = 0, open = 0, paused = 0;
+	// how many work / need the user: the activity model's (src/activity), so the status bar, the pill,
+	// WORKSPACES, the Background drawer and the inbox agree (a session that asks is not also "working")
+	const activity::Counts all = app_.activity().counts();
+	int working = all.working, waiting = all.needs_you, open = all.open, paused = 0;
 	int64_t paused_until = 0;
 	int here_open = 0, here_working = 0, here_waiting = 0;
-	auto count = [&](const SessionRecord* r, bool is_working, bool is_waiting) {
-		++open;
-		working += is_working ? 1 : 0;
-		waiting += is_waiting ? 1 : 0;
-		if (r && belongs(*r)) {
-			++here_open;
-			here_working += is_working ? 1 : 0;
-			here_waiting += is_waiting ? 1 : 0;
-		}
-	};
+	if (app_.workspaces().ready()) {
+		const activity::Counts here = app_.activity().counts(app_.workspaces().active_id());
+		here_open = here.open;
+		here_working = here.working;
+		here_waiting = here.needs_you;
+	}
 	std::set<std::string> engines; // the engines of the open sessions: their name in the status bar
 	for (const auto& v : views_) {
 		if (!v->valid()) continue;
 		engines.insert(v->session().engine_id());
-		const auto s = v->session().state();
-		// a prompt of a background agent waits even while the main agent works
-		const bool asks = s == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
 		if (v->paused()) {
 			++paused;
 			if (v->resume_at() > 0 && (paused_until == 0 || v->resume_at() < paused_until)) paused_until = v->resume_at();
 		}
-		count(record(v->key()), !asks && (s == session::AgentSession::State::Working || s == session::AgentSession::State::Starting), asks);
 	}
 	for (const Live& l : live_) {
 		if (l.exited) continue;
 		engines.insert("claude"); // a terminal runs Claude Code
 		const SessionRecord* r = record(l.key);
-		count(r, r && r->status == Status::Working, r && r->status == Status::Waiting);
+		++open;
+		working += r && r->status == Status::Working ? 1 : 0;
+		waiting += r && r->status == Status::Waiting ? 1 : 0;
 	}
 	// "Codex idle" when the sessions run on one engine, "AI" when on several
 	const std::string who = engines.size() > 1 ? std::string("AI") : engine::Registry::get().short_name(engines.empty() ? std::string() : *engines.begin());
@@ -2168,16 +2173,14 @@ void Sessions::bench_activity(int n) const {
 std::map<std::string, wslist::Activity> Sessions::activities() const {
 	std::map<std::string, wslist::Activity> out;
 	if (!app_.workspaces().ready()) return out;
-	for (const auto& v : views_) {
-		if (!v || !v->valid()) continue;
-		const SessionRecord* r = lookup(v->key());
-		if (!r) continue;
-		wslist::Activity& a = out[app_.workspaces().workspace_of(*r)];
-		++a.sessions;
-		if (v->stuck().kind != session::StuckKind::None) ++a.stuck;
-		const auto st = v->session().state();
-		if (st == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0 || r->status == Status::Waiting) ++a.waiting;
-		else if (v->busy() || st == session::AgentSession::State::Working || r->status == Status::Working) ++a.working;
+	// the one activity model's counts (src/activity): every surface says the same
+	for (const auto& [ws, c] : app_.activity().model().counts_by_workspace()) {
+		if (c.open == 0 && c.needs_you == 0 && c.working == 0 && c.stuck == 0) continue;
+		wslist::Activity& a = out[ws];
+		a.sessions = c.open;
+		a.waiting = c.needs_you;
+		a.working = c.working;
+		a.stuck = c.stuck;
 	}
 	return out;
 }
@@ -2894,6 +2897,7 @@ void Sessions::set_zen(bool on) {
 
 std::vector<Sessions::Waiting> Sessions::waiting_items() {
 	std::vector<Waiting> out;
+	app_.activity().flush(); // what just changed is in
 	for (auto& v : views_) {
 		if (!v->valid()) continue;
 		const SessionRecord* r = record(v->key());
@@ -2903,21 +2907,21 @@ std::vector<Sessions::Waiting> Sessions::waiting_items() {
 		if (w.title.empty()) w.title = "New session";
 		w.agent = v->session().agent();
 		w.folder = files::generic(v->session().cwd());
-		const auto& blocks = v->session().conversation().blocks();
-		for (size_t i = 0; i < blocks.size(); ++i) {
-			const session::Block& b = blocks[i];
-			if (b.kind != session::Block::Kind::Approval || b.answer != session::Block::Answer::Pending) continue;
-			if (!b.forward_key.empty()) continue; // another session's prompt: listed as that session's
-			Waiting::Prompt p;
-			p.block = i;
-			p.tool = b.tool_name;
-			p.arg = b.tool_arg;
-			p.why = b.text;
-			p.agent = b.agent;
-			p.elicitation = b.request_kind == "elicitation";
-			p.question = b.tool_name == session::kAskTool;
-			p.when = b.when;
-			w.prompts.push_back(std::move(p));
+		// its prompts as the activity model keeps them (read once when the session changed, not here;
+		// another session's prompt shown in its chat is that session's)
+		if (const activity::Item* item = app_.activity().item_of(v->key())) {
+			for (const activity::Prompt& ap : item->prompts) {
+				Waiting::Prompt p;
+				p.block = ap.block;
+				p.tool = ap.tool;
+				p.arg = ap.arg;
+				p.why = ap.why;
+				p.agent = ap.agent;
+				p.elicitation = ap.elicitation;
+				p.question = ap.question;
+				p.when = ap.when;
+				w.prompts.push_back(std::move(p));
+			}
 		}
 		w.stall = v->stalled();
 		if (v->paused()) {
@@ -2953,6 +2957,7 @@ void Sessions::answer_prompt(const std::string& key, size_t block, bool allow) {
 		return;
 	}
 	v->session().answer(block, allow ? session::Block::Answer::Allowed : session::Block::Answer::Denied);
+	app_.activity().touch(key);
 	activity_changed();
 }
 

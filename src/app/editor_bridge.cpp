@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "activity/activity_hub.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "core/log.hpp"
 #include "core/brand.hpp"
@@ -1364,8 +1365,17 @@ Json EditorBridge::set_status(const Json& params) {
 //  ask_user: a dialog in front of the user; the tool call waits for it
 // ---------------------------------------------------------------------------
 
+// the questions waiting for the user, per session: the activity model counts them (src/activity)
+void EditorBridge::publish_questions() {
+	std::map<std::string, int> per_session;
+	for (const Question& q : questions_)
+		if (!q.session.empty()) ++per_session[q.session];
+	app_.activity().set_asks("ask-user", per_session);
+}
+
 void EditorBridge::ask(Question question) {
 	questions_.push_back(std::move(question));
+	publish_questions();
 	if (!asking_) show_next_question();
 }
 
@@ -1457,6 +1467,7 @@ void EditorBridge::finish_question(Json answer) {
 		questions_.front().reply(Json::object({ { "result", std::move(answer) } }));
 		questions_.pop_front();
 	}
+	publish_questions();
 	asking_ = false;
 	// the next question after this frame (the dialog is still closing)
 	std::weak_ptr<bool> alive = alive_;

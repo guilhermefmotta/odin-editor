@@ -9,6 +9,7 @@
 #include "inbox/inbox.hpp"
 #include "board/board.hpp"
 #include "board/background.hpp"
+#include "activity/activity_hub.hpp"
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 #include <ctime>
@@ -537,6 +538,7 @@ int EditorApp::run_automated(int frames) {
 				RoutineCenter::test_signal(spec);
 			}
 			else if (command.starts_with("bg:")) background_->test(std::string(command.substr(3))); // the Background drawer: open, select:n, dump
+			else if (command.starts_with("activity:")) activity_->test(std::string(command.substr(9))); // the activity model / modal: dump, open, close, pill, act:<n>:<allow|deny|stop|read|open>, select:<n>, key:<a|d|s|r|space|tab|enter>, filter:<t>
 			else if (command.starts_with("team:")) team_->test(std::string(command.substr(5))); // team:open, team:new, team:edit:<id>, team:engine:<id>, team:model:<v>, team:modelpopup, team:card:<id>, team:persona:<v>, team:profile, team:dump
 			else if (command.starts_with("amsg:")) agentmsg_->test(std::string(command.substr(5))); // amsg:demo, amsg:queue[:teammate], amsg:act:<id>:<action>, amsg:dump
 			else if (command.starts_with("flow:")) flows_->test(std::string(command.substr(5))); // flow:demo (the Flow tab with a 5-node flow), flow:demo-bubble, flow:select:<id>, flow:dump
@@ -816,6 +818,7 @@ int EditorApp::run(int argc, char** argv) {
 	inbox_ = std::make_unique<Inbox>(*this);
 	board_ = std::make_unique<Board>(*this);
 	background_ = std::make_unique<Background>(*this);
+	activity_ = std::make_unique<ActivityHub>(*this); // the one activity model (src/activity): before the surfaces that read it
 	flows_ = std::make_unique<FlowCenter>(*this);
 	agentmsg_ = std::make_unique<AgentMessages>(*this);
 	routines_ = std::make_unique<RoutineCenter>(*this);
@@ -827,7 +830,7 @@ int EditorApp::run(int argc, char** argv) {
 	browser_ = std::make_unique<browser::Browser>(*this);
 	// the bridge first: the sessions restored at startup start Claude with its endpoint
 	modules_ = { bridge_.get(), layout_.get(), status_bar_.get(), keymap_.get(), docs_.get(), workspace_.get(), explorer_.get(),
-		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), sessions_.get(),
+		outline_.get(), find_.get(), global_search_.get(), palette_.get(), git_.get(), terminal_.get(), sessions_.get(), activity_.get(),
 		lsp_.get(), debugger_.get(), run_.get(), containers_.get(), ci_.get(), account_.get(), account_drawer_.get(), hub_.get(), inbox_.get(), board_.get(), routines_.get(), background_.get(), session_.get(), panels_.get(), remote_.get() };
 
 	modules_.push_back(browser_.get());

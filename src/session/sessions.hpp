@@ -352,6 +352,11 @@ public:
 	// the workspace something about `folder` happening now belongs to: the shown one when it holds it, else the one holding it
 	std::string workspace_for(const fs::path& folder) const;
 	bool is_background(const std::string& key) const { return quiet_.count(key) > 0; }
+	// who started a background session: "flow", "routine", "background" ("" the user's own)
+	std::string origin_of(const std::string& key) const {
+		const auto it = origins_.find(key);
+		return it == origins_.end() ? std::string() : it->second;
+	}
 
 	// the editor's approval rules (Settings lists them; "Always allow…" adds one)
 	session::Approvals& approvals() { return *approvals_; }

@@ -1,4 +1,5 @@
 #include "board/board.hpp"
+#include "activity/activity_hub.hpp"
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 
@@ -469,18 +470,18 @@ void Board::collect_live() {
 		base.mascot = face.mascot;
 		base.color = face.color;
 		if (const auto it = running_task.find(base.session); it != running_task.end()) base.tokens = it->second->tokens();
+		// the session as the activity model has it (src/activity): its state and its prompts, the same
+		// everywhere (the pill, Activity, the status bar, WORKSPACES); its workspace on the card
+		const activity::Item* item = app_.activity().item_of(v->key());
+		if (item && !item->workspace_name.empty()) base.project = item->workspace_name + " \xC2\xB7 " + base.project;
 		// what waits for the user: each prompt its own card (Allow / Deny on it)
-		const auto& blocks = conv.blocks();
-		for (size_t i = 0; i < blocks.size(); ++i) {
-			const session::Block& b = blocks[i];
-			if (b.kind != session::Block::Kind::Approval || b.answer != session::Block::Answer::Pending) continue;
-			if (!b.forward_key.empty()) continue; // another session's prompt: that session's card
+		for (const activity::Prompt& b : item ? item->prompts : std::vector<activity::Prompt>{}) {
 			Live p = base;
-			p.id = std::format("prompt:{}:{}", v->key(), i);
+			p.id = std::format("prompt:{}:{}", v->key(), b.block);
 			p.state = Live::State::Waiting;
-			p.block = i;
-			p.prompt_question = b.tool_name == session::kAskTool;
-			p.step = p.prompt_question ? "asks a question" : std::format("wants to {} {}", b.tool_name == "Bash" ? "run" : "use", one_line(b.tool_name == "Bash" ? b.tool_arg : b.tool_name + (b.tool_arg.empty() ? "" : " " + b.tool_arg), 90));
+			p.block = b.block;
+			p.prompt_question = b.question;
+			p.step = p.prompt_question ? "asks a question" : std::format("wants to {} {}", b.tool == "Bash" ? "run" : "use", one_line(b.tool == "Bash" ? b.arg : b.tool + (b.arg.empty() ? "" : " " + b.arg), 90));
 			if (!b.agent.empty()) {
 				const team::Teammate& who = app_.team().who(b.agent);
 				p.who = app_.team().find(b.agent) ? who.name : b.agent;
@@ -494,21 +495,22 @@ void Board::collect_live() {
 		main.id = "live:" + v->key();
 		main.since = act.turn_since() > 0.0 ? act.turn_since() : act.phase_since();
 		bool show = false;
+		const activity::State state = item ? item->state : activity::State::Idle;
 		if (v->paused()) {
 			main.state = Live::State::Paused;
 			main.paused_until = v->resume_at();
 			main.step = v->resume_at() > 0 ? "paused until " + session::clock_label(v->resume_at(), now_seconds()) : std::string("paused by a usage limit");
 			main.since = now - static_cast<double>(now_seconds() - v->paused_since());
 			show = true;
-		} else if (const std::string stall = v->stalled(); !stall.empty()) {
+		} else if (state == activity::State::Stuck) {
 			main.state = Live::State::Stalled;
-			main.step = stall;
+			main.step = item->snippet;
 			show = true;
-		} else if (const auto* st = sessions.session_status(v->key()); st && st->state == "waiting" && act.phase() == session::Activity::Phase::Idle) {
+		} else if (state == activity::State::NeedsYou && item->prompts.empty()) {
 			main.state = Live::State::Waiting;
-			main.step = "waits: " + one_line(st->text, 100);
+			main.step = item->snippet;
 			show = true;
-		} else if (act.phase() != session::Activity::Phase::Idle && act.phase() != session::Activity::Phase::Permission) {
+		} else if (state == activity::State::Working && act.phase() != session::Activity::Phase::Idle && act.phase() != session::Activity::Phase::Permission) {
 			main.state = Live::State::Working;
 			main.step = act.label(now);
 			if (const std::string plan = act.plan_line(); !plan.empty()) main.step += " \xC2\xB7 " + plan;

@@ -80,6 +80,7 @@ private:
 		ipc::Server::Reply reply;
 	};
 	void ask(Question question);
+	void publish_questions();
 	void show_next_question();
 	void finish_question(Json answer);
 	static void on_question_closed(Rid content, int result, void* user_data);

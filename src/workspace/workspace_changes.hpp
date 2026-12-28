@@ -185,7 +185,9 @@ private:
 	struct Waiting {
 		std::string what;
 		std::function<void()> action;
+		std::string session; // who asked (the activity model counts it as needing the user)
 	};
+	void publish_waiting(); // how many per session, to the activity model (src/activity)
 	std::map<std::string, std::vector<Waiting>> waiting_; // workspace -> what its sessions asked
 	std::vector<std::function<void()>> listeners_;
 	bool isolating_ = false;
