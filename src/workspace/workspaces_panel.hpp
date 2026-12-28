@@ -102,9 +102,9 @@ public:
 	std::vector<std::string> missing_roots() const;
 
 	void rename(const std::string& id, const std::string& text);
-	// its sessions stopped (asked first when some are open), its entry gone; the active one: the
-	// window switches to another first (none left: no folder)
-	void close(const std::string& id);
+	// its sessions stopped (asked first when some are open, unless `ask` is false: the caller asked),
+	// its entry gone; the active one: the window switches to another first (none left: no folder)
+	void close(const std::string& id, bool ask = true);
 	void add_folder(const std::string& id);
 	void remove_folder(const std::string& id, float x, float y);
 	// a session opened, closed, or its state changed: the rows and the saved list follow

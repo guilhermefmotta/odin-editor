@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Workspaces table (src/workspace/workspace_manager.cpp), the content of a modal: "Workspace:
+  Manage Workspaces…". What the workspaces take on disk (totals, a treemap: a click on a workspace
+  zooms into it, its items and sizes beside), then every workspace in a table (filter, sort, several
+  selected with Mod+click / Shift+click / Space) and what to do with the selected ones.
+  Sizes are walked on a worker and cached; the table shows the cached ones meanwhile.
+-->
+<VBox Spacing="0">
+	<HBox Spacing="10" Slot.Padding="16,10,16,8">
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="wsman.stat.total" Class="sheet-title" FontSize="18">—</Label>
+			<Label Class="dim" FontSize="11">scanned</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="wsman.stat.worktrees" Class="sheet-title" FontSize="18">—</Label>
+			<Label Class="dim" FontSize="11">linked worktrees</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="wsman.stat.sessions" Class="sheet-title" FontSize="18">—</Label>
+			<Label Class="dim" FontSize="11">session history</Label>
+		</VBox></Border>
+		<Border Class="card" Padding="12,6"><VBox Spacing="0">
+			<Label Name="wsman.stat.count" Class="sheet-title" FontSize="18">0</Label>
+			<Label Class="dim" FontSize="11">workspaces</Label>
+		</VBox></Border>
+		<Spacer Slot.Fill="1"/>
+		<VBox Spacing="4" Slot.VAlign="Center">
+			<Label Name="wsman.updated" Class="dim" FontSize="11" Slot.HAlign="Right"> </Label>
+			<Button Name="wsman.refresh" Style="Flat" Slot.HAlign="Right" Tooltip="Walk the folders again (the sizes kept are shown meanwhile)">Refresh</Button>
+		</VBox>
+	</HBox>
+	<HBox Spacing="12" Height="196" Slot.Padding="16,0,16,10">
+		<VBox Spacing="4" Slot.Fill="1">
+			<HBox Spacing="6">
+				<Button Name="wsman.back" Style="Flat" Visibility="Collapsed" Slot.VAlign="Center" Tooltip="Back to every workspace">‹ All Workspaces</Button>
+				<Label Name="wsman.map.title" Class="caption" Slot.VAlign="Center" Slot.Fill="1">DISK USAGE</Label>
+				<Label Name="wsman.map.hint" Class="dim" FontSize="11" Slot.VAlign="Center">Click a workspace to zoom in</Label>
+			</HBox>
+			<VBox Name="wsman.map" Slot.Fill="1"/>
+		</VBox>
+		<Separator Orientation="Vertical"/>
+		<VBox Spacing="4" Width="260">
+			<Label Name="wsman.side.title" Class="caption">LARGEST</Label>
+			<Label Name="wsman.side.sub" Class="dim" FontSize="11"> </Label>
+			<VBox Name="wsman.side" Slot.Fill="1"/>
+			<Button Name="wsman.more" Style="Flat" Visibility="Collapsed" Tooltip="Show more of its items">Show More</Button>
+		</VBox>
+	</HBox>
+	<Separator/>
+	<HBox Spacing="8" Slot.Padding="16,8,16,4">
+		<TextInput Name="wsman.filter" Placeholder="Filter by name, folder or branch…" Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Sort by</Label>
+		<ComboBox Name="wsman.sort" Width="140" Slot.VAlign="Center" Tooltip="The table's order"/>
+	</HBox>
+	<VBox Name="wsman.head" Height="26" Slot.Padding="12,0,12,0"/>
+	<Border Class="group" Padding="2" Slot.Fill="1" Slot.Padding="12,0,12,0"><VBox Name="wsman.list" Slot.Fill="1" MinHeight="150"/></Border>
+	<HBox Spacing="6" Slot.Padding="16,8,16,10">
+		<Label Name="wsman.count" Class="dim" FontSize="11" Slot.VAlign="Center"> </Label>
+		<Spacer Slot.Fill="1"/>
+		<Label Class="dim" FontSize="11" Slot.VAlign="Center">Space select · Enter open · Esc close</Label>
+		<Button Name="wsman.reveal" Style="Flat" Tooltip="Show the selected workspaces' first folders in the file manager">Reveal in Finder</Button>
+		<Button Name="wsman.close" Class="danger" Tooltip="Close the selected workspaces: their AI sessions stop and are archived (resumable later), their folders stay as they are">Close Workspaces…</Button>
+		<Button Name="wsman.open" Style="Primary" Tooltip="Switch this window to the selected workspace">Open</Button>
+	</HBox>
+</VBox>

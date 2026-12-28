@@ -1068,6 +1068,27 @@ if(MSVC)
 endif()
 add_test(NAME unit_workspaces COMMAND editor_workspaces_tests)
 
+# The Workspaces table (src/workspace/workspace_manager_model, workspace_sizes): sizes as shown, folders
+# counted once, a folder walked (top-level items, symlinks, cancel), linked worktrees, the size cache, the
+# derived state, sorting and filtering, "ago" times, the treemap's squarified layout
+add_executable(editor_workspace_manager_tests
+	unit_workspace_manager.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_manager_model.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_sizes.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/target.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_workspace_manager_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_workspace_manager_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_workspace_manager_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_workspace_manager COMMAND editor_workspace_manager_tests)
+
 # A workspace's change ledger (workspaces sharing folders each show their own changes): baselines,
 # corrections, forgetting, which workspaces share a folder, a status split, a command's changes (src/workspace/change_ledger)
 add_executable(editor_change_ledger_tests

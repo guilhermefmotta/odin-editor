@@ -64,6 +64,7 @@ class Toast;
 class RemoteUi;
 class WorkspacesPanel;
 class WorkspaceStart;
+class WorkspaceManager;
 class WorkspaceChanges;
 class ClaimsCenter;
 namespace browser {
@@ -202,6 +203,7 @@ private:
 	std::unique_ptr<Explorer> explorer_;
 	std::unique_ptr<WorkspacesPanel> workspaces_;
 	std::unique_ptr<WorkspaceStart> workspace_start_; // the Workspaces sheet (launch, Workspace: Open Workspace…)
+	std::unique_ptr<WorkspaceManager> workspace_manager_; // the Workspaces table (Workspace: Manage Workspaces…)
 	std::unique_ptr<WorkspaceChanges> workspace_changes_;
 	std::unique_ptr<ClaimsCenter> claims_;
 	std::unique_ptr<Outline> outline_;

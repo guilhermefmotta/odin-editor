@@ -819,7 +819,7 @@ void WorkspacesPanel::rename(const std::string& id, const std::string& text) {
 	if (e) app_.status("Workspace: {}", e->name);
 }
 
-void WorkspacesPanel::close(const std::string& id) {
+void WorkspacesPanel::close(const std::string& id, bool ask) {
 	const wslist::Entry* e = list_.find(id);
 	if (!e) return;
 	const std::string shown = e->name;
@@ -829,7 +829,7 @@ void WorkspacesPanel::close(const std::string& id) {
 		return;
 	}
 	const wslist::Activity act = app_.sessions().activity_of(id);
-	if (act.sessions > 0 && !testing_ && !confirm(app_.window(), "Close Workspace",
+	if (act.sessions > 0 && ask && !testing_ && !confirm(app_.window(), "Close Workspace",
 			std::format("Close {}? Its {} AI session{} stop{} (they stay in the history, to resume later).", shown, act.sessions,
 				act.sessions == 1 ? "" : "s", act.sessions == 1 ? "s" : "")))
 		return;

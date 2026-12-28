@@ -67,12 +67,16 @@ bool WorkspaceStart::build() {
 	auto on_button = [](Rid button, void* user_data) {
 		auto* self = static_cast<WorkspaceStart*>(user_data);
 		const bool is_new = button == find_widget(self->root_, "wsstart.new");
-		post_ui([self, is_new] {
+		const bool manage = button == find_widget(self->root_, "wsstart.manage");
+		post_ui([self, is_new, manage] {
 			if (is_new) self->new_workspace();
-			else self->open_selected();
+			else if (manage) {
+				if (self->modal_) self->modal_->close();
+				self->app_.commands().run("workspace.manage");
+			} else self->open_selected();
 		});
 	};
-	for (const char* name : { "wsstart.new", "wsstart.open" })
+	for (const char* name : { "wsstart.new", "wsstart.manage", "wsstart.open" })
 		if (const Rid b = find_widget(root_, name); b != R_INVALID_ID) Rbutton_set_clicked_callback(b, on_button, this);
 
 	if (filter_ != R_INVALID_ID) {
