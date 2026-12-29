@@ -18,6 +18,7 @@
 #include "team/claude_config.hpp"
 #include "team/teammate.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <deque>
@@ -1849,6 +1850,94 @@ void test_isolated_runs(const fs::path& dir) {
 	CHECK(flow::retire_worktree(repo, w3.top, root, w3.base, "refs/odin/worktrees/bot-d3", kept, err) && !kept.empty());
 }
 
+// B3e: the worktree starts from the user's untracked files too (not the ignored ones), Apply works on such a
+// file; an applied run's ref goes, a discarded one's is kept under the retention; their registry fields
+void test_worktree_untracked_and_refs(const fs::path& dir) {
+	using namespace ed::flow;
+	const fs::path repo = dir / "unt-repo", root = dir / "unt-worktrees";
+	std::error_code ec;
+	fs::create_directories(repo, ec);
+	auto git = [](const fs::path& at, std::vector<std::string> args) {
+		std::vector<std::string> argv = { "git", "-C", at.string() };
+		argv.insert(argv.end(), args.begin(), args.end());
+		return Process::run(argv, at);
+	};
+	git(repo, { "init", "-q" });
+	files::write(repo / "a.txt", "one\n");
+	files::write(repo / ".gitignore", "secret.env\nbuild/\n");
+	git(repo, { "add", "." });
+	git(repo, { "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init" });
+	files::write(repo / "notes.txt", "draft\nline two\n"); // untracked: the bot sees it
+	fs::create_directories(repo / "sub", ec);
+	files::write(repo / "sub" / "u.txt", "deep\n");
+	files::write(repo / "secret.env", "TOKEN=1\n"); // ignored: not copied
+	fs::create_directories(repo / "build", ec);
+	files::write(repo / "build" / "out.o", "obj\n");
+	const std::string status_before = git(repo, { "status", "--porcelain", "--ignored" }).out;
+	const WorktreeResult w = make_worktree(repo, root, "bot-u1");
+	CHECK(w.error.empty() && !w.base.empty());
+	std::string text;
+	CHECK(files::read(fs::path(w.top) / "notes.txt", text) && text == "draft\nline two\n");
+	CHECK(files::read(fs::path(w.top) / "sub" / "u.txt", text) && text == "deep\n");
+	CHECK(!fs::exists(fs::path(w.top) / "secret.env", ec) && !fs::exists(fs::path(w.top) / "build", ec));
+	// the user's folder, index and stash list untouched
+	CHECK(git(repo, { "status", "--porcelain", "--ignored" }).out == status_before);
+	CHECK(git(repo, { "stash", "list" }).out.empty());
+	// the bot edits the untracked file: the patch is a change of it (not a new file), and it applies
+	files::write(fs::path(w.top) / "notes.txt", "draft\nline TWO\n");
+	std::string patch, err;
+	std::vector<std::string> changed;
+	CHECK(diff_worktree(w.top, w.base, patch, changed, err) && changed.size() == 1 && changed[0] == "notes.txt");
+	CHECK(patch.find("new file") == std::string::npos);
+	CHECK(apply_patch(repo, patch, err));
+	CHECK(files::read(repo / "notes.txt", text) && text == "draft\nline TWO\n");
+	CHECK(files::read(repo / "secret.env", text) && text == "TOKEN=1\n");
+	// applied: the ref goes when it keeps just what was applied
+	std::string kept;
+	CHECK(retire_worktree(repo, w.top, root, w.base, wtruns::keep_ref("bot-u1"), kept, err) && kept == "refs/odin/worktrees/bot-u1");
+	CHECK(drop_applied_ref(repo, w.base, kept, patch));
+	CHECK(kept_refs(repo).empty());
+	// more than was applied: kept
+	const WorktreeResult w2 = make_worktree(repo, root, "bot-u2");
+	files::write(fs::path(w2.top) / "a.txt", "one\ntwo\n");
+	CHECK(diff_worktree(w2.top, w2.base, patch, changed, err));
+	files::write(fs::path(w2.top) / "extra.txt", "later\n");
+	CHECK(retire_worktree(repo, w2.top, root, w2.base, wtruns::keep_ref("bot-u2"), kept, err) && !kept.empty());
+	CHECK(!drop_applied_ref(repo, w2.base, kept, patch));
+	auto refs = kept_refs(repo);
+	CHECK(refs.size() == 1 && refs[0].name == "refs/odin/worktrees/bot-u2" && refs[0].time > 0);
+	// only refs/odin/worktrees/ are deleted
+	CHECK(delete_kept_refs(repo, { "refs/heads/master", "refs/heads/main", "refs/odin/worktrees/" }) == 0);
+	CHECK(delete_kept_refs(repo, { "refs/odin/worktrees/bot-u2" }) == 1 && kept_refs(repo).empty());
+	// the retention: older than the days, past the newest max
+	const int64_t now = 100LL * 24 * 3600;
+	std::vector<wtruns::KeptRef> list = { { "r/old", now - 40LL * 24 * 3600 }, { "r/a", now - 10 }, { "r/b", now - 20 }, { "r/c", now - 30 } };
+	auto gone = wtruns::refs_to_prune(list, now, 30, 2);
+	CHECK(gone.size() == 2 && std::find(gone.begin(), gone.end(), "r/old") != gone.end() && std::find(gone.begin(), gone.end(), "r/c") != gone.end());
+	CHECK(wtruns::refs_to_prune(list, now, 365, 100).empty());
+	// the registry: a discarded run with its ref stays past the age; its session / teammate kept
+	wtruns::Registry reg;
+	wtruns::Run a;
+	a.name = "x1";
+	a.top = "/t/x1";
+	a.state = wtruns::State::Discarded;
+	a.ref = "refs/odin/worktrees/x1";
+	a.session = "sess-callee";
+	a.teammate = "fixo";
+	a.created = 1;
+	wtruns::Run b = a;
+	b.name = "x2";
+	b.top = "/t/x2";
+	b.ref.clear();
+	wtruns::upsert(reg, a);
+	wtruns::upsert(reg, b);
+	CHECK(wtruns::prune(reg, 1000LL * 24 * 3600 * 1000) == 1 && reg.find("x1") && !reg.find("x2"));
+	CHECK(wtruns::kept_runs(reg).size() == 1);
+	const auto back = wtruns::parse(wtruns::to_json(reg).dump());
+	CHECK(back && back->find("x1") && back->find("x1")->session == "sess-callee" && back->find("x1")->teammate == "fixo");
+	fs::remove_all(root, ec);
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_flow_tests";
 	std::error_code error;
@@ -1870,6 +1959,7 @@ int main() {
 	test_skills_across_engines(dir);
 	test_isolated_runs(dir);
 	test_worktree_registry();
+	test_worktree_untracked_and_refs(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

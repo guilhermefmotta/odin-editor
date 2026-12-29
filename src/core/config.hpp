@@ -139,6 +139,11 @@ struct Config {
 	// [agents] worktree: a fork / direct @bot run of a git folder in a git worktree of its own ("Run in a
 	// worktree", flow/flow_worktree.cpp): "ask" (only when it names a file the chat is editing), "always", "never"
 	std::string agents_worktree = "ask";
+	// [agents] worktree_keep_days / worktree_keep_max: a discarded run's changes stay under
+	// refs/odin/worktrees/<name> this many days, the newest this many per repository at most (an applied
+	// run's ref goes once its changes are in the folder)
+	int agents_worktree_keep_days = 30;
+	int agents_worktree_keep_max = 20;
 	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;

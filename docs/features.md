@@ -689,7 +689,9 @@ has the others:
 ### Run in a worktree
 
 In a git folder a parallel run can work in a **git worktree of its own**, so no other bot, and not you,
-sees its edits while it works. It starts from your checkout as it is, uncommitted changes included. The
+sees its edits while it works. It starts from your checkout as it is: uncommitted changes and untracked
+files included (ignored files such as `.env` or `build/` are not copied). Your folder, index and stash
+are only read. The
 ▾ beside Send has **Run in a Worktree**. Bots ask for one with the MCP `delegate` tool's `isolate: true`.
 `[agents] worktree` (Settings › AI › Parallel work) decides the rest:
 - **ask** (the default): a fork whose message names a file the chat is editing asks first;
@@ -702,11 +704,16 @@ This works on every engine: the worktree is just the folder the bot's session st
 - **When the run ends.** Its changes stay in the worktree, and its card offers:
   - **Apply changes**: Odin runs `git apply --check`, then `git apply`, on your folder. This is all or
     nothing: if you changed the same lines meanwhile, git refuses, nothing in your folder changes and the
-    worktree is kept. Applied changes are recorded in the workspace's changes (the review).
+    worktree is kept. Applied changes are recorded in the workspace's changes (the review) as the work of
+    the run's bot and session, not the editor's. Once applied, the worktree is removed and its ref is
+    deleted, unless it held more than was applied (then the ref is kept).
   - **Show diff**: opens the run's patch in a tab.
   - **Discard**: Odin commits what the worktree holds in the worktree's own detached HEAD, keeps it as
     `refs/odin/worktrees/<name>` (`git diff <base> <ref>`, `git checkout <ref> -- .`), then runs
     `git worktree remove` **without** `--force`.
+  - **Kept copies** of discarded runs are deleted after `[agents] worktree_keep_days` (30 by default), and
+    only the newest `[agents] worktree_keep_max` (20) are kept per repository. The Worktrees sheet lists
+    them under KEPT COPIES with **Delete Kept Copies**, which never touches a run that waits to be applied.
 - **Safety.** Odin never resets or forces anything. A worktree git will not remove cleanly is kept. A run
   that changed nothing has its worktree removed at once.
 - **Bots: Worktrees…** (the palette) lists every run whose worktree is still there, across restarts

@@ -34,6 +34,9 @@ struct Run {
 	std::vector<std::string> files; // what it changed (relative to the repository's top)
 	int64_t created = 0;
 	std::string ref;       // discarded / retired: where its changes are kept ("" nothing kept)
+	// who did the work (the review's ledger attributes what Apply writes to them, not to the editor):
+	// the session that ran it and its bot's id
+	std::string session, teammate;
 	bool operator==(const Run&) const = default;
 };
 
@@ -50,8 +53,18 @@ std::optional<State> state_of(std::string_view name);
 void upsert(Registry& reg, Run run);
 // runs whose worktree is still there to act on (running, ready, kept), the workspace's first then the newest
 std::vector<const Run*> open_runs(const Registry& reg, std::string_view workspace = {});
-// applied / discarded runs older than `max_age_ms` leave the list (their worktrees are gone)
+// applied / discarded runs older than `max_age_ms` leave the list (their worktrees are gone); a
+// discarded run whose changes are still kept under its ref stays (the ref's retention removes it)
 size_t prune(Registry& reg, int64_t now, int64_t max_age_ms = 7LL * 24 * 3600 * 1000);
+// the retention of the refs kept for discarded runs: `refs` (name, its time in seconds) of one repository;
+// those older than `keep_days`, and those past the newest `keep_max`, are the ones to delete
+struct KeptRef {
+	std::string name;
+	int64_t time = 0;
+};
+std::vector<std::string> refs_to_prune(std::vector<KeptRef> refs, int64_t now_s, int keep_days, int keep_max);
+// the discarded runs whose changes are kept under a ref (the Worktrees sheet's KEPT COPIES), the newest first
+std::vector<const Run*> kept_runs(const Registry& reg);
 // the ref a retired worktree's changes are kept under
 std::string keep_ref(std::string_view name);
 // a worktree's folder name for a delegation: "bot-d3-1765960000000" (safe characters only)

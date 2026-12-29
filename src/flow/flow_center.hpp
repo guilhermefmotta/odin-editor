@@ -104,6 +104,8 @@ public:
 	// the chat is editing: "ask" asks); false when the user cancelled
 	bool want_worktree(const std::string& cwd, bool chosen, const std::vector<std::string>& overlap);
 	void open_worktrees();
+	// the kept copies of discarded runs (refs/odin/worktrees/*) deleted, open runs' apart (asked first unless `confirmed`)
+	void delete_kept_copies(bool confirmed);
 	const flow::wtruns::Registry& worktree_runs() const { return wt_reg_; }
 
 	// the Flow tab of the Agents Board: built into `parent` once
@@ -189,7 +191,8 @@ private:
 	void worktree_made(const std::string& id, const std::string& path);
 	void worktree_done(const std::string& id);
 	void worktree_card(const std::string& name, const std::string& line);
-	void retire(const std::string& name, bool applied);
+	// `patch`: what Apply wrote (its ref is deleted when it keeps nothing more)
+	void retire(const std::string& name, bool applied, const std::string& patch = {});
 	void load_worktrees();
 	void save_worktrees();
 	void fill_worktrees();
@@ -200,6 +203,7 @@ private:
 	std::unique_ptr<ModalPanel> wt_modal_;
 	std::unique_ptr<RichList> wt_list_;
 	std::vector<std::string> wt_rows_;
+	int wt_ask_answer_ = -1; // EDITOR_RUN flow:wt:ask:yes|no: the "Run in a Worktree?" dialog answered so (-1 asked)
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	// the Flow tab
 	Rid root_ = R_INVALID_ID, summary_label_ = R_INVALID_ID, session_btn_ = R_INVALID_ID;

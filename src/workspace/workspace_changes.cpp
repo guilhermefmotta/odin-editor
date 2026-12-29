@@ -441,7 +441,7 @@ std::string WorkspaceChanges::bot_of(const std::string& session) const {
 }
 
 void WorkspaceChanges::record_now(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::string& session,
-	const std::string& tool) {
+	const std::string& tool, const std::string& bot) {
 	if (workspace.empty() || path.empty() || files::is_remote(path)) return;
 	const std::string p = generic(path);
 	ledger(workspace); // read from disk first
@@ -453,22 +453,22 @@ void WorkspaceChanges::record_now(const std::string& workspace, const fs::path& 
 		// another session writing it too: one more writer of the entry (its baseline stays the first's)
 		c.session = session;
 		c.tool = tool;
-		c.bot = bot_of(session);
+		c.bot = bot.empty() ? bot_of(session) : bot;
 		if (wsledger::record(l, c)) changed(workspace);
 		return;
 	}
 	bool big = false;
 	const std::optional<std::string> now = read_small(path, &big);
 	if (big) {
-		wsledger::Change c{ p, origin, wsledger::Base::None, {}, true, now_ms(), session, tool, bot_of(session) };
+		wsledger::Change c{ p, origin, wsledger::Base::None, {}, true, now_ms(), session, tool, bot.empty() ? bot_of(session) : bot };
 		if (wsledger::record(l, c)) changed(workspace);
 		return;
 	}
-	record_content(workspace, path, origin, now, session, tool, false);
+	record_content(workspace, path, origin, now, session, tool, false, bot);
 }
 
 void WorkspaceChanges::record_content(const std::string& workspace, const fs::path& path, wsledger::Origin origin,
-	const std::optional<std::string>& before, const std::string& session, const std::string& tool, bool correct) {
+	const std::optional<std::string>& before, const std::string& session, const std::string& tool, bool correct, const std::string& bot) {
 	if (workspace.empty() || path.empty() || files::is_remote(path)) return;
 	ledger(workspace);
 	wsledger::Ledger& l = ledgers_[workspace];
@@ -502,7 +502,7 @@ void WorkspaceChanges::record_content(const std::string& workspace, const fs::pa
 		}
 	}
 	if (!any) {
-		wsledger::Change c{ p, origin, base, blob, binary, now_ms(), session, correct ? std::string() : tool, bot_of(session) };
+		wsledger::Change c{ p, origin, base, blob, binary, now_ms(), session, correct ? std::string() : tool, bot.empty() ? bot_of(session) : bot };
 		any = wsledger::record(l, c);
 	}
 	if (any) changed(workspace);
@@ -1044,6 +1044,18 @@ void WorkspaceChanges::editor_after(const fs::path& path) {
 	check_back(ws, { generic(path) });
 }
 
+void WorkspaceChanges::bot_before(const std::string& workspace, const fs::path& path, const std::string& session, const std::string& bot) {
+	if (!app_.workspaces().ready()) return;
+	record_now(workspace.empty() ? active() : workspace, path, session.empty() ? wsledger::Origin::Editor : wsledger::Origin::Ai, session, {}, bot);
+}
+
+void WorkspaceChanges::bot_after(const std::string& workspace, const fs::path& path, const std::string& session, const std::string& bot) {
+	if (!app_.workspaces().ready() || files::is_remote(path)) return;
+	const std::string ws = workspace.empty() ? active() : workspace;
+	if (!ledger(ws).find(generic(path))) record_now(ws, path, session.empty() ? wsledger::Origin::Editor : wsledger::Origin::Ai, session, {}, bot);
+	check_back(ws, { generic(path) });
+}
+
 void WorkspaceChanges::editor_created(const fs::path& path) {
 	if (!app_.workspaces().ready()) return;
 	record_content(active(), path, wsledger::Origin::Editor, std::nullopt, {}, {}, false);
@@ -1551,9 +1563,9 @@ void WorkspaceChanges::test(const std::string& what) {
 			std::fprintf(stderr, "changes: ws \"%s\" %zu file(s) waiting=%zu bytes=%llu\n", w.name.c_str(), l.files.size(), waiting(w.id),
 				static_cast<unsigned long long>(store_->bytes(w.id)));
 			for (const wsledger::Entry& e : l.files)
-				std::fprintf(stderr, "changes:   %s %s base=%s%s%s\n", std::string(wsledger::origin_name(e.origin)).c_str(), e.path.c_str(),
+				std::fprintf(stderr, "changes:   %s %s base=%s%s%s session=%s bot=%s\n", std::string(wsledger::origin_name(e.origin)).c_str(), e.path.c_str(),
 					e.base == wsledger::Base::Blob ? "blob" : e.base == wsledger::Base::Absent ? "absent" : "none", e.binary ? " binary" : "",
-					e.viewed.empty() ? "" : " viewed");
+					e.viewed.empty() ? "" : " viewed", e.session.c_str(), e.writers.empty() ? "" : e.writers.front().bot.c_str());
 		}
 		for (const Row& r : rows_)
 			std::fprintf(stderr, "changes: sheet %s%c %s +%d -%d%s\n", r.other ? "other " : "", r.state, r.path.c_str(), r.added, r.removed, r.viewed ? " reviewed" : "");

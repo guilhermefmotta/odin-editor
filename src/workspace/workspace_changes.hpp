@@ -90,6 +90,11 @@ public:
 	void editor_removing(const fs::path& path);
 	void editor_renamed(const fs::path& from, const fs::path& to);
 
+	// ---- a bot's changes written by the editor for it (a run in a worktree applied: flow/flow_worktree) ----
+	// recorded in `workspace`'s ledger ("" the shown one) as `session`'s, of the bot `bot` (its id), not the editor's
+	void bot_before(const std::string& workspace, const fs::path& path, const std::string& session, const std::string& bot);
+	void bot_after(const std::string& workspace, const fs::path& path, const std::string& session, const std::string& bot);
+
 	// ---- the user ----
 	// a change of another workspace or made outside Odin becomes the shown one's (its baseline: git HEAD, else none)
 	void claim(const std::vector<fs::path>& paths);
@@ -168,10 +173,11 @@ private:
 	std::string bot_of(const std::string& session) const; // its bot's id ("" none)
 	fs::path tool_path(const session::AgentSession& s, const Json& input) const;
 	// the baseline of `path` read now (UI thread: a small read), recorded when the path is new
-	void record_now(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::string& session, const std::string& tool);
+	void record_now(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::string& session, const std::string& tool,
+		const std::string& bot = {});
 	// a content known to be the one before the change (nullopt: the file did not exist)
 	void record_content(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::optional<std::string>& before,
-		const std::string& session, const std::string& tool, bool correct);
+		const std::string& session, const std::string& tool, bool correct, const std::string& bot = {});
 	// the entries back at their baseline leave (a worker reads the files)
 	void check_back(const std::string& workspace, std::vector<std::string> paths);
 	void changed(const std::string& workspace);

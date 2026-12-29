@@ -6,6 +6,7 @@
 // the UI thread. Only worktrees under `root_dir` are ever removed.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -20,7 +21,10 @@ struct WorktreeResult {
 	std::string base;  // the commit it starts from
 	std::string error;
 };
-// a worktree of the repository `cwd` is in, at <root_dir>/<name>
+// a worktree of the repository `cwd` is in, at <root_dir>/<name>. It starts from the user's folder as
+// it is: their uncommitted tracked changes (git stash create) and their untracked files (not the
+// ignored ones), copied in and committed in the worktree's own detached HEAD (its base). The user's
+// folder, index, branches and stash list are only read.
 WorktreeResult make_worktree(const fs::path& cwd, const fs::path& root_dir, const std::string& name);
 // what changed in the worktree since `base` (untracked files included), as a binary patch; files relative to its top
 bool diff_worktree(const fs::path& path, const std::string& base, std::string& patch, std::vector<std::string>& files, std::string& error);
@@ -41,6 +45,18 @@ bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 // Only worktrees under root_dir; never reset, never forced.
 bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir, const std::string& base, const std::string& keep_ref, std::string& kept_ref,
 	std::string& error);
+// the refs kept for discarded runs (refs/odin/worktrees/*) of the repository `cwd` is in, with their
+// commits' times (seconds)
+struct KeptRefInfo {
+	std::string name;
+	int64_t time = 0;
+};
+std::vector<KeptRefInfo> kept_refs(const fs::path& cwd);
+// those refs deleted (only names under refs/odin/worktrees/); how many went
+size_t delete_kept_refs(const fs::path& cwd, const std::vector<std::string>& refs);
+// an applied run's ref deleted when what it keeps is exactly what was applied (`git diff base ref` is
+// `applied`): nothing unapplied is lost; true when it went
+bool drop_applied_ref(const fs::path& cwd, const std::string& base, const std::string& ref, const std::string& applied);
 // a folder is in a git repository (a worktree for a bot's run can be made from it)
 bool in_git_repo(const fs::path& folder);
 

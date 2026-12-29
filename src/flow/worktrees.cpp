@@ -3,7 +3,9 @@
 #include "core/files.hpp"
 #include "core/process.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <format>
 #include <mutex>
 #include <vector>
@@ -67,6 +69,35 @@ WorktreeResult make_worktree(const fs::path& cwd, const fs::path& root_dir, cons
 	if (add.exit_code != 0) {
 		out.error = why(add);
 		return out;
+	}
+	// the user's untracked files (git's own list: the ignored ones are not in it) copied in (only read
+	// on the user's side) and committed in the worktree's detached HEAD: that is where the bot starts
+	const ProcessResult others = git(repo, { "ls-files", "--others", "--exclude-standard", "-z" });
+	size_t copied = 0;
+	if (others.exit_code == 0) {
+		size_t at = 0;
+		while (at < others.out.size()) {
+			const size_t end = std::min(others.out.find('\0', at), others.out.size());
+			const std::string rel = others.out.substr(at, end - at);
+			at = end + 1;
+			if (rel.empty() || rel.back() == '/') continue; // a repository of its own inside: not copied
+			const fs::path from = repo / fs::path(rel), to = path / fs::path(rel);
+			std::error_code e;
+			const fs::file_status st = fs::symlink_status(from, e);
+			if (e) continue;
+			fs::create_directories(to.parent_path(), e);
+			e.clear();
+			if (fs::is_symlink(st)) fs::copy_symlink(from, to, e);
+			else if (fs::is_regular_file(st)) fs::copy_file(from, to, fs::copy_options::overwrite_existing, e);
+			else continue;
+			if (!e) ++copied;
+		}
+	}
+	if (copied > 0 && git(path, { "add", "-A" }).exit_code == 0) {
+		const ProcessResult commit = git(path, { "-c", "user.name=Odin", "-c", "user.email=odin@localhost", "-c", "commit.gpgsign=false", "commit",
+			"--no-verify", "-q", "-m", "odin: the folder as the user had it (untracked files included)" });
+		const std::string head = trimmed(git(path, { "rev-parse", "HEAD" }).out);
+		if (commit.exit_code == 0 && !head.empty()) base = head;
 	}
 	out.top = files::generic(path);
 	out.base = base;
@@ -224,6 +255,44 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 	}
 	git(repo, { "worktree", "prune" });
 	return true;
+}
+
+std::vector<KeptRefInfo> kept_refs(const fs::path& cwd) {
+	std::vector<KeptRefInfo> out;
+	const ProcessResult top = git(cwd, { "rev-parse", "--show-toplevel" });
+	if (top.exit_code != 0) return out;
+	const ProcessResult list = git(fs::path(trimmed(top.out)), { "for-each-ref", "--format=%(refname) %(committerdate:unix)", "refs/odin/worktrees/" });
+	size_t at = 0;
+	while (at < list.out.size()) {
+		const size_t nl = std::min(list.out.find('\n', at), list.out.size());
+		std::string line = list.out.substr(at, nl - at);
+		at = nl + 1;
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		const size_t sp = line.rfind(' ');
+		if (sp == std::string::npos || !line.starts_with("refs/odin/worktrees/")) continue;
+		out.push_back({ line.substr(0, sp), std::atoll(line.c_str() + sp + 1) });
+	}
+	return out;
+}
+
+size_t delete_kept_refs(const fs::path& cwd, const std::vector<std::string>& refs) {
+	const ProcessResult top = git(cwd, { "rev-parse", "--show-toplevel" });
+	if (top.exit_code != 0) return 0;
+	const fs::path repo(trimmed(top.out));
+	size_t n = 0;
+	for (const std::string& r : refs)
+		if (r.starts_with("refs/odin/worktrees/") && r.size() > 20 && git(repo, { "update-ref", "-d", r }).exit_code == 0) ++n;
+	return n;
+}
+
+bool drop_applied_ref(const fs::path& cwd, const std::string& base, const std::string& ref, const std::string& applied) {
+	if (base.empty() || !ref.starts_with("refs/odin/worktrees/")) return false;
+	const ProcessResult top = git(cwd, { "rev-parse", "--show-toplevel" });
+	if (top.exit_code != 0) return false;
+	const fs::path repo(trimmed(top.out));
+	const ProcessResult diff = git(repo, { "diff", "--binary", "--no-color", base, ref });
+	if (diff.exit_code != 0 || diff.out != applied) return false; // it holds more than was applied: kept
+	return git(repo, { "update-ref", "-d", ref }).exit_code == 0;
 }
 
 bool in_git_repo(const fs::path& folder) {
