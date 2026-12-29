@@ -14,6 +14,7 @@
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
 #include "team/team.hpp"
+#include "workspace/conflict_resolver.hpp"
 #include "workspace/conflict_sheet.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
@@ -185,6 +186,20 @@ bool WorkspaceReview::build() {
 					if (target >= 0 && target < static_cast<int>(self->files_.size())) ConflictSheet::of(self->app_).open(self->files_[static_cast<size_t>(target)].entry.path);
 				});
 			});
+		if (!files_[static_cast<size_t>(f)].entry.merge.by.empty()) {
+			add("See How It Was Merged\xE2\x80\xA6", [](Rid, void*) {
+				post_ui([] {
+					if (target >= 0 && target < static_cast<int>(self->files_.size()))
+						ConflictSheet::of(self->app_).open_merged(self->files_[static_cast<size_t>(target)].entry.path);
+				});
+			});
+			add("Undo Merge", [](Rid, void*) {
+				post_ui([] {
+					if (target >= 0 && target < static_cast<int>(self->files_.size()))
+						ConflictResolver::of(self->app_).undo(self->app_.workspaces().active_id(), self->files_[static_cast<size_t>(target)].entry.path);
+				});
+			});
+		}
 		Rmenu_add_separator(menu);
 		add("Revert File\xE2\x80\xA6", [](Rid, void*) { post_ui([] { self->revert_file(target, false); }); });
 		add("Not This Workspace's (Forget)", [](Rid, void*) {
@@ -509,6 +524,10 @@ void WorkspaceReview::render() {
 		else if (f.state == '?') text += "changed, no baseline  ";
 		if (f.entry.base == wsledger::Base::None && f.state == 'D') text += "(no baseline)  ";
 		else if (f.state != '?') text += std::format("+{} {}{}", f.added, kMinus, f.removed);
+		// merged by Odin (workspace/conflict_resolver): said first, the writers' list can be long
+		if (!f.entry.merge.by.empty() && !wsledger::open_conflict(f.entry))
+			text += std::string(kDot) + (f.entry.merge.by == "auto" ? "merged by Odin" : "merged by " + f.entry.merge.by.substr(f.entry.merge.by.find(':') + 1)) +
+				" (See How It Was Merged\xE2\x80\xA6 in its menu)";
 		if (!f.entry.session.empty() || !f.entry.writers.empty()) text += kDot + writers_line(f.entry);
 		else if (f.entry.origin == wsledger::Origin::Editor || f.entry.origin == wsledger::Origin::Claimed) text += std::string(kDot) + "edited by you";
 		if (f.entry.origin == wsledger::Origin::Command) text += " (command)";

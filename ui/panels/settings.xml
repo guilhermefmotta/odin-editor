@@ -198,6 +198,10 @@
 					<ComboBox Name="set.ai.overlap" Width="320" Tooltip="A bot about to edit a file another bot (in any workspace or window sharing the folder) is editing"/>
 				</HBox>
 				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">When bots' changes conflict</Label>
+					<ComboBox Name="set.ai.conflicts" Width="320" Tooltip="Two bots changed the same file at the same time: Odin merges both changes itself (a bot merges the lines both changed) and you review the result, or Compare Writers waits for you"/>
+				</HBox>
+				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Run parallel bots in a worktree</Label>
 					<ComboBox Name="set.ai.worktree" Width="320" Tooltip="A fork of a chat or a direct @bot run in a git folder can work in a git worktree of its own: its changes come back as a diff you apply or discard. Folders that are no repository always share the folder (the file claims keep the bots apart)"/>
 				</HBox>

@@ -65,7 +65,17 @@ struct Writer {
 	int64_t first = 0, last = 0;
 	std::string tool;    // its last tool call on the file
 	std::string after;   // the file's content after its last write (a blob of the store, "" not kept)
+	std::string before;  // the file as its last write found it (its tool's originalFile, else read when the tool began; "" not kept)
 	bool operator==(const Writer&) const = default;
+};
+
+// Odin merged two writers' conflict by itself (workspace/conflict_resolver): who, from what, to what
+struct Merge {
+	std::string by;          // "auto" (a clean 3-way merge), "bot:<name>" (a resolver bot's, verified); "" none
+	std::string a, b;        // the writers merged: A (the earlier), B (the file before the merge)
+	std::string a_workspace; // A's workspace ("" this one)
+	std::string before, result; // blobs: the file before the merge (B's write), the merged file
+	bool operator==(const Merge&) const = default;
 };
 
 struct Entry {
@@ -87,6 +97,7 @@ struct Entry {
 	int64_t conflict_at = 0;
 	std::string conflict_with;      // the other session's key
 	std::string conflict_workspace; // its workspace's id ("" this one)
+	Merge merge; // Odin merged the conflict by itself (merge.by "" not)
 
 	bool operator==(const Entry&) const = default;
 };
@@ -126,6 +137,14 @@ bool correct(Ledger& ledger, std::string_view path, std::string_view tool, Base 
 // `session`'s write of `path` left the file as blob `after` (its post-write snapshot); false when no
 // such writer or already so
 bool set_after(Ledger& ledger, std::string_view path, std::string_view session, std::string after);
+// `session`'s last write of `path` found the file as blob `before`; false when no such writer or already so
+bool set_before(Ledger& ledger, std::string_view path, std::string_view session, std::string before);
+// the conflict of `path` merged by Odin (`merge`), resolved with `text` at `now`; false when no such entry
+bool set_merge(Ledger& ledger, std::string_view path, Merge merge, std::string text, int64_t now);
+// the merge undone (the file put back as B left it): the record goes, the conflict is open again from `now`
+bool undo_merge(Ledger& ledger, std::string_view path, int64_t now);
+// `session` out of the entry's writers (a resolver bot whose attempt was put back); false when not one
+bool drop_writer(Ledger& ledger, std::string_view path, std::string_view session);
 // the conflict of `path` resolved: what was chosen ("A: Maestro, B: Fixo; take A 1"), at `now`
 bool set_resolution(Ledger& ledger, std::string_view path, std::string text, int64_t now);
 // the two writers to compare: the latest writer (B, the file now) and the one before it with a

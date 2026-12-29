@@ -212,6 +212,48 @@ bool set_after(Ledger& ledger, std::string_view path, std::string_view session, 
 	return false;
 }
 
+bool set_before(Ledger& ledger, std::string_view path, std::string_view session, std::string before) {
+	Entry* e = ledger.find(path);
+	if (!e || session.empty()) return false;
+	for (Writer& w : e->writers)
+		if (w.session == session) {
+			if (w.before == before) return false;
+			w.before = std::move(before);
+			return true;
+		}
+	return false;
+}
+
+bool set_merge(Ledger& ledger, std::string_view path, Merge merge, std::string text, int64_t now) {
+	Entry* e = ledger.find(path);
+	if (!e) return false;
+	e->merge = std::move(merge);
+	e->resolution = std::move(text);
+	e->resolved_at = std::max(now, e->conflict_at);
+	return true;
+}
+
+bool undo_merge(Ledger& ledger, std::string_view path, int64_t now) {
+	Entry* e = ledger.find(path);
+	if (!e || e->merge.by.empty()) return false;
+	if (e->conflict_with.empty()) e->conflict_with = e->merge.a;
+	if (e->conflict_workspace.empty()) e->conflict_workspace = e->merge.a_workspace;
+	e->merge = {};
+	e->resolution.clear();
+	e->conflict_at = std::max(now, e->resolved_at + 1);
+	return true;
+}
+
+bool drop_writer(Ledger& ledger, std::string_view path, std::string_view session) {
+	Entry* e = ledger.find(path);
+	if (!e || session.empty() || e->writers.size() < 2) return false;
+	const size_t n = e->writers.size();
+	std::erase_if(e->writers, [&](const Writer& w) { return w.session == session; });
+	if (e->writers.size() == n) return false;
+	e->session = e->writers.front().session;
+	return true;
+}
+
 bool set_resolution(Ledger& ledger, std::string_view path, std::string text, int64_t now) {
 	Entry* e = ledger.find(path);
 	if (!e) return false;
@@ -278,8 +320,12 @@ std::set<std::string> blobs(const Ledger& ledger) {
 	std::set<std::string> out;
 	for (const Entry& e : ledger.files) {
 		if (e.base == Base::Blob && !e.blob.empty()) out.insert(e.blob);
-		for (const Writer& w : e.writers)
+		for (const Writer& w : e.writers) {
 			if (!w.after.empty()) out.insert(w.after);
+			if (!w.before.empty()) out.insert(w.before);
+		}
+		if (!e.merge.before.empty()) out.insert(e.merge.before);
+		if (!e.merge.result.empty()) out.insert(e.merge.result);
 	}
 	return out;
 }
@@ -458,6 +504,7 @@ Json to_json(const Ledger& ledger) {
 				if (!w.bot.empty()) one.set("bot", Json(w.bot));
 				if (!w.tool.empty()) one.set("tool", Json(w.tool));
 				if (!w.after.empty()) one.set("after", Json(w.after));
+				if (!w.before.empty()) one.set("before", Json(w.before));
 				writers.push(std::move(one));
 			}
 			f.set("writers", std::move(writers));
@@ -470,6 +517,11 @@ Json to_json(const Ledger& ledger) {
 			f.set("conflict_at", Json(static_cast<long long>(e.conflict_at)));
 			f.set("conflict_with", Json(e.conflict_with));
 			if (!e.conflict_workspace.empty()) f.set("conflict_workspace", Json(e.conflict_workspace));
+		}
+		if (!e.merge.by.empty()) {
+			Json m = Json::object({ { "by", e.merge.by }, { "a", e.merge.a }, { "b", e.merge.b }, { "before", e.merge.before }, { "result", e.merge.result } });
+			if (!e.merge.a_workspace.empty()) m.set("a_workspace", Json(e.merge.a_workspace));
+			f.set("merge", std::move(m));
 		}
 		files.push(std::move(f));
 	}
@@ -499,7 +551,7 @@ std::optional<Ledger> parse(std::string_view text) {
 		for (const Json& w : f["writers"].items()) {
 			if (!w.is_object() || w["session"].as_string().empty()) continue;
 			e.writers.push_back({ w["session"].as_string(), w["bot"].as_string(), static_cast<int64_t>(w["first"].as_number()),
-				static_cast<int64_t>(w["last"].as_number()), w["tool"].as_string(), w["after"].as_string() });
+				static_cast<int64_t>(w["last"].as_number()), w["tool"].as_string(), w["after"].as_string(), w["before"].as_string() });
 		}
 		e.resolution = f["resolution"].as_string();
 		e.resolved_at = e.resolution.empty() ? 0 : static_cast<int64_t>(f["resolved_at"].as_number());
@@ -508,6 +560,8 @@ std::optional<Ledger> parse(std::string_view text) {
 			e.conflict_with = f["conflict_with"].as_string();
 			e.conflict_workspace = f["conflict_workspace"].as_string();
 		}
+		if (const Json& m = f["merge"]; m.is_object() && !m["by"].as_string().empty())
+			e.merge = { m["by"].as_string(), m["a"].as_string(), m["b"].as_string(), m["a_workspace"].as_string(), m["before"].as_string(), m["result"].as_string() };
 		const auto it = lower(ledger.files, e.path);
 		if (it != ledger.files.end() && same(it->path, e.path)) continue;
 		ledger.files.insert(it, std::move(e));

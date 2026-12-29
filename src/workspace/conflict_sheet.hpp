@@ -11,7 +11,7 @@
 // Opened from the review (a file's menu: "Compare Writers…") and from the overlap warning's
 // Activity item. EDITOR_RUN "conflict:open:<path>", "conflict:dump", "conflict:take:<n>:<a|b|both>",
 // "conflict:edit:<n>:<text>", "conflict:apply", "conflict:ask:<a|b>", "conflict:pick:<n>" (A: the
-// n-th writer of the picker), "conflict:close".
+// n-th writer of the picker), "conflict:close", "conflict:merged:<path>" (open_merged), "conflict:undo".
 #pragma once
 
 #include <memory>
@@ -34,6 +34,9 @@ public:
 	// file to pick from, those of the other workspaces sharing the folder too (read only: their
 	// ledgers are never written, the resolution is kept in this workspace's entry)
 	bool open(const std::string& path, const std::string& workspace = {});
+	// how Odin merged `path` by itself (workspace/conflict_resolver), read only: base / A / B as they were,
+	// each part's merged lines; Undo Merge puts the file back as B left it
+	bool open_merged(const std::string& path, const std::string& workspace = {});
 	bool is_open() const;
 	void test(const std::string& what);
 

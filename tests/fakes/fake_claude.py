@@ -17,6 +17,8 @@ talks to a network or to the real Claude Code.
   "lineedit:<a>@<n>" an Edit of line n of that file alone (workspaces sharing a file); "wait:<s>" pauses
   first, "linger:<s>" after the edits; the host's PreToolUse hooks (initialize's "hooks": Odin's file claims) are
   asked before each multiedit write, their answer awaited ($FAKE_CLAUDE_HOOK_LOG gets each decision); "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG).
+  "stale:<a>@<n>" writes that file whole from the copy it read at the turn's start (after "wait:"), line n changed;
+  a prompt starting "[Odin conflict resolver]" merges the conflict it describes ($FAKE_CLAUDE_RESOLVE=markers|drop|nothing: fails).
   "big" / "huge" in a prompt fill the context to 85% / 92% ("overflow": 214k, past the 200k it reports), and read README.md (~9k tokens),
   run a command that fails, read README.md again; "/compact" answers with a compact_boundary.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
@@ -443,6 +445,40 @@ def planner_mode(prompt):
     return False
 
 
+def resolve_conflict(prompt):
+    import re
+    m = re.search(r"\(File: ([^)]+)\)", prompt)
+    path = m.group(1) if m else ""
+    mode = os.environ.get("FAKE_CLAUDE_RESOLVE", "")
+    if not path or not os.path.exists(path) or mode == "nothing":
+        end_turn("Nothing to merge.")
+        return
+    before = open(path).read()
+    text = before
+    pairs = re.findall(r"\nA \([^\n]*\):\n```\n(.*?)```\nB \([^\n]*\):\n```\n(.*?)```\n", prompt, re.S)
+    for a, b in pairs:
+        if mode == "markers":
+            merged = "<<<<<<< A\n" + a + "=======\n" + b + ">>>>>>> B\n"
+        else:
+            merged = a + b
+        if b and b in text:
+            text = text.replace(b, merged, 1)
+    if mode == "drop":  # the conflict merged but another change lost (its last line dropped): rejected
+        text = "".join(text.splitlines(True)[:-1])
+    tid = "toolu_resolve_%d" % (int(time.time() * 1000) % 100000)
+    tool = {"type": "tool_use", "id": tid, "name": "Edit", "input": {"file_path": path, "old_string": "x", "new_string": "y"}}
+    use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [tool]}}
+    send(dict(use, session_id=session))
+    keep(dict(use, timestamp=now()))
+    pre_tool_use(tool["name"], tool["input"], tid)
+    open(path, "w", newline="\n").write(text)
+    res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": {"filePath": path, "originalFile": before}}
+    send(dict(res, session_id=session))
+    keep(res)
+    end_turn("Merged both: kept A's and B's change of each conflicting part.")
+
+
 def turn(prompt, content=None):
     if prompt.strip().startswith("/compact"):
         pre = context[0]
@@ -463,6 +499,21 @@ def turn(prompt, content=None):
         return
     if stuck_mode(prompt):
         return
+    # Odin's conflict resolver (workspace/conflict_resolver): the file named "File: <path>" merged, each
+    # conflict's A lines then B lines in place of B's ($FAKE_CLAUDE_RESOLVE=markers: git's markers left in; =drop: the last line lost;
+    # =nothing: the file left as it is)
+    if prompt.startswith("[Odin conflict resolver]"):
+        resolve_conflict(prompt)
+        return
+    # "stale:<a>@<n>": the file read now, then (after "wait:") written whole from that stale copy with
+    # line n changed: a bot that never saw another's write in between (it is lost unless Odin merges)
+    stale = {}
+    for word in prompt.split():
+        if word.startswith("stale:") and "@" in word:
+            rel, n = word[6:].rsplit("@", 1)
+            path = os.path.join(cwd, rel)
+            if os.path.exists(path):
+                stale[path] = (open(path).read(), int(n))
     # "wait:<s>": a pause before the rest (the user does something else meanwhile)
     for word in prompt.split():
         if word.startswith("wait:"):
@@ -561,6 +612,23 @@ def turn(prompt, content=None):
                 {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": result}
             send(dict(res, session_id=session))
             keep(res)
+    for path, (before, n) in stale.items():
+        lines = before.splitlines()
+        if 0 <= n - 1 < len(lines):
+            lines[n - 1] = lines[n - 1] + " // stale edit by the bot"
+        after = "\n".join(lines) + "\n"
+        tid = "toolu_stale_%d_%d" % (n, int(time.time() * 1000) % 100000)
+        tool = {"type": "tool_use", "id": tid, "name": "Write", "input": {"file_path": path, "content": after}}
+        use = {"type": "assistant", "message": {"id": "msg_" + tid, "role": "assistant", "model": "claude-opus-5-5", "content": [tool]}}
+        send(dict(use, session_id=session))
+        keep(dict(use, timestamp=now()))
+        pre_tool_use(tool["name"], tool["input"], tid)
+        open(path, "w", newline="\n").write(after)
+        res = {"type": "user", "timestamp": now(), "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "The file was written."}]},
+            "toolUseResult": {"type": "update", "filePath": path, "content": after, "originalFile": before}}
+        send(dict(res, session_id=session))
+        keep(res)
     # "linger:<s>": the turn goes on that long after its edits (its file claims stay)
     for word in prompt.split():
         if word.startswith("linger:"):

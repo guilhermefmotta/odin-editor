@@ -663,7 +663,11 @@ void WorkspaceChanges::tool_started(const session::AgentSession& s, const std::s
 				PendingEdit& pending = edits_[tool_key(s.key(), id)];
 				pending.workspace = workspace;
 				pending.session = s.key();
-				if (const std::string g = generic(path); std::find(pending.paths.begin(), pending.paths.end(), g) == pending.paths.end()) pending.paths.push_back(g);
+				if (const std::string g = generic(path); std::find(pending.paths.begin(), pending.paths.end(), g) == pending.paths.end()) {
+					pending.paths.push_back(g);
+					// the file as this edit finds it (what its writer started from: an automatic merge's base for it)
+					pending.before[g] = read_small(path);
+				}
 			}
 		}
 		// a move: where it goes is new
@@ -690,6 +694,11 @@ void WorkspaceChanges::tool_result(const session::AgentSession& s, const std::st
 	// the content before the write, as the engine says (it corrects a baseline read after the write began)
 	if (result["type"].as_string() == "create") record_content(workspace, path, wsledger::Origin::Ai, std::nullopt, s.key(), id, true);
 	else if (result["originalFile"].is_string()) record_content(workspace, path, wsledger::Origin::Ai, result["originalFile"].as_string(), s.key(), id, true);
+	// what the edit started from, as the engine says
+	if (const auto pe = edits_.find(tool_key(s.key(), id)); pe != edits_.end()) {
+		if (result["type"].as_string() == "create") pe->second.before[generic(path)] = std::string();
+		else if (result["originalFile"].is_string()) pe->second.before[generic(path)] = result["originalFile"].as_string();
+	}
 	else record_now(workspace, path, wsledger::Origin::Ai, s.key(), {});
 	check_back(workspace, { generic(path) });
 }
@@ -711,6 +720,10 @@ void WorkspaceChanges::edit_finished(const std::string& id) {
 			if (!after || !wsledger::keepable(*after)) continue;
 			const std::string blob = store_->put(done.workspace, *after);
 			if (!blob.empty() && wsledger::set_after(l, p, done.session, blob)) any = true;
+			if (const auto b = done.before.find(p); b != done.before.end() && b->second && wsledger::keepable(*b->second)) {
+				const std::string before = store_->put(done.workspace, *b->second);
+				if (!before.empty() && wsledger::set_before(l, p, done.session, before)) any = true;
+			}
 			// written while another session (this workspace's or another one's sharing the folder,
 			// any window) was still editing it, its turn not over: the two writers are in conflict
 			// (the Activity item, Compare Writers); not when the other one has written nothing yet
@@ -762,6 +775,43 @@ void WorkspaceChanges::resolved(const std::string& workspace, const std::string&
 	if (workspace.empty()) return;
 	ledger(workspace);
 	if (wsledger::set_resolution(ledgers_[workspace], path, summary, now_ms())) changed(workspace);
+}
+
+std::string WorkspaceChanges::put_blob(const std::string& workspace, const std::string& content) {
+	if (workspace.empty() || !wsledger::keepable(content)) return {};
+	return store_->put(workspace, content);
+}
+
+bool WorkspaceChanges::write_file(const std::string& workspace, const std::string& path, const std::string& content) {
+	if (workspace.empty() || path.empty()) return false;
+	record_now(workspace, fs::path(path), wsledger::Origin::Editor, {}, {});
+	if (!files::write(fs::path(path), content)) return false;
+	// a change after the review: unreviewed again
+	ledger(workspace);
+	if (wsledger::clear_viewed(ledgers_[workspace], generic(fs::path(path)))) changed(workspace);
+	check_back(workspace, { generic(fs::path(path)) });
+	return true;
+}
+
+void WorkspaceChanges::set_merge(const std::string& workspace, const std::string& path, const wsledger::Merge& merge, const std::string& summary) {
+	if (workspace.empty()) return;
+	ledger(workspace);
+	wsledger::Ledger& l = ledgers_[workspace];
+	bool any = wsledger::set_merge(l, path, merge, summary, now_ms());
+	any |= wsledger::clear_viewed(l, path);
+	if (any) changed(workspace);
+}
+
+void WorkspaceChanges::undo_merge(const std::string& workspace, const std::string& path) {
+	if (workspace.empty()) return;
+	ledger(workspace);
+	if (wsledger::undo_merge(ledgers_[workspace], path, now_ms())) changed(workspace);
+}
+
+void WorkspaceChanges::drop_writer(const std::string& workspace, const std::string& path, const std::string& session) {
+	if (workspace.empty()) return;
+	ledger(workspace);
+	if (wsledger::drop_writer(ledgers_[workspace], path, session)) changed(workspace);
 }
 
 void WorkspaceChanges::edits_of_session_finished(const std::string& session_key) {

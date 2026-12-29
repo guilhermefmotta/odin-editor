@@ -132,6 +132,18 @@ public:
 	std::vector<Conflict> conflicts();
 	// two writers' conflict of `path` resolved (workspace/conflict_sheet): what was chosen, kept in its entry
 	void resolved(const std::string& workspace, const std::string& path, const std::string& summary);
+	// ---- Odin's own merges of two writers (workspace/conflict_resolver) ----
+	// a content kept in `workspace`'s store: its blob ("" not kept)
+	std::string put_blob(const std::string& workspace, const std::string& content);
+	// `path` written with `content` as a change of `workspace` (shown or not: its ledger records it as the
+	// editor's, unreviewed); false when it could not be written
+	bool write_file(const std::string& workspace, const std::string& path, const std::string& content);
+	// the conflict merged (`merge`), resolved as `summary`; the file to review again
+	void set_merge(const std::string& workspace, const std::string& path, const wsledger::Merge& merge, const std::string& summary);
+	// the merge undone: the conflict open again
+	void undo_merge(const std::string& workspace, const std::string& path);
+	// a writer out of the entry (a resolver whose attempt was put back)
+	void drop_writer(const std::string& workspace, const std::string& path, const std::string& session);
 	// the sheet of the shown workspace's changes
 	void show();
 	// the review of the shown workspace's changes (workspace/workspace_review)
@@ -193,6 +205,7 @@ private:
 	struct PendingEdit {
 		std::string workspace, session;
 		std::vector<std::string> paths;
+		std::map<std::string, std::optional<std::string>> before; // path -> the file as the edit found it
 	};
 	std::map<std::string, PendingEdit> edits_; // session key + '\n' + tool id -> an edit tool recorded, its result not come yet
 	struct Waiting {
