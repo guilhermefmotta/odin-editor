@@ -518,6 +518,9 @@ void ActivityHub::list_conflicts() {
 		item.title = std::format("{} \xC2\xB7 conflict", file);
 		item.snippet = std::format("needs you: conflict \xC2\xB7 {} and {}{} both changed {} at the same time", item.bot_name, name_a, where, file);
 		item.since = c.since / 1000;
+		// what Odin tried before it gave up (its resolver bots' attempts, why each was not accepted)
+		if (const std::string tried = ConflictResolver::of(app_).history(c.workspace, c.path); !tried.empty())
+			item.snippet += " \xC2\xB7 Odin tried: " + tried;
 		// Odin merges it by itself ([agents] conflicts = auto): at work, not the user's
 		if (const auto st = ConflictResolver::of(app_).status(c.workspace, c.path)) {
 			item.state = State::Working;
@@ -559,6 +562,32 @@ void ActivityHub::list_conflicts() {
 		model_.upsert(std::move(item));
 	}
 	model_.retain("merged:", done);
+	// a worktree's files merged with the folder's (its Apply refused by git): at work, or the user's
+	std::vector<std::string> wt;
+	for (const ConflictResolver::WorktreeItem& w : ConflictResolver::of(app_).worktree_items()) {
+		Item item;
+		item.id = std::format("wtconflict:{}:{}", w.name, w.rel);
+		item.kind = Kind::Conflict;
+		const bool failed = w.state == "failed";
+		item.state = failed ? State::NeedsYou : State::Working;
+		item.need = failed ? Need::Conflict : Need::None;
+		item.session = w.session;
+		item.workspace_id = w.workspace;
+		if (const wslist::Entry* e = app_.workspaces().list().find(w.workspace)) item.workspace_name = e->name;
+		item.folder = files::generic(fs::path(w.path).parent_path());
+		const team::Teammate& who = app_.team().who(w.bot.empty() ? std::string("maestro") : w.bot);
+		item.bot_id = w.bot;
+		item.bot_name = w.bot.empty() ? std::string("Odin") : who.name;
+		item.emoji = who.emoji;
+		item.mascot = who.mascot;
+		item.color = who.color;
+		item.title = std::format("{} \xC2\xB7 {}", fs::path(w.rel).filename().string(), failed ? "conflict (worktree)" : "merging (worktree)");
+		item.snippet = failed ? "needs you: conflict \xC2\xB7 " + w.text : w.text;
+		item.since = w.since;
+		wt.push_back(item.id);
+		model_.upsert(std::move(item));
+	}
+	model_.retain("wtconflict:", wt);
 }
 
 void ActivityHub::tick() {
@@ -641,6 +670,22 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 	}
 	if (action == "open") {
 		if (modal_) modal_->close();
+		if (item.kind == Kind::Conflict && id.starts_with("wtconflict:")) {
+			// a worktree's file: its resolver's session while it works, else its best attempt (the user's to finish)
+			if (!item.session.empty()) {
+				sessions.open_session(item.session);
+				return true;
+			}
+			const std::string rest = id.substr(11);
+			const size_t colon = rest.find(':');
+			for (const ConflictResolver::WorktreeItem& w : ConflictResolver::of(app_).worktree_items())
+				if (colon != std::string::npos && w.name == rest.substr(0, colon) && w.rel == rest.substr(colon + 1)) {
+					if (!w.attempt.empty()) app_.docs().open(fs::path(w.attempt));
+					app_.flows().open_worktrees();
+					return true;
+				}
+			return false;
+		}
 		if (item.kind == Kind::Conflict && id.starts_with("merged:")) {
 			// "merged:<ws>:<path>": how Odin merged it (Compare Writers, read only)
 			const std::string rest = id.substr(7);

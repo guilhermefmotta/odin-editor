@@ -18,7 +18,10 @@ talks to a network or to the real Claude Code.
   first, "linger:<s>" after the edits; the host's PreToolUse hooks (initialize's "hooks": Odin's file claims) are
   asked before each multiedit write, their answer awaited ($FAKE_CLAUDE_HOOK_LOG gets each decision); "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG).
   "stale:<a>@<n>" writes that file whole from the copy it read at the turn's start (after "wait:"), line n changed;
-  a prompt starting "[Odin conflict resolver]" merges the conflict it describes ($FAKE_CLAUDE_RESOLVE=markers|drop|nothing: fails).
+  a prompt starting "[Odin conflict resolver]" merges the conflict it describes ($FAKE_CLAUDE_RESOLVE=markers|drop|nothing: fails;
+  =once: markers left unless told its previous attempt was not accepted (a retry); =twice: markers left unless another
+  bot's attempts were not accepted (the fallback bot); $FAKE_CLAUDE_RESOLVE_WAIT=<s>: a pause first, the file read after it;
+  $FAKE_CLAUDE_RESOLVE_LINGER=<s>: a pause after the write, before its turn ends).
   "big" / "huge" in a prompt fill the context to 85% / 92% ("overflow": 214k, past the 200k it reports), and read README.md (~9k tokens),
   run a command that fails, read README.md again; "/compact" answers with a compact_boundary.
 - `claude plugin ...`: recorded in $HOME/.fake-claude-plugin.log ("marketplace list" names the
@@ -450,6 +453,12 @@ def resolve_conflict(prompt):
     m = re.search(r"\(File: ([^)]+)\)", prompt)
     path = m.group(1) if m else ""
     mode = os.environ.get("FAKE_CLAUDE_RESOLVE", "")
+    if mode == "once":  # fails the first attempt, succeeds once told why it was not accepted
+        mode = "" if "attempt was not accepted" in prompt or "attempts were not accepted" in prompt else "markers"
+    elif mode == "twice":  # fails until another bot takes it over
+        mode = "" if "Another bot's attempts were not accepted" in prompt else "markers"
+    if os.environ.get("FAKE_CLAUDE_RESOLVE_WAIT"):
+        time.sleep(num(os.environ["FAKE_CLAUDE_RESOLVE_WAIT"]))
     if not path or not os.path.exists(path) or mode == "nothing":
         end_turn("Nothing to merge.")
         return
@@ -476,6 +485,8 @@ def resolve_conflict(prompt):
         {"type": "tool_result", "tool_use_id": tid, "content": "The file was updated."}]}, "toolUseResult": {"filePath": path, "originalFile": before}}
     send(dict(res, session_id=session))
     keep(res)
+    if os.environ.get("FAKE_CLAUDE_RESOLVE_LINGER"):  # its turn goes on after the write (another bot may write it meanwhile)
+        time.sleep(num(os.environ["FAKE_CLAUDE_RESOLVE_LINGER"]))
     end_turn("Merged both: kept A's and B's change of each conflicting part.")
 
 

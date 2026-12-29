@@ -197,6 +197,43 @@ int attempt_parts(wsconflict::Compare& compare, std::string_view attempt) {
 	return n;
 }
 
+std::string retry_prompt(std::string_view first, const std::vector<Attempt>& failed, bool other_bot) {
+	std::string s(first);
+	if (failed.empty()) return s;
+	if (other_bot) {
+		s += "\nAnother bot's attempts were not accepted:\n";
+		for (const Attempt& a : failed) s += std::format("- {}: {}\n", a.by, a.why);
+		s += "The file was put back as it was given. Merge it yourself, avoiding what made those attempts fail.\n";
+	} else {
+		s += std::format("\nYour previous attempt was not accepted: {}. The file was put back as it was given: merge it again and fix that.\n",
+			failed.back().why);
+	}
+	return s;
+}
+
+std::string attempts_line(const std::vector<Attempt>& attempts) {
+	std::string s;
+	for (size_t i = 0; i < attempts.size(); ++i) {
+		const bool again = i > 0 && attempts[i].by == attempts[i - 1].by;
+		s += std::format("{}{}{}: {}", i ? "; " : "", attempts[i].by, again ? " again" : "", attempts[i].why);
+	}
+	return s;
+}
+
+int best_attempt(const wsconflict::Compare& compare, const std::vector<Attempt>& attempts) {
+	int best = -1, score = -1;
+	for (size_t i = 0; i < attempts.size(); ++i) {
+		if (attempts[i].text.empty()) continue;
+		wsconflict::Compare c = compare;
+		const int n = has_markers(attempts[i].text) ? 0 : attempt_parts(c, attempts[i].text);
+		if (n >= score) {
+			score = n;
+			best = static_cast<int>(i);
+		}
+	}
+	return best;
+}
+
 std::string merged_line(std::string_view a, std::string_view b, std::string_view file) {
 	return std::format("Merged changes from {} and {} in {} (auto)", a, b, file);
 }

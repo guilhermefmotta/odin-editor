@@ -14,7 +14,8 @@
 //  - verify(): the resolver's result is accepted only with no conflict markers left, not the file it
 //    was given unchanged, and every part only one side changed still there as that side wrote it.
 //  - attempt_parts(): a failed attempt mapped back onto the Compare's conflicting parts (Compare
-//    Writers opens prefilled with it).
+//    Writers opens prefilled with it); retry_prompt() / attempts_line() / best_attempt(): the attempts
+//    after one was not accepted (told why, another bot the third time), said, the best one kept.
 //
 // No files, no UI: unit-tested in tests/unit_conflict_auto.cpp.
 #pragma once
@@ -67,6 +68,24 @@ bool has_markers(std::string_view text);
 // a resolver's `attempt` (written over B) onto the compare: each conflicting part whose lines in the
 // attempt can be told becomes Choice::Edited with them; how many did
 int attempt_parts(wsconflict::Compare& compare, std::string_view attempt);
+
+// ---- retries (a resolver's attempt not accepted, or out of time) ----
+
+// one resolver attempt that was not accepted
+struct Attempt {
+	std::string by;   // "Maestro", "Revi on Codex"
+	std::string why;  // why it was not accepted ("conflict markers are left in the file", "it took longer than 600 s")
+	std::string text; // the file it left ("" none: nothing written, out of time)
+	bool operator==(const Attempt&) const = default;
+};
+// the resolver's message for another attempt after `failed` (oldest first): the first message, then why the
+// earlier ones were not accepted; `other_bot`: a different bot / engine takes it over
+std::string retry_prompt(std::string_view first, const std::vector<Attempt>& failed, bool other_bot);
+// the attempts in one line: "Maestro: conflict markers are left in the file; Maestro again: …"
+std::string attempts_line(const std::vector<Attempt>& attempts);
+// the failed attempt Compare Writers starts from: the one whose conflicting parts can be told most (ties:
+// the latest), -1 when none left a file
+int best_attempt(const wsconflict::Compare& compare, const std::vector<Attempt>& attempts);
 
 // "Merged changes from Fixo and Revi in a.c (auto)"
 std::string merged_line(std::string_view a, std::string_view b, std::string_view file);

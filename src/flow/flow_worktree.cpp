@@ -383,9 +383,22 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 					if (!ok) {
 						// overlapping changes: a 3-way merge per file first (workspace/conflict_resolver); only a true conflict is the user's
 						const std::string why = trimmed(err);
-						ConflictResolver::of(app_).worktree_refused(name, repo, path, base, list, [this, alive, name, why, list, repo, workspace, session, teammate](bool merged, const std::string& note) {
+						// (busy until it is merged or given up: no second Apply or a Discard meanwhile; the worktree and its ref
+						// stay until the merged files are in the folder)
+						ConflictResolver::WorktreeApply wa;
+						wa.name = name;
+						wa.repo = repo;
+						wa.worktree = path;
+						wa.base = base;
+						wa.files = list;
+						wa.workspace = workspace;
+						wa.session = session;
+						wa.bot = teammate;
+						wt_busy_.insert(name);
+						ConflictResolver::of(app_).worktree_refused(wa, [this, alive, name, why, list, repo, workspace, session, teammate](bool merged, const std::string& note) {
 							const auto a3 = alive.lock();
 							if (!a3 || !*a3) return;
+							wt_busy_.erase(name);
 							if (!merged) {
 								worktree_card(name, "\xE2\x9A\xA0 _Not applied (" + (note.empty() ? why : note) + "): nothing in your folder changed, the worktree is kept._");
 								app_.status("Not applied: {}", note.empty() ? why : note);
@@ -396,6 +409,8 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 							worktree_card(name, "\xE2\x9C\x93 _Applied: " + note + "._");
 							app_.status("Applied {} file{} from the worktree ({})", list.size(), list.size() == 1 ? "" : "s", note);
 							retire(name, true);
+						}, [this, alive, name](const std::string& doing) {
+							if (const auto a3 = alive.lock(); a3 && *a3) worktree_card(name, "_" + doing + " (your folder is not touched until every file is merged)_");
 						});
 						return;
 					}
