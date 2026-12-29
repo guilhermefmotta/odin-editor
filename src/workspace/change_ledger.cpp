@@ -233,6 +233,47 @@ std::optional<std::pair<Writer, Writer>> conflict_pair(const Entry& entry) {
 	return std::make_pair(entry.writers[*a], entry.writers[b]);
 }
 
+bool mark_conflict(Ledger& ledger, std::string_view path, std::string_view other_session, std::string_view other_workspace, int64_t now) {
+	Entry* e = ledger.find(path);
+	if (!e || other_session.empty()) return false;
+	e->conflict_at = std::max(now, e->resolved_at + 1);
+	e->conflict_with = std::string(other_session);
+	e->conflict_workspace = std::string(other_workspace);
+	return true;
+}
+
+bool open_conflict(const Entry& entry) { return entry.conflict_at > 0 && entry.conflict_at > entry.resolved_at; }
+
+std::optional<Writer> latest_writer(const Entry& entry) {
+	if (entry.writers.empty()) return std::nullopt;
+	size_t b = 0;
+	for (size_t i = 1; i < entry.writers.size(); ++i)
+		if (entry.writers[i].last >= entry.writers[b].last) b = i;
+	return entry.writers[b];
+}
+
+std::vector<Candidate> compare_candidates(const Entry& entry, std::string_view b_session, const std::vector<OtherEntry>& others,
+	std::string_view preferred) {
+	std::vector<Candidate> out;
+	for (const Writer& w : entry.writers)
+		if (w.session != b_session && !w.after.empty()) out.push_back({ {}, w });
+	for (const OtherEntry& o : others) {
+		if (!o.entry) continue;
+		for (const Writer& w : o.entry->writers) {
+			if (w.session == b_session || w.after.empty()) continue;
+			bool dup = false;
+			for (const Candidate& c : out) dup |= c.writer.session == w.session;
+			if (!dup) out.push_back({ o.workspace, w });
+		}
+	}
+	std::stable_sort(out.begin(), out.end(), [&](const Candidate& a, const Candidate& b) {
+		const bool pa = !preferred.empty() && a.writer.session == preferred, pb = !preferred.empty() && b.writer.session == preferred;
+		if (pa != pb) return pa;
+		return a.writer.last > b.writer.last;
+	});
+	return out;
+}
+
 std::set<std::string> blobs(const Ledger& ledger) {
 	std::set<std::string> out;
 	for (const Entry& e : ledger.files) {
@@ -425,6 +466,11 @@ Json to_json(const Ledger& ledger) {
 			f.set("resolution", Json(e.resolution));
 			f.set("resolved_at", Json(static_cast<long long>(e.resolved_at)));
 		}
+		if (e.conflict_at > 0) {
+			f.set("conflict_at", Json(static_cast<long long>(e.conflict_at)));
+			f.set("conflict_with", Json(e.conflict_with));
+			if (!e.conflict_workspace.empty()) f.set("conflict_workspace", Json(e.conflict_workspace));
+		}
 		files.push(std::move(f));
 	}
 	return Json::object({ { "version", 1 }, { "files", std::move(files) } });
@@ -457,6 +503,11 @@ std::optional<Ledger> parse(std::string_view text) {
 		}
 		e.resolution = f["resolution"].as_string();
 		e.resolved_at = e.resolution.empty() ? 0 : static_cast<int64_t>(f["resolved_at"].as_number());
+		e.conflict_at = static_cast<int64_t>(f["conflict_at"].as_number());
+		if (e.conflict_at > 0) {
+			e.conflict_with = f["conflict_with"].as_string();
+			e.conflict_workspace = f["conflict_workspace"].as_string();
+		}
 		const auto it = lower(ledger.files, e.path);
 		if (it != ledger.files.end() && same(it->path, e.path)) continue;
 		ledger.files.insert(it, std::move(e));

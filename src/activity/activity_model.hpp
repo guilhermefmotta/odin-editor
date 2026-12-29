@@ -43,15 +43,17 @@
 
 namespace ed::activity {
 
-enum class Kind : uint8_t { Session, Delegation, DirectRun, FlowStep, Routine, QueuedTask, Fork };
+// Conflict: two writers changed one file at the same time (B3c), "conflict:<workspace>:<path>": no session
+// of its own (`caller` is the later writer), NeedsYou until resolved in Compare Writers
+enum class Kind : uint8_t { Session, Delegation, DirectRun, FlowStep, Routine, QueuedTask, Fork, Conflict };
 // in priority order: a lower value wins (and sorts first)
 enum class State : uint8_t { NeedsYou, Error, Stuck, Working, Queued, DoneUnread, Idle };
 // why it needs the user (State::NeedsYou)
-enum class Need : uint8_t { None, Permission, Question, McpAsk, Deferred, Status, Limit };
+enum class Need : uint8_t { None, Permission, Question, McpAsk, Deferred, Status, Limit, Conflict };
 
-const char* kind_key(Kind kind);   // "session", "delegation", "direct", "flow", "routine", "queued"
+const char* kind_key(Kind kind);   // "session", "delegation", "direct", "flow", "routine", "queued", "parallel", "conflict"
 const char* state_key(State state); // "needs-you", "error", "stuck", "working", "queued", "done-unread", "idle"
-const char* need_key(Need need);   // "", "permission", "question", "mcp-ask", "deferred", "status", "limit"
+const char* need_key(Need need);   // "", "permission", "question", "mcp-ask", "deferred", "status", "limit", "conflict"
 // the group's caption in the Activity modal: "NEEDS YOU", "ERROR", "STUCK", "WORKING", "QUEUED", "DONE · UNREAD", "IDLE"
 const char* state_title(State state);
 std::optional<State> state_from(std::string_view key);

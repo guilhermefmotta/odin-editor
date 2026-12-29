@@ -121,6 +121,7 @@ std::string kind_note(const Item& i, Sessions& sessions) {
 	case Kind::Routine: return "routine";
 	case Kind::QueuedTask: return from.empty() ? std::string("queued") : "queued by " + from;
 	case Kind::Fork: return from.empty() ? std::string("parallel run") : "parallel run of " + from;
+	case Kind::Conflict: return "two writers";
 	}
 	return {};
 }
@@ -351,6 +352,8 @@ void ActivityModal::fill() {
 			if (can_allow) {
 				r.line2.push_back(button("Deny", "deny", RichList::Tone::Dim, "Deny it (D)"));
 				r.line2.push_back(button("Allow", "allow", RichList::Tone::Accent, "Allow it (A)"));
+			} else if (i->kind == Kind::Conflict) {
+				r.line2.back() = button("Compare\xE2\x80\xA6", "open", RichList::Tone::Accent, "Compare Writers: base, A's write, the file now; pick per part (Enter)");
 			} else if (i->state == State::NeedsYou) {
 				r.line2.back() = button("Answer\xE2\x80\xA6", "open", RichList::Tone::Accent, "Answer it where it asks (Enter)");
 			}

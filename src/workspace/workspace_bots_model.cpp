@@ -17,6 +17,7 @@ std::string status_of(const Item& item, int64_t now) {
 		if (item.need == Need::Permission) return "\xE2\x97\x86 permission"; // ◆
 		if (item.need == Need::Question) return "\xE2\x97\x86 question";
 		if (item.need == Need::Limit) return "\xE2\x97\x86 usage limit";
+		if (item.need == Need::Conflict) return "\xE2\x97\x86 conflict";
 		return "\xE2\x97\x86 needs you";
 	case State::Error: return "! error";
 	case State::Stuck: return "\xE2\x9A\xA0 stuck" + ago;       // ⚠

@@ -16,6 +16,7 @@ const char* kind_key(Kind kind) {
 	case Kind::Routine: return "routine";
 	case Kind::QueuedTask: return "queued";
 	case Kind::Fork: return "parallel";
+	case Kind::Conflict: return "conflict";
 	}
 	return "session";
 }
@@ -42,6 +43,7 @@ const char* need_key(Need need) {
 	case Need::Deferred: return "deferred";
 	case Need::Status: return "status";
 	case Need::Limit: return "limit";
+	case Need::Conflict: return "conflict";
 	}
 	return "";
 }

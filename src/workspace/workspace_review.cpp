@@ -4,6 +4,7 @@
 #include "core/command_registry.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
+#include "core/toast.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document.hpp"
 #include "editor/document_manager.hpp"
@@ -178,7 +179,7 @@ bool WorkspaceReview::build() {
 		auto add = [&](const char* text, RMenuItemClickedCallback cb) { Rmenu_item_set_clicked_callback(Rmenu_add_item(menu, text), cb, this); };
 		add(files_[static_cast<size_t>(f)].viewed ? "Mark Not Viewed" : "Mark Viewed", [](Rid, void*) { post_ui([] { self->toggle_viewed(target); }); });
 		add("Open File", [](Rid, void*) { post_ui([] { if (self->header_row(target) >= 0) self->open_at_row(self->header_row(target)); }); });
-		if (wsledger::conflict_pair(files_[static_cast<size_t>(f)].entry))
+		if (wsledger::conflict_pair(files_[static_cast<size_t>(f)].entry) || wsledger::open_conflict(files_[static_cast<size_t>(f)].entry))
 			add("Compare Writers\xE2\x80\xA6", [](Rid, void*) {
 				post_ui([] {
 					if (target >= 0 && target < static_cast<int>(self->files_.size())) ConflictSheet::of(self->app_).open(self->files_[static_cast<size_t>(target)].entry.path);
@@ -511,6 +512,7 @@ void WorkspaceReview::render() {
 		if (!f.entry.session.empty() || !f.entry.writers.empty()) text += kDot + writers_line(f.entry);
 		else if (f.entry.origin == wsledger::Origin::Editor || f.entry.origin == wsledger::Origin::Claimed) text += std::string(kDot) + "edited by you";
 		if (f.entry.origin == wsledger::Origin::Command) text += " (command)";
+		if (wsledger::open_conflict(f.entry)) text += std::string(kDot) + "\xE2\x9A\xA0 conflict: Compare Writers\xE2\x80\xA6 in its menu";
 		for (const std::string& who : f.others) text += kDot + who + "'s changes dimmed, not counted";
 		if (notes) text += kDot + plural(notes, "comment");
 		if (f.viewed) text += std::string(kDot) + "Viewed";
@@ -1003,6 +1005,16 @@ void WorkspaceReview::show_menu(int row, float x, float y) {
 // ---------------------------------------------------------------------------
 
 bool WorkspaceReview::can_write(const File& f) {
+	// two writers of this workspace (or one of another sharing the folder) changed it at the same time:
+	// a revert here would undo the other one's work too (as between workspaces): Compare Writers first
+	if (wsledger::open_conflict(f.entry)) {
+		app_.status("{} was changed by two bots at the same time: not reverted (it would undo the other one's work). Resolve it in Compare Writers.", f.place.rel);
+		const std::string path = f.entry.path, ws = workspace_;
+		app_.toast().show(Toast::Kind::Info, std::format("{}: two bots changed it at the same time", f.place.rel), "Compare\xE2\x80\xA6",
+			[this, path, ws] { ConflictSheet::of(app_).open(path, ws); }, 8.0);
+		std::fprintf(stderr, "[test] review: refused, %s is in conflict between two writers\n", f.place.rel.c_str());
+		return false;
+	}
 	if (const Document* d = app_.docs().find_path(fs::path(f.entry.path)); d && d->modified()) {
 		app_.status("{} has unsaved edits in its tab: save or undo them first, then revert.", f.place.rel);
 		std::fprintf(stderr, "[test] review: refused, %s has unsaved edits\n", f.place.rel.c_str());

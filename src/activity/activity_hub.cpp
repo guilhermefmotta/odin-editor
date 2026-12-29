@@ -16,6 +16,8 @@
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
 #include "team/team.hpp"
+#include "workspace/conflict_sheet.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "workspace/workspaces_panel.hpp"
 
 #include <algorithm>
@@ -97,6 +99,12 @@ void ActivityHub::init() {
 	});
 	app_.agentmsg().listen([this, alive] {
 		if (const auto a = alive.lock(); a && *a) sources_changed();
+	});
+	// a ledger changed: its conflicts again (two writers on one file, B3c)
+	app_.workspace_changes().on_changed([this, alive] {
+		if (const auto a = alive.lock(); !a || !*a) return;
+		conflicts_dirty_ = true;
+		schedule();
 	});
 	pill_button_ = app_.widget("tb.activity");
 	tick_timer_.start(1.0, true, [this] { tick(); });
@@ -187,6 +195,10 @@ void ActivityHub::flush() {
 	all_dirty_ = false;
 	if (sources_dirty_) list_queued();
 	sources_dirty_ = false;
+	if (conflicts_dirty_ && app_.workspaces().ready()) {
+		conflicts_dirty_ = false;
+		list_conflicts();
+	}
 	if (seen_.dirty() && !save_timer_.active()) save_timer_.start(2.0, false, [this] { save_seen(); });
 	if (!model_.notify()) apply_shell();
 }
@@ -464,6 +476,43 @@ void ActivityHub::list_queued() {
 	model_.retain("queued:", keep);
 }
 
+void ActivityHub::list_conflicts() {
+	std::vector<std::string> keep;
+	Sessions& sessions = app_.sessions();
+	for (const WorkspaceChanges::Conflict& c : app_.workspace_changes().conflicts()) {
+		Item item;
+		item.id = std::format("conflict:{}:{}", c.workspace, c.path);
+		item.kind = Kind::Conflict;
+		item.state = State::NeedsYou;
+		item.need = Need::Conflict;
+		item.caller = c.session;
+		item.workspace_id = c.workspace;
+		if (const wslist::Entry* e = app_.workspaces().list().find(c.workspace)) item.workspace_name = e->name;
+		item.folder = files::generic(fs::path(c.path).parent_path());
+		const std::string bot_b = !c.bot.empty() ? c.bot : sessions.find_record(c.session) ? sessions.find_record(c.session)->agent : std::string();
+		const std::string bot_a = !c.with_bot.empty() ? c.with_bot : sessions.find_record(c.with) ? sessions.find_record(c.with)->agent : std::string();
+		const team::Teammate& who = app_.team().who(bot_b);
+		item.bot_id = bot_b;
+		item.bot_name = bot_b.empty() ? std::string("Agent") : who.name;
+		item.emoji = who.emoji;
+		item.mascot = who.mascot;
+		item.color = who.color;
+		const std::string name_a = bot_a.empty() ? std::string("another bot") : app_.team().who(bot_a).name;
+		std::string where;
+		if (!c.with_workspace.empty()) {
+			const wslist::Entry* o = app_.workspaces().list().find(c.with_workspace);
+			where = std::format(" (workspace {})", o && !o->name.empty() ? o->name : c.with_workspace);
+		}
+		const std::string file = fs::path(c.path).filename().string();
+		item.title = std::format("{} \xC2\xB7 conflict", file);
+		item.snippet = std::format("needs you: conflict \xC2\xB7 {} and {}{} both changed {} at the same time", item.bot_name, name_a, where, file);
+		item.since = c.since / 1000;
+		keep.push_back(item.id);
+		model_.upsert(std::move(item));
+	}
+	model_.retain("conflict:", keep);
+}
+
 void ActivityHub::tick() {
 	// who looks at what: a session shown 1 s is seen
 	std::string shown;
@@ -537,6 +586,13 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 	}
 	if (action == "open") {
 		if (modal_) modal_->close();
+		if (item.kind == Kind::Conflict) {
+			// "conflict:<ws>:<path>": Compare Writers in its workspace (switched to when not shown)
+			const std::string rest = id.substr(9);
+			const size_t colon = rest.find(':');
+			if (colon == std::string::npos) return false;
+			return ConflictSheet::of(app_).open(rest.substr(colon + 1), rest.substr(0, colon));
+		}
 		if (item.kind == Kind::QueuedTask) {
 			if (id.starts_with("queued:amsg:")) app_.agentmsg().open_queue(item.bot_id);
 			else if (!item.caller.empty()) sessions.open_session(item.caller);

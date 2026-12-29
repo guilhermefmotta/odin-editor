@@ -10,7 +10,8 @@
 //
 // Opened from the review (a file's menu: "Compare Writers…") and from the overlap warning's
 // Activity item. EDITOR_RUN "conflict:open:<path>", "conflict:dump", "conflict:take:<n>:<a|b|both>",
-// "conflict:edit:<n>:<text>", "conflict:apply", "conflict:ask:<a|b>".
+// "conflict:edit:<n>:<text>", "conflict:apply", "conflict:ask:<a|b>", "conflict:pick:<n>" (A: the
+// n-th writer of the picker), "conflict:close".
 #pragma once
 
 #include <memory>
@@ -27,9 +28,12 @@ public:
 	ConflictSheet(const ConflictSheet&) = delete;
 	ConflictSheet& operator=(const ConflictSheet&) = delete;
 
-	// the shown workspace's entry for `path` (absolute); false (a status line says why) when it has
-	// no two writers with a snapshot to compare
-	bool open(const std::string& path);
+	// `workspace`'s entry for `path` (absolute; "" the shown workspace; another one is switched to
+	// first); false (a status line says why) when it has no two writers with a snapshot to compare.
+	// A: the writer it is in conflict with, else the latest other one; "A ▾" lists every writer of the
+	// file to pick from, those of the other workspaces sharing the folder too (read only: their
+	// ledgers are never written, the resolution is kept in this workspace's entry)
+	bool open(const std::string& path, const std::string& workspace = {});
 	bool is_open() const;
 	void test(const std::string& what);
 

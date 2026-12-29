@@ -579,6 +579,14 @@ int EditorApp::run_automated(int frames) {
 				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : t == "team" ? Hub::Tab::Team : Hub::Tab::Connectors);
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
+			else if (command.starts_with("botstart:")) { // botstart:<bot>:<prompt>: a new session of that bot in the shown folder, the prompt sent (tests: two bots at once)
+				const std::string args(command.substr(9));
+				const size_t colon = args.find(':');
+				const std::string key = colon == std::string::npos ? std::string() : sessions_->new_session(workspace_->current_root(), args.substr(0, colon));
+				session::AgentView* v = key.empty() ? nullptr : sessions_->session_view(key);
+				const bool sent = v && v->deliver(args.substr(colon + 1));
+				std::fprintf(stderr, "[test] botstart: %s %s\n", key.empty() ? "-" : key.c_str(), sent ? "sent" : "not sent");
+			}
 			else if (command.starts_with("conflict:")) ConflictSheet::of(*this).test(std::string(command.substr(9))); // Compare Writers: open:<path>, dump, take:<n>:<a|b|both>, edit:<n>:<text>, apply, ask:<a|b>
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
 			else if (command.starts_with("claims:")) claims_->test(std::string(command.substr(7))); // the live file claims: dump, claim:<session>:<path>, release:<session>

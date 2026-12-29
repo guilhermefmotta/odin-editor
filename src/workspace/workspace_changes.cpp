@@ -19,6 +19,7 @@
 #include "session/changes_tree.hpp"
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
+#include "workspace/claims_center.hpp"
 #include "workspace/folder_snapshot.hpp"
 #include "workspace/search_scope.hpp"
 #include "workspace/workspace.hpp"
@@ -710,10 +711,51 @@ void WorkspaceChanges::edit_finished(const std::string& id) {
 			if (!after || !wsledger::keepable(*after)) continue;
 			const std::string blob = store_->put(done.workspace, *after);
 			if (!blob.empty() && wsledger::set_after(l, p, done.session, blob)) any = true;
+			// written while another session (this workspace's or another one's sharing the folder,
+			// any window) was still editing it, its turn not over: the two writers are in conflict
+			// (the Activity item, Compare Writers); not when the other one has written nothing yet
+			for (const claims::Claim& other : app_.claims().others_on(p, done.session)) {
+				const std::string other_ws = other.workspace == done.workspace ? std::string() : other.workspace;
+				const wsledger::Entry* theirs = other_ws.empty() ? l.find(p) : fresh_ledger(other_ws).find(p);
+				bool wrote = false;
+				if (theirs)
+					for (const wsledger::Writer& w : theirs->writers) wrote |= w.session == other.session && !w.after.empty();
+				if (!wrote) continue;
+				if (wsledger::mark_conflict(ledgers_[done.workspace], p, other.session, other_ws, now_ms())) {
+					any = true;
+					std::fprintf(stderr, "[test] changes: conflict on %s (%s / %s%s%s)\n", p.c_str(), done.session.c_str(), other.session.c_str(),
+						other_ws.empty() ? "" : " of ", other_ws.c_str());
+				}
+				break;
+			}
 		}
 		if (any) changed(done.workspace);
 	}
 	check_back(done.workspace, std::move(done.paths));
+}
+
+std::vector<WorkspaceChanges::Conflict> WorkspaceChanges::conflicts() {
+	std::vector<Conflict> out;
+	if (!app_.workspaces().ready()) return out;
+	for (const wslist::Entry& w : app_.workspaces().list().items) {
+		for (const wsledger::Entry& e : ledger(w.id).files) {
+			if (!wsledger::open_conflict(e)) continue;
+			Conflict c;
+			c.workspace = w.id;
+			c.path = e.path;
+			c.with = e.conflict_with;
+			c.with_workspace = e.conflict_workspace;
+			c.since = e.conflict_at;
+			if (const std::optional<wsledger::Writer> b = wsledger::latest_writer(e)) {
+				c.session = b->session;
+				c.bot = b->bot;
+			}
+			for (const wsledger::Writer& x : e.writers)
+				if (x.session == c.with) c.with_bot = x.bot;
+			out.push_back(std::move(c));
+		}
+	}
+	return out;
 }
 
 void WorkspaceChanges::resolved(const std::string& workspace, const std::string& path, const std::string& summary) {

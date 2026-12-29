@@ -9,6 +9,7 @@
 #include "session/chat_view.hpp"
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
+#include "workspace/conflict_sheet.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
@@ -275,6 +276,11 @@ void Inbox::refresh() {
 			it.dir = w.folder;
 			it.time = m.time;
 			it.data = Json::object({ { "path", m.path } });
+			for (const activity::Item* ai : app_.activity().model().sorted()) {
+				if (ai->kind != activity::Kind::Conflict || !ai->id.ends_with(":" + files::generic(fs::path(m.path)))) continue;
+				it.data.set("conflict_ws", Json(ai->workspace_id));
+				it.body += "\n\n\xE2\x9A\xA0 Another bot changed this file at the same time: **Compare Writers** before you review it.";
+			}
 			face(it, w.agent);
 			if (!store_.dismissed(it.id)) list.push_back(std::move(it));
 		}
@@ -291,6 +297,24 @@ void Inbox::refresh() {
 			if (!store_.dismissed(it.id)) list.push_back(std::move(it));
 		}
 		(void)place;
+	}
+	// two writers in conflict on one file (B3c, the activity model's conflict items): Compare opens Compare Writers
+	for (const activity::Item* ai : app_.activity().model().sorted()) {
+		if (ai->kind != activity::Kind::Conflict) continue;
+		const std::string rest = ai->id.substr(9); // conflict:<ws>:<path>
+		const size_t colon = rest.find(':');
+		if (colon == std::string::npos) continue;
+		inbox::Item it;
+		it.id = "writers:" + rest;
+		it.kind = "conflict";
+		it.title = std::format("conflict \xC2\xB7 {}", fs::path(rest.substr(colon + 1)).filename().string());
+		it.body = ai->snippet + ". **Compare** shows the base, the other bot's write and the file now, part by part.";
+		it.session = ai->caller;
+		it.dir = ai->folder;
+		it.time = ai->since;
+		it.data = Json::object({ { "writers", true }, { "workspace", rest.substr(0, colon) }, { "path", rest.substr(colon + 1) } });
+		face(it, ai->bot_id);
+		if (!store_.dismissed(it.id)) list.push_back(std::move(it));
 	}
 	for (const Approval& a : approvals_) {
 		inbox::Item it;
@@ -421,10 +445,15 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 	else if (k == "approval") {
 		out.push_back({ "decline", "Decline" });
 		for (const Json& a : it.data["actions"].items()) out.push_back({ "approve:" + a.as_string(), a.as_string() });
-	} else if (k == "review") out = { { "open", "Open session" }, { "reviewed", "Reviewed" }, { "diff", "Open diff" } };
+	} else if (k == "review") {
+		out = { { "open", "Open session" }, { "reviewed", "Reviewed" }, { "diff", "Open diff" } };
+		// the file is in conflict between two writers: Compare Writers first
+		if (it.data["conflict_ws"].is_string()) out.insert(out.end() - 1, { "compare", "Compare Writers\xE2\x80\xA6" });
+	}
 	else if (k == "waiting") out = { { "dismiss", "Dismiss" }, { "open", "Open session" } };
 	else if (k == "stalled") out = { { "open", "Open session" }, { "stop", "Stop" }, { "resume", "Resume" } };
 	else if (k == "paused") out = { { "open", "Open session" }, { "limit:cancel", "Don't resume" }, { "limit:resume", "Resume now" } };
+	else if (k == "conflict" && it.data["writers"].as_bool()) out = { { "dismiss", "Dismiss" }, { "open", "Open session" }, { "compare", "Compare\xE2\x80\xA6" } };
 	else if (k == "conflict") out = { { "dismiss", "Dismiss" }, { "open", "Open session" }, { "resolve", "Resolve" } };
 	else if (k == "pipeline") out = { { "dismiss", "Dismiss" }, { "send", "Send to bot" }, { "pipeline", "Open" } };
 	else if (k == "draft") {
@@ -502,6 +531,11 @@ void Inbox::act(const std::string& id, const std::string& action) {
 		claude.stalled_action(it.session, action == "stop");
 	} else if (action == "limit:resume" || action == "limit:cancel") {
 		claude.paused_action(it.session, action.substr(6));
+	} else if (action == "compare") {
+		if (modal_) modal_->close();
+		const std::string ws = it.kind == "review" ? it.data["conflict_ws"].as_string() : it.data["workspace"].as_string();
+		ConflictSheet::of(app_).open(it.data["path"].as_string(), ws);
+		return;
 	} else if (action == "resolve") {
 		if (modal_) modal_->close();
 		app_.git().resolve_in(fs::path(it.dir));
