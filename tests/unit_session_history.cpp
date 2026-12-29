@@ -3,6 +3,7 @@
 // read whole, an engine's transcript imported, and the seed a new engine session gets to continue a
 // reopened one: on the same engine (its resume unavailable) and on ANOTHER engine than it started on.
 #include "session/agent_protocol.hpp"
+#include "session/fork.hpp"
 #include "session/handoff.hpp"
 #include "session/session_history.hpp"
 #include "session/session_model.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <string>
 #include <system_error>
 
@@ -473,7 +475,106 @@ void test_view_state() {
 	fs::remove_all(config, ec);
 }
 
+// a message typed while the session works (session/fork): what Enter / the keys do, the fork's context and
+// notes, the queue's order (docs/plans/multitasking.md B4)
+void test_busy_send() {
+	using ed::session::BusySend;
+	using ed::session::busy_choice;
+	CHECK(ed::session::parse_busy_send("parallel") == BusySend::Parallel);
+	CHECK(ed::session::parse_busy_send("\"Steer\"") == BusySend::Steer);
+	CHECK(ed::session::parse_busy_send("queue") == BusySend::Queue);
+	CHECK(!ed::session::parse_busy_send("later"));
+	for (BusySend b : { BusySend::Parallel, BusySend::Steer, BusySend::Queue, BusySend::Interrupt })
+		CHECK(ed::session::parse_busy_send(ed::session::busy_send_name(b)) == b);
+	// Enter (the setting): parallel by default
+	CHECK(busy_choice(BusySend::Parallel, false, false, true, "Claude Code").action == BusySend::Parallel);
+	CHECK(busy_choice(BusySend::Parallel, false, false, true, "Claude Code").blocked.empty());
+	// Enter while it waits for the user: no fork (it would multiply the waiting); the menu's Run in parallel still forks
+	CHECK(!busy_choice(BusySend::Parallel, false, true, true, "Claude Code").blocked.empty());
+	CHECK(busy_choice(BusySend::Parallel, true, true, true, "Claude Code").blocked.empty());
+	// steer: Claude Code yes; an ACP agent no (chosen: said why; the setting: queued instead)
+	CHECK(busy_choice(BusySend::Steer, true, false, true, "Claude Code").action == BusySend::Steer);
+	const auto acp = busy_choice(BusySend::Steer, true, false, false, "Codex");
+	CHECK(has(acp.blocked, "Codex can't take a message mid-turn"));
+	CHECK(busy_choice(BusySend::Steer, false, false, false, "Codex").action == BusySend::Queue);
+	CHECK(busy_choice(BusySend::Steer, false, false, false, "Codex").blocked.empty());
+	CHECK(busy_choice(BusySend::Queue, false, true, false, "Codex").action == BusySend::Queue);
+
+	// the fork's context: what the chat does now, the files it edits, the conversation (its own turns only)
+	Conversation c = claude_conversation();
+	c.apply_line(R"({"type":"user","message":{"role":"user","content":"Now refactor the lexer"}})");
+	Block to_bot;
+	to_bot.kind = Block::Kind::User;
+	to_bot.text = "@frontend fix the button";
+	to_bot.agent = "frontend";
+	c.restore_append(to_bot);
+	Block steered;
+	steered.kind = Block::Kind::User;
+	steered.text = "and keep the old API";
+	steered.agent = std::string(ed::session::kSteerMark);
+	c.restore_append(steered);
+	ed::session::ForkInfo info;
+	info.title = "Parser work";
+	info.bot = "Maestro";
+	info.engine = "Claude Code";
+	info.editing = { "/dev/app/src/lexer.cpp" };
+	const std::string ctx = ed::session::fork_context(c.blocks(), info);
+	CHECK(has(ctx, "parallel run forked from the user's chat with Maestro on Claude Code (\"Parser work\")"));
+	CHECK(has(ctx, "What the chat is doing now:\n> Now refactor the lexer"));
+	CHECK(has(ctx, "Files the chat is editing right now"));
+	CHECK(has(ctx, "/dev/app/src/lexer.cpp"));
+	CHECK(has(ctx, "Add a depth limit to the parser"));
+	CHECK(has(ctx, "Done: parse_expr stops at depth 256."));
+	CHECK(has(ctx, "and keep the old API"));       // a steered message is part of its turn
+	CHECK(!has(ctx, "fix the button"));            // a message to a bot is not the chat's
+	CHECK(has(ctx, "parse.cpp"));                  // the files it changed
+	CHECK(ctx.size() <= 5200);
+	// a long conversation: under the budget, the newest kept
+	Conversation big;
+	for (int i = 0; i < 60; ++i) {
+		big.apply_line(std::format(R"({{"type":"user","message":{{"role":"user","content":"request {} {}"}}}})", i, std::string(400, 'x')));
+		big.apply_line(std::format(R"({{"type":"assistant","message":{{"id":"a{}","role":"assistant","content":[{{"type":"text","text":"answer {} {}"}}]}}}})", i, i,
+			std::string(600, 'y')));
+		big.settle();
+	}
+	const std::string trimmed = ed::session::fork_context(big.blocks(), info, 3000);
+	CHECK(trimmed.size() <= 3000);
+	CHECK(has(trimmed, "request 0 "));
+	CHECK(has(trimmed, "request 59"));
+	CHECK(!has(trimmed, "request 30 "));
+
+	CHECK(ed::session::fork_title("run the tests\nand fix what fails") == "\xE2\x86\xB3 run the tests and fix what fails");
+	CHECK(ed::session::fork_title("").starts_with("\xE2\x86\xB3 "));
+	CHECK(has(ed::session::fork_note("update the docs", "running", {}, {}), "parallel run"));
+	const std::string done = ed::session::fork_note("update the docs", "done", "README updated.", { "/dev/app/README.md", "/dev/app/docs/a.md" });
+	CHECK(has(done, "While you worked, a parallel run of this chat did: \"update the docs\""));
+	CHECK(has(done, "Files: README.md, a.md."));
+	CHECK(has(done, "Result: README.md updated.") || has(done, "Result: README updated."));
+	CHECK(has(ed::session::fork_note("x", "failed", {}, {}), "failed"));
+	// the chat's files a message names
+	const std::vector<std::string> editing = { "/dev/app/src/lexer.cpp", "/dev/app/src/parse.cpp" };
+	CHECK((ed::session::fork_overlap("also tidy lexer.cpp please", editing) == std::vector<std::string>{ "/dev/app/src/lexer.cpp" }));
+	CHECK((ed::session::fork_overlap("tidy src/parse.cpp:10", editing) == std::vector<std::string>{ "/dev/app/src/parse.cpp" }));
+	CHECK(ed::session::fork_overlap("tidy mylexer.cpp", editing).empty());
+	const std::string quote = ed::session::fork_quote("Line one\n\nLine two\n", "update the docs");
+	CHECK(quote == "> **Parallel run** \xC2\xB7 update the docs\n>\n> Line one\n>\n> Line two\n");
+
+	// the queue: one item moved, clamped
+	std::vector<std::string> q = { "a", "b", "c" };
+	CHECK((ed::session::queue_move(q, 2, -1) && q == std::vector<std::string>{ "a", "c", "b" }));
+	CHECK((ed::session::queue_move(q, 0, 5) && q == std::vector<std::string>{ "c", "b", "a" }));
+	CHECK(!ed::session::queue_move(q, 0, -1));
+	CHECK(!ed::session::queue_move(q, 7, 1));
+	// the queue on disk keeps each message apart (never merged), with no draft
+	ed::session::ViewState state;
+	state.queued = { "first", "second" };
+	const auto back = ed::session::parse_view_state(ed::session::view_state_json(state));
+	CHECK(back && back->queued == state.queued && back->draft.empty());
+}
+
+
 int main() {
+	test_busy_send();
 	test_view_state();
 	test_prune();
 	test_pins_kept();

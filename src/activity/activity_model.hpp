@@ -43,7 +43,7 @@
 
 namespace ed::activity {
 
-enum class Kind : uint8_t { Session, Delegation, DirectRun, FlowStep, Routine, QueuedTask };
+enum class Kind : uint8_t { Session, Delegation, DirectRun, FlowStep, Routine, QueuedTask, Fork };
 // in priority order: a lower value wins (and sorts first)
 enum class State : uint8_t { NeedsYou, Error, Stuck, Working, Queued, DoneUnread, Idle };
 // why it needs the user (State::NeedsYou)

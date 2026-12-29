@@ -224,7 +224,7 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 	if (origin == "flow") {
 		flow::Orchestrator& orch = app_.flows().orchestrator();
 		if (const flow::Delegation* d = orch.delegation_of_session(key)) {
-			item.kind = d->args.direct ? Kind::DirectRun : Kind::Delegation;
+			item.kind = d->args.fork ? Kind::Fork : d->args.direct ? Kind::DirectRun : Kind::Delegation;
 			item.caller = d->caller;
 		} else {
 			item.kind = Kind::FlowStep;

@@ -295,7 +295,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		}
 		// the messages typed while it worked go now (not after a Stop, unless Send Now asked for it; not
 		// while a usage limit pauses it)
-		if (!queue_.empty() && (send_after_stop_ || !session_->stopped_by_user()) && !pause_)
+		if (!queue_.empty() && !queue_restored_ && (send_after_stop_ || !session_->stopped_by_user()) && !pause_)
 			post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
 				if (const auto a = alive.lock(); a && *a) flush_queue();
 			});
@@ -770,6 +770,7 @@ void AgentView::build() {
 		session_->cwd());
 	wire_attachments(); // its attachment rows, recent attachments, Browse… (agent_view_attach.cpp)
 	wire_direct();      // its bots: "@frontend fix x" goes straight to that bot (agent_view_direct.cpp)
+	wire_busy();        // the ▾ beside Send, the queue chip (agent_view_busy.cpp)
 	Rtext_editor_set_changed_callback(composer_, [](Rid, void* user_data) {
 		auto* self = static_cast<AgentView*>(user_data);
 		self->mentions_->update();
@@ -1464,7 +1465,7 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 //  Composer and header
 // ---------------------------------------------------------------------------
 
-void AgentView::send() {
+void AgentView::send(std::optional<BusySend> pick) {
 	if (composer_ == R_INVALID_ID) return;
 	const char* raw = Rtext_editor_get_text(composer_);
 	const std::string text = trim(raw ? raw : "");
@@ -1501,17 +1502,15 @@ void AgentView::send() {
 	// agent_view_direct.cpp, session/direct_route)
 	if (!text.empty() && text.front() == '@' && send_direct(text, images, attached)) return;
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting) {
-		// a turn at work: Odin holds the message (the chip above the composer: Send Now / Cancel) and sends
-		// it when the turn ends; never written into an engine that may not read it (a stuck one), never lost
-		queue_.push_back({ message, images, attached });
+		// a turn at work: run in parallel (a fork), steer it, queue it, interrupt it (agent_view_busy.cpp);
+		// never lost: what is not done stays in the composer
+		if (!send_busy(pick.value_or(busy_default()), pick.has_value(), message, images, attached)) return;
 		attachments_.clear();
 		attachment_refs_.clear();
 		attached_files_.clear();
 		show_attachments();
 		Rtext_editor_set_text(composer_, "");
 		composer_cleared();
-		update_queue();
-		app_.status("{} is busy: your message is queued ({}) and goes when this turn ends.", display_name(), queue_.size());
 		focus_composer();
 		return;
 	}
@@ -1536,6 +1535,7 @@ bool AgentView::say(const std::string& text) {
 	if (text.empty()) return false;
 	if (session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting || transcript_part_) {
 		queue_.push_back({ text, {} });
+		queue_restored_ = false;
 		update_queue();
 		return true;
 	}
@@ -1573,7 +1573,10 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 	// ... and paths of files as text (one per line): attached as a drop would
 	if (event->key == R_KEY_V && (event->modifiers & (kPasteMod | R_MOD_SHIFT | R_MOD_ALT)) == kPasteMod && self->paste_files()) return R_TRUE;
 	if ((event->key == R_KEY_ENTER || event->key == R_KEY_KP_ENTER) && !shift && !Rtext_editor_is_completing(self->composer_)) {
-		self->send();
+		// Mod+Enter: Steer, Alt+Enter: Queue (a turn at work; otherwise a plain send)
+		if ((event->modifiers & kPasteMod) != 0) self->send(BusySend::Steer);
+		else if ((event->modifiers & R_MOD_ALT) != 0) self->send(BusySend::Queue);
+		else self->send();
 		return R_TRUE;
 	}
 	// Esc closes the changes drawer first
@@ -1646,6 +1649,7 @@ void AgentView::update_header() {
 	set_class(mode_button_, "warn", session_->permission_mode() == "bypassPermissions");
 	const bool busy = state == AgentSession::State::Working || state == AgentSession::State::Waiting;
 	set_visible(stop_button_, busy);
+	update_send_button(busy); // "Run in parallel ▾" while a turn works (agent_view_busy.cpp)
 	// the ✕ while it runs: kill it (its process tree); "stuck?" on the badge when it seems so
 	set_visible(kill_button_, busy || state == AgentSession::State::Starting);
 	if (kill_button_ != R_INVALID_ID) Rwidget_set_tooltip(kill_button_, std::format("Stop {} (kills its session)", display_name()).c_str());
@@ -1921,7 +1925,7 @@ void AgentView::on_clicked(Rid, void* user_data) {
 		self->stuck_dismissed_ = self->stuck_.kind;
 		self->update_stuck_banner();
 		break;
-	case kQueueSend: post_ui([self] { self->send_queued_now(); }); break;
+	case kQueueSend: post_ui([self] { self->queue_menu(); }); break; // Steer them in / Run in parallel / Interrupt & Send
 	case kQueueCancel: self->cancel_queued(); break;
 	case kBottom:
 		if (self->chat_) self->chat_->scroll_to_bottom();
@@ -5361,6 +5365,8 @@ void AgentView::diagnose() {
 // ---- stuck ----
 
 void AgentView::check_stuck() {
+	// a turn held for a steered message's own answer that never came (the engine took it into the same turn)
+	if (session_->steer_expired(power::wall_now(), 8.0)) return;
 	const auto st = session_->state();
 	const bool turn = st == AgentSession::State::Working || st == AgentSession::State::Waiting || (st == AgentSession::State::Starting && session_->in_turn());
 	StuckFacts f;
@@ -5417,46 +5423,46 @@ void AgentView::update_stuck_banner() {
 // ---- the queued messages ----
 
 void AgentView::update_queue() {
+	if (queue_.empty()) queue_restored_ = false;
 	set_visible(queue_box_, !queue_.empty());
 	if (!queue_.empty()) {
-		std::string label = std::format("Queued ({})", queue_.size());
-		label += " \xC2\xB7 " + shorten(queue_.back().text.empty() ? std::string("(image)") : queue_.back().text, 60);
+		// each one its own turn, in order: the next one named (the sheet lists, edits and reorders them)
+		std::string label = std::format("{} ({})", queue_restored_ ? "Kept, not sent" : "Queued", queue_.size());
+		label += " \xC2\xB7 next: " + shorten(queue_.front().text.empty() ? std::string("(image)") : queue_.front().text, 56);
 		set_text(queue_label_, label);
 		if (queue_label_ != R_INVALID_ID) {
-			std::string tip = "Sent when the turn ends:";
+			std::string tip = queue_restored_ ? "Queued before Odin closed; sent when you say so (Send Now), each its own turn:"
+											  : "Each one its own turn, in this order, when the turn at work ends (Edit\xE2\x80\xA6 changes them):";
 			for (const Queued& q : queue_) tip += "\n\xE2\x80\xA2 " + shorten(q.text, 120);
 			Rwidget_set_tooltip(queue_label_, tip.c_str());
 			Rwidget_set_hit_testable(queue_label_, R_TRUE);
 		}
 	}
+	persist_queue();
+	if (queue_modal_ && Rwidget_is_valid(queue_rows_)) fill_queue_sheet();
 	update_stuck_banner();
 }
 
 bool AgentView::flush_queue() {
 	if (queue_.empty()) return true;
-	std::string text;
-	std::vector<ImageAttachment> images;
-	std::vector<FileAttachment> files;
-	for (Queued& q : queue_) {
-		if (!q.text.empty()) text += (text.empty() ? "" : "\n\n") + q.text;
-		for (ImageAttachment& i : q.images) images.push_back(std::move(i));
-		for (FileAttachment& f : q.files) files.push_back(std::move(f));
-	}
+	// the first one, as its own turn (never merged): the next ones go as each turn ends
+	Queued q = std::move(queue_.front());
+	queue_.erase(queue_.begin());
 	follow_engine();
-	const size_t n = queue_.size();
-	queue_.clear();
+	queue_restored_ = false;
 	send_after_stop_ = false;
 	queue_timer_.cancel();
 	update_queue();
-	if (!session_->send(text, images, files)) {
-		queue_.push_back({ text, images, files }); // not sent: kept (the chip stays)
+	if (!session_->send(q.text, q.images, q.files)) {
+		queue_.insert(queue_.begin(), std::move(q)); // not sent: kept (the chip stays)
 		update_queue();
 		return false;
 	}
 	if (chat_) chat_->scroll_to_bottom();
 	update_bottom_button();
 	sync_record();
-	app_.status("Sent {} queued message{} to {}", n, n == 1 ? "" : "s", display_name());
+	if (queue_.empty()) app_.status("Sent the queued message to {}", display_name());
+	else app_.status("Sent a queued message to {} ({} more, each when the turn before it ends)", display_name(), queue_.size());
 	return true;
 }
 
@@ -5465,6 +5471,7 @@ bool AgentView::deliver(const std::string& text) {
 	const auto st = session_->state();
 	if (transcript_part_ || st == AgentSession::State::Working || st == AgentSession::State::Waiting) {
 		queue_.push_back({ text, {} });
+		queue_restored_ = false;
 		update_queue();
 		return true;
 	}
@@ -5484,8 +5491,12 @@ void AgentView::send_queued_now() {
 		flush_queue();
 		return;
 	}
-	// the turn is interrupted; its end sends them. A turn that does not end (stuck): restarted in 10 s
+	// the turn is interrupted (said in the chat: what it did so far is kept); its end sends them. A turn that
+	// does not end (stuck): restarted in 10 s
 	send_after_stop_ = true;
+	queue_restored_ = false;
+	session_->conversation().add_notice(std::format("Interrupted by you to send {} queued message{} now: what it did so far is kept.", queue_.size(),
+		queue_.size() == 1 ? "" : "s"), false);
 	session_->interrupt();
 	app_.status("Interrupting {}: the queued messages go as soon as the turn stops", display_name());
 	queue_timer_.start(10.0, false, [this, alive = std::weak_ptr<bool>(alive_)] {
@@ -5531,6 +5542,7 @@ void AgentView::update_bottom_button() {
 
 void AgentView::test_session(const std::string& what) {
 	if (test_attach(what)) return; // attach:, mention:, pick:, pastefiles:, attachments (agent_view_attach.cpp)
+	if (test_busy(what)) return;   // fork:, steer:, busy:, queue:sheet|move|edit|parallel (agent_view_busy.cpp)
 	if (what.starts_with("say:")) {
 		set_composer_text(what.substr(4));
 		send();

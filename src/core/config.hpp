@@ -82,6 +82,9 @@ struct Config {
 	// (session/usage_limit); resume_message: what it is told then ("" the default)
 	bool ai_auto_resume = true;
 	std::string ai_resume_message;
+	// [ai] busy_send: what Enter does with a message typed while the session works (session/fork):
+	// "parallel" (a fork of the chat starts now), "steer" (into the turn at work: Claude Code), "queue"
+	std::string ai_busy_send = "parallel";
 	// [ai.engines.<id>]: a built-in engine changed (codex, gemini, opencode, kiro; claude: its model)
 	// or an agent of the user's that speaks the Agent Client Protocol (engine/engine_catalog.hpp)
 	struct AiEngine {

@@ -604,6 +604,33 @@ no workflow stage, no reviewer loop.
     with a STATUS that is not an ok word. (Bots have no file scope of their own yet, so there is no
     "changed files outside its scope" badge.)
 
+### Send while a bot works: Run in parallel, Steer, Queue
+
+A message sent while the session's turn is at work no longer just waits. The Send button says what
+Enter does (`[ai] busy_send`, Settings › AI › Parallel work: **Run in parallel** by default) and its ▾
+has the others:
+
+- **Run in parallel** (Enter): a fork of the chat starts now, beside it, on the chat's own bot, engine
+  and model, in its folder and workspace. Odin seeds it from the conversation it keeps (any engine:
+  Claude Code, Codex and the other ACP agents), with what the chat is doing now and the files it is
+  editing. The message shows as "You · ↳ run in parallel", then the fork's live card (Open, Stop), then
+  its report with **Merge into this chat** (its answer quoted into the composer) and **Send to Review**.
+  The chat's next turn is told what the fork did and which files it touched (never mid-turn). Forks are
+  bots' runs: under the default overlap their edits of a file the chat is editing wait until it is done,
+  they count toward "bots at once in one folder" (over it, they wait in the queue with the reason shown),
+  and Activity lists them as "parallel run of …". While the chat waits for you (a permission), Enter does
+  not fork: answer first, or pick Run in parallel from the ▾.
+- **Steer** (`Mod+Enter`): written into the turn at work; Claude Code reads it at its next step. Shown as
+  "You · ↪ sent while working". Codex and other ACP agents have no mid-turn input: the option is off for
+  them (as the default, it queues instead).
+- **Queue** (`Alt+Enter`): held, each message **its own turn** in order when the turn at work ends (no
+  longer merged into one). The chip shows the next one; **Edit…** lists them to edit, reorder, remove or
+  run one in parallel; **Send Now ▾** steers them in, runs them in parallel, or interrupts. The queue is
+  kept on disk (`<config>/session-view/<key>.json`): after a restart it comes back as "Kept, not sent" and
+  goes only when you say so.
+- **Interrupt & Send** (the ▾ only): asks first, adds "Interrupted by you…" to the chat (what the turn did
+  stays), then sends.
+
 ## Routines in the background
 
 Routines (`Routines...` in the command palette) are bots that run by themselves: on a

@@ -131,6 +131,16 @@ public:
 	// with files attached too (session/attachments): chips in the chat, the engine gets them its way
 	bool send(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files);
 	void interrupt();
+	// Steer (docs/plans/multitasking.md B4): a message written into the turn at work (Claude Code's
+	// stream-json reads it at its next step), shown at once marked "sent while working" (session/fork's
+	// kSteerMark). false: no turn at work, or an engine with no mid-turn input (an ACP agent)
+	bool steer(const std::string& text);
+	bool can_steer() const;
+	// a steered message the engine answers as a turn of its own: the turn at work goes on past the result
+	// before it. Nothing more for `after` seconds after such a result (it took the message into the same
+	// turn): the turn ends now (true; the 2 s stuck check asks)
+	bool steer_expired(double now, double after);
+	int steers_pending() const { return steers_; }
 	// one background task (its Claude Code task id): the stop_task control request
 	bool can_stop_task() const;
 	void stop_task(const std::string& task_id);
@@ -284,6 +294,9 @@ private:
 	UsageMeta usage_meta() const;
 	std::string handoff_; // switch_engine: before the next first message
 	std::vector<std::pair<std::string, std::string>> notes_; // set_note: key, text (in order)
+	int steers_ = 0;          // steered messages whose own result has not come yet
+	double steer_hold_ = 0.0; // the turn held past a result for one of them: since when (0 not held)
+	void end_held_turn();
 	void show_user(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files);
 	std::function<std::string()> seed_; // set_seed
 	bool seed_pending_ = false;         // the next fresh send carries seed_()

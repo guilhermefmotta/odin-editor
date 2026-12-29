@@ -75,6 +75,13 @@ sys.stderr.write("fake claude: started in %s\n" % cwd)
 sys.stderr.flush()
 
 
+def num(text):
+    """the number a word starts with ("14\").": 14, a word quoted in a bot's context), 0 when none"""
+    import re
+    m = re.match(r"[0-9]*\.?[0-9]+", text)
+    return float(m.group(0)) if m else 0.0
+
+
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
@@ -459,7 +466,7 @@ def turn(prompt, content=None):
     # "wait:<s>": a pause before the rest (the user does something else meanwhile)
     for word in prompt.split():
         if word.startswith("wait:"):
-            time.sleep(float(word[5:]))
+            time.sleep(num(word[5:]))
     # "mcp:<tool>[:k=v;k=v]": that tool of the editor's MCP server called (values with '+' are lists: only,
     # include, exclude; "true"/"false" booleans); its answer appended to $FAKE_CLAUDE_MCP_LOG
     for word in prompt.split():
@@ -557,7 +564,7 @@ def turn(prompt, content=None):
     # "linger:<s>": the turn goes on that long after its edits (its file claims stay)
     for word in prompt.split():
         if word.startswith("linger:"):
-            time.sleep(float(word[7:]))
+            time.sleep(num(word[7:]))
     # "lineedit:<a>@<n>": an Edit of that file's line n alone (1-based: " // edited by the bot" added to it)
     for word in prompt.split():
         if not word.startswith("lineedit:") or "@" not in word:

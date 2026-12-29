@@ -68,6 +68,22 @@ public:
 	bool send_to_review(const std::string& id);
 	bool open_card(const std::string& task_id);
 
+	// ---- a parallel run of a chat ("Run in parallel", session/fork; flow/flow_fork.cpp) ----
+	// A delegation of the chat to its own bot, engine and model (the chat's, not the bot's settings), in its
+	// folder and workspace, told what the chat is doing (`context`: session::fork_context). Its card in the
+	// chat, the per-folder limit (it waits in the queue with its reason), the file claims (a bot's run:
+	// held under "auto"), the Activity; the chat's next turn hears how it ended (never mid-turn).
+	struct ForkSend {
+		std::string session;            // the chat
+		std::string task;               // the message
+		std::string context;            // what the fork is told of the chat
+		std::vector<std::string> files; // what it attached, as files to read (absolute)
+	};
+	// its delegation id ("" with `error`)
+	std::string fork(const ForkSend& send, std::string& error);
+	// a fork's answer, for "Merge into this chat" ("" not one, or not done); `task` its message
+	std::string fork_answer(const std::string& id, std::string* task = nullptr) const;
+
 	// the Flow tab of the Agents Board: built into `parent` once
 	void build_view(Rid parent);
 	// the Flow tab shows this session's graph ("" the session in front)
@@ -140,6 +156,12 @@ private:
 	std::map<std::string, DirectRun> direct_runs_;
 	std::map<std::string, std::string> direct_sessions_;
 	void direct_done(const std::string& id, const flow::Delegation& d);
+	// the parallel runs of chats (by delegation id): the chat, the message
+	struct ForkRun {
+		std::string caller, task;
+	};
+	std::map<std::string, ForkRun> fork_runs_;
+	void fork_done(const std::string& id, const flow::Delegation& d);
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	// the Flow tab
 	Rid root_ = R_INVALID_ID, summary_label_ = R_INVALID_ID, session_btn_ = R_INVALID_ID;

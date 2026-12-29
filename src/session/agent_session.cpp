@@ -1,4 +1,5 @@
 #include "session/agent_session.hpp"
+#include "session/fork.hpp"
 
 #include "core/files.hpp"
 #include "engine/engine_usage.hpp"
@@ -196,6 +197,7 @@ bool AgentSession::start() {
 void AgentSession::on_events(std::vector<engine::Event> events) {
 	const size_t before = conversation_.size();
 	if (!events.empty()) last_event_ = power::wall_now();
+	if (!events.empty()) steer_hold_ = 0.0; // a held turn (a steered message) goes on
 	bool exited = false;
 	int code = 0;
 	for (const engine::Event& e : events) {
@@ -210,7 +212,15 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 	const bool changed = !events.empty() || conversation_.size() != before;
 	if (conversation_.take_files_touched() && on_files_touched) on_files_touched();
 	log_compactions();
-	if (conversation_.take_turn_finished()) {
+	const bool turn_finished = conversation_.take_turn_finished();
+	if (turn_finished && steers_ > 0 && !exited) {
+		// the result of the turn the steered message was written into: its own answer comes next (held)
+		--steers_;
+		steer_hold_ = power::wall_now();
+		set_state(conversation_.pending_approvals() > 0 ? State::Waiting : State::Working);
+	} else if (turn_finished) {
+		steers_ = 0;
+		steer_hold_ = 0.0;
 		in_turn_ = false;
 		injected_open_ = false;
 		conversation_.note_injected(turn_injected_);
@@ -232,6 +242,8 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 		backend_.reset();
 		conversation_.settle(); // nothing of it runs any more (its prompts expire)
 		in_turn_ = false;
+		steers_ = 0;
+		steer_hold_ = 0.0;
 		set_state(State::Exited);
 	}
 	if (changed && on_changed) on_changed();
@@ -537,6 +549,37 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	return true;
 }
 
+bool AgentSession::can_steer() const { return takes_system_prompt() && running() && backend_ != nullptr; }
+
+bool AgentSession::steer(const std::string& text) {
+	if (text.find_first_not_of(" \t\r\n") == std::string::npos || !can_steer()) return false;
+	if (!in_turn_ && state_ != State::Working && state_ != State::Waiting) return false;
+	// shown at once, marked: the engine reads it at its next step (never the notes: those wait for a turn of their own)
+	add_local_user(text, {}, {}, std::string(kSteerMark));
+	backend_->send(text, {});
+	++steers_;
+	last_event_ = power::wall_now();
+	return true;
+}
+
+void AgentSession::end_held_turn() {
+	steers_ = 0;
+	steer_hold_ = 0.0;
+	in_turn_ = false;
+	injected_open_ = false;
+	conversation_.note_injected(turn_injected_);
+	log_turn();
+	set_state(conversation_.pending_approvals() > 0 ? State::Waiting : State::Idle);
+	if (on_turn_finished) on_turn_finished();
+	if (on_changed) on_changed();
+}
+
+bool AgentSession::steer_expired(double now, double after) {
+	if (steer_hold_ <= 0.0 || now - steer_hold_ < after) return false;
+	end_held_turn();
+	return true;
+}
+
 void AgentSession::set_note(const std::string& key, std::string text) {
 	for (auto& [k, t] : notes_) {
 		if (k == key) {
@@ -590,6 +633,8 @@ void AgentSession::switch_engine(const std::string& engine, std::string handoff)
 	carried_sent_ = false;
 	prompt_sent_ = false;
 	in_turn_ = false;
+	steers_ = 0;
+	steer_hold_ = 0.0;
 	handoff_ = std::move(handoff);
 	seed_pending_ = handoff_.empty() && seed_pending_;
 	log::breadcrumb("session", std::format("{} switched to {}", key_.substr(0, 8), engine_id_));
@@ -609,6 +654,8 @@ void AgentSession::restart_fresh(std::string handoff) {
 	carried_sent_ = false;
 	prompt_sent_ = false;
 	in_turn_ = false;
+	steers_ = 0;
+	steer_hold_ = 0.0;
 	handoff_ = std::move(handoff);
 	seed_pending_ = false; // what it carries is the caller's choice (Edit Context, Continue fresh)
 	log::breadcrumb("session", std::format("{} restarted fresh on {}", key_.substr(0, 8), engine_id_));
@@ -703,6 +750,8 @@ void AgentSession::force_stop(const std::string& why) {
 	}
 	conversation_.settle(); // nothing of it runs any more (its prompts expire)
 	in_turn_ = false;
+	steers_ = 0;
+	steer_hold_ = 0.0;
 	injected_open_ = false;
 	log::breadcrumb("session", std::format("{} force stopped", key_.substr(0, 8)));
 	if (!why.empty() && was_busy) conversation_.add_notice(why);

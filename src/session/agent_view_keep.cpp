@@ -36,11 +36,16 @@ void AgentView::save_view_state() const {
 bool AgentView::restore_view_state() {
 	const std::optional<ViewState> state = take_view_state(view_state_file(files::config_dir(), key_));
 	if (!state) return false;
-	const std::string text = view_state_composer_text(*state);
-	if (text.empty()) return false;
-	set_composer_text(text);
-	if (!state->queued.empty())
-		app_.status("{} message{} queued before its tab closed: back in the composer, not sent", state->queued.size(), state->queued.size() == 1 ? "" : "s");
+	if (state->draft.find_first_not_of(" \t\r\n") != std::string::npos) set_composer_text(state->draft);
+	// the queued messages are queued again, each its own turn (docs/plans/multitasking.md B4): never sent by
+	// themselves after a restart (the turn they waited for is gone): the chip's Send / Edit / Cancel
+	if (!state->queued.empty()) {
+		for (const std::string& q : state->queued) queue_.push_back({ q, {}, {} });
+		queue_restored_ = true;
+		update_queue();
+		app_.status("{} message{} queued before {} closed: kept, not sent (the chip above the composer)", state->queued.size(),
+			state->queued.size() == 1 ? "" : "s", display_name());
+	}
 	return true;
 }
 

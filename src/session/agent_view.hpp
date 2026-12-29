@@ -12,6 +12,7 @@
 #include "session/changes_tree.hpp"
 #include "session/chat_view.hpp"
 #include "session/direct_route.hpp"
+#include "session/fork.hpp"
 #include "session/session_model.hpp"
 #include "session/image_preview.hpp"
 #include "session/question_dialog.hpp"
@@ -36,6 +37,7 @@ namespace ed {
 
 class MentionPicker;
 class SlashPicker;
+class ModalPanel;
 
 namespace session {
 class SubagentViewer;
@@ -270,9 +272,44 @@ public:
 	std::string context_text() const;
 	std::string context_tip() const { return context_tooltip(); }
 
+	// ---- a message typed while it works (agent_view_busy.cpp, session/fork, docs/plans/multitasking.md B4) ----
+	// a parallel run of this chat for `text` (a fork: its card here, a note to the next turn when it ends);
+	// false: it could not start (said in the chat)
+	bool fork(const std::string& text, const std::vector<ImageAttachment>& images = {}, const std::vector<FileAttachment>& files = {});
+	// `text` written into the turn at work (Claude Code); false: no turn, or an engine that can't
+	bool steer_message(const std::string& text);
+	// the ▾ beside Send: Run in parallel / Steer / Queue / Interrupt & Send (the composer's message)
+	void busy_menu(float x = -1.0f, float y = -1.0f);
+	// the queued messages' sheet: each one edited, moved, removed, sent now
+	void open_queue();
+	// "Merge into this chat" of a fork's report (its delegation id): its answer quoted into the composer
+	void merge_fork(const std::string& id);
+
 private:
 	void build();
-	void send();
+	// `pick`: what a message typed while it works does (a key, the ▾ menu); none: Enter's ([ai] busy_send)
+	void send(std::optional<BusySend> pick = std::nullopt);
+	// the composer's message while a turn works: done the way `how` says (`chosen`: not Enter's setting);
+	// false: not done (why said; the composer keeps it)
+	bool send_busy(BusySend how, bool chosen, const std::string& message, const std::vector<ImageAttachment>& images,
+		const std::vector<FileAttachment>& attached);
+	BusySend busy_default() const;
+	void wire_busy();                 // the ▾ beside Send, the queue chip's buttons
+	void update_send_button(bool busy);
+	void persist_queue() const;       // the queue on disk (session/view_state) at each change
+	void queue_menu();                // the queue chip's "Send Now ▾"
+	void interrupt_and_send();        // Interrupt & Send: asks first (the turn at work stops)
+	void fill_queue_sheet();
+	void commit_queue_edits();        // the sheet's fields into the queue
+	bool test_busy(const std::string& what);
+	Rid send_more_ = R_INVALID_ID, busy_menu_ = R_INVALID_ID;
+	std::vector<std::function<void()>> busy_actions_;
+	std::unique_ptr<ModalPanel> queue_modal_;
+	Rid queue_rows_ = R_INVALID_ID, queue_sheet_note_ = R_INVALID_ID;
+	std::vector<Rid> queue_editors_;
+	std::vector<std::function<void()>> queue_sheet_actions_;
+	bool queue_restored_ = false; // given back after a restart: sent only when asked (Send / Edit)
+	bool busy_shown_ = false;     // the Send button says the busy action
 	void update_header();
 	// the header's context meter (how full the window is) and its Compact / Continue fresh button
 	void update_context();

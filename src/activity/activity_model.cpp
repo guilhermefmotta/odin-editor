@@ -15,6 +15,7 @@ const char* kind_key(Kind kind) {
 	case Kind::FlowStep: return "flow";
 	case Kind::Routine: return "routine";
 	case Kind::QueuedTask: return "queued";
+	case Kind::Fork: return "parallel";
 	}
 	return "session";
 }
