@@ -1,4 +1,5 @@
 #include "session/chat_view.hpp"
+#include "session/fork.hpp"
 
 #include "browser/links.hpp"
 #include "session/chat_search.hpp"
@@ -1052,6 +1053,8 @@ void ChatView::layout_block(size_t index, float width) {
 		const float max_w = std::min(inner * 0.75f, 720.0f);
 		// a message sent straight to bots (session/direct_route): who it went to, past the session's model
 		if (b.agent.empty()) header("You", Style::Strong, true);
+		else if (b.agent == kSteerMark) header("You \xC2\xB7 \xE2\x86\xAA sent while working", Style::Strong, true); // Steer (session/fork)
+		else if (b.agent == kForkMark) header("You \xC2\xB7 \xE2\x86\xB3 run in parallel", Style::Strong, true);     // a fork of this chat
 		else {
 			std::string to;
 			for (size_t at = 0; at <= b.agent.size();) {
@@ -3221,7 +3224,7 @@ void ChatView::find_links(size_t index) {
 		}
 	}
 	// a message sent straight to bots: its leading "@bot" mentions link to the bot's session
-	if (b.kind == Block::Kind::User && !b.agent.empty()) {
+	if (b.kind == Block::Kind::User && !b.agent.empty() && !b.agent.starts_with('~')) {
 		std::vector<std::string> ids;
 		for (size_t at = 0; at <= b.agent.size();) {
 			const size_t comma = std::min(b.agent.find(',', at), b.agent.size());

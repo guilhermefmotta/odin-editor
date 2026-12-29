@@ -379,7 +379,8 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	req.model = args.model;
 	req.cwd = args.cwd;
 	req.prompt = handoff_prompt(h);
-	req.title = std::format("{} \xC2\xB7 {}", args.teammate_name.empty() ? args.teammate : args.teammate_name, task_title(args.task, 60));
+	req.title = args.fork ? "\xE2\x86\xB3 " + task_title(args.task, 60)
+						  : std::format("{} \xC2\xB7 {}", args.teammate_name.empty() ? args.teammate : args.teammate_name, task_title(args.task, 60));
 	req.mode = args.mode;
 	req.timeout_s = args.timeout_s;
 	req.vocab = args.vocab;

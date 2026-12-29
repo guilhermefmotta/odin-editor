@@ -1391,7 +1391,7 @@ void FlowCenter::mirror(const std::string& id, const std::string& what, const st
 	session::Conversation& conv = v->session().conversation();
 	const std::string tool = d->tool_use_id.empty() ? "dlg-" + id : d->tool_use_id;
 	// sent straight to the bot by the user: "direct" leads its badge (the chat's header says so, not "via <caller>")
-	const std::string badge = std::string(d->args.direct ? "direct \xC2\xB7 " : "") + "on " + d->outcome.engine + (d->outcome.model.empty() ? "" : " \xC2\xB7 " + d->outcome.model);
+	const std::string badge = std::string(d->args.fork ? "parallel \xC2\xB7 " : d->args.direct ? "direct \xC2\xB7 " : "") + "on " + d->outcome.engine + (d->outcome.model.empty() ? "" : " \xC2\xB7 " + d->outcome.model);
 	engine::Event e;
 	e.id = "dlg-" + id;
 	e.tool_id = tool;

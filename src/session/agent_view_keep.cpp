@@ -29,7 +29,8 @@ void AgentView::save_view_state() const {
 	if (composer_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(composer_)) {
 		if (const char* raw = Rtext_editor_get_text(composer_)) state.draft = raw;
 	}
-	for (const Queued& q : queue_) state.queued.push_back(q.text);
+	for (const Queued& q : queue_)
+		if (q.text.find_first_not_of(" \t\r\n") != std::string::npos) state.queued.push_back(q.text);
 	state.place = chat_place(); // where its chat was (M6)
 	ed::session::save_view_state(view_state_file(files::config_dir(), key_), state);
 }
@@ -38,11 +39,16 @@ bool AgentView::restore_view_state() {
 	const std::optional<ViewState> state = take_view_state(view_state_file(files::config_dir(), key_));
 	if (!state) return false;
 	if (!state->place.empty()) set_chat_place(state->place); // once its saved conversation is shown
-	const std::string text = view_state_composer_text(*state);
-	if (text.empty()) return !state->place.empty();
-	set_composer_text(text);
-	if (!state->queued.empty())
-		app_.status("{} message{} queued before its tab closed: back in the composer, not sent", state->queued.size(), state->queued.size() == 1 ? "" : "s");
+	if (state->draft.find_first_not_of(" \t\r\n") != std::string::npos) set_composer_text(state->draft);
+	// the queued messages are queued again, each its own turn (docs/plans/multitasking.md B4): never sent by
+	// themselves after a restart (the turn they waited for is gone): the chip's Send / Edit / Cancel
+	if (!state->queued.empty()) {
+		for (const std::string& q : state->queued) queue_.push_back({ q, {}, {} });
+		queue_restored_ = true;
+		update_queue();
+		app_.status("{} message{} queued before {} closed: kept, not sent (the chip above the composer)", state->queued.size(),
+			state->queued.size() == 1 ? "" : "s", display_name());
+	}
 	return true;
 }
 

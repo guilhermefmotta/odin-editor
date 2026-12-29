@@ -120,6 +120,7 @@ std::string kind_note(const Item& i, Sessions& sessions) {
 	case Kind::FlowStep: return from.empty() ? std::string("flow step") : "flow step of " + from;
 	case Kind::Routine: return "routine";
 	case Kind::QueuedTask: return from.empty() ? std::string("queued") : "queued by " + from;
+	case Kind::Fork: return from.empty() ? std::string("parallel run") : "parallel run of " + from;
 	}
 	return {};
 }

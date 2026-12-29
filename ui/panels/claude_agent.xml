@@ -122,11 +122,13 @@
 					<Button Name="agent.stuck.dismiss" Style="Flat" Slot.VAlign="Center" Tooltip="Hide (it comes back if it stays stuck)"><Image Source="../icons/close.svg" TintText="true" Width="10" Height="10"/></Button>
 				</HBox>
 			</Border>
-			<!-- messages typed while it works: held by Odin (never lost), sent when the turn ends -->
+			<!-- messages queued while it works (Alt+Enter, the ▾ beside Send): held by Odin (never lost, kept on
+			     disk), each its own turn when the one at work ends -->
 			<Border Name="agent.queue" Class="chip" Padding="10,4,6,4" Visibility="Collapsed" Slot.Padding="14,8,14,0">
 				<HBox Spacing="8">
 					<Label Name="agent.queue.label" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">Queued (1)</Label>
-					<Button Name="agent.queue.send" Class="pill" Slot.VAlign="Center" Tooltip="Stop the turn at work and send the queued messages now">Send Now (interrupt)</Button>
+					<Button Name="agent.queue.edit" Class="pill" Slot.VAlign="Center" Tooltip="Each queued message: edit it, change the order, remove it">Edit…</Button>
+					<Button Name="agent.queue.send" Class="pill" Slot.VAlign="Center" Tooltip="Now: steer them into the turn at work, run them in parallel, or interrupt it">Send Now ▾</Button>
 					<Button Name="agent.queue.cancel" Class="pill" Slot.VAlign="Center" Tooltip="Do not send them: their text goes back into the composer">Cancel</Button>
 				</HBox>
 			</Border>
@@ -145,6 +147,8 @@
 						<Label Name="agent.hint" Class="dim" TextAlign="Right" Slot.VAlign="Center" Slot.Fill="1">Enter to send · Shift+Enter new line · Esc stops</Label>
 						<Button Name="agent.stop" Style="Flat" Tooltip="Stop the turn (Esc)">Stop</Button>
 						<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>
+						<!-- while a turn works: the other ways to send (Run in parallel / Steer / Queue / Interrupt & Send) -->
+						<Button Name="agent.send.more" Style="Primary" Visibility="Collapsed" Tooltip="Other ways to send while it works">▾</Button>
 					</HBox>
 				</VBox>
 			</Border>

@@ -190,6 +190,10 @@
 				</HBox>
 				<Label Class="section" Slot.Padding="0,8,0,0">PARALLEL WORK</Label>
 				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Enter while a bot works</Label>
+					<ComboBox Name="set.ai.busysend" Width="320" Tooltip="A message sent while the session's turn is at work. The ▾ beside Send has the others (Mod+Enter: Steer, Alt+Enter: Queue)"/>
+				</HBox>
+				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Two bots on one file</Label>
 					<ComboBox Name="set.ai.overlap" Width="320" Tooltip="A bot about to edit a file another bot (in any workspace or window sharing the folder) is editing"/>
 				</HBox>
