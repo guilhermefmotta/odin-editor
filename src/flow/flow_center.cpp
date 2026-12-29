@@ -8,6 +8,7 @@
 #include "core/files.hpp"
 #include "editor/document_manager.hpp"
 #include "core/modal_panel.hpp"
+#include "core/rich_list.hpp"
 #include "core/process.hpp"
 #include "core/toast.hpp"
 #include "core/ui_kit.hpp"
@@ -335,7 +336,10 @@ public:
 		});
 	}
 	void graph_changed(const std::string& session) override { c_.graph_changed(session); }
-	void delegation_event(const std::string& id, const std::string& what, const std::string& text) override { c_.mirror(id, what, text); }
+	void delegation_event(const std::string& id, const std::string& what, const std::string& text) override {
+		if (what == "worktree") return c_.worktree_made(id, text);
+		c_.mirror(id, what, text);
+	}
 	void run_event(const std::string& run, const std::string& what, const std::string& text) override {
 		const auto* info = c_.orch_ ? c_.orch_->run_info(run) : nullptr;
 		const std::string name = info ? info->name : run;
@@ -547,6 +551,12 @@ void FlowCenter::init() {
 	host_ = std::make_unique<AppHost>(*this);
 	orch_ = std::make_unique<flow::Orchestrator>(*host_, graphs_dir());
 	orch_->set_max_parallel(app_.config().flows_max_parallel);
+	// the runs in a worktree whose changes wait (a restart keeps them): the Activity shows their chats
+	post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); !a || !*a) return;
+		load_worktrees();
+		if (!wt_reg_.runs.empty()) save_worktrees();
+	});
 	// the file claims changed: a held edit shows on its bot's bubble; a folder with room again starts what waits
 	app_.claims().on_changed([this, alive = std::weak_ptr<bool>(alive_)] {
 		const auto a = alive.lock();
@@ -554,6 +564,7 @@ void FlowCenter::init() {
 		host_->refresh_progress();
 		orch_->repump();
 	});
+	app_.commands().add("bots.worktrees", "Bots: Worktrees\xE2\x80\xA6 (the runs in a git worktree of their own: Apply, Discard)", "", [this] { open_worktrees(); });
 	app_.commands().add("flows.run", "Flows: Run\xE2\x80\xA6 (a flow of bots on several engines)", "", [this] { run_from_palette(); });
 	app_.commands().add("flows.show", "Flows: Show the Flow Graph (the session's delegations and bots)", "", [this] { open({}); });
 	app_.commands().add("flows.new", "Flows: New Flow from a Template\xE2\x80\xA6", "", [this] {
@@ -844,6 +855,13 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 		if (cwd.empty()) cwd = params["cwd"].as_string();
 		a.cwd = cwd;
 		a.timeout_s = 0;
+		// "Run in a worktree": a git worktree of its own (a git folder only; elsewhere it runs in the folder, claims apart)
+		std::string isolate_note;
+		if (params["isolate"].as_bool(false)) {
+			if (a.worktree) isolate_note = " (isolate ignored: it works in the worktree given)";
+			else if (!can_isolate(cwd)) isolate_note = " (isolate ignored: " + cwd + " is no git repository; it works in the folder, Odin's file claims keep the bots apart)";
+			else a.isolate = true;
+		}
 		a.caller_name = rec ? app_.team().who(rec->agent).name : std::string("Maestro");
 		a.vocab = vocab_of(app_.team(), a.user_vocab);
 		a.rules = flow::project_rules(fs::path(cwd), a.engine, a.rules_source);
@@ -867,9 +885,11 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 			return true;
 		}
 		const flow::Delegation* d = orch_->delegation(id);
+		if (d && d->args.isolate) watch_worktree(id);
 		reply(Json::object({ { "result", Json::object({ { "id", id },
-										  { "text", std::format("Delegated to {} on {}{} as {}. delegation_status / delegation_result with this id.", t->name,
-											   d ? d->outcome.engine : std::string("?"), d && !d->outcome.model.empty() ? " (" + d->outcome.model + ")" : std::string(), id) } }) } }));
+										  { "text", std::format("Delegated to {} on {}{} as {}{}{}. delegation_status / delegation_result with this id.", t->name,
+											   d ? d->outcome.engine : std::string("?"), d && !d->outcome.model.empty() ? " (" + d->outcome.model + ")" : std::string(), id,
+											   d && d->args.isolate ? ", in a git worktree of its own (its changes come back as a diff the user applies)" : "", isolate_note) } }) } }));
 		return true;
 	}
 	if (method == "delegation_wait" || method == "flow_wait") {
@@ -1018,6 +1038,8 @@ std::vector<std::string> FlowCenter::direct(const DirectSend& send, std::vector<
 			if (const auto it = direct_sessions_.find(slot); it != direct_sessions_.end() && app_.sessions().session_view(it->second) && !app_.sessions().session_busy(it->second))
 				a.resume = it->second;
 		}
+		// [agents] worktree = always: a git worktree of its own (B3e; a session that goes on keeps its folder)
+		a.isolate = a.resume.empty() && want_worktree(cwd, false, {});
 		std::string error;
 		const std::string id = orch_->delegate(std::move(a), error);
 		if (id.empty()) {
@@ -1025,6 +1047,7 @@ std::vector<std::string> FlowCenter::direct(const DirectSend& send, std::vector<
 			continue;
 		}
 		direct_runs_[id] = { send.session, t->id, item.task };
+		if (const flow::Delegation* d = orch_->delegation(id); d && d->args.isolate) watch_worktree(id);
 		if (const flow::Delegation* d = orch_->delegation(id); d && !d->callee.empty()) direct_sessions_[slot] = d->callee;
 		// the session's model hears of it before its next message (replaced by the result once it ends)
 		if (chat) chat->session().set_note(id, session::direct_note(t->id, item.task, "running", {}, {}));
@@ -1935,6 +1958,28 @@ void FlowCenter::open_choice(const flow::Choice& choice, std::function<void(int)
 // ---------------------------------------------------------------------------
 
 void FlowCenter::test(const std::string& what) {
+	// "wt:apply:<id>", "wt:discard:<id>" (a run in a worktree's card actions, the dialog answered yes), "wt:dump"
+	if (what.starts_with("wt:apply:") || what.starts_with("wt:discard:")) {
+		const bool apply = what.starts_with("wt:apply:");
+		worktree_action(what.substr(apply ? 9 : 11), apply ? "apply" : "discard", true);
+		return;
+	}
+	if (what.starts_with("wt:diff:")) {
+		worktree_action(what.substr(8), "diff", true);
+		return;
+	}
+	if (what == "wt:sheet") return open_worktrees();
+	if (what == "wt:sheet:close") {
+		if (wt_modal_) wt_modal_->close();
+		return;
+	}
+	if (what == "wt:dump") {
+		load_worktrees();
+		for (const flow::wtruns::Run& r : wt_reg_.runs)
+			std::fprintf(stderr, "[test] worktree: %s id=%s state=%s top=%s files=%zu ref=%s\n", r.name.c_str(), r.id.c_str(),
+				std::string(flow::wtruns::state_name(r.state)).c_str(), r.top.c_str(), r.files.size(), r.ref.c_str());
+		return;
+	}
 	if (what == "demo" || what == "demo-bubble") {
 		// a 5-node flow with a review loop and a fan-out (plan -> two branches -> implement <-> review), drawn as it is after a while
 		const std::string session = session_for_flow().empty() ? std::string("demo-session") : session_for_flow();

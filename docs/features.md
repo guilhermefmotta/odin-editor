@@ -686,6 +686,36 @@ has the others:
 - **Interrupt & Send** (the ▾ only): asks first, adds "Interrupted by you…" to the chat (what the turn did
   stays), then sends.
 
+### Run in a worktree
+
+In a git folder a parallel run can work in a **git worktree of its own**, so no other bot, and not you,
+sees its edits while it works. It starts from your checkout as it is, uncommitted changes included. The
+▾ beside Send has **Run in a Worktree**. Bots ask for one with the MCP `delegate` tool's `isolate: true`.
+`[agents] worktree` (Settings › AI › Parallel work) decides the rest:
+- **ask** (the default): a fork whose message names a file the chat is editing asks first;
+- **always**: every fork and direct @bot run of a git folder gets a worktree;
+- **never**: no worktree.
+This works on every engine: the worktree is just the folder the bot's session starts in.
+
+- **Where it lives.** The worktree is under `<config>/worktrees/`. It joins the chat's places, the same
+  as the MCP `add_place`, and the run's card says where it is.
+- **When the run ends.** Its changes stay in the worktree, and its card offers:
+  - **Apply changes**: Odin runs `git apply --check`, then `git apply`, on your folder. This is all or
+    nothing: if you changed the same lines meanwhile, git refuses, nothing in your folder changes and the
+    worktree is kept. Applied changes are recorded in the workspace's changes (the review).
+  - **Show diff**: opens the run's patch in a tab.
+  - **Discard**: Odin commits what the worktree holds in the worktree's own detached HEAD, keeps it as
+    `refs/odin/worktrees/<name>` (`git diff <base> <ref>`, `git checkout <ref> -- .`), then runs
+    `git worktree remove` **without** `--force`.
+- **Safety.** Odin never resets or forces anything. A worktree git will not remove cleanly is kept. A run
+  that changed nothing has its worktree removed at once.
+- **Bots: Worktrees…** (the palette) lists every run whose worktree is still there, across restarts
+  (`<config>/worktrees/runs.json`), with Apply, Diff, Discard and Open Folder. Runs from your workspace
+  come first; several workspaces can share a folder, and each run has its own worktree. Activity shows a
+  chat whose run waits for Apply or Discard as needing you.
+- **Folders that are not repositories** (`~/dev` full of services, for example) never get a worktree.
+  Their runs work in the folder, and the file claims keep the bots apart. Workspaces never depend on git.
+
 ## Routines in the background
 
 Routines (`Routines...` in the command palette) are bots that run by themselves: on a

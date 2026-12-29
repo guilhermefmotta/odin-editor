@@ -182,6 +182,7 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "ping_pong") agents_ping_pong = std::clamp(std::atoi(value.c_str()), 2, 1000);
 			else if (key == "overlap" && (value == "auto" || value == "warn" || value == "ask" || value == "hold" || value == "serialize" || value == "off"))
 				agents_overlap = value == "serialize" ? std::string("hold") : value;
+			else if (key == "worktree" && (value == "ask" || value == "always" || value == "never")) agents_worktree = value;
 			else if (key == "max_per_folder") agents_max_per_folder = std::clamp(std::atoi(value.c_str()), 0, 64);
 		} else if (section == "routines") {
 			if (key == "background") routines_background = as_bool(value);

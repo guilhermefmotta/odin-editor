@@ -77,12 +77,14 @@ std::string FlowCenter::fork(const ForkSend& send, std::string& error) {
 	a.caller_name = "The user";
 	a.direct = true;
 	a.fork = true;
+	a.isolate = send.isolate && can_isolate(cwd);
 	a.mode = chat->session().permission_mode();
 	a.vocab = fork_vocab(app_.team(), a.user_vocab);
 	a.rules = flow::project_rules(fs::path(cwd), a.engine, a.rules_source);
 	const std::string id = orch_->delegate(std::move(a), error);
 	if (id.empty()) return {};
 	fork_runs_[id] = { send.session, send.task };
+	if (orch_->delegation(id) && orch_->delegation(id)->args.isolate) watch_worktree(id);
 	// the chat's model hears of it before its next message (replaced by how it ended)
 	chat->session().set_note(id, session::fork_note(send.task, "running", {}, {}));
 	std::weak_ptr<bool> alive = alive_;

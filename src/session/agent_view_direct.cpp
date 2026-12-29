@@ -47,6 +47,8 @@ void AgentView::wire_direct() {
 		chat_->on_open_bot = [this](const std::string& bot) { open_bot(bot); };
 		chat_->on_send_review = [this](const std::string& id) {
 			if (id.starts_with("merge:")) merge_fork(id.substr(6)); // a fork's "Merge into this chat" (agent_view_busy.cpp)
+			else if (id.starts_with("wt-apply:")) app_.flows().worktree_action(id.substr(9), "apply"); // a run in a worktree (flow/flow_worktree.cpp)
+			else if (id.starts_with("wt-discard:")) app_.flows().worktree_action(id.substr(11), "discard");
 			else app_.flows().send_to_review(id);
 		};
 	}

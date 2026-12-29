@@ -929,13 +929,15 @@ set_tests_properties(unit_account PROPERTIES TIMEOUT 120)
 # Multi-engine orchestration (src/flow, docs/flows.md): flow YAML and validation, the graph and its
 # layout, the handoff package, the done signals, budgets and loops; delegations and flows with fake
 # engines (tests/fakes/fake_flow_agent.py: Claude stream-json and ACP) and fan-outs in git worktrees;
-# skills across engines (each engine's Setup over a temporary home, the roster, the handoffs)
+# skills across engines (each engine's Setup over a temporary home, the roster, the handoffs); runs in a worktree
+# of their own (B3e: isolated delegations, the safe retire, the registry)
 add_executable(editor_flow_tests
 	unit_flows.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/flow_yaml.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/flow_model.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/orchestrator.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/worktrees.cpp
+	${PROJECT_SOURCE_DIR}/src/flow/worktree_runs.cpp
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp

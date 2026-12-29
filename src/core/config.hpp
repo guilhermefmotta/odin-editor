@@ -136,6 +136,9 @@ struct Config {
 	// [agents] max_per_folder: bots at work at once in one folder (its repository), the user's sessions
 	// counted; a delegation / flow step / queued task over it waits with its reason shown. 0: no limit
 	int agents_max_per_folder = 3;
+	// [agents] worktree: a fork / direct @bot run of a git folder in a git worktree of its own ("Run in a
+	// worktree", flow/flow_worktree.cpp): "ask" (only when it names a file the chat is editing), "always", "never"
+	std::string agents_worktree = "ask";
 	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;

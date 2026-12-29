@@ -280,7 +280,7 @@ public:
 	// ---- a message typed while it works (agent_view_busy.cpp, session/fork, docs/plans/multitasking.md B4) ----
 	// a parallel run of this chat for `text` (a fork: its card here, a note to the next turn when it ends);
 	// false: it could not start (said in the chat)
-	bool fork(const std::string& text, const std::vector<ImageAttachment>& images = {}, const std::vector<FileAttachment>& files = {});
+	bool fork(const std::string& text, const std::vector<ImageAttachment>& images = {}, const std::vector<FileAttachment>& files = {}, bool isolate = false);
 	// `text` written into the turn at work (Claude Code); false: no turn, or an engine that can't
 	bool steer_message(const std::string& text);
 	// the ▾ beside Send: Run in parallel / Steer / Queue / Interrupt & Send (the composer's message)
@@ -289,6 +289,8 @@ public:
 	void open_queue();
 	// "Merge into this chat" of a fork's report (its delegation id): its answer quoted into the composer
 	void merge_fork(const std::string& id);
+	// the composer's message as a fork in a git worktree of its own (the Send menu's Run in a Worktree, B3e)
+	void fork_composer_in_worktree();
 
 private:
 	void build();

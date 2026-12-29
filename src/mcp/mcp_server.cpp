@@ -243,13 +243,15 @@ Json Server::tools() {
 			"bot's bubble, in the Background panel and the flow graph; its permissions go through the user's approval rules and "
 			"inbox. Returns its final report (with the files it changed, its cost and its STATUS line). For a bot on your own "
 			"engine prefer your native Agent tool; use delegate for another engine or model. wait=false returns an id at once "
-			"(then delegation_status / delegation_result).",
+			"(then delegation_status / delegation_result). isolate=true (a git folder): it works in a git worktree of its own, "
+			"its changes come back as a diff the user applies or discards.",
 			schema({ { "teammate", prop("string", "The bot's id (\"revi\", one of the user's bots)") }, { "task", prop("string", "What to do, self-contained") },
 					   { "context", prop("string", "What it needs to know: decisions so far, constraints (a summary, not the transcript)") },
 					   { "files", std::move(files) }, { "wait", prop("boolean", "Wait for the report (default true)") },
 					   { "timeout_s", prop("integer", "Seconds to wait at most (default 3600); it keeps running after") },
 					   { "engine", prop("string", "Override the bot's engine (\"codex\")") }, { "model", prop("string", "Override its model (\"astra\")") },
 					   { "worktree", prop("string", "A worktree / folder to work in instead of yours") },
+					   { "isolate", prop("boolean", "Run it in a git worktree Odin makes for it from your checkout (a git folder only): no other bot sees its edits; its changes come back as a diff the user applies (default false)") },
 					   { "stage", prop("string", "The stage of the user's workflow this is for (\"review\"): its engine / model, when the user set one, apply") },
 					   { "report", Json::object({ { "type", "string" }, { "enum", Json::array({ "auto", "full", "light" }) },
 									   { "description", "The report it is asked for: \"full\" (Summary / Files changed / Risks / Open questions + STATUS), "

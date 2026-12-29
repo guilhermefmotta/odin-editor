@@ -281,10 +281,12 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 	sig.busy = busy;
 	sig.prompts = t.prompts.size();
 	sig.question = !t.prompts.empty() && t.prompts.front().question;
+	bool worktree_wait = false; // a run in a worktree of its own (M8, flow/flow_worktree.cpp) waits for Apply / Discard
 	for (const auto& [source, per] : asks_) {
 		if (const auto it = per.find(key); it != per.end() && it->second > 0) {
 			sig.asks += it->second;
 			if (source == "deferred") sig.deferred = true;
+			if (source == "worktree") worktree_wait = true;
 		}
 	}
 	const Sessions::AgentStatus* status = sessions.session_status(key);
@@ -327,6 +329,7 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 		else if (item.need == Need::Limit) item.snippet = v.paused_label();
 		else if (item.need == Need::Status && status) item.snippet = "waits: " + one_line(status->text, 100);
 		else if (item.need == Need::Deferred) item.snippet = "asks to show you something (waits in its workspace)";
+		else if (worktree_wait) item.snippet = "a run's changes wait in its worktree (Apply changes or Discard on its card)";
 		else item.snippet = "asks you (a tool's question / approval)";
 		break;
 	case State::Error: item.snippet = t.error.empty() ? std::string("the last turn failed") : t.error; break;
@@ -540,6 +543,10 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 		if (item.kind == Kind::QueuedTask) {
 			if (id.starts_with("queued:amsg:")) app_.agentmsg().open_queue(item.bot_id);
 			else if (!item.caller.empty()) sessions.open_session(item.caller);
+			return true;
+		}
+		if (const auto w = asks_.find("worktree"); item.need == Need::McpAsk && item.prompts.empty() && w != asks_.end() && w->second.count(item.session)) {
+			sessions.open_session(item.session); // its run's card (Apply changes / Discard) is in its chat
 			return true;
 		}
 		if (item.need == Need::McpAsk && item.prompts.empty()) {

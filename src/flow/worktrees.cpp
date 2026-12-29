@@ -176,4 +176,63 @@ bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 	return true;
 }
 
+bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir, const std::string& base, const std::string& keep_ref, std::string& kept_ref,
+	std::string& error) {
+	kept_ref.clear();
+	std::error_code canon;
+	// the same folder however it is spelled (/tmp is /private/tmp on macOS: git answers with the real path)
+	const fs::path real_path = fs::weakly_canonical(path, canon), real_root = fs::weakly_canonical(root_dir, canon);
+	if (!under(path, root_dir) && !under(real_path, real_root)) {
+		error = "not a worktree Odin made: " + files::generic(path);
+		return false;
+	}
+	std::error_code ec;
+	const ProcessResult top = git(cwd, { "rev-parse", "--show-toplevel" });
+	const fs::path repo = top.exit_code == 0 ? fs::path(trimmed(top.out)) : cwd;
+	if (!fs::exists(path, ec)) {
+		git(repo, { "worktree", "prune" });
+		return true;
+	}
+	// everything it holds, committed in its own detached HEAD (nothing of the user's index or branches)
+	if (git(path, { "add", "-A" }).exit_code != 0) {
+		error = "could not read the worktree's changes: kept at " + files::generic(path);
+		return false;
+	}
+	if (git(path, { "diff", "--cached", "--quiet" }).exit_code != 0) {
+		const ProcessResult commit = git(path, { "-c", "user.name=Odin", "-c", "user.email=odin@localhost", "-c", "commit.gpgsign=false", "commit",
+			"--no-verify", "-q", "-m", "odin: a bot's worktree, kept when it was removed" });
+		if (commit.exit_code != 0) {
+			error = "could not keep the worktree's changes (" + why(commit) + "): kept at " + files::generic(path);
+			return false;
+		}
+	}
+	// its HEAD kept under the ref when it moved from where the worktree started (the bot's work, committed)
+	const std::string head = trimmed(git(path, { "rev-parse", "HEAD" }).out);
+	const std::string start = base.empty() ? std::string() : trimmed(git(path, { "rev-parse", "--verify", "-q", base + "^{commit}" }).out);
+	if (!head.empty() && head != start && !keep_ref.empty()) {
+		if (git(repo, { "update-ref", keep_ref, head }).exit_code != 0) {
+			error = "could not keep the worktree's changes under " + keep_ref + ": kept at " + files::generic(path);
+			return false;
+		}
+		kept_ref = keep_ref;
+	}
+	// no --force: git refuses a worktree that is still dirty (it is kept then)
+	const ProcessResult rm = git(repo, { "worktree", "remove", files::generic(path) });
+	if (rm.exit_code != 0) {
+		error = why(rm) + " (kept at " + files::generic(path) + ")";
+		return false;
+	}
+	git(repo, { "worktree", "prune" });
+	return true;
+}
+
+bool in_git_repo(const fs::path& folder) {
+	std::error_code ec;
+	for (fs::path p = folder; !p.empty(); p = p.parent_path()) {
+		if (fs::exists(p / ".git", ec)) return true;
+		if (p == p.parent_path()) break;
+	}
+	return false;
+}
+
 } // namespace ed::flow

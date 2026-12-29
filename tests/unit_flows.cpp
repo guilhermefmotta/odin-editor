@@ -12,6 +12,7 @@
 #include "flow/flow_model.hpp"
 #include "flow/flow_yaml.hpp"
 #include "flow/orchestrator.hpp"
+#include "flow/worktree_runs.hpp"
 #include "flow/worktrees.hpp"
 #include "mcp/mcp_server.hpp"
 #include "team/claude_config.hpp"
@@ -1684,6 +1685,170 @@ void test_skills_across_engines(const fs::path& dir) {
 	CHECK(package.find("Skills available to you on Antigravity") != std::string::npos && package.find("Skills available") < package.find("STATUS"));
 }
 
+// the registry of the runs in a worktree (flow/worktree_runs): kept across restarts, the open ones listed
+void test_worktree_registry() {
+	using namespace flow::wtruns;
+	Registry reg;
+	Run a;
+	a.name = worktree_name("d1", 100);
+	CHECK(a.name == "bot-d1-100");
+	a.top = "/cfg/worktrees/" + a.name;
+	a.path = a.top + "/api";
+	a.base = "abc";
+	a.cwd = "/dev/repo/api";
+	a.caller = "chat-1";
+	a.workspace = "w1";
+	a.bot = "Maestro";
+	a.task = "fix it";
+	a.state = State::Ready;
+	a.files = { "api/a.txt" };
+	a.created = 100;
+	upsert(reg, a);
+	Run b = a;
+	b.name = "bot-d2-200";
+	b.top = "/cfg/worktrees/bot-d2-200";
+	b.workspace = "w2";
+	b.state = State::Running;
+	b.created = 200;
+	upsert(reg, b);
+	Run c = a;
+	c.name = "bot-d3-300";
+	c.state = State::Applied;
+	c.created = 300;
+	upsert(reg, c);
+	CHECK(reg.runs.size() == 3);
+	b.task = "again";
+	upsert(reg, b); // replaced, not added
+	CHECK(reg.runs.size() == 3 && reg.find("bot-d2-200")->task == "again");
+	// open: ready / running / kept; the workspace's first
+	auto open = open_runs(reg, "w1");
+	CHECK(open.size() == 2 && open[0]->name == "bot-d1-100" && open[1]->name == "bot-d2-200");
+	open = open_runs(reg);
+	CHECK(open.size() == 2 && open[0]->name == "bot-d2-200"); // the newest first
+	// round trip; a run that was running when Odin stopped waits for the user (kept)
+	const auto back = parse(to_json(reg).dump());
+	CHECK(back && back->runs.size() == 3);
+	CHECK(back && back->find("bot-d1-100") && *back->find("bot-d1-100") == a);
+	CHECK(back && back->find("bot-d2-200")->state == State::Kept);
+	CHECK(!parse("nope") && parse("{\"runs\":[{\"name\":\"\"}]}")->runs.empty());
+	// applied / discarded runs leave the list after a week
+	CHECK(prune(reg, 300 + 8LL * 24 * 3600 * 1000) == 1 && !reg.find("bot-d3-300"));
+	CHECK(keep_ref("bot-d1-100") == "refs/odin/worktrees/bot-d1-100");
+	CHECK(worktree_name("d 4/x", 5) == "bot-d-4-x-5");
+	// the card's line names the worktree and its actions
+	const std::string line = ready_line(a, 1);
+	CHECK(line.find("1 file)") != std::string::npos && line.find(a.top) != std::string::npos);
+	CHECK(line.find("odin-review:wt-apply:bot-d1-100") != std::string::npos && line.find("odin-review:wt-discard:bot-d1-100") != std::string::npos);
+	// a patch's files
+	const auto files = patch_files("diff --git a/x.txt b/x.txt\nindex 1..2\n--- a/x.txt\n+++ b/x.txt\n@@\n-diff --git a/no b/no\ndiff --git a/d/new.txt b/d/new.txt\nnew file\n");
+	CHECK(files.size() == 2 && files[0] == "x.txt" && files[1] == "d/new.txt");
+	// the choice: never without git; chosen / always isolate; ask only when the message names a file being edited
+	CHECK(isolate_choice("always", false, true, true) == Isolate::No);
+	CHECK(isolate_choice("never", true, true, false) == Isolate::Yes);
+	CHECK(isolate_choice("always", true, false, false) == Isolate::Yes);
+	CHECK(isolate_choice("never", true, false, true) == Isolate::No);
+	CHECK(isolate_choice("ask", true, false, true) == Isolate::Ask);
+	CHECK(isolate_choice("ask", true, false, false) == Isolate::No);
+}
+
+// "Run in a worktree" (docs/plans/multitasking.md B3e): a delegation made isolated runs in a worktree of its
+// own, its changes come back as a patch (nothing applied); a real repository: retiring a worktree keeps its
+// changes under a ref and never forces; a dirty worktree it cannot clean is kept
+void test_isolated_runs(const fs::path& dir) {
+	{
+		ScriptHost host;
+		host.script = [](const LaunchRequest&) { return said("done\nSTATUS: READY"); };
+		Orchestrator o(host, dir / "iso-graphs");
+		DelegateArgs a;
+		a.caller = "chat";
+		a.teammate = "maestro";
+		a.task = "change f.txt";
+		a.cwd = "/repo";
+		a.fork = a.direct = true;
+		a.isolate = true;
+		std::string error;
+		const std::string id = o.delegate(a, error);
+		CHECK(!id.empty());
+		CHECK(host.launched.size() == 1 && host.launched[0].request.cwd.starts_with("/wt/bot-" + id));
+		CHECK(host.launched[0].request.prompt.find("a git worktree Odin made for you") != std::string::npos);
+		const Delegation* d = o.delegation(id);
+		CHECK(d && d->done && d->outcome.worktree.starts_with("/wt/") && d->outcome.base == "base");
+		CHECK(d && d->outcome.patch.starts_with("diff of /wt/")); // read at its end, not applied
+		CHECK(d && d->outcome.files.size() == 1);
+		CHECK(d && outcome_text(d->outcome).find("NOT in your folder yet") != std::string::npos);
+		CHECK(host.removed.empty()); // its worktree stays until the user applies or discards it
+		// not isolated: the folder itself, the claims line in its prompt
+		DelegateArgs b = a;
+		b.isolate = false;
+		const std::string id2 = o.delegate(b, error);
+		CHECK(host.launched.size() == 2 && host.launched[1].request.cwd == "/repo");
+		CHECK(o.delegation(id2) && o.delegation(id2)->outcome.worktree.empty());
+	}
+	// no repository: it runs in the folder, said in its note
+	{
+		struct NoGit : ScriptHost {
+			void make_worktree(const std::string& cwd, const std::string&, std::function<void(std::string, std::string, std::string)> done) override {
+				done({}, {}, "not a git repository: " + cwd);
+			}
+		} host;
+		host.script = [](const LaunchRequest&) { return said("done\nSTATUS: READY"); };
+		Orchestrator o(host, dir / "iso-graphs2");
+		DelegateArgs a;
+		a.caller = "chat";
+		a.teammate = "maestro";
+		a.task = "x";
+		a.cwd = "/dev/plain";
+		a.isolate = true;
+		std::string error;
+		const std::string id = o.delegate(a, error);
+		CHECK(host.launched.size() == 1 && host.launched[0].request.cwd == "/dev/plain");
+		CHECK(o.delegation(id) && o.delegation(id)->outcome.note.find("no worktree") != std::string::npos);
+	}
+	// a real repository
+	const fs::path repo = dir / "iso-repo", root = dir / "iso-worktrees";
+	std::error_code ec;
+	fs::create_directories(repo, ec);
+	git(repo, { "init", "-q" });
+	files::write(repo / "a.txt", "one\ntwo\n");
+	git(repo, { "add", "." });
+	git(repo, { "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init" });
+	files::write(repo / "a.txt", "one\ntwo\nmine\n"); // the user's uncommitted work: in the worktree's start, untouched here
+	CHECK(flow::in_git_repo(repo) && !flow::in_git_repo(fs::temp_directory_path() / "odin-no-such-folder-xyz"));
+	const WorktreeResult w = flow::make_worktree(repo, root, "bot-d1");
+	CHECK(w.error.empty() && !w.base.empty());
+	std::string text;
+	CHECK(files::read(fs::path(w.path) / "a.txt", text) && text == "one\ntwo\nmine\n");
+	files::write(fs::path(w.path) / "a.txt", "one\nTWO\nmine\n");
+	files::write(fs::path(w.path) / "new.txt", "new\n");
+	std::string patch, err;
+	std::vector<std::string> changed;
+	CHECK(flow::diff_worktree(w.path, w.base, patch, changed, err) && changed.size() == 2);
+	// retired: its changes kept under the ref, the worktree gone, the user's folder untouched
+	std::string kept;
+	CHECK(flow::retire_worktree(repo, w.top, root, w.base, "refs/odin/worktrees/bot-d1", kept, err));
+	CHECK(kept == "refs/odin/worktrees/bot-d1");
+	CHECK(!fs::exists(w.top, ec));
+	CHECK(files::read(repo / "a.txt", text) && text == "one\ntwo\nmine\n");
+	const std::string shown = Process::run({ "git", "-C", repo.string(), "show", "refs/odin/worktrees/bot-d1:new.txt" }, repo).out;
+	CHECK(shown == "new\n");
+	const std::string diff = Process::run({ "git", "-C", repo.string(), "diff", w.base, "refs/odin/worktrees/bot-d1", "--", "a.txt" }, repo).out;
+	CHECK(diff.find("+TWO") != std::string::npos);
+	// a worktree that changed nothing: removed, no ref
+	const WorktreeResult w2 = flow::make_worktree(repo, root, "bot-d2");
+	CHECK(flow::retire_worktree(repo, w2.top, root, w2.base, "refs/odin/worktrees/bot-d2", kept, err) && kept.empty() && !fs::exists(w2.top, ec));
+	// never outside its folder
+	CHECK(!flow::retire_worktree(repo, repo, root, {}, "refs/odin/worktrees/x", kept, err));
+	CHECK(fs::exists(repo / "a.txt", ec));
+	// a patch that no longer applies (the user changed the same line): refused, nothing changed
+	const WorktreeResult w3 = flow::make_worktree(repo, root, "bot-d3");
+	files::write(fs::path(w3.path) / "a.txt", "one\nBOT\nmine\n");
+	CHECK(flow::diff_worktree(w3.path, w3.base, patch, changed, err));
+	files::write(repo / "a.txt", "one\nUSER\nmine\n");
+	CHECK(!flow::apply_patch(repo, patch, err));
+	CHECK(files::read(repo / "a.txt", text) && text == "one\nUSER\nmine\n");
+	CHECK(flow::retire_worktree(repo, w3.top, root, w3.base, "refs/odin/worktrees/bot-d3", kept, err) && !kept.empty());
+}
+
 int main() {
 	const fs::path dir = fs::temp_directory_path() / "odin_flow_tests";
 	std::error_code error;
@@ -1703,6 +1868,8 @@ int main() {
 	test_keepalive();
 	test_processes(dir);
 	test_skills_across_engines(dir);
+	test_isolated_runs(dir);
+	test_worktree_registry();
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

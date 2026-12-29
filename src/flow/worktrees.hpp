@@ -32,5 +32,16 @@ bool apply_patch(const fs::path& cwd, const std::string& patch, std::string& err
 // Returns how many folders are still left.
 size_t retry_leftover_worktrees();
 bool remove_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir);
+// A bot's worktree retired without losing anything (docs/plans/multitasking.md B3e): what it holds that
+// differs from its start (committed by the bot or not, new files too) is committed in the worktree itself
+// (its own detached HEAD, never a branch of the user's) and kept under the ref `keep_ref`
+// ("refs/odin/worktrees/<name>": `git diff <base> <ref>` shows it, `git checkout <ref> -- .` brings it
+// back; nothing kept when it holds nothing past `base`, where it started); then `git worktree remove` WITHOUT --force (git refuses a worktree that is still dirty: it is
+// kept then, and false with `error`). `kept_ref` gets the ref when one was written ("" nothing to keep).
+// Only worktrees under root_dir; never reset, never forced.
+bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir, const std::string& base, const std::string& keep_ref, std::string& kept_ref,
+	std::string& error);
+// a folder is in a git repository (a worktree for a bot's run can be made from it)
+bool in_git_repo(const fs::path& folder);
 
 } // namespace ed::flow

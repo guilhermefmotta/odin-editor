@@ -385,10 +385,58 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	req.timeout_s = args.timeout_s;
 	req.vocab = args.vocab;
 	req.resume = args.resume;
+	const bool isolate = args.isolate;
 	d.args = std::move(args);
+	d.preparing = isolate;
 	delegations_[id] = std::move(d);
 	changed(gs);
 	host_.delegation_event(id, "started", {});
+	std::weak_ptr<bool> alive = alive_;
+	if (isolate) {
+		// "Run in a worktree": its own git worktree of the caller's checkout first, then it starts there;
+		// a folder that is no repository runs as usual (the file claims keep the bots apart)
+		const std::string from = req.cwd;
+		host_.delegation_event(id, "progress", "making a worktree\xE2\x80\xA6");
+		host_.make_run_worktree(from, "bot-" + id + "-" + std::to_string(host_.now()), [this, alive, id, h, req](std::string path, std::string base, std::string error) mutable {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			auto it = delegations_.find(id);
+			if (it == delegations_.end()) return;
+			Delegation& dl = it->second;
+			dl.preparing = false;
+			if (!path.empty()) {
+				dl.outcome.worktree = path;
+				dl.outcome.base = base;
+				h.cwd = path;
+				h.worktree = h.isolated = true;
+				req.cwd = path;
+				req.prompt = handoff_prompt(h);
+				if (Node* n = graph_for(dl.session).node(dl.node_id)) n->worktree = path;
+				host_.delegation_event(id, "worktree", path);
+			} else {
+				dl.outcome.note = "no worktree (" + error + "): it ran in the folder itself";
+				dl.args.isolate = false;
+			}
+			if (dl.cancelled) {
+				LaunchResult r;
+				r.stopped = true;
+				r.error = "stopped before it started";
+				finish_delegation(id, r);
+				return;
+			}
+			launch_delegation(id, std::move(req));
+		});
+	} else {
+		launch_delegation(id, std::move(req));
+	}
+	// the callee's key (pump ran it at once when there was room)
+	if (auto it = delegations_.find(id); it != delegations_.end()) {
+		if (auto s = node_session_.find(gs + "\n" + node_id); s != node_session_.end()) it->second.callee = s->second;
+	}
+	return id;
+}
+
+void Orchestrator::launch_delegation(const std::string& id, LaunchRequest req) {
 	std::weak_ptr<bool> alive = alive_;
 	submit(
 		std::move(req),
@@ -404,16 +452,30 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 			const auto a = alive.lock();
 			if (a && *a) finish_delegation(id, r);
 		});
-	// the callee's key (pump ran it at once when there was room)
-	if (auto it = delegations_.find(id); it != delegations_.end()) {
-		if (auto s = node_session_.find(gs + "\n" + node_id); s != node_session_.end()) it->second.callee = s->second;
-	}
-	return id;
 }
 
 void Orchestrator::finish_delegation(const std::string& id, const LaunchResult& r) {
 	auto it = delegations_.find(id);
 	if (it == delegations_.end() || it->second.done) return;
+	// in a worktree of its own: its changes read first (whatever the end: stopped or failed work is kept too)
+	if (!it->second.outcome.worktree.empty() && !it->second.diffed) {
+		it->second.diffed = true;
+		const std::string path = it->second.outcome.worktree, base = it->second.outcome.base;
+		std::weak_ptr<bool> alive = alive_;
+		host_.diff_worktree(path, base, [this, alive, id, r](std::string patch, std::vector<std::string> list, std::string error) {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			auto again = delegations_.find(id);
+			if (again == delegations_.end() || again->second.done) return;
+			LaunchResult res = r;
+			again->second.outcome.patch = patch;
+			if (!error.empty()) res.error += (res.error.empty() ? "" : "; ") + std::string("its worktree's changes could not be read: ") + error;
+			// the files it changed, as the worktree has them (relative to its top)
+			if (!list.empty()) res.files = list;
+			finish_delegation(id, res);
+		});
+		return;
+	}
 	Delegation& d = it->second;
 	if (d.callee.empty()) {
 		if (auto s = node_session_.find(d.session + "\n" + d.node_id); s != node_session_.end()) d.callee = s->second;
@@ -427,7 +489,7 @@ void Orchestrator::finish_delegation(const std::string& id, const LaunchResult& 
 	o.cost_usd = r.cost_usd;
 	o.tokens = r.tokens;
 	o.seconds = host_.now() - d.started;
-	o.note = r.error;
+	if (!r.error.empty() || o.note.empty()) o.note = r.error.empty() ? o.note : (o.note.empty() ? r.error : o.note + "; " + r.error);
 	note_ran(o, r.engine_ran, r.model_ran);
 	if (Node* n = graph_for(d.session).node(d.node_id)) {
 		n->state = o.state;
@@ -437,7 +499,7 @@ void Orchestrator::finish_delegation(const std::string& id, const LaunchResult& 
 		n->files = r.files;
 		n->cost_usd = r.cost_usd;
 		n->tokens = r.tokens;
-		n->note = r.error;
+		n->note = o.note;
 	}
 	changed(d.session);
 	host_.delegation_event(id, "ended", r.report);
@@ -472,6 +534,10 @@ void Orchestrator::when_done(const std::string& id, std::function<void(const Del
 bool Orchestrator::cancel_delegation(const std::string& id) {
 	auto it = delegations_.find(id);
 	if (it == delegations_.end() || it->second.done) return false;
+	if (it->second.preparing) { // its worktree is being made: stopped once it is (nothing started yet)
+		it->second.cancelled = true;
+		return true;
+	}
 	const std::string node = it->second.node_id;
 	// still queued: it never started
 	for (auto q = queue_.begin(); q != queue_.end(); ++q) {
