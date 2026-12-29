@@ -1968,6 +1968,11 @@ void FlowCenter::test(const std::string& what) {
 		worktree_action(what.substr(8), "diff", true);
 		return;
 	}
+	if (what == "wt:ask:yes" || what == "wt:ask:no") { // the "Run in a Worktree?" dialog answered so from now on
+		wt_ask_answer_ = what == "wt:ask:yes" ? 1 : 0;
+		return;
+	}
+	if (what == "wt:delkept") return delete_kept_copies(true); // the sheet's Delete Kept Copies, confirmed
 	if (what == "wt:sheet") return open_worktrees();
 	if (what == "wt:sheet:close") {
 		if (wt_modal_) wt_modal_->close();
@@ -1976,8 +1981,8 @@ void FlowCenter::test(const std::string& what) {
 	if (what == "wt:dump") {
 		load_worktrees();
 		for (const flow::wtruns::Run& r : wt_reg_.runs)
-			std::fprintf(stderr, "[test] worktree: %s id=%s state=%s top=%s files=%zu ref=%s\n", r.name.c_str(), r.id.c_str(),
-				std::string(flow::wtruns::state_name(r.state)).c_str(), r.top.c_str(), r.files.size(), r.ref.c_str());
+			std::fprintf(stderr, "[test] worktree: %s id=%s state=%s top=%s files=%zu ref=%s session=%s teammate=%s\n", r.name.c_str(), r.id.c_str(),
+				std::string(flow::wtruns::state_name(r.state)).c_str(), r.top.c_str(), r.files.size(), r.ref.c_str(), r.session.c_str(), r.teammate.c_str());
 		return;
 	}
 	if (what == "demo" || what == "demo-bubble") {

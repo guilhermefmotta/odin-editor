@@ -50,8 +50,25 @@ std::vector<const Run*> open_runs(const Registry& reg, std::string_view workspac
 
 size_t prune(Registry& reg, int64_t now, int64_t max_age_ms) {
 	const size_t before = reg.runs.size();
-	std::erase_if(reg.runs, [&](const Run& r) { return (r.state == State::Applied || r.state == State::Discarded) && now - r.created > max_age_ms; });
+	std::erase_if(reg.runs, [&](const Run& r) { return (r.state == State::Applied || (r.state == State::Discarded && r.ref.empty())) && now - r.created > max_age_ms; });
 	return before - reg.runs.size();
+}
+
+std::vector<std::string> refs_to_prune(std::vector<KeptRef> refs, int64_t now_s, int keep_days, int keep_max) {
+	std::stable_sort(refs.begin(), refs.end(), [](const KeptRef& a, const KeptRef& b) { return a.time > b.time; });
+	std::vector<std::string> out;
+	const int64_t oldest = now_s - static_cast<int64_t>(keep_days < 1 ? 1 : keep_days) * 24 * 3600;
+	for (size_t i = 0; i < refs.size(); ++i)
+		if (refs[i].time < oldest || static_cast<int64_t>(i) >= static_cast<int64_t>(keep_max < 1 ? 1 : keep_max)) out.push_back(refs[i].name);
+	return out;
+}
+
+std::vector<const Run*> kept_runs(const Registry& reg) {
+	std::vector<const Run*> out;
+	for (const Run& r : reg.runs)
+		if (r.state == State::Discarded && !r.ref.empty()) out.push_back(&r);
+	std::stable_sort(out.begin(), out.end(), [](const Run* a, const Run* b) { return a->created > b->created; });
+	return out;
 }
 
 std::string keep_ref(std::string_view name) { return "refs/odin/worktrees/" + std::string(name); }
@@ -104,6 +121,8 @@ Json to_json(const Registry& reg) {
 			{ "workspace", r.workspace }, { "bot", r.bot }, { "task", r.task }, { "state", std::string(state_name(r.state)) }, { "files", std::move(files) },
 			{ "created", static_cast<long long>(r.created) } });
 		if (!r.ref.empty()) one.set("ref", Json(r.ref));
+		if (!r.session.empty()) one.set("session", Json(r.session));
+		if (!r.teammate.empty()) one.set("teammate", Json(r.teammate));
 		runs.push(std::move(one));
 	}
 	return Json::object({ { "version", 1 }, { "runs", std::move(runs) } });
@@ -132,6 +151,8 @@ std::optional<Registry> parse(std::string_view text) {
 			if (f.is_string()) r.files.push_back(f.as_string());
 		r.created = static_cast<int64_t>(x["created"].as_number());
 		r.ref = x["ref"].as_string();
+		r.session = x["session"].as_string();
+		r.teammate = x["teammate"].as_string();
 		upsert(reg, std::move(r));
 	}
 	return reg;
