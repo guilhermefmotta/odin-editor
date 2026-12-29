@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <format>
 #include <limits>
+#include <system_error>
 
 namespace ed {
 
@@ -440,9 +441,24 @@ std::string WorkspaceChanges::bot_of(const std::string& session) const {
 	return rec ? rec->agent : std::string();
 }
 
+// a worktree file's merge copy (<config>/worktrees/<run>.merge/, workspace/conflict_resolver): Odin's own,
+// never a change of a workspace
+static bool merge_copy(const fs::path& path) {
+	static const std::string dir = files::generic(files::config_dir() / "worktrees") + "/";
+	static const std::string real = [] {
+		std::error_code ec;
+		const fs::path r = fs::weakly_canonical(files::config_dir() / "worktrees", ec);
+		return ec ? dir : files::generic(r) + "/";
+	}();
+	const std::string p = files::generic(path);
+	for (const std::string* d : { &dir, &real })
+		if (p.starts_with(*d) && p.find(".merge/", d->size()) != std::string::npos) return true;
+	return false;
+}
+
 void WorkspaceChanges::record_now(const std::string& workspace, const fs::path& path, wsledger::Origin origin, const std::string& session,
 	const std::string& tool, const std::string& bot) {
-	if (workspace.empty() || path.empty() || files::is_remote(path)) return;
+	if (workspace.empty() || path.empty() || files::is_remote(path) || merge_copy(path)) return;
 	const std::string p = generic(path);
 	ledger(workspace); // read from disk first
 	wsledger::Ledger& l = ledgers_[workspace];
@@ -469,7 +485,7 @@ void WorkspaceChanges::record_now(const std::string& workspace, const fs::path& 
 
 void WorkspaceChanges::record_content(const std::string& workspace, const fs::path& path, wsledger::Origin origin,
 	const std::optional<std::string>& before, const std::string& session, const std::string& tool, bool correct, const std::string& bot) {
-	if (workspace.empty() || path.empty() || files::is_remote(path)) return;
+	if (workspace.empty() || path.empty() || files::is_remote(path) || merge_copy(path)) return;
 	ledger(workspace);
 	wsledger::Ledger& l = ledgers_[workspace];
 	const std::string p = generic(path);

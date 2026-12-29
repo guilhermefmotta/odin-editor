@@ -139,6 +139,32 @@ void test_attempt() {
 	CHECK(merged_line("Fixo", "Revi", "a.c") == "Merged changes from Fixo and Revi in a.c (auto)");
 }
 
+void test_retries() {
+	const std::string a = "ONE\ntwo\nthree // by A\nfour\nfive\nsix\n", b = "one\ntwo\nthree // by B\nfour\nfive\nSIX\n";
+	const Plan p = decide(kBase, a, b);
+	const std::string first = prompt(p, "/w/a.c", "a.c", { "Fixo", "fix the parser", a }, { "Revi", "review it", b });
+	// nothing failed yet: the first message as it is
+	CHECK(retry_prompt(first, {}, false) == first);
+	// a retry by the same bot: told why its attempt was not accepted, still a resolver's message
+	std::vector<Attempt> failed{ { "Maestro", "conflict markers are left in the file", "x" } };
+	const std::string again = retry_prompt(first, failed, false);
+	CHECK(again.starts_with("[Odin conflict resolver]"));
+	CHECK(again.find("Your previous attempt was not accepted: conflict markers are left in the file") != std::string::npos);
+	// another bot: every earlier attempt and why
+	failed.push_back({ "Maestro", "A's change at base line 1 is gone", "" });
+	const std::string other = retry_prompt(first, failed, true);
+	CHECK(other.find("Another bot's attempts were not accepted") != std::string::npos);
+	CHECK(other.find("- Maestro: A's change at base line 1 is gone") != std::string::npos);
+	CHECK(attempts_line(failed) == "Maestro: conflict markers are left in the file; Maestro again: A's change at base line 1 is gone");
+	CHECK(attempts_line({}).empty());
+	// the best attempt: the one whose conflicting part can be told (markers and no file are worse), the latest of equals
+	std::vector<Attempt> tries{ { "Maestro", "markers", "one\ntwo\n<<<<<<< A\nthree // by A\n=======\nthree // by B\n>>>>>>> B\nfour\nfive\nSIX\n" },
+		{ "Maestro", "A's change gone", "one\ntwo\nthree // by A\nthree // by B\nfour\nfive\nSIX\n" }, { "Revi on Codex", "out of time", "" } };
+	CHECK(best_attempt(p.compare, tries) == 1);
+	CHECK(best_attempt(p.compare, { { "Maestro", "out of time", "" } }) == -1);
+	CHECK(best_attempt(p.compare, { tries[0] }) == 0);
+}
+
 void test_ledger() {
 	wsledger::Ledger l;
 	wsledger::Change c;
@@ -185,6 +211,7 @@ int main() {
 	test_prompt();
 	test_verify();
 	test_attempt();
+	test_retries();
 	test_ledger();
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? 1 : 0;

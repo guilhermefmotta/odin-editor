@@ -10,10 +10,19 @@
 //      background session of [agents] conflict_bot (default maestro; its own engine: Claude Code, Codex,
 //      any ACP agent) told both intents and the conflicting parts; its result is verified (no markers,
 //      both sides' other changes there) and recorded the same way; a failure or [agents] conflict_timeout
-//      puts the file back as it was and leaves the "needs you: conflict" item, Compare Writers prefilled
-//      with the attempt.
+//      is retried before it is the user's: once more by the same bot told why it was not accepted, then by
+//      a different one ([agents] conflict_fallback_bot, else the same bot on another installed engine);
+//      only then the file is put back and the "needs you: conflict" item left, Compare Writers prefilled
+//      with the best attempt (the Activity item says every attempt and why it was not accepted).
+//    Another bot writing the file while a resolver merges it: merged again from the file as it is then
+//    (at most 3 times), not the user's.
 //  - A worktree's Apply that git refused (flow/flow_worktree): each file merged the same way (base: the
-//    worktree's start, A: the worktree's file, B: the folder's), written when every file merges.
+//    worktree's start, A: the worktree's file and the run's task, B: the folder's and whoever changed it);
+//    a file truly in conflict goes to a resolver bot as a live one does (both intents, the diffs, verified,
+//    retried), merged in a copy under <config>/worktrees/<run>.merge, never in the folder; every file of the
+//    run is written together once all merged (re-checked against the folder first), else none, the
+//    worktree and its ref kept.
+//  - After a restart the merges not reviewed yet are read back from the ledgers (their Activity items).
 //  - Shown, never in the way: the Activity item says "Resolving conflict in a.c with Maestro…" while it
 //    works, then "Merged changes from Fixo and Revi in a.c (auto)" (a toast too); the review credits
 //    both writers and offers "See How It Was Merged…" (Compare Writers read only) and "Undo Merge".
@@ -52,7 +61,10 @@ public:
 		std::string state; // "waiting" (a writer still edits it), "resolving" (a bot merges it)
 		std::string text;  // "Resolving conflict in a.c with Maestro…"
 		std::string bot;   // the resolver bot's id ("" none yet)
+		std::string attempts; // the attempts not accepted so far, in one line ("" none)
 	};
+	// the attempts of a conflict Odin gave up on (the user's now), in one line ("" none)
+	std::string history(const std::string& workspace, const std::string& path) const;
 	std::optional<Status> status(const std::string& workspace, const std::string& path) const;
 	// what it merged lately (this window): the Activity's done items until opened or read
 	struct Done {
@@ -68,10 +80,26 @@ public:
 	void on_changed(std::function<void()> listener) { listeners_.push_back(std::move(listener)); }
 
 	// A worktree's patch git refused to apply on `repo`: every file 3-way merged (base: `base` in the
-	// worktree, A: the worktree's file, B: the folder's); all clean: written (recorded in the shown
-	// workspace's ledger), `done(true, note)`; else nothing written, `done(false, why)`
-	void worktree_refused(const std::string& name, const std::string& repo, const std::string& worktree, const std::string& base,
-		const std::vector<std::string>& files, std::function<void(bool applied, const std::string& note)> done);
+	// worktree, A: the worktree's file, B: the folder's), the files truly in conflict by a resolver bot;
+	// every one merged: all written (recorded in `workspace`'s ledger as merges), `done(true, note)`; else
+	// nothing written, `done(false, why)`. `progress`: what it does meanwhile (a resolver at work)
+	struct WorktreeApply {
+		std::string name, repo, worktree, base; // the run, the folder's repository, its worktree, its start commit
+		std::vector<std::string> files;         // relative to `repo`
+		std::string workspace, session, bot;    // the caller's workspace, the run's session and bot
+	};
+	void worktree_refused(const WorktreeApply& run, std::function<void(bool applied, const std::string& note)> done,
+		std::function<void(const std::string&)> progress = {});
+	// the worktree files being merged or Odin could not merge (the Activity's items)
+	struct WorktreeItem {
+		std::string name, workspace, rel, path; // the run, its workspace, the file (relative, the folder's)
+		std::string state;   // "waiting", "resolving", "failed" (the user's)
+		std::string text, bot, session; // what is said, the resolver bot and its session
+		std::string attempt; // failed: the best attempt's copy ("" none)
+		int64_t since = 0;   // epoch seconds
+	};
+	std::vector<WorktreeItem> worktree_items() const;
+	void dismiss_worktree(const std::string& name, const std::string& rel);
 
 	void test(const std::string& what);
 
