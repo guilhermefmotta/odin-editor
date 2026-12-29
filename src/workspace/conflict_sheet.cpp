@@ -83,7 +83,7 @@ struct ConflictSheet::Impl {
 		const Rid find = app.widget("findwidget");
 		const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
 		if (overlay == R_INVALID_ID) return false;
-		modal = std::make_unique<ModalPanel>(overlay, files::generic(app.ui_dir()), "Compare Writers", "git-merge", "conflict.content");
+		modal = std::make_unique<ModalPanel>(overlay, files::generic(app.ui_dir()), "Compare Writers", "diff", "conflict.content");
 		modal->set_size_policy("conflict", 0.80f, 0.80f);
 		static const char kXml[] = R"xml(<VBox Spacing="0">
 	<HBox Spacing="12" Slot.Padding="16,10,16,6">
