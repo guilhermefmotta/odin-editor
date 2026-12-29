@@ -67,6 +67,7 @@
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
 #include "terminal/terminal_panel.hpp"
+#include "workspace/conflict_sheet.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
@@ -578,6 +579,7 @@ int EditorApp::run_automated(int frames) {
 				else hub_->open(t == "skills" ? Hub::Tab::Skills : t == "memory" ? Hub::Tab::Memory : t == "packs" ? Hub::Tab::Packs : t == "kiro" ? Hub::Tab::Kiro : t == "team" ? Hub::Tab::Team : Hub::Tab::Connectors);
 			}
 			else if (command.starts_with("account:")) account_->test(std::string(command.substr(8))); // account:password:<email>:<password>, account:dump
+			else if (command.starts_with("conflict:")) ConflictSheet::of(*this).test(std::string(command.substr(9))); // Compare Writers: open:<path>, dump, take:<n>:<a|b|both>, edit:<n>:<text>, apply, ask:<a|b>
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
 			else if (command.starts_with("claims:")) claims_->test(std::string(command.substr(7))); // the live file claims: dump, claim:<session>:<path>, release:<session>
 			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand

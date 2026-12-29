@@ -1172,6 +1172,26 @@ if(MSVC)
 endif()
 add_test(NAME unit_review COMMAND editor_review_tests)
 
+# Two writers on one file (src/workspace/conflict_model, the Compare Writers modal): parts on the base,
+# take A / B / both / edited, the ledger's per-writer snapshots and resolution, the message to a bot
+add_executable(editor_conflict_tests
+	unit_conflict.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/conflict_model.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/change_ledger.cpp
+	${PROJECT_SOURCE_DIR}/src/workspace/workspace_list.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/git/git_model.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_conflict_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_conflict_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_conflict_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_conflict COMMAND editor_conflict_tests)
+
 # Plan Review (src/plan/plan_model): sections and anchoring, the diff and the user-edit message, the
 # planner's trail, evidence per section, plan files by path, ACP plans, the grill's answer, versions
 add_executable(editor_plan_tests
