@@ -13,11 +13,14 @@
 #include "workspace/review_model.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
+#include "workspace/workspace_list.hpp"
 #include "workspace/workspace_roots.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "editor/document_manager.hpp"
 
+#include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <cstdlib>
 #include <format>
 #include <vector>
@@ -60,7 +63,10 @@ struct ConflictSheet::Impl {
 	EditorApp& app;
 	std::unique_ptr<ModalPanel> modal;
 	Rid body = R_INVALID_ID, list = R_INVALID_ID, head_a = R_INVALID_ID, head_b = R_INVALID_ID, note = R_INVALID_ID;
-	Rid apply = R_INVALID_ID, cancel = R_INVALID_ID, ask_a = R_INVALID_ID, ask_b = R_INVALID_ID;
+	Rid apply = R_INVALID_ID, cancel = R_INVALID_ID, ask_a = R_INVALID_ID, ask_b = R_INVALID_ID, pick = R_INVALID_ID, menu = R_INVALID_ID;
+	std::vector<wsledger::Candidate> candidates; // who may be A (the picker)
+	size_t chosen = 0;
+	std::optional<std::string> base_text;
 	struct PartUi {
 		Rid take_a = R_INVALID_ID, take_b = R_INVALID_ID, both = R_INVALID_ID, edit = R_INVALID_ID, editor = R_INVALID_ID;
 	};
@@ -88,7 +94,10 @@ struct ConflictSheet::Impl {
 		static const char kXml[] = R"xml(<VBox Spacing="0">
 	<HBox Spacing="12" Slot.Padding="16,10,16,6">
 		<Label Class="caption" Slot.Fill="1">Base</Label>
-		<Label Name="conflict.head.a" Class="caption" Slot.Fill="1">A</Label>
+		<HBox Spacing="6" Slot.Fill="1">
+			<Label Name="conflict.head.a" Class="caption" Slot.VAlign="Center">A</Label>
+			<Button Name="conflict.pick" Style="Flat" Tooltip="Pick whose write A is: every bot that wrote this file, in this workspace and the others sharing the folder">Change…</Button>
+		</HBox>
 		<Label Name="conflict.head.b" Class="caption" Slot.Fill="1">B</Label>
 	</HBox>
 	<Separator/>
@@ -114,7 +123,8 @@ struct ConflictSheet::Impl {
 		cancel = find_widget(body, "conflict.cancel");
 		ask_a = find_widget(body, "conflict.ask.a");
 		ask_b = find_widget(body, "conflict.ask.b");
-		for (Rid b : { apply, cancel, ask_a, ask_b })
+		pick = find_widget(body, "conflict.pick");
+		for (Rid b : { apply, cancel, ask_a, ask_b, pick })
 			if (b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &Impl::on_button, this);
 		return true;
 	}
@@ -126,6 +136,7 @@ struct ConflictSheet::Impl {
 			else if (button == self->cancel) self->modal->close();
 			else if (button == self->ask_a) self->ask(true);
 			else if (button == self->ask_b) self->ask(false);
+			else if (button == self->pick) self->pick_menu();
 			else {
 				for (size_t i = 0; i < self->ui.size(); ++i) {
 					const PartUi& p = self->ui[i];
@@ -233,42 +244,113 @@ struct ConflictSheet::Impl {
 				doc.parts.size() == 1 ? "" : "s", left)).c_str());
 	}
 
-	bool open(const std::string& file) {
+	std::string label_of(const wsledger::Candidate& c) const {
+		std::string name = bot_name(c.writer);
+		if (!c.workspace.empty()) {
+			const wslist::Entry* e = app.workspaces().ready() ? app.workspaces().list().find(c.workspace) : nullptr;
+			name += std::format(" (workspace {})", e && !e->name.empty() ? e->name : c.workspace);
+		}
+		return name;
+	}
+
+	// the picker: every writer that may be A
+	void pick_menu() {
+		if (candidates.size() < 2) {
+			app.status("No other writer of {} to compare with.", rel);
+			return;
+		}
+		if (menu != R_INVALID_ID) Rwidget_destroy(menu);
+		menu = Rwidget_create(R_WIDGET_MENU);
+		for (size_t i = 0; i < candidates.size(); ++i) {
+			const Rid item = Rmenu_add_item(menu, label_of(candidates[i]).c_str());
+			Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(i)));
+			Rmenu_item_set_checkable(item, R_TRUE);
+			Rmenu_item_set_checked(item, i == chosen ? R_TRUE : R_FALSE);
+			Rmenu_item_set_clicked_callback(item, [](Rid item, void* user_data) {
+				auto* self = static_cast<Impl*>(user_data);
+				const size_t n = static_cast<size_t>(reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item)));
+				post_ui([self, n] { self->choose_a(n); });
+			}, this);
+		}
+		float x = 0, y = 0, w = 0, h = 0;
+		Rwidget_get_rect(pick, &x, &y, &w, &h);
+		Rmenu_open(menu, app.window(), x, y + h);
+	}
+
+	// A becomes candidate `n`: the compare is built again
+	bool choose_a(size_t n) {
+		if (n >= candidates.size()) return false;
+		const wsledger::Candidate& c = candidates[n];
+		const std::optional<std::string> a = app.workspace_changes().baseline(c.workspace.empty() ? workspace : c.workspace, c.writer.after);
+		if (!a || !base_text) {
+			app.status("The snapshot of {}'s write is not kept: pick another writer.", label_of(c));
+			return false;
+		}
+		chosen = n;
+		label_a = label_of(c);
+		session_a = c.writer.session;
+		doc = wsconflict::build(*base_text, *a, doc.b);
+		fill();
+		std::fprintf(stderr, "[test] conflict: A is %s (%s)\n", label_a.c_str(), c.workspace.empty() ? "this workspace" : c.workspace.c_str());
+		return true;
+	}
+
+	bool open(const std::string& file, const std::string& in_workspace) {
 		WorkspaceChanges& changes = app.workspace_changes();
-		workspace = app.workspaces().active_id();
+		// another workspace's conflict (the Activity item of a workspace not shown): switched to first
+		if (!in_workspace.empty() && in_workspace != app.workspaces().active_id() && !app.workspaces().activate(in_workspace)) return false;
+		workspace = in_workspace.empty() ? app.workspaces().active_id() : in_workspace;
 		const wsledger::Ledger& l = changes.fresh_ledger(workspace);
-		const wsledger::Entry* e = l.find(file);
-		if (!e) {
+		const wsledger::Entry* found = l.find(file);
+		if (!found) {
 			app.status("{} is not one of this workspace's changes.", file);
 			return false;
 		}
-		const auto pair = wsledger::conflict_pair(*e);
-		if (!pair) {
+		const wsledger::Entry e = *found; // (reading the others' ledgers may move it)
+		const std::optional<wsledger::Writer> latest = wsledger::latest_writer(e);
+		// the writers of the other workspaces sharing the folder: their ledgers read, never written
+		std::vector<wsledger::Entry> theirs;
+		std::vector<std::string> their_ids;
+		for (const std::string& id : changes.sharing(workspace)) {
+			if (const wsledger::Entry* o = changes.fresh_ledger(id).find(file)) {
+				theirs.push_back(*o);
+				their_ids.push_back(id);
+			}
+		}
+		std::vector<wsledger::OtherEntry> others;
+		for (size_t i = 0; i < theirs.size(); ++i) others.push_back({ their_ids[i], &theirs[i] });
+		candidates = latest ? wsledger::compare_candidates(e, latest->session, others, e.conflict_with) : std::vector<wsledger::Candidate>();
+		if (!latest || candidates.empty()) {
 			app.status("Nothing to compare: {} has no two writers with a snapshot.", file);
 			return false;
 		}
 		std::optional<std::string> base;
-		if (e->base == wsledger::Base::Blob) base = changes.baseline(workspace, e->blob);
-		else if (e->base == wsledger::Base::Absent) base = std::string();
-		const std::optional<std::string> a = changes.baseline(workspace, pair->first.after);
+		if (e.base == wsledger::Base::Blob) base = changes.baseline(workspace, e.blob);
+		else if (e.base == wsledger::Base::Absent) base = std::string();
 		const std::optional<std::string> b = wsfiles::read_small(fs::path(file));
-		if (!base || !a || !b) {
+		if (!base || !b) {
 			app.status("Cannot compare {}: its baseline or a writer's snapshot is not kept (too big or binary).", file);
 			return false;
 		}
 		if (!build()) return false;
 		path = file;
 		std::vector<std::string> roots;
-		for (const WorkspaceRoot& r : app.workspace().roots().list()) roots.push_back(files::generic(r.path));
+		if (const wslist::Entry* we = app.workspaces().ready() ? app.workspaces().list().find(workspace) : nullptr) roots = we->roots;
+		if (roots.empty())
+			for (const WorkspaceRoot& r : app.workspace().roots().list()) roots.push_back(files::generic(r.path));
 		rel = wsreview::place_of(file, roots).rel;
-		label_a = bot_name(pair->first);
-		label_b = bot_name(pair->second);
-		session_a = pair->first.session;
-		session_b = pair->second.session;
-		doc = wsconflict::build(*base, *a, *b);
+		label_b = bot_name(*latest);
+		session_b = latest->session;
+		base_text = base;
+		doc.b = *b;
+		bool ok = false;
+		for (size_t i = 0; i < candidates.size() && !ok; ++i) ok = choose_a(i);
+		if (!ok) return false;
+		set_visible(pick, candidates.size() > 1);
 		modal->set_subtitle(rel);
 		fill();
 		if (!modal->visible()) modal->open();
+		std::fprintf(stderr, "[test] conflict: opened %s in %s, %zu writer(s) to pick as A\n", rel.c_str(), workspace.c_str(), candidates.size());
 		return true;
 	}
 
@@ -326,13 +408,17 @@ ConflictSheet& ConflictSheet::of(EditorApp& app) {
 	return *sheet;
 }
 
-bool ConflictSheet::open(const std::string& path) { return impl_->open(path); }
+bool ConflictSheet::open(const std::string& path, const std::string& workspace) { return impl_->open(path, workspace); }
 bool ConflictSheet::is_open() const { return impl_->modal && impl_->modal->visible(); }
 
 void ConflictSheet::test(const std::string& what) {
 	Impl& m = *impl_;
 	if (what.starts_with("open:")) {
 		open(what.substr(5));
+		return;
+	}
+	if (what == "state") {
+		std::fprintf(stderr, "[test] conflict: open=%d\n", is_open() ? 1 : 0);
 		return;
 	}
 	if (!is_open()) {
@@ -359,6 +445,13 @@ void ConflictSheet::test(const std::string& what) {
 		m.write();
 	} else if (what.starts_with("ask:")) {
 		m.ask(what.substr(4) == "a");
+	} else if (what.starts_with("pick:")) {
+		m.choose_a(static_cast<size_t>(std::atoi(what.substr(5).c_str())));
+	} else if (what == "close") {
+		m.modal->close();
+	} else if (what == "writers") {
+		for (size_t i = 0; i < m.candidates.size(); ++i)
+			std::fprintf(stderr, "[test] conflict: writer %zu %s%s\n", i, m.label_of(m.candidates[i]).c_str(), i == m.chosen ? " (A)" : "");
 	}
 }
 

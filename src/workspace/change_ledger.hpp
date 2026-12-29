@@ -82,6 +82,11 @@ struct Entry {
 	std::vector<Writer> writers; // every AI session that wrote it, first one first (`session` is writers[0])
 	std::string resolution; // two writers' conflict resolved (workspace/conflict_sheet): what was chosen ("" none)
 	int64_t resolved_at = 0;
+	// a second writer wrote it while another session was still editing it (its claim held: its turn
+	// not over), in this workspace or another one sharing the folder (B3c): when, and who the other was
+	int64_t conflict_at = 0;
+	std::string conflict_with;      // the other session's key
+	std::string conflict_workspace; // its workspace's id ("" this one)
 
 	bool operator==(const Entry&) const = default;
 };
@@ -126,6 +131,28 @@ bool set_resolution(Ledger& ledger, std::string_view path, std::string text, int
 // the two writers to compare: the latest writer (B, the file now) and the one before it with a
 // snapshot (A); nullopt when there are not two such
 std::optional<std::pair<Writer, Writer>> conflict_pair(const Entry& entry);
+// `path` was written while `other_session` (of `other_workspace`, "" this one) was editing it too
+// (overlapping turns): its entry is in conflict from `now` until resolved; false when no such entry
+bool mark_conflict(Ledger& ledger, std::string_view path, std::string_view other_session, std::string_view other_workspace, int64_t now);
+// marked in conflict and not resolved since
+bool open_conflict(const Entry& entry);
+
+// What Compare Writers may show as A, the user picking among them: every writer of the entry but B
+// (`b_session`, the one whose write the file is now) with a post-write snapshot, then the writers of
+// the same file in the other workspaces sharing the folder (their ledgers read, never written), the
+// latest first. `preferred` (the entry's conflict_with) goes first when it is one of them.
+struct Candidate {
+	std::string workspace; // "" this one
+	Writer writer;
+};
+struct OtherEntry {
+	std::string workspace;
+	const Entry* entry = nullptr;
+};
+std::vector<Candidate> compare_candidates(const Entry& entry, std::string_view b_session, const std::vector<OtherEntry>& others,
+	std::string_view preferred = {});
+// B: the entry's latest writer (nullopt: none)
+std::optional<Writer> latest_writer(const Entry& entry);
 
 // the path leaves the ledger (Forget, reviewed, back to its baseline)
 bool forget(Ledger& ledger, std::string_view path);

@@ -10,6 +10,8 @@
 //     stalled, paused) of the open sessions and re-scans a session only when its state moved.
 //   - the asks no session block shows: MCP request_approval (inbox), MCP ask_user (editor_bridge),
 //     requests deferred while their workspace is not shown (workspace_changes): set_asks(source, ...).
+//   - two writers in conflict on one file (workspace/workspace_changes' conflicts(), B3c): a NeedsYou
+//     item per file ("needs you: conflict"), Open = Compare Writers, gone once resolved.
 //   - queued work: the orchestrator's launches waiting for a slot ([flows] max_parallel), the bots'
 //     queues (agentmsg): re-listed when sessions / queues say something changed (small lists).
 //
@@ -102,6 +104,7 @@ private:
 	void update_session(session::AgentView& v, bool scan);
 	void update_record(const std::string& key); // a closed session that still has news
 	void list_queued();
+	void list_conflicts(); // two writers in conflict (workspace_changes): "conflict:<ws>:<path>" items
 	void apply_shell(); // the pill, the Dock badge
 	void load_seen();
 	void save_seen();
@@ -112,7 +115,7 @@ private:
 	activity::SeenStore seen_;
 	std::map<std::string, Track> tracks_;
 	std::set<std::string> dirty_;
-	bool sources_dirty_ = true, all_dirty_ = true;
+	bool sources_dirty_ = true, all_dirty_ = true, conflicts_dirty_ = true;
 	bool seen_loaded_pending_ = false; // the closed sessions with news: listed once WORKSPACES is ready
 	std::map<std::string, std::map<std::string, int>> asks_; // source -> session -> count
 	std::string looking_;    // the session shown now (seen once shown 1 s)

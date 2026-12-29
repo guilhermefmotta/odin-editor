@@ -6,7 +6,9 @@
 #include "workspace/conflict_model.hpp"
 
 #include <cstdio>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -117,7 +119,60 @@ void test_ledger_snapshots() {
 
 } // namespace
 
+// two writers whose turns overlapped: the entry is in conflict until resolved; a new overlap after a
+// resolution opens it again; kept in the JSON; the writers Compare may pick as A, other workspaces' too
+void test_conflict_mark() {
+	using namespace ed::wsledger;
+	Ledger l;
+	Change c;
+	c.path = "/w/shared.txt";
+	c.base = Base::Blob;
+	c.blob = "base";
+	c.now = 100;
+	c.session = "A1";
+	CHECK(record(l, c));
+	c.now = 200;
+	c.session = "A2";
+	CHECK(record(l, c));
+	CHECK(set_after(l, "/w/shared.txt", "A1", "h1"));
+	CHECK(set_after(l, "/w/shared.txt", "A2", "h2"));
+	const Entry* e = l.find("/w/shared.txt");
+	CHECK(e && !open_conflict(*e));
+	CHECK(!mark_conflict(l, "/w/none.txt", "A1", "", 210));
+	CHECK(!mark_conflict(l, "/w/shared.txt", "", "", 210));
+	CHECK(mark_conflict(l, "/w/shared.txt", "A1", "", 210));
+	e = l.find("/w/shared.txt");
+	CHECK(open_conflict(*e) && e->conflict_with == "A1" && e->conflict_workspace.empty());
+	// kept across a save
+	const std::optional<Ledger> back = parse(to_json(l).dump());
+	CHECK(back && back->find("/w/shared.txt") && open_conflict(*back->find("/w/shared.txt")) && back->find("/w/shared.txt")->conflict_with == "A1");
+	// resolved: closed; a later overlap opens it again (even in the same ms)
+	CHECK(set_resolution(l, "/w/shared.txt", "take A 1", 300));
+	CHECK(!open_conflict(*l.find("/w/shared.txt")));
+	CHECK(mark_conflict(l, "/w/shared.txt", "A1", "ws2", 300));
+	CHECK(open_conflict(*l.find("/w/shared.txt")) && l.find("/w/shared.txt")->conflict_workspace == "ws2");
+	// a ledger of an older Odin: no conflict
+	const std::optional<Ledger> old = parse(R"({"version":1,"files":[{"path":"/w/x","origin":"ai","base":"none","first":1,"last":2,"session":"S"}]})");
+	CHECK(old && old->find("/w/x") && !open_conflict(*old->find("/w/x")));
+	// the candidates: B (latest) left out, this workspace's first by time, another workspace's writer too
+	const Entry mine = *l.find("/w/shared.txt");
+	CHECK(latest_writer(mine) && latest_writer(mine)->session == "A2");
+	Entry theirs;
+	theirs.path = "/w/shared.txt";
+	theirs.writers.push_back({ "B7", "fixo", 150, 250, "t", "h7" });
+	theirs.writers.push_back({ "A2", "", 200, 200, "t", "h2" }); // B itself in their ledger: left out
+	theirs.writers.push_back({ "B8", "", 150, 160, "t", "" });   // no snapshot: left out
+	const std::vector<Candidate> all = compare_candidates(mine, "A2", { { "ws2", &theirs } });
+	CHECK(all.size() == 2);
+	CHECK(all.size() == 2 && all[0].writer.session == "B7" && all[0].workspace == "ws2"); // the latest write first
+	CHECK(all.size() == 2 && all[1].writer.session == "A1" && all[1].workspace.empty());
+	const std::vector<Candidate> pref = compare_candidates(mine, "A2", { { "ws2", &theirs } }, "A1");
+	CHECK(!pref.empty() && pref[0].writer.session == "A1"); // the one it overlapped with first
+	CHECK(compare_candidates(mine, "A2", {}).size() == 1);
+}
+
 int main() {
+	test_conflict_mark();
 	test_parts();
 	test_choices();
 	test_newline_and_same();

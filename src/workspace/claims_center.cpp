@@ -17,6 +17,9 @@
 #include "session/usage_limit.hpp"
 #include "team/team.hpp"
 #include "workspace/claims_tools.hpp"
+#include "workspace/conflict_sheet.hpp"
+#include "workspace/workspaces_panel.hpp"
+#include "core/toast.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -243,6 +246,18 @@ void ClaimsCenter::release(const std::string& session) {
 	if (!holds_.empty()) pump_holds();
 }
 
+std::vector<claims::Claim> ClaimsCenter::others_on(const std::string& path, const std::string& except) {
+	if (path.empty()) return {};
+	return claims::holders(read(anchor_of_file(path)), path, except, now_ms(), alive_fn());
+}
+
+// Compare Writers (workspace/conflict_sheet) from an overlap warning: what the bots wrote so far
+void ClaimsCenter::compare(const std::string& path) {
+	const std::string ws = app_.workspaces().active_id();
+	if (ConflictSheet::of(app_).open(path, ws)) return;
+	app_.status("Nothing to compare yet in {}: only one bot has written it so far (Activity shows the conflict once both did).", claims::short_path(path));
+}
+
 void ClaimsCenter::warn(const session::AgentSession& s, const claims::Claim& other, const std::string& path) {
 	const std::string tag = s.key() + '\n' + path;
 	if (!warned_.insert(tag).second) return;
@@ -259,6 +274,9 @@ void ClaimsCenter::warn(const session::AgentSession& s, const claims::Claim& oth
 		o->session().set_note("claims:" + path, claims::overlap_note(mine, file, me.title, clock(now_ms())));
 	}
 	app_.status("\xE2\x9A\xA0 {}: {} and {} are both editing it", file, me.name, other.name.empty() ? std::string("another bot") : other.name);
+	// the toast's Compare opens Compare Writers on what both wrote (the Activity item too, once both did)
+	app_.toast().show(Toast::Kind::Info, std::format("\xE2\x9A\xA0 {}: {} and {} are both editing it", file, me.name, other.name.empty() ? std::string("another bot") : other.name),
+		"Compare\xE2\x80\xA6", [this, path] { compare(path); }, 8.0);
 	log::info(std::format("claims: overlap on {} ({} / {})", path, s.key(), other.session));
 }
 
@@ -285,6 +303,8 @@ void ClaimsCenter::gate(session::AgentSession& s, const std::string& tool, const
 	if (mode == claims::Overlap::Ask) {
 		answer(1, std::format("{} is editing {} right now (since {}). Allow to edit it anyway, or Deny.", holder, file,
 					  clock(other.since)));
+		app_.toast().show(Toast::Kind::Info, std::format("{} is editing {} right now: allow the edit in the chat, or compare first", holder, file), "Compare\xE2\x80\xA6",
+			[this, path] { compare(path); }, 8.0);
 		return;
 	}
 	// hold, unless the other one waits on a file this session holds (each would wait for the other)

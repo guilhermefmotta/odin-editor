@@ -85,6 +85,8 @@ void test_keys() {
 		CHECK(state_from(state_key(s)) == s);
 	CHECK(!state_from("nope"));
 	CHECK(std::string(kind_key(Kind::DirectRun)) == "direct");
+	CHECK(std::string(kind_key(Kind::Conflict)) == "conflict");
+	CHECK(std::string(need_key(Need::Conflict)) == "conflict");
 	CHECK(std::string(need_key(Need::Limit)) == "limit");
 	CHECK(elapsed(5) == "5s" && elapsed(125) == "2m" && elapsed(7300) == "2h" && elapsed(200000) == "2d" && elapsed(-3) == "0s");
 }

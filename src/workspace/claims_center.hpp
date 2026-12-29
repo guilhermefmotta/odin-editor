@@ -58,6 +58,9 @@ public:
 	std::string waiting_reason(const std::string& session) const;
 	// every claim that counts now, in every folder (every window's)
 	std::vector<claims::Claim> all();
+	// the other sessions editing `path` now (their claim held: their turn not over), every window's
+	// and workspace's: a write by `except` now overlaps theirs (workspace/workspace_changes' conflicts)
+	std::vector<claims::Claim> others_on(const std::string& path, const std::string& except);
 	// told on the UI thread when claims, runners or held edits changed (debounced)
 	void on_changed(std::function<void()> listener) { listeners_.push_back(std::move(listener)); }
 
@@ -115,6 +118,8 @@ private:
 	Who who(const std::string& session) const;
 	void claim(const session::AgentSession& s, const std::string& path, const std::string& tool);
 	void release(const std::string& session);
+	// Compare Writers on `path` (the toasts' Compare)
+	void compare(const std::string& path);
 	// both sessions told at their next turn (warn)
 	void warn(const session::AgentSession& s, const claims::Claim& other, const std::string& path);
 	// held edits whose file is free now (or waited long enough) go on
