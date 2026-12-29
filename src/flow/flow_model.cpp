@@ -1474,7 +1474,11 @@ std::string handoff_prompt(const Handoff& h) {
 		out += "\n## Files to start from\n";
 		for (size_t i = 0; i < h.files.size() && i < 40; ++i) out += "- " + h.files[i] + "\n";
 	}
-	if (!h.cwd.empty()) {
+	if (!h.cwd.empty() && h.isolated) {
+		out += "\nYou work in " + h.cwd + ", a git worktree Odin made for you from the caller's checkout as it is now (its uncommitted "
+			   "changes included). No other bot edits it: change files freely. Your changes come back to the user as a diff to apply, "
+			   "so do not push, and do not touch the caller's own folder.\n";
+	} else if (!h.cwd.empty()) {
 		out += "\nYou work in " + h.cwd + ", the caller's checkout: read the files yourself, `git diff` shows the work in progress.\n";
 		// other bots may edit the same checkout now (workspace/claims): the claims tell who edits what
 		if (!h.worktree)
@@ -1503,6 +1507,10 @@ std::string outcome_text(const Outcome& o) {
 		out += "Files changed:\n";
 		for (const auto& f : o.files) out += "- " + f + "\n";
 	}
+	if (!o.worktree.empty())
+		out += o.patch.empty() ? "It ran in a worktree of its own and changed nothing there.\n"
+							   : "It ran in a worktree of its own (" + o.worktree + "): its changes are NOT in your folder yet; the user applies "
+								 "them from its card in the chat (Apply changes).\n";
 	out += "STATUS: " + (o.status_word.empty() ? std::string("(none given)") : o.status_word) + "\n";
 	if (!o.report.empty()) out += "\n--- report ---\n" + o.report + "\n";
 	return out;

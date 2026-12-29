@@ -198,6 +198,10 @@
 					<ComboBox Name="set.ai.overlap" Width="320" Tooltip="A bot about to edit a file another bot (in any workspace or window sharing the folder) is editing"/>
 				</HBox>
 				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Run parallel bots in a worktree</Label>
+					<ComboBox Name="set.ai.worktree" Width="320" Tooltip="A fork of a chat or a direct @bot run in a git folder can work in a git worktree of its own: its changes come back as a diff you apply or discard. Folders that are no repository always share the folder (the file claims keep the bots apart)"/>
+				</HBox>
+				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Bots at once in one folder</Label>
 					<SpinBox Name="set.ai.perfolder" Width="90" Tooltip="Your sessions, delegations, direct @bot runs, flow steps, queued tasks and routines in the same folder (its repository). 0: no limit"/>
 					<Label Class="muted" FontSize="12" Slot.VAlign="Center">0: no limit</Label>

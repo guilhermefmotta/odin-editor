@@ -12,6 +12,7 @@
 #include "core/raven.hpp"
 #include "flow/flow_view.hpp"
 #include "flow/orchestrator.hpp"
+#include "flow/worktree_runs.hpp"
 #include "session/direct_route.hpp"
 
 #include <Raven.h>
@@ -26,6 +27,7 @@
 namespace ed {
 
 class ModalPanel;
+class RichList;
 namespace session {
 class Conversation;
 class ChatView;
@@ -78,11 +80,31 @@ public:
 		std::string task;               // the message
 		std::string context;            // what the fork is told of the chat
 		std::vector<std::string> files; // what it attached, as files to read (absolute)
+		bool isolate = false;           // "Run in a worktree" (B3e): a git worktree of its own (a git folder only)
 	};
 	// its delegation id ("" with `error`)
 	std::string fork(const ForkSend& send, std::string& error);
 	// a fork's answer, for "Merge into this chat" ("" not one, or not done); `task` its message
 	std::string fork_answer(const std::string& id, std::string* task = nullptr) const;
+
+	// ---- a run in a worktree of its own ("Run in a worktree", docs/plans/multitasking.md B3e; flow/flow_worktree.cpp) ----
+	// Forks and delegations of a git folder may run in a git worktree Odin makes for them (<config>/worktrees),
+	// shown as a place of the chat (add_place). At their end their changes wait there as a patch: the card's
+	// Apply changes (git apply --check, then git apply: all or nothing, the user's work never overwritten) or
+	// Discard (the worktree's changes kept under refs/odin/worktrees/<name>, then `git worktree remove`
+	// without --force). Nothing is ever reset or forced: a worktree that cannot be removed safely is kept.
+	// A folder that is no repository runs as usual, the file claims keep the bots apart.
+	// The Worktrees sheet ("Bots: Worktrees…") lists the runs whose worktree is still there (a restart keeps
+	// them: <config>/worktrees/runs.json, flow/worktree_runs), with the same actions and Open Folder.
+	// `name`: the worktree's name (its card's links); "apply" / "diff" / "discard" / "open"; false: no such run
+	bool worktree_action(const std::string& name, const std::string& action, bool confirmed = false);
+	// a folder is in a git repository (the option shows)
+	static bool can_isolate(const std::string& folder);
+	// whether a run of `cwd` goes in a worktree ([agents] worktree, the menu's choice, the message names a file
+	// the chat is editing: "ask" asks); false when the user cancelled
+	bool want_worktree(const std::string& cwd, bool chosen, const std::vector<std::string>& overlap);
+	void open_worktrees();
+	const flow::wtruns::Registry& worktree_runs() const { return wt_reg_; }
 
 	// the Flow tab of the Agents Board: built into `parent` once
 	void build_view(Rid parent);
@@ -162,6 +184,22 @@ private:
 	};
 	std::map<std::string, ForkRun> fork_runs_;
 	void fork_done(const std::string& id, const flow::Delegation& d);
+	// an isolated run: its worktree as a place of the chat when made, its card's actions when it ended
+	void watch_worktree(const std::string& id);
+	void worktree_made(const std::string& id, const std::string& path);
+	void worktree_done(const std::string& id);
+	void worktree_card(const std::string& name, const std::string& line);
+	void retire(const std::string& name, bool applied);
+	void load_worktrees();
+	void save_worktrees();
+	void fill_worktrees();
+	flow::wtruns::Run* run_of_delegation(const std::string& id);
+	flow::wtruns::Registry wt_reg_;
+	bool wt_loaded_ = false;
+	std::set<std::string> wt_busy_; // runs being applied / retired now
+	std::unique_ptr<ModalPanel> wt_modal_;
+	std::unique_ptr<RichList> wt_list_;
+	std::vector<std::string> wt_rows_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	// the Flow tab
 	Rid root_ = R_INVALID_ID, summary_label_ = R_INVALID_ID, session_btn_ = R_INVALID_ID;

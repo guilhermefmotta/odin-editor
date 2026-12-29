@@ -148,7 +148,7 @@ bool AgentView::steer_message(const std::string& text) {
 	return true;
 }
 
-bool AgentView::fork(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& attached) {
+bool AgentView::fork(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& attached, bool isolate) {
 	if (blank(text) && images.empty() && attached.empty()) return false;
 	// what it attached, as files the fork reads (as a direct @bot message does)
 	std::vector<std::string> files;
@@ -176,6 +176,11 @@ bool AgentView::fork(const std::string& text, const std::vector<ImageAttachment>
 	send.task = blank(text) ? std::string("See the attached files.") : text;
 	send.context = fork_context(session_->conversation().blocks(), info);
 	send.files = std::move(files);
+	// "Run in a worktree" (a git folder only): chosen, [agents] worktree = always, or asked when the message
+	// names a file this chat is editing ([agents] worktree = ask)
+	const std::vector<std::string> named = fork_overlap(text, info.editing);
+	isolate = app_.flows().want_worktree(info.cwd, isolate, named);
+	send.isolate = isolate;
 	// shown here as run in parallel (kept in this chat's history, never sent to its engine), before its card
 	session_->add_local_user(text, images, attached, std::string(kForkMark));
 	std::string error;
@@ -190,11 +195,25 @@ bool AgentView::fork(const std::string& text, const std::vector<ImageAttachment>
 	save_history();
 	sync_record();
 	const std::vector<std::string> overlap = fork_overlap(text, info.editing);
-	if (!overlap.empty())
+	if (isolate) app_.status("Running in parallel in a worktree of its own: {} (its card is in this chat)", fork_title(text));
+	else if (!overlap.empty() && FlowCenter::can_isolate(info.cwd))
+		app_.status("Running in parallel. {} is editing {}: the fork's edits of it wait until it is done (â¾ Run in a Worktree keeps them apart).",
+			display_name(), fs::path(overlap.front()).filename().string());
+	else if (!overlap.empty())
 		app_.status("Running in parallel. {} is editing {}: the fork's edits of it wait until it is done (Settings \xE2\x80\xBA AI \xE2\x80\xBA Parallel work).",
 			display_name(), fs::path(overlap.front()).filename().string());
 	else app_.status("Running in parallel: {} (its card is in this chat)", fork_title(text));
 	return true;
+}
+
+void AgentView::fork_composer_in_worktree() {
+	const char* raw = composer_ != R_INVALID_ID ? Rtext_editor_get_text(composer_) : nullptr;
+	const std::string text = raw ? std::string(raw) : std::string();
+	if (blank(text)) {
+		app_.status("Type the message first: it runs as a fork of this chat in a worktree of its own.");
+		return;
+	}
+	if (fork(text, {}, {}, true)) set_composer_text({});
 }
 
 void AgentView::merge_fork(const std::string& id) {
@@ -244,6 +263,12 @@ void AgentView::busy_menu(float x, float y) {
 	};
 	const bool steer = session_->can_steer();
 	add(label(BusySend::Parallel, nullptr) + " \xE2\x80\x94 a fork of this chat starts now", [this] { send(BusySend::Parallel); });
+	// B3e: the same fork in a git worktree of its own (its changes come back as a diff to apply); a folder
+	// that is no repository has no worktree (the file claims keep the bots apart there)
+	const bool git = FlowCenter::can_isolate(files::generic(session_->cwd()));
+	add(git ? std::string("Run in a Worktree \xE2\x80\x94 a fork in its own git worktree, its changes applied when you say")
+			: std::string("Run in a Worktree (a git folder only)"),
+		[this] { fork_composer_in_worktree(); }, git);
 	add(steer ? label(BusySend::Steer, kSteerKeys) + " \xE2\x80\x94 into the turn at work"
 			  : engine::Registry::get().short_name(session_->engine_id()) + " can't take a message mid-turn (Steer)",
 		[this] { send(BusySend::Steer); }, steer);
@@ -254,7 +279,7 @@ void AgentView::busy_menu(float x, float y) {
 		float bx = 0, by = 0, bw = 0, bh = 0;
 		Rwidget_get_rect(send_more_, &bx, &by, &bw, &bh);
 		x = bx + bw - 380.0f;
-		y = by - 5 * 30.0f; // above the composer (it sits at the window's bottom)
+		y = by - 6 * 30.0f; // above the composer (it sits at the window's bottom)
 		if (x < 0.0f) x = 0.0f;
 	}
 	if (x < 0.0f) Rwindow_get_mouse_position(app_.window(), &x, &y);
@@ -457,6 +482,8 @@ void AgentView::fill_queue_sheet() {
 bool AgentView::test_busy(const std::string& what) {
 	if (what.starts_with("fork:")) { // a parallel run of this chat, as "Run in parallel" does
 		fork(what.substr(5));
+	} else if (what.starts_with("forkwt:")) { // the same in a worktree of its own (B3e)
+		fork(what.substr(7), {}, {}, true);
 	} else if (what.starts_with("steer:")) { // into the turn at work, as Steer does
 		std::fprintf(stderr, "sess:steer %s\n", steer_message(what.substr(6)) ? "sent" : "refused");
 	} else if (what.starts_with("enter:")) { // the composer's message sent with Enter (busy: [ai] busy_send)

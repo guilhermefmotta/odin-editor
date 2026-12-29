@@ -158,6 +158,8 @@ bool SettingsModal::build() {
 	// parallel work (workspace/claims_center, flow/orchestrator, agentmsg): applied live
 	bind_combo("set.ai.overlap", kAiOverlap,
 		{ "Automatic: bots wait, your sessions warn", "Warn both bots", "Ask me", "Wait until the other is done", "Allow (no check)" });
+	bind_combo("set.ai.worktree", kAiWorktree,
+		{ "Ask when it names a file being edited", "Always (git folders)", "Never (claims only)" });
 	bind_combo("set.ai.busysend", kAiBusySend,
 		{ "Run in parallel (a fork starts now)", "Steer the turn at work (Claude Code)", "Queue it for the turn's end" });
 	bind_spin("set.ai.perfolder", kAiPerFolder, 0, 64, 1, 0);
@@ -379,6 +381,7 @@ void SettingsModal::fill() {
 			if (c.agents_overlap == kOverlap[i]) overlap = i;
 		Rcombo_box_set_selected(find("set.ai.overlap"), overlap);
 	}
+	Rcombo_box_set_selected(find("set.ai.worktree"), c.agents_worktree == "always" ? 1 : c.agents_worktree == "never" ? 2 : 0);
 	Rcombo_box_set_selected(find("set.ai.busysend"), c.ai_busy_send == "steer" ? 1 : c.ai_busy_send == "queue" ? 2 : 0);
 	Rspin_box_set_value(find("set.ai.perfolder"), c.agents_max_per_folder);
 	Rspin_box_set_value(find("set.ai.parallel"), c.flows_max_parallel);
@@ -866,6 +869,13 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		if (index < 0 || index > 4) break;
 		c.agents_overlap = kOverlap[index];
 		write("agents", "overlap", toml_edit::quote(c.agents_overlap));
+		break;
+	}
+	case kAiWorktree: {
+		static const char* const kWorktree[] = { "ask", "always", "never" };
+		if (index < 0 || index > 2) break;
+		c.agents_worktree = kWorktree[index];
+		write("agents", "worktree", toml_edit::quote(c.agents_worktree));
 		break;
 	}
 	case kAiBusySend: {

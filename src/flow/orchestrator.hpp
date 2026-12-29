@@ -82,6 +82,11 @@ public:
 	virtual void diff_worktree(const std::string& path, const std::string& base, std::function<void(std::string patch, std::vector<std::string> files, std::string error)> done) = 0;
 	virtual void apply_patch(const std::string& cwd, const std::string& patch, std::function<void(std::string error)> done) = 0;
 	virtual void remove_worktree(const std::string& cwd, const std::string& path) = 0;
+	// a bot's worktree ("Run in a worktree") made for one delegation: `done` with its path (the subfolder matching
+	// `cwd`), the commit it starts from, or an error (not a git repository: it runs in `cwd`, claims keep it apart)
+	virtual void make_run_worktree(const std::string& cwd, const std::string& name, std::function<void(std::string path, std::string base, std::string error)> done) {
+		make_worktree(cwd, name, std::move(done));
+	}
 	// the checkout's state now as a commit (git stash create, else HEAD; "" outside git)
 	virtual void snapshot(const std::string& cwd, std::function<void(std::string base)> done) { (void)cwd, done({}); }
 	// the branch and what changed since `base` (diff --stat, files; untracked ones too)
@@ -128,6 +133,7 @@ struct DelegateArgs {
 	std::string resume;        // the session of an earlier delegation to continue (it remembers), "" a new one
 	bool direct = false;       // the user sent it straight to the bot from the caller's chat (session/direct_route)
 	bool fork = false;         // a parallel run of the caller's chat ("Run in parallel", session/fork): direct too
+	bool isolate = false;      // "Run in a worktree" (B3e): a git worktree of `cwd` is made for it, its changes come back as a patch
 };
 
 struct Delegation {
@@ -138,6 +144,9 @@ struct Delegation {
 	std::string step;          // what it does now
 	std::string callee;        // the session that runs it
 	int64_t started = 0;
+	bool preparing = false;    // its worktree is being made (not submitted yet)
+	bool cancelled = false;    // stopped while it was
+	bool diffed = false;       // its worktree's changes were read at its end
 };
 
 class Orchestrator {
@@ -257,6 +266,7 @@ private:
 	void submit(LaunchRequest request, std::function<void(const std::string&)> progress, std::function<void(LaunchResult)> done);
 	void pump();
 	void finish_delegation(const std::string& id, const LaunchResult& result);
+	void launch_delegation(const std::string& id, LaunchRequest request);
 
 	void schedule(Run& run);
 	void start_step(Run& run, const Step& step);

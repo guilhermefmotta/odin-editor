@@ -251,6 +251,7 @@ struct Handoff {
 	std::string skills;                      // its skills on its engine (team::skills_handoff), "" none
 	std::string report;                      // the report it asks for: "full", "light", "" auto (light_report)
 	bool worktree = false;                   // it works in a worktree of its own (code work: the full report)
+	bool isolated = false;                   // ... one Odin made for it from the caller's checkout ("Run in a worktree")
 };
 
 // ---- the handoff package of a flow step (docs/flows.md, "How handoffs work") ----
@@ -360,6 +361,9 @@ struct Outcome {
 	std::vector<std::string> files;
 	double cost_usd = 0.0;
 	int64_t tokens = 0, seconds = 0;
+	// it ran in a git worktree of its own ("Run in a worktree", B3e): where, the commit it started from, its
+	// changes as a patch (relative to the repository's top; nothing applied to the user's folder yet)
+	std::string worktree, base, patch;
 };
 std::string outcome_text(const Outcome& outcome);
 // what actually ran (the session's engine name, the model it reported) in the outcome: the engine and model
