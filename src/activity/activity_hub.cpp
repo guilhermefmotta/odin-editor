@@ -20,6 +20,8 @@
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspaces_panel.hpp"
 
+#include "workspace/conflict_resolver.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -102,6 +104,12 @@ void ActivityHub::init() {
 	});
 	// a ledger changed: its conflicts again (two writers on one file, B3c)
 	app_.workspace_changes().on_changed([this, alive] {
+		if (const auto a = alive.lock(); !a || !*a) return;
+		conflicts_dirty_ = true;
+		schedule();
+	});
+	// Odin merging one by itself (workspace/conflict_resolver): working, then done
+	ConflictResolver::of(app_).on_changed([this, alive] {
 		if (const auto a = alive.lock(); !a || !*a) return;
 		conflicts_dirty_ = true;
 		schedule();
@@ -510,10 +518,47 @@ void ActivityHub::list_conflicts() {
 		item.title = std::format("{} \xC2\xB7 conflict", file);
 		item.snippet = std::format("needs you: conflict \xC2\xB7 {} and {}{} both changed {} at the same time", item.bot_name, name_a, where, file);
 		item.since = c.since / 1000;
+		// Odin merges it by itself ([agents] conflicts = auto): at work, not the user's
+		if (const auto st = ConflictResolver::of(app_).status(c.workspace, c.path)) {
+			item.state = State::Working;
+			item.need = Need::None;
+			item.snippet = st->text;
+			if (!st->bot.empty()) {
+				const team::Teammate& r = app_.team().who(st->bot);
+				item.bot_id = st->bot;
+				item.bot_name = r.name;
+				item.emoji = r.emoji;
+				item.mascot = r.mascot;
+				item.color = r.color;
+			}
+		}
 		keep.push_back(item.id);
 		model_.upsert(std::move(item));
 	}
 	model_.retain("conflict:", keep);
+	// what it merged lately: done, for the user's final review ("merged:<ws>:<path>")
+	std::vector<std::string> done;
+	for (const ConflictResolver::Done& d : ConflictResolver::of(app_).recent()) {
+		Item item;
+		item.id = std::format("merged:{}:{}", d.workspace, d.path);
+		item.kind = Kind::Conflict;
+		item.state = State::DoneUnread;
+		item.workspace_id = d.workspace;
+		if (const wslist::Entry* e = app_.workspaces().list().find(d.workspace)) item.workspace_name = e->name;
+		item.folder = files::generic(fs::path(d.path).parent_path());
+		const team::Teammate& who = app_.team().who(d.bot.empty() ? std::string("maestro") : d.bot);
+		item.bot_id = d.bot;
+		item.bot_name = d.bot.empty() ? std::string("Odin") : who.name;
+		item.emoji = who.emoji;
+		item.mascot = who.mascot;
+		item.color = who.color;
+		item.title = std::format("{} \xC2\xB7 merged", fs::path(d.path).filename().string());
+		item.snippet = d.text + " \xC2\xB7 ready for your review";
+		item.since = d.at;
+		done.push_back(item.id);
+		model_.upsert(std::move(item));
+	}
+	model_.retain("merged:", done);
 }
 
 void ActivityHub::tick() {
@@ -582,6 +627,13 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 		touch(item.session);
 		return true;
 	}
+	if (action == "read" && id.starts_with("merged:")) {
+		const std::string rest = id.substr(7);
+		const size_t colon = rest.find(':');
+		if (colon == std::string::npos) return false;
+		ConflictResolver::of(app_).dismiss(rest.substr(0, colon), rest.substr(colon + 1));
+		return true;
+	}
 	if (action == "read") {
 		if (item.session.empty()) return false;
 		mark_read(item.session);
@@ -589,6 +641,13 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 	}
 	if (action == "open") {
 		if (modal_) modal_->close();
+		if (item.kind == Kind::Conflict && id.starts_with("merged:")) {
+			// "merged:<ws>:<path>": how Odin merged it (Compare Writers, read only)
+			const std::string rest = id.substr(7);
+			const size_t colon = rest.find(':');
+			if (colon == std::string::npos) return false;
+			return ConflictSheet::of(app_).open_merged(rest.substr(colon + 1), rest.substr(0, colon));
+		}
 		if (item.kind == Kind::Conflict) {
 			// "conflict:<ws>:<path>": Compare Writers in its workspace (switched to when not shown)
 			const std::string rest = id.substr(9);

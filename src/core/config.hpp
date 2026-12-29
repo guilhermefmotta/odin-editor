@@ -144,6 +144,13 @@ struct Config {
 	// run's ref goes once its changes are in the folder)
 	int agents_worktree_keep_days = 30;
 	int agents_worktree_keep_max = 20;
+	// [agents] conflicts: two bots changed one file at the same time (workspace/conflict_resolver): "auto"
+	// (Odin merges it, a resolver bot for the lines both changed; the user only reviews), "ask" (Compare
+	// Writers is the user's). conflict_bot: the resolver bot when the workspace's Maestro session is not
+	// running ("" maestro); conflict_timeout: seconds it may take before the conflict is the user's
+	std::string agents_conflicts = "auto";
+	std::string agents_conflict_bot;
+	int agents_conflict_timeout = 600;
 	// [routines] background: the routines run in a background service (`odin-editor --daemon`)
 	// the editor starts, which goes on after the editor closes; false: in the editor while it is open
 	bool routines_background = true;

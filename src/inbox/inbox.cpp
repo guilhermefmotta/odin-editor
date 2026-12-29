@@ -277,7 +277,7 @@ void Inbox::refresh() {
 			it.time = m.time;
 			it.data = Json::object({ { "path", m.path } });
 			for (const activity::Item* ai : app_.activity().model().sorted()) {
-				if (ai->kind != activity::Kind::Conflict || !ai->id.ends_with(":" + files::generic(fs::path(m.path)))) continue;
+				if (ai->kind != activity::Kind::Conflict || ai->state != activity::State::NeedsYou || !ai->id.ends_with(":" + files::generic(fs::path(m.path)))) continue;
 				it.data.set("conflict_ws", Json(ai->workspace_id));
 				it.body += "\n\n\xE2\x9A\xA0 Another bot changed this file at the same time: **Compare Writers** before you review it.";
 			}
@@ -300,7 +300,7 @@ void Inbox::refresh() {
 	}
 	// two writers in conflict on one file (B3c, the activity model's conflict items): Compare opens Compare Writers
 	for (const activity::Item* ai : app_.activity().model().sorted()) {
-		if (ai->kind != activity::Kind::Conflict) continue;
+		if (ai->kind != activity::Kind::Conflict || ai->state != activity::State::NeedsYou || !ai->id.starts_with("conflict:")) continue; // Odin merging it: not the user's
 		const std::string rest = ai->id.substr(9); // conflict:<ws>:<path>
 		const size_t colon = rest.find(':');
 		if (colon == std::string::npos) continue;

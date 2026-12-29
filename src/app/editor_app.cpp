@@ -67,6 +67,7 @@
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
 #include "terminal/terminal_panel.hpp"
+#include "workspace/conflict_resolver.hpp"
 #include "workspace/conflict_sheet.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/workspace.hpp"
@@ -587,6 +588,7 @@ int EditorApp::run_automated(int frames) {
 				const bool sent = v && v->deliver(args.substr(colon + 1));
 				std::fprintf(stderr, "[test] botstart: %s %s\n", key.empty() ? "-" : key.c_str(), sent ? "sent" : "not sent");
 			}
+			else if (command.starts_with("autoconflict:")) ConflictResolver::of(*this).test(std::string(command.substr(13))); // automatic merges: dump, undo:<path>, scan
 			else if (command.starts_with("conflict:")) ConflictSheet::of(*this).test(std::string(command.substr(9))); // Compare Writers: open:<path>, dump, take:<n>:<a|b|both>, edit:<n>:<text>, apply, ask:<a|b>
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
 			else if (command.starts_with("claims:")) claims_->test(std::string(command.substr(7))); // the live file claims: dump, claim:<session>:<path>, release:<session>
@@ -891,6 +893,7 @@ int EditorApp::run(int argc, char** argv) {
 		profile::NamedScope init_time("startup.init ", typeid(*module).name());
 		module->init();
 	}
+	ConflictResolver::of(*this).init(); // two bots on one file: merged by Odin ([agents] conflicts)
 	profile::mark("modules ready");
 	reload_keybindings(true);
 	commands_.register_shortcuts(window_);

@@ -185,6 +185,9 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "worktree" && (value == "ask" || value == "always" || value == "never")) agents_worktree = value;
 			else if (key == "worktree_keep_days") agents_worktree_keep_days = std::clamp(std::atoi(value.c_str()), 1, 3650);
 			else if (key == "worktree_keep_max") agents_worktree_keep_max = std::clamp(std::atoi(value.c_str()), 1, 1000);
+			else if (key == "conflicts" && (value == "auto" || value == "ask")) agents_conflicts = value;
+			else if (key == "conflict_bot") agents_conflict_bot = value;
+			else if (key == "conflict_timeout") agents_conflict_timeout = std::clamp(std::atoi(value.c_str()), 10, 7200);
 			else if (key == "max_per_folder") agents_max_per_folder = std::clamp(std::atoi(value.c_str()), 0, 64);
 		} else if (section == "routines") {
 			if (key == "background") routines_background = as_bool(value);

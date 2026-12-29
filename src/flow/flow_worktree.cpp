@@ -35,6 +35,7 @@
 #include "session/agent_view.hpp"
 #include "session/session_workspace.hpp"
 #include "session/sessions.hpp"
+#include "workspace/conflict_resolver.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspace_roots.hpp"
@@ -346,7 +347,7 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 		std::vector<std::string> list;
 		flow::diff_worktree(path, base, patch, list, error);
 		const std::string repo = top_of(cwd);
-		post_ui([this, alive, name, patch, list, error, cwd, repo, action, workspace, session, teammate] {
+		post_ui([this, alive, name, patch, list, error, cwd, repo, action, workspace, session, teammate, path, base] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			wt_busy_.erase(name);
@@ -370,18 +371,32 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 			// the bot's work: its session and its bot, not the editor's)
 			for (const std::string& f : list) app_.workspace_changes().bot_before(workspace, fs::path(repo) / f, session, teammate);
 			wt_busy_.insert(name);
-			run_async([this, alive, name, patch, list, cwd, repo, workspace, session, teammate] {
+			run_async([this, alive, name, patch, list, cwd, repo, workspace, session, teammate, path, base] {
 				std::string err;
 				// all or nothing: checked first; a file the user changed in the same lines makes git refuse
 				const bool ok = flow::apply_patch(fs::path(cwd), patch, err);
-				post_ui([this, alive, name, ok, err, list, repo, patch, workspace, session, teammate] {
+				post_ui([this, alive, name, ok, err, list, repo, patch, workspace, session, teammate, path, base] {
 					const auto a2 = alive.lock();
 					if (!a2 || !*a2) return;
 					wt_busy_.erase(name);
 					std::fprintf(stderr, "[test] worktree: %s apply %s %s\n", name.c_str(), ok ? "ok" : "refused", err.c_str());
 					if (!ok) {
-						worktree_card(name, "\xE2\x9A\xA0 _Not applied (" + trimmed(err) + "): nothing in your folder changed, the worktree is kept._");
-						app_.status("Not applied: {}", trimmed(err));
+						// overlapping changes: a 3-way merge per file first (workspace/conflict_resolver); only a true conflict is the user's
+						const std::string why = trimmed(err);
+						ConflictResolver::of(app_).worktree_refused(name, repo, path, base, list, [this, alive, name, why, list, repo, workspace, session, teammate](bool merged, const std::string& note) {
+							const auto a3 = alive.lock();
+							if (!a3 || !*a3) return;
+							if (!merged) {
+								worktree_card(name, "\xE2\x9A\xA0 _Not applied (" + (note.empty() ? why : note) + "): nothing in your folder changed, the worktree is kept._");
+								app_.status("Not applied: {}", note.empty() ? why : note);
+								return;
+							}
+							// the merged files are the bot's work too (its session and its bot, as a clean apply)
+							for (const std::string& f : list) app_.workspace_changes().bot_after(workspace, fs::path(repo) / f, session, teammate);
+							worktree_card(name, "\xE2\x9C\x93 _Applied: " + note + "._");
+							app_.status("Applied {} file{} from the worktree ({})", list.size(), list.size() == 1 ? "" : "s", note);
+							retire(name, true);
+						});
 						return;
 					}
 					for (const std::string& f : list) app_.workspace_changes().bot_after(workspace, fs::path(repo) / f, session, teammate);

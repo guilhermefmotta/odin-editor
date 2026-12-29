@@ -9,7 +9,9 @@
 #include "session/sessions.hpp"
 #include "team/team.hpp"
 #include "workspace/change_ledger.hpp"
+#include "workspace/conflict_auto.hpp"
 #include "workspace/conflict_model.hpp"
+#include "workspace/conflict_resolver.hpp"
 #include "workspace/review_model.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
@@ -64,6 +66,9 @@ struct ConflictSheet::Impl {
 	std::unique_ptr<ModalPanel> modal;
 	Rid body = R_INVALID_ID, list = R_INVALID_ID, head_a = R_INVALID_ID, head_b = R_INVALID_ID, note = R_INVALID_ID;
 	Rid apply = R_INVALID_ID, cancel = R_INVALID_ID, ask_a = R_INVALID_ID, ask_b = R_INVALID_ID, pick = R_INVALID_ID, menu = R_INVALID_ID;
+	Rid undo = R_INVALID_ID;
+	bool read_only = false; // how Odin merged it (open_merged)
+	std::string merged_note;
 	std::vector<wsledger::Candidate> candidates; // who may be A (the picker)
 	size_t chosen = 0;
 	std::optional<std::string> base_text;
@@ -107,6 +112,7 @@ struct ConflictSheet::Impl {
 		<Label Name="conflict.note" Class="dim" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"></Label>
 		<Button Name="conflict.ask.a" Tooltip="Send the conflict to A's bot to resolve in the file">Ask A</Button>
 		<Button Name="conflict.ask.b" Tooltip="Send the conflict to B's bot to resolve in the file">Ask B</Button>
+		<Button Name="conflict.undo" Tooltip="Put the file back as B left it before Odin merged it (only if nothing changed it since); the conflict is yours then">Undo Merge</Button>
 		<Button Name="conflict.cancel">Cancel</Button>
 		<Button Name="conflict.apply" Style="Primary" Tooltip="Write the file as chosen (only if nothing changed it since)">Apply</Button>
 	</HBox>
@@ -124,7 +130,8 @@ struct ConflictSheet::Impl {
 		ask_a = find_widget(body, "conflict.ask.a");
 		ask_b = find_widget(body, "conflict.ask.b");
 		pick = find_widget(body, "conflict.pick");
-		for (Rid b : { apply, cancel, ask_a, ask_b, pick })
+		undo = find_widget(body, "conflict.undo");
+		for (Rid b : { apply, cancel, ask_a, ask_b, pick, undo })
 			if (b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &Impl::on_button, this);
 		return true;
 	}
@@ -137,6 +144,7 @@ struct ConflictSheet::Impl {
 			else if (button == self->ask_a) self->ask(true);
 			else if (button == self->ask_b) self->ask(false);
 			else if (button == self->pick) self->pick_menu();
+			else if (button == self->undo) self->undo_merge();
 			else {
 				for (size_t i = 0; i < self->ui.size(); ++i) {
 					const PartUi& p = self->ui[i];
@@ -189,7 +197,11 @@ struct ConflictSheet::Impl {
 		Rwidget_clear_children(list);
 		ui.assign(doc.parts.size(), {});
 		Rlabel_set_text(head_a, std::format("A \xC2\xB7 {}", label_a).c_str());
-		Rlabel_set_text(head_b, std::format("B \xC2\xB7 {} (the file now)", label_b).c_str());
+		Rlabel_set_text(head_b, std::format("B \xC2\xB7 {} ({})", label_b, read_only ? "before the merge" : "the file now").c_str());
+		for (Rid b : { apply, ask_a, ask_b }) set_visible(b, !read_only);
+		set_visible(undo, read_only);
+		if (cancel != R_INVALID_ID) Rbutton_set_text(cancel, read_only ? "Close" : "Cancel");
+		if (read_only) set_visible(pick, false);
 		int k = 0;
 		for (size_t i = 0; i < doc.parts.size(); ++i) {
 			const wsconflict::Part& p = doc.parts[i];
@@ -202,26 +214,36 @@ struct ConflictSheet::Impl {
 	<HBox Spacing="8">
 		<Label Class="{}" Slot.VAlign="Center">{}</Label>
 		<Label Class="dim" Slot.VAlign="Center" Slot.Fill="1">{}</Label>
+		<HBox Name="p.buttons" Spacing="8">
 		<Button Name="p.a"{}>Take A</Button>
 		<Button Name="p.b"{}>Take B</Button>
 		<Button Name="p.both"{}>Take Both</Button>
 		<Button Name="p.edit"{}>Edit</Button>
+		</HBox>
 	</HBox>
 	<HBox Spacing="12">
 		<Label Name="p.t0" Class="muted" Slot.Fill="1">{}</Label>
 		<Label Name="p.t1" Slot.Fill="1">{}</Label>
 		<Label Name="p.t2" Slot.Fill="1">{}</Label>
 	</HBox>
+	<VBox Name="p.merged" Spacing="4">
+		<Label Class="caption">Merged</Label>
+		<Label Name="p.t3">{}</Label>
+	</VBox>
 	<VBox Name="p.editbox"/>
 </VBox>)xml",
-				conflict ? "chip-amber" : "chip", esc(title), esc(std::string(wsconflict::choice_name(p.choice))), primary(wsconflict::Choice::A),
-				primary(wsconflict::Choice::B), primary(wsconflict::Choice::Both), primary(wsconflict::Choice::Edited), esc(lines_text(p.base)),
-				esc(lines_text(p.a)), esc(lines_text(p.b)));
+				conflict ? "chip-amber" : "chip", esc(title),
+				esc(read_only ? std::string(p.choice == wsconflict::Choice::Edited ? "merged by the resolver" : wsconflict::choice_name(p.choice))
+							  : std::string(wsconflict::choice_name(p.choice))),
+				primary(wsconflict::Choice::A), primary(wsconflict::Choice::B), primary(wsconflict::Choice::Both), primary(wsconflict::Choice::Edited),
+				esc(lines_text(p.base)), esc(lines_text(p.a)), esc(lines_text(p.b)), esc(lines_text(part_lines(p))));
 			const Rid card = Rwidget_create_from_xml(xml.c_str(), static_cast<int>(xml.size()));
 			if (card == R_INVALID_ID) continue;
 			Rwidget_add_child(list, card);
-			for (const char* t : { "p.t0", "p.t1", "p.t2" })
+			for (const char* t : { "p.t0", "p.t1", "p.t2", "p.t3" })
 				if (const Rid l = find_widget(card, t); l != R_INVALID_ID) Rlabel_set_font(l, app.code_font());
+			set_visible(find_widget(card, "p.buttons"), !read_only);
+			set_visible(find_widget(card, "p.merged"), read_only);
 			PartUi& u = ui[i];
 			u.take_a = find_widget(card, "p.a");
 			u.take_b = find_widget(card, "p.b");
@@ -229,7 +251,7 @@ struct ConflictSheet::Impl {
 			u.edit = find_widget(card, "p.edit");
 			for (Rid b : { u.take_a, u.take_b, u.both, u.edit })
 				if (b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &Impl::on_button, this);
-			if (p.choice == wsconflict::Choice::Edited) {
+			if (p.choice == wsconflict::Choice::Edited && !read_only) {
 				const Rid box = find_widget(card, "p.editbox");
 				u.editor = Rtext_editor_create(p.edited.c_str());
 				Rtext_editor_set_font(u.editor, app.code_font(), static_cast<float>(app.config().font_size));
@@ -239,9 +261,90 @@ struct ConflictSheet::Impl {
 			}
 		}
 		const int left = doc.conflicts();
+		if (read_only) {
+			Rlabel_set_text(note, merged_note.c_str());
+			return;
+		}
 		Rlabel_set_text(note, (doc.parts.empty() ? std::string("A and B are the same: nothing to choose.")
 			: std::format("{} \xC2\xB7 {} part{}, {} conflicting. Apply writes the file only if it is still B.", rel, doc.parts.size(),
 				doc.parts.size() == 1 ? "" : "s", left)).c_str());
+	}
+
+	// a part's lines as chosen
+	static std::vector<std::string> part_lines(const wsconflict::Part& p) {
+		switch (p.choice) {
+		case wsconflict::Choice::A: return p.a;
+		case wsconflict::Choice::B: return p.b;
+		case wsconflict::Choice::Both: {
+			std::vector<std::string> l = p.a;
+			if (p.a != p.b) l.insert(l.end(), p.b.begin(), p.b.end());
+			return l;
+		}
+		case wsconflict::Choice::Edited: return p.edited.empty() ? std::vector<std::string>() : merge3::split_lines(p.edited);
+		}
+		return {};
+	}
+
+	bool open_merged(const std::string& file, const std::string& in_workspace) {
+		WorkspaceChanges& changes = app.workspace_changes();
+		if (!in_workspace.empty() && in_workspace != app.workspaces().active_id() && !app.workspaces().activate(in_workspace)) return false;
+		workspace = in_workspace.empty() ? app.workspaces().active_id() : in_workspace;
+		const wsledger::Entry* found = changes.fresh_ledger(workspace).find(file);
+		if (!found || found->merge.by.empty()) {
+			app.status("{} was not merged by Odin.", file);
+			return false;
+		}
+		const wsledger::Entry e = *found;
+		std::optional<std::string> base;
+		if (e.base == wsledger::Base::Blob) base = changes.baseline(workspace, e.blob);
+		else if (e.base == wsledger::Base::Absent) base = std::string();
+		const std::string a_ws = e.merge.a_workspace.empty() ? workspace : e.merge.a_workspace;
+		std::optional<wsledger::Writer> wa, wb;
+		for (const wsledger::Writer& w : e.writers) {
+			if (w.session == e.merge.a) wa = w;
+			if (w.session == e.merge.b) wb = w;
+		}
+		if (!wa && !e.merge.a_workspace.empty())
+			if (const wsledger::Entry* o = changes.fresh_ledger(e.merge.a_workspace).find(file))
+				for (const wsledger::Writer& w : o->writers)
+					if (w.session == e.merge.a) wa = w;
+		const std::optional<std::string> a = wa ? changes.baseline(a_ws, wa->after) : std::nullopt;
+		const std::optional<std::string> b = changes.baseline(workspace, e.merge.before), result = changes.baseline(workspace, e.merge.result);
+		if (!base || !a || !b || !result) {
+			app.status("How {} was merged is not kept any more.", file);
+			return false;
+		}
+		if (!build()) return false;
+		path = file;
+		rel = wsreview::place_of(file, roots_of()).rel;
+		read_only = true;
+		candidates.clear();
+		label_a = bot_name(*wa);
+		label_b = wb ? bot_name(*wb) : std::string("B");
+		session_a = e.merge.a;
+		session_b = e.merge.b;
+		base_text = base;
+		doc = wsconflict::build(*base, *a, *b);
+		wsauto::attempt_parts(doc, *result);
+		merged_note = std::format("{} \xC2\xB7 {}. Both writers' copies are kept.", rel, e.resolution);
+		modal->set_subtitle(rel + " \xC2\xB7 how it was merged");
+		fill();
+		if (!modal->visible()) modal->open();
+		std::fprintf(stderr, "[test] conflict: merged view of %s (%s), %zu part(s)\n", rel.c_str(), e.merge.by.c_str(), doc.parts.size());
+		return true;
+	}
+
+	void undo_merge() {
+		if (!read_only) return;
+		if (ConflictResolver::of(app).undo(workspace, path)) modal->close();
+	}
+
+	std::vector<std::string> roots_of() const {
+		std::vector<std::string> roots;
+		if (const wslist::Entry* we = app.workspaces().ready() ? app.workspaces().list().find(workspace) : nullptr) roots = we->roots;
+		if (roots.empty())
+			for (const WorkspaceRoot& r : app.workspace().roots().list()) roots.push_back(files::generic(r.path));
+		return roots;
 	}
 
 	std::string label_of(const wsledger::Candidate& c) const {
@@ -333,6 +436,7 @@ struct ConflictSheet::Impl {
 			return false;
 		}
 		if (!build()) return false;
+		read_only = false;
 		path = file;
 		std::vector<std::string> roots;
 		if (const wslist::Entry* we = app.workspaces().ready() ? app.workspaces().list().find(workspace) : nullptr) roots = we->roots;
@@ -346,6 +450,11 @@ struct ConflictSheet::Impl {
 		bool ok = false;
 		for (size_t i = 0; i < candidates.size() && !ok; ++i) ok = choose_a(i);
 		if (!ok) return false;
+		// a resolver bot's attempt that was not accepted (workspace/conflict_resolver): the parts start from it
+		if (const std::optional<std::string> attempt = ConflictResolver::of(app).attempt(workspace, path)) {
+			const int n = wsauto::attempt_parts(doc, *attempt);
+			std::fprintf(stderr, "[test] conflict: prefilled %d part(s) with the resolver's attempt\n", n);
+		}
 		set_visible(pick, candidates.size() > 1);
 		modal->set_subtitle(rel);
 		fill();
@@ -400,6 +509,8 @@ struct ConflictSheet::Impl {
 	}
 };
 
+bool ConflictSheet::open_merged(const std::string& path, const std::string& workspace) { return impl_->open_merged(path, workspace); }
+
 ConflictSheet::ConflictSheet(EditorApp& app) : impl_(std::make_unique<Impl>(app)) {}
 ConflictSheet::~ConflictSheet() = default;
 
@@ -415,6 +526,10 @@ void ConflictSheet::test(const std::string& what) {
 	Impl& m = *impl_;
 	if (what.starts_with("open:")) {
 		open(what.substr(5));
+		return;
+	}
+	if (what.starts_with("merged:")) {
+		open_merged(what.substr(7));
 		return;
 	}
 	if (what == "state") {
@@ -447,6 +562,8 @@ void ConflictSheet::test(const std::string& what) {
 		m.ask(what.substr(4) == "a");
 	} else if (what.starts_with("pick:")) {
 		m.choose_a(static_cast<size_t>(std::atoi(what.substr(5).c_str())));
+	} else if (what == "undo") {
+		m.undo_merge();
 	} else if (what == "close") {
 		m.modal->close();
 	} else if (what == "writers") {

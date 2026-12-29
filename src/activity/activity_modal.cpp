@@ -352,7 +352,9 @@ void ActivityModal::fill() {
 			if (can_allow) {
 				r.line2.push_back(button("Deny", "deny", RichList::Tone::Dim, "Deny it (D)"));
 				r.line2.push_back(button("Allow", "allow", RichList::Tone::Accent, "Allow it (A)"));
-			} else if (i->kind == Kind::Conflict) {
+			} else if (i->kind == Kind::Conflict && i->id.starts_with("merged:")) {
+				r.line2.back() = button("See How\xE2\x80\xA6", "open", RichList::Tone::Accent, "How Odin merged both bots' changes: Compare Writers, read only (Enter)");
+			} else if (i->kind == Kind::Conflict && i->state == State::NeedsYou) {
 				r.line2.back() = button("Compare\xE2\x80\xA6", "open", RichList::Tone::Accent, "Compare Writers: base, A's write, the file now; pick per part (Enter)");
 			} else if (i->state == State::NeedsYou) {
 				r.line2.back() = button("Answer\xE2\x80\xA6", "open", RichList::Tone::Accent, "Answer it where it asks (Enter)");
