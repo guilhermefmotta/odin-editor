@@ -120,6 +120,8 @@ public:
 	// another workspace's revert changed `path`: its entry's baseline becomes `content` (its own
 	// changes stay its own), and it leaves when the file is that again
 	void rebase_baseline(const std::string& workspace, const std::string& path, const std::string& content);
+	// two writers' conflict of `path` resolved (workspace/conflict_sheet): what was chosen, kept in its entry
+	void resolved(const std::string& workspace, const std::string& path, const std::string& summary);
 	// the sheet of the shown workspace's changes
 	void show();
 	// the review of the shown workspace's changes (workspace/workspace_review)

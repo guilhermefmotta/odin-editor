@@ -1,0 +1,44 @@
+// "Compare Writers": the modal for a file two bots (or a bot and the user) changed at the same
+// time, on every engine. Base (the ledger's baseline) / A (the earlier writer's last write, the
+// post-write snapshot the ledger keeps per writer) / B (the file now, the later writer's), part by
+// part (model: workspace/conflict_model):
+//
+//  - per part: Take A, Take B, Take Both, Edit (the part's text by hand);
+//  - Apply writes the result only when the file is still B (nothing wrote it meanwhile), through
+//    the editor's own change path (the ledger records it), and the ledger keeps what was chosen;
+//  - Ask A / Ask B sends the conflict (every part's three versions) to that bot's session.
+//
+// Opened from the review (a file's menu: "Compare Writers…") and from the overlap warning's
+// Activity item. EDITOR_RUN "conflict:open:<path>", "conflict:dump", "conflict:take:<n>:<a|b|both>",
+// "conflict:edit:<n>:<text>", "conflict:apply", "conflict:ask:<a|b>".
+#pragma once
+
+#include <memory>
+#include <string>
+
+namespace ed {
+
+class EditorApp;
+
+class ConflictSheet {
+public:
+	explicit ConflictSheet(EditorApp& app);
+	~ConflictSheet();
+	ConflictSheet(const ConflictSheet&) = delete;
+	ConflictSheet& operator=(const ConflictSheet&) = delete;
+
+	// the shown workspace's entry for `path` (absolute); false (a status line says why) when it has
+	// no two writers with a snapshot to compare
+	bool open(const std::string& path);
+	bool is_open() const;
+	void test(const std::string& what);
+
+	// the one sheet of the app
+	static ConflictSheet& of(EditorApp& app);
+
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
+
+} // namespace ed

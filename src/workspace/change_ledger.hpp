@@ -43,6 +43,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace ed::wsledger {
@@ -63,6 +64,7 @@ struct Writer {
 	std::string bot;     // its bot's id when known ("" a plain session)
 	int64_t first = 0, last = 0;
 	std::string tool;    // its last tool call on the file
+	std::string after;   // the file's content after its last write (a blob of the store, "" not kept)
 	bool operator==(const Writer&) const = default;
 };
 
@@ -78,6 +80,8 @@ struct Entry {
 	std::string viewed;   // marked reviewed: the file's stamp then (stamp_of); "" not reviewed
 	int64_t viewed_at = 0; // when (a change recorded after it resets it)
 	std::vector<Writer> writers; // every AI session that wrote it, first one first (`session` is writers[0])
+	std::string resolution; // two writers' conflict resolved (workspace/conflict_sheet): what was chosen ("" none)
+	int64_t resolved_at = 0;
 
 	bool operator==(const Entry&) const = default;
 };
@@ -112,6 +116,17 @@ bool record(Ledger& ledger, const Change& change);
 // the tool call `tool` that recorded `path` gives the content before it after all (its result's
 // originalFile): the baseline it read is replaced. False when the entry is not that call's.
 bool correct(Ledger& ledger, std::string_view path, std::string_view tool, Base base, std::string blob, bool binary);
+// ---- two writers (workspace/conflict_model) ----
+
+// `session`'s write of `path` left the file as blob `after` (its post-write snapshot); false when no
+// such writer or already so
+bool set_after(Ledger& ledger, std::string_view path, std::string_view session, std::string after);
+// the conflict of `path` resolved: what was chosen ("A: Maestro, B: Fixo; take A 1"), at `now`
+bool set_resolution(Ledger& ledger, std::string_view path, std::string text, int64_t now);
+// the two writers to compare: the latest writer (B, the file now) and the one before it with a
+// snapshot (A); nullopt when there are not two such
+std::optional<std::pair<Writer, Writer>> conflict_pair(const Entry& entry);
+
 // the path leaves the ledger (Forget, reviewed, back to its baseline)
 bool forget(Ledger& ledger, std::string_view path);
 // a folder deleted, renamed or taken out of the workspace: every path in it leaves the ledger (but those

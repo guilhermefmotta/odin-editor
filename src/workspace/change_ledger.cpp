@@ -200,10 +200,46 @@ Ledger merge(const Ledger& base, const Ledger& mine, const Ledger& disk) {
 	return out;
 }
 
+bool set_after(Ledger& ledger, std::string_view path, std::string_view session, std::string after) {
+	Entry* e = ledger.find(path);
+	if (!e || session.empty()) return false;
+	for (Writer& w : e->writers)
+		if (w.session == session) {
+			if (w.after == after) return false;
+			w.after = std::move(after);
+			return true;
+		}
+	return false;
+}
+
+bool set_resolution(Ledger& ledger, std::string_view path, std::string text, int64_t now) {
+	Entry* e = ledger.find(path);
+	if (!e) return false;
+	e->resolution = std::move(text);
+	e->resolved_at = now;
+	return true;
+}
+
+std::optional<std::pair<Writer, Writer>> conflict_pair(const Entry& entry) {
+	if (entry.writers.size() < 2) return std::nullopt;
+	// B: the one that wrote last; A: the latest other writer with a snapshot
+	size_t b = 0;
+	for (size_t i = 1; i < entry.writers.size(); ++i)
+		if (entry.writers[i].last >= entry.writers[b].last) b = i;
+	std::optional<size_t> a;
+	for (size_t i = 0; i < entry.writers.size(); ++i)
+		if (i != b && !entry.writers[i].after.empty() && (!a || entry.writers[i].last >= entry.writers[*a].last)) a = i;
+	if (!a) return std::nullopt;
+	return std::make_pair(entry.writers[*a], entry.writers[b]);
+}
+
 std::set<std::string> blobs(const Ledger& ledger) {
 	std::set<std::string> out;
-	for (const Entry& e : ledger.files)
+	for (const Entry& e : ledger.files) {
 		if (e.base == Base::Blob && !e.blob.empty()) out.insert(e.blob);
+		for (const Writer& w : e.writers)
+			if (!w.after.empty()) out.insert(w.after);
+	}
 	return out;
 }
 
@@ -380,9 +416,14 @@ Json to_json(const Ledger& ledger) {
 				Json one = Json::object({ { "session", w.session }, { "first", static_cast<long long>(w.first) }, { "last", static_cast<long long>(w.last) } });
 				if (!w.bot.empty()) one.set("bot", Json(w.bot));
 				if (!w.tool.empty()) one.set("tool", Json(w.tool));
+				if (!w.after.empty()) one.set("after", Json(w.after));
 				writers.push(std::move(one));
 			}
 			f.set("writers", std::move(writers));
+		}
+		if (!e.resolution.empty()) {
+			f.set("resolution", Json(e.resolution));
+			f.set("resolved_at", Json(static_cast<long long>(e.resolved_at)));
 		}
 		files.push(std::move(f));
 	}
@@ -412,8 +453,10 @@ std::optional<Ledger> parse(std::string_view text) {
 		for (const Json& w : f["writers"].items()) {
 			if (!w.is_object() || w["session"].as_string().empty()) continue;
 			e.writers.push_back({ w["session"].as_string(), w["bot"].as_string(), static_cast<int64_t>(w["first"].as_number()),
-				static_cast<int64_t>(w["last"].as_number()), w["tool"].as_string() });
+				static_cast<int64_t>(w["last"].as_number()), w["tool"].as_string(), w["after"].as_string() });
 		}
+		e.resolution = f["resolution"].as_string();
+		e.resolved_at = e.resolution.empty() ? 0 : static_cast<int64_t>(f["resolved_at"].as_number());
 		const auto it = lower(ledger.files, e.path);
 		if (it != ledger.files.end() && same(it->path, e.path)) continue;
 		ledger.files.insert(it, std::move(e));

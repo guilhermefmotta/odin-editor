@@ -13,6 +13,7 @@
 #include "session/session_model.hpp"
 #include "session/sessions.hpp"
 #include "team/team.hpp"
+#include "workspace/conflict_sheet.hpp"
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspaces_panel.hpp"
@@ -177,6 +178,12 @@ bool WorkspaceReview::build() {
 		auto add = [&](const char* text, RMenuItemClickedCallback cb) { Rmenu_item_set_clicked_callback(Rmenu_add_item(menu, text), cb, this); };
 		add(files_[static_cast<size_t>(f)].viewed ? "Mark Not Viewed" : "Mark Viewed", [](Rid, void*) { post_ui([] { self->toggle_viewed(target); }); });
 		add("Open File", [](Rid, void*) { post_ui([] { if (self->header_row(target) >= 0) self->open_at_row(self->header_row(target)); }); });
+		if (wsledger::conflict_pair(files_[static_cast<size_t>(f)].entry))
+			add("Compare Writers\xE2\x80\xA6", [](Rid, void*) {
+				post_ui([] {
+					if (target >= 0 && target < static_cast<int>(self->files_.size())) ConflictSheet::of(self->app_).open(self->files_[static_cast<size_t>(target)].entry.path);
+				});
+			});
 		Rmenu_add_separator(menu);
 		add("Revert File\xE2\x80\xA6", [](Rid, void*) { post_ui([] { self->revert_file(target, false); }); });
 		add("Not This Workspace's (Forget)", [](Rid, void*) {

@@ -698,7 +698,28 @@ void WorkspaceChanges::edit_finished(const std::string& id) {
 	if (it == edits_.end()) return;
 	PendingEdit done = std::move(it->second);
 	edits_.erase(it);
+	// the writer's post-write snapshot (the Compare of two writers, workspace/conflict_sheet): kept
+	// once a second session wrote the file, or for the first one in case another follows
+	if (!done.workspace.empty() && !done.session.empty()) {
+		wsledger::Ledger& l = ledgers_[done.workspace];
+		bool any = false;
+		for (const std::string& p : done.paths) {
+			const wsledger::Entry* e = l.find(p);
+			if (!e || !wsledger::written_by(*e, done.session)) continue;
+			const std::optional<std::string> after = read_small(fs::path(p));
+			if (!after || !wsledger::keepable(*after)) continue;
+			const std::string blob = store_->put(done.workspace, *after);
+			if (!blob.empty() && wsledger::set_after(l, p, done.session, blob)) any = true;
+		}
+		if (any) changed(done.workspace);
+	}
 	check_back(done.workspace, std::move(done.paths));
+}
+
+void WorkspaceChanges::resolved(const std::string& workspace, const std::string& path, const std::string& summary) {
+	if (workspace.empty()) return;
+	ledger(workspace);
+	if (wsledger::set_resolution(ledgers_[workspace], path, summary, now_ms())) changed(workspace);
 }
 
 void WorkspaceChanges::edits_of_session_finished(const std::string& session_key) {
