@@ -2238,7 +2238,15 @@ bool AgentView::in_workspace(const fs::path& root) const { return app_.workspace
 std::string AgentView::review_key(const ChangeGroup& group, const ReviewFile& file) const {
 	if (group.own) return file.path; // as before: relative to the session's repository
 	if (group.root.empty()) return file.path;
-	return files::generic(group.root / fs::path(file.path));
+	// files::generic(root / path) by plain string work: it runs for every file of every session
+	// each time the sidebar is rebuilt, and a path parsed per file stalled the UI on Windows
+	std::string key = files::generic(group.root);
+	if (!key.empty() && key.back() != '/') key += '/';
+	key += file.path;
+#ifdef _WIN32
+	std::replace(key.begin() + static_cast<std::ptrdiff_t>(key.size() - file.path.size()), key.end(), '\\', '/');
+#endif
+	return key;
 }
 
 void AgentView::refresh_changes() {

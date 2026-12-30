@@ -382,6 +382,7 @@ void Sessions::shutdown() {
 	builds_.reset();
 	poll_timer_.cancel();
 	save_timer_.cancel();
+	working_timer_.cancel();
 	for (auto& r : records_) r.status = Status::Stopped;
 	save();
 	views_.clear(); // ends the processes
@@ -753,7 +754,11 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 		sync_presence(); // its TEAM & BOTS rows go with it
 	};
 	host.open_terminal = [this](const std::string& key) { open_in_terminal(key); };
-	host.groups_changed = [this](const std::string&) { update_working(); };
+	// many sessions refresh at once (each one's result posts here): one rebuild of the sidebar's
+	// WORKING ON tree for them all, not one per session (each walks every session's files)
+	host.groups_changed = [this](const std::string&) {
+		if (!working_timer_.active()) working_timer_.start(0.15, false, [this] { update_working(); });
+	};
 	host.review_marks = [this](const std::string& key) {
 		std::vector<std::pair<std::string, std::string>> out;
 		for (const ReviewMark& m : review_marks(key)) out.emplace_back(m.path, m.note);

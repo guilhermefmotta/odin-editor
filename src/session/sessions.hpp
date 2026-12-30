@@ -567,6 +567,7 @@ private:
 	int counter_ = 0;
 	Timer poll_timer_;
 	Timer save_timer_;
+	Timer working_timer_; // groups_changed coalesced into one update_working()
 
 	Rid send_menu_ = R_INVALID_ID;
 	// the engine and model a session runs on: the ones chosen, else its bot's, else the default engine
