@@ -188,6 +188,8 @@ void Layout::apply_responsive() {
 		explorer_visible_ = explorer;
 		// collapsed in its splitter: the editor takes the width, and gets it back when shown
 		set_visible(sidebar_box_, explorer);
+		// its title-bar button in the accent while the sidebar is hidden: the way back is easy to see
+		if (const Rid button = app_.widget("header.explorer"); button != R_INVALID_ID) set_class(button, "active", !explorer);
 	}
 }
 

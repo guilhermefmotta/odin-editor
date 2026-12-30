@@ -122,6 +122,8 @@ public:
 	void apply_sections_state(std::string_view state);
 
 private:
+	// the navigators' ⋮ (nav.more): the windows that open over the editor, each with what it does
+	void open_more_menu();
 	class WorkspaceSource;
 	enum Section { kFiles, kPlaces, kAi, kOutline, kSections };
 	static constexpr size_t kAllPlaces = static_cast<size_t>(-1); // PLACES' "(all)" row
@@ -243,6 +245,7 @@ private:
 	bool layout_applied_ = false;
 	Rid hidden_row_ = R_INVALID_ID, hidden_label_ = R_INVALID_ID;
 	Rid panel_menu_ = R_INVALID_ID;
+	Rid more_menu_ = R_INVALID_ID; // the navigators' ⋮: Search in Files, Git Studio, Run
 	struct HeaderBinding {
 		Explorer* self;
 		std::string id; // the panel; "" the "+ Panels…" row

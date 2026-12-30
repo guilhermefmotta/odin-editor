@@ -22,8 +22,8 @@
 	CustomHeader="true" MacBackdrop="Blur">
 	<!-- the modals float over the whole window (a layer above the header, sidebar and panes) -->
 	<Overlay Name="window.overlay">
-	<!-- the chrome's material: the system's own on macOS (vibrancy), the theme's panel color elsewhere. The header, the
-	     sidebar and the status bar draw nothing over it; the canvas is solid -->
+	<!-- the chrome's material: the system's own on macOS (vibrancy), the theme's panel color elsewhere. The header and the
+	     sidebar draw nothing over it; the canvas and the status bar are solid -->
 	<BackgroundBlur Name="window.shell" Class="shell" Style="Native" CornerRadius="0">
 	<VBox>
 		<!-- ================================================================ header -->
@@ -115,7 +115,7 @@
 				<Border Name="sidebar.box" Class="sidebar" Slot.Fill="1">
 						<VBox Name="sb.explorer">
 							<!-- the navigators (Xcode): the first four choose what the sidebar shows (src/workspace/explorer.cpp
-							     navigate), the others open their window over the editor -->
+							     navigate); ⋮ lists the windows that open over the editor (Explorer::open_more_menu) -->
 							<Border Name="sidebar.nav" Class="capsule" Padding="3,2" Slot.Padding="8,2,8,6">
 							<HBox Spacing="1">
 								<Button Name="nav.bots" Class="nav-active" Style="Flat" OnClicked="nav.bots" AccessibleName="Bots and workspaces" Tooltip="Bots &amp; Workspaces (Mod+Alt+1)" Slot.Fill="1"><Image Source="icons/bots.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
@@ -123,9 +123,8 @@
 								<Button Name="nav.sessions" Class="nav" Style="Flat" OnClicked="nav.sessions" AccessibleName="Sessions" Tooltip="Sessions of this workspace (Mod+Alt+3)" Slot.Fill="1"><Image Source="icons/chat.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
 								<Button Name="nav.symbols" Class="nav" Style="Flat" OnClicked="nav.symbols" AccessibleName="Symbols" Tooltip="Symbols of the file in front (Mod+Alt+4)" Slot.Fill="1"><Image Source="icons/outline.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
 								<Border Class="vline" Width="1" Height="14" Slot.VAlign="Center"/>
-								<Button Name="nav.search" Class="nav" Style="Flat" OnClicked="search.show" AccessibleName="Search in files" Tooltip="Search in Files (Mod+Shift+F)" Slot.Fill="1"><Image Source="icons/search.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
-								<Button Name="nav.git" Class="nav" Style="Flat" OnClicked="git.studio" AccessibleName="Git Studio" Tooltip="Git Studio (Mod+Shift+G)" Slot.Fill="1"><Image Source="icons/branch.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
-								<Button Name="nav.run" Class="nav" Style="Flat" OnClicked="run.show" AccessibleName="Run" Tooltip="Run: services, programs and their logs (Mod+Alt+R)" Slot.Fill="1"><Image Source="icons/play.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
+								<!-- the windows over the editor (Search in Files, Git Studio, Run): one menu with what each does -->
+								<Button Name="nav.more" Class="nav" Style="Flat" OnClicked="nav.more" AccessibleName="More: Search, Git, Run" Tooltip="Search in Files, Git Studio, Run…" Slot.Fill="1"><Image Source="icons/more-vertical.svg" TintText="true" Width="16" Height="16" Slot.HAlign="Center"/></Button>
 							</HBox>
 							</Border>
 							<!-- sections (panels): each resizable, a click on its header collapses it to the strip below;

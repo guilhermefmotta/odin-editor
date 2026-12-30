@@ -476,6 +476,7 @@ void Explorer::build_sections() {
 	c.add("nav.files", "Sidebar: Files", "Mod+Alt+2", [this] { navigate(sidebar::kFiles); });
 	c.add("nav.sessions", "Sidebar: Sessions", "Mod+Alt+3", [this] { navigate(sidebar::kAi); }, [this] { return app_.config().claude_show_in_explorer; });
 	c.add("nav.symbols", "Sidebar: Symbols", "Mod+Alt+4", [this] { navigate(sidebar::kOutline); });
+	c.add("nav.more", "Sidebar: Search, Git, Run\xE2\x80\xA6", "", [this] { open_more_menu(); });
 	c.add("sidebar.reset", "Sidebar: Reset Panels to Default", "", [this] { reset_layout(); });
 	c.add("sidebar.hidden_menu", "Sidebar: Show a Hidden Panel...", "", [this] {
 		float x = 0, y = 0, w = 0, h = 0;
@@ -922,6 +923,30 @@ int Explorer::on_header_event(Rid, const REvent* event, void* user_data) {
 	const float x = event->x, y = event->y;
 	post_ui([self, id, x, y] { self->open_panel_menu(id, x, y); });
 	return R_TRUE;
+}
+
+// the navigators' ⋮: Search in Files, Git Studio and Run, each with a line on what it does and its keys,
+// under the button (they open over the editor; the four before ⋮ choose what the sidebar shows)
+void Explorer::open_more_menu() {
+	if (more_menu_ != R_INVALID_ID && Rwidget_is_valid(more_menu_)) Rwidget_destroy(more_menu_);
+	more_menu_ = Rwidget_create(R_WIDGET_MENU);
+	auto item = [this](const char* command, const char* icon, const char* text) {
+		const Rid it = Rmenu_add_item(more_menu_, text);
+		Rwidget_set_action(it, command);
+		// the same glyph its button had in the bar, drawn in the text color
+		if (const Rid tex = app_.icons().get(icon); tex != R_INVALID_ID) Rmenu_item_set_icon(it, tex, 0.0f, 0.0f, 1.0f, 1.0f, R_TRUE);
+		RKey key{};
+		Ruint mods = 0;
+		if (const Command* c = app_.commands().find(command); c && !c->keys.empty() && CommandRegistry::parse(c->keys, key, mods))
+			Rmenu_item_set_shortcut(it, key, mods);
+	};
+	item("search.show", "search", "Search in Files \xE2\x80\x94 find text in every folder of the workspace");
+	item("git.studio", "branch", "Git Studio \xE2\x80\x94 branches, commits, changes and merge requests");
+	item("run.show", "play", "Run \xE2\x80\x94 services and programs, with their logs");
+	float x = 0, y = 0, w = 0, h = 0;
+	if (const Rid b = app_.widget("nav.more"); b != R_INVALID_ID) Rwidget_get_rect(b, &x, &y, &w, &h);
+	else Rwindow_get_mouse_position(app_.window(), &x, &y);
+	Rmenu_open(more_menu_, app_.window(), x, y + h + 4.0f);
 }
 
 // a header's menu: hide this panel; the hidden ones to show again; Settings › Sidebar
