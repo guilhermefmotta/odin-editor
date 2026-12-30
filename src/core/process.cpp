@@ -9,6 +9,7 @@
 #include <cwchar>
 #include <mutex>
 #include <chrono>
+#include <cstdio>
 #include <thread>
 
 #ifdef _WIN32
@@ -998,5 +999,36 @@ std::string Process::which(const std::string& program) {
 }
 
 #endif
+
+void Process::end_children_with_editor() {
+#ifdef _WIN32
+	static HANDLE job = nullptr; // held for the process's life: closed by the OS when it ends, which kills the job
+	if (job) return;
+	job = CreateJobObjectW(nullptr, nullptr);
+	if (!job) return;
+	JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+	// BREAKAWAY_OK: spawn_detached (the routines' service) leaves it and outlives the editor
+	limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+	SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+	// fails when the editor already runs in a job that forbids nesting: then as before
+	if (!AssignProcessToJobObject(job, GetCurrentProcess())) {
+		CloseHandle(job);
+		job = nullptr;
+	}
+#endif
+}
+
+void Process::exit_watchdog(int seconds) {
+	std::thread([seconds] {
+		std::this_thread::sleep_for(std::chrono::seconds(seconds));
+		std::fprintf(stderr, "odin: shutdown still running after %d s: the process ends now\n", seconds);
+		std::fflush(stderr);
+#ifdef _WIN32
+		TerminateProcess(GetCurrentProcess(), 0);
+#else
+		::_exit(0);
+#endif
+	}).detach();
+}
 
 } // namespace ed

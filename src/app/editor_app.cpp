@@ -54,6 +54,7 @@
 #include "core/assets.hpp"
 #include "core/environment.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 #include "core/toml_edit.hpp"
 #include "core/profile.hpp"
 #include "core/raven.hpp"
@@ -1053,6 +1054,9 @@ int EditorApp::run(int argc, char** argv) {
 	// (EDITOR_FINAL_SAVE=1: an automated run ends as a real one does, for the tests of this)
 	if (!std::exchange(quit_saved_, false) && (!std::getenv("EDITOR_FRAMES") || std::getenv("EDITOR_FINAL_SAVE"))) session_->save();
 
+	// the session is saved: a shutdown that hangs (a thread on a pipe, a child that never answers) no
+	// longer keeps a closed editor alive holding its locks (Windows: "already running" on the next launch)
+	Process::exit_watchdog(10);
 	crash::stop_watch_ui();
 	hang_beat_.cancel();
 	keybindings_watcher_.reset(); // its thread stops before what it posts to goes

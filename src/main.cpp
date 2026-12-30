@@ -3,6 +3,7 @@
 #include "core/brand.hpp"
 #include "core/crash.hpp"
 #include "core/files.hpp"
+#include "core/process.hpp"
 #include "core/crash_upload.hpp"
 #include "core/profile.hpp"
 #include "daemon/daemon.hpp"
@@ -112,6 +113,9 @@ int main(int argc, char** argv) {
 	rest.push_back(nullptr);
 	// crash reports (<config>/logs/crashes), <config>/logs/odin.log, Sentry with consent
 	ed::crash_upload::start_process("editor", "odin");
+	// what the editor starts ends with it (Windows: a job), so a closed editor leaves no engine, server or
+	// terminal behind holding its files and locks (the next launch found them taken)
+	ed::Process::end_children_with_editor();
 	int code = 0;
 	try {
 		ed::EditorApp app;

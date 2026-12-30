@@ -71,6 +71,14 @@ public:
 	// `unset_env`: variables of the editor the program must not see. Returns its pid (0: failed).
 	static long long spawn_detached(const std::vector<std::string>& argv, const fs::path& cwd, const fs::path& log = {},
 		const std::vector<std::string>& unset_env = {});
+	// The editor's own process: every program it starts ends with it (Windows: the editor joins a job
+	// with KILL_ON_JOB_CLOSE, so engines, language servers, terminals and the plugin host it started go
+	// when it exits or is killed, and nothing left behind holds its files; spawn_detached still breaks
+	// away). POSIX: nothing (children in their own group are stopped by their owners). Call once, early.
+	static void end_children_with_editor();
+	// Ends the process after `seconds` when it is still running (a shutdown stuck on a thread, a pipe or
+	// a child): what was to be saved was saved before the call; the OS releases every lock it held.
+	static void exit_watchdog(int seconds);
 	// the full path of a program found in PATH (Windows: with PATHEXT), empty when it is not there
 	static std::string which(const std::string& program);
 #ifdef _WIN32
