@@ -21,7 +21,7 @@
 
 	<!-- surfaces: the shell, the sidebar, the canvas card, the bars -->
 	<Style Class="plate" Background="#24283B" Panel="#24283B" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="10"/>
-	<Style Class="canvas" Background="#24283B" Panel="#24283B" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="0"/>
+	<Style Class="canvas" Background="#24283B" Panel="#24283B" BorderColor="None" BorderWidth="0" CornerRadius="0"/>
 	<Style Class="bar" Background="#1F2335" Panel="#1F2335" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="0"/>
 	<Style Class="filecard" Background="#FFFFFF08" Panel="#FFFFFF08" BorderColor="#FFFFFF14" BorderWidth="1" CornerRadius="8"/>
 	<Style Class="filecard flagged" Background="#E0AF6814" Panel="#E0AF6814" BorderColor="#E0AF6873" BorderWidth="1" CornerRadius="8"/>
@@ -49,7 +49,7 @@
 	<Style Class="shell" Background="#1F2335" Panel="#1F2335"/>
 	<Style Class="sidebar" Background="None" Panel="#00000000" BorderColor="None"/>
 	<Style Class="activitybar" Background="#1F2335" Panel="#1F2335"/>
-	<Style Class="statusbar" Background="None" Panel="#00000000" BorderColor="None"/>
+	<Style Class="statusbar" Background="#1F2335" Panel="#1F2335" BorderColor="None"/>
 
 	<!-- sheets and popovers: rounded 12, a hairline and a soft deep shadow -->
 	<Style Class="overlay" Background="#1F2335B2" Panel="#1F2335B2" BorderColor="#FFFFFF24" BorderWidth="1" CornerRadius="12"

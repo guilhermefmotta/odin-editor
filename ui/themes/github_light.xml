@@ -21,7 +21,7 @@
 
 	<!-- surfaces: the shell, the sidebar, the canvas card, the bars -->
 	<Style Class="plate" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E9E9EA" BorderWidth="1" CornerRadius="10"/>
-	<Style Class="canvas" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E9E9EA" BorderWidth="1" CornerRadius="0"/>
+	<Style Class="canvas" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="None" BorderWidth="0" CornerRadius="0"/>
 	<Style Class="bar" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E9E9EA" BorderWidth="1" CornerRadius="0"/>
 	<Style Class="filecard" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="#E9E9EA" BorderWidth="1" CornerRadius="8"/>
 	<Style Class="filecard flagged" Background="#9A670014" Panel="#9A670014" BorderColor="#9A670073" BorderWidth="1" CornerRadius="8"/>
@@ -49,7 +49,7 @@
 	<Style Class="shell" Background="#F6F8FA" Panel="#F6F8FA"/>
 	<Style Class="sidebar" Background="None" Panel="#00000000" BorderColor="None"/>
 	<Style Class="activitybar" Background="#FFFFFF" Panel="#FFFFFF"/>
-	<Style Class="statusbar" Background="None" Panel="#00000000" BorderColor="None"/>
+	<Style Class="statusbar" Background="#FFFFFF" Panel="#FFFFFF" BorderColor="None"/>
 
 	<!-- sheets and popovers: rounded 12, a hairline and a soft deep shadow -->
 	<Style Class="overlay" Background="#FFFFFFBD" Panel="#FFFFFFBD" BorderColor="#D7D7D8" BorderWidth="1" CornerRadius="12"
