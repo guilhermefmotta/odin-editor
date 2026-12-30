@@ -38,7 +38,7 @@ struct Row {
 
 struct Block {
 	std::vector<Row> rows;
-	int idle = 0;           // idle open sessions not listed ("+N idle")
+	int idle = 0;           // open sessions at rest (idle, finished) not listed ("+N idle")
 	bool operator==(const Block&) const = default;
 };
 
@@ -49,7 +49,7 @@ const char* tone_of(activity::State state);
 bool stoppable(const activity::Item& item);
 Row row_of(const activity::Item& item, int64_t now);
 
-// a workspace's rows from its items (Model::of_workspace: already sorted); the idle ones listed only
+// a workspace's rows from its items (Model::of_workspace: already sorted); the idle and finished ones listed only
 // when `show_idle`, else counted
 Block block_of(const std::vector<const activity::Item*>& items, int64_t now, bool show_idle);
 

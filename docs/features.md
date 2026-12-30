@@ -84,8 +84,9 @@ Workspace", "Workspace: Next / Previous Workspace".
   the active one (listed there only while it is open).
 - **Bots under each workspace.** Below a workspace's row, the bots working there, from the activity
   model (the same items as the Activity modal): the bot's mascot (small) and name, what it works on and
-  its state: ◆ needs you (permission, question), ● working 2m, ⚠ stuck, ! error, ☰ queued, ✓ done (not
-  seen yet); "☰ 2" when the bot has tasks in its queue. Idle open sessions wait behind "+2 idle". A
+  its state: ◆ needs you (permission, question), ● working 2m, ⚠ stuck, ! error, ☰ queued; "☰ 2" when
+  the bot has tasks in its queue. Open sessions that finished or do nothing wait behind "+2 idle" (Activity keeps
+  what finished unread). A
   click goes to it (its workspace, its tab, the card that waits); hovering a row shows ✕ to stop it. The
   bots are open under the workspace shown and any workspace that needs you, folded under the others;
   ▾ / ▸ before the row's dot folds them, kept per workspace.

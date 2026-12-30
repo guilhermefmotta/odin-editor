@@ -81,14 +81,14 @@ void test_block() {
 	m.upsert(item("closed-idle", State::Idle, "A", 0, false)); // history: neither listed nor counted
 	m.upsert(item("work", State::Working, "A", 900));
 	m.upsert(item("ask", State::NeedsYou, "A", 990));
-	m.upsert(item("done", State::DoneUnread, "A", 0, false)); // its tab closed: still listed (unread)
+	m.upsert(item("done", State::DoneUnread, "A")); // finished: at rest, not listed
+	m.upsert(item("closed-done", State::DoneUnread, "A", 0, false)); // its tab closed: history
 	m.upsert(item("other", State::Working, "B", 900));
 	const Block b = block_of(m.of_workspace("A"), now, false);
-	CHECK(b.idle == 2);
-	CHECK(b.rows.size() == 3);
-	CHECK(b.rows.size() == 3 && b.rows[0].id == "ask" && b.rows[1].id == "work" && b.rows[2].id == "done");
+	CHECK(b.idle == 3);
+	CHECK(b.rows.size() == 2 && b.rows[0].id == "ask" && b.rows[1].id == "work");
 	CHECK(b.rows[0].name == "Maestro" && b.rows[0].mascot == "owl" && b.rows[0].title == "task ask");
-	CHECK(b.rows[0].stoppable && !b.rows[2].stoppable);
+	CHECK(b.rows[0].stoppable);
 	const Block all = block_of(m.of_workspace("A"), now, true);
 	CHECK(all.idle == 0 && all.rows.size() == 5);
 	// a title-less item says what it does

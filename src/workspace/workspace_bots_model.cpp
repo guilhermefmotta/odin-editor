@@ -79,11 +79,15 @@ Block block_of(const std::vector<const Item*>& items, int64_t now, bool show_idl
 	Block b;
 	for (const Item* item : items) {
 		if (!item) continue;
-		if (item->state == State::Idle && !show_idle) {
-			b.idle += item->open ? 1 : 0; // a closed idle record is history (AI SESSIONS), not a bot at work
-			continue;
+		// the list says who works or waits: one that finished is at rest like an idle one, seen or not
+		// (Activity keeps what is unread); with its tab closed it is history (Sessions)
+		if (item->state == State::Idle || item->state == State::DoneUnread) {
+			if (!item->open) continue;
+			if (!show_idle) {
+				++b.idle;
+				continue;
+			}
 		}
-		if (item->state == State::Idle && !item->open) continue;
 		b.rows.push_back(row_of(*item, now));
 	}
 	return b;
