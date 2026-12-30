@@ -887,6 +887,7 @@ int EditorApp::run(int argc, char** argv) {
 		Rshutdown();
 		return 1;
 	}
+	Rset_backdrop_transparency(config_.ui_transparency);
 	// a first run on a 1x screen (Windows at 100%, an ordinary monitor): text drawn at its size
 	// in pixels looks small there (a Retina screen doubles it), so the interface starts 15% larger
 	if (first_run && Rwindow_get_scale(window_) < 1.25f && config_.ui_scale == 1.0f) {

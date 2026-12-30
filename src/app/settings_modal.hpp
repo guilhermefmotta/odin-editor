@@ -48,7 +48,7 @@ public:
 private:
 	enum Field {
 		kTab2, kTab4, kTab8, kTab, kIndent, kNumbers, kWrap, kFormat, kTrim, kNewline,
-		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
+		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kTransparency, kContrast,
 		kKeymap, kMaxFile, kMaxIndex, kGitignore, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
 		kAiDefault, kAiBypass, kAiScope, kAiRefresh, kAiEdit, kAiSave, kAiSetup, kAiOverlap, kAiWorktree, kAiConflicts, kAiFixCi, kAiBusySend, kAiPerFolder, kAiParallel, kAiQueue,

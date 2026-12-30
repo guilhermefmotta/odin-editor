@@ -115,6 +115,7 @@ void Config::load_file(const fs::path& path) {
 			if (key == "max_width") zen_max_width = std::clamp(std::atoi(value.c_str()), 40, 400);
 		} else if (section == "ui") {
 			if (key == "scale") ui_scale = std::clamp(static_cast<float>(std::atof(value.c_str())), 0.5f, 3.0f);
+			else if (key == "transparency") ui_transparency = std::clamp(std::atoi(value.c_str()), 0, 4);
 		} else if (section == "font") {
 			if (key == "size") font_size = std::max(6.0f, static_cast<float>(std::atof(value.c_str())));
 			else if (key == "path") font_path = value;

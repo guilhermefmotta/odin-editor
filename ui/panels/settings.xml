@@ -67,6 +67,11 @@
 					<Label Slot.VAlign="Center" Width="90" Slot.Padding="16,0,0,0">System dark</Label>
 					<ComboBox Name="set.theme.dark" Width="210"/>
 				</HBox>
+				<HBox Name="set.transparency.row" Spacing="8">
+					<Label Slot.VAlign="Center" Width="120">Transparency</Label>
+					<ComboBox Name="set.transparency" Width="210"/>
+					<Label Class="dim" Slot.VAlign="Center" Slot.Fill="1">sidebar, title bar and status bar</Label>
+				</HBox>
 				<Label Class="section">FONT</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="120">Code font</Label>

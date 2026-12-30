@@ -41,7 +41,7 @@ the line, three open their own window: Search in Files, Git Studio, Run. A windo
 system's own material on macOS, solid with *Reduce transparency* and on Windows and Linux); the editor and the
 conversation are solid. What floats over them (modals, menus, dialogs, the palette, notices, completion, the drawers on
 the right) is translucent too: what is behind shows through blurred, on every platform, and becomes solid with *Reduce
-transparency* or *Increase contrast*. The title bar has the search (`Mod+K`), where the workspace runs (**Local ▾**: this computer, a host over
+transparency* or *Increase contrast*. How much shows through is up to you: Settings › Appearance › Transparency, from Subtle to Clear, seen at once. The title bar has the search (`Mod+K`), where the workspace runs (**Local ▾**: this computer, a host over
 SSH, WSL, a container; a click changes it), the workspace and its branch, the inspector, Ask Odin,
 Settings and the account; the Activity pill and "N waiting" show up only when there is something to say, and so does
 the keymap (Vim, Emacs). On macOS every main command is in the **menu bar** (File, Edit, View, Go, Agent,

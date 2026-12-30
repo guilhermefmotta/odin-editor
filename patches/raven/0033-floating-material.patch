@@ -1,3 +1,132 @@
+--- a/include/raven/raven_window.h
++++ b/include/raven/raven_window.h
+@@ -412,6 +412,12 @@
+ 	 */
+ 	RAVEN_API int Rwindow_set_backdrop(Rid window, RBackdrop backdrop);
+ 	RAVEN_API RBackdrop Rwindow_get_backdrop(Rid window);
++	/**
++	 * @brief How much of what is behind them the windows with R_BACKDROP_BLUR
++	 * let through: 0 (a hint of its colors) to 4 (the most). 2 by default.
++	 * macOS picks one of its materials by it; elsewhere it changes nothing.
++	 */
++	RAVEN_API void Rset_backdrop_transparency(int level);
+ 
+ 	/**
+ 	 * @brief Gives the window a theme of its own, by name ("Dark",
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -1079,6 +1079,12 @@
+     [image setResizingMode:NSImageResizingModeStretch];
+     return image;
+ }
++/* Rset_backdrop_transparency: the materials of AppKit, from the one that shows least of what is behind to the one that shows most */
++static const NSVisualEffectMaterial rvn_cocoa_materials[5] = {
++    NSVisualEffectMaterialHeaderView, NSVisualEffectMaterialSidebar, NSVisualEffectMaterialMenu, NSVisualEffectMaterialPopover, NSVisualEffectMaterialHUDWindow
++};
++static int rvn_cocoa_transparency = 2;
++static void rvn_cocoa_set_backdrop_transparency(int level) { rvn_cocoa_transparency = level; }
+ /* The material of the system under the content (vibrancy: the desktop blurred, opaque with "Reduce
+    transparency"), light or dark as the theme. It sits below the view of the window, in its frame. */
+ static int rvn_cocoa_window_set_material(rvn_pwindow_t* window, int dark) {
+@@ -1091,11 +1097,11 @@
+         effect = [[[NSVisualEffectView alloc] initWithFrame:[window->view frame]] autorelease];
+         [effect setIdentifier:@"raven.backdrop"];
+         [effect setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+-        [effect setMaterial:NSVisualEffectMaterialSidebar];
+-        [effect setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
+-        [effect setState:NSVisualEffectStateFollowsWindowActiveState];
++        [effect setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
++        [effect setState:NSVisualEffectStateActive]; /* seen through behind another program too, not a flat gray */
+         [frame addSubview:effect positioned:NSWindowBelow relativeTo:window->view];
+     }
++    [effect setMaterial:rvn_cocoa_materials[rvn_cocoa_transparency]];
+     [effect setAppearance:[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
+     if (rounded) {
+         [effect setMaskImage:rvn_cocoa_corner_mask(RVN_COCOA_CORNER)];
+@@ -1710,7 +1716,7 @@
+         .window_get_scale = rvn_cocoa_window_get_scale, .window_focus = rvn_cocoa_window_focus, .window_show = rvn_cocoa_window_show,
+         .window_set_state = rvn_cocoa_window_set_state, .window_get_state = rvn_cocoa_window_get_state,
+         .window_begin_move = rvn_cocoa_window_begin_move, .window_begin_resize = rvn_cocoa_window_begin_resize,
+-        .native_regions = R_FALSE, .window_set_backdrop = rvn_cocoa_window_set_backdrop,
++        .native_regions = R_FALSE, .window_set_backdrop = rvn_cocoa_window_set_backdrop, .set_backdrop_transparency = rvn_cocoa_set_backdrop_transparency,
+         .window_set_opacity = rvn_cocoa_window_set_opacity, .window_set_cursor = rvn_cocoa_window_set_cursor,
+         .window_set_topmost = rvn_cocoa_window_set_topmost, .window_center = rvn_cocoa_window_center,
+         .window_set_picture_in_picture = rvn_cocoa_window_set_picture_in_picture,
+--- a/src/platform/platform.h
++++ b/src/platform/platform.h
+@@ -248,6 +248,8 @@
+ 	 * (R_BACKDROP_NONE when the window cannot be seen through at all).
+ 	 */
+ 	int   (*window_set_backdrop)(rvn_pwindow_t* window, int backdrop, int dark);
++	/** Optional (may be NULL). Rset_backdrop_transparency, 0..4; what comes next from window_set_backdrop uses it. */
++	void  (*set_backdrop_transparency)(int level);
+ 	/** Optional (may be NULL). Opacity of the whole window, 0..1. Returns R_FALSE when it cannot. */
+ 	int   (*window_set_opacity)(rvn_pwindow_t* window, float opacity);
+ 	int   (*window_set_topmost)(rvn_pwindow_t* window, int topmost);
+--- a/src/widget/window.c
++++ b/src/widget/window.c
+@@ -852,8 +852,9 @@
+ 		/* macOS 26: sheets are glass too, with the corners of its windows */
+ 		rvn_paint_surface(painter, root, frame, 16.0f, RVN_SURFACE_POPUP, 0.0f, 0.0f);
+ 	} else {
+-		rvn_paint_shadow(painter, rvn_rect(frame.x, frame.y + 6.0f, frame.w, frame.h), 10.0f, 28.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_SHADOW));
+-		rvn_paint_box(painter, frame, 10.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP), 1.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP_BORDER));
++		static const float radii[4] = { 12.0f, 12.0f, 12.0f, 12.0f };
++		rvn_paint_floating(painter, root, frame, radii, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP), 1.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP_BORDER),
++			28.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_SHADOW));
+ 	}
+ 	rvn_widget_paint(root, painter);
+ 	painter->opacity = opacity;
+@@ -1133,6 +1134,17 @@
+ 		if (window->backdrop_dark == theme->dark) continue;
+ 		window->backdrop_dark = theme->dark;
+ 		window->backdrop = (RBackdrop)g_rvn.platform->window_set_backdrop(window->platform, (int)window->backdrop_wanted, theme->dark);
++	}
++}
++
++void Rset_backdrop_transparency(int level) {
++	uint32_t i;
++	if (!g_rvn.platform || !g_rvn.platform->window_set_backdrop || !g_rvn.platform->set_backdrop_transparency) return;
++	g_rvn.platform->set_backdrop_transparency(level < 0 ? 0 : level > 4 ? 4 : level);
++	for (i = 0; i < g_rvn.windows.used; i++) {
++		rvn_window_t* window = (rvn_window_t*)rvn_pool_at(&g_rvn.windows, i);
++		if (!window || window->dead || !window->transparent || !window->backdrop_wanted) continue;
++		window->backdrop = (RBackdrop)g_rvn.platform->window_set_backdrop(window->platform, (int)window->backdrop_wanted, window->backdrop_dark);
+ 	}
+ }
+ 
+--- a/src/widgets/background_blur.c
++++ b/src/widgets/background_blur.c
+@@ -100,11 +100,10 @@
+ 			break;
+ 		}
+ 		case R_BLUR_NATIVE:
+-			/* a hole in everything the window drew there, then a light veil and a hairline over what the OS shows */
++			/* a hole in everything the window drew there: the OS' material as it is (it is made to be read on), a tint only when asked for */
+ 			if (blur->shadow > 0.0f) rvn_paint_shadow(painter, rvn_rect(rect.x, rect.y + blur->shadow * 0.25f, rect.w, rect.h), radii[0], blur->shadow, look.shadow_color);
+ 			rvn_paint_erase(painter, rect, radii, 1.0f);
+-			rvn_paint_box4(painter, rect, radii, rvn_background_blur_veil(blur, theme->dark ? 0.62f : 0.5f), 0.0f, 0);
+-			(void)hairline;
++			if (blur->has_tint) rvn_paint_box4(painter, rect, radii, blur->tint, 0.0f, 0);
+ 			break;
+ 		case R_BLUR_PLAIN:
+ 			look.tint = blur->has_tint ? blur->tint : 0;
+--- a/src/widgets/border.c
++++ b/src/widgets/border.c
+@@ -183,6 +183,13 @@
+ 	for (i = 0; i < 4; i++) {
+ 		radii[i] = border->has_radii ? border->radii[i] : (rvn_widget_has_metric(widget, R_METRIC_CORNER_RADIUS) ? rvn_widget_metric(widget, R_METRIC_CORNER_RADIUS) : 0.0f);
+ 	}
++	/* a color seen through and a BlurRadius of its own (its style): the material of what floats */
++	if (rvn_widget_has_metric(widget, R_METRIC_BLUR_RADIUS) && rvn_color_a(rvn_widget_color(widget, R_COLOR_PANEL)) < 255) {
++		int own = border->outline_width > 0.0f;
++		rvn_paint_floating(painter, widget, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), own ? border->outline_width : drop.outline_width,
++			own ? border->outline_color : drop.outline_color, drop.blur, drop.color);
++		return;
++	}
+ 	rvn_border_paint_drop(widget, painter, &drop, rect, radii[0]);
+ 	if (border->outline_width > 0.0f) {
+ 		rvn_paint_box4(painter, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), border->outline_width, border->outline_color);
 --- a/src/widgets/common.c
 +++ b/src/widgets/common.c
 @@ -430,6 +430,27 @@
@@ -53,38 +182,6 @@
  void rvn_paint_popup_surface(RPainter* painter, const rvn_widget_t* widget, rvn_rect_t rect, float radius, float shadow);
  /** A chevron of Windows (the glyph of Segoe Fluent Icons, or drawn when the system has no such font). `angle` as rvn_paint_chevron. */
  void rvn_fluent_paint_chevron(RPainter* painter, const rvn_widget_t* widget, float cx, float cy, float size, float angle, rvn_color_t color);
---- a/src/widgets/border.c
-+++ b/src/widgets/border.c
-@@ -183,6 +183,13 @@
- 	for (i = 0; i < 4; i++) {
- 		radii[i] = border->has_radii ? border->radii[i] : (rvn_widget_has_metric(widget, R_METRIC_CORNER_RADIUS) ? rvn_widget_metric(widget, R_METRIC_CORNER_RADIUS) : 0.0f);
- 	}
-+	/* a color seen through and a BlurRadius of its own (its style): the material of what floats */
-+	if (rvn_widget_has_metric(widget, R_METRIC_BLUR_RADIUS) && rvn_color_a(rvn_widget_color(widget, R_COLOR_PANEL)) < 255) {
-+		int own = border->outline_width > 0.0f;
-+		rvn_paint_floating(painter, widget, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), own ? border->outline_width : drop.outline_width,
-+			own ? border->outline_color : drop.outline_color, drop.blur, drop.color);
-+		return;
-+	}
- 	rvn_border_paint_drop(widget, painter, &drop, rect, radii[0]);
- 	if (border->outline_width > 0.0f) {
- 		rvn_paint_box4(painter, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), border->outline_width, border->outline_color);
---- a/src/widgets/background_blur.c
-+++ b/src/widgets/background_blur.c
-@@ -100,11 +100,10 @@
- 			break;
- 		}
- 		case R_BLUR_NATIVE:
--			/* a hole in everything the window drew there, then a light veil and a hairline over what the OS shows */
-+			/* a hole in everything the window drew there: the OS' material as it is (it is made to be read on), a tint only when asked for */
- 			if (blur->shadow > 0.0f) rvn_paint_shadow(painter, rvn_rect(rect.x, rect.y + blur->shadow * 0.25f, rect.w, rect.h), radii[0], blur->shadow, look.shadow_color);
- 			rvn_paint_erase(painter, rect, radii, 1.0f);
--			rvn_paint_box4(painter, rect, radii, rvn_background_blur_veil(blur, theme->dark ? 0.62f : 0.5f), 0.0f, 0);
--			(void)hairline;
-+			if (blur->has_tint) rvn_paint_box4(painter, rect, radii, blur->tint, 0.0f, 0);
- 			break;
- 		case R_BLUR_PLAIN:
- 			look.tint = blur->has_tint ? blur->tint : 0;
 --- a/src/widgets/text_editor.c
 +++ b/src/widgets/text_editor.c
 @@ -1855,8 +1855,10 @@
@@ -100,34 +197,3 @@
  	}
  	rvn_paint_push_clip(painter, rvn_rect(1.0f, pad, rect.w - 2.0f, rect.h - pad * 2.0f));
  	if (list->selected >= 0 && list->selected < (int)list->count) {
---- a/src/widget/window.c
-+++ b/src/widget/window.c
-@@ -852,8 +852,9 @@
- 		/* macOS 26: sheets are glass too, with the corners of its windows */
- 		rvn_paint_surface(painter, root, frame, 16.0f, RVN_SURFACE_POPUP, 0.0f, 0.0f);
- 	} else {
--		rvn_paint_shadow(painter, rvn_rect(frame.x, frame.y + 6.0f, frame.w, frame.h), 10.0f, 28.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_SHADOW));
--		rvn_paint_box(painter, frame, 10.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP), 1.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP_BORDER));
-+		static const float radii[4] = { 12.0f, 12.0f, 12.0f, 12.0f };
-+		rvn_paint_floating(painter, root, frame, radii, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP), 1.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP_BORDER),
-+			28.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_SHADOW));
- 	}
- 	rvn_widget_paint(root, painter);
- 	painter->opacity = opacity;
---- a/src/platform/cocoa/cocoa_platform.m
-+++ b/src/platform/cocoa/cocoa_platform.m
-@@ -1091,11 +1091,12 @@
-         effect = [[[NSVisualEffectView alloc] initWithFrame:[window->view frame]] autorelease];
-         [effect setIdentifier:@"raven.backdrop"];
-         [effect setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
--        [effect setMaterial:NSVisualEffectMaterialSidebar];
-         [effect setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
--        [effect setState:NSVisualEffectStateFollowsWindowActiveState];
-+        [effect setState:NSVisualEffectStateActive]; /* seen through behind another program too, not a flat gray */
-         [frame addSubview:effect positioned:NSWindowBelow relativeTo:window->view];
-     }
-+    /* dark: the header material, deeper than the sidebar one, which turns gray and loud over a bright wallpaper */
-+    [effect setMaterial:dark ? NSVisualEffectMaterialHeaderView : NSVisualEffectMaterialSidebar];
-     [effect setAppearance:[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
-     if (rounded) {
-         [effect setMaskImage:rvn_cocoa_corner_mask(RVN_COCOA_CORNER)];
