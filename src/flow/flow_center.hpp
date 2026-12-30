@@ -14,6 +14,7 @@
 #include "flow/orchestrator.hpp"
 #include "flow/worktree_runs.hpp"
 #include "session/direct_route.hpp"
+#include "session/fork.hpp"
 
 #include <Raven.h>
 
@@ -87,6 +88,8 @@ public:
 	std::string fork(const ForkSend& send, std::string& error);
 	// a fork's answer, for "Merge into this chat" ("" not one, or not done); `task` its message
 	std::string fork_answer(const std::string& id, std::string* task = nullptr) const;
+	// the chat's parallel runs so far, oldest first (what a new fork is told of its siblings)
+	std::vector<session::ForkInfo::Sibling> fork_siblings(const std::string& session) const;
 
 	// ---- a run in a worktree of its own ("Run in a worktree", docs/plans/multitasking.md B3e; flow/flow_worktree.cpp) ----
 	// Forks and delegations of a git folder may run in a git worktree Odin makes for them (<config>/worktrees),
@@ -199,9 +202,17 @@ private:
 	// the parallel runs of chats (by delegation id): the chat, the message
 	struct ForkRun {
 		std::string caller, task;
+		std::vector<std::string> news; // what its siblings answered, not told yet (its session not up yet)
 	};
 	std::map<std::string, ForkRun> fork_runs_;
 	void fork_done(const std::string& id, const flow::Delegation& d);
+	// a fork's session ("" not launched yet)
+	std::string fork_session(const std::string& id);
+	// the news of a fork still at work, written into its turn (steer), else a note before its next message;
+	// kept while its session is not up (the host's state hook tells it then)
+	void fork_tell(const std::string& id);
+	void fork_tell_all();
+	int fork_news_seq_ = 0;
 	// an isolated run: its worktree as a place of the chat when made, its card's actions when it ended
 	void watch_worktree(const std::string& id);
 	void worktree_made(const std::string& id, const std::string& path);

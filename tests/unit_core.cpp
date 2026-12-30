@@ -812,6 +812,9 @@ void test_claude_layout() {
 	const std::string step = compact_step("Running cd C:/Users/jane.doe/dev; grep -rll \"X-Event-Token\\|EventToken\" acme");
 	CHECK(step.starts_with("Running ") && step.find("jane.doe") == std::string::npos && step.size() < 60);
 	CHECK(compact_step("Investigação p1: modal de autorização em loop") == "Investigação p1: modal de autorização em loop"); // UTF-8 untouched
+	// a multi-line command stays on one line (it would spill out of its row)
+	CHECK(compact_step("python3 - <<'EOF'\np='x.cpp'\ns=open(p).read()\nEOF") == "python3 - <<'EOF' \xE2\x80\xA6");
+	CHECK(compact_step("make -j8\n\nctest") == "make -j8; ctest");
 
 	const ed::fs::path home = "/home/me", cwd = "/home/me/repo";
 	CHECK(normalize_tool_path("~/worktrees/a/b.ts", cwd, home) == ed::fs::path("/home/me/worktrees/a/b.ts"));

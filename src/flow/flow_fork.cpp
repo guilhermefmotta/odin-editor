@@ -16,6 +16,8 @@
 #include "team/team.hpp"
 #include "team/workflow.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <format>
 #include <string>
 #include <vector>
@@ -108,6 +110,15 @@ void FlowCenter::fork_done(const std::string& id, const flow::Delegation& d) {
 	const std::string note = session::fork_note(run.task, state, summary, d.outcome.files);
 	// not told yet that it started: told how it ended instead; told already: its end follows
 	chat->session().set_note(chat->session().note_pending(id) ? id : id + ".end", note);
+	// its siblings still at work hear of it now, mid-turn: none of the chat's runs is left blind
+	const std::string news = session::fork_sibling_note(run.task, state, summary, d.outcome.files);
+	for (auto& [other, sib] : fork_runs_) {
+		if (other == id || sib.caller != run.caller) continue;
+		const flow::Delegation* od = orch_->delegation(other);
+		if (!od || od->done) continue;
+		sib.news.push_back(news);
+		fork_tell(other);
+	}
 	// its report in the chat: Merge into this chat (its answer quoted in the composer), Send to Review
 	if (d.outcome.state == flow::NodeState::Done) {
 		session::Conversation& conv = chat->session().conversation();
@@ -125,6 +136,41 @@ void FlowCenter::fork_done(const std::string& id, const flow::Delegation& d) {
 	app_.sessions().activity_changed();
 }
 
+std::string FlowCenter::fork_session(const std::string& id) {
+	const flow::Delegation* d = orch_ ? orch_->delegation(id) : nullptr;
+	if (!d) return {};
+	if (!d->callee.empty()) return d->callee;
+	// launched after a wait for a place: its node knows the session
+	const flow::Graph* g = orch_->graph(d->session);
+	const flow::Node* n = g ? g->node(d->node_id) : nullptr;
+	return n ? n->session : std::string();
+}
+
+void FlowCenter::fork_tell(const std::string& id) {
+	const auto it = fork_runs_.find(id);
+	if (it == fork_runs_.end() || it->second.news.empty()) return;
+	const flow::Delegation* d = orch_ ? orch_->delegation(id) : nullptr;
+	if (!d || d->done) {
+		it->second.news.clear();
+		return;
+	}
+	const std::string key = fork_session(id);
+	session::AgentView* v = key.empty() ? nullptr : app_.sessions().session_view(key);
+	if (!v) return; // not up yet: told when it is
+	session::AgentSession& s = v->session();
+	for (const std::string& text : it->second.news) {
+		// its turn at work reads it at its next step; an engine with no mid-turn input (or no turn yet): before its next message
+		if (!s.steer(text)) s.set_note("fork-news-" + std::to_string(++fork_news_seq_), text);
+	}
+	it->second.news.clear();
+	if (s.on_changed) s.on_changed();
+}
+
+void FlowCenter::fork_tell_all() {
+	for (auto& [id, run] : fork_runs_)
+		if (!run.news.empty()) fork_tell(id);
+}
+
 std::string FlowCenter::fork_answer(const std::string& id, std::string* task) const {
 	const auto it = fork_runs_.find(id);
 	const flow::Delegation* d = orch_ ? orch_->delegation(id) : nullptr;
@@ -132,6 +178,29 @@ std::string FlowCenter::fork_answer(const std::string& id, std::string* task) co
 	if (task) *task = it->second.task;
 	const flow::FriendlyReport f = flow::friendly_report(d->outcome.report);
 	return f.body.empty() ? d->outcome.report : f.body;
+}
+
+std::vector<session::ForkInfo::Sibling> FlowCenter::fork_siblings(const std::string& session) const {
+	std::vector<std::pair<std::string, session::ForkInfo::Sibling>> runs; // by id: started in order
+	for (const auto& [id, run] : fork_runs_) {
+		if (run.caller != session) continue;
+		session::ForkInfo::Sibling s;
+		s.task = run.task;
+		s.state = "running";
+		if (const flow::Delegation* d = orch_ ? orch_->delegation(id) : nullptr; d && d->done) {
+			s.state = d->outcome.state == flow::NodeState::Done ? "done" : d->outcome.state == flow::NodeState::Stopped ? "stopped" : "failed";
+			const flow::FriendlyReport f = flow::friendly_report(d->outcome.report);
+			s.answer = f.body.empty() ? d->outcome.report : f.body;
+			if (s.answer.empty()) s.answer = d->outcome.note;
+		}
+		runs.emplace_back(id, std::move(s));
+	}
+	// ids "d<n>": started in the order of n (the map's order puts d10 before d9)
+	auto num = [](const std::string& id) { return std::strtoull(id.c_str() + (id.empty() ? 0 : 1), nullptr, 10); };
+	std::stable_sort(runs.begin(), runs.end(), [&](const auto& a, const auto& b) { return num(a.first) < num(b.first); });
+	std::vector<session::ForkInfo::Sibling> out;
+	for (auto& r : runs) out.push_back(std::move(r.second));
+	return out;
 }
 
 } // namespace ed

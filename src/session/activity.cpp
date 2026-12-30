@@ -190,7 +190,27 @@ std::string report_of(std::string_view text) {
 
 } // namespace
 
-std::string compact_step(std::string_view text) { return compact_step_line(text); }
+// always one line: a multi-line step (a shell script, a heredoc) would spill out of the row that shows it.
+// Lines are joined with "; "; a heredoc keeps only its opening line ("python3 - <<'EOF' \xE2\x80\xA6")
+std::string compact_step(std::string_view text) {
+	if (text.find_first_of("\r\n") == std::string_view::npos) return compact_step_line(text);
+	std::string one;
+	size_t at = 0;
+	while (at <= text.size()) {
+		size_t nl = text.find_first_of("\r\n", at);
+		if (nl == std::string_view::npos) nl = text.size();
+		const std::string line = trimmed(text.substr(at, nl - at));
+		at = nl + 1;
+		if (line.empty()) continue;
+		if (!one.empty()) one += "; ";
+		one += line;
+		if (line.find("<<") != std::string::npos) {
+			if (at < text.size()) one += " \xE2\x80\xA6";
+			break;
+		}
+	}
+	return compact_step_line(one);
+}
 
 void Activity::set_clock(Clock clock) { g_clock = clock ? clock : &steady_now; }
 double Activity::now() { return g_clock(); }

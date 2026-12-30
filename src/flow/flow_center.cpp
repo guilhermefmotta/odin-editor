@@ -425,6 +425,7 @@ public:
 			post_ui([this, alive, key] {
 				if (const auto a2 = alive.lock(); a2 && *a2) evaluate(key);
 			});
+			c_.fork_tell_all(); // a fork launched after a wait: what its siblings answered meanwhile
 		};
 		auto approval = s.on_approval;
 		s.on_approval = [this, alive, key, approval] {

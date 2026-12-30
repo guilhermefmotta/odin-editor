@@ -537,7 +537,21 @@ void test_busy_send() {
 	CHECK(has(ctx, "and keep the old API"));       // a steered message is part of its turn
 	CHECK(!has(ctx, "fix the button"));            // a message to a bot is not the chat's
 	CHECK(has(ctx, "parse.cpp"));                  // the files it changed
-	CHECK(ctx.size() <= 5200);
+	CHECK(ctx.size() <= 7000);
+	// the chat's other parallel runs: a new fork knows what they asked and answered, links never cut
+	ed::session::ForkInfo with_runs = info;
+	with_runs.siblings.push_back({ "make the doc with 5 tenants", "done",
+		std::string(1500, 'z') + " Link: https://claude.ai/artifact/ABC123." });
+	with_runs.siblings.push_back({ "find the link", "running", {} });
+	const std::string sib = ed::session::fork_context(c.blocks(), with_runs);
+	CHECK(has(sib, "other parallel runs"));
+	CHECK(has(sib, "Asked: make the doc with 5 tenants (done)"));
+	CHECK(has(sib, "https://claude.ai/artifact/ABC123"));
+	CHECK(!has(sib, "ABC123."));
+	CHECK(has(sib, "Asked: find the link (running)"));
+	CHECK((ed::session::text_links("see https://a.example/x, and (https://b.example/y) https://a.example/x") ==
+		std::vector<std::string>{ "https://a.example/x", "https://b.example/y" }));
+	CHECK(has(ed::session::fork_note("doc", "done", std::string(900, 'q') + " https://claude.ai/artifact/Z9", {}), "https://claude.ai/artifact/Z9"));
 	// a long conversation: under the budget, the newest kept
 	Conversation big;
 	for (int i = 0; i < 60; ++i) {
@@ -560,6 +574,16 @@ void test_busy_send() {
 	CHECK(has(done, "Files: README.md, a.md."));
 	CHECK(has(done, "Result: README.md updated.") || has(done, "Result: README updated."));
 	CHECK(has(ed::session::fork_note("x", "failed", {}, {}), "failed"));
+	// a sibling's end, told to a fork still at work: its task, its files, its answer and links past any clip
+	const std::string news = ed::session::fork_sibling_note("make the doc with 5 tenants", "done", std::string(2000, 'z') + " https://claude.ai/artifact/T5",
+		{ "/dev/app/docs/tenants.md" });
+	CHECK(has(news, "asked: \"make the doc with 5 tenants\""));
+	CHECK(has(news, "just finished."));
+	CHECK(has(news, "Files it changed: tenants.md."));
+	CHECK(has(news, "https://claude.ai/artifact/T5"));
+	CHECK(news.size() < 2000);
+	CHECK(has(ed::session::fork_sibling_note("x", "failed", {}, {}), "failed."));
+	CHECK(!has(ed::session::fork_sibling_note("x", "stopped", {}, {}), "Its answer"));
 	// the chat's files a message names
 	const std::vector<std::string> editing = { "/dev/app/src/lexer.cpp", "/dev/app/src/parse.cpp" };
 	CHECK((ed::session::fork_overlap("also tidy lexer.cpp please", editing) == std::vector<std::string>{ "/dev/app/src/lexer.cpp" }));

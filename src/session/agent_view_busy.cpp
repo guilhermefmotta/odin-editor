@@ -172,6 +172,7 @@ bool AgentView::fork(const std::string& text, const std::vector<ImageAttachment>
 	info.cwd = files::generic(session_->cwd());
 	for (const claims::Claim& c : app_.claims().all())
 		if (session_of(c.session) == key_) info.editing.push_back(c.path);
+	info.siblings = app_.flows().fork_siblings(key_);
 	FlowCenter::ForkSend send;
 	send.session = key_;
 	send.task = blank(text) ? std::string("See the attached files.") : text;

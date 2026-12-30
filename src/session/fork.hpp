@@ -51,16 +51,30 @@ struct ForkInfo {
 	std::string engine;      // "Claude Code"
 	std::string cwd;
 	std::vector<std::string> editing; // the files the chat is editing now (its claims), absolute or relative
+	// the chat's other parallel runs (the sibling forks), oldest first: a fork sees what they asked and,
+	// once they ended, what they answered (its links always kept), so no run of the chat is left blind
+	struct Sibling {
+		std::string task;
+		std::string state;  // "running", "done", "failed", "stopped"
+		std::string answer; // its report ("" running)
+	};
+	std::vector<Sibling> siblings;
 };
 // what the fork is told of the chat it was forked from (the delegation's context, kept under 6000
 // characters): that it runs beside the chat, what the chat is doing now, the files it is editing, and
-// the conversation so far (the first request, the latest exchanges, the files changed), newest kept
-// when room runs out
-std::string fork_context(const std::vector<Block>& blocks, const ForkInfo& info, size_t max_chars = 5200);
+// the conversation so far (the first request, the latest exchanges, the files changed), the chat's other
+// parallel runs and their answers, newest kept when room runs out
+std::string fork_context(const std::vector<Block>& blocks, const ForkInfo& info, size_t max_chars = 7000);
+// the http(s) links of a text, in order, each once (a report's links survive any clip)
+std::vector<std::string> text_links(std::string_view text, size_t max = 8);
 // the fork's title: "↳ <the head of the message>"
 std::string fork_title(std::string_view message);
 // the note the chat's next turn gets of a fork (never mid-turn): "running", "done", "failed", "stopped"
 std::string fork_note(std::string_view task, std::string_view state, std::string_view summary, const std::vector<std::string>& files);
+// what a fork still at work is told when a sibling run of the same chat ends ("done", "failed", "stopped"):
+// what the sibling was asked, how it ended, the files it changed and its answer (its links always kept).
+// Written into the fork's turn at work (steer), else a note before its next message (flow/flow_fork.cpp)
+std::string fork_sibling_note(std::string_view task, std::string_view state, std::string_view summary, const std::vector<std::string>& files);
 // the chat's files the message names (by path or file name): the fork may wait on them
 std::vector<std::string> fork_overlap(std::string_view message, const std::vector<std::string>& editing);
 // "Merge into this chat": the fork's answer as a quoted block ("> " lines) with where it came from

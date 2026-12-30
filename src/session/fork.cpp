@@ -89,6 +89,40 @@ BusyChoice busy_choice(BusySend asked, bool chosen, bool waiting, bool can_steer
 	return out;
 }
 
+std::vector<std::string> text_links(std::string_view text, size_t max) {
+	std::vector<std::string> out;
+	for (size_t at = 0; out.size() < max;) {
+		const size_t a = text.find("http://", at), b = text.find("https://", at);
+		const size_t start = std::min(a, b);
+		if (start == std::string_view::npos) break;
+		size_t end = start;
+		while (end < text.size()) {
+			const unsigned char c = static_cast<unsigned char>(text[end]);
+			if (c <= ' ' || c == '"' || c == '<' || c == '>' || c == '`' || c == ')' || c == ']' || c == '*') break;
+			++end;
+		}
+		std::string link(text.substr(start, end - start));
+		while (!link.empty() && (link.back() == '.' || link.back() == ',' || link.back() == ';' || link.back() == ':')) link.pop_back();
+		if (link.size() > 10 && std::find(out.begin(), out.end(), link) == out.end()) out.push_back(link);
+		at = end;
+	}
+	return out;
+}
+
+namespace {
+
+// `answer` clipped to `n`, then the links the clip cut off
+std::string with_links(std::string_view answer, size_t n) {
+	std::string out = clip(answer, n);
+	std::string extra;
+	for (const std::string& link : text_links(answer))
+		if (out.find(link) == std::string::npos) extra += (extra.empty() ? "" : " ") + link;
+	if (!extra.empty()) out += " Links: " + extra;
+	return out;
+}
+
+} // namespace
+
 std::string fork_title(std::string_view message) {
 	std::string head = clip(message, 60);
 	if (head.empty()) head = "parallel run";
@@ -140,6 +174,18 @@ std::string fork_context(const std::vector<Block>& blocks, const ForkInfo& info,
 		if (edited.size() > shown) files += std::format(" (and {} more)", edited.size() - shown);
 		files += "\n";
 	}
+	// the chat's other parallel runs: what they were asked and, ended, what they answered (newest kept)
+	auto siblings = [&](size_t count, size_t answer_chars) {
+		if (count == 0 || info.siblings.empty()) return std::string();
+		const size_t start = info.siblings.size() > count ? info.siblings.size() - count : 0;
+		std::string out = "\nThe chat's other parallel runs (its own conversation, as much as the chat's: what they found is known to you):\n";
+		for (size_t i = start; i < info.siblings.size(); ++i) {
+			const ForkInfo::Sibling& s = info.siblings[i];
+			out += std::format("- Asked: {} ({})\n", clip(s.task, 200), s.state.empty() ? std::string("running") : s.state);
+			if (!blank(s.answer)) out += std::format("  Answered: {}\n", with_links(s.answer, answer_chars));
+		}
+		return out;
+	};
 	std::string first;
 	if (turns.size() > 1) first = std::format("\nThe chat's first request:\n> {}\n", clip(turns.front().request, 500));
 	auto exchanges = [&](size_t count) {
@@ -153,9 +199,14 @@ std::string fork_context(const std::vector<Block>& blocks, const ForkInfo& info,
 		return out;
 	};
 	std::string text;
-	for (size_t count = 4;; --count) {
-		text = head + editing + first + exchanges(count) + files;
-		if (text.size() <= max_chars || count == 0) break;
+	// room runs out: older exchanges go first, then the older runs, then the runs' answers shrink
+	const size_t sibling_counts[] = { 6, 6, 4, 2, 1 }, answer_sizes[] = { 900, 500, 400, 300, 200 };
+	for (size_t level = 0; level < 5; ++level) {
+		for (size_t count = 4;; --count) {
+			text = head + editing + first + exchanges(count) + siblings(sibling_counts[level], answer_sizes[level]) + files;
+			if (text.size() <= max_chars || count == (level == 4 ? 0 : 1)) break;
+		}
+		if (text.size() <= max_chars) break;
 	}
 	if (text.size() > max_chars) text = clip(text, max_chars > 1 ? max_chars - 3 : 0, false);
 	return text;
@@ -176,7 +227,25 @@ std::string fork_note(std::string_view task, std::string_view state, std::string
 		if (files.size() > shown) out += std::format(" (and {} more)", files.size() - shown);
 		out += ".";
 	}
-	if (!blank(summary)) out += " Result: " + clip(summary, 700);
+	if (!blank(summary)) out += " Result: " + with_links(summary, 700);
+	return out;
+}
+
+std::string fork_sibling_note(std::string_view task, std::string_view state, std::string_view summary, const std::vector<std::string>& files) {
+	const std::string what = clip(task, 200);
+	std::string out = std::format("Odin: another parallel run of the chat you were forked from (your sibling, asked: \"{}\") ", what);
+	if (state == "done") out += "just finished.";
+	else if (state == "stopped") out += "was stopped before it finished.";
+	else out += "failed.";
+	if (!files.empty()) {
+		out += " Files it changed: ";
+		const size_t shown = std::min<size_t>(files.size(), 12);
+		for (size_t i = 0; i < shown; ++i) out += (i ? ", " : "") + file_name(files[i]);
+		if (files.size() > shown) out += std::format(" (and {} more)", files.size() - shown);
+		out += ".";
+	}
+	if (!blank(summary)) out += " Its answer: " + with_links(summary, 1500);
+	out += " What it found is part of the chat now: use it where your task needs it, do not redo it. Go on with your own task.";
 	return out;
 }
 
