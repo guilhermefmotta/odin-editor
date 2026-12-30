@@ -189,6 +189,8 @@ void ActivityHub::flush() {
 		if (!open.count(k) && std::find(gone.begin(), gone.end(), k) == gone.end()) gone.push_back(k);
 	}
 	for (const std::string& k : gone) {
+		if (const auto it = tracks_.find(k); it != tracks_.end())
+			for (const std::string& b : it->second.bots) model_.remove(b);
 		tracks_.erase(k);
 		update_record(k);
 	}
@@ -385,6 +387,43 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 		if (item.state == State::DoneUnread || item.state == State::Error) t.since = item.finished_at > 0 ? item.finished_at : now;
 	}
 	item.since = t.since;
+	// the bots it runs now (an Agent call to another teammate: Gito committing for Maestro) run inside
+	// this session: each gets a row of its own, working, so a bot at work never reads idle. A click
+	// goes to this session; not a session of its own (no "N sessions", no Stop of its caller)
+	std::vector<std::string> bots;
+	if (busy) {
+		const double clock_now = session::Activity::now();
+		for (const session::SideTask& task : act.tasks()) {
+			if (task.state != session::SideTask::State::Running || task.kind != session::SideTask::Kind::Agent) continue;
+			const team::Teammate* bot = app_.team().find(task.agent_type);
+			if (!bot || bot->id == s.agent()) continue;
+			Item sub;
+			sub.id = key + "#bot:" + (task.tool_use_id.empty() ? task.task_id : task.tool_use_id);
+			sub.kind = Kind::Delegation;
+			sub.caller = key;
+			sub.session = key;
+			sub.open = false;
+			sub.state = State::Working;
+			sub.bot_id = bot->id;
+			sub.bot_name = bot->name;
+			sub.emoji = bot->emoji;
+			sub.mascot = bot->mascot;
+			sub.color = bot->color;
+			sub.engine = item.engine;
+			sub.title = task.description.empty() ? item.title : task.description;
+			sub.snippet = task.doing.empty() ? std::string("working\xE2\x80\xA6") : task.doing;
+			sub.folder = item.folder;
+			sub.workspace_id = item.workspace_id;
+			sub.workspace_name = item.workspace_name;
+			sub.since = task.started > 0.0 ? now - static_cast<int64_t>(std::max(0.0, clock_now - task.started)) : now;
+			bots.push_back(sub.id);
+			model_.upsert(std::move(sub));
+		}
+	}
+	for (const std::string& old : t.bots) {
+		if (std::find(bots.begin(), bots.end(), old) == bots.end()) model_.remove(old);
+	}
+	t.bots = std::move(bots);
 	model_.upsert(std::move(item));
 }
 

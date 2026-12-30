@@ -98,6 +98,7 @@ private:
 		std::vector<activity::Prompt> prompts;
 		std::string said;         // its last words in the last turn
 		std::string error;        // the last turn's error (an Error block)
+		std::vector<std::string> bots; // the items of the bots it runs now (its Agent calls): "<key>#bot:<task>"
 	};
 	void schedule();
 	void tick();
