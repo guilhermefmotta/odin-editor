@@ -23,8 +23,7 @@ struct StuckFacts {
 	bool agent_running = false;   // a subagent / background agent runs
 	double now = 0.0;             // wall clock, seconds
 	double last_event = 0.0;      // the last word from the engine (or the last message sent)
-	double silent_seconds = 180;  // nothing running: stuck after this long (0: never)
-	double busy_seconds = 600;    // a tool / an agent running: after this long (0: never)
+	double silent_seconds = 600;  // nothing running: stuck after this long (0: never). A tool or an agent at work is never stuck
 };
 
 enum class StuckKind { None, ProcessGone, HiddenRequest, Silent };

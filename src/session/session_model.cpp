@@ -139,6 +139,17 @@ std::vector<SessionRecord> load_records(const fs::path& file) {
 			records.push_back(std::move(r));
 		} else if (f.size() >= 2 && f[0] == "past" && !records.empty()) {
 			records.back().past_ids.insert(f[1]);
+		} else if (f.size() >= 7 && f[0] == "lane" && !records.empty()) {
+			// lane <engine> <model> <mode> <engine session id> <blocks seen> <1: primary> [<notes mark>]
+			LaneRecord l;
+			l.engine = f[1];
+			l.model = f[2];
+			l.mode = f[3];
+			l.session_id = f[4];
+			l.synced = f[5].empty() ? -1 : std::atoll(f[5].c_str());
+			l.primary = f[6] == "1";
+			if (f.size() >= 8) l.notes = f[7];
+			if (!l.engine.empty()) records.back().lanes.push_back(std::move(l));
 		} else if (f.size() >= 2 && f[0] == "ws" && !records.empty()) {
 			records.back().workspace = f[1];
 		} else if (f.size() >= 2 && f[0] == "dir" && !records.empty()) {
@@ -154,14 +165,64 @@ std::vector<SessionRecord> load_records(const fs::path& file) {
 			if (f.size() >= 5) r.claude_seen = f[4];
 		}
 	}
-	for (SessionRecord& r : records) refresh_title(r);
+	for (SessionRecord& r : records) {
+		refresh_title(r);
+		if (!r.lanes.empty()) set_lanes(r, lanes_of(r)); // the old fields win: an older Odin may have changed them
+	}
 	return records;
+}
+
+std::vector<LaneRecord> lanes_of(const SessionRecord& record) {
+	LaneRecord primary;
+	primary.engine = record.engine.empty() ? "claude" : record.engine;
+	primary.model = record.model;
+	primary.mode = record.mode;
+	primary.session_id = record.claude_id;
+	primary.primary = true;
+	std::vector<LaneRecord> out;
+	bool placed = false;
+	for (const LaneRecord& l : record.lanes) {
+		if (l.engine.empty()) continue;
+		if (std::any_of(out.begin(), out.end(), [&](const LaneRecord& o) { return o.engine == l.engine; })) continue;
+		if (l.engine == primary.engine) {
+			// what only the lane's line knows
+			primary.synced = l.synced;
+			primary.notes = l.notes;
+			out.push_back(primary);
+			placed = true;
+			continue;
+		}
+		out.push_back(l);
+		out.back().primary = false;
+	}
+	if (!placed) out.insert(out.begin(), std::move(primary));
+	return out;
+}
+
+void set_lanes(SessionRecord& record, std::vector<LaneRecord> lanes) {
+	if (lanes.empty()) {
+		record.lanes.clear();
+		return;
+	}
+	size_t p = 0;
+	for (size_t i = 0; i < lanes.size(); ++i)
+		if (lanes[i].primary) p = i;
+	for (size_t i = 0; i < lanes.size(); ++i) lanes[i].primary = i == p;
+	record.engine = lanes[p].engine == "claude" ? std::string() : lanes[p].engine; // ("" is Claude Code, as everywhere)
+	record.model = lanes[p].model;
+	record.mode = lanes[p].mode;
+	record.claude_id = lanes[p].session_id;
+	if (lanes.size() == 1 && lanes[0].synced < 0) lanes.clear();
+	record.lanes = std::move(lanes);
 }
 
 SessionRecord* record_of_engine_id(std::vector<SessionRecord>& records, const std::string& id) {
 	if (id.empty()) return nullptr;
 	for (SessionRecord& r : records)
 		if (r.claude_id == id) return &r;
+	for (SessionRecord& r : records)
+		for (const LaneRecord& l : r.lanes)
+			if (l.session_id == id) return &r;
 	for (SessionRecord& r : records)
 		if (r.past_ids.count(id) || r.key == "h-" + id) return &r;
 	return nullptr;
@@ -190,6 +251,11 @@ std::string record_block(const SessionRecord& r) {
 	for (const auto& id : r.past_ids) out += "past\t" + escape(id) + "\n";
 	for (const auto& dir : r.add_dirs) out += "dir\t" + escape(dir) + "\n";
 	if (!r.workspace.empty()) out += "ws\t" + escape(r.workspace) + "\n";
+	if (!r.lanes.empty()) {
+		for (const LaneRecord& l : lanes_of(r))
+			out += std::format("lane\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", escape(l.engine), escape(l.model), escape(l.mode), escape(l.session_id),
+				l.synced < 0 ? std::string() : std::to_string(l.synced), l.primary ? 1 : 0, escape(l.notes));
+	}
 	return out;
 }
 

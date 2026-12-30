@@ -250,9 +250,12 @@ void test_persistence() {
 	// its bots folded / opened by the user (WORKSPACES, B5): kept; not chosen (-1): not written
 	list.find(a)->bots = 0;
 	list.find(b)->bots = 1;
+	list.find(a)->engine = "codex"; // picked in New Workspace
 	const auto folded = wslist::parse(wslist::to_json(list).dump());
 	CHECK(folded && *folded == list);
 	CHECK(back && back->find(a)->bots == -1);
+	CHECK(back && back->find(a)->engine.empty());
+	CHECK(folded && folded->find(a)->engine == "codex");
 
 	CHECK(!wslist::parse("not json"));
 	CHECK(!wslist::parse("{\"active\":\"x\"}"));

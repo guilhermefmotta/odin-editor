@@ -74,7 +74,8 @@ public:
 	void offer_new_mr(const fs::path& dir, const std::string& branch);
 
 	// a session's Bash started a pipeline (ci::trigger_of): watched, told with its face
-	void watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png);
+	// `session`: the one that ran it ("" none): a failure goes back to it ([agents] fix_ci)
+	void watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png, const std::string& session = {});
 
 	// a session's Bash (or a background task) that reads or waits on a pipeline (ci::link_of):
 	// linked to that pipeline, which is watched (no polling of its own); its card in the chat.
@@ -131,6 +132,7 @@ private:
 		long long pipeline = 0;   // 0: the newest of the ref created since `since`
 		double since = 0.0;       // epoch seconds
 		std::string who, emoji;   // "Fixo", "🦊" (the user: "You")
+		std::string session;      // whose push / run started it ("" no session)
 		Rid avatar = R_INVALID_ID;
 		fs::path png;
 		double interval = 5.0, next = 0.0, found_by = 0.0;
@@ -138,6 +140,9 @@ private:
 		std::shared_ptr<const ci::Node> tree; // shared with the cards that wait on it (not copied per card)
 		bool has_tree = false, fetching = false, done = false, seen_active = false;
 	};
+	// the failed jobs back to the session whose push started the pipeline (at most kFixRounds times a branch)
+	void fix_in_session(const Watch& w);
+	std::map<std::string, int> fix_rounds_; // session, repository, ref -> sent since it last passed
 	struct LinkRec {
 		std::string key, parent, cwd, ref;
 		long long pipeline = 0;
@@ -368,6 +373,7 @@ private:
 	static constexpr size_t kBots = static_cast<size_t>(-1);
 	bool bots_open_ = false;
 	size_t shown_threads_ = 0;
+	int shown_unresolved_ = -1;
 	uint32_t mr_revision_ = 0;
 	std::unique_ptr<session::Conversation> mr_conv_;
 	std::unique_ptr<session::ChatView> mr_view_;
@@ -437,7 +443,7 @@ private:
 	Rid form_workflow_label_ = R_INVALID_ID, form_vars_label_ = R_INVALID_ID;
 	Rid log_ = R_INVALID_ID, errors_list_ = R_INVALID_ID, empty_ = R_INVALID_ID, empty_title_ = R_INVALID_ID, empty_text_ = R_INVALID_ID;
 	Rid mr_list_ = R_INVALID_ID, mr_filter_input_ = R_INVALID_ID, mr_title_ = R_INVALID_ID, mr_hint_ = R_INVALID_ID, mr_threads_ = R_INVALID_ID, mr_text_ = R_INVALID_ID;
-	Rid mr_open_ = R_INVALID_ID, mr_copy_ = R_INVALID_ID, mr_ready_ = R_INVALID_ID, mr_create_ = R_INVALID_ID, mr_resolve_ = R_INVALID_ID, mr_send_ = R_INVALID_ID;
+	Rid mr_open_ = R_INVALID_ID, mr_copy_ = R_INVALID_ID, mr_ready_ = R_INVALID_ID, mr_create_ = R_INVALID_ID, mr_resolve_ = R_INVALID_ID, mr_send_ = R_INVALID_ID, mr_review_ = R_INVALID_ID, mr_merge_ = R_INVALID_ID;
 	Rid mr_pipeline_ = R_INVALID_ID, thread_open_ = R_INVALID_ID, thread_reply_ = R_INVALID_ID, thread_send_ = R_INVALID_ID;
 	Rid agent_combo_ = R_INVALID_ID, count_ = R_INVALID_ID;
 	std::vector<std::string> agent_ids_;

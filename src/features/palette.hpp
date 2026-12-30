@@ -53,6 +53,7 @@ private:
 		std::string target;           // file path (relative), command id, or empty
 		int line = -1;                // symbols / line mode: 0-based line
 		bool active = false;          // the file in front
+		std::string command;          // a command among the files (an action on the selection, a match)
 	};
 
 	struct FileSnapshot; // the index copied for the worker thread
@@ -61,6 +62,11 @@ private:
 	void update();
 	void update_files(const std::string& query);
 	void update_commands(const std::string& query);
+	// rows of the file search that are commands: what the agent can do with the selection (first), the
+	// commands that match what is typed (last)
+	std::vector<Item> selection_actions(const std::string& query) const;
+	std::vector<Item> command_matches(const std::string& query, size_t most) const;
+	std::string selection_; // "main.cpp, lines 10–24": what was selected when it opened ("" nothing)
 	void update_line(const std::string& query);
 	void update_symbols(const std::string& query);
 	void show_items();

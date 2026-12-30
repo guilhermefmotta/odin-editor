@@ -208,6 +208,7 @@ struct MergeRequest {
 	long long project = 0, iid = 0;
 	std::string project_path; // "group/repo"
 	std::string title, url, author, source, target, state, description, updated_at, review;
+	std::string head; // the commit the user is looking at ("" unknown): a merge or an approval names it
 	bool draft = false, conflicts = false, detailed = false;
 	int approvals = -1, approvals_required = -1, unresolved = -1, behind = -1;
 	Status pipeline = Status::Unknown;
@@ -238,6 +239,18 @@ std::vector<MergeRequest> gh_prs(const Json& list);
 // gh api graphql: repository.pullRequest.reviewThreads
 void gh_threads(MergeRequest& mr, const Json& graphql);
 std::string gh_threads_query(std::string_view owner, std::string_view repo, long long number);
+// ---- what the merge request view does (arguments of gh / glab; `project`: GitLab's id or encoded path) ----
+// a review thread closed or opened again
+std::vector<std::string> resolve_args(const MergeRequest& mr, const Thread& thread, bool resolved, const std::string& project);
+enum class MergeHow { Merge, Squash, Rebase }; // Rebase: GitHub only (GitLab's is a setting of the project)
+// `when_ready`: the server merges it once its checks pass. The head commit goes along: one pushed since the
+// view was read is refused by the server, not merged unseen
+std::vector<std::string> merge_args(const MergeRequest& mr, MergeHow how, bool when_ready, const std::string& project);
+enum class Verdict { Approve, RequestChanges, Comment }; // RequestChanges: GitHub only
+std::vector<std::string> review_args(const MergeRequest& mr, Verdict verdict, const std::string& body, const std::string& project);
+// why it cannot be merged now ("" it can): a draft, conflicts, already closed
+std::string merge_blocked(const MergeRequest& mr);
+
 // "Draft · ✓ 1/2 · 💬 3 · ⚠ conflicts · ✕ pipeline · ↓ 4 behind"
 std::string badges(const MergeRequest& mr);
 
@@ -255,6 +268,9 @@ std::string mr_text(const MergeRequest& mr, bool threads, bool unresolved_only);
 // ---- for an agent (drafted into the composer) ----
 std::string context_mr(const MergeRequest& mr, const Thread* only = nullptr);
 std::string context_job(const Node& job, const Node& pipeline, std::string_view repo, std::string_view log_tail, const std::vector<std::string>& errors);
+// what to do about the failed jobs (`jobs`: their context_job); `round` > 0: sent by Odin to the session whose
+// push started the pipeline, for the `round`th time of `rounds`
+std::string fix_request(std::string_view jobs, std::string_view ref, std::string_view dir, int round = 0, int rounds = 0);
 std::string context_conflicts(const MergeRequest& mr, std::string_view repo_dir);
 
 } // namespace ed::ci

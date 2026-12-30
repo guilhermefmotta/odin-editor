@@ -43,6 +43,7 @@ struct HeadlessAsk {
 	fs::path cwd;
 	std::string teammate;
 	bool draft = false; // the routine only proposes: no edits
+	bool bypass = false; // the user has bypass permissions on: nothing waits in the inbox
 };
 enum class Verdict : uint8_t { Allow, Deny, Ask };
 // a draft never edits; a question has nobody to answer it; the approval rules decide what they
@@ -75,14 +76,16 @@ RoutineCommand routine_command(const std::string& engine_id, const std::string& 
 // inbox, resumed after a usage limit on the engine it ran on). Which engine runs it: `wanted` (the
 // routine's choice resolved: its bot's engine, else the engine in use), else, not installed, the
 // engine in use, else Claude Code (`note` says so); `fallback` false (a resumed run: its session is
-// that engine's) never falls back. `installed`: the engine is registered and its CLI is there.
+// that engine's) never falls back. `installed`: the engine is registered, its CLI is there and it is
+// signed in; `why`: what is wrong with one that is not ("is not signed in"; "" "is not installed").
 struct RoutineEngine {
 	std::string engine_id; // the engine that runs it
 	std::string note;      // "Codex is not installed: Claude ran it"
 	std::string error;     // it cannot run
 };
 RoutineEngine routine_session_engine(const std::string& wanted, const std::string& in_use, bool fallback,
-	const std::function<bool(const std::string&)>& installed, const std::function<std::string(const std::string&)>& name_of);
+	const std::function<bool(const std::string&)>& installed, const std::function<std::string(const std::string&)>& name_of,
+	const std::function<std::string(const std::string&)>& why = {});
 
 // What a run's session said, read from its conversation lines (Claude Code's stream-json, or an ACP
 // engine's mapped onto it): its session id, its answer, the end of its turn

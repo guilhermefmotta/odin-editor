@@ -1,0 +1,15 @@
+// VS Code's format: comments and brackets are read from here (B6)
+{
+	"comments": {
+		"lineComment": "#",
+	},
+	"brackets": [
+		["{", "}"],
+		["[", "]"],
+		["(", ")"],
+	],
+	"autoClosingPairs": [
+		{ "open": "\"", "close": "\"" },
+		{ "open": "'", "close": "'" },
+	],
+}

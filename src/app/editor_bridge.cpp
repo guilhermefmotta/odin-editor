@@ -9,11 +9,13 @@
 #include "panels/claude_integration.hpp"
 
 #include "app/editor_app.hpp"
+#include "mcp/tool_registry.hpp"
 #include "flow/flow_center.hpp"
 #include "agentmsg/agentmsg_center.hpp"
 #include "browser/browser.hpp"
 #include "session/sessions.hpp"
 #include "core/files.hpp"
+#include "core/untrusted.hpp"
 #include "ci/ci_center.hpp"
 #include "inbox/inbox.hpp"
 #include "routines/routine_center.hpp"
@@ -124,19 +126,9 @@ Json remote_params(const remote::Target& target, const std::string& home, Json p
 	return params;
 }
 
-// what a remote may ask: the MCP tools (not the local daemon's inbox / routine methods)
-bool remote_allowed(const std::string& method) {
-	static const char* const tools[] = { "ping", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place",
-		"set_status", "ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads",
-		"run_start", "run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
-		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type", "delegate", "delegation_wait", "delegation_status",
-		"delegation_cancel", "run_flow", "flow_wait", "message_agent", "reply", "inbox_agent", "queue_task", "queue_status", "search_scope_get",
-		"search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "team_list", "engines_list", "workflow_get",
-		"teammate_set", "teammate_create", "workflow_set", "claims_list", "claim_files" };
-	for (const char* t : tools)
-		if (method == t) return true;
-	return false;
-}
+// what a remote may ask: the MCP tools (not the local daemon's inbox / routine methods), as data
+// (mcp/tool_registry: the built-in list, what is allowed at run time)
+bool remote_allowed(const std::string& method) { return mcp::remote_allowlist().allowed(method); }
 
 } // namespace
 
@@ -172,7 +164,10 @@ void EditorBridge::init() {
 				return;
 			}
 			const std::shared_ptr<remote::Host> host = remote::host_by_key(target.key());
-			const Json params = remote_params(target, host ? host->home() : std::string(), request["params"].is_object() ? request["params"] : Json::object());
+			const std::string home = host ? host->home() : std::string();
+			Json params = remote_params(target, home, request["params"].is_object() ? request["params"] : Json::object());
+			// a run-time tool's own arguments: its paths are the host's too
+			if (method == mcp::kCallMethod && params["arguments"].is_object()) params.set("arguments", remote_params(target, home, params["arguments"]));
 			post_ui([this, alive, method, params, reply = std::move(reply)] {
 				const auto a = alive.lock();
 				if (!a || !*a) {
@@ -241,7 +236,14 @@ std::vector<std::string> EditorBridge::claude_env(const std::string& session_key
 	return env;
 }
 
-void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply) {
+void EditorBridge::dispatch(const std::string& method, const Json& given, ipc::Server::Reply reply) {
+	// an engine that joined a session says "<key>#<engine>" (session/lanes): the tools see the session, and
+	// `lane` for the ones that care which of its engines calls
+	Json params = given;
+	if (const std::string caller = given["session"].as_string(); caller.find('#') != std::string::npos) {
+		params.set("session", Json(session::session_of(caller)));
+		params.set("lane", Json(caller));
+	}
 	// --- the routines' background service (daemon/) and its notifications ---
 	if (method == "inbox_add") {
 		inbox::Item it;
@@ -319,6 +321,8 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	if (app_.agentmsg().dispatch(method, params, reply)) return;
 	// the live file claims (src/workspace/claims_center): claims_list, claim_files
 	if (app_.claims().dispatch(method, params, reply)) return;
+	// the session's other engines (src/session/lanes_mcp): session_lanes, session_fanout
+	if (app_.sessions().dispatch(method, params, reply)) return;
 	if (method == "ask_user") {
 		Question q;
 		q.session = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
@@ -366,7 +370,8 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 		auto answer = [reply = std::move(reply)](std::string out, bool error) { reply(Json::object({ { "result", text(out, error) } })); };
 		auto number = [&](const char* key) { return static_cast<long long>(params[key].as_number(0)); };
 		if (method == "pipeline_status") app_.ci().pipeline_status(dir, params["ref"].as_string(), number("pipeline"), std::move(answer));
-		else if (method == "job_log") app_.ci().job_log(dir, number("job"), number("project"), params["tail"].as_int(200), params["grep"].as_string(), std::move(answer));
+		else if (method == "job_log") app_.ci().job_log(dir, number("job"), number("project"), params["tail"].as_int(200), params["grep"].as_string(),
+			[answer = std::move(answer)](std::string text, bool error) mutable { answer(error ? std::move(text) : untrusted::fence("the job's log", text), error); });
 		else if (method == "mr_list") app_.ci().mr_list(dir, params["scope"].as_string(), std::move(answer));
 		else if (method == "mr_detail") app_.ci().mr_detail(dir, number("iid"), true, false, std::move(answer));
 		else app_.ci().mr_detail(dir, number("iid"), true, !params["all"].as_bool(), std::move(answer));
@@ -401,6 +406,24 @@ void EditorBridge::dispatch(const std::string& method, const Json& params, ipc::
 	}
 	if (method == "run_editor_command") {
 		run_editor_command(params, std::move(reply));
+		return;
+	}
+	// the run-time MCP tools (a plugin's, mcp/tool_registry): listed for `--mcp`, and their calls
+	if (method == mcp::kListMethod) {
+		reply(Json::object({ { "result", mcp::editor_tools().dynamic_list() } }));
+		return;
+	}
+	if (method == mcp::kCallMethod) {
+		const std::string name = params["name"].as_string();
+		const mcp::Tool* tool = mcp::editor_tools().find(name);
+		if (!tool || !tool->handler) {
+			reply(Json::object({ { "result", text("Unknown tool: " + name, true) } }));
+			return;
+		}
+		const mcp::ToolHandler handler = tool->handler; // the registry may change while it runs
+		const Json context = Json::object({ { "session", params["session"] }, { "cwd", params["cwd"] }, { "owner", tool->owner } });
+		handler(params["arguments"].is_object() ? params["arguments"] : Json::object(), context,
+			[reply = std::move(reply)](Json result) { reply(Json::object({ { "result", std::move(result) } })); });
 		return;
 	}
 	if (method == "search" || method == "find_files") {
@@ -754,10 +777,11 @@ Json EditorBridge::editor_commands(const Json& params) {
 		Json one = Json::object({ { "id", c->id }, { "title", c->title } });
 		if (!c->keys.empty()) one.set("keys", CommandRegistry::display(c->keys));
 		if (assistant::dangerous_command(c->id, c->title)) one.set("asks_first", true);
+		if (c->takes_args()) one.set("takes_args", true);
 		list.push(std::move(one));
 	}
 	return text(Json::object({ { "commands", std::move(list) },
-							   { "note", "run_editor_command {id} runs one (commands take no arguments; those with asks_first ask the user)" } })
+							   { "note", "run_editor_command {id} runs one (those with takes_args take an args object and answer a result; those with asks_first ask the user)" } })
 			.dump());
 }
 
@@ -771,11 +795,21 @@ void EditorBridge::run_editor_command(const Json& params, ipc::Server::Reply rep
 	if (id.starts_with("assistant.")) return answer("The assistant's own commands are the user's.", true);
 	const std::string session = params["session"].as_string();
 	const std::string title = c->title.empty() ? id : c->title;
-	auto run = [this, id, title, session, answer](bool yes) {
+	const Json args = params["args"];
+	auto run = [this, id, title, session, answer, args](bool yes) {
 		if (!yes) return answer("The user did not let " + title + " run.", false);
 		app_.assistant().record(session, "Ran " + title);
-		app_.commands().run(id);
-		answer("Ran " + title + ".", false);
+		const Command* command = app_.commands().find(id);
+		if (!command || !command->takes_args()) {
+			app_.commands().run(id);
+			return answer("Ran " + title + ".", false);
+		}
+		// a command with arguments: its result is the answer
+		// (a plugin's comes later: its code runs in the plugin host)
+		app_.commands().execute_async(id, args.is_null() ? Json::object() : args, [title, answer](Json result, std::string error) {
+			if (!error.empty()) return answer(title + ": " + error, true);
+			answer(result.is_null() ? "Ran " + title + "." : result.is_string() ? result.as_string() : result.dump(), false);
+		}, 60.0);
 	};
 	if (!assistant::dangerous_command(id, c->title)) return run(true);
 	// it quits, deletes, resets...: the user's word first (a card in the assistant, else the inbox)
@@ -1201,7 +1235,7 @@ Json EditorBridge::open_view(const Json& params) {
 	if (name.starts_with("settings")) {
 		static const std::pair<const char*, int> sections[] = { { "editor", 0 }, { "appearance", 1 }, { "theme", 1 }, { "keymap", 2 },
 			{ "shortcuts", 3 }, { "keyboard", 3 }, { "files", 4 }, { "search", 4 }, { "git", 5 }, { "review", 5 }, { "ai", 6 }, { "engines", 6 },
-			{ "sessions", 7 }, { "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "sidebar", 9 }, { "remote", 10 }, { "privacy", 11 }, { "account", 12 }, { "browser", 13 } };
+			{ "sessions", 7 }, { "claude", 7 }, { "approval", 7 }, { "panels", 8 }, { "sidebar", 9 }, { "remote", 10 }, { "privacy", 11 }, { "account", 12 }, { "browser", 13 }, { "plugins", 14 } };
 		const std::string section = name.size() > 9 ? name.substr(9) : std::string();
 		int index = -1;
 		for (const auto& [key, i] : sections) {
@@ -1221,7 +1255,7 @@ Json EditorBridge::open_view(const Json& params) {
 		{ "background", { "background.show", "Background" } }, { "inbox", { "inbox.show", "Waiting for You" } }, { "routines", { "routines.show", "Routines" } },
 		{ "team", { "team.show", "Team" } }, { "flows", { "flows.show", "the flow graph" } }, { "hub", { "ai.mcp_servers", "the AI hub (MCP Servers)" } }, { "engines", { "ai.engines", "Engines" } }, { "connectors", { "ai.mcp_servers", "MCP Servers (every engine's)" } }, { "mcp_servers", { "ai.mcp_servers", "MCP Servers (every engine's)" } }, { "skills", { "ai.skills", "Skills (every engine's)" } },
 		{ "search", { "search.show", "Search in Files" } }, { "explorer", { "sidebar.explorer", "Files" } }, { "files", { "files.show", "Files" } }, { "git", { "git.studio", "Git Studio" } },
-		{ "terminal", { "terminal.toggle", "the terminal" } }, { "sessions", { "claude.sessions", "the AI sessions" } },
+		{ "terminal", { "terminal.toggle", "the terminal" } }, { "sessions", { "ai.sessions", "the AI sessions" } },
 		{ "shortcuts", { "settings.shortcuts", "Keyboard Shortcuts" } } };
 	for (const auto& [key, what] : views) {
 		if (name == key) {
@@ -1391,10 +1425,10 @@ void EditorBridge::show_next_question() {
 		options_xml += std::format(R"(<Button Name="ask.option.{}" Style="Flat" Slot.HAlign="Left">&#x203A;  {}</Button>)", i, escape_xml(q.options[i]));
 	}
 	const std::string xml = std::format(
-		R"(<Border Class="overlay" Padding="16" MinWidth="480" MaxWidth="680">
+		R"(<Border Class="grouprow" Padding="4" MinWidth="480" MaxWidth="680">
 			<VBox Spacing="10">
 				<HBox Spacing="8">
-					<Label Class="section">&#x2726;  CLAUDE ASKS</Label>
+					<Label Class="sheet-title">A bot asks</Label>
 					<Label Class="muted" Slot.Fill="1">{}</Label>
 				</HBox>
 				<Label Wrap="true" TextSize="15">{}</Label>

@@ -19,6 +19,8 @@
 #include "team/persona.hpp"
 #include "team/presence.hpp"
 #include "team/team.hpp"
+#include "team/team_map.hpp"
+#include "team/team_panel.hpp"
 #include "engine/engine_detect.hpp"
 #include "terminal/terminal_panel.hpp"
 
@@ -28,6 +30,7 @@
 #include <format>
 #include <optional>
 #include <set>
+#include <utility>
 
 namespace ed {
 
@@ -35,6 +38,8 @@ namespace {
 
 enum Action {
 	kNew,
+	kSetup,
+	kMap,
 	kEdit,
 	kDuplicate,
 	kToggle,
@@ -54,7 +59,7 @@ enum Action {
 	kUseAgy,     // the form's engine: Antigravity instead of the legacy Gemini CLI
 	kOpenFile,       // the form's "Open file": the definition of an agent the editor did not make
 	kPublish,        // Odin's bots written into the engine in use as its own agents (Kiro, Antigravity, OpenCode)
-	kSkillsPublish,  // a card's Publish: the skills the bot uses copied to its engine
+	kSkillsPublish,  // a card's Edited copy…: keep the user's version of a skill's copy or take the original
 	kTestRun,        // a card's Test run
 };
 
@@ -101,8 +106,12 @@ TeamWindow::TeamWindow(EditorApp& app, Team& team) : app_(app), team_(team) {
 	auto& c = app_.commands();
 	c.add("team.show", "Team...", "Mod+Shift+T", [this] { open(); });
 	c.add("team.new", "Team: New Bot...", "", [this] { edit_new(); });
+	c.add("team.map", "Team: Map of the Bots...", "", [this] { open_map(); });
+	c.add("team.setup", "Team: Engines and Models...", "", [this] { open_setup(); });
 	team_.listen([this] {
 		if (roster_modal_ && roster_modal_->visible()) fill_roster();
+		if (map_) map_->refresh();
+		refresh_panel();
 	});
 	// Maestro's reading of the user's setup stays under the hood (it adapts on its own; the Odin Assistant's
 	// workflow_get / workflow_set change it when asked): a read-only copy here, for debugging
@@ -123,7 +132,9 @@ void TeamWindow::build_roster() {
 		<VBox Slot.Fill="3" Spacing="8">
 			<HBox Spacing="8">
 				<Label Class="section" Slot.VAlign="Center" Slot.Fill="1">YOUR TEAM</Label>
+				<Button Name="team.map" Style="Flat" Tooltip="The team drawn: Maestro in the centre, who is at work, who called whom">Map</Button>
 				<Button Name="team.starter" Style="Flat" Tooltip="The editor's starter specialists (Revi, Fixo, Nó, Bugsy, Testa, Lancha): on or off. Maestro always stays.">Starter pack</Button>
+				<Button Name="team.setup" Style="Flat" Tooltip="The engines you want to use, and the model each bot uses on each of them">Engines &amp; models...</Button>
 				<Button Name="team.publish" Style="Flat" Visibility="Collapsed">Publish bots</Button>
 				<Button Name="team.new" Style="Primary">New Bot...</Button>
 			</HBox>
@@ -160,6 +171,10 @@ void TeamWindow::build_roster() {
 	Rbutton_set_clicked_callback(starter_, &TeamWindow::on_click, &bindings_.back());
 	bindings_.push_back({ this, kPublish, {} });
 	Rbutton_set_clicked_callback(Rwidget_find(roster_, "team.publish"), &TeamWindow::on_click, &bindings_.back());
+	bindings_.push_back({ this, kSetup, {} });
+	Rbutton_set_clicked_callback(Rwidget_find(roster_, "team.setup"), &TeamWindow::on_click, &bindings_.back());
+	bindings_.push_back({ this, kMap, {} });
+	Rbutton_set_clicked_callback(Rwidget_find(roster_, "team.map"), &TeamWindow::on_click, &bindings_.back());
 	filter_ = Rwidget_find(roster_, "team.filter");
 	if (filter_ != R_INVALID_ID)
 		Rtext_input_set_changed_callback(filter_, [](Rid, const char* text, void* user_data) {
@@ -178,13 +193,34 @@ void TeamWindow::open() {
 	roster_modal_->open();
 }
 
+void TeamWindow::open_setup() {
+	if (!setup_) setup_ = std::make_unique<EngineGridSheet>(app_, team_);
+	if (roster_modal_ && roster_modal_->visible() && !roster_modal_->pinned()) roster_modal_->close();
+	setup_->open();
+}
+
+void TeamWindow::open_panel() {
+	if (!panel_) panel_ = std::make_unique<TeamPanel>(app_, team_, [this](const std::string& id) { edit(id); });
+}
+
+void TeamWindow::refresh_panel() {
+	if (panel_) panel_->refresh();
+}
+
+void TeamWindow::open_map() {
+	if (!map_) map_ = std::make_unique<TeamMap>(app_, team_, 
+		[this](const std::string& id) { edit(id); back_to_map_ = true; }, [this] { edit_new(); back_to_map_ = true; });
+	if (roster_modal_ && roster_modal_->visible() && !roster_modal_->pinned()) roster_modal_->close();
+	map_->open();
+}
+
 void TeamWindow::fill_roster() {
 	if (cards_ == R_INVALID_ID) return;
 	Team& team = team_;
 	Rwidget_clear_children(cards_);
 	card_runs_.clear();
-	// the bindings of the cards go with them (the New, Starter and Publish buttons' stay: the first three)
-	while (bindings_.size() > 3) bindings_.pop_back();
+	// the bindings of the cards go with them (the New, Starter, Publish, Setup and Map buttons' stay: the first five)
+	while (bindings_.size() > 5) bindings_.pop_back();
 	if (starter_ != R_INVALID_ID) Rbutton_set_text(starter_, team.starter_pack() ? "Starter pack: on" : "Starter pack: off");
 	// the engine in use takes Odin's bots as its own agents (Kiro, Antigravity, OpenCode): offered
 	if (const Rid publish = Rwidget_find(roster_, "team.publish"); publish != R_INVALID_ID) {
@@ -206,7 +242,7 @@ void TeamWindow::fill_roster() {
 	const std::string project_title = "THIS PROJECT'S BOTS \xC2\xB7 " + project_dir;
 	if (roster_ != R_INVALID_ID)
 		set_text(Rwidget_find(roster_, "team.intro"),
-			std::format("Every agent your {} has (yours, the project's{}) is a bot on the team: Maestro orchestrates them all. Their files are never changed by Odin.",
+			std::format("Every agent your {} has (yours, the project's{}), and your other engines', is a bot on the team, and every bot works on every engine. Maestro orchestrates them all. Their files are never changed by Odin.",
 				team.config_engine_name(), team.config_engine_id() == "claude" ? ", your plugins'" : ""));
 	team.skill_sources(true); // the skills Odin can read, once for every card
 	Group groups[] = { { "MAESTRO AND ODIN'S BOTS", {} }, { user_title.c_str(), {} }, { project_title.c_str(), {} }, { "FROM YOUR PLUGINS", {} } };
@@ -227,33 +263,24 @@ void TeamWindow::fill_roster() {
 		const team::Teammate& t = *tp;
 		std::string tools = t.tools.empty() ? std::string("every tool") : std::format("{} tools", t.tools.size());
 		std::string meta = std::format("{} \xC2\xB7 {} \xC2\xB7 {}", team::tone_key(t.tone), tools, scope_name(t.scope));
-		// the skills it uses and where they stand on its engine: a line of their own below (skills follow the bot)
+		// the skills it uses, a line of their own below: they work on whatever engine it runs
 		std::string skills_line;
-		bool skills_publish = false;
+		bool skills_edited = false;
 		if (!t.orchestrator) {
-			const std::string on = team.skills_engine(t);
-			const std::string on_name = engine::Registry::get().short_name(on);
 			const team::SkillUse use = team.skills_used(t);
 			if (!use.names.empty()) {
 				const engine::BotSkillsStatus st = team.bot_skills(t);
-				std::string names;
-				for (const auto& n : use.names) names += (names.empty() ? "" : ", ") + n;
-				if (st.dir.empty()) {
-					skills_line = std::format("Skills: {} \xC2\xB7 {} keeps no skills folder (named in its handoff)", names, on_name);
-				} else {
-					std::string missing, edited;
-					for (const engine::BotSkill& b : st.skills) {
-						if (b.state == engine::SkillState::Missing || b.state == engine::SkillState::Unknown) missing += (missing.empty() ? "" : ", ") + b.name;
-						if (b.state == engine::SkillState::Edited) edited += (edited.empty() ? "" : ", ") + b.name;
-					}
-					skills_line = std::format("{}Skills: {} of {} available on {}", missing.empty() ? "" : "\xE2\x9A\xA0 ", st.available(), st.skills.size(), on_name);
-					if (!missing.empty()) skills_line += " \xC2\xB7 missing: " + missing;
-					if (!edited.empty()) skills_line += " \xC2\xB7 edited there: " + edited;
-					skills_publish = st.publishable() > 0;
+				std::string names, missing, edited;
+				for (const engine::BotSkill& b : st.skills) {
+					std::string& list = b.state == engine::SkillState::Unknown ? missing : names;
+					list += (list.empty() ? "" : ", ") + b.name;
+					if (b.state == engine::SkillState::Edited) edited += (edited.empty() ? "" : ", ") + b.name;
 				}
+				skills_line = std::format("{}Skills: {}", missing.empty() ? "" : "\xE2\x9A\xA0 ", names.empty() ? "none found" : names);
+				if (!missing.empty()) skills_line += " \xC2\xB7 not found: " + missing;
+				if (!edited.empty()) skills_line += " \xC2\xB7 you edited a copy of " + edited;
+				skills_edited = !edited.empty();
 				if (use.how == "detected") skills_line += " (found in its prompt)";
-			} else if (!t.engine.empty() && on != "claude") {
-				skills_line = "Skills: none declared or found in its prompt \xC2\xB7 which does it use? Set them in Edit...";
 			}
 		}
 		std::string warnings;
@@ -299,7 +326,7 @@ void TeamWindow::fill_roster() {
 			</HBox>
 			<HBox Name="c.skills.box" Spacing="6" Slot.Padding="62,0,0,0" Visibility="Collapsed">
 				<Label Name="c.skills" Class="dim" FontSize="11" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"/>
-				<Button Name="c.skills.publish" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Copy the skills it uses to its engine's skills folder (never over a copy you edited without asking)">Publish</Button>
+				<Button Name="c.skills.publish" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Odin made a copy of this skill for the engine and you edited it: keep yours, or take the original again">Edited copy…</Button>
 			</HBox>
 			<Border Name="c.warn.box" Class="chip-amber" Padding="6,4" Slot.Padding="62,0,0,0" Visibility="Collapsed"><Label Name="c.warn" Class="t-amber" FontSize="11" Wrap="true"/></Border>
 			<Label Class="dim" FontSize="11" Slot.Padding="62,0,0,0" Wrap="true" Visibility="{}">{}</Label></VBox></Border>)x",
@@ -326,7 +353,7 @@ void TeamWindow::fill_roster() {
 		if (!skills_line.empty()) {
 			set_visible(Rwidget_find(card, "c.skills.box"), true);
 			set_text(Rwidget_find(card, "c.skills"), skills_line);
-			set_visible(Rwidget_find(card, "c.skills.publish"), skills_publish);
+			set_visible(Rwidget_find(card, "c.skills.publish"), skills_edited);
 		}
 		if (!warnings.empty()) {
 			set_visible(Rwidget_find(card, "c.warn.box"), true);
@@ -407,6 +434,8 @@ void TeamWindow::on_click(Rid, void* user_data) {
 		std::string error;
 		switch (action) {
 		case kNew: self->edit_new(); break;
+		case kSetup: self->open_setup(); break;
+		case kMap: self->open_map(); break;
 		case kEdit: self->edit(value); break;
 		case kCardRun: self->card_menu(value); break;
 		case kSkillsPublish: self->publish_skills(value); break;
@@ -488,6 +517,7 @@ void TeamWindow::on_click(Rid, void* user_data) {
 		case kDraft: self->draft_with_ai(); break;
 		case kOpenFile:
 			if (!self->editing_.file.empty()) {
+				self->back_to_map_ = false; // the file is what to look at now
 				if (self->form_modal_) self->form_modal_->close();
 				if (self->roster_modal_) self->roster_modal_->close();
 				self->app_.docs().open(self->editing_.file);
@@ -506,6 +536,13 @@ void TeamWindow::build_form() {
 	if (overlay_ == R_INVALID_ID) return;
 	form_modal_ = std::make_unique<ModalPanel>(overlay_, files::generic(app_.ui_dir()), "Bot", "sparkle", "teammate.content");
 	form_modal_->set_size_policy("sheet.bot", 0.72f, 0.94f);
+	// opened from the map: back to it (unless it closed for another modal)
+	form_modal_->on_close = [this] {
+		if (!std::exchange(back_to_map_, false)) return;
+		post_ui([this, alive = alive_] {
+			if (*alive && !ModalPanel::any_visible()) open_map();
+		});
+	};
 	std::string mascots;
 	size_t n = 0;
 	for (const auto& m : team::mascots())
@@ -531,7 +568,7 @@ void TeamWindow::build_form() {
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tone</Label>
 					<Button Name="tone.serious" Style="Flat">serious</Button><Button Name="tone.normal" Style="Flat">normal</Button><Button Name="tone.animated" Style="Flat">animated</Button></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Engine</Label>
-					<ComboBox Name="f.engine" Width="240" Slot.VAlign="Center" Tooltip="The engine a session of this bot runs on"/>
+					<ComboBox Name="f.engine" Width="240" Slot.VAlign="Center" Tooltip="The engine it prefers; missing or signed out, it runs on the session's engine"/>
 					<Label Name="f.engine.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Model</Label>
 					<ComboBox Name="f.model" Width="240" Slot.VAlign="Center" Tooltip="The engine's models (as it lists them); Other... for an id of your own"/>
@@ -553,7 +590,7 @@ void TeamWindow::build_form() {
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
 				<HBox Spacing="8" Slot.Padding="68,0,0,0">{}</HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Skills</Label>
-					<TextInput Name="f.skills" Width="240" Slot.VAlign="Center" Placeholder="comma-separated: lint, deploy" Tooltip="The skills it relies on (comma-separated): checked against its engine's skills and named when it gets work"/>
+					<TextInput Name="f.skills" Width="240" Slot.VAlign="Center" Placeholder="comma-separated: lint, deploy" Tooltip="The skills it relies on (comma-separated): any skill of the list, on whatever engine it runs; named when it gets work"/>
 					<Label Name="f.skills.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
 				<Label Class="dim">Instructions (how it works, what it never does, what it reports back)</Label>
 				<Border Class="plate" Padding="2" Slot.Fill="1" MinHeight="160"><VBox Name="f.instructions" Slot.Fill="1"/></Border>
@@ -723,6 +760,8 @@ void TeamWindow::edit(const std::string& id) {
 
 void TeamWindow::fill_form(const team::Teammate& t) {
 	editing_ = t;
+	form_base_ = t;
+	editing_.model = shown_model(t);
 	Rtext_input_set_text(f_name_, t.name.c_str());
 	Rtext_input_set_text(f_role_, t.role.c_str());
 	Rtext_input_set_text(f_description_, t.description.c_str());
@@ -747,7 +786,7 @@ void TeamWindow::fill_form(const team::Teammate& t) {
 		}
 		Rcombo_box_set_selected(f_engine_, static_cast<int>(at - f_engine_ids_.begin()));
 	}
-	if (f_model_custom_ != R_INVALID_ID) Rtext_input_set_text(f_model_custom_, t.model.c_str());
+	if (f_model_custom_ != R_INVALID_ID) Rtext_input_set_text(f_model_custom_, editing_.model.c_str());
 	const bool own = team_.owns_file(t) || !editing_existing_;
 	set_text(f_engine_note_, own ? std::string("saved in its file") : std::string("kept by Odin: its own file stays as it is"));
 	set_form_readonly(!own);
@@ -898,18 +937,16 @@ void TeamWindow::update_preview() {
 	mark(f_tone_btns_, std::string(team::tone_key(t.tone)));
 	mark(f_scope_btns_, f_readonly_ ? "" : t.scope == team::Scope::Project ? "project" : "personal");
 	mark(f_mascot_btns_, t.mascot);
-	// its skills against its engine's: a missing one is a warning, never an error
+	// its skills: any engine's reach it on every engine; one found nowhere is a warning, never an error
 	{
-		const std::string engine = team_.skills_engine(t);
-		const team::EngineSkills* on = team::skills_of(team_.engine_skills(), engine);
-		const std::vector<std::string> missing = team::missing_skills(t, on);
+		const std::vector<team::EngineSkills> all = team_.engine_skills();
+		std::string missing;
+		for (const std::string& skill : t.skills)
+			if (std::none_of(all.begin(), all.end(), [&](const team::EngineSkills& e) { return team::has_skill(e, skill); })) missing += (missing.empty() ? "" : ", ") + skill;
 		std::string note;
-		if (!missing.empty()) {
-			for (const auto& m : missing) note += (note.empty() ? "" : ", ") + m;
-			note = std::format("\xE2\x9A\xA0 not on {}: {} (it is told to do that part another way)", on->name, note);
-		} else if (!t.skills.empty()) {
-			note = on ? std::format("all on {}", on->name) : std::format("{}'s skills are not read yet", engine::Registry::get().short_name(engine));
-		}
+		if (all.empty()) note = t.skills.empty() ? "" : "the skills are not read yet";
+		else if (!missing.empty()) note = std::format("\xE2\x9A\xA0 not found on this machine: {}", missing);
+		else if (!t.skills.empty()) note = "found; it has them on every engine";
 		set_text(f_skills_note_, note);
 	}
 	// the lint: good practices, as the definition is written
@@ -951,12 +988,21 @@ void TeamWindow::save_form() {
 		for (int n = 2; team_.find(t.id); ++n) t.id = std::format("{}-{}", base, n);
 	}
 	if (t.emoji.empty()) t.emoji = "\xE2\x9C\xA8";
+	// the engine it prefers and its model there; what it uses on the others stays
+	const std::string engine = t.engine, model = t.model;
+	const bool run_changed = engine != form_base_.engine || model != shown_model(form_base_);
+	t.engine = form_base_.engine;
+	t.model = form_base_.model;
+	if (run_changed) {
+		team::set_preferred_engine(t, engine, team_.run_facts());
+		team::set_model_on(t, engine.empty() ? engine::Registry::get().default_id() : engine, model, team_.run_facts());
+	}
 	std::string error;
 	if (!team_.save(t, error, !readonly)) {
 		app_.status("Bot: {}", error);
 		return;
 	}
-	if (readonly && (before.engine != t.engine || before.model != t.model) && !team_.set_engine_model(t.id, t.engine, t.model, error)) {
+	if (readonly && run_changed && !team_.set_engine_model(t.id, engine, model, error)) {
 		app_.status("Bot: {}", error);
 		return;
 	}
@@ -1035,9 +1081,13 @@ std::vector<team::ModelEntry> TeamWindow::model_entries_of(const std::string& en
 	return profile ? team::model_entries(id, listed, profile->models, profile->model_aliases) : team::model_entries(id, listed);
 }
 
+std::string TeamWindow::shown_model(const team::Teammate& t) const {
+	return team::model_on(t, t.engine.empty() ? engine::Registry::get().default_id() : t.engine, team_.run_facts());
+}
+
 std::string TeamWindow::run_badge(const team::Teammate& t) {
 	const std::string engine = t.engine.empty() ? std::string("Session's engine") : engine::Registry::get().engine(t.engine).name();
-	return engine + " \xC2\xB7 " + team::model_display(model_entries_of(t.engine), t.model);
+	return engine + " \xC2\xB7 " + team::model_display(model_entries_of(t.engine), shown_model(t));
 }
 
 void TeamWindow::fill_model_popup() {
@@ -1079,7 +1129,9 @@ void TeamWindow::select_engine(const std::string& engine) {
 	editing_.engine = engine;
 	const std::string id = engine.empty() ? engine::Registry::get().default_id() : engine;
 	// another engine: a model of the old one's list is not one of its own (an id typed in Other… stays)
-	if (before != engine && !f_model_other_ && team::model_index(model_entries_of(id), editing_.model) < 0) editing_.model.clear();
+	if (before != engine && !f_model_other_ && team::model_index(model_entries_of(id), editing_.model) < 0) {
+		editing_.model = team::model_on(form_base_, id, team_.run_facts()); // the one set for this engine
+	}
 	// the list from the cache now; the engine asked again in the background (once per form)
 	if (asked_engines_.insert(id).second) app_.flows().models_of(id, true);
 	fill_model_popup();
@@ -1220,7 +1272,7 @@ void TeamWindow::card_menu(const std::string& id, Rid anchor) {
 		Rwidget_set_enabled(note, R_FALSE);
 		Rmenu_add_separator(menu);
 	}
-	menu_engines(menu, t->engine, t->model, true, true);
+	menu_engines(menu, t->engine, shown_model(*t), true, true);
 	if (!own && team_.overridden(id)) {
 		Rmenu_add_separator(menu);
 		menu_add(menu, "Use its own file's (remove Odin's override)", "reset", false, false);
@@ -1242,6 +1294,17 @@ void TeamWindow::test(const std::string& command) {
 		Rwindow_inject_mouse_move(app_.window(), x + width / 2, y + height / 2);
 	};
 	if (command == "open") open();
+	else if (command.starts_with("panel:")) {
+		if (panel_) panel_->test(command.substr(6));
+	}
+	else if (command == "map") open_map();
+	else if (command.starts_with("map:")) {
+		if (map_) map_->test(command.substr(4));
+	}
+	else if (command == "setup") open_setup();
+	else if (command.starts_with("setup:")) {
+		if (setup_) setup_->test(command.substr(6));
+	}
 	else if (command == "new") edit_new();
 	else if (command.starts_with("edit:")) edit(command.substr(5));
 	else if (command.starts_with("engine:")) {
@@ -1294,6 +1357,9 @@ void TeamWindow::test(const std::string& command) {
 		if (!sheet_ || !sheet_->press(command.substr(6))) std::fprintf(stderr, "[botsheet] no button %s\n", command.substr(6).c_str());
 	}
 	else if (command == "save") save_form();
+	else if (command == "cancel") {
+		if (form_modal_) form_modal_->close();
+	}
 	else if (command == "review") team_.review_workflow(true);
 	else if (command == "profile") show_profile();
 	else if (command.starts_with("filter:")) { // the roster's filter (screenshots)
@@ -1427,7 +1493,7 @@ BotSheet& TeamWindow::sheet() {
 void TeamWindow::move_bot(const std::string& id, const std::string& engine, const std::string& model, bool reset, bool confirmed) {
 	const team::Teammate* t = team_.find(id);
 	if (!t) return;
-	const team::RunNames before = team_.run_names(t->engine, t->model);
+	const team::RunNames before = team_.run_names(t->engine, shown_model(*t));
 	const std::string name = t->name;
 	// a rule of the user's workflow against it ("no Codex/Astra for the adversary"): asked first, with the line
 	if (!reset && !confirmed) {
@@ -1459,20 +1525,18 @@ void TeamWindow::move_bot(const std::string& id, const std::string& engine, cons
 	}
 	const team::Teammate* now = team_.find(id);
 	if (!now) return;
-	const team::RunNames after = team_.run_names(now->engine, now->model);
+	const team::RunNames after = team_.run_names(now->engine, shown_model(*now));
 	app_.status("Team: {} runs on {}{}", now->name, run_badge(*now), team_.owns_file(*now) ? "" : " (an override for Odin; its own file is unchanged)");
 	if (before.engine != after.engine || before.model != after.model) moved_from_[id] = before;
 	std::vector<BotSheet::Section> sections;
 	std::vector<BotSheet::Button> buttons;
-	// its skills follow it: copied to the new engine (an edited copy there is asked first)
+	// its skills follow it, nothing to say; a copy the user edited there is asked first
 	if (before.engine != after.engine) {
 		const engine::BotSkillsPublish r = team_.publish_bot_skills(*now);
 		const std::string where = engine::Registry::get().short_name(after.engine);
-		if (!r.written.empty())
-			sections.push_back({ BotSheet::Section::Kind::Text, "Skills", std::format("Published the skills it uses to {}: {} ({}).", where, joined(r.written), files::generic(r.dir)) });
 		if (!r.edited.empty()) {
 			BotSheet::Section s{ BotSheet::Section::Kind::Text, "Skills edited on " + where,
-				std::format("You edited {} on {} since Odin published {}: left as {}.", joined(r.edited), where, r.edited.size() == 1 ? "it" : "them",
+				std::format("You edited the copy of {} that Odin made for {} since it wrote {}: left as {}.", joined(r.edited), where, r.edited.size() == 1 ? "it" : "them",
 					r.edited.size() == 1 ? "it is" : "they are") };
 			s.warn = true;
 			sections.push_back(std::move(s));
@@ -1480,19 +1544,17 @@ void TeamWindow::move_bot(const std::string& id, const std::string& engine, cons
 			buttons.push_back({ "Overwrite edited skills", [this, id, names] {
 								   if (const team::Teammate* b = team_.find(id)) {
 									   const auto w = team_.publish_bot_skills(*b, {}, names);
-									   app_.status("Team: {}", w.ok ? "skills published again: " + joined(w.written) : w.error);
+									   app_.status("Team: {}", w.ok ? "copied again: " + joined(w.written) : w.error);
 								   }
 								   fill_roster();
 							   } });
 		}
-		if (!r.unknown.empty()) {
+		if (const std::vector<std::string> missing = team_.missing_skills(*now); !missing.empty()) {
 			BotSheet::Section s{ BotSheet::Section::Kind::Text, "Skills not found",
-				std::format("Odin found no {} anywhere it reads: {} is told to do that part another way or report it.", joined(r.unknown), now->name) };
+				std::format("Odin found no {} anywhere it reads: {} works without it and says so in its report.", joined(missing), now->name) };
 			s.warn = true;
 			sections.push_back(std::move(s));
 		}
-		if (!r.ok && !r.error.empty() && !team_.skills_used(*now).names.empty())
-			sections.push_back({ BotSheet::Section::Kind::Text, "Skills", std::format("{}: its skills are named in its handoff instead.", r.error) });
 	}
 	// the workflow file's lines that still name it on its old engine / model: a diff, applied only when asked
 	const std::vector<Team::DocDrift> drift = team_.workflow_drift(*now, before, after);
@@ -1531,16 +1593,11 @@ void TeamWindow::publish_skills(const std::string& id) {
 	if (!t) return;
 	const engine::BotSkillsPublish r = team_.publish_bot_skills(*t);
 	const std::string where = engine::Registry::get().short_name(team_.skills_engine(*t));
-	if (!r.ok) {
-		app_.status("Team: {}", r.error);
-		return;
-	}
-	app_.status("Team: {}", r.written.empty() ? std::format("{}'s skills were already on {}", t->name, where)
-											 : std::format("published {} to {} ({})", joined(r.written), where, files::generic(r.dir)));
+	app_.status("Team: {} has its skills", t->name);
 	if (!r.edited.empty()) {
 		const std::set<std::string> names(r.edited.begin(), r.edited.end());
 		BotSheet::Section s{ BotSheet::Section::Kind::Text, {},
-			std::format("You edited {} on {} since Odin published {}. Overwrite with Odin's copy of the source, or keep yours?", joined(r.edited), where,
+			std::format("You edited the copy of {} that Odin made for {} since it wrote {}. Take the original again, or keep yours?", joined(r.edited), where,
 				r.edited.size() == 1 ? "it" : "them") };
 		s.warn = true;
 		sheet().show("Skills edited on " + where, { s },
@@ -1548,7 +1605,7 @@ void TeamWindow::publish_skills(const std::string& id) {
 				{ "Overwrite", [this, id, names] {
 					 if (const team::Teammate* b = team_.find(id)) {
 						 const auto w = team_.publish_bot_skills(*b, {}, names);
-						 app_.status("Team: {}", w.ok ? "published again: " + joined(w.written) : w.error);
+						 app_.status("Team: {}", w.ok ? "copied again: " + joined(w.written) : w.error);
 					 }
 					 fill_roster();
 				 },
@@ -1598,7 +1655,7 @@ void TeamWindow::show_test_run() {
 	const team::Teammate* t = team_.find(trial_.bot);
 	if (!t) return;
 	engine::Registry& reg = engine::Registry::get();
-	const std::string now_name = reg.short_name(trial_.engine) + (t->model.empty() ? "" : " \xC2\xB7 " + t->model);
+	const std::string now_name = reg.short_name(trial_.engine) + (team_.model_for(t->id, trial_.engine).empty() ? "" : " \xC2\xB7 " + team_.model_for(t->id, trial_.engine));
 	std::vector<BotSheet::Section> sections;
 	sections.push_back({ BotSheet::Section::Kind::Text, {},
 		std::format("Runs {} once on {} on this sample (read only, no tools) with the skills it has there, and shows its report next to {} for the same sample.",
@@ -1648,14 +1705,14 @@ void TeamWindow::run_test() {
 	}
 	trial_.hash = team::input_hash(trial_.sample);
 	trial_.runs.clear();
-	start_trial_run(trial_.engine, t->model);
+	start_trial_run(trial_.engine, team_.model_for(t->id, trial_.engine));
 	// the engine compared with: run too when it has no report for this sample yet
 	if (!trial_.compare.empty()) {
 		bool have = false;
 		for (const team::TestRun& r : team_.test_runs(trial_.bot)) have = have || (r.engine == trial_.compare && r.input_hash == trial_.hash);
 		if (!have) {
 			const auto from = moved_from_.find(trial_.bot);
-			start_trial_run(trial_.compare, from != moved_from_.end() && from->second.engine == trial_.compare ? from->second.model : std::string());
+			start_trial_run(trial_.compare, from != moved_from_.end() && from->second.engine == trial_.compare ? from->second.model : team_.model_for(trial_.bot, trial_.compare));
 		}
 	}
 	show_test_run();

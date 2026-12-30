@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   The session sheet (src/session/resume_picker.cpp), the content of a modal.
-  "New Workspace" (and the start screen): a new session on the default engine in a folder (the
+  "New Workspace" (and the start screen): the engine its sessions start on (the default first), and its folder (the
   recent repositories / worktrees, Browse…, Clone…) above "Resume a session", the past sessions of
   every engine. "AI: Switch Session (any project)" (Mod+Shift+R): the sessions only (resume.newbox hidden).
   One filter for both lists; Up / Down move (across both), Tab jumps between them, Enter starts /
@@ -11,9 +11,12 @@
 	<TextInput Name="resume.filter" Placeholder="Filter by folder, prompt, project, engine or id…"/>
 	<VBox Name="resume.newbox" Spacing="6">
 		<HBox Spacing="6">
-			<Label Name="resume.engine.title" Slot.VAlign="Center" Slot.Fill="1">New session in…</Label>
+			<Label Name="resume.engine.title" Slot.VAlign="Center">New workspace on</Label>
+			<ComboBox Name="resume.engine" Width="170" Slot.VAlign="Center" Tooltip="The AI engine this workspace's sessions start on. You can switch it later in any session, the conversation goes with it"/>
+			<Spacer Slot.Fill="1"/>
 			<Button Name="resume.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine every new session runs on (AI: Default Engine…, Mod+Alt+E)">Change default…</Button>
 			<Button Name="resume.browse" Style="Flat" Tooltip="Start the session in any folder">Browse…</Button>
+			<Button Name="resume.branch" Style="Flat" Tooltip="A worktree on a branch of the selected repository (a new one, an existing one, a pull request), then start the session in it">Branch…</Button>
 			<Button Name="resume.clone" Style="Flat" Tooltip="Clone a repository (a git URL, or yours on GitHub / GitLab), then start the session in it">Clone…</Button>
 		</HBox>
 		<Label Name="resume.engine.status" Class="dim" FontSize="11" Wrap="true"> </Label>

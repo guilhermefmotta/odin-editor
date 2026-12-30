@@ -323,7 +323,7 @@ void BuildCenter::surface_triggers(Source& s, double now) {
 		if (!triggered_.insert(t.tool_use_id).second) continue;
 		if (t.started <= 0.0 || now - t.started > 60.0) continue;
 		const team::Teammate& who = app_.team().who(agent_type_of(t.parent, *s.conversation));
-		if (t.starts) app_.ci().watch_command(t.command, t.cwd, who.name, who.emoji, app_.team().texture(who.mascot, who.color), app_.team().mascot_png(who));
+		if (t.starts) app_.ci().watch_command(t.command, t.cwd, who.name, who.emoji, app_.team().texture(who.mascot, who.color), app_.team().mascot_png(who), s.key);
 		app_.ci().link(t.tool_use_id, t.parent, t.command, t.description, t.cwd, who.name, who.emoji, app_.team().texture(who.mascot, who.color), app_.team().mascot_png(who));
 	}
 }

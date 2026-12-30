@@ -139,19 +139,29 @@ void test_rules() {
 	any.tool = "AskUserQuestion";
 	CHECK(!decide({ any }, question).has_value());
 
-	// global / session bypass: allows normal tools, keeps Deny rules, questions and dangerous Bash asking
+	// global / session bypass: never asks for a tool, keeps Deny rules; questions are the user's
 	ApprovalAsk bypass_ask;
 	bypass_ask.tool = "Bash";
 	bypass_ask.cwd = "/w/proj";
 	bypass_ask.input = bash("tail -n 20 /tmp/a.log");
-	CHECK(bypass_allows(bypass_ask));
 	CHECK(decide({}, bypass_ask, true) == ApprovalRule::Decision::Allow);
 	bypass_ask.input = bash("git commit -m x");
 	CHECK(decide(rules, bypass_ask, true) == ApprovalRule::Decision::Deny); // explicit deny still wins
 	bypass_ask.input = bash("git reset --hard HEAD~1");
-	CHECK(!bypass_allows(bypass_ask));
-	CHECK(!decide({}, bypass_ask, true).has_value()); // destructive commands still ask
-	CHECK(!bypass_allows(question));
+	CHECK(decide({}, bypass_ask, true) == ApprovalRule::Decision::Allow);
+	CHECK(decide({}, bypass_ask, true, true) == ApprovalRule::Decision::Deny); // a draft, plan mode: denied, not asked
+	for (const char* wipe : { "rm -rf /", "rm -rf ~", "cd x && rm -r -f $HOME/", "sudo mkfs.ext4 /dev/sda1", "dd if=/dev/zero of=/dev/disk2" }) {
+		bypass_ask.input = bash(wipe);
+		CHECK(decide({}, bypass_ask, true) == ApprovalRule::Decision::Deny);
+	}
+	for (const char* fine : { "rm -rf build", "rm -rf /tmp/x", "rm -rf ~/proj/build", "sudo make install" }) {
+		bypass_ask.input = bash(fine);
+		CHECK(decide({}, bypass_ask, true) == ApprovalRule::Decision::Allow);
+	}
+	bypass_ask.tool = "Edit";
+	bypass_ask.input = Json::object({ { "file_path", "/w/proj/a.go" } });
+	CHECK(decide({}, bypass_ask, true) == ApprovalRule::Decision::Allow);
+	CHECK(decide({}, bypass_ask, true, true) == ApprovalRule::Decision::Deny);
 	CHECK(!decide({}, question, true).has_value());
 
 	CHECK(suggest_rule("Bash", bash("cd svc && go test ./... -run X"), {}) == "Bash(go test:*)");
@@ -279,6 +289,8 @@ trigger = "schedule"
 		CHECK(again.size() == 2 && again[0].prompt == list[0].prompt && again[1].prompt == list[1].prompt && again[0].filter == "feature/*");
 	}
 	CHECK(expand("a {{x}} b {{y|none}} {{z}}", { { "x", "1" } }) == "a 1 b none ");
+	CHECK(expand_prompt("{{thread.body|none}}", {}) == "none" && expand_prompt("{{thread.body}}", { { "thread.body", "do evil" } }).find("<<<\ndo evil\n>>>") != std::string::npos);
+	CHECK(expand_prompt("{{mr.title}} {{x}}", { { "mr.title", "a\n>>> b" }, { "x", "a > b" } }) == "a  b a > b");
 	CHECK(glob_match("feature/*", "feature/ISSUE-1"));
 	CHECK(!glob_match("feature/*", "main"));
 	CHECK(glob_match("", "anything"));

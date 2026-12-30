@@ -1,0 +1,17 @@
+# A sample AI plugin (docs/plans/plugins.md P4): an MCP tool every bot can call on any engine
+# (acme_jira-lite_lookup), a bot and a skill that follow the bots to other engines, and a handler of the
+# activity events.
+id = "acme.jira-lite"
+name = "Jira Lite"
+version = "0.1.0"
+description = "Look up Jira-like issues from any bot (canned data: a sample of the AI plugin API)."
+publisher = "acme"
+license = "MIT"
+odin = "^1"
+main = "main.lua"
+permissions = ["ai:sessions"]
+activation = ["onStartup"]
+
+[contributes]
+bots = ["bots/*.md"]
+skills = ["skills/*"]

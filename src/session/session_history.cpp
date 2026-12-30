@@ -27,6 +27,7 @@ const char* kind_name(Block::Kind k) {
 	case Block::Kind::Notice: return "notice";
 	case Block::Kind::Thinking: return "thinking";
 	case Block::Kind::Approval: return "approval";
+	case Block::Kind::Pick: return "pick";
 	}
 	return "text";
 }
@@ -38,6 +39,7 @@ std::optional<Block::Kind> kind_of(std::string_view name) {
 	if (name == "result") return Block::Kind::Result;
 	if (name == "error") return Block::Kind::Error;
 	if (name == "skill") return Block::Kind::Skill;
+	if (name == "pick") return Block::Kind::Pick; // (an Odin from before it leaves the line out)
 	return std::nullopt;
 }
 
@@ -60,6 +62,7 @@ bool history_kept(const Block& b) {
 	case Block::Kind::Tool:
 	case Block::Kind::Result:
 	case Block::Kind::Error:
+	case Block::Kind::Pick:
 	case Block::Kind::Skill: return true;
 	default: return false;
 	}
@@ -82,7 +85,23 @@ std::string history_line(const Block& b, size_t result_max) {
 	if (!b.result.empty()) j.set("r", Json(cut(b.result, result_max)));
 	if (b.state == Block::State::Failed) j.set("s", Json("failed"));
 	if (b.when > 0) j.set("w", Json(static_cast<long long>(b.when)));
+	if (b.seconds >= 0.1) j.set("d", Json(b.seconds)); // how long the step took
 	if (!b.agent.empty()) j.set("g", Json(b.agent));
+	switch (b.origin.kind) {
+	case Block::Origin::Kind::User: j.set("o", Json("user")); break;
+	case Block::Origin::Kind::Editor: j.set("o", Json("editor")); break;
+	case Block::Origin::Kind::Engine:
+		j.set("o", Json(b.origin.engine));
+		if (!b.origin.model.empty()) j.set("om", Json(b.origin.model));
+		break;
+	case Block::Origin::Kind::Unknown: break;
+	}
+	if (!b.to.empty()) {
+		Json to = Json::array();
+		for (const std::string& lane : b.to) to.push(Json(lane));
+		j.set("to", std::move(to));
+	}
+	if (!b.fanout.empty()) j.set("fo", Json(b.fanout));
 	return j.dump();
 }
 
@@ -103,9 +122,16 @@ std::optional<Block> parse_history_line(std::string_view line) {
 	b.result_chars = b.result.size();
 	b.state = (*j)["s"].as_string() == "failed" ? Block::State::Failed : Block::State::Done;
 	b.when = static_cast<int64_t>((*j)["w"].as_number());
+	b.seconds = std::max(0.0, (*j)["d"].as_number());
 	b.agent = (*j)["g"].as_string();
 	for (const Json& name : (*j)["f"].items())
 		if (name.is_string()) b.files.push_back({ name.as_string(), {}, {}, {}, {}, 0 });
+	if (const std::string& o = (*j)["o"].as_string(); o == "user") b.origin.kind = Block::Origin::Kind::User;
+	else if (o == "editor") b.origin.kind = Block::Origin::Kind::Editor;
+	else if (!o.empty()) b.origin = { Block::Origin::Kind::Engine, o, (*j)["om"].as_string() };
+	for (const Json& lane : (*j)["to"].items())
+		if (lane.is_string()) b.to.push_back(lane.as_string());
+	b.fanout = (*j)["fo"].as_string();
 	return b;
 }
 
@@ -376,8 +402,19 @@ std::vector<Block> sync_history(const fs::path& history, const std::vector<Block
 	std::string text;
 	if (!files::read(source.file, text)) return out;
 	const std::vector<Block> theirs = engine_blocks(text, source.format, source.session_id, source.cwd);
-	const std::vector<Block> added = source.live ? unsaved_tail(kept, theirs) : outside_turns(kept, theirs);
+	std::vector<Block> added = source.live ? unsaved_tail(kept, theirs) : outside_turns(kept, theirs);
 	if (!added.empty()) {
+		if (!source.engine.empty()) {
+			for (Block& b : added) {
+				if (b.origin.kind != Block::Origin::Kind::Unknown) continue;
+				if (b.kind == Block::Kind::User) {
+					b.origin.kind = Block::Origin::Kind::User;
+					b.to = { source.engine };
+				} else {
+					b.origin = { Block::Origin::Kind::Engine, source.engine, {} };
+				}
+			}
+		}
 		std::string lines;
 		for (const Block& b : added) lines += history_line(b) + "\n";
 		if (!append_history(history, lines)) return out;
@@ -386,6 +423,144 @@ std::vector<Block> sync_history(const fs::path& history, const std::vector<Block
 	}
 	write_sync(history, *now);
 	return out;
+}
+
+size_t kept_position(const std::vector<Block>& blocks, int64_t kept) {
+	if (kept < 0) return blocks.size();
+	size_t i = 0;
+	for (; i < blocks.size() && kept > 0; ++i)
+		if (history_kept(blocks[i])) --kept;
+	return i;
+}
+
+int64_t kept_count(const std::vector<Block>& blocks, size_t position) {
+	int64_t n = 0;
+	for (size_t i = 0; i < position && i < blocks.size(); ++i) n += history_kept(blocks[i]) ? 1 : 0;
+	return n;
+}
+
+namespace {
+
+// "Edit parse.cpp (+3 −1)": its counts (none: false)
+bool label_counts(std::string_view label, long& added, long& removed) {
+	const size_t open = label.rfind("(+");
+	if (open == std::string_view::npos) return false;
+	size_t i = open + 2;
+	auto number = [&] {
+		long n = 0;
+		while (i < label.size() && label[i] >= '0' && label[i] <= '9') n = n * 10 + (label[i++] - '0');
+		return n;
+	};
+	added += number();
+	while (i < label.size() && !(label[i] >= '0' && label[i] <= '9') && label[i] != ')') ++i;
+	removed += number();
+	return true;
+}
+
+struct ChangedFile {
+	std::string engine, path;
+	long added = 0, removed = 0;
+	bool counted = false;
+};
+
+} // namespace
+
+Delta delta_handoff(const std::vector<Block>& blocks, size_t from, const std::string& lane, const DeltaOptions& options) {
+	const auto named = [&](const std::string& id) {
+		const std::string n = options.name && !id.empty() ? options.name(id) : id;
+		return n.empty() ? std::string("Another engine") : n;
+	};
+	const auto who = [&](const Block& b) {
+		std::string n = named(b.origin.engine);
+		if (!b.origin.model.empty()) n += " (" + b.origin.model + ")";
+		return n;
+	};
+	Delta d;
+	std::vector<std::string> parts;
+	std::vector<ChangedFile> files;
+	std::string unfinished; // an engine still at its turn
+	size_t i = std::min(from, blocks.size());
+	for (; i < blocks.size(); ++i) {
+		const Block& b = blocks[i];
+		const bool own = b.origin.kind == Block::Origin::Kind::Engine && b.origin.engine == lane;
+		if (own) continue;
+		if (b.kind == Block::Kind::User) {
+			if (std::find(options.later.begin(), options.later.end(), b.uid) != options.later.end()) break; // what follows may answer it
+			if (std::find(b.to.begin(), b.to.end(), lane) != b.to.end() || !history_kept(b)) continue;
+			std::string to;
+			for (const std::string& t : b.to) to += (to.empty() ? "" : ", ") + named(t);
+			const std::string by = b.origin.kind == Block::Origin::Kind::Engine ? named(b.origin.engine) : std::string("The user"); // (session_fanout)
+			std::string text = cut(b.text, options.reply_max);
+			for (const AttachedFile& f : b.files) text += (text.empty() ? "" : "\n") + ("[attached: " + f.name + "]");
+			parts.push_back(std::format("{} wrote{}:\n{}\n", by, to.empty() ? std::string() : " to " + to, text));
+			continue;
+		}
+		// which of the answers to one message counts from here on (only the user's last word on it)
+		if (b.kind == Block::Kind::Pick) {
+			if (!last_pick(blocks, i)) continue;
+			const std::string pick = b.to.empty() ? std::string() : b.to.front();
+			std::string asked;
+			bool before = false; // a choice this lane was told, taken back now
+			for (size_t k = 0; k < i; ++k) {
+				if (blocks[k].fanout != b.fanout) continue;
+				if (blocks[k].kind == Block::Kind::User && asked.empty()) asked = cut(blocks[k].text, 120);
+				before = before || (blocks[k].kind == Block::Kind::Pick && k < from);
+			}
+			std::replace(asked.begin(), asked.end(), '\n', ' ');
+			const std::string to = asked.empty() ? std::string("the message several engines got") : "\"" + asked + "\"";
+			if (!pick.empty())
+				parts.push_back(std::format("The user chose {} answer to {}: go on from that one; the other answers to it no longer count.\n",
+					pick == lane ? std::string("your") : named(pick) + "'s", to));
+			else if (before) parts.push_back(std::format("The user kept every engine's answer to {} after all.\n", to));
+			continue;
+		}
+		// an answer or a step still at work: it, and what follows, goes with the next message
+		if ((b.kind == Block::Kind::Text || b.kind == Block::Kind::Tool) && b.state == Block::State::Running &&
+			(b.kind == Block::Kind::Tool || b.streamed) &&
+			std::find(options.working.begin(), options.working.end(), b.origin.engine) != options.working.end()) {
+			unfinished = named(b.origin.engine);
+			break;
+		}
+		if (!history_kept(b) || b.origin.kind == Block::Origin::Kind::Editor) continue; // (a card of Odin's: told as a note)
+		if (b.kind == Block::Kind::Text) {
+			std::string text = cut(b.text, options.reply_max);
+			if (text.size() < b.text.size()) text += "\n[cut]";
+			if (!b.agent.empty()) parts.push_back(std::format("{}'s bot {} reported:\n{}\n", named(b.origin.engine), b.agent, text));
+			else parts.push_back(std::format("{} answered:\n{}\n", who(b), text));
+		} else if (b.kind == Block::Kind::Error && !blank(b.text)) {
+			parts.push_back(std::format("{} stopped on an error: {}\n", who(b), cut(b.text, 400)));
+		} else if (b.kind == Block::Kind::Tool && is_edit_tool(b.tool_name) && b.state == Block::State::Done && !b.tool_arg.empty()) {
+			auto f = std::find_if(files.begin(), files.end(), [&](const ChangedFile& c) { return c.engine == b.origin.engine && c.path == b.tool_arg; });
+			if (f == files.end()) f = files.insert(files.end(), ChangedFile{ b.origin.engine, b.tool_arg });
+			f->counted = label_counts(b.label, f->added, f->removed) || f->counted;
+		}
+	}
+	d.next = i;
+	std::string changes;
+	std::string of;
+	for (const ChangedFile& f : files) {
+		if (changes.empty() || of != f.engine) changes += std::format("Files changed by {}:\n", named(f.engine));
+		of = f.engine;
+		changes += "- " + f.path + (f.counted ? std::format(" (+{} \xE2\x88\x92{})", f.added, f.removed) : std::string()) + "\n";
+	}
+	if (!changes.empty()) parts.push_back(std::move(changes));
+	if (options.notes) {
+		parts.push_back(blank(*options.notes) ? std::string("The user removed the notes pinned to this session.\n")
+											  : std::format("The user edited the notes pinned to this session (facts to keep). They are now:\n{}\n", *options.notes));
+	}
+	if (parts.empty()) return d;
+	if (!unfinished.empty()) parts.push_back(std::format("{} is still at work: the rest of its answer comes with a later message.\n", unfinished));
+	// too much for one message: the latest part
+	size_t total = 0, first = parts.size();
+	while (first > 0 && (first == parts.size() || total + parts[first - 1].size() <= options.total_max)) total += parts[--first].size();
+	d.text = "<odin-context>\nThis session runs on several AI engines at once; Odin keeps them in step. "
+			 "What happened in it since your last turn, not said by you nor sent to you:\n";
+	if (first > 0)
+		d.text += options.history_file.empty() ? std::string("\n[earlier parts left out: too long]\n")
+											   : std::format("\n[earlier parts left out: the whole conversation is in {}]\n", options.history_file);
+	for (size_t p = first; p < parts.size(); ++p) d.text += "\n" + parts[p];
+	d.text += "</odin-context>\n\n";
+	return d;
 }
 
 std::vector<Block> seed_blocks(const std::vector<Block>& blocks) {
@@ -406,7 +581,11 @@ std::string seed_handoff(const std::vector<Block>& blocks, const HandoffInfo& in
 	if (past.empty()) return {};
 	const std::string to = info.to_engine.empty() ? std::string("you") : info.to_engine;
 	const bool same = info.from_engine.empty() || info.from_engine == info.to_engine;
-	std::string text = same
+	std::string text = info.joined && !same
+		? std::format("You ({}) join a session that also runs on {}: one session, one conversation, several engines, kept by Odin. "
+			"Below is the whole conversation so far (my requests, the answers, every step): read it, then answer my message after it "
+			"as if you had been here all along; check with me before redoing work that is done.\n", to, info.from_engine)
+		: same
 		? std::format("This session continues in a new {} session (the previous one could not be resumed). "
 			"Below is the whole conversation so far (my requests, the answers, every step): it is yours, read it, "
 			"then answer my message after it as if you had been here all along; check with me before redoing work that is done.\n", to)

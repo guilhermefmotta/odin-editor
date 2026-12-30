@@ -8,6 +8,7 @@
 #include "core/ipc.hpp"
 #include "core/log.hpp"
 #include "core/ui_kit.hpp"
+#include "engine/engine.hpp"
 #include "editor/document_manager.hpp"
 #include "remote/host.hpp"
 #include "remote/remote_ui.hpp"
@@ -132,6 +133,9 @@ void WorkspacesPanel::init() {
 	c.add("workspace.close", "Workspace: Close Workspace (its AI sessions stop)", "", [this] {
 		if (!list_.active.empty()) close(list_.active);
 	});
+	c.add("workspace.stop", "Workspace: Stop Workspace (every bot at work in it)", "", [this] {
+		if (!list_.active.empty()) stop(list_.active);
+	});
 	auto step = [this](int delta) {
 		if (list_.items.size() < 2) return;
 		const int at = std::max(0, list_.index_of(list_.active));
@@ -144,11 +148,11 @@ void WorkspacesPanel::init() {
 	const std::string content_xml = R"(<ScrollBox><VBox Name="workspaces.list" Spacing="1" Slot.Padding="4,0,4,4"/></ScrollBox>)";
 	const Rid content = Rwidget_create_from_xml(content_xml.c_str(), content_xml.size());
 	const std::string plus_xml =
-		R"(<Button Name="workspaces.plus" Style="Flat" OnClicked="workspaces.plus_menu" Tooltip="New Workspace, New Session, New Bot…">+</Button>)";
+		R"(<Button Name="workspaces.plus" AccessibleName="New workspace, session or bot" Style="Flat" OnClicked="workspaces.plus_menu" Tooltip="New Workspace, New Session, New Bot…">+</Button>)";
 	const Rid plus = Rwidget_create_from_xml(plus_xml.c_str(), plus_xml.size());
 	if (content != R_INVALID_ID) {
 		list_box_ = Rwidget_find(content, "workspaces.list");
-		app_.explorer().add_section(sidebar::kWorkspaces, "WORKSPACES", content, "explorer.section.workspaces", plus);
+		app_.explorer().add_section(sidebar::kWorkspaces, "Workspaces", content, "explorer.section.workspaces", plus);
 	}
 
 	app_.workspace().on_changed([this](bool switched) { workspace_changed(switched); });
@@ -608,7 +612,25 @@ void WorkspacesPanel::new_workspace(const fs::path& folder, const std::string& e
 		rebuild_rows();
 		return;
 	}
+	set_engine_here(engine);
 	if (with_session) app_.sessions().new_session(folder, "maestro", engine);
+	save_soon();
+}
+
+std::string WorkspacesPanel::engine_here() const {
+	const wslist::Entry* a = list_.active_entry();
+	// an engine taken out of the settings since: the default one
+	if (!a || a->engine.empty()) return {};
+	const auto& all = engine::Registry::get().all();
+	return std::any_of(all.begin(), all.end(), [&](const auto& e) { return e->id() == a->engine; }) ? a->engine : std::string();
+}
+
+void WorkspacesPanel::set_engine_here(const std::string& engine) {
+	wslist::Entry* a = list_.active_entry();
+	// the default engine is not written down: the workspace follows it when it changes
+	const std::string kept = engine == engine::Registry::get().default_id() ? std::string() : engine;
+	if (!a || a->engine == kept) return;
+	a->engine = kept;
 	save_soon();
 }
 
@@ -693,14 +715,14 @@ void WorkspacesPanel::rebuild_rows() {
 					   : "click: switch to it \xC2\xB7 double-click: rename \xC2\xB7 right click: more";
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Class="{}" Tooltip="{}"><HBox Spacing="6" Slot.Padding="2,2">
-				<Button Name="ws.fold" Style="Flat" Slot.VAlign="Center" Tooltip="Show / hide its bots"><Label Class="dim" FontSize="12" MinWidth="10">{}</Label></Button>
+				<Button Name="ws.fold" AccessibleName="Show or hide its bots" Style="Flat" Slot.VAlign="Center" Tooltip="Show / hide its bots"><Label Class="muted" FontSize="14" MinWidth="12">{}</Label></Button>
 				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
 				<VBox Slot.Fill="1" Spacing="0">
-					<Label Name="workspace.title" FontSize="12" Wrap="false">{}</Label>
-					<Label Class="dim" FontSize="10" Wrap="false">{}</Label>
+					<Label Name="workspace.title" FontSize="13" Wrap="false">{}</Label>
+					<Label Class="muted" FontSize="11" Wrap="false">{}</Label>
 				</VBox>
 			</HBox></Button>)",
-			current ? "active" : "", escape_xml(tip), bots_->disclosure(w, current), dot_class, "\xE2\x97\x8F", escape_xml(w.name), escape_xml(line));
+			current ? "navrow-active" : "navrow", escape_xml(tip), bots_->disclosure(w, current), dot_class, "\xE2\x97\x8F", escape_xml(w.name), escape_xml(line));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
 		Rwidget_add_child(list_box_, row);
@@ -771,6 +793,7 @@ void WorkspacesPanel::open_menu(size_t index, float x, float y) {
 				case 3: self->add_folder(ws); break;
 				case 4: self->remove_folder(ws, at.x, at.y); break;
 				case 5: self->close(ws); break;
+				case 8: self->stop(ws); break;
 				case 6:
 					if (ws != self->list_.active && !self->activate(ws)) break;
 					self->app_.workspace_changes().show();
@@ -792,6 +815,7 @@ void WorkspacesPanel::open_menu(size_t index, float x, float y) {
 	add("Add Folder\xE2\x80\xA6", 3);
 	if (w.roots.size() > 1) add("Remove Folder\xE2\x80\xA6", 4);
 	Rmenu_add_separator(menu_);
+	add("Stop Workspace", 8); // every bot at work in it
 	add("Close Workspace", 5);
 	Rmenu_open(menu_, app_.window(), x, y);
 }
@@ -838,6 +862,18 @@ bool WorkspacesPanel::set_board_state(const std::string& id, const std::string& 
 	e->pinned = pinned;
 	save_soon();
 	return true;
+}
+
+void WorkspacesPanel::stop(const std::string& id) {
+	const wslist::Entry* e = list_.find(id);
+	if (!e) return;
+	const std::string shown = e->name;
+	if (held_elsewhere(id)) return app_.status("{} is open in another Odin window: stop it there.", shown);
+	const size_t n = app_.sessions().stop_sessions_of(id);
+	std::fprintf(stderr, "[test] workspaces: stopped %zu in %s\n", n, id.c_str());
+	update_activity();
+	if (n == 0) app_.status("{}: nothing is running.", shown);
+	else app_.status("{}: {} stopped. The conversations are kept, your next message resumes them.", shown, n == 1 ? std::string("1 session") : std::format("{} sessions", n));
 }
 
 void WorkspacesPanel::close(const std::string& id, bool ask) {
@@ -1016,6 +1052,8 @@ void WorkspacesPanel::test(const std::string& what) {
 	} else if (what.starts_with("remove-folder:")) { // the shown workspace's folder n taken out (its menu's "Remove <folder>")
 		const size_t n = static_cast<size_t>(std::atoi(what.substr(14).c_str()));
 		if (applied_) app_.workspace().remove_folder(n);
+	} else if (what.starts_with("stop:")) {
+		if (const std::string id = nth(what.substr(5)); !id.empty()) stop(id);
 	} else if (what.starts_with("close:")) {
 		testing_ = true; // no dialog: the test's answer is yes
 		if (const std::string id = nth(what.substr(6)); !id.empty()) close(id);

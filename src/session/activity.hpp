@@ -104,6 +104,8 @@ public:
 	const std::vector<CloudSession>& cloud() const { return cloud_; }
 	// bumped when the side tasks change (the list is rebuilt), not for elapsed times
 	uint32_t tasks_revision() const { return tasks_revision_; }
+	// the tasks the editor runs itself ("dlg-…", "flw-…": src/flow) go from `from` to this one
+	void take_hosted(Activity& from);
 	size_t running() const;
 	size_t running_agents() const;
 	// the main agent works or waits, or side work runs: the view animates

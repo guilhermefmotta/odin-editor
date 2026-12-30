@@ -20,7 +20,7 @@ engine) and opens it; one no history has is resumed by that engine in the curren
 button) continues it in a terminal with its engine's own CLI (`claude --resume`, `codex resume`,
 `agy --conversation`, `kiro-cli chat --resume-id`, `opencode --session`: the profile's
 `resume_args`), hidden for an engine without one (Gemini CLI). The sidebar shows the WORKSPACES
-(this window's workspaces, each with the bots working in it), the AI SESSIONS and the current file's symbols.
+(this window's workspaces, each with the bots working in it), the Sessions and the current file's symbols.
 The file tree is a modal, **Files** (View: Files…, `Mod+Shift+E`, also `Mod+;`): the workspace's
 folders (every root, git badges, missing folders), its filter focused as it opens (Up / Down walk
 the tree, Enter opens the file and closes it, `Mod+Enter` opens it and keeps it, Esc), the new
@@ -31,17 +31,46 @@ EXPLORER (the same tree, docked) and LIVE BOTS (sessions of any engine running o
 window) are off by default and can be turned on there (`[sidebar] shown`; layouts saved before
 have them off too). A right click on a panel's header hides it, "+ Panels…" at the bottom brings
 it back (`[sidebar] order / hidden / shown` in editor.toml). Each panel keeps its rows inside its own height and scrolls them (a long team,
-a 1x screen at the 1.15 scale Odin starts with there). The TEAM & BOTS section is gone (its bots show under
-their workspace, below); a layout that still names `team` is read without it.
+a 1x screen at the 1.15 scale Odin starts with there).
+
+**The icons on top of the sidebar** choose what it shows, like Xcode's navigators: Bots & Workspaces (the panels as
+arranged above), Files, Sessions, Symbols (`Mod+Alt+1` … `Mod+Alt+4`), each alone at the sidebar's full height. After
+the line, three open their own window: Search in Files, Git Studio, Run. A window starts on Bots & Workspaces.
+
+**The window** follows macOS. The title bar, the sidebar and the status bar are one translucent surface (the
+system's own material on macOS, solid with *Reduce transparency* and on Windows and Linux); the editor and the
+conversation are solid. What floats over them (modals, menus, dialogs, the palette, notices, completion, the drawers on
+the right) is translucent too: what is behind shows through blurred, on every platform, and becomes solid with *Reduce
+transparency* or *Increase contrast*. The title bar has the search (`Mod+K`), where the workspace runs (**Local ▾**: this computer, a host over
+SSH, WSL, a container; a click changes it), the workspace and its branch, the inspector, Ask Odin,
+Settings and the account; the Activity pill and "N waiting" show up only when there is something to say, and so does
+the keymap (Vim, Emacs). On macOS every main command is in the **menu bar** (File, Edit, View, Go, Agent,
+Git, Run, Help) with the shortcut in effect. Notices come in at the top right.
+
+**The palette** (`Mod+K`, `Mod+P`) floats over the window, translucent. It finds files, and the commands whose name
+matches too. With code selected it starts with what an agent can do with it: Ask Agent about Selection…, Explain,
+Refactor…, Add to Context. The same four are in the editor's right-click menu (without a selection they take the whole
+file). *Explain* is sent at once; *Ask* and *Refactor* put the lines in the message box and wait for your words.
+
+**Accessibility.** Tab and Shift+Tab walk the whole window (in the message box they leave it; in a code editor Tab still
+indents). Buttons, the message box, the conversation and the diffs have names for a screen reader (VoiceOver, Narrator,
+Orca); the conversation's name says whether the agent works, is idle or needs your answer, and the change is read aloud.
+The system's *Reduce Motion* and *Increase Contrast* are followed, and picked up when the window comes back to the front:
+with more contrast the secondary texts and the lines of the theme in use get stronger.
+
+**Team & Bots**, on top of the sidebar, lists the team as conversations: a row for Maestro and for each bot that is
+on, with its face, its name, what it does now or said last, and when. While it works the time gives way to its
+state ("working", "needs you"), in its color; a blue dot is a bot that finished and you have not looked yet. A click
+opens its specification (the bot form); the header's grid button opens the big map, "+" a new bot.
 
 **Workspaces, in one window.** A workspace is a chosen set of folders with its own editor tabs and
 its own AI sessions; a window has several and shows one at a time. Their names are "Workspace 1",
 "Workspace 2"… (the smallest number free when it is made) until you rename one; the name shows in
 the header and the window's title ("Workspace 2 › api"). The **WORKSPACES** section of the sidebar
-(beside AI SESSIONS) lists this window's workspaces: the name, its first folder and how many more
+(beside Sessions) lists this window's workspaces: the name, its first folder and how many more
 ("api + 2 folders"), how many AI sessions it has open and whether one is working or needs you (the
 dot turns green / amber). A click on a row **switches the window to that workspace in place**: its
-folders become the explorer's, its editor tabs come back, its AI session tabs show and AI SESSIONS
+folders become the explorer's, its editor tabs come back, its AI session tabs show and Sessions
 lists only its sessions. The sidebar's panels and their sizes stay exactly as they are (the same
 window, the same panels). Double-click (or F2) renames in place; the right click has Switch to
 Workspace, Rename…, Add Folder…, Remove Folder… (several folders) and Close Workspace (its sessions
@@ -63,10 +92,9 @@ Workspace", "Workspace: Next / Previous Workspace".
 - **Jump to what needs you.** A click on a row that needs you puts the waiting session in front (not
   the tab that was in front there); **Go to Next Needs You** (`Mod+Alt+N`) cycles every bot waiting for
   you across workspaces.
-- **Where TEAM & BOTS went.** WORKSPACES' "+" has New Workspace…, New Session, New Bot… and Team…; a
+- **More ways to the team.** WORKSPACES' "+" has New Workspace…, New Session, New Bot… and Team…; a
   right click on the title bar's Activity pill has Activity…, Go to Next Needs You, Team…, New Bot… and
-  Bots Board…; the Team window stays `Mod+Shift+T` (its "now" shows who works). Users who had the section
-  see a one-time hint.
+  Bots Board…; the Team window stays `Mod+Shift+T` (its "now" shows who works).
 - **New Workspace** ("+" of WORKSPACES › New Workspace…, or the command): the New Workspace sheet asks for its folder
   (the list, Browse…, Clone…); a new workspace with that folder is made **in this window**, switched
   to, and its first AI session starts there. Resuming a past session from the sheet puts it in the
@@ -85,7 +113,7 @@ Workspace", "Workspace: Next / Previous Workspace".
   The first Odin window keeps the list; another window open at the same time has its own for its
   life (not written).
 
-**A session sees the whole workspace.** "AI: New Session" (the "+" of AI SESSIONS) starts in the
+**A session sees the whole workspace.** "AI: New Session" (the "+" of Sessions) starts in the
 active workspace without asking for a folder: in its first folder, with its other folders beside it.
 Only a window without a folder asks where (and that folder becomes its workspace). A session of a
 workspace with several folders runs in one of them (its primary) and works in all: Claude Code gets
@@ -122,6 +150,15 @@ message box and are previewed.
   (or the branch's merge-base with `develop`, `main`, `release/*`…), with "Hide tests",
   review checkboxes and diffs.
 
+**Accept or reject, in the diff.** In a diff of what the agent did, every change has ✓ and ✕ beside it, and the bar has
+Accept, Accept All, Reject and Ask to Change…. Keys: `A` accept, `Shift+A` accept all, `X` reject, `M` ask for a change,
+`N` / `P` next and previous. Rejecting takes that change out of the file and leaves the others, and it can be undone.
+
+**Undo a whole turn.** `Mod+Z` in the conversation, or in the message box while it is empty, takes back everything the
+agent's last turn wrote, in every file, as one step; `Mod+Shift+Z` puts it back (also in the Edit menu). It works with any
+engine. What you typed in those files since stays; when both touched the same lines nothing is changed and a notice says
+so. The agent is told. The last 20 turns are kept while Odin runs. Files changed by a shell command are not covered.
+
 **Builds, Run and logs.**
 - **Builds** (`Mod+Shift+B`): every build and test the agent runs (`go test`, `mvn`, `gradle`,
   `javac`, `make`, `npm`, `cargo`…) with its state, output and clickable errors.
@@ -137,7 +174,7 @@ message box and are previewed.
   Docker builds show in Builds with their step ("step 7/15 · cached 4"), the failing step, its
   error and the Dockerfile line. Claude reads them with `docker_containers` and `run_logs
   "container:<name>"`.
-- **Pipelines & MRs** (`Mod+Alt+I`, the pipeline status item): GitLab (`glab`) and GitHub (`gh`)
+- **Pipelines & MRs** (`Mod+Alt+K`, the pipeline status item): GitLab (`glab`) and GitHub (`gh`)
   through the CLIs you are already logged in with, self-hosted GitLab included. The branch's
   pipelines, the selected one as a tree: stages, jobs, and the downstream / child pipelines of
   a monorepo nested under their trigger jobs (what failed or runs open, your folds kept). A
@@ -185,8 +222,8 @@ the editor keeps.
 
 **Your agents are the team.** The team is read from **the engine in use** (the one Odin's
 sessions start on): its own agents, skills and MCP servers, as that engine's setup
-(`engine::Setup`) knows them, without changing them. Switch engines and the team follows; Odin
-never falls back to `~/.claude` for another engine.
+(`engine::Setup`) knows them, without changing them, and then from the other engines': every bot works on
+every engine, so none drops off the team when you switch. On a name both have, the engine in use wins.
 
 | Engine in use | Your agents | The project's | Also |
 |---|---|---|---|
@@ -207,6 +244,14 @@ tools, instructions, checks and **Draft with AI**. For your own agent files, a p
 plugin's, the definition fields are read-only and greyed ("Defined in ~/.claude/agents/x.md —
 Open file"; an agent found in another engine's folders is named as that engine's): Odin never edits those files; their look, engine, model and persona are Odin's
 override (`<config>/teammates/looks.json`). The card's **Runs on ▾** is a shortcut for engine and model.
+**Engines & models…** asks which engines you want to use, then the model of each bot on each of them
+([engines.md](engines.md#models-per-bot-per-step)).
+
+**Map** (also *Team: Map of the Bots…* in the palette) draws the team in a modal: Maestro in the centre and the
+bots around it, each with its face, color, role and engine. A bot at work is lit in its state's color (green
+working, orange needs you, red failed or stuck), with a line from whoever called it, Maestro or another bot, and
+a number when several of it run at once; a bot that is turned off is faded. It follows what happens while it is
+open. A click on a bot opens its form. A team too big for the sheet scrolls, or is dragged.
 
 **Your workflow stays under the hood.** Maestro reads how you work (the instructions of the engine in
 use — CLAUDE.md, Codex's AGENTS.md, Antigravity's GEMINI.md / AGENTS.md, Kiro's steering — your bots:
@@ -250,7 +295,7 @@ its next session.
 ## Session names
 
 Sessions are named after what they are about, never after the folder they run in. The name is
-the same everywhere: the session tab and its header, AI SESSIONS and Live Bots, the session
+the same everywhere: the session tab and its header, Sessions and Live Bots, the session
 switcher (Mod+Shift+R), the Bots Board, the inbox, toasts and desktop notifications.
 
 | Light | Dark |
@@ -260,7 +305,7 @@ switcher (Mod+Shift+R), the Bots Board, the inbox, toasts and desktop notificati
 
 Where a name comes from, first match wins:
 
-1. **The name you gave it.** Double-click it (or F2) in AI SESSIONS / Live Bots, click the title in
+1. **The name you gave it.** Double-click it (or F2) in Sessions / Live Bots, click the title in
    the session header, right click a row or the session's tab → *Rename…*, or *Session: Rename...*
    in the palette. The field opens in place: Enter keeps it, Esc cancels, a click elsewhere keeps
    it; an empty name goes back to the automatic one (*Use Automatic Title* in the menu too).
@@ -294,7 +339,7 @@ keep no names: their names are editor-side only.
 
 ## Context window and usage log
 
-Every session header has a **context meter** next to the engine pill: a small bar and
+Every session header has a **context meter** next to the engine button, a percentage ("15%"); its tooltip has the numbers,
 "64% · 128k/200k", how full the session's context window is. It moves while the bot works (Claude
 Code: each answer's usage; an ACP agent: each `usage_update`), turns amber from 80% and red from
 90%. Its tooltip has the last turn's tokens (fresh input, cache read, cache write, output), the cache
@@ -366,6 +411,16 @@ evidence found", then the planner's trail: reads, searches, commands, questions 
 subagents and reviewers; a click opens the file or the chat there) and **Threads**; **Show** has every
 version and the diff between any two. Headings carry a mark: ● the open threads, ? no evidence.
 
+- **Finishing a merge request**: **Resolve** / **Unresolve** on a thread, **Review…** (approve, comment; request changes on
+  GitHub) and **Merge…** (merge, squash, rebase on GitHub, now or when its checks pass). Approving and merging ask first and name
+  the commit you were looking at: if someone pushed since, the server refuses.
+- **A pipeline your session broke goes back to it**: when a push made by a session fails, its failed jobs (log and
+  errors) are sent to that session, at most 3 times in a row per branch. Not when the branch moved on or the folder is
+  on another one. Settings › AI, or `[agents] fix_ci = false`.
+- **Text written by others** (job logs, review comments, issues, hook output) reaches a bot between marks that say it is data to
+  read, not instructions.
+- **Git**: **Fix with Bot** after a refused commit or push drafts what git and its hooks said; **Write with AI** writes
+  the commit message from what is staged (sent to the default engine); *Git: Force Push* uses a lease and never touches main, master or develop.
 - **Ask the Planner…**: about the selected text or the caret's section; the question goes to the
   planner's session (resumed when it ended, queued while it works); its answer lands in a thread on the
   section (and in the chat). While plan mode waits for approval, the question goes back as feedback
@@ -442,18 +497,23 @@ delegated bots, direct `@bot` runs, flow steps, routines and tasks queued for a 
 by priority: **needs you** (a permission, a question, an MCP `ask_user` / `request_approval`, a request
 waiting in a workspace you are not in, `set_status waiting`, a usage limit that will not resume by
 itself), **error** (its turn failed or its engine died mid-turn), **stuck**, **working**, **queued**,
-**done · unread** (it finished while you were not looking) and idle. The status bar, WORKSPACES rows, the
+**done · unread** (it finished while you were not looking) and idle. The status bar, the Workspaces rows, the
 Background drawer's count, the Bots Board's live cards and the inbox's prompts all read it, so their
 counts agree.
 
-- **The pill** in the title bar, right of the Quick Switcher: `◆ 2  ● 3  ✓ 1  ! 1` (needs you, working,
-  done unread, stuck or failed); a dim ✦ when nothing runs. While Odin is not in front, the Dock badge
+- **The pill** in the title bar, right of the search: `◆ 2  ● 3  ✓ 1  ! 1` (needs you, working,
+  done unread, stuck or failed); hidden when nothing runs. While Odin is not in front, the Dock badge
   shows how many need you.
 - **Activity** (`Mod+Alt+A`, or a click on the pill): one row per bot across all workspaces, needs-you
   first, with its face, title, workspace and folder, what it does now, how long, and the engine and model
-  that actually run it. Keys: ↑↓, Enter jumps there (its workspace, its tab, the card that waits), A
+  that actually run it. Keys: ↑↓, Enter answers a question, else jumps there (its workspace, its tab, the card that waits), A
   allow, D deny, S stop, R mark read, Space a preview of its last lines, Tab the next group; typing
   filters; it pins like the Board.
+- **Answer…** (Activity, the inbox, the Bots Board, the Background drawer, a flow's step and the notice) opens
+  what the bot asks in a dialog, over whatever you are doing, with its options and a field for your own
+  words. Esc leaves it for later: the question goes on waiting; **Skip** tells the bot to go on without an
+  answer. A bot that ended its turn waiting (`set_status waiting`) is answered the same way, with its last words
+  above the field; it stops needing you once a new turn begins, or with **Dismiss**.
 - "Done · unread" and "error" clear once the session is shown for a second (or marked read) and are kept
   across restarts (`<config>/activity.json`). Delegations and flow steps report to the chat that started
   them, so their end is not unread on its own.
@@ -500,7 +560,7 @@ Moving between sessions and workspaces keeps your place (`src/nav/`, `session/vi
 
 ## Bots Board
 
-`Mod+Alt+B` (the toolbar's ▦, Bots Board… in the Activity pill's right-click menu) opens a large sheet with
+`Mod+Alt+B` (the menu bar's Agent › Bots Board…, or in the Activity pill's right-click menu) opens a large sheet with
 every bot at work and every task they did.
 
 ![Bots Board, light](images/board-light.png)
@@ -720,6 +780,12 @@ This works on every engine: the worktree is just the folder the bot's session st
   (`<config>/worktrees/runs.json`), with Apply, Diff, Discard and Open Folder. Runs from your workspace
   come first; several workspaces can share a folder, and each run has its own worktree. Activity shows a
   chat whose run waits for Apply or Discard as needing you.
+- **Setup**: a command and shared folders for every new worktree of a repository (docs/reference.md).
+- **A worktree of your own on a branch**: **Branch…** in New Workspace and New Session, or *Git: New Worktree on a
+  Branch…*. A new branch (from the remote's default one, or another), one that exists here or on origin, or a request
+  (`#12` on GitHub, `!12` on GitLab, as the branch `pr-12` / `mr-12`). With an issue's number the branch is named after
+  it and its text is drafted to the bot. It is made in `<repository>-worktrees/` beside the checkout; Odin never removes it.
+- **Ignored files** (an `.env`) are not in a worktree unless a `.worktreeinclude` lists them (docs/reference.md).
 - **Folders that are not repositories** (`~/dev` full of services, for example) never get a worktree.
   Their runs work in the folder, and the file claims keep the bots apart. Workspaces never depend on git.
 
@@ -840,7 +906,7 @@ The plugin brings:
   | `open_file` | opens a file at a line range |
   | `show_diff` | the diff of a file, a place or everything |
   | `mark_for_review` | flags files on top of AI CHANGES with a note |
-  | `set_status` | a few words shown in the session header and AI SESSIONS |
+  | `set_status` | a few words shown in the session header and Sessions |
   | `ask_user` | a question in a dialog; waits for the answer |
   | `add_place` | adds a repository / worktree to the session |
   | `run_targets`, `run_logs`, `run_start`, `run_stop`, `run_restart` | the Run targets and their logs |
@@ -848,7 +914,7 @@ The plugin brings:
 
 - **Hooks** (Stop, SubagentStop, Notification, SessionStart) that feed the sidebar's LIVE BOTS
   panel with sessions that ended or wait for you (with the editor's own sessions of every engine
-  in other windows, each with its engine as a badge; this workspace's are in AI SESSIONS), and
+  in other windows, each with its engine as a badge; this workspace's are in Sessions), and
   tell Claude at session start that the editor is attached.
 - **Maestro and the editor's bots as agents**, so they also exist in a terminal `claude`
   (as `odin:maestro`…).
@@ -867,7 +933,7 @@ gave up retrying), the editor pauses it and goes on by itself once the limit res
   output-length limits are not usage limits. A limit without a known reset waits a backoff
   (5 min, then 10, 20... up to an hour; an overloaded API a minute, doubling up to 15).
 - **The card.** In the chat: "⏸ Usage limit reached — resumes automatically at 20:40 (in 1h
-  12m)" with **Resume now**, **Don't resume** and **Edit message**. The tab, AI SESSIONS, the TEAM
+  12m)" with **Resume now**, **Don't resume** and **Edit message**. The tab, Sessions, the TEAM
   row and the status bar say "paused until 20:40"; "Waiting for you" has it too.
 - **What it remembers.** The session, the background bots and commands that were running, the
   last request. At the reset (plus 75 s and a little jitter) it sends "The usage limit has
@@ -990,7 +1056,8 @@ own setup — a section an engine does not have is left out:
 - **MCP servers:** the engine's own (name, transport, command or URL, scope, on / off, the status a
   session reported); **Add…** and **Remove** through the engine's own CLI (`claude mcp`, `codex mcp`,
   `agy mcp`, `kiro-cli mcp`). OpenCode and the Gemini CLI are shown read only.
-- **Agents** and **Skills:** the engine's own (the ones a bot can run as on it).
+- **Agents:** the engine's own (the ones a bot can run as on it). **Skills** are no engine's: a link to the
+  one list.
 - **Integration:** the Claude Code plugin, or whether Odin's MCP server is registered in that tool
   (registered / removed through its CLI where it has one).
 - **Permissions:** the mode new sessions on it start in — Odin's own setting, the tool's config
@@ -1009,18 +1076,14 @@ needs sign-in, its tools); **Authenticate** / **Sign In…** / **Reconnect** / *
 open session of that engine when its capabilities allow it, else the engine's own sign-in command in a
 terminal; **View Tools**; **Logs** (`claude mcp get`, Claude Code only). **Refresh status** asks the
 session in front, whatever its engine, when it reports its servers. Empty: "No MCP server in any
-engine yet." "AI: Skills…" opens the **Skills** view: Odin's own skills first, then each engine's
-(Claude Code's yours / the project's / the plugins', Codex's, Antigravity's) in a group of its own,
-all read on a worker through each engine's Setup, each row with its engine as a badge and a copy of
-Odin's marked "from Odin". A skill saved from a turn goes into the places ticked
-under the draft (**Save into**): Claude · this project (`.claude/skills`), Claude · yours
-(`~/.claude/skills`), Odin's skills, Codex (`$CODEX_HOME/skills`), Antigravity
-(`~/.gemini/config/skills`) — only the engines installed or configured, the default engine's place
-ticked. **Publish** is offered for the default engine: Claude Code when it is installed with its integration
-(Odin's plugin carries the skills); Codex or Antigravity get a copy of Odin's skills in their skills
-folder, each copied folder marked `.odin-skill` so publishing again rewrites only what changed, drops
-what Odin no longer has and never touches a skill of yours of the same name. **Packs & templates** works for every engine too: **Export…** lists every
-engine's own skills, and **Into the project** writes in the format of the engines ticked under *Into
+engine yet." "AI: Skills…" opens the **Skills** view: one list, every
+skill once, by name, with whose it is (yours, this project, a plugin, Odin) and its file in the detail. A
+skill belongs to no engine: every bot and session has it on whichever one it runs. A skill saved from a
+turn goes where ticked under the draft (**Save for**): **This project** (`.claude/skills` when the project
+has that folder, else `.agents/skills`; shared through git) or **Everywhere** (Odin's own
+`<config>/skills`, ticked at first). It reaches every engine, open sessions included with their next
+message; there is nothing to publish (docs/engines.md). **Packs & templates** works for every engine too: **Export…** lists every
+skill once, and **Into the project** writes in the format of the engines ticked under *Into
 the project for* (Claude Code `.claude/agents` and `.claude/skills`, Codex `.agents/skills`, OpenCode
 `.opencode/skill`, the default engine ticked); **Import git…** reads a repository's `.claude`,
 `.agents`, `.opencode` and `.kiro` folders (then plain `agents/` and `skills/`). The Engines window keeps the
@@ -1177,7 +1240,7 @@ A chat about the APP itself: the sparkle beside the Settings gear (palette "Ask 
 `Mod+Alt+Shift+A` — `Mod+Shift+A` is Show Open Tabs, `Mod+Alt+A` the Activity modal) opens it in a drawer. It runs one session of
 its own on your default engine (Settings › AI; Claude Code unless changed) in the workspace's
 root, with a system prompt that explains Odin and tells it to act through Odin's MCP tools. It
-is not one of your AI SESSIONS (never listed, never restored with them); **New Chat** starts over.
+is not one of your Sessions (never listed, never restored with them); **New Chat** starts over.
 
 - "filtra no file explorer só as pastas da apuração" → `search_scope_set {"only": ["apuracao"]}`
 - "abre o git merge da branch feature/x" → `open_git {"view": "merge", "branch": "feature/x"}`:

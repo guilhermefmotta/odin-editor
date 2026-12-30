@@ -103,8 +103,7 @@
 				<Label Class="muted" FontSize="12" Wrap="true">Vim and Emacs keep the editor's own shortcuts (Mod+P, Mod+Shift+P…): Keyboard Shortcuts changes those; the Vim and Emacs keys stay as they are.</Label>
 			</VBox>
 			</ScrollBox>
-			<!-- 3 Keyboard Shortcuts (src/app/shortcuts_page.cpp) -->
-			<ScrollBox>
+			<!-- 3 Keyboard Shortcuts (src/app/shortcuts_page.cpp): its list scrolls itself and takes the height left, no ScrollBox around it -->
 			<VBox Slot.Padding="0,0,10,0" Spacing="8">
 				<HBox Spacing="8">
 					<TextInput Name="set.kb.search" Placeholder="Search by name, id or keys" Slot.Fill="1"/>
@@ -136,7 +135,6 @@
 					<Button Name="set.kb.resetall" Style="Flat">Reset All…</Button>
 				</HBox>
 			</VBox>
-			</ScrollBox>
 			<!-- 4 Files & search -->
 			<ScrollBox>
 			<VBox Slot.Padding="0,0,10,0" Spacing="10">
@@ -178,12 +176,12 @@
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="150">Default engine</Label>
 					<ComboBox Name="set.ai.default" Width="220"/>
-					<Checkbox Style="Switch" Name="set.ai.bypass" Slot.VAlign="Center" Tooltip="Start sessions on every engine in bypass mode and auto-approve tool requests (questions and destructive commands like git reset --hard or push --force still ask)">Bypass permissions</Checkbox>
+					<Checkbox Style="Switch" Name="set.ai.bypass" Slot.VAlign="Center" Tooltip="Start sessions on every engine in bypass mode and never ask for a tool, background bots and routines included (only questions still ask; a Deny rule still denies). Until you set it here, it follows your Claude Code default mode.">Bypass permissions</Checkbox>
 					<Spacer Slot.Fill="1"/>
-					<Button Name="set.ai.setup" Style="Flat" Tooltip="Each engine's MCP servers, agents, skills, what Odin installs into it, the permission mode its sessions start in">Engines…</Button>
+					<Button Name="set.ai.setup" Style="Flat" Tooltip="Each engine's MCP servers, agents, what Odin installs into it, the permission mode its sessions start in">Engines…</Button>
 					<Button Name="set.ai.refresh" Style="Flat" Tooltip="Look again: installed, where, its version, logged in">Check Again</Button>
 				</HBox>
-				<Label Class="muted" FontSize="12" Wrap="true">New sessions start on it. AI: New Session… (the + of AI SESSIONS) picks another one for a session; a session keeps its engine, its header's engine menu continues it in another one.</Label>
+				<Label Class="muted" FontSize="12" Wrap="true">New sessions start on it. AI: New Session… (the + of AI SESSIONS) picks another one for a session; an open session moves to another engine, with its conversation, bots and skills, from its header's engine menu.</Label>
 				<HBox Spacing="8">
 					<Checkbox Style="Switch" Name="set.ai.scope" Slot.VAlign="Center" Tooltip="With a search scope set in the Explorer, Odin denies an agent's Read, Grep, Glob, Edit or Write in a folder out of scope (on every engine, bypass mode too). Tools an engine runs without asking are limited only by where the session runs and its instructions.">Keep agents inside the search scope</Checkbox>
 					<Spacer Slot.Fill="1"/>
@@ -200,6 +198,10 @@
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">When bots' changes conflict</Label>
 					<ComboBox Name="set.ai.conflicts" Width="320" Tooltip="Two bots changed the same file at the same time: Odin merges both changes itself (a bot merges the lines both changed) and you review the result, or Compare Writers waits for you"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">When a bot's pipeline fails</Label>
+					<ComboBox Name="set.ai.fixci" Width="320" Tooltip="The pipeline a session's push started failed: its failed jobs and the end of their logs go to that session, which fixes what its changes broke (at most 3 rounds a branch until it passes)"/>
 				</HBox>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Run parallel bots in a worktree</Label>

@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
 	// --daemon-stop / --daemon-install / --daemon-uninstall control it
 	// `odin-editor --remote-server`: the server of remote development, next to the files of a
 	// remote machine (docs/remote.md); frames on stdin / stdout, no window, no Raven
-	std::string open_inbox;
+	std::string open_inbox, plugin_dev;
 	std::vector<char*> rest = { argv[0] };
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--mcp") == 0) return ed::mcp::run_stdio();
@@ -54,7 +54,8 @@ int main(int argc, char** argv) {
 				"  --daemon-stop         stops it\n"
 				"  --daemon-install      starts it with your session (LaunchAgent, logon task, systemd unit)\n"
 				"  --daemon-uninstall    no longer at login\n"
-				"  --open-inbox <id>     the editor on an inbox item (odin://inbox/<id> too)\n\n"
+				"  --open-inbox <id>     the editor on an inbox item (odin://inbox/<id> too)\n"
+				"  --plugin-dev <folder> a plugin loaded from its source, again on every change (docs/plugins.md)\n\n"
 				"Settings: editor.toml in ~/.config/odin ($XDG_CONFIG_HOME/odin; %%APPDATA%%\\odin on Windows)\n",
 				ed::remote::version());
 			return 0;
@@ -78,6 +79,11 @@ int main(int argc, char** argv) {
 		if (std::strcmp(argv[i], "--daemon-stop") == 0) return ed::daemon::stop();
 		if (std::strcmp(argv[i], "--daemon-install") == 0) return ed::daemon::install();
 		if (std::strcmp(argv[i], "--daemon-uninstall") == 0) return ed::daemon::uninstall();
+		// a plugin from its source folder, loaded again on every change, its log in the Plugin Log (src/plugins/host_client)
+		if (std::strcmp(argv[i], "--plugin-dev") == 0 && i + 1 < argc) {
+			plugin_dev += (plugin_dev.empty() ? "" : "\n") + std::string(argv[++i]); // several: one per line
+			continue;
+		}
 		// a notification of the service was clicked: the editor on that inbox item
 		if (std::strcmp(argv[i], "--open-inbox") == 0 && i + 1 < argc) {
 			open_inbox = argv[++i];
@@ -102,6 +108,7 @@ int main(int argc, char** argv) {
 		// no editor runs: this one opens on it (inbox/inbox.cpp reads it once started)
 		ed::brand::set_env("OPEN_INBOX", open_inbox);
 	}
+	if (!plugin_dev.empty()) ed::brand::set_env("PLUGIN_DEV", plugin_dev);
 	rest.push_back(nullptr);
 	// crash reports (<config>/logs/crashes), <config>/logs/odin.log, Sentry with consent
 	ed::crash_upload::start_process("editor", "odin");

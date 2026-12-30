@@ -19,11 +19,13 @@
 //                     refs/odin/worktrees/<name>, then `git worktree remove` WITHOUT --force.
 //    Nothing is reset or forced; a worktree git will not remove cleanly is kept (state "kept") and said so.
 //    A run that changed nothing has its worktree retired at once.
+//  - A chat's engines each in a worktree, and a flow's branches, are runs of the same registry: flow/flow_lanes.
 #include "flow/flow_center.hpp"
 
 #include "activity/activity_hub.hpp"
 #include "app/editor_app.hpp"
 #include "core/config.hpp"
+#include "core/file_lock.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/process.hpp"
@@ -47,6 +49,7 @@
 #include <format>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace ed {
@@ -62,6 +65,10 @@ fs::path runs_file() { return run_worktrees_dir() / "runs.json"; }
 int64_t epoch_ms() {
 	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+// a run of a window of Odin that is still open (this one's own, before it has any, are an earlier run's)
+bool other_window(int64_t pid) { return pid != static_cast<int64_t>(FileLock::this_pid()) && process_alive(static_cast<long long>(pid)); }
+bool as_written(int64_t) { return true; }
 
 std::string trimmed(std::string s) {
 	while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
@@ -117,19 +124,40 @@ void FlowCenter::load_worktrees() {
 	if (wt_loaded_) return;
 	wt_loaded_ = true;
 	std::string text;
-	if (files::read(runs_file(), text))
-		if (auto reg = flow::wtruns::parse(text)) wt_reg_ = std::move(*reg);
+	if (files::read(runs_file(), text)) {
+		if (auto reg = flow::wtruns::parse(text, other_window)) wt_reg_ = std::move(*reg);
+		if (auto reg = flow::wtruns::parse(text, as_written)) wt_saved_ = std::move(*reg);
+	}
 	// a worktree removed by hand meanwhile: nothing to act on any more
 	std::error_code ec;
 	for (Run& r : wt_reg_.runs)
 		if ((r.state == State::Ready || r.state == State::Kept) && !fs::exists(r.top, ec)) r.state = State::Discarded;
 	flow::wtruns::prune(wt_reg_, epoch_ms());
+	// what Undo needs goes with its run
+	for (const auto& e : fs::directory_iterator(run_worktrees_dir(), ec)) {
+		const std::string file = e.path().filename().string();
+		if (std::error_code no; file.ends_with(".undo") && !wt_reg_.find(std::string_view(file).substr(0, file.size() - 5))) fs::remove_all(e.path(), no);
+	}
+	// an engine of a chat, or a flow's branch, at work when Odin stopped: what it left is read
+	std::vector<std::string> left;
+	for (const Run& r : wt_reg_.runs)
+		if (r.state == State::Kept && !r.kind.empty() && r.files.empty()) left.push_back(r.name);
+	for (const std::string& name : left) settle_run(name);
 }
 
 void FlowCenter::save_worktrees() {
 	std::error_code ec;
 	fs::create_directories(run_worktrees_dir(), ec);
+	// another window's runs stay as it wrote them
+	FileLock lock;
+	const bool locked = lock.acquire_wait(run_worktrees_dir() / "runs.lock", 1000);
+	flow::wtruns::Registry disk;
+	if (std::string text; files::read(runs_file(), text))
+		if (auto reg = flow::wtruns::parse(text, as_written)) disk = std::move(*reg);
+	wt_reg_ = flow::wtruns::merge(wt_saved_, wt_reg_, disk);
 	files::write(runs_file(), flow::wtruns::to_json(wt_reg_).dump() + "\n");
+	if (locked) lock.release();
+	wt_saved_ = wt_reg_;
 	// the chats whose runs wait for the user (the Activity shows them as needing you)
 	std::map<std::string, int> per;
 	for (const Run& r : wt_reg_.runs)
@@ -174,6 +202,7 @@ void FlowCenter::worktree_made(const std::string& id, const std::string& path) {
 	r.session = d->callee;
 	r.task = d->args.task;
 	r.created = epoch_ms();
+	r.pid = static_cast<int64_t>(FileLock::this_pid());
 	const std::string top = r.top;
 	flow::wtruns::upsert(wt_reg_, std::move(r));
 	save_worktrees();
@@ -190,6 +219,7 @@ void FlowCenter::worktree_card(const std::string& name, const std::string& line)
 	if (!r || r->caller.empty()) return;
 	session::AgentView* chat = app_.sessions().session_view(r->caller);
 	if (!chat) return;
+	if (!r->kind.empty()) return run_card(*r, line);
 	const flow::Delegation* d = r->id.empty() ? nullptr : orch_->delegation(r->id);
 	session::Conversation& conv = chat->session().conversation();
 	const std::string a = r->id.empty() ? std::string() : "report-dlg-" + r->id;
@@ -219,6 +249,7 @@ void FlowCenter::worktree_done(const std::string& id) {
 		return;
 	}
 	r->state = State::Ready;
+	r->pid = 0;
 	// who did the work: what Apply writes is theirs in the review (the ledger), not the editor's
 	if (!d->callee.empty()) r->session = d->callee;
 	if (r->teammate.empty()) r->teammate = d->args.teammate;
@@ -235,14 +266,15 @@ void FlowCenter::retire(const std::string& name, bool applied, const std::string
 	Run* r = wt_reg_.find(name);
 	if (!r) return;
 	const std::string cwd = r->cwd, top = r->top, base = r->base, ref = flow::wtruns::keep_ref(name);
+	const bool undoable = r->kind == "lane"; // applied: its copy stays, Undo takes nothing away for good
 	const int keep_days = app_.config().agents_worktree_keep_days, keep_max = app_.config().agents_worktree_keep_max;
 	wt_busy_.insert(name);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, name, cwd, top, base, ref, applied, patch, keep_days, keep_max] {
+	run_async([this, alive, name, cwd, top, base, ref, applied, patch, keep_days, keep_max, undoable] {
 		std::string kept, error;
 		const bool ok = flow::retire_worktree(cwd, top, run_worktrees_dir(), base, ref, kept, error);
 		// applied: its ref goes once what it keeps is what is in the folder now (more than that: kept)
-		if (ok && applied && !kept.empty() && flow::drop_applied_ref(fs::path(cwd), base, kept, patch)) kept.clear();
+		if (ok && applied && !undoable && !kept.empty() && flow::drop_applied_ref(fs::path(cwd), base, kept, patch)) kept.clear();
 		// the retention of the kept copies of this repository ([agents] worktree_keep_days / _max)
 		std::vector<std::string> pruned;
 		if (ok) {
@@ -260,11 +292,14 @@ void FlowCenter::retire(const std::string& name, bool applied, const std::string
 			if (!r) return;
 			std::fprintf(stderr, "[test] worktree: %s retired=%d kept=%s %s\n", name.c_str(), ok ? 1 : 0, kept.c_str(), error.c_str());
 			const bool nothing = r->state == State::Running; // it changed nothing (retired at its end)
+			const std::string kind = r->kind;
+			r->pid = 0;
 			if (!ok) {
 				r->state = State::Kept;
 				save_worktrees();
 				worktree_card(name, std::string(applied ? "\xE2\x9C\x93 _Applied to your folder._ " : "") + "\xE2\x9A\xA0 _Its worktree was kept: " + error + "_");
 				app_.status("The worktree was kept: {}", error);
+				if (kind == "lane") tell_lanes(name);
 				return;
 			}
 			r->state = applied ? State::Applied : State::Discarded;
@@ -295,6 +330,14 @@ void FlowCenter::retire(const std::string& name, bool applied, const std::string
 					if (ws->folders.size() != before) ws->save(file);
 				}
 			}
+			if (kind == "lane") {
+				tell_lanes(name);
+				return worktree_card(name, {});
+			}
+			if (kind == "flow") { // (the flow says what it applied)
+				if (!nothing && !applied && !kept.empty()) worktree_card(name, {});
+				return;
+			}
 			if (nothing) {
 				worktree_card(name, "_It changed nothing: its worktree was removed._");
 				return;
@@ -315,6 +358,10 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 		app_.status("That run's worktree is not known any more (look under {})", files::generic(run_worktrees_dir()));
 		return false;
 	}
+	if (action == "undo") return undo_run(name, confirmed), true;
+	if (action == "restore") return restore_run(name), true;
+	if (action == "compare") return compare_runs(name), true;
+	if (action == "rest") return discard_rest(name, false, confirmed), true;
 	if (action == "open") {
 		Ropen_url(("file://" + files::generic(fs::path(r->top))).c_str());
 		return true;
@@ -340,17 +387,26 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 	// its changes read again from the worktree (what is there now: after a restart too)
 	const std::string path = r->path.empty() ? r->top : r->path, base = r->base, cwd = r->cwd;
 	const std::string workspace = r->workspace, session = r->session, teammate = r->teammate;
+	if (action == "apply") // one at a time in a folder: the second one is checked against what the first one wrote
+		for (const std::string& other : wt_busy_)
+			if (const Run* o = wt_reg_.find(other); o && o->state != State::Running && files::same_path(fs::path(o->cwd), fs::path(cwd)) && wt_applying_.count(other)) {
+				app_.status("Another run is being applied to that folder: again in a moment.");
+				return false;
+			}
+	if (action == "apply") wt_applying_.insert(name);
+	const bool undoable = r->kind == "lane";
 	wt_busy_.insert(name);
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, name, path, base, cwd, action, workspace, session, teammate] {
+	run_async([this, alive, name, path, base, cwd, action, workspace, session, teammate, undoable] {
 		std::string patch, error;
 		std::vector<std::string> list;
 		flow::diff_worktree(path, base, patch, list, error);
 		const std::string repo = top_of(cwd);
-		post_ui([this, alive, name, patch, list, error, cwd, repo, action, workspace, session, teammate, path, base] {
+		post_ui([this, alive, name, patch, list, error, cwd, repo, action, workspace, session, teammate, path, base, undoable] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			wt_busy_.erase(name);
+			if (!error.empty() || patch.empty()) wt_applying_.erase(name);
 			if (!error.empty()) {
 				app_.status("Its worktree's changes could not be read: {}", error);
 				return;
@@ -371,15 +427,25 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 			// the bot's work: its session and its bot, not the editor's)
 			for (const std::string& f : list) app_.workspace_changes().bot_before(workspace, fs::path(repo) / f, session, teammate);
 			wt_busy_.insert(name);
-			run_async([this, alive, name, patch, list, cwd, repo, workspace, session, teammate, path, base] {
+			run_async([this, alive, name, patch, list, cwd, repo, workspace, session, teammate, path, base, undoable] {
 				std::string err;
 				// all or nothing: checked first; a file the user changed in the same lines makes git refuse
-				const bool ok = flow::apply_patch(fs::path(cwd), patch, err);
-				post_ui([this, alive, name, ok, err, list, repo, patch, workspace, session, teammate, path, base] {
+				// (an engine's run: the files as they are now and right after, for Undo)
+				bool ok = !undoable || flow::save_files(fs::path(repo), list, undo_dir(name) / "before");
+				if (!ok) err = "what Undo needs could not be written to " + files::generic(undo_dir(name));
+				const bool unsaved = !ok;
+				ok = ok && flow::apply_patch(fs::path(cwd), patch, err);
+				if (ok && undoable) flow::save_files(fs::path(repo), list, undo_dir(name) / "after");
+				post_ui([this, alive, name, ok, err, list, repo, patch, workspace, session, teammate, path, base, undoable, unsaved] {
 					const auto a2 = alive.lock();
 					if (!a2 || !*a2) return;
 					wt_busy_.erase(name);
+					if (ok || unsaved) wt_applying_.erase(name);
 					std::fprintf(stderr, "[test] worktree: %s apply %s %s\n", name.c_str(), ok ? "ok" : "refused", err.c_str());
+					if (unsaved) {
+						app_.status("Not applied: {}", err);
+						return;
+					}
 					if (!ok) {
 						// overlapping changes: a 3-way merge per file first (workspace/conflict_resolver); only a true conflict is the user's
 						const std::string why = trimmed(err);
@@ -394,11 +460,23 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 						wa.workspace = workspace;
 						wa.session = session;
 						wa.bot = teammate;
+						if (undoable)
+							wa.wrote = [name](const std::vector<ConflictResolver::Written>& files) {
+								std::error_code ec;
+								fs::remove_all(undo_dir(name), ec);
+								for (const ConflictResolver::Written& w : files)
+									for (const auto& [side, text] : { std::pair{ "before", &w.before }, std::pair{ "after", &w.result } }) {
+										const fs::path to = undo_dir(name) / side / fs::path(w.rel);
+										fs::create_directories(to.parent_path(), ec);
+										files::write(to, *text);
+									}
+							};
 						wt_busy_.insert(name);
 						ConflictResolver::of(app_).worktree_refused(wa, [this, alive, name, why, list, repo, workspace, session, teammate](bool merged, const std::string& note) {
 							const auto a3 = alive.lock();
 							if (!a3 || !*a3) return;
 							wt_busy_.erase(name);
+							wt_applying_.erase(name);
 							if (!merged) {
 								worktree_card(name, "\xE2\x9A\xA0 _Not applied (" + (note.empty() ? why : note) + "): nothing in your folder changed, the worktree is kept._");
 								app_.status("Not applied: {}", note.empty() ? why : note);
@@ -522,6 +600,7 @@ void FlowCenter::fill_worktrees() {
 			row.line1.push_back(chip("Discard", "discard", RichList::Tone::Danger, "Remove the worktree; its changes are kept as a git ref"));
 			row.line1.push_back(chip("Diff", "diff", RichList::Tone::Dim, "Its changes as a patch in a tab"));
 			row.line1.push_back(chip("Apply", "apply", RichList::Tone::Info, "git apply to " + r->cwd + " (all or nothing)"));
+			if (r->kind == "lane") row.line1.push_back(chip("Compare", "compare", RichList::Tone::Dim, "The engines' results side by side"));
 		}
 		row.line2.push_back(seg(std::format("{} \xC2\xB7 {} file{} \xC2\xB7 into {}{}", r->top, r->files.size(), r->files.size() == 1 ? "" : "s", r->cwd,
 										r->state == State::Kept ? " \xC2\xB7 kept" : ""),
@@ -529,6 +608,31 @@ void FlowCenter::fill_worktrees() {
 		row.line2.push_back(chip("Open Folder", "open", RichList::Tone::Dim, "The worktree in the file manager"));
 		rows.push_back(std::move(row));
 		wt_rows_.push_back(r->name);
+	}
+	// what an engine of a chat wrote in the folder: it can be taken out again
+	bool applied_header = false;
+	std::error_code ec;
+	for (auto it = wt_reg_.runs.rbegin(); it != wt_reg_.runs.rend(); ++it) {
+		if (it->state != State::Applied || !fs::is_directory(undo_dir(it->name) / "after", ec)) continue;
+		if (!std::exchange(applied_header, true)) {
+			RichList::Row h;
+			h.header = true;
+			h.line1.push_back(seg("APPLIED", RichList::Tone::Dim));
+			rows.push_back(std::move(h));
+			wt_rows_.emplace_back();
+		}
+		RichList::Row row;
+		row.key = "applied:" + it->name;
+		RichList::Seg who = seg(it->bot);
+		who.bold = true;
+		row.line1.push_back(who);
+		RichList::Seg task = seg(" \xC2\xB7 " + it->task, RichList::Tone::Dim);
+		task.fill = true;
+		row.line1.push_back(task);
+		row.line1.push_back(chip("Undo", "undo", RichList::Tone::Dim, "Take its changes out of the folder again; what you changed since stays"));
+		row.line2.push_back(seg(std::format("{} file{} in {}", it->files.size(), it->files.size() == 1 ? "" : "s", it->cwd), RichList::Tone::Faint));
+		rows.push_back(std::move(row));
+		wt_rows_.push_back(it->name);
 	}
 	// the discarded runs whose changes are kept as a git ref (deleted after the retention, or here)
 	const auto kept = flow::wtruns::kept_runs(wt_reg_);
@@ -549,8 +653,9 @@ void FlowCenter::fill_worktrees() {
 			row.line1.push_back(task);
 			row.line2.push_back(seg(std::format("discarded \xC2\xB7 {} file{} kept as {} in {}", r->files.size(), r->files.size() == 1 ? "" : "s", r->ref, r->cwd),
 				RichList::Tone::Faint));
+			row.line1.push_back(chip("Restore", "restore", RichList::Tone::Dim, "Its worktree again, from the kept copy: to look at it, or apply it after all"));
 			rows.push_back(std::move(row));
-			wt_rows_.emplace_back();
+			wt_rows_.push_back(r->name);
 		}
 		RichList::Row act;
 		act.key = "kept:delete";

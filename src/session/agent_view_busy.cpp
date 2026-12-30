@@ -81,7 +81,8 @@ void AgentView::wire_busy() {
 
 void AgentView::update_send_button(bool busy) {
 	if (send_button_ == R_INVALID_ID) return;
-	set_visible(send_more_, busy);
+	set_visible(send_more_, busy || book_.size() > 1); // (other engines to send to)
+	if (send_more_ != R_INVALID_ID) Rwidget_set_tooltip(send_more_, book_.size() < 2 ? "Other ways to send while it works" : busy ? "Other ways to send while it works, other engines" : "Send to other engines");
 	if (!busy) {
 		if (busy_shown_) {
 			set_text(send_button_, "Send");
@@ -170,7 +171,7 @@ bool AgentView::fork(const std::string& text, const std::vector<ImageAttachment>
 	info.engine = engine::Registry::get().short_name(session_->engine_id());
 	info.cwd = files::generic(session_->cwd());
 	for (const claims::Claim& c : app_.claims().all())
-		if (c.session == key_) info.editing.push_back(c.path);
+		if (session_of(c.session) == key_) info.editing.push_back(c.path);
 	FlowCenter::ForkSend send;
 	send.session = key_;
 	send.task = blank(text) ? std::string("See the attached files.") : text;
@@ -254,6 +255,11 @@ void AgentView::busy_menu(float x, float y) {
 			post_ui([action] { action(); });
 		}, this);
 	};
+	const size_t lanes = book_.size() > 1 ? book_.size() + 1 : 0;
+	if (lanes > 0) fanout_entries([&add](const std::string& text, std::function<void()> action) { add(text, std::move(action)); });
+	const auto st = session_->state();
+	const bool busy = st == AgentSession::State::Working || st == AgentSession::State::Waiting;
+	if (lanes > 0 && busy) Rmenu_add_separator(busy_menu_);
 	const BusySend def = busy_default();
 	auto label = [&](BusySend b, const char* keys) {
 		std::string s(busy_send_label(b));
@@ -262,24 +268,26 @@ void AgentView::busy_menu(float x, float y) {
 		return s;
 	};
 	const bool steer = session_->can_steer();
-	add(label(BusySend::Parallel, nullptr) + " \xE2\x80\x94 a fork of this chat starts now", [this] { send(BusySend::Parallel); });
-	// B3e: the same fork in a git worktree of its own (its changes come back as a diff to apply); a folder
-	// that is no repository has no worktree (the file claims keep the bots apart there)
-	const bool git = FlowCenter::can_isolate(files::generic(session_->cwd()));
-	add(git ? std::string("Run in a Worktree \xE2\x80\x94 a fork in its own git worktree, its changes applied when you say")
-			: std::string("Run in a Worktree (a git folder only)"),
-		[this] { fork_composer_in_worktree(); }, git);
-	add(steer ? label(BusySend::Steer, kSteerKeys) + " \xE2\x80\x94 into the turn at work"
-			  : engine::Registry::get().short_name(session_->engine_id()) + " can't take a message mid-turn (Steer)",
-		[this] { send(BusySend::Steer); }, steer);
-	add(label(BusySend::Queue, kQueueKeys) + " \xE2\x80\x94 its own turn when this one ends", [this] { send(BusySend::Queue); });
-	Rmenu_add_separator(busy_menu_);
-	add("Interrupt & Send\xE2\x80\xA6", [this] { send(BusySend::Interrupt); });
+	if (busy || lanes == 0) {
+		add(label(BusySend::Parallel, nullptr) + " \xE2\x80\x94 a fork of this chat starts now", [this] { send(BusySend::Parallel); });
+		// B3e: the same fork in a git worktree of its own (its changes come back as a diff to apply); a folder
+		// that is no repository has no worktree (the file claims keep the bots apart there)
+		const bool git = FlowCenter::can_isolate(files::generic(session_->cwd()));
+		add(git ? std::string("Run in a Worktree \xE2\x80\x94 a fork in its own git worktree, its changes applied when you say")
+				: std::string("Run in a Worktree (a git folder only)"),
+			[this] { fork_composer_in_worktree(); }, git);
+		add(steer ? label(BusySend::Steer, kSteerKeys) + " \xE2\x80\x94 into the turn at work"
+				  : engine::Registry::get().short_name(session_->engine_id()) + " can't take a message mid-turn (Steer)",
+			[this] { send(BusySend::Steer); }, steer);
+		add(label(BusySend::Queue, kQueueKeys) + " \xE2\x80\x94 its own turn when this one ends", [this] { send(BusySend::Queue); });
+		Rmenu_add_separator(busy_menu_);
+		add("Interrupt & Send\xE2\x80\xA6", [this] { send(BusySend::Interrupt); });
+	}
 	if (x < 0.0f && send_more_ != R_INVALID_ID) {
 		float bx = 0, by = 0, bw = 0, bh = 0;
 		Rwidget_get_rect(send_more_, &bx, &by, &bw, &bh);
 		x = bx + bw - 380.0f;
-		y = by - 6 * 30.0f; // above the composer (it sits at the window's bottom)
+		y = by - static_cast<float>((busy || lanes == 0 ? 6 : 0) + lanes) * 30.0f; // above the composer (it sits at the window's bottom)
 		if (x < 0.0f) x = 0.0f;
 	}
 	if (x < 0.0f) Rwindow_get_mouse_position(app_.window(), &x, &y);

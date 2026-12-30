@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Builds "Odin.app" and a zip of it.
 #   Contents/MacOS/odin-editor          the program
+#   Contents/MacOS/odin-plugin-host     the plugin host (plugins with code, docs/plans/plugins.md G3), from the
+#                                       build dir; required when the build defines it or REQUIRE_PLUGIN_HOST=1
 #   Contents/MacOS/rg                   ripgrep (Search in Files): $RG_BIN, else the pinned release fetched by
 #                                       scripts/fetch_ripgrep.sh (REQUIRE_RG=1: no package without it); its
 #                                       licenses in Contents/Resources/licenses/ripgrep/
 #   Contents/Frameworks/libMoltenVK.dylib   when MoltenVK is found (Raven loads
 #                                       @executable_path/../Frameworks/libMoltenVK.dylib first)
 #   Contents/Resources/remote/<os>-<arch>/odin-server   the remote servers in $REMOTE_DIR (default
-#                                       dist/remote: scripts/package_remote_server.sh) and this build's own
+#                                       dist/remote: scripts/package_remote_server.sh) and this build's own,
+#                                       each with its odin-plugin-host beside it when there is one
 # Without MoltenVK in the bundle, users install it: brew install molten-vk
 # DMG=1 also makes odin-editor-macos.dmg (unsigned: Gatekeeper asks once, right click > Open)
 #
@@ -27,6 +30,19 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 cp "$BIN" "$APP/Contents/MacOS/odin-editor"
 # a build with Sentry's crashpad backend (docs/crash-reporting.md): its handler beside the program
 [ -x "$(dirname "$BIN")/crashpad_handler" ] && cp "$(dirname "$BIN")/crashpad_handler" "$APP/Contents/MacOS/crashpad_handler"
+
+# the plugin host beside the program (target odin-plugin-host): a build that defines it must
+# have built it; REQUIRE_PLUGIN_HOST=1 (releases) fails without one
+PLUGIN_HOST="$(dirname "$BIN")/odin-plugin-host"
+if [ -x "$PLUGIN_HOST" ]; then
+	cp "$PLUGIN_HOST" "$APP/Contents/MacOS/odin-plugin-host"
+	echo "bundled odin-plugin-host"
+elif grep -q "/odin-plugin-host.dir" "$BUILD/CMakeFiles/TargetDirectories.txt" 2>/dev/null || [ "${REQUIRE_PLUGIN_HOST:-0}" = 1 ]; then
+	echo "no odin-plugin-host in $(dirname "$BIN") (cmake --build $BUILD --target odin-plugin-host)" >&2
+	exit 1
+else
+	echo "warning: no odin-plugin-host bundled: plugins with code will not run" >&2
+fi
 
 # ripgrep for this build's architecture
 EDITOR_ARCH="$(lipo -archs "$BIN" 2>/dev/null | tr ' ' '\n' | head -1)"
@@ -60,6 +76,12 @@ if [ -x "$(dirname "$BIN")/odin-server" ]; then
 	[ "$MAC_ARCH" = x86_64 ] || MAC_ARCH=arm64
 	mkdir -p "$APP/Contents/Resources/remote/darwin-$MAC_ARCH"
 	cp "$(dirname "$BIN")/odin-server" "$APP/Contents/Resources/remote/darwin-$MAC_ARCH/odin-server"
+	[ -x "$PLUGIN_HOST" ] && cp "$PLUGIN_HOST" "$APP/Contents/Resources/remote/darwin-$MAC_ARCH/odin-plugin-host"
+fi
+if [ "${REQUIRE_PLUGIN_HOST:-0}" = 1 ] && [ -d "$APP/Contents/Resources/remote" ]; then
+	for server in "$APP"/Contents/Resources/remote/*/odin-server; do
+		[ -x "$(dirname "$server")/odin-plugin-host" ] || { echo "no odin-plugin-host beside $server (scripts/package_remote_server.sh)" >&2; exit 1; }
+	done
 fi
 
 VERSION="$(git -C "$ROOT" describe --tags --always 2>/dev/null || echo 0.1.0)"
@@ -91,9 +113,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# ad-hoc signature so Gatekeeper lets a local build run; the helpers beside the program (rg, crashpad_handler)
+# ad-hoc signature so Gatekeeper lets a local build run; the helpers beside the program (rg, crashpad_handler,
+# odin-plugin-host)
 # signed first, inside out (a Developer ID signature would sign them the same way, with --options runtime)
-for helper in "$APP/Contents/MacOS/rg" "$APP/Contents/MacOS/crashpad_handler"; do
+for helper in "$APP/Contents/MacOS/rg" "$APP/Contents/MacOS/crashpad_handler" "$APP/Contents/MacOS/odin-plugin-host"; do
 	[ -f "$helper" ] && { codesign --force --sign - "$helper" >/dev/null 2>&1 || true; }
 done
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true

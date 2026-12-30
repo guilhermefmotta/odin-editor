@@ -356,7 +356,7 @@ void test_render_matches_generator() {
 	p.wallpaper = "#F5F5F7,#F5F5F7,#F5F5F7";
 	p.window = "#F5F5F7"; p.sidebar = "#FBFBFD"; p.canvas = "#FFFFFF"; p.elevated = "#FFFFFF"; p.strip = "#EBEBF0";
 	p.input = "#FFFFFF"; p.code_bg = "#F5F5F7";
-	p.text = "#1D1D1F"; p.muted = "#636366"; p.dim = "#8E8E93"; p.placeholder = "#A1A1A6"; p.disabled = "#B0B0B5";
+	p.text = "#1D1D1F"; p.muted = "#58585C"; p.dim = "#6C6C71"; p.placeholder = "#707075"; p.disabled = "#B0B0B5";
 	p.accent = "#007AFF"; p.accent_hover = "#1A88FF"; p.accent_press = "#0062CC"; p.on_accent = "#FFFFFF";
 	p.secondary = "#AF52DE"; p.green = "#248A3D"; p.amber = "#C76A00"; p.red = "#D70015"; p.cyan = "#007AFF"; p.amber_tint = "#FF9500";
 	p.hair = "#E5E5EA"; p.hair_strong = "#D1D1D6"; p.hover = "#E8E8ED"; p.row_hover = "#ECECEF";
@@ -380,9 +380,28 @@ void test_render_matches_generator() {
 	}
 }
 
+// "Increase Contrast": the same theme, its quiet colors louder
+void test_more_contrast() {
+	std::ifstream in(std::string(SOURCE_DIR) + "/ui/themes/midnight_cupertino.xml", std::ios::binary);
+	std::stringstream file;
+	file << in.rdbuf();
+	const std::string xml = file.str(), more = theme_xml::more_contrast(xml);
+	CHECK(!xml.empty() && more != xml);
+	CHECK(more.find("Class=\"dim\" Text=\"#98989D\"") == std::string::npos && more.find("Separator=\"#FFFFFF14\"") == std::string::npos);
+	CHECK(more.find("Accent=\"#0A84FF\"") != std::string::npos && more.find(" Text=\"#E4E1E7\"") != std::string::npos);
+	CHECK(std::count(more.begin(), more.end(), '<') == std::count(xml.begin(), xml.end(), '<'));
+	CHECK(theme_xml::more_contrast("<Theme/>") == "<Theme/>");
+	// "Reduce Transparency": what floats is solid, nothing else moves
+	const std::string solid = theme_xml::opaque(xml);
+	CHECK(xml.find("Popup=\"#26262DFF\"") == std::string::npos && solid.find("Popup=\"#26262DFF\"") != std::string::npos);
+	CHECK(solid.find("Class=\"overlay\" Background=\"#26262DFF\" Panel=\"#26262DFF\"") != std::string::npos);
+	CHECK(solid.size() == xml.size() && theme_xml::opaque(solid) == solid && theme_xml::opaque("<Theme/>") == "<Theme/>");
+}
+
 } // namespace
 
 int main() {
+	test_more_contrast();
 	test_jsonc();
 	test_colors();
 	test_join();

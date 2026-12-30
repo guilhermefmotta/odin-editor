@@ -2,14 +2,14 @@
 <!--
   The AI hub (src/hub/hub.cpp), in a modal: MCP Servers (every installed engine's, one row per
   server with the engines that have it; added to / removed from engines through their own CLI),
-  Skills (every engine's skills, and a skill drafted from a finished turn), Memory (what each teammate learned: its notes) and
+  Skills (every skill, each once, and a skill drafted from a finished turn), Memory (what each teammate learned: its notes) and
   Packs (templates to add, teammates and skills exported to a file or a project, imported from
   a file, a URL or a git repository). A list on the left, the selected item on the right.
 -->
 <VBox Spacing="8" Slot.Padding="12,6,12,10">
 	<HBox Spacing="6">
 		<Button Name="hub.tab.connectors" Style="Flat" Class="active" Tooltip="The MCP servers of every installed engine">MCP Servers</Button>
-		<Button Name="hub.tab.skills" Style="Flat" Tooltip="Every engine's skills: yours, the projects', the plugins', the editor's">Skills</Button>
+		<Button Name="hub.tab.skills" Style="Flat" Tooltip="Your skills, the project's, the plugins' and Odin's: every bot and session can use them, on any engine">Skills</Button>
 		<Button Name="hub.tab.memory" Style="Flat" Tooltip="What each bot learned (its notes, the remember tool)">Memory</Button>
 		<Button Name="hub.tab.packs" Style="Flat" Tooltip="Templates, and bots / skills to share">Packs &amp; templates</Button>
 		<Button Name="hub.tab.kiro" Style="Flat" Tooltip="Kiro: the specs of your projects (a task handed to an agent), steering files, Kiro agents">Kiro</Button>

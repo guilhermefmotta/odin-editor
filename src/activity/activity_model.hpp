@@ -79,6 +79,7 @@ struct Item {
 	std::string workspace_id, workspace_name, folder;
 	std::string bot_id, bot_name, emoji, mascot, color; // the bot it runs as (its face)
 	std::string engine, model; // what actually runs it (the session's own engine id and model)
+	std::vector<std::string> engines; // all of a session's engines, by short name, when it runs on several
 	std::string title;        // the session's title / the task
 	std::string snippet;      // what it does now / asks / said last ("Bash: make test", "paused until 14:05")
 	int64_t since = 0;        // epoch seconds: the state's start (the turn's, the prompt's, the queue's)

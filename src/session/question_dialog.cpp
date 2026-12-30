@@ -35,7 +35,7 @@ QuestionDialog::QuestionDialog(EditorApp& app) : app_(app) {}
 
 QuestionDialog::~QuestionDialog() { cancel(); }
 
-bool QuestionDialog::open(std::vector<AskQuestion> questions, const std::string& who, Done done) {
+bool QuestionDialog::open(std::vector<AskQuestion> questions, const std::string& asker, const std::string& who, bool can_skip, Done done) {
 	if (is_open() || g_open != nullptr || questions.empty()) return false;
 	if (questions.size() > 4) questions.resize(4);
 	std::string body;
@@ -60,28 +60,30 @@ bool QuestionDialog::open(std::vector<AskQuestion> questions, const std::string&
 			: std::format(R"(<Border Class="chip-violet" Padding="6,1" Slot.VAlign="Top"><Label Class="t-violet" FontSize="10">{}</Label></Border>)", escape_xml(q.header));
 		body += std::format(R"(<VBox Spacing="6">
 				<HBox Spacing="8">{}<Label Wrap="true" TextSize="15" Slot.Fill="1">{}</Label></HBox>
-				<Label Class="dim" FontSize="11">{}</Label>
+				{}
 				<VBox Spacing="4">{}</VBox>
-				<TextInput Name="ask.q{}.other" Placeholder="Other: type your own answer"/>
+				<TextInput Name="ask.q{}.other" AccessibleName="Your own answer" Placeholder="{}"/>
 			</VBox>)",
-			header, escape_xml(q.question), q.multi ? "Pick any that apply" : "Pick one", options, qi);
+			header, escape_xml(q.question),
+			q.options.empty() ? "" : q.multi ? R"(<Label Class="dim" FontSize="11">Pick any that apply</Label>)" : R"(<Label Class="dim" FontSize="11">Pick one</Label>)",
+			options, qi, q.options.empty() ? "Your answer" : "Other: type your own answer");
 	}
 	const std::string xml = std::format(
-		R"(<Border Class="overlay" Padding="16" MinWidth="520" MaxWidth="760">
+		R"(<Border Class="grouprow" Padding="4" MinWidth="520" MaxWidth="760">
 			<VBox Spacing="12">
 				<HBox Spacing="8">
-					<Label Class="section">&#x2726;  CLAUDE ASKS</Label>
+					<Label Class="sheet-title">{} asks</Label>
 					<Label Class="muted" Slot.Fill="1">{}</Label>
 				</HBox>
 				<ScrollBox MaxHeight="560"><VBox Spacing="16" Slot.Padding="0,0,8,0">{}</VBox></ScrollBox>
 				<HBox Spacing="8">
-					<Label Class="dim" Slot.VAlign="Center" Slot.Fill="1">1–9 pick · Enter answers · Esc skips</Label>
-					<Button Name="ask.skip" Style="Flat">Skip</Button>
+					<Label Class="dim" Slot.VAlign="Center" Slot.Fill="1">{}Enter answers · Esc: later</Label>
+					<Button Name="ask.skip" Style="Flat" Visibility="{}" Tooltip="Do not answer: the bot goes on without it">Skip</Button>
 					<Button Name="ask.send" Style="Primary">Answer</Button>
 				</HBox>
 			</VBox>
 		</Border>)",
-		escape_xml(who), body);
+		escape_xml(asker), escape_xml(who), body, questions[0].options.empty() ? "" : "1–9 pick · ", can_skip ? "Visible" : "Collapsed");
 	dialog_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (dialog_ == R_INVALID_ID) return false;
 	questions_ = std::move(questions);
@@ -103,13 +105,12 @@ bool QuestionDialog::open(std::vector<AskQuestion> questions, const std::string&
 			}
 		}
 		// Enter in an "Other" field answers
-		Rtext_input_set_committed_callback(row.other, [](Rid input, const char*, void*) { Rdialog_close(input, static_cast<int>(kSend)); }, nullptr);
+		Rtext_input_set_committed_callback(row.other, [](Rid, const char*, void* user_data) { static_cast<QuestionDialog*>(user_data)->send(); }, this);
 	}
 	const Rid send = Rwidget_find(dialog_, "ask.send");
 	const Rid skip = Rwidget_find(dialog_, "ask.skip");
-	Rwidget_set_user_handle(send, reinterpret_cast<void*>(kSend));
 	Rwidget_set_user_handle(skip, reinterpret_cast<void*>(kSkip));
-	Rbutton_set_clicked_callback(send, &QuestionDialog::on_button, nullptr);
+	Rbutton_set_clicked_callback(send, [](Rid, void* user_data) { static_cast<QuestionDialog*>(user_data)->send(); }, this);
 	Rbutton_set_clicked_callback(skip, &QuestionDialog::on_button, nullptr);
 	Rwidget_set_event_callback(dialog_, &QuestionDialog::on_event, this);
 	g_open = this;
@@ -124,6 +125,14 @@ void QuestionDialog::cancel() {
 	if (!is_open()) return;
 	done_ = nullptr; // no answer goes anywhere
 	Rdialog_close(dialog_, 0);
+}
+
+void QuestionDialog::send() {
+	if (!is_open()) return;
+	bool any = false;
+	for (const auto& a : collect()) any = any || !a.second.empty();
+	if (any) Rdialog_close(dialog_, static_cast<int>(kSend));
+	else Rwidget_focus(rows_[current_question()].other);
 }
 
 void QuestionDialog::on_button(Rid button, void*) {
@@ -175,7 +184,7 @@ int QuestionDialog::on_event(Rid, const REvent* event, void* user_data) {
 		return R_TRUE;
 	}
 	if (event->key == R_KEY_ENTER || event->key == R_KEY_KP_ENTER) {
-		Rdialog_close(self->dialog_, static_cast<int>(kSend));
+		self->send();
 		return R_TRUE;
 	}
 	return R_FALSE;
@@ -207,13 +216,17 @@ void QuestionDialog::on_closed(Rid, int result, void* user_data) {
 	self->dialog_ = R_INVALID_ID;
 	self->rows_.clear();
 	if (g_open == self) g_open = nullptr;
-	// nothing picked: the same as skipping (Claude would read "did not answer")
+	if (result == 0) return; // Esc: later, the question still waits
 	if (done) done(answered, std::move(answers));
 }
 
 void QuestionDialog::answer_open(const std::string& spec) {
 	QuestionDialog* self = g_open;
 	if (!self || !self->is_open()) return;
+	if (spec == "later") {
+		Rdialog_close(self->dialog_, 0);
+		return;
+	}
 	if (spec == "skip") {
 		Rdialog_close(self->dialog_, static_cast<int>(kSkip));
 		return;

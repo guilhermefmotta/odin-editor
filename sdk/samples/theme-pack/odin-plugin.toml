@@ -1,0 +1,18 @@
+# A declarative sample plugin (docs/plans/plugins.md, G1): two themes and snippets, no code.
+# Pack it:  (cd sdk/samples/theme-pack && zip -r ../odin-samples.theme-pack-1.0.0.odinplugin .)
+# or install the folder itself: Plugins… › Install from File… (a folder works too).
+id = "odin-samples.theme-pack"
+name = "Meadow Themes & Snippets"
+version = "1.0.0"
+description = "A light theme with a green accent, a dark VS Code theme converted on install, and Go / C++ snippets."
+publisher = "odin-samples"
+license = "MIT"
+odin = "^1"
+
+[contributes]
+themes = ["themes/*.xml", "themes/*.json"]   # Odin theme XML as is; VS Code theme JSON converted
+snippets = [
+	{ language = "go", path = "snippets/go.json" },
+	{ language = "cpp", path = "snippets/cpp.json" },
+]
+keybindings = [{ command = "snippets.insert", keys = "Mod+Alt+J" }]

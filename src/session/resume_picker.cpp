@@ -3,6 +3,7 @@
 #include "engine/engine.hpp"
 #include "engine/engine_detect.hpp"
 
+#include "app/branch_sheet.hpp"
 #include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
@@ -225,6 +226,15 @@ bool ResumePicker::build() {
 	folder_list_ = find_widget(page, "resume.folders");
 	engine_title_ = find_widget(page, "resume.engine.title");
 	engine_status_ = find_widget(page, "resume.engine.status");
+	engines_ = find_widget(page, "resume.engine");
+	if (engines_ != R_INVALID_ID) {
+		Rcombo_box_set_changed_callback(engines_, [](Rid, int index, void* user_data) {
+			auto* self = static_cast<ResumePicker*>(user_data);
+			if (self->filling_ || index < 0 || index >= static_cast<int>(self->engine_ids_.size())) return;
+			self->picked_ = self->engine_ids_[static_cast<size_t>(index)];
+			self->show_engine();
+		}, this);
+	}
 	resume_title_ = find_widget(page, "resume.title");
 	hint_ = find_widget(page, "resume.hint");
 	Rwidget_set_event_callback(filter_, &ResumePicker::on_filter_event, this);
@@ -236,10 +246,11 @@ bool ResumePicker::build() {
 	}
 	browse_ = find_widget(page, "resume.browse");
 	clone_ = find_widget(page, "resume.clone");
+	branch_ = find_widget(page, "resume.branch");
 	settings_ = find_widget(page, "resume.engine.settings");
 	open_folder_ = find_widget(page, "resume.folder");
 	project_ = find_widget(page, "resume.project");
-	for (Rid b : { browse_, clone_, settings_, open_folder_, project_ }) {
+	for (Rid b : { browse_, clone_, branch_, settings_, open_folder_, project_ }) {
 		if (b != R_INVALID_ID) Rbutton_set_clicked_callback(b, &ResumePicker::on_button, this);
 	}
 	panel_->on_open = [this] {
@@ -270,6 +281,14 @@ void ResumePicker::on_button(Rid button, void* user_data) {
 				if (start && !folder.empty()) start(folder, engine);
 			};
 			app.clone_sheet().open(request);
+		};
+	} else if (button == self->branch_) {
+		const fs::path* picked = self->folders_.selected(self->folder_list_);
+		if (!picked && self->folders_.candidates().empty()) return;
+		action = [&app, start, engine, repo = picked ? *picked : self->folders_.candidates().front()] {
+			app.branch_sheet().open(repo, [start, engine](const fs::path& folder) {
+				if (start) start(folder, engine);
+			});
 		};
 	} else if (button == self->settings_) {
 		action = self->host_.engine_settings;
@@ -318,6 +337,7 @@ void ResumePicker::open(Mode mode) {
 	Rtext_input_set_text(filter_, "");
 	folders_touched_ = false;
 	if (workspace) {
+		picked_.clear();
 		folders_.set(host_.folders ? host_.folders() : std::vector<fs::path>{});
 		show_engine();
 		// what is installed: looked up once in the background, the engine line says it when known
@@ -332,10 +352,12 @@ void ResumePicker::open(Mode mode) {
 }
 
 void ResumePicker::show_engine() {
-	engine_ = default_engine_line();
+	engine_ = engine_line(picked_);
+	filling_ = true;
+	fill_engines(engines_, picked_, engine_ids_);
+	filling_ = false;
 	// a folder picked here makes the workspace; its sessions start from AI SESSIONS (none by itself)
-	set_text(engine_title_, std::format("New workspace in\xE2\x80\xA6 (sessions on {})", engine_.name.empty() ? std::string("the default engine") : engine_.name));
-	// the title names the engine: the status line says only what is found of it
+	// the popup names the engine: the status line says only what is found of it
 	std::string status = engine_.text;
 	if (!engine_.name.empty() && status.starts_with(engine_.name)) {
 		status = status.substr(engine_.name.size());
@@ -549,6 +571,22 @@ void ResumePicker::move(int delta) {
 	Rlist_view_set_selected(list, index);
 	Rlist_view_scroll_to_item(list, index);
 	show_selected_path();
+}
+
+void ResumePicker::test(const std::string& what) {
+	if (what.starts_with("engine:")) {
+		const auto it = std::find(engine_ids_.begin(), engine_ids_.end(), what.substr(7));
+		if (engines_ != R_INVALID_ID && it != engine_ids_.end()) {
+			picked_ = *it;
+			show_engine();
+		}
+	} else if (what.starts_with("folder:")) {
+		start_in(fs::path(what.substr(7)));
+	} else if (what == "dump") {
+		std::string rows;
+		for (const std::string& id : engine_ids_) rows += id + ' ';
+		std::fprintf(stderr, "newws: engine=%s rows=%s\n", engine_.id.c_str(), rows.c_str());
+	}
 }
 
 void ResumePicker::start_in(const fs::path& folder) {

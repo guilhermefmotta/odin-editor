@@ -107,6 +107,9 @@ private:
 	float hover_x_ = 0, hover_y_ = 0;
 	void show_link(bool mod_down);
 	void open_context_menu(Document& doc, const REvent& event);
+public:
+	void test_context_menu(); // on the selection of the document in front (screenshots)
+private:
 	void clean_before_save(Document& doc);
 	bool formatting_before_save_ = false, format_requested_ = false;
 	bool closing_all_ = false; // close_all at work: no tabs save per closed one

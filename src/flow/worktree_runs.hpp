@@ -4,7 +4,8 @@
 //   { "version": 1, "runs": [ { "name": "bot-d1-1765..", "top": "/cfg/worktrees/bot-d1-1765..",
 //     "path": "<top>/api" (the caller's subfolder), "base": "<commit>", "cwd": "/dev/repo/api",
 //     "caller": "<session key>", "workspace": "<id>", "bot": "Maestro", "task": "...",
-//     "state": "running|ready|applied|discarded|kept", "files": ["a.txt"], "created": 1765.., "ref": "refs/odin/worktrees/.." } ] }
+//     "state": "running|ready|applied|discarded|kept", "files": ["a.txt"], "created": 1765.., "ref": "refs/odin/worktrees/..",
+//     "kind": "|flow|lane", "group": "<fan-out>", "engine": "codex", "pid": 123 } ] }
 // Several workspaces may share the folder: each run is its own worktree (its own name), only the caller's
 // workspace's runs are listed in its Worktrees sheet first.
 //
@@ -14,6 +15,7 @@
 #include "core/json.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -37,6 +39,11 @@ struct Run {
 	// who did the work (the review's ledger attributes what Apply writes to them, not to the editor):
 	// the session that ran it and its bot's id
 	std::string session, teammate;
+	// what it is: "" a fork or a delegation, "flow" a branch of a flow's fan-out, "lane" one engine of a chat
+	std::string kind;
+	std::string group;     // the runs made together (a fan-out's id: compared, the rest discarded in one go)
+	std::string engine;    // a lane's or a branch's engine
+	int64_t pid = 0;       // the editor process it runs in (0 once it ended)
 	bool operator==(const Run&) const = default;
 };
 
@@ -53,6 +60,12 @@ std::optional<State> state_of(std::string_view name);
 void upsert(Registry& reg, Run run);
 // runs whose worktree is still there to act on (running, ready, kept), the workspace's first then the newest
 std::vector<const Run*> open_runs(const Registry& reg, std::string_view workspace = {});
+// the runs of one fan-out, oldest first
+std::vector<const Run*> group_runs(const Registry& reg, std::string_view group);
+// Two windows write one file: what goes in it. `base`: what this window read or wrote last, `mine`: what it has
+// now, `disk`: what the file holds. A run this window changed (or took out) since `base` is as it has it; any other
+// is as the file has it.
+Registry merge(const Registry& base, const Registry& mine, const Registry& disk);
 // applied / discarded runs older than `max_age_ms` leave the list (their worktrees are gone); a
 // discarded run whose changes are still kept under its ref stays (the ref's retention removes it)
 size_t prune(Registry& reg, int64_t now, int64_t max_age_ms = 7LL * 24 * 3600 * 1000);
@@ -69,7 +82,7 @@ std::vector<const Run*> kept_runs(const Registry& reg);
 std::string keep_ref(std::string_view name);
 // a worktree's folder name for a delegation: "bot-d3-1765960000000" (safe characters only)
 std::string worktree_name(std::string_view delegation, int64_t now);
-// the card's line of a finished run: "🌿 Its changes (2 files) wait in its worktree `…`, not in your folder yet." + its actions
+// the card's line of a finished run: "🌿 Its changes (2 files) wait in its worktree, not in your folder yet: `…`" + its actions
 std::string ready_line(const Run& run, size_t files);
 // a patch's files (its "diff --git a/x b/x" headers, the b side)
 std::vector<std::string> patch_files(std::string_view patch);
@@ -79,6 +92,8 @@ enum class Isolate { No, Yes, Ask };
 Isolate isolate_choice(std::string_view setting, bool git, bool chosen, bool overlap);
 
 Json to_json(const Registry& reg);
-std::optional<Registry> parse(std::string_view text);
+// a run that was running is "kept" (its bot is gone, its worktree waits for the user), unless `alive` says the
+// process it runs in still is (another window of Odin)
+std::optional<Registry> parse(std::string_view text, const std::function<bool(int64_t pid)>& alive = nullptr);
 
 } // namespace ed::flow::wtruns

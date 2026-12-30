@@ -1,0 +1,20 @@
+# The manifest (docs/plugins.md, "The manifest"). Rename the id: publisher.name, [a-z0-9-.].
+id = "you.hello"
+name = "Hello"
+version = "0.1.0"
+description = "A first Odin plugin: one command, one status bar item."
+publisher = "you"
+license = "MIT"
+odin = "^1"
+main = "main.lua"
+# what it may do (the user approves these at install time): fs:workspace, fs:any, process:spawn,
+# network:<host>, ai:sessions, secrets
+permissions = []
+activation = ["onStartup"]
+
+[contributes]
+commands = [{ id = "you.hello.greet", title = "Hello: Greet" }]
+keybindings = [{ command = "you.hello.greet", keys = "Mod+Alt+H" }]
+
+[settings]
+"greeting" = { type = "string", default = "Hello", description = "What the command says" }

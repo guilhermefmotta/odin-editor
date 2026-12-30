@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Team: Engines and Models..." (src/team/engine_grid.cpp): first the engines the user wants to use, then a
+  grid with a row per bot, a column per engine and a model popup per cell. Its rows are made in code.
+-->
+<VBox Spacing="10" Slot.Padding="18,12,18,14">
+	<Label Name="eg.title" FontSize="17"> </Label>
+	<Label Name="eg.intro" Class="dim" FontSize="12" Wrap="true"> </Label>
+	<VBox Name="eg.head" Slot.Padding="10,2,10,0" Visibility="Collapsed"/>
+	<ScrollBox Slot.Fill="1">
+		<VBox Name="eg.body" Spacing="6"/>
+	</ScrollBox>
+	<HBox Spacing="8">
+		<Label Name="eg.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"> </Label>
+		<Button Name="eg.cancel" Style="Flat">Cancel</Button>
+		<Button Name="eg.back" Visibility="Collapsed">Back</Button>
+		<Button Name="eg.next" Style="Primary">Next</Button>
+	</HBox>
+</VBox>

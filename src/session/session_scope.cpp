@@ -201,8 +201,7 @@ void Sessions::apply_scope(const std::string& key) {
 	apply_reach(*r, false);
 	session::AgentView* v = view_of(key);
 	if (!v || !v->valid()) return;
-	v->session().set_add_dirs(r->add_dirs);
-	v->session().set_system_prompt(workspace_map_of(key));
+	v->apply_engine_scope(r->add_dirs, workspace_map_of(key)); // every engine it runs on
 }
 
 void Sessions::scope_changed_for(const std::string& workspace) {

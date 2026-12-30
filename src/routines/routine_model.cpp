@@ -1,5 +1,7 @@
 #include "routines/routine_model.hpp"
 
+#include "core/untrusted.hpp"
+
 #include "core/toml_edit.hpp"
 
 #include <algorithm>
@@ -328,6 +330,16 @@ std::string expand(std::string_view text, const std::map<std::string, std::strin
 	return out;
 }
 
+std::string expand_prompt(std::string_view text, std::map<std::string, std::string> vars) {
+	for (auto& [name, value] : vars) {
+		if (value.empty()) continue;
+		if (name == "pipeline.errors") value = untrusted::fence("the job's log", value);
+		else if (name == "thread.body") value = untrusted::fence("the comment", value);
+		else if (name.starts_with("mr.") || name.starts_with("thread.") || name.starts_with("pipeline.") || name.starts_with("failed.")) value = untrusted::line(value, 500);
+	}
+	return expand(text, vars);
+}
+
 bool glob_match(std::string_view p, std::string_view t) {
 	if (p.empty()) return true;
 	size_t pi = 0, ti = 0, star = std::string_view::npos, mark = 0;
@@ -406,17 +418,17 @@ std::vector<Routine> templates() {
 	a.teammate = "fixo";
 	a.trigger = "pipeline_failed";
 	a.prompt = "The pipeline {{pipeline.url}} of `{{pipeline.ref}}` in {{repo.name}} failed in `{{failed.jobs}}`.\n\n"
-			   "Its errors (job {{failed.job_id}}):\n```\n{{pipeline.errors|(not read yet: use job_log)}}\n```\n\n"
+			   "Its errors (job {{failed.job_id}}):\n{{pipeline.errors|(not read yet: use job_log)}}\n\n"
 			   "Find the cause (read the job's log with the editor's job_log tool and the code). Do not change files: write a short "
 			   "diagnosis (what failed, why, the fix with file:line) for the user to apply or send to a bot.";
-	a.dedupe = "{{pipeline.id}}";
+	a.dedupe = "{{pipeline.id}}:{{failed.job_id}}"; // (a rerun keeps the pipeline's id: its jobs are new)
 	a.mode = "draft";
 	t.push_back(a);
 	Routine b;
 	b.name = "New MR comment \xE2\x86\x92 Revi drafts a reply";
 	b.teammate = "revi";
 	b.trigger = "mr_comment";
-	b.prompt = "@{{thread.author}} commented on !{{mr.iid}} \"{{mr.title}}\"{{thread.where}}:\n\n> {{thread.body}}\n\n"
+	b.prompt = "@{{thread.author}} commented on !{{mr.iid}} \"{{mr.title}}\"{{thread.where}}:\n\n{{thread.body}}\n\n"
 			   "Read the code it is about. Do not change files and do not post anything: write only the reply to post on the thread "
 			   "(short, in the language of the comment). If a code change is needed, say which in the reply.";
 	b.dedupe = "{{thread.id}}:{{thread.notes}}";

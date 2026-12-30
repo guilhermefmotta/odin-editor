@@ -7,11 +7,13 @@
 #pragma once
 
 #include "core/json.hpp"
+#include "team/bot_run.hpp"
 #include "team/teammate.hpp"
 #include "team/workflow.hpp"
 
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +53,20 @@ public:
 	virtual std::vector<EngineInfo> engines(bool refresh, const std::string& only) = 0;
 	// the Team window's own paths
 	virtual bool set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error) = 0;
+	// its models on several engines at once ("" an engine's default); `engine`: nullopt keeps the one it prefers
+	virtual bool set_models(const std::string& id, const std::optional<std::string>& engine,
+		const std::vector<std::pair<std::string, std::string>>& models, std::string& error) {
+		(void)id, (void)engine, (void)models;
+		error = "models per engine are not kept here";
+		return false;
+	}
+	// the engines the user wants to use ({} every one)
+	virtual std::vector<std::string> picked_engines() const { return {}; }
+	virtual bool set_picked_engines(const std::vector<std::string>& engines, std::string& error) {
+		(void)engines;
+		error = "the engines in use are not kept here";
+		return false;
+	}
 	virtual bool set_enabled(const std::string& id, bool enabled, std::string& error) = 0;
 	virtual bool save(const team::Teammate& t, std::string& error, bool write_definition) = 0;
 	// where a new / an editor-owned teammate is kept (<config>/teammates/<id>.md)
@@ -101,11 +117,12 @@ struct Change {
 Json team_list(TeamStore& store);
 Json engines_list(TeamStore& store, const Json& args);
 Json workflow_get(TeamStore& store);
-// {id, engine?, model?, enabled?, role?, description?, tools?, skills?, write_file?}
+// {id, engine?, model?, models?: {engine: model}, enabled?, role?, description?, tools?, skills?, write_file?}
 Change teammate_set(TeamStore& store, const Json& args);
-// {name, role, description, instructions?, engine?, model?, tools?, skills?, mascot?, color?, emoji?}
+// {name, role, description, instructions?, engine?, model?, models?, tools?, skills?, mascot?, color?, emoji?}
 Change teammate_create(TeamStore& store, const Json& args);
-// {ops: [{op, ...}]} (or one op inline), or a full {stages: [...]} plus status_vocab, summary...
+// {ops: [{op, ...}]} (or one op inline), or a full {stages: [...]} plus status_vocab, summary...; also the setup:
+// engines: [the ones to use], models: {bot: {engine: model}}
 Change workflow_set(TeamStore& store, const Json& args);
 
 // the workflow's edits (workflow_set's ops) on a copy of the profile; false with `error`

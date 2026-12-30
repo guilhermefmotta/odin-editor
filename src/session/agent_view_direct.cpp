@@ -7,6 +7,7 @@
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
 #include "core/ui_kit.hpp"
+#include "engine/engine.hpp"
 #include "flow/flow_center.hpp"
 #include "session/attachments.hpp"
 #include "session/mention_picker.hpp"
@@ -29,6 +30,8 @@ std::vector<BotRef> AgentView::direct_bots() const {
 	return out;
 }
 
+bool AgentView::direct_message(const std::string& text) const { return parse_direct(text, direct_bots()).has_value(); }
+
 void AgentView::wire_direct() {
 	if (mentions_) {
 		mentions_->bots = [this] {
@@ -43,12 +46,25 @@ void AgentView::wire_direct() {
 			return out;
 		};
 	}
+	if (mentions_) {
+		// the engines too ("@codex which one is faster?"); a bot of the same name is the bot
+		mentions_->engines = [this] {
+			std::vector<MentionPicker::Engine> out;
+			for (const auto& e : engine::Registry::get().all()) {
+				const bool here = book_.find(e->id()) != nullptr;
+				if (!here && !e->available()) continue;
+				out.push_back({ e->id(), engine::Registry::get().short_name(e->id()), here ? "runs this session" : "joins this session" });
+			}
+			if (book_.size() > 1) out.push_back({ "all", "Every engine", "their answers side by side" });
+			return out;
+		};
+	}
 	if (chat_) {
 		chat_->on_open_bot = [this](const std::string& bot) { open_bot(bot); };
 		chat_->on_send_review = [this](const std::string& id) {
 			if (id.starts_with("merge:")) merge_fork(id.substr(6)); // a fork's "Merge into this chat" (agent_view_busy.cpp)
-			else if (id.starts_with("wt-apply:")) app_.flows().worktree_action(id.substr(9), "apply"); // a run in a worktree (flow/flow_worktree.cpp)
-			else if (id.starts_with("wt-discard:")) app_.flows().worktree_action(id.substr(11), "discard");
+			else if (const size_t colon = id.find(':'); id.starts_with("wt-") && colon != std::string::npos)
+				app_.flows().worktree_action(id.substr(colon + 1), id.substr(3, colon - 3)); // a run in a worktree (flow/flow_worktree.cpp): "wt-apply:<name>"
 			else app_.flows().send_to_review(id);
 		};
 	}

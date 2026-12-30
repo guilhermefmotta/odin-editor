@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Settings › Plugins (src/app/settings_plugins.cpp, docs/plans/plugins.md G4): the plugin index and,
+  for every installed plugin whose manifest declares [settings], a group of its settings (string, number,
+  switch, a menu of options). A change applies at once and is written to [plugins.<id>] in editor.toml.
+  Added to Settings' pages (set.pages) as the last one.
+-->
+<ScrollBox>
+	<VBox Slot.Padding="0,0,10,0" Spacing="10">
+		<Label Class="section">PLUGINS</Label>
+		<Label Class="muted" FontSize="12" Wrap="true">Settings of the plugins you installed. A change applies at once and is kept in editor.toml, under [plugins.&lt;id&gt;]. Install, turn off or remove plugins in Plugins (the command palette: Plugins…).</Label>
+		<VBox Name="set.plugins.list" Spacing="14"/>
+		<Border Name="set.plugins.empty" Class="group" Padding="14,12">
+			<Label Class="dim" FontSize="12" Wrap="true">No installed plugin has settings yet. A plugin declares its settings in the [settings] table of its manifest; they show here when it is installed and turned on.</Label>
+		</Border>
+		<Label Class="section" Slot.Padding="0,8,0,0">PLUGIN INDEX</Label>
+		<HBox Spacing="8">
+			<Label Slot.VAlign="Center" Width="190">Index</Label>
+			<TextInput Name="set.plugins.index" Placeholder="https://…/index.json" Slot.Fill="1"/>
+			<Button Name="set.plugins.index.default" Style="Flat">Default</Button>
+		</HBox>
+		<Label Class="dim" FontSize="11" Wrap="true">Where Plugins looks for plugins to install: a public GitHub index (index.json) by default. A company may point this at its own index.</Label>
+	</VBox>
+</ScrollBox>

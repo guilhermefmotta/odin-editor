@@ -1,0 +1,133 @@
+--- a/src/widgets/common.c
++++ b/src/widgets/common.c
+@@ -430,6 +430,27 @@
+ 	look->shadow_color = rvn_widget_color(widget, R_COLOR_SHADOW);
+ }
+ 
++void rvn_paint_floating(RPainter* painter, const rvn_widget_t* widget, rvn_rect_t rect, const float radii[4], rvn_color_t color,
++	float border_width, rvn_color_t border, float shadow, rvn_color_t shadow_color) {
++	rvn_blur_t look;
++	uint32_t alpha = rvn_color_a(color);
++	if (alpha == 0 || alpha == 255) {
++		if (shadow > 0.0f) rvn_paint_shadow(painter, rvn_rect(rect.x, rect.y + shadow * 0.25f, rect.w, rect.h), radii[0], shadow, shadow_color);
++		rvn_paint_box4(painter, rect, radii, color, border_width, border);
++		return;
++	}
++	memset(&look, 0, sizeof(look));
++	look.radius = rvn_widget_metric(widget, R_METRIC_BLUR_RADIUS);
++	look.tint = color;
++	look.saturation = 1.6f;
++	look.grain = 0.25f;
++	look.border_width = border_width;
++	look.border = border;
++	look.shadow = shadow;
++	look.shadow_color = shadow_color;
++	rvn_paint_blur(painter, rect, radii, &look);
++}
++
+ void rvn_paint_popup_surface(RPainter* painter, const rvn_widget_t* widget, rvn_rect_t rect, float radius, float shadow) {
+ 	rvn_part_look_t look;
+ 	if (rvn_widget_glass(widget)) {
+@@ -447,8 +468,10 @@
+ 		return;
+ 	}
+ 	if (!rvn_part_styled(widget, RVN_PART_POPUP)) {
+-		rvn_paint_shadow(painter, rvn_rect(0.0f, shadow * 0.25f, rect.w, rect.h), radius, shadow, rvn_widget_color(widget, R_COLOR_SHADOW));
+-		rvn_paint_box(painter, rect, radius, rvn_widget_color(widget, R_COLOR_POPUP), 1.0f, rvn_widget_color(widget, R_COLOR_POPUP_BORDER));
++		float radii[4];
++		radii[0] = radii[1] = radii[2] = radii[3] = radius;
++		rvn_paint_floating(painter, widget, rect, radii, rvn_widget_color(widget, R_COLOR_POPUP), 1.0f, rvn_widget_color(widget, R_COLOR_POPUP_BORDER),
++			shadow, rvn_widget_color(widget, R_COLOR_SHADOW));
+ 		return;
+ 	}
+ 	rvn_part_look(widget, RVN_PART_POPUP, 0, rvn_raven_popup_look, &radius, &look);
+--- a/src/widgets/common.h
++++ b/src/widgets/common.h
+@@ -210,6 +210,9 @@
+ /** A row of a list, a menu, a tree (hovered, pressed, selected) of Windows: inset, rounded, with the pill of the selection. */
+ void rvn_fluent_paint_item(RPainter* painter, const rvn_widget_t* widget, rvn_rect_t row, uint32_t states, int indicator, float indicator_shown);
+ /** The look of a surface of a popup (menus, list of a combo box), with its shadow, for any look. */
++/** What floats (a menu, a sheet, a border with a blur): solid, or, when `color` is seen through, what is behind it blurred under that color. */
++void rvn_paint_floating(RPainter* painter, const rvn_widget_t* widget, rvn_rect_t rect, const float radii[4], rvn_color_t color,
++	float border_width, rvn_color_t border, float shadow, rvn_color_t shadow_color);
+ void rvn_paint_popup_surface(RPainter* painter, const rvn_widget_t* widget, rvn_rect_t rect, float radius, float shadow);
+ /** A chevron of Windows (the glyph of Segoe Fluent Icons, or drawn when the system has no such font). `angle` as rvn_paint_chevron. */
+ void rvn_fluent_paint_chevron(RPainter* painter, const rvn_widget_t* widget, float cx, float cy, float size, float angle, rvn_color_t color);
+--- a/src/widgets/border.c
++++ b/src/widgets/border.c
+@@ -183,6 +183,13 @@
+ 	for (i = 0; i < 4; i++) {
+ 		radii[i] = border->has_radii ? border->radii[i] : (rvn_widget_has_metric(widget, R_METRIC_CORNER_RADIUS) ? rvn_widget_metric(widget, R_METRIC_CORNER_RADIUS) : 0.0f);
+ 	}
++	/* a color seen through and a BlurRadius of its own (its style): the material of what floats */
++	if (rvn_widget_has_metric(widget, R_METRIC_BLUR_RADIUS) && rvn_color_a(rvn_widget_color(widget, R_COLOR_PANEL)) < 255) {
++		int own = border->outline_width > 0.0f;
++		rvn_paint_floating(painter, widget, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), own ? border->outline_width : drop.outline_width,
++			own ? border->outline_color : drop.outline_color, drop.blur, drop.color);
++		return;
++	}
+ 	rvn_border_paint_drop(widget, painter, &drop, rect, radii[0]);
+ 	if (border->outline_width > 0.0f) {
+ 		rvn_paint_box4(painter, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), border->outline_width, border->outline_color);
+--- a/src/widgets/background_blur.c
++++ b/src/widgets/background_blur.c
+@@ -100,11 +100,10 @@
+ 			break;
+ 		}
+ 		case R_BLUR_NATIVE:
+-			/* a hole in everything the window drew there, then a light veil and a hairline over what the OS shows */
++			/* a hole in everything the window drew there: the OS' material as it is (it is made to be read on), a tint only when asked for */
+ 			if (blur->shadow > 0.0f) rvn_paint_shadow(painter, rvn_rect(rect.x, rect.y + blur->shadow * 0.25f, rect.w, rect.h), radii[0], blur->shadow, look.shadow_color);
+ 			rvn_paint_erase(painter, rect, radii, 1.0f);
+-			rvn_paint_box4(painter, rect, radii, rvn_background_blur_veil(blur, theme->dark ? 0.62f : 0.5f), 0.0f, 0);
+-			(void)hairline;
++			if (blur->has_tint) rvn_paint_box4(painter, rect, radii, blur->tint, 0.0f, 0);
+ 			break;
+ 		case R_BLUR_PLAIN:
+ 			look.tint = blur->has_tint ? blur->tint : 0;
+--- a/src/widgets/text_editor.c
++++ b/src/widgets/text_editor.c
+@@ -1855,8 +1855,10 @@
+ 	if (rvn_widget_glass(widget)) {
+ 		rvn_paint_surface(painter, widget, rect, radius, RVN_SURFACE_POPUP, 0.0f, 0.0f);
+ 	} else {
+-		rvn_paint_shadow(painter, rvn_rect(0.0f, 3.0f, rect.w, rect.h), radius, 12.0f, rvn_widget_color(widget, R_COLOR_SHADOW));
+-		rvn_paint_box(painter, rect, radius, rvn_widget_color(widget, R_COLOR_POPUP), 1.0f, rvn_widget_color(widget, R_COLOR_POPUP_BORDER));
++		float radii[4];
++		radii[0] = radii[1] = radii[2] = radii[3] = radius;
++		rvn_paint_floating(painter, widget, rect, radii, rvn_widget_color(widget, R_COLOR_POPUP), 1.0f, rvn_widget_color(widget, R_COLOR_POPUP_BORDER),
++			12.0f, rvn_widget_color(widget, R_COLOR_SHADOW));
+ 	}
+ 	rvn_paint_push_clip(painter, rvn_rect(1.0f, pad, rect.w - 2.0f, rect.h - pad * 2.0f));
+ 	if (list->selected >= 0 && list->selected < (int)list->count) {
+--- a/src/widget/window.c
++++ b/src/widget/window.c
+@@ -852,8 +852,9 @@
+ 		/* macOS 26: sheets are glass too, with the corners of its windows */
+ 		rvn_paint_surface(painter, root, frame, 16.0f, RVN_SURFACE_POPUP, 0.0f, 0.0f);
+ 	} else {
+-		rvn_paint_shadow(painter, rvn_rect(frame.x, frame.y + 6.0f, frame.w, frame.h), 10.0f, 28.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_SHADOW));
+-		rvn_paint_box(painter, frame, 10.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP), 1.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP_BORDER));
++		static const float radii[4] = { 12.0f, 12.0f, 12.0f, 12.0f };
++		rvn_paint_floating(painter, root, frame, radii, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP), 1.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_POPUP_BORDER),
++			28.0f, RVN_THEME_COLOR_OF(theme, R_COLOR_SHADOW));
+ 	}
+ 	rvn_widget_paint(root, painter);
+ 	painter->opacity = opacity;
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -1091,11 +1091,12 @@
+         effect = [[[NSVisualEffectView alloc] initWithFrame:[window->view frame]] autorelease];
+         [effect setIdentifier:@"raven.backdrop"];
+         [effect setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+-        [effect setMaterial:NSVisualEffectMaterialSidebar];
+         [effect setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
+-        [effect setState:NSVisualEffectStateFollowsWindowActiveState];
++        [effect setState:NSVisualEffectStateActive]; /* seen through behind another program too, not a flat gray */
+         [frame addSubview:effect positioned:NSWindowBelow relativeTo:window->view];
+     }
++    /* dark: the header material, deeper than the sidebar one, which turns gray and loud over a bright wallpaper */
++    [effect setMaterial:dark ? NSVisualEffectMaterialHeaderView : NSVisualEffectMaterialSidebar];
+     [effect setAppearance:[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
+     if (rounded) {
+         [effect setMaskImage:rvn_cocoa_corner_mask(RVN_COCOA_CORNER)];

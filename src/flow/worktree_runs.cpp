@@ -48,6 +48,29 @@ std::vector<const Run*> open_runs(const Registry& reg, std::string_view workspac
 	return out;
 }
 
+std::vector<const Run*> group_runs(const Registry& reg, std::string_view group) {
+	std::vector<const Run*> out;
+	for (const Run& r : reg.runs)
+		if (!group.empty() && r.group == group) out.push_back(&r);
+	return out;
+}
+
+Registry merge(const Registry& base, const Registry& mine, const Registry& disk) {
+	Registry out;
+	for (const Run& d : disk.runs) {
+		const Run *m = mine.find(d.name), *b = base.find(d.name);
+		if (!m && b) continue; // taken out here
+		out.runs.push_back(m && (!b || !(*m == *b)) ? *m : d);
+	}
+	for (const Run& m : mine.runs) {
+		if (disk.find(m.name)) continue;
+		const Run* b = base.find(m.name);
+		if (!b || !(m == *b)) out.runs.push_back(m); // (in `base`, unchanged here, not in the file: another window took it out)
+	}
+	std::stable_sort(out.runs.begin(), out.runs.end(), [](const Run& a, const Run& b) { return a.created < b.created; });
+	return out;
+}
+
 size_t prune(Registry& reg, int64_t now, int64_t max_age_ms) {
 	const size_t before = reg.runs.size();
 	std::erase_if(reg.runs, [&](const Run& r) { return (r.state == State::Applied || (r.state == State::Discarded && r.ref.empty())) && now - r.created > max_age_ms; });
@@ -80,9 +103,11 @@ std::string worktree_name(std::string_view delegation, int64_t now) {
 }
 
 std::string ready_line(const Run& run, size_t files) {
-	return std::format("\xF0\x9F\x8C\xBF _Its changes ({} file{}) wait in its worktree `{}`, not in your folder yet._\n"
-					   "[Apply changes](odin-review:wt-apply:{}) \xC2\xB7 [Show diff](odin-review:wt-diff:{}) \xC2\xB7 [Discard](odin-review:wt-discard:{})",
-		files, files == 1 ? "" : "s", run.top, run.name, run.name, run.name);
+	std::string line = std::format("\xF0\x9F\x8C\xBF _{} changes ({} file{}) wait in its worktree, not in your folder yet:_ `{}`\n"
+								   "[Apply changes](odin-review:wt-apply:{}) \xC2\xB7 [Show diff](odin-review:wt-diff:{}) \xC2\xB7 [Discard](odin-review:wt-discard:{})",
+		run.kind.empty() || run.bot.empty() ? std::string("Its") : run.bot + "'s", files, files == 1 ? "" : "s", run.top, run.name, run.name, run.name);
+	if (run.kind == "lane") line += std::format(" \xC2\xB7 [Compare](odin-review:wt-compare:{})", run.name);
+	return line;
 }
 
 std::vector<std::string> patch_files(std::string_view patch) {
@@ -123,12 +148,16 @@ Json to_json(const Registry& reg) {
 		if (!r.ref.empty()) one.set("ref", Json(r.ref));
 		if (!r.session.empty()) one.set("session", Json(r.session));
 		if (!r.teammate.empty()) one.set("teammate", Json(r.teammate));
+		if (!r.kind.empty()) one.set("kind", Json(r.kind));
+		if (!r.group.empty()) one.set("group", Json(r.group));
+		if (!r.engine.empty()) one.set("engine", Json(r.engine));
+		if (r.pid > 0) one.set("pid", Json(static_cast<long long>(r.pid)));
 		runs.push(std::move(one));
 	}
 	return Json::object({ { "version", 1 }, { "runs", std::move(runs) } });
 }
 
-std::optional<Registry> parse(std::string_view text) {
+std::optional<Registry> parse(std::string_view text, const std::function<bool(int64_t)>& alive) {
 	const std::optional<Json> j = Json::parse(text);
 	if (!j || !j->is_object() || !(*j)["runs"].is_array()) return std::nullopt;
 	Registry reg;
@@ -146,13 +175,20 @@ std::optional<Registry> parse(std::string_view text) {
 		r.task = x["task"].as_string();
 		r.state = state_of(x["state"].as_string()).value_or(State::Kept);
 		// running when Odin stopped: its bot is gone, its worktree waits for the user
-		if (r.state == State::Running) r.state = State::Kept;
+		r.pid = static_cast<int64_t>(x["pid"].as_number());
+		if (r.state == State::Running && !(alive && r.pid > 0 && alive(r.pid))) {
+			r.state = State::Kept;
+			r.pid = 0;
+		}
 		for (const Json& f : x["files"].items())
 			if (f.is_string()) r.files.push_back(f.as_string());
 		r.created = static_cast<int64_t>(x["created"].as_number());
 		r.ref = x["ref"].as_string();
 		r.session = x["session"].as_string();
 		r.teammate = x["teammate"].as_string();
+		r.kind = x["kind"].as_string();
+		r.group = x["group"].as_string();
+		r.engine = x["engine"].as_string();
 		upsert(reg, std::move(r));
 	}
 	return reg;

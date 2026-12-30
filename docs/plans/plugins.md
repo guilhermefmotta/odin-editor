@@ -1,6 +1,6 @@
 # Odin plugins: design proposal
 
-Status: decided (section F), being built: P1–P6 in parallel on the local branch `plugins`.
+Status: P1–P6 built and merged into one editor (local, not released). Section G is the contract as built.
 
 Goal: let third parties extend Odin (commands, UI, languages, AI tools, bots, run targets, themes) and
 make that a commercial asset: a marketplace with free and paid plugins, gated by the existing
@@ -181,7 +181,8 @@ installable, shareable packages.
 - **Package:** `<id>-<version>.odinplugin`, a zip of the plugin folder. Installed to
   `<config>/plugins/<id>/` (one version installed at a time; an update replaces the folder
   atomically: unpack to `<id>.new`, then rename). State: `<config>/plugins/state.json`
-  `{ "<id>": { "enabled": true, "version": "1.2.0", "granted": ["fs:workspace", ...], "source": "index|file|url|dev" } }`.
+  `{ "<id>": { "enabled": true, "version": "1.2.0", "granted": ["fs:workspace", ...], "source": "index|file|folder|url" } }`.
+  What the index revoked: `<config>/plugins/revoked.json`. A `--plugin-dev` plugin has no state.
 - **Project recommendations:** `<root>/.odin/plugins.toml` (`recommended = ["id", ...]`), offered,
   never auto-installed.
 - **Manifest** `odin-plugin.toml` at the package root:
@@ -194,16 +195,16 @@ description = "..."
 publisher = "acme"
 license = "MIT"
 odin = "^1"                       # plugin API version range
-main = "main.lua"                 # optional: code (runs in odin-plugin-host)
-native = { "windows-x86_64" = "bin/tool.exe", "macos-arm64" = "bin/tool", "linux-x86_64" = "bin/tool" } # optional, P6
-permissions = ["fs:workspace", "process:spawn", "network:api.github.com", "ai:sessions", "secrets"]
+main = "main.lua"                 # optional: Lua code (runs in odin-plugin-host)
+native = { "windows-x86_64" = "bin/tool.exe", "macos-arm64" = "bin/tool", "linux-x86_64" = "bin/tool" } # optional: a program instead of main
+permissions = ["fs:workspace", "process:spawn", "network:api.github.com", "ai:sessions", "commands", "secrets"] # also fs:any, native
 activation = ["onStartup", "onCommand:acme.docker-tools.up", "onLanguage:dockerfile", "onEvent:file_saved", "workspaceContains:docker-compose.yml"]
 
 [contributes]
 themes = ["themes/*.xml", "themes/*.json"]      # Odin theme XML or VS Code theme JSON
 snippets = [{ language = "go", path = "snippets/go.json" }]   # VS Code snippet format
 keybindings = [{ command = "acme.docker-tools.up", keys = "Mod+Alt+U" }]
-languages = [{ id = "dockerfile", extensions = [".dockerfile"], filenames = ["Dockerfile"], grammar = "languages/dockerfile.toml" }] # P6 grammar format
+languages = [{ id = "dockerfile", extensions = [".dockerfile"], filenames = ["Dockerfile"], grammar = "languages/dockerfile.toml", configuration = "languages/configuration.json" }] # G3b
 lsp = [{ id = "docker-ls", command = "docker-langserver", args = ["--stdio"], languages = ["dockerfile"] }]
 dap = [{ type = "delve", command = "dlv", args = ["dap"] }]
 engines = [{ id = "myagent", name = "My Agent", command = "myagent", args = ["acp"] }]   # ACP engines
@@ -221,6 +222,7 @@ commands = [{ id = "acme.docker-tools.up", title = "Docker: Up", when = "workspa
 
 - **C++ module (P1 owns):** `src/plugins/` with `manifest.{hpp,cpp}` (parse + validate),
   `plugin_store.{hpp,cpp}` (install / enable / disable / uninstall / state.json),
+  `plugin_consent.{hpp,cpp}` (the one sheet that asks before an install, an update or native code),
   `plugin_manager.{hpp,cpp}` (the editor module `app.plugins()`: list, contributions applied and
   removed live, activation events, starts the host through P3's interface). Declarative
   contributions are applied by registering them with the existing loaders (theme library, LSP
@@ -237,8 +239,11 @@ commands = [{ id = "acme.docker-tools.up", title = "Docker: Up", when = "workspa
   "signature": "<ed25519 base64 over sha256>", "publisherKey": "<ed25519 pub base64>" } ] } ],
   "revoked": [ { "id", "versions": ["1.0.1"], "reason" } ] }`
 - **Install:** verify the sha256 and the publisher signature (keys are pinned on the first install,
-  trust on first use, and a key change warns), then the permissions prompt. A `revoked` entry
-  disables an installed version with a notice (the kill switch).
+  trust on first use, and a key change warns), then the permissions prompt: always at a first
+  install, and at an update that asks for more. A `revoked` entry disables an installed version with
+  a notice (the kill switch); nothing enables or installs that version again.
+- **The setting** counts in the user's own `editor.toml` only, never in a repository's.
+- **Bypass permissions** is about the engines' tool prompts. It grants a plugin nothing.
 - **Publishing:** a PR to the index repo, plus a `scripts/plugin_pack.sh` that packs, hashes and
   signs.
 
@@ -249,7 +254,8 @@ commands = [{ id = "acme.docker-tools.up", title = "Docker: Up", when = "workspa
 - **Transport:** started by the editor with stdio pipes; line-delimited JSON-RPC 2.0, the same
   framing as `src/core/ipc.*`. One host process runs all Lua plugins, one `lua_State` per plugin; a
   plugin that errors or exceeds its time budget is unloaded, not the host. A host crash restarts it
-  (3 times / 5 min, then plugins disabled with a notice).
+  up to 3 times in 5 minutes; at the next crash plugins are off, with a notice. The same policy holds
+  for each native program.
 - **Host to editor (requests):** `commands.register|execute`,
   `workspace.folders|read|write|watch|find|search`,
   `editor.active|selections|edit|decorate|diagnostics`,
@@ -267,11 +273,39 @@ commands = [{ id = "acme.docker-tools.up", title = "Docker: Up", when = "workspa
     `workspace_switched`, `session_started|ended`, `activity_changed`, `pipeline_*`,
     `build_failed`, `container_*`, `config_changed`).
 - **Permissions** are enforced editor-side on every host request (the host also checks, but the
-  editor is the authority).
+  editor is the authority). `HostClient::route` is the one place, for Lua and native plugins.
+  - `commands.execute` runs the plugin's own commands; any other needs `commands`. Commands for the
+    user only (`plugins.*`, `assistant.*`, `ai.allow*`, `ai.deny*`, the dangerous ones) are refused.
+  - The bus's `activity_changed` never reaches a plugin: those granted `ai:sessions` get the counts
+    from `plugin_ai`. `session_*` needs `ai:sessions`. `config_changed` is for the plugin's own settings.
+- **Tool names** at the engines are `<plugin>_<tool>`: `[A-Za-z0-9_-]` only (others become `_`), 64
+  characters at most, a taken name refused.
 - **Lua API:** `odin.commands.register(id, fn(args) -> result)`, `odin.events.on(kind, fn)`,
   `odin.ui.status.set{ id, text, tooltip, command }`, … mirroring the methods above. It's async
   through coroutines: `local text = odin.workspace.read(path)` yields until the reply. The SDK is
   `sdk/lua/odin.lua` (LuaLS annotations only), plus `sdk/templates/` and `sdk/samples/`.
+
+- **Native programs (P6):** speak the same protocol on their stdin / stdout, one program per plugin
+  (`plugin.load`'s `main` is empty). Requests may leave out `plugin`: the editor knows whose pipe it
+  is. The program is resolved from `native` for the platform it runs on (`macos-arm64` also takes
+  `macos-universal` or `macos-x86_64`; `windows-arm64` takes `windows-x86_64`). `plugins/native_hub`
+  starts it. The `native` permission is always asked for, whatever else would skip the question.
+- **Remote workspaces (P6):** the host (or the native program) runs beside `odin-server`, in
+  `~/.odin-server/<version>/`, and the plugin's folder is copied to `plugins/<id>/<version>/` there.
+  Its stdio goes over the connection. Absolute paths in `workspace.*` are the remote's own paths,
+  and links are followed there before a path is judged (`plugins/remote_workspace`). When the
+  workspace moves to another machine, or its connection comes back, the plugins are loaded again.
+
+### G3b. Language files (P6 owns)
+
+- A `[contributes] languages` entry takes `grammar` (the TOML below) and, optionally,
+  `configuration`: a VS Code `language-configuration.json`, read for comments, brackets and quotes
+  the grammar leaves out.
+- **Grammar TOML:** `name` (needed), `id`, `extensions`, `filenames`, `keywords`, `types`,
+  `constants` (a list, or one string of words), `ignore_case`, `nested_comments`, `char_literals`,
+  `directive`, `annotation`, `brackets = [["{", "}"]]`, `[comments] line, block = ["/*", "*/"]`,
+  `[strings] quotes, multiline`. Example: `sdk/samples/language-dockerfile`.
+- **Later:** tree-sitter and TextMate grammars. Raven colors by word lists today.
 
 ### G4. Editor-side registries (P2 owns)
 
@@ -279,7 +313,9 @@ commands = [{ id = "acme.docker-tools.up", title = "Docker: Up", when = "workspa
   and sidebar sections that any module (and the plugin manager) can add and remove at run time,
   keyed by owner id. The fixed `status.*` widgets keep working.
 - **Commands with arguments and results:** `CommandRegistry::add_ex(id, title, keys, fn(const Json& args) -> Json)`;
-  `add` stays as it is.
+  `add` stays as it is. `execute(id, args, &error) -> Json` runs one; `remove(id)` takes one away
+  (a plugin disabled). `add_async` is for a command that answers later (a plugin's), and
+  `execute_async(id, args, done, timeout)` runs any kind and never blocks.
 - **Signals:** `file_opened`, `workspace_switched`, `session_started|ended`, `activity_changed`
   and `config_changed` are added to `core/signals`.
 - **Generic config:** `Config::plugin_settings(id) -> Json` from `[plugins.<id>]`, and
@@ -293,14 +329,9 @@ commands = [{ id = "acme.docker-tools.up", title = "Docker: Up", when = "workspa
 
 | Milestone | Owns |
 |---|---|
-| P1 | `src/plugins/manifest*`, `plugin_store*`, `plugin_manager*`, `ui/panels/plugins.xml`, `tests/unit_plugins.cpp` |
+| P1 | `src/plugins/manifest*`, `plugin_store*`, `plugin_manager*`, `plugin_consent*`, `ui/panels/plugins.xml`, `tests/unit_plugins.cpp` |
 | P2 | `src/core/contrib*`, `command_registry*` (additive), `core/signals*`, `config*` (additive), `src/mcp/tool_registry*`, `ui/panels/settings_plugins.xml` |
 | P3 | `src/plugin_host/*`, `third_party/lua/`, the `odin-plugin-host` target, `src/plugins/host_client.{hpp,cpp}` (the editor side of the protocol), `sdk/` |
 | P4 | `src/plugins/plugin_ai.{hpp,cpp}`, its MCP and bridge handlers |
 | P5 | `src/plugins/plugin_index.{hpp,cpp}`, `plugin_verify.{hpp,cpp}`, `scripts/plugin_pack.sh`, the marketplace tab of the Plugins modal |
-| P6 | `src/plugins/native_plugin*`, remote host wiring in `src/remote/*`, `src/editor/language_files.{hpp,cpp}` (grammar TOML), packaging scripts (bundle `odin-plugin-host` in every package) |
-
-When a milestone needs something another one owns before it is merged:
-- code against the contract;
-- put a minimal stub in your own files, never in theirs;
-- list the stub in your report, and the integrator removes it.
+| P6 | `src/plugins/native_plugin*`, `native_hub*`, `remote_workspace*`, remote host wiring in `src/remote/*`, `src/editor/language_files.{hpp,cpp}` (grammar TOML), packaging scripts (bundle `odin-plugin-host` in every package) |

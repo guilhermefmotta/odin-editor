@@ -4,7 +4,9 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
 	${PROJECT_SOURCE_DIR}/src/core/config.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config_plugins.cpp
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/raven.cpp
 	${PROJECT_SOURCE_DIR}/src/core/log.cpp
 	${PROJECT_SOURCE_DIR}/src/core/scrub.cpp
 	${PROJECT_SOURCE_DIR}/src/core/crash.cpp
@@ -37,7 +39,9 @@ add_executable(editor_unit_tests
 	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
 	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
 	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/issue.cpp
 	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/turn_undo.cpp
 	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
 	${PROJECT_SOURCE_DIR}/src/session/markdown.cpp
 	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
@@ -69,6 +73,7 @@ add_executable(editor_mcp_tests
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/core/process.cpp
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/tool_registry.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
 	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp)
 target_include_directories(editor_mcp_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -113,6 +118,7 @@ add_test(NAME unit_scope COMMAND editor_scope_tests)
 add_executable(editor_assistant_team_tests
 	unit_assistant_team.cpp
 	${PROJECT_SOURCE_DIR}/src/assistant/team_tools.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_run.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/search_scope.cpp
 	${PROJECT_SOURCE_DIR}/src/workspace/file_index.cpp
 	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
@@ -176,6 +182,7 @@ add_executable(editor_keybindings_tests
 	unit_keybindings.cpp
 	${PROJECT_SOURCE_DIR}/src/core/keybindings.cpp
 	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/raven.cpp
 	${PROJECT_SOURCE_DIR}/src/core/log.cpp
 	${PROJECT_SOURCE_DIR}/src/core/scrub.cpp
 	${PROJECT_SOURCE_DIR}/src/core/crash.cpp
@@ -372,6 +379,10 @@ get_target_property(ODIN_HISTORY_TEST_SOURCES editor_context_edit_tests SOURCES)
 list(REMOVE_ITEM ODIN_HISTORY_TEST_SOURCES unit_context_edit.cpp)
 add_executable(editor_session_history_tests
 	unit_session_history.cpp
+	unit_lanes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/lanes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/fanout.cpp
+	${PROJECT_SOURCE_DIR}/src/session/direct_route.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_history.cpp
 	${PROJECT_SOURCE_DIR}/src/session/session_index.cpp
 	${PROJECT_SOURCE_DIR}/src/session/view_state.cpp
@@ -439,6 +450,9 @@ set_tests_properties(unit_engines PROPERTIES TIMEOUT 120)
 add_executable(editor_engine_setup_tests
 	unit_engine_setup.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_setup.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/bot_skills.cpp
+	${PROJECT_SOURCE_DIR}/src/team/skill_sources.cpp
+	${PROJECT_SOURCE_DIR}/src/team/session_skills.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/mcp_all.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/skill_dirs.cpp
 	${PROJECT_SOURCE_DIR}/src/engine/engine_usage.cpp
@@ -939,6 +953,7 @@ add_executable(editor_flow_tests
 	${PROJECT_SOURCE_DIR}/src/flow/worktrees.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/worktree_runs.cpp
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/tool_registry.cpp
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
 	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp
@@ -997,6 +1012,7 @@ add_executable(editor_agentmsg_tests
 	${PROJECT_SOURCE_DIR}/src/flow/orchestrator.cpp
 	${PROJECT_SOURCE_DIR}/src/flow/worktrees.cpp
 	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/tool_registry.cpp
 	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
 	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp
@@ -1042,6 +1058,7 @@ add_executable(editor_sidebar_tests
 	${PROJECT_SOURCE_DIR}/src/workspace/sidebar_layout.cpp
 	${PROJECT_SOURCE_DIR}/src/panels/panel_model.cpp
 	${PROJECT_SOURCE_DIR}/src/core/config.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config_plugins.cpp
 	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
 	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
@@ -1054,6 +1071,51 @@ if(MSVC)
 	target_compile_options(editor_sidebar_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_sidebar COMMAND editor_sidebar_tests)
+
+# the Team map's layout (team/team_map_model)
+add_executable(editor_team_map_tests unit_team_map.cpp ${PROJECT_SOURCE_DIR}/src/team/team_map_model.cpp)
+target_include_directories(editor_team_map_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+set_target_properties(editor_team_map_tests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(MSVC)
+	target_compile_options(editor_team_map_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_team_map COMMAND editor_team_map_tests)
+
+# the plugins' editor-side registries (docs/plans/plugins.md G4): contributed status / title / sidebar
+# items (core/contrib), commands with args and results, plugin settings (core/config_plugins), the
+# data-driven MCP tools and the remote allowlist (mcp/tool_registry)
+add_executable(editor_contrib_tests
+	unit_contrib.cpp
+	${PROJECT_SOURCE_DIR}/src/core/contrib.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config_plugins.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/core/command_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/core/raven.cpp
+	${PROJECT_SOURCE_DIR}/src/core/keybindings.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash.cpp
+	${PROJECT_SOURCE_DIR}/src/core/log.cpp
+	${PROJECT_SOURCE_DIR}/src/core/scrub.cpp
+	${PROJECT_SOURCE_DIR}/src/core/privacy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/crash_upload.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/tool_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp)
+target_include_directories(editor_contrib_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_contrib_tests PRIVATE raven::raven)
+editor_link_remote(editor_contrib_tests)
+if(WIN32)
+	target_compile_definitions(editor_contrib_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_contrib_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_contrib COMMAND editor_contrib_tests)
 
 # WORKSPACES (several per window, one shown): default names "Workspace N", list operations, which
 # workspace a session belongs to, workspaces.json read back, a .ced-workspace file's name (src/workspace/workspace_list),
@@ -1244,6 +1306,28 @@ if(MSVC)
 	target_compile_options(editor_themes_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_themes COMMAND editor_themes_tests)
+# Plugins (src/plugins, docs/plans/plugins.md G1): the manifest (TOML, versions, ids, permissions), the store
+# (packages, state.json, atomic updates), the live registry (MCP servers per engine), snippets, the samples
+add_executable(editor_plugins_tests
+	unit_plugins.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/manifest.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_store.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_contrib.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_snippets.cpp
+	${PROJECT_SOURCE_DIR}/src/core/vscode_theme.cpp
+	${PROJECT_SOURCE_DIR}/src/core/theme_xml.cpp
+	${PROJECT_SOURCE_DIR}/src/core/zip_read.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_plugins_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_plugins_tests PRIVATE SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+if(WIN32)
+	target_compile_definitions(editor_plugins_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_plugins_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_plugins COMMAND editor_plugins_tests)
 # odin-theme-convert: the same converter for scripts/gen_themes.py (--import-vscode)
 add_executable(odin_theme_convert
 	theme_convert_tool.cpp
@@ -1339,12 +1423,35 @@ if(MSVC)
 	target_compile_options(editor_bot_move_tests PRIVATE /W4 /utf-8 /permissive-)
 endif()
 add_test(NAME unit_bot_move COMMAND editor_bot_move_tests)
+# Bots on every engine (M7, docs/plans/multi-engine-sessions.md): `models:` in a bot's frontmatter, the one
+# resolver of a run's engine and model (team/bot_run), the setup grid (team/engine_grid_model), the skills
+# carried to an engine that keeps no skills folder (team/skill_carry), sign-in as files and variables say
+add_executable(editor_bot_run_tests
+	unit_bot_run.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_run.cpp
+	${PROJECT_SOURCE_DIR}/src/team/engine_grid_model.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/signed_in.cpp
+	${PROJECT_SOURCE_DIR}/src/team/skill_carry.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/team/model_choices.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/bot_skills.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/engine_catalog.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_bot_run_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_bot_run_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_bot_run_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_bot_run_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_bot_run COMMAND editor_bot_run_tests)
 # Instant return to place (M6, docs/plans/multitasking.md B2a/B2c/B2d): a chat's place in the session's view
 # state and found again after a restart (session/view_state, session/view_place), the recent places, Back /
 # Forward, the switcher's ranking (nav/place_model). bench_switch: what a switch costs besides painting on a
 # 6,000-block session, with budgets a slow CI runner meets (`bench_switch --strict`: a frame's)
 get_target_property(ODIN_PLACES_TEST_SOURCES editor_session_history_tests SOURCES)
-list(REMOVE_ITEM ODIN_PLACES_TEST_SOURCES unit_session_history.cpp)
+list(REMOVE_ITEM ODIN_PLACES_TEST_SOURCES unit_session_history.cpp unit_lanes.cpp)
 list(REMOVE_DUPLICATES ODIN_PLACES_TEST_SOURCES)
 foreach(target editor_places_tests bench_switch)
 	if(target STREQUAL "editor_places_tests")
@@ -1367,3 +1474,134 @@ endforeach()
 add_test(NAME unit_places COMMAND editor_places_tests)
 add_test(NAME bench_switch COMMAND bench_switch)
 set_tests_properties(bench_switch PROPERTIES TIMEOUT 300)
+# The plugin host (docs/plans/plugins.md G3, src/plugin_host): the protocol, the Lua sandbox, the
+# budgets, the permission checks of both sides
+add_executable(editor_plugin_host_tests
+	unit_plugin_host.cpp
+	${PROJECT_SOURCE_DIR}/src/plugin_host/host.cpp
+	${PROJECT_SOURCE_DIR}/src/plugin_host/lua_plugin.cpp
+	${PROJECT_SOURCE_DIR}/src/plugin_host/lua_internals.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/host_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_plugin_host_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_plugin_host_tests PRIVATE odin_lua)
+if(WIN32)
+	target_compile_definitions(editor_plugin_host_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_plugin_host_tests PRIVATE /W4 /utf-8 /permissive- /EHsc)
+endif()
+add_test(NAME unit_plugin_host COMMAND editor_plugin_host_tests)
+# the editor with the host and the sample plugins (opens a window)
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+	add_test(NAME e2e_plugin_host COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/e2e_plugin_host.py ${PROJECT_BINARY_DIR})
+	set_tests_properties(e2e_plugin_host PROPERTIES LABELS gpu TIMEOUT 600)
+endif()
+
+# AI plugins (src/plugins/plugin_ai, docs/plans/plugins.md P4): the plugin tools' registry (namespacing,
+# collisions), the permission ai:sessions, a bot's tool call forwarded to the plugin host, ai.send's routes,
+# ai.activity, ai.delegate, the activity events, and `--mcp` listing / forwarding them
+add_executable(editor_plugin_ai_tests
+	unit_plugin_ai.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_ai.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/tool_registry.cpp
+	${PROJECT_SOURCE_DIR}/src/activity/activity_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/direct_route.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/ipc.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${PROJECT_SOURCE_DIR}/src/panels/claude_integration.cpp
+	${PROJECT_SOURCE_DIR}/src/team/bot_move.cpp)
+target_include_directories(editor_plugin_ai_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_plugin_ai_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_plugin_ai_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_plugin_ai_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_plugin_ai COMMAND editor_plugin_ai_tests)
+
+# The plugin marketplace (src/plugins/plugin_index, plugin_verify, plugin_market; docs/plans/plugins.md G2):
+# semver / API ranges, index.json, search, updates, the kill switch, the cache (ETag, offline), signed
+# packages (SHA-256, Ed25519, trust on first use, key change), install / update against the sample index
+# of tests/fixtures/plugins-index (file:// and fake fetchers: no network)
+add_executable(editor_plugin_market_tests
+	unit_plugin_market.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_store.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/manifest.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_index.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_verify.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/plugin_market.cpp
+	${PROJECT_SOURCE_DIR}/src/account/crypto.cpp
+	${PROJECT_SOURCE_DIR}/src/core/zip_read.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_plugin_market_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_plugin_market_tests PRIVATE SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+odin_link_account(editor_plugin_market_tests)
+target_link_libraries(editor_plugin_market_tests PRIVATE Threads::Threads)
+if(WIN32)
+	target_compile_definitions(editor_plugin_market_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_plugin_market_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_plugin_market COMMAND editor_plugin_market_tests)
+# The same in the real editor (it opens a window: run with ctest -L gpu)
+if(NOT WIN32)
+	add_test(NAME plugin_market_e2e COMMAND ${PROJECT_SOURCE_DIR}/tests/plugin_market_e2e.sh $<TARGET_FILE:editor>)
+	set_tests_properties(plugin_market_e2e PROPERTIES LABELS gpu TIMEOUT 300)
+endif()
+
+# Plugins P6 (docs/plans/plugins.md): languages from grammar files (src/editor/language_files: the TOML
+# reader, the grammar format, VS Code's language-configuration.json, registered with Raven and removed
+# again, headless), and native-executable plugins (src/plugins/native_plugin*: the manifest's `native`
+# per platform, the permission, the crash policy, the JSON-RPC peer, the sample C plugin started for
+# real, locally and on a "remote" over the local transport with odin-plugin-host installed beside
+# odin-server: remote/remote_plugins)
+add_executable(odin-sample-native-hello ${PROJECT_SOURCE_DIR}/sdk/samples/native-hello/src/main.c)
+if(MSVC)
+	target_compile_definitions(odin-sample-native-hello PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
+add_executable(editor_language_files_tests
+	unit_language_files.cpp
+	${PROJECT_SOURCE_DIR}/src/editor/language_files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_language_files_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_definitions(editor_language_files_tests PRIVATE SAMPLES_DIR="${PROJECT_SOURCE_DIR}/sdk/samples")
+target_link_libraries(editor_language_files_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_language_files_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_language_files_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_language_files COMMAND editor_language_files_tests)
+add_executable(editor_native_plugin_tests
+	unit_native_plugin.cpp
+	${EDITOR_REMOTE_SOURCES}
+	${PROJECT_SOURCE_DIR}/src/editor/language_files.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/native_plugin.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/remote_workspace.cpp
+	${PROJECT_SOURCE_DIR}/src/plugins/host_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/remote/remote_plugins.cpp)
+target_include_directories(editor_native_plugin_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+editor_link_remote(editor_native_plugin_tests)
+target_link_libraries(editor_native_plugin_tests PRIVATE raven::raven)
+add_dependencies(editor_native_plugin_tests odin-server odin-sample-native-hello)
+target_compile_definitions(editor_native_plugin_tests PRIVATE REMOTE_SERVER_BINARY="$<TARGET_FILE:odin-server>"
+	NATIVE_HELLO_BIN="$<TARGET_FILE:odin-sample-native-hello>" SAMPLES_DIR="${PROJECT_SOURCE_DIR}/sdk/samples"
+	EDITOR_VERSION="${EDITOR_VERSION}")
+if(MSVC)
+	target_compile_options(editor_native_plugin_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_native_plugin COMMAND editor_native_plugin_tests)
+set_tests_properties(unit_native_plugin PROPERTIES TIMEOUT 180)

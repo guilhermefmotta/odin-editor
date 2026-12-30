@@ -1,0 +1,11 @@
+{
+	"Range for": {
+		"prefix": "forr",
+		"body": ["for (const auto& ${1:item} : ${2:items}) {", "\t$0", "}"],
+		"description": "A range-based for loop"
+	},
+	"Header comment": {
+		"prefix": "hdr",
+		"body": "// ${TM_FILENAME}: ${1:what it is}$0"
+	}
+}

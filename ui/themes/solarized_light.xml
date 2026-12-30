@@ -11,7 +11,7 @@
 		Input="#DDD6C1" Focus="#A78969" Selection="#EEE8D5" RowHovered="#E6E2D0"
 		Track="#D9D2C2" Handle="#DFDDCE" HandleHovered="#7F8581" Separator="#ECE8D8"
 		Header="#EEE8D5" HeaderHovered="#E2DECD" TabActive="#FDF6E3"
-		Popup="#EEE8D5FF" PopupBorder="#DFDDCE" Shadow="#00000024"
+		Popup="#EEE8D5BD" PopupBorder="#DFDDCE" Shadow="#00000024"
 		Tooltip="#F6F6F8" TooltipText="#566970" Switch="#A78969"
 		Success="#829500" Warning="#B08600" Danger="#DC322F" Link="#A78969" Code="#566970"/>
 	<!-- 4/8 px rhythm, 28 px controls, 24 px rows, 12 px sheets (macOS Sequoia) -->
@@ -29,7 +29,7 @@
 	<Style Class="segmented" Background="#5669700F" Panel="#5669700F" BorderColor="#ECE8D8" BorderWidth="1" CornerRadius="8"/>
 	<Style Class="vline" Background="#DFDDCE" Panel="#DFDDCE"/>
 	<!-- the inspector drawer (changes): a solid full-height sheet over a dimmed, blurred window -->
-	<Style Class="inspector" Background="#EEE8D5" Panel="#EEE8D5" BorderColor="#DFDDCE" BorderWidth="1" CornerRadius="0" ShadowColor="#00000024" ShadowSize="40"/>
+	<Style Class="inspector" Background="#EEE8D5BD" Panel="#EEE8D5BD" BorderColor="#DFDDCE" BorderWidth="1" CornerRadius="0" ShadowColor="#00000024" ShadowSize="40" BlurRadius="34"/>
 	<Style Class="drawer-backdrop" Background="#00000038" Panel="#00000038" Material="FrostedGlass"/>
 	<Style Class="group" Background="#FDF6E3" Panel="#FDF6E3" BorderColor="#ECE8D8" BorderWidth="1" CornerRadius="12"/>
 	<Style Class="grouprow" Background="None" Panel="#00000000"/>
@@ -46,13 +46,17 @@
 	<Style Class="branch" Background="#A7896914" Panel="#A7896914" BorderColor="#A7896940" BorderWidth="1" CornerRadius="6"/>
 	<Style Widget="Label" Class="branch-text" Text="#A78969" FontSize="11.5"/>
 	<Style Widget="Label" Class="name" Text="#566970" FontSize="12.5"/>
-	<Style Class="sidebar" Background="#EEE8D5" Panel="#EEE8D5" BorderColor="#ECE8D8" BorderWidth="1"/>
+	<Style Class="shell" Background="#EEE8D5" Panel="#EEE8D5"/>
+	<Style Class="sidebar" Background="None" Panel="#00000000" BorderColor="None"/>
 	<Style Class="activitybar" Background="#EEE8D5" Panel="#EEE8D5"/>
-	<Style Class="statusbar" Background="#EEE8D5" Panel="#EEE8D5" BorderColor="#ECE8D8" BorderWidth="1"/>
+	<Style Class="statusbar" Background="None" Panel="#00000000" BorderColor="None"/>
 
 	<!-- sheets and popovers: rounded 12, a hairline and a soft deep shadow -->
-	<Style Class="overlay" Background="#EEE8D5FF" Panel="#EEE8D5FF" BorderColor="#DFDDCE" BorderWidth="1" CornerRadius="12"
-		ShadowColor="#00000024" ShadowSize="36"/>
+	<Style Class="overlay" Background="#EEE8D5BD" Panel="#EEE8D5BD" BorderColor="#DFDDCE" BorderWidth="1" CornerRadius="12"
+		ShadowColor="#00000024" ShadowSize="36" BlurRadius="34"/>
+	<!-- the palette: the row chosen -->
+	<Style Class="palrow" Background="None" Panel="#00000000" BorderColor="None" CornerRadius="8"/>
+	<Style Class="palrow-active" Background="#A7896924" Panel="#A7896924" CornerRadius="8"/>
 	<Style Class="backdrop" Background="#0000001F" Panel="#0000001F"/>
 
 	<!-- text roles: section headers (11, uppercase in the layout), secondary, tertiary -->
@@ -91,6 +95,12 @@
 	<!-- menus: the hovered entry filled with the accent, white text, rounded (macOS) -->
 	<Style Widget="Menu" Part="Item" State="Hovered" Background="#A78969" Foreground="#1D1D1F" CornerRadius="5"/>
 	<Style Widget="Button" Class="active" Background="#A7896924" BorderColor="#A7896966" Foreground="#A78969"/>
+	<!-- a group of icon buttons in one capsule (the sidebar's navigators, the title bar) -->
+	<Style Class="capsule" Background="#56697012" Panel="#56697012" BorderColor="#5669700F" BorderWidth="1" CornerRadius="15"/>
+	<Style Widget="Button" Class="nav" CornerRadius="12" Background="None" BorderColor="None" Foreground="#5F6867"/>
+	<Style Widget="Button" Class="nav-active" CornerRadius="12" Background="#56697024" BorderColor="None" Foreground="#A78969"/>
+	<Style Widget="Button" Class="navrow" CornerRadius="7"/>
+	<Style Widget="Button" Class="navrow-active" Background="#5669701A" BorderColor="None" Foreground="#566970" CornerRadius="7"/>
 	<Style Widget="Button" Class="activity" CornerRadius="8" Foreground="#5F6867"/>
 	<Style Widget="Button" Class="activity active" Background="#A7896924" BorderColor="#A7896959" Foreground="#A78969"/>
 	<Style Widget="Button" Class="quick" Background="#DDD6C1" BorderColor="#DFDDCE" Foreground="#5F6867" CornerRadius="8"/>
@@ -117,6 +127,8 @@
 	<!-- fields: white (or recessed) with a hairline, the accent ring when focused -->
 	<Style Widget="TextInput" Background="#DDD6C1" BorderColor="#DFDDCE" BorderWidth="1" CornerRadius="6"/>
 	<Style Widget="TextInput" State="Focused" BorderColor="#A78969"/>
+	<Style Widget="TextInput" Class="bare" Background="None" BorderColor="None" BorderWidth="0"/>
+	<Style Widget="TextInput" Class="bare" State="Focused" BorderColor="None" BorderWidth="0"/>
 	<Style Widget="TextEditor" Background="#FDF6E3"/>
 	<Style Widget="ComboBox" Background="#FDF6E3" BorderColor="#DFDDCE" BorderWidth="1" CornerRadius="6"/>
 

@@ -4,7 +4,7 @@
 // ("AI: Default Engine…" changes it). The chosen folder and engine are handed back; the session
 // then opens as its own context.
 //
-// FolderList and default_engine_line() are the pieces "New Workspace" (session/resume_picker)
+// FolderList, engine_line() and fill_engines() are the pieces "New Workspace" (session/resume_picker)
 // shows too: the same folders, the same engine line, above the sessions to resume.
 #pragma once
 
@@ -50,13 +50,16 @@ private:
 	std::vector<std::string> texts_;
 };
 
-// the default engine as the sheets show it: "Claude Code  ·  ✓ 2.1.3" (+ "  ·  log in: …" when it
+// the picked engine as the sheets show it: "Claude Code  ·  ✓ 2.1.3" (+ "  ·  log in: …" when it
 // needs a step first: `warn`)
 struct EngineLine {
 	std::string id, name, text;
 	bool warn = false;
 };
-EngineLine default_engine_line();
+// `picked` "" (or no longer an engine): the default one
+EngineLine engine_line(const std::string& picked = {});
+// the sheets' engine popup: every engine, `picked` selected; `ids` gets the rows' engines
+void fill_engines(Rid combo, const std::string& picked, std::vector<std::string>& ids);
 
 class FolderPicker {
 public:
@@ -66,7 +69,7 @@ public:
 	FolderPicker& operator=(const FolderPicker&) = delete;
 
 	// candidates: most relevant first (duplicates and missing folders dropped here); the session
-	// runs on the default engine (shown, not chosen)
+	// runs on the engine picked in the sheet, the default one first
 	void open(std::vector<fs::path> candidates, std::function<void(fs::path, std::string)> chosen);
 	// the engine the session will run on (tests, screenshots)
 	std::string engine() const { return engine_.id; }
@@ -78,7 +81,10 @@ private:
 	void accept();
 	void choose(const fs::path& folder);
 	void show_selected();
-	void show_engine(); // the default engine and what is found of it
+	void show_engine(); // the picked engine and what is found of it
+	std::string picked_;                  // the engine picked in the popup ("" the default)
+	std::vector<std::string> engine_ids_; // the popup's rows
+	bool filling_ = false;
 	EngineLine engine_;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 	static int on_filter_event(Rid input, const REvent* event, void* user_data);
@@ -87,11 +93,12 @@ private:
 	static void on_selection(Rid list, int index, void* user_data);
 	static void on_browse(Rid button, void* user_data);
 	static void on_clone(Rid button, void* user_data);
+	static void on_branch(Rid button, void* user_data);
 
 	EditorApp& app_;
 	std::unique_ptr<ModalPanel> panel_;
 	Rid filter_ = R_INVALID_ID, list_ = R_INVALID_ID, path_ = R_INVALID_ID, browse_ = R_INVALID_ID;
-	Rid engine_status_ = R_INVALID_ID;
+	Rid engine_status_ = R_INVALID_ID, engines_ = R_INVALID_ID;
 	FolderList folders_;
 	std::function<void(fs::path, std::string)> chosen_;
 };

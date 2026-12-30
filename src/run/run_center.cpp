@@ -1,4 +1,5 @@
 #include "run/run_center.hpp"
+#include "plugins/plugin_contrib.hpp"
 
 #include "remote/net.hpp"
 #include "remote/ports_ui.hpp"
@@ -249,6 +250,30 @@ void RunCenter::detect() {
 		if (!places.empty() && !files::is_remote(places.front())) {
 			if (auto text = read(user_file)) {
 				for (run::Target& t : run::user_targets(*text, places.front())) found->push_back(std::move(t));
+			}
+		}
+		// the enabled plugins' targets (src/plugins): this computer's commands, in the first place
+		if (!places.empty() && !files::is_remote(places.front())) {
+			for (const plugins::Live& l : plugins::live()) {
+				for (const plugins::RunTarget& r : l.run) {
+					run::Target t;
+					t.kind = run::Target::Kind::User;
+					t.root = places.front();
+					t.place = places.front().filename().string();
+					std::string cwd = r.cwd;
+					for (size_t at = cwd.find("${workspace}"); at != std::string::npos; at = cwd.find("${workspace}")) cwd.replace(at, 12, files::generic(places.front()));
+					cwd = plugins::resolve_args(l.dir, { cwd }).front();
+					const fs::path c(cwd);
+					t.cwd = cwd.empty() ? places.front() : c.is_absolute() ? c : (places.front() / c).lexically_normal();
+					t.argv = run::split_command(r.command);
+					if (t.argv.empty()) continue;
+					t.argv.front() = plugins::resolve_command(l.dir, t.argv.front());
+					t.argv = plugins::resolve_args(l.dir, t.argv);
+					t.env = r.env;
+					t.name = r.name;
+					t.id = "plugin:" + l.owner + ":" + r.name;
+					found->push_back(std::move(t));
+				}
 			}
 		}
 		post_ui([this, alive, found, generation, docker_there] {

@@ -355,6 +355,7 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	d.outcome.teammate = args.teammate;
 	d.outcome.engine = args.engine_name.empty() ? args.engine : args.engine_name;
 	d.outcome.model = args.model;
+	d.outcome.note = args.run_note;
 	Handoff h;
 	h.teammate_name = args.teammate_name;
 	h.caller_name = args.caller_name;
@@ -377,6 +378,8 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 	req.teammate = args.teammate;
 	req.engine = args.engine;
 	req.model = args.model;
+	req.given_model = args.given_model;
+	req.run_note = args.run_note;
 	req.cwd = args.cwd;
 	req.prompt = handoff_prompt(h);
 	req.title = args.fork ? "\xE2\x86\xB3 " + task_title(args.task, 60)
@@ -414,7 +417,7 @@ std::string Orchestrator::delegate(DelegateArgs args, std::string& error) {
 				if (Node* n = graph_for(dl.session).node(dl.node_id)) n->worktree = path;
 				host_.delegation_event(id, "worktree", path);
 			} else {
-				dl.outcome.note = "no worktree (" + error + "): it ran in the folder itself";
+				dl.outcome.note += (dl.outcome.note.empty() ? "" : " ") + ("no worktree (" + error + "): it ran in the folder itself");
 				dl.args.isolate = false;
 			}
 			if (dl.cancelled) {
@@ -924,16 +927,26 @@ void Orchestrator::start_branch(Run& r, const Step& s, size_t index) {
 		return;
 	}
 	const std::string name = std::format("{}-{}-{}", r.info.id, s.id, s.parallel[index].label);
-	host_.make_worktree(base_cwd, name, [this, alive, run_id, step_id, index, launch](std::string path, std::string base, std::string error) {
+	host_.make_worktree(base_cwd, name, [this, alive, run_id, step_id, index, launch, base_cwd](std::string path, std::string base, std::string error) {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
 		Run* again = run(run_id);
-		if (!again || finished(again->info.state)) {
-			if (!path.empty() && again) host_.remove_worktree(again->cwd, path);
+		StepState* now = again ? &again->steps[step_id] : nullptr;
+		if (!again || finished(again->info.state) || index >= now->branches.size()) {
+			// the run ended while it was made: no bot ran in it
+			if (path.empty()) return;
+			BranchTree t;
+			t.cwd = base_cwd;
+			t.path = path;
+			t.base = base;
+			t.run = run_id;
+			t.step = step_id;
+			if (again) t.session = again->info.session;
+			host_.worktree_made(t);
+			host_.retire_worktree(t, {});
 			return;
 		}
-		StepState& st = again->steps[step_id];
-		if (index >= st.branches.size()) return;
+		StepState& st = *now;
 		if (!error.empty() || path.empty()) {
 			LaunchResult res;
 			res.failed = true;
@@ -944,6 +957,7 @@ void Orchestrator::start_branch(Run& r, const Step& s, size_t index) {
 		st.branches[index].worktree = path;
 		st.branches[index].base = base;
 		if (Node* n = graph_for(again->info.session).node(st.branches[index].node_id)) n->worktree = path;
+		host_.worktree_made(tree_of(*again, step_id, st.branches[index]));
 		launch(path);
 	});
 }
@@ -1018,9 +1032,7 @@ void Orchestrator::merge(Run& r, const Step& s) {
 	if (ok == 0) {
 		std::string notes;
 		for (const Branch& b : st.branches) notes += (notes.empty() ? "" : "; ") + b.label + ": " + (b.note.empty() ? std::string("failed") : b.note);
-		for (const Branch& b : st.branches) {
-			if (!b.worktree.empty()) r.kept_worktrees.push_back(b.worktree);
-		}
+		keep_branches(r, s.id);
 		step_done(r, s, {}, {}, {}, true, "every branch failed (" + notes + ")");
 		return;
 	}
@@ -1054,16 +1066,14 @@ void Orchestrator::merge(Run& r, const Step& s) {
 		}
 		// code changes in worktrees are not merged in "all": kept, with their patches
 		bool patches = false;
-		for (const Branch& b : st.branches) patches = patches || !b.patch.empty();
-		if (patches) {
-			for (const Branch& b : st.branches) {
-				if (!b.worktree.empty()) r.kept_worktrees.push_back(b.worktree);
+		for (const Branch& b : st.branches) patches = patches || !b.patch.empty() || (!b.failed && b.note.starts_with("diff: ")); // (changes that could not be read)
+		if (patches) keep_branches(r, s.id);
+		else
+			for (Branch& b : st.branches) {
+				if (b.worktree.empty()) continue;
+				b.settled = true;
+				host_.retire_worktree(tree_of(r, s.id, b), {}); // (a failed branch's work is not in its patch: kept as a ref)
 			}
-		} else {
-			for (const Branch& b : st.branches) {
-				if (!b.worktree.empty()) host_.remove_worktree(r.cwd, b.worktree);
-			}
-		}
 		step_done(r, s, report, word, files, false, patches ? "merge: all keeps every branch's worktree (choose with merge: user or judge to apply one)" : "");
 		return;
 	}
@@ -1096,9 +1106,7 @@ void Orchestrator::merge(Run& r, const Step& s) {
 		if (!sp || again->steps[step_id].state != NodeState::Waiting) return;
 		if (pick == -1) judge(*again, *sp);
 		else if (pick < 0 || static_cast<size_t>(pick) >= again->steps[step_id].branches.size()) {
-			for (const Branch& b : again->steps[step_id].branches) {
-				if (!b.worktree.empty()) again->kept_worktrees.push_back(b.worktree);
-			}
+			keep_branches(*again, step_id);
 			step_done(*again, *sp, {}, {}, {}, true, "stopped: no result was chosen");
 		} else use_branch(*again, *sp, pick, {}, {});
 	});
@@ -1132,6 +1140,7 @@ void Orchestrator::judge(Run& r, const Step& s) {
 	req.prompt = judge_prompt(render(s.prompt, vars(r, s)), st.branches, code);
 	req.title = std::format("{} \xC2\xB7 judge", r.spec.name);
 	req.mode = "plan"; // the judge reads, it does not edit
+	resolve(req);
 	req.vocab = vocab_;
 	const std::string run_id = r.info.id, step_id = s.id;
 	std::weak_ptr<bool> alive = alive_;
@@ -1151,18 +1160,14 @@ void Orchestrator::judge(Run& r, const Step& s) {
 		}
 		StepState& st2 = again->steps[step_id];
 		if (res.failed || res.stopped) {
-			for (const Branch& b : st2.branches) {
-				if (!b.worktree.empty()) again->kept_worktrees.push_back(b.worktree);
-			}
+			keep_branches(*again, step_id);
 			step_done(*again, *sp, res.report, {}, {}, true, "the judge failed: " + (res.error.empty() ? std::string("no report") : res.error));
 			return;
 		}
 		const int pick = judge_choice(res.report, st2.branches);
 		if (code) {
 			if (pick < 0) {
-				for (const Branch& b : st2.branches) {
-					if (!b.worktree.empty()) again->kept_worktrees.push_back(b.worktree);
-				}
+				keep_branches(*again, step_id);
 				step_done(*again, *sp, res.report, {}, {}, true, "the judge named no branch (CHOICE: <label>)");
 				return;
 			}
@@ -1184,15 +1189,21 @@ void Orchestrator::use_branch(Run& r, const Step& s, int index, const std::strin
 		n->note = chosen.label.empty() ? std::string("merged by the judge") : "chose " + chosen.label;
 	}
 	const std::string run_id = r.info.id, step_id = s.id;
-	auto cleanup = [this, run_id, step_id](bool keep_all) {
+	auto cleanup = [this, run_id, step_id, chosen](bool keep_all) {
 		Run* again = run(run_id);
 		if (!again) return;
-		for (const Branch& b : again->steps[step_id].branches) {
-			if (b.worktree.empty()) continue;
-			if (keep_all) again->kept_worktrees.push_back(b.worktree);
-			else host_.remove_worktree(again->cwd, b.worktree);
+		if (keep_all) return keep_branches(*again, step_id);
+		for (Branch& b : again->steps[step_id].branches) {
+			if (b.worktree.empty() || b.settled) continue;
+			b.settled = true;
+			host_.retire_worktree(tree_of(*again, step_id, b), b.worktree == chosen.worktree ? chosen.patch : std::string());
 		}
 	};
+	if (!chosen.worktree.empty() && chosen.patch.empty() && chosen.note.starts_with("diff: ")) {
+		cleanup(true);
+		step_done(r, s, report, word, chosen.files, true, std::format("could not read {}'s changes ({}); its worktree is kept: {}", chosen.label, chosen.note, chosen.worktree));
+		return;
+	}
 	if (chosen.patch.empty()) {
 		cleanup(false);
 		step_done(r, s, report, word, chosen.files, false, {});
@@ -1372,6 +1383,31 @@ void Orchestrator::stop_run(const std::string& id, const std::string& why) {
 	if (Run* r = run(id); r && !finished(r->info.state)) end_run(*r, NodeState::Stopped, why);
 }
 
+BranchTree Orchestrator::tree_of(const Run& r, const std::string& step_id, const Branch& b) const {
+	BranchTree t;
+	t.cwd = r.cwd;
+	if (const Step* s = r.spec.step(step_id); s && !s->cwd.empty()) t.cwd = files::generic(fs::path(r.cwd) / s->cwd);
+	t.path = b.worktree;
+	t.base = b.base;
+	t.session = r.info.session;
+	t.run = r.info.id;
+	t.step = step_id;
+	t.label = b.label;
+	t.teammate = b.teammate;
+	t.engine = b.engine;
+	t.task = r.spec.name + " \xC2\xB7 " + step_id + " \xC2\xB7 " + b.label;
+	return t;
+}
+
+void Orchestrator::keep_branches(Run& r, const std::string& step_id) {
+	for (Branch& b : r.steps[step_id].branches) {
+		if (b.worktree.empty() || b.settled) continue;
+		b.settled = true;
+		r.kept_worktrees.push_back(b.worktree);
+		host_.keep_worktree(tree_of(r, step_id, b));
+	}
+}
+
 void Orchestrator::end_run(Run& r, NodeState state, const std::string& note) {
 	if (finished(r.info.state)) return;
 	r.info.state = state;
@@ -1397,8 +1433,9 @@ void Orchestrator::end_run(Run& r, NodeState state, const std::string& note) {
 		stop_node(node_of(r, s.id));
 		for (const Runner& b : s.parallel) stop_node(node_of(r, s.id) + ":" + b.label);
 		for (const Branch& b : st.branches) {
-			if (!b.worktree.empty() && state != NodeState::Done && std::find(r.kept_worktrees.begin(), r.kept_worktrees.end(), b.worktree) == r.kept_worktrees.end())
-				r.kept_worktrees.push_back(b.worktree);
+			if (b.worktree.empty() || b.settled || state == NodeState::Done) continue;
+			keep_branches(r, s.id);
+			break;
 		}
 	}
 	// queued launches of this run never start
@@ -1506,9 +1543,21 @@ void Orchestrator::set_node_phase(const std::string& session, const std::string&
 	changed(session);
 }
 
+void Orchestrator::resolve(LaunchRequest& req) {
+	const std::string engine = req.engine, model = req.model;
+	host_.resolve_run(req);
+	if (req.engine == engine && req.model == model) return;
+	// its node shows where it runs
+	if (Node* n = graph_for(req.session).node(req.node_id)) {
+		n->engine = req.engine;
+		n->model = req.model;
+	}
+}
+
 void Orchestrator::prepare(const std::string& run_id, const std::string& step_id, LaunchRequest req, std::function<void(LaunchResult)> done) {
 	Run* r = run(run_id);
 	if (!r) return;
+	resolve(req);
 	const std::string node = req.node_id;
 	const int round = r->steps[step_id].rounds;
 	// a later round of a loop: the same session as its last round (it remembers its own comments)

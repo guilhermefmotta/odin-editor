@@ -619,12 +619,13 @@ fs::path WorkspaceChanges::tool_path(const session::AgentSession& s, const Json&
 	if (p.empty()) return {};
 	fs::path path(p);
 	if (p.starts_with("~/")) path = files::home() / p.substr(2);
-	if (path.is_relative()) path = s.cwd() / path;
+	if (path.is_relative()) path = s.run_cwd() / path;
 	return local_canonical(path.lexically_normal());
 }
 
 // a tool call's key: the session's and the call's id (ACP engines number their calls per session: two
 // sessions can both have a "call_1" at work)
+// (`session`: AgentSession::writer_key, so each engine of a session is a writer of its own)
 static std::string tool_key(const std::string& session, const std::string& id) { return session + '\n' + id; }
 
 void WorkspaceChanges::on_session_event(const session::AgentSession& s, const engine::Event& e) {
@@ -634,8 +635,8 @@ void WorkspaceChanges::on_session_event(const session::AgentSession& s, const en
 		if (ws.empty()) return;
 		if (e.kind == Kind::ToolStarted) tool_started(s, ws, e.id, e.name, e.json);
 		else {
-			command_finished(tool_key(s.key(), e.id));
-			edit_finished(tool_key(s.key(), e.id));
+			command_finished(tool_key(s.writer_key(), e.id));
+			edit_finished(tool_key(s.writer_key(), e.id));
 		}
 		return;
 	}
@@ -643,8 +644,8 @@ void WorkspaceChanges::on_session_event(const session::AgentSession& s, const en
 	const Json& line = e.json;
 	const std::string& type = line["type"].as_string();
 	if (type == "result") {
-		commands_of_session_finished(s.key());
-		edits_of_session_finished(s.key());
+		commands_of_session_finished(s.writer_key());
+		edits_of_session_finished(s.writer_key());
 		return;
 	}
 	if (type != "assistant" && type != "user") return;
@@ -660,10 +661,10 @@ void WorkspaceChanges::on_session_event(const session::AgentSession& s, const en
 		else {
 			const std::string id = item["tool_use_id"].as_string();
 			tool_result(s, ws, id, line["toolUseResult"]);
-			command_finished(tool_key(s.key(), id));
+			command_finished(tool_key(s.writer_key(), id));
 			// whatever the result (done, failed, denied before it ran): the files it was about are
 			// compared with their baselines again, so an edit that did not happen leaves no change behind
-			edit_finished(tool_key(s.key(), id));
+			edit_finished(tool_key(s.writer_key(), id));
 		}
 	}
 }
@@ -673,12 +674,12 @@ void WorkspaceChanges::tool_started(const session::AgentSession& s, const std::s
 	if (is_edit_tool(name)) {
 		const fs::path path = tool_path(s, input);
 		if (!path.empty()) {
-			record_now(workspace, path, wsledger::Origin::Ai, s.key(), id);
+			record_now(workspace, path, wsledger::Origin::Ai, s.writer_key(), id);
 			// recorded before the user allowed it (a permission asked): its result checks it again
 			if (!id.empty()) {
-				PendingEdit& pending = edits_[tool_key(s.key(), id)];
+				PendingEdit& pending = edits_[tool_key(s.writer_key(), id)];
 				pending.workspace = workspace;
-				pending.session = s.key();
+				pending.session = s.writer_key();
 				if (const std::string g = generic(path); std::find(pending.paths.begin(), pending.paths.end(), g) == pending.paths.end()) {
 					pending.paths.push_back(g);
 					// the file as this edit finds it (what its writer started from: an automatic merge's base for it)
@@ -691,13 +692,13 @@ void WorkspaceChanges::tool_started(const session::AgentSession& s, const std::s
 			const std::string to = input["destination"].as_string().empty() ? input["new_path"].as_string() : input["destination"].as_string();
 			if (!to.empty()) {
 				fs::path t(to);
-				if (t.is_relative()) t = s.cwd() / t;
-				if (!path_exists(t)) record_content(workspace, t.lexically_normal(), wsledger::Origin::Ai, std::nullopt, s.key(), id, false);
+				if (t.is_relative()) t = s.run_cwd() / t;
+				if (!path_exists(t)) record_content(workspace, t.lexically_normal(), wsledger::Origin::Ai, std::nullopt, s.writer_key(), id, false);
 			}
 		}
 		return;
 	}
-	if (is_command_tool(name) && name != "BashOutput" && !id.empty() && !commands_.count(tool_key(s.key(), id))) command_started(s, workspace, id, input["command"].as_string());
+	if (is_command_tool(name) && name != "BashOutput" && !id.empty() && !commands_.count(tool_key(s.writer_key(), id))) command_started(s, workspace, id, input["command"].as_string());
 }
 
 void WorkspaceChanges::tool_result(const session::AgentSession& s, const std::string& workspace, const std::string& id, const Json& result) {
@@ -705,17 +706,17 @@ void WorkspaceChanges::tool_result(const session::AgentSession& s, const std::st
 	const std::string file = result["filePath"].as_string();
 	if (file.empty()) return;
 	fs::path path(file);
-	if (path.is_relative()) path = s.cwd() / path;
+	if (path.is_relative()) path = s.run_cwd() / path;
 	path = local_canonical(path.lexically_normal());
 	// the content before the write, as the engine says (it corrects a baseline read after the write began)
-	if (result["type"].as_string() == "create") record_content(workspace, path, wsledger::Origin::Ai, std::nullopt, s.key(), id, true);
-	else if (result["originalFile"].is_string()) record_content(workspace, path, wsledger::Origin::Ai, result["originalFile"].as_string(), s.key(), id, true);
+	if (result["type"].as_string() == "create") record_content(workspace, path, wsledger::Origin::Ai, std::nullopt, s.writer_key(), id, true);
+	else if (result["originalFile"].is_string()) record_content(workspace, path, wsledger::Origin::Ai, result["originalFile"].as_string(), s.writer_key(), id, true);
 	// what the edit started from, as the engine says
-	if (const auto pe = edits_.find(tool_key(s.key(), id)); pe != edits_.end()) {
+	if (const auto pe = edits_.find(tool_key(s.writer_key(), id)); pe != edits_.end()) {
 		if (result["type"].as_string() == "create") pe->second.before[generic(path)] = std::string();
 		else if (result["originalFile"].is_string()) pe->second.before[generic(path)] = result["originalFile"].as_string();
 	}
-	else record_now(workspace, path, wsledger::Origin::Ai, s.key(), {});
+	else record_now(workspace, path, wsledger::Origin::Ai, s.writer_key(), {});
 	check_back(workspace, { generic(path) });
 }
 
@@ -830,6 +831,13 @@ void WorkspaceChanges::drop_writer(const std::string& workspace, const std::stri
 	if (wsledger::drop_writer(ledgers_[workspace], path, session)) changed(workspace);
 }
 
+bool WorkspaceChanges::edit_in_flight(const std::string& path, const std::string& writer) const {
+	const std::string p = generic(local_canonical(fs::path(path)));
+	return std::any_of(edits_.begin(), edits_.end(), [&](const auto& e) {
+		return e.second.session == writer && std::find(e.second.paths.begin(), e.second.paths.end(), p) != e.second.paths.end();
+	});
+}
+
 void WorkspaceChanges::edits_of_session_finished(const std::string& session_key) {
 	std::vector<std::string> ids;
 	for (const auto& [id, e] : edits_)
@@ -841,9 +849,9 @@ void WorkspaceChanges::command_started(const session::AgentSession& s, const std
 	auto cmd = std::make_unique<Command>();
 	cmd->line = line;
 	cmd->workspace = workspace;
-	cmd->session = s.key();
+	cmd->session = s.writer_key();
 	cmd->start = now_ms();
-	cmd->folders.push_back(local_canonical(s.cwd()));
+	cmd->folders.push_back(local_canonical(s.run_cwd()));
 	for (const std::string& d : s.add_dirs()) cmd->folders.push_back(local_canonical(fs::path(d)));
 	// its repositories: those the status engine knows in its folders, and the one holding its folder
 	if (const auto engine = app_.git().engine()) {
@@ -859,7 +867,7 @@ void WorkspaceChanges::command_started(const session::AgentSession& s, const std
 		}
 	}
 	// (canonical, as the status engine and the ledger have paths: /tmp is /private/tmp on macOS)
-	if (auto own = gitfiles::locate(local_canonical(s.cwd()))) {
+	if (auto own = gitfiles::locate(local_canonical(s.run_cwd()))) {
 		own->root = local_canonical(own->root);
 		const bool known = std::any_of(cmd->repos.begin(), cmd->repos.end(),
 			[&](const gitstatus::RepoInfo& r) { return files::same_path(local_canonical(r.root), own->root); });
@@ -911,7 +919,7 @@ void WorkspaceChanges::command_started(const session::AgentSession& s, const std
 		at->ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 		at->git_ready.store(true, std::memory_order_release);
 	});
-	commands_[tool_key(s.key(), id)] = std::move(cmd);
+	commands_[tool_key(s.writer_key(), id)] = std::move(cmd);
 }
 
 std::vector<wsledger::Span> WorkspaceChanges::spans_now() const {

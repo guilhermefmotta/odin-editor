@@ -12,6 +12,7 @@
 #pragma once
 
 #include "session/agent_protocol.hpp"
+#include "session/fanout.hpp"
 #include "session/chat_search.hpp"
 #include "ci/ci_model.hpp"
 #include "features/find_target.hpp"
@@ -31,12 +32,20 @@
 #include <unordered_set>
 #include <vector>
 
+namespace ed {
+class Icons;
+}
+
 namespace ed::session {
 
 struct ViewPlace;
 
 class ChatView : public FindTarget {
 public:
+	// the editor's icons, for every conversation (set once by the app)
+	static void set_icons(const Icons* icons);
+	// Mod+Z / Mod+Shift+Z in the conversation: a whole turn of the agent undone / redone
+	std::function<void(bool redo)> on_undo_turn;
 	ChatView(Rid ui_font, Rid code_font, float font_size);
 	~ChatView() override;
 
@@ -120,6 +129,7 @@ public:
 	// a turn's steps fold under a footer (the session's chat); false: every step in the flow (an
 	// agent's own conversation, opened to see its work)
 	bool fold_steps = true;
+	void open_all_steps(); // tests: every turn and group open
 	// a document, not a conversation (a merge request's text, its threads): text blocks as plain
 	// Markdown across the pane, no speaker, no bubble
 	bool document = false;
@@ -193,6 +203,23 @@ public:
 	std::function<void(const std::string& key, const std::string& what)> on_pipeline;
 	// "Save to clips": the text, the block it came from (its pin button, the menu)
 	std::function<void(size_t block, const std::string& text)> on_save_clip;
+	// ---- one message to several engines (session/fanout, painted by session/chat_fanout.cpp) ----
+	// The answers to it as cards under it, one an engine: side by side when two or three fit, else one under
+	// the other. What an engine does with the message `fanout` now; unset: no cards, every block in the flow
+	struct LaneNow {
+		enum class State : uint8_t { Done, Working, NeedsYou, Paused, Queued };
+		State state = State::Done;
+		bool primary = false;
+		std::string note; // "until 14:05"
+	};
+	std::function<LaneNow(const std::string& fanout, const std::string& engine)> lane_now;
+	// an engine's short name ("Codex"); set: who said what is named when the conversation has several
+	std::function<std::string(const std::string& engine)> engine_name;
+	// "Use This Answer" of a card ("" engine: "Keep All Answers")
+	std::function<void(const std::string& fanout, const std::string& engine)> on_pick_answer;
+	// the cards as they are ("f1 codex open x y w h state"), tests; clicks one: "toggle" / "use" / "keep"
+	std::string dump_fanouts() const;
+	bool click_fanout(size_t card, const std::string& what);
 	// scrolls to a block (its top near the top of the view); false when it is not there
 	bool scroll_to_block(size_t block);
 	// where the view is (docs/plans/multitasking.md B2a, session/chat_view_place.cpp): the block at its top
@@ -248,6 +275,8 @@ private:
 		float bubble_y = 0.0f;            // the top of the bubble (under the name and time)
 		bool stacked = false;             // a further message of the same speaker: close under the one before
 		float indent = 0.0f;              // laid out inside a live bubble (a delegated teammate's prompt)
+		float cell_x = 0.0f, cell_w = 0.0f; // laid out inside an engine's card (cell_w 0: not in one)
+		bool plain = false;               // a card's text: the card is its bubble
 		// a question's options, drawn as buttons in its bubble
 		struct Choice {
 			float x = 0, y = 0, w = 0, h = 0;
@@ -275,7 +304,7 @@ private:
 		float est_width = -1.0f;
 		bool est_collapsed = false;
 	};
-	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, OpenFile, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask, OpenSkill, ReviewPlan };
+	enum class Action : uint8_t { Toggle, Allow, Always, Deny, Select, OpenPath, OpenLink, OpenImage, OpenFile, ToggleGroup, Pick, Send, Other, ToggleTurn, OpenTask, SaveClip, Pipeline, Stall, StopTask, OpenSkill, ReviewPlan, ToggleFan, PickAnswer };
 	struct Hit {
 		float x, y, w, h;
 		size_t block;
@@ -353,7 +382,43 @@ private:
 	std::vector<int> footer_at_;        // per block: the turn whose footer follows it, -1 none
 	std::vector<float> footer_top_;     // per block: the footer's top
 	std::unordered_set<size_t> open_turns_; // by the turn's first block
+	size_t main_turns_ = 0;             // turns_ [0, main_turns_): the conversation's own; then each card's
 	bool turn_open(int turn) const;
+	// the cards of the fan-outs (session/chat_fanout.cpp)
+	struct Cell {
+		float x = 0.0f, w = 0.0f;
+	};
+	struct FanCard {
+		size_t fan = 0, lane = 0; // fanouts_[fan].lanes[lane]
+		bool open = true, busy = false;
+		LaneNow now;
+		float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+		float line_y = -1.0f, button_y = -1.0f; // what it does now; its button (-1 none)
+	};
+	std::vector<Fanout> fanouts_;
+	std::vector<FanCard> fan_cards_;
+	std::vector<int> owner_;  // per block: the card it is in, -1 the conversation's flow
+	std::vector<int> fan_at_; // per block: the fan-out whose cards go there, -1 none
+	bool several_ = false;    // more than one engine speaks here
+	int hover_fan_ = -1;
+	void find_fanouts();      // fanouts_, owner_..., of the blocks
+	void arrange_fanouts(float width);
+	using PutBlock = std::function<void(size_t block, float& y, int& previous, Cell cell)>;
+	float place_fanout(size_t fan, float y, const PutBlock& put); // the y after it
+	bool is_open(const Fanout& fan, const Fanout::Lane& lane) const;
+	void set_open(const FanCard& card, bool open);
+	void act_fanout(size_t card, Action action);
+	std::string doing(const FanCard& card) const;
+	Cell cell_of(size_t block) const;
+	float left_of(const Layout& l) const { return l.cell_w > 0.0f ? l.cell_x : column_x() + l.indent; }
+	// the block at a height of the conversation (and under `x`, when cards are side by side)
+	size_t block_at(float y, float x = -1.0f) const;
+	// a selection that starts and ends in one engine's card stays in it
+	bool in_selection(size_t block, Pos from, Pos to) const;
+	struct CardTop {
+		float y = 0.0f, x = 0.0f, w = 0.0f;
+		ci::Card card;
+	};
 	// groups_, turns_ and what depends on the blocks only: of this find_version()
 	uint64_t structure_version_ = UINT64_MAX;
 	std::vector<char> turn_folds_;  // per turn: it has a footer (something to fold)
@@ -370,9 +435,10 @@ private:
 	std::vector<std::string> notice_ids_; // the notice buttons painted (Hit::index of Action::Stall)
 	// pipeline cards: the ones of the history after their block (by block), their tops this layout
 	std::unordered_map<size_t, std::vector<ci::Card>> cards_at_;
-	std::vector<std::pair<float, ci::Card>> card_tops_;
+	std::vector<CardTop> card_tops_;
 	std::vector<std::pair<std::string, std::string>> card_actions_; // (card key, button) of Hit::index
 	struct CardPaint;
+	void paint_fanouts(const CardPaint& p, float height);
 	// a pipeline card at x, y of width w: its height (`p` null: measured only)
 	float paint_card(const ci::Card& card, float x, float y, float w, bool live, const CardPaint* p);
 	// the options picked so far in a question bubble: by request id, per question

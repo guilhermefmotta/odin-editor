@@ -1,0 +1,23 @@
+// A VS Code color theme (JSON with comments): the plugin manager converts it to Odin's theme format
+{
+	"name": "Night Owlet",
+	"type": "dark",
+	"colors": {
+		"editor.background": "#0B1E2D",
+		"editor.foreground": "#D6DEEB",
+		"sideBar.background": "#0A1824",
+		"activityBar.background": "#0A1824",
+		"focusBorder": "#7FDBCA",
+		"button.background": "#2F7D73",
+		"editor.selectionBackground": "#1D3B53",
+		"input.background": "#0E2638",
+	},
+	"tokenColors": [
+		{ "scope": ["comment"], "settings": { "foreground": "#637777" } },
+		{ "scope": ["keyword", "storage"], "settings": { "foreground": "#C792EA" } },
+		{ "scope": ["string"], "settings": { "foreground": "#ECC48D" } },
+		{ "scope": ["constant.numeric"], "settings": { "foreground": "#F78C6C" } },
+		{ "scope": ["entity.name.function"], "settings": { "foreground": "#82AAFF" } },
+		{ "scope": ["entity.name.type", "support.type"], "settings": { "foreground": "#FFCB8B" } }
+	]
+}

@@ -230,7 +230,7 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 	const std::string key = v.key();
 	Track& t = tracks_[key];
 	const bool first = t.state < 0;
-	const auto st = s.state();
+	const auto st = v.state(); // of every engine it runs on
 	const bool busy = busy_state(st) || v.busy();
 	if (!first && static_cast<int>(st) != t.state) scan = true;
 	const int64_t now = now_seconds();
@@ -260,7 +260,9 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 		const auto& blocks = s.conversation().blocks();
 		for (size_t i = 0; i < blocks.size(); ++i) {
 			const session::Block& b = blocks[i];
-			if (b.kind != session::Block::Kind::Approval || b.answer != session::Block::Answer::Pending || !b.forward_key.empty()) continue;
+			if (b.kind != session::Block::Kind::Approval || b.answer != session::Block::Answer::Pending ||
+				(!b.forward_key.empty() && session::session_of(b.forward_key) != key)) // (another engine of this session's: here)
+				continue;
 			activity::Prompt p;
 			p.block = i;
 			p.tool = b.tool_name;
@@ -268,6 +270,10 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 			p.why = b.text;
 			p.agent = b.agent;
 			p.question = b.tool_name == session::kAskTool;
+			if (p.question) { // what it asks, for the lists
+				const std::vector<session::AskQuestion> asked = session::ask_questions(b.input_json);
+				if (!asked.empty()) p.why = asked.front().question + (asked.size() > 1 ? std::format(" (+{} more)", asked.size() - 1) : "");
+			}
 			p.elicitation = b.request_kind == "elicitation";
 			p.when = b.when;
 			t.prompts.push_back(std::move(p));
@@ -286,7 +292,10 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 	}
 
 	// a turn started / ended since the last look
-	if (!first && busy && !t.busy) seen_.started(key);
+	if (!first && busy && !t.busy) {
+		seen_.started(key);
+		sessions.clear_waiting(key); // it was told something: what it waited for is over
+	}
 	if (!first && !busy && t.busy && !reports_to_caller(item.kind) && !s.stopped_by_user() && !v.paused()) {
 		const bool died = st == session::AgentSession::State::Exited;
 		const bool failed = died || s.conversation().last_turn().error || !t.error.empty();
@@ -329,6 +338,8 @@ void ActivityHub::update_session(session::AgentView& v, bool scan) {
 	item.color = who.color;
 	item.engine = engine::record_engine(s.engine_id());
 	item.model = s.model();
+	if (const std::vector<session::AgentSession*> all = v.all_sessions(); all.size() > 1)
+		for (const session::AgentSession* e : all) item.engines.push_back(engine::Registry::get().short_name(e->engine_id()));
 	const session::SessionRecord* rec = sessions.find_record(key);
 	item.title = rec ? session::shown_title(*rec) : session::derive_title(s.conversation().title());
 	if (item.title.empty()) item.title = "New session";
@@ -636,11 +647,18 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 			return false;
 		}
 		const activity::Prompt& p = item.prompts.front();
-		if (p.question) return act(id, "open"); // answered in its chat
+		if (p.question) return act(id, "answer");
 		sessions.answer_prompt(item.session, p.block, action == "allow");
 		touch(item.session);
 		flush();
 		return true;
+	}
+	if (action == "answer") {
+		// the question's dialog, over what is on screen; what has none (a permission, a deferred request) is opened
+		if (item.need != Need::Question && item.need != Need::Status) return act(id, "open");
+		if (modal_) modal_->close();
+		if (sessions.answer_dialog(item.session)) return true;
+		return act(id, "open");
 	}
 	if (action == "stop") {
 		if (item.kind == Kind::QueuedTask) {
@@ -665,6 +683,7 @@ bool ActivityHub::act(const std::string& id, const std::string& action) {
 	}
 	if (action == "read") {
 		if (item.session.empty()) return false;
+		if (item.need == Need::Status) sessions.clear_waiting(item.session);
 		mark_read(item.session);
 		return true;
 	}
@@ -739,6 +758,14 @@ void ActivityHub::apply_shell() {
 	if (idle) text = "\xE2\x9C\xA6"; // ✦, dim: nothing runs
 	if (pill_button_ != R_INVALID_ID && text != pill_) {
 		pill_ = text;
+		set_visible(pill_button_, !idle); // nothing runs: nothing to say
+		std::string said = "Bots:";
+		if (c.needs_you) said += std::format(" {} waiting for you,", c.needs_you);
+		if (c.stuck + c.error) said += std::format(" {} stuck or failed,", c.stuck + c.error);
+		if (c.working) said += std::format(" {} working,", c.working);
+		if (said.back() != ',') said += " finished or queued,";
+		said.pop_back();
+		Rwidget_set_accessible_name(pill_button_, said.c_str());
 		// its color: amber when a bot needs you, red when one is stuck / failed, green while they work, cyan
 		// for finished-unread / queued, dim when nothing runs
 		const char* tone = c.needs_you > 0 ? "amber" : c.stuck + c.error > 0 ? "red" : c.working > 0 ? "emerald" : idle ? "" : "cyan";

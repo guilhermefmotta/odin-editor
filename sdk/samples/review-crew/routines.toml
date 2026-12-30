@@ -1,0 +1,8 @@
+[[routine]]
+name = "Crew: weekly changelog"
+teammate = "scribe"
+trigger = "schedule"
+when = "fri 16:00"
+prompt = "Bring CHANGELOG.md up to date with this week's merges."
+mode = "draft"
+enabled = false

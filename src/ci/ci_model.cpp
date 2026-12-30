@@ -1,5 +1,7 @@
 #include "ci/ci_model.hpp"
 
+#include "core/untrusted.hpp"
+
 #include "session/builds.hpp"
 
 #include <algorithm>
@@ -1241,6 +1243,7 @@ MergeRequest gl_mr(const Json& m) {
 	mr.url = m["web_url"].as_string();
 	mr.author = m["author"]["username"].as_string();
 	mr.source = m["source_branch"].as_string();
+	mr.head = m["sha"].as_string();
 	mr.target = m["target_branch"].as_string();
 	mr.state = m["state"].as_string();
 	mr.description = m["description"].as_string();
@@ -1446,6 +1449,7 @@ std::vector<MergeRequest> gh_prs(const Json& list) {
 		mr.url = p["url"].as_string();
 		mr.author = login_of(p["author"]);
 		mr.source = p["headRefName"].as_string();
+		mr.head = p["headRefOid"].as_string();
 		mr.target = p["baseRefName"].as_string();
 		mr.state = lower(p["state"].as_string());
 		mr.description = p["body"].as_string();
@@ -1512,6 +1516,49 @@ void gh_threads(MergeRequest& mr, const Json& g) {
 		mr.threads.push_back(std::move(th));
 	}
 	mr.unresolved = unresolved;
+}
+
+std::vector<std::string> resolve_args(const MergeRequest& mr, const Thread& thread, bool resolved, const std::string& project) {
+	if (mr.forge == Forge::GitHub) {
+		return { "api", "graphql", "-f", std::format("query=mutation {{ {}(input: {{threadId: {}}}) {{ thread {{ isResolved }} }} }}",
+			resolved ? "resolveReviewThread" : "unresolveReviewThread", Json::quote(thread.id)) };
+	}
+	return { "api", "-X", "PUT", std::format("projects/{}/merge_requests/{}/discussions/{}", project, mr.iid, thread.id), "-f", resolved ? "resolved=true" : "resolved=false" };
+}
+
+std::vector<std::string> merge_args(const MergeRequest& mr, MergeHow how, bool when_ready, const std::string& project) {
+	if (mr.forge == Forge::GitHub) {
+		std::vector<std::string> a{ "pr", "merge", std::to_string(mr.iid), how == MergeHow::Squash ? "--squash" : how == MergeHow::Rebase ? "--rebase" : "--merge" };
+		if (when_ready) a.push_back("--auto");
+		if (!mr.head.empty()) a.insert(a.end(), { "--match-head-commit", mr.head });
+		return a;
+	}
+	std::vector<std::string> a{ "api", "-X", "PUT", std::format("projects/{}/merge_requests/{}/merge", project, mr.iid), "-f", how == MergeHow::Squash ? "squash=true" : "squash=false" };
+	if (when_ready) a.insert(a.end(), { "-f", "merge_when_pipeline_succeeds=true" });
+	if (!mr.head.empty()) a.insert(a.end(), { "-f", "sha=" + mr.head });
+	return a;
+}
+
+std::vector<std::string> review_args(const MergeRequest& mr, Verdict verdict, const std::string& body, const std::string& project) {
+	if (mr.forge == Forge::GitHub) {
+		std::vector<std::string> a{ "pr", "review", std::to_string(mr.iid), verdict == Verdict::Approve ? "--approve" : verdict == Verdict::RequestChanges ? "--request-changes" : "--comment" };
+		if (!body.empty()) a.insert(a.end(), { "--body", body });
+		return a;
+	}
+	if (verdict == Verdict::Approve) {
+		std::vector<std::string> a{ "api", "-X", "POST", std::format("projects/{}/merge_requests/{}/approve", project, mr.iid) };
+		if (!mr.head.empty()) a.insert(a.end(), { "-f", "sha=" + mr.head });
+		return a;
+	}
+	return { "api", "-X", "POST", std::format("projects/{}/merge_requests/{}/notes", project, mr.iid), "-f", "body=" + body };
+}
+
+std::string merge_blocked(const MergeRequest& mr) {
+	const std::string state = lower(mr.state);
+	if (state == "merged" || state == "closed") return "It is already " + state + ".";
+	if (mr.draft) return "It is still a draft: mark it ready first.";
+	if (mr.conflicts) return "It conflicts with " + mr.target + ": resolve the conflicts first.";
+	return {};
 }
 
 std::string badges(const MergeRequest& mr) {
@@ -1634,20 +1681,22 @@ std::string tree_text(const Node& root, size_t max_lines) {
 }
 
 std::string mr_text(const MergeRequest& mr, bool threads, bool unresolved_only) {
-	std::string out = std::format("{} {}{}: {}\n", mr.forge == Forge::GitHub ? "PR" : "MR", mr.forge == Forge::GitHub ? "#" : "!", mr.iid, mr.title);
+	std::string out = std::format("{} {}{}: {}\n", mr.forge == Forge::GitHub ? "PR" : "MR", mr.forge == Forge::GitHub ? "#" : "!", mr.iid, untrusted::line(mr.title));
 	out += std::format("{} -> {} · {} · by {}\n", mr.source, mr.target, mr.state, mr.author);
 	if (const std::string b = badges(mr); !b.empty()) out += b + "\n";
 	if (!mr.url.empty()) out += mr.url + "\n";
 	if (!threads) return out;
-	if (!mr.description.empty()) out += "\nDescription:\n" + tail_lines(mr.description, 60, 6000) + "\n";
+	std::string said;
+	if (!mr.description.empty()) said += "Description:\n" + tail_lines(mr.description, 60, 6000) + "\n";
 	int shown = 0;
 	for (const Thread& t : mr.threads) {
 		if (unresolved_only && (!t.resolvable || t.resolved)) continue;
 		++shown;
-		out += std::format("\n[{}] {}{}\n", t.resolved ? "resolved" : t.resolvable ? "unresolved" : "comment", t.path.empty() ? std::string("(general)") : t.path,
+		said += std::format("\n[{}] {}{}\n", t.resolved ? "resolved" : t.resolvable ? "unresolved" : "comment", t.path.empty() ? std::string("(general)") : t.path,
 			t.line ? std::format(":{}", t.line) : std::string());
-		for (const Note& n : t.notes) out += std::format("  {} ({}): {}\n", n.author, n.time.substr(0, 16), tail_lines(n.body, 30, 3000));
+		for (const Note& n : t.notes) said += std::format("  {} ({}): {}\n", n.author, n.time.substr(0, 16), tail_lines(n.body, 30, 3000));
 	}
+	if (!said.empty()) out += "\n" + untrusted::fence("the description and the review comments", said);
 	if (shown == 0) out += unresolved_only ? "\nNo unresolved thread.\n" : "\nNo thread.\n";
 	return out;
 }
@@ -1678,7 +1727,7 @@ void thread_md(std::string& out, const Thread& t) {
 
 std::string mr_head(const MergeRequest& mr) {
 	const bool gh = mr.forge == Forge::GitHub;
-	std::string out = std::format("**{} {}{}** {}\n", gh ? "PR" : "MR", gh ? "#" : "!", mr.iid, mr.title);
+	std::string out = std::format("**{} {}{}** {}\n", gh ? "PR" : "MR", gh ? "#" : "!", mr.iid, untrusted::line(mr.title));
 	if (!mr.url.empty()) out += mr.url + "\n";
 	out += std::format("Branch `{}` \xE2\x86\x92 `{}`", mr.source, mr.target);
 	if (const std::string b = badges(mr); !b.empty()) out += " \xC2\xB7 " + b;
@@ -1690,8 +1739,9 @@ std::string mr_head(const MergeRequest& mr) {
 std::string context_mr(const MergeRequest& mr, const Thread* only) {
 	std::string out = mr_head(mr);
 	if (only) {
-		out += "\nThe review thread to address:\n";
-		thread_md(out, *only);
+		std::string thread;
+		thread_md(thread, *only);
+		out += "\nThe review thread to address:\n" + untrusted::fence("the review comments", thread);
 		return out;
 	}
 	int n = 0;
@@ -1701,22 +1751,34 @@ std::string context_mr(const MergeRequest& mr, const Thread* only) {
 		++n;
 		thread_md(threads, t);
 	}
-	out += n ? std::format("\nUnresolved review threads ({}):\n", n) + threads : std::string("\nNo unresolved review thread.\n");
+	out += n ? std::format("\nUnresolved review threads ({}):\n", n) + untrusted::fence("the review comments", threads) : std::string("\nNo unresolved review thread.\n");
 	return out;
 }
 
 std::string context_job(const Node& job, const Node& pipeline, std::string_view repo, std::string_view log_tail, const std::vector<std::string>& errors) {
-	std::string out = std::format("**Failing CI job `{}`**{} in pipeline #{}", job.name, job.stage.empty() ? std::string() : std::format(" (stage `{}`)", job.stage), pipeline.id);
+	std::string out = std::format("**Failing CI job `{}`**{} in pipeline #{}", untrusted::line(job.name), job.stage.empty() ? std::string() : std::format(" (stage `{}`)", untrusted::line(job.stage)), pipeline.id);
 	if (!pipeline.ref.empty()) out += std::format(" on `{}`", pipeline.ref);
 	out += "\n";
 	if (!job.url.empty()) out += job.url + "\n";
 	if (!repo.empty()) out += std::format("Repository: `{}`\n", repo);
-	if (!job.failure_reason.empty()) out += "Failure reason: " + job.failure_reason + "\n";
+	if (!job.failure_reason.empty()) out += "Failure reason: " + untrusted::line(job.failure_reason) + "\n";
+	std::string log;
 	if (!errors.empty()) {
-		out += "\nErrors found in the log:\n";
-		for (size_t i = 0; i < errors.size() && i < 30; ++i) out += "- `" + errors[i] + "`\n";
+		log += "Errors found in the log:\n";
+		for (size_t i = 0; i < errors.size() && i < 30; ++i) log += "- " + errors[i] + "\n";
 	}
-	if (!log_tail.empty()) out += "\nEnd of the log:\n```\n" + std::string(log_tail) + (log_tail.ends_with('\n') ? "" : "\n") + "```\n";
+	if (!log_tail.empty()) log += (log.empty() ? "" : "\n") + std::string("End of the log:\n") + std::string(log_tail);
+	if (!log.empty()) out += untrusted::fence("the job's log", log);
+	return out;
+}
+
+std::string fix_request(std::string_view jobs, std::string_view ref, std::string_view dir, int round, int rounds) {
+	std::string out = round > 0 ? std::format("(From Odin) The pipeline of `{}` you started failed. Round {} of {}.\n\n", untrusted::line(ref), round, rounds) : std::string();
+	out += jobs;
+	out += std::format("\nFor each failed job, decide: caused by this branch's changes, not caused by them (a flaky test, the runner, a missing "
+					   "secret), or not sure. Fix only the first kind, in `{}`, and run the failing check locally before you say it is fixed. For the "
+					   "others change nothing: say what you found.\n", dir);
+	if (round > 0) out += "Commit and push the fix only if the user already let you push this branch in this conversation: Odin then watches the new pipeline.\n";
 	return out;
 }
 

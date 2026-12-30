@@ -22,6 +22,7 @@ struct Info {
 	fs::path file;
 	bool dark = true;
 	bool user = false;   // <config>/themes (removable)
+	std::string owner;   // the plugin it comes with ("" none: src/plugins, removed with it)
 	// where it came from (the sidecar of a user theme; the first comment of a bundled VS Code one)
 	std::string author, license, source, extension, version, label;
 };
@@ -45,6 +46,12 @@ struct Origin {
 std::optional<std::string> install(theme_xml::Palette palette, const Origin& origin, std::string* error = nullptr);
 // a user theme's files deleted (it stays usable until the editor restarts: themes cannot be unloaded)
 bool remove(std::string_view name);
+
+// a plugin's theme file (Odin theme XML) loaded and listed, tagged with the plugin's id; nullopt when
+// it does not load or its name is a theme the plugin does not own (error says why). The name.
+std::optional<std::string> add_owned(const fs::path& xml, const std::string& owner, std::string* error = nullptr);
+// the plugin's themes out of the list (Raven keeps them loaded until the editor restarts); their names
+std::vector<std::string> remove_owned(std::string_view owner);
 
 // pure: the parts of a theme file the list needs
 std::string title_from_xml(std::string_view xml); // "<!-- Tokyo Night: ..." -> "Tokyo Night" ("" none)

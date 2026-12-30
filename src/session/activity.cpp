@@ -234,6 +234,17 @@ size_t Activity::running() const {
 	return static_cast<size_t>(std::count_if(tasks_.begin(), tasks_.end(), [](const SideTask& t) { return t.state == SideTask::State::Running; }));
 }
 
+void Activity::take_hosted(Activity& from) {
+	const auto hosted = [](const SideTask& t) { return t.task_id.starts_with("dlg-") || t.task_id.starts_with("flw-"); };
+	const size_t before = tasks_.size();
+	for (const SideTask& t : from.tasks_)
+		if (hosted(t)) tasks_.push_back(t);
+	if (tasks_.size() == before) return;
+	std::erase_if(from.tasks_, hosted);
+	changed_tasks();
+	from.changed_tasks();
+}
+
 size_t Activity::running_agents() const {
 	return static_cast<size_t>(std::count_if(tasks_.begin(), tasks_.end(),
 		[](const SideTask& t) { return t.state == SideTask::State::Running && t.kind == SideTask::Kind::Agent; }));

@@ -8,6 +8,7 @@
 #include "engine/engine.hpp"
 #include "engine/engine_setup.hpp"
 #include "panels/claude_integration.hpp"
+#include "team/skill_sources.hpp"
 
 #include <algorithm>
 #include <format>
@@ -33,23 +34,7 @@ std::vector<std::pair<std::string, std::string>> engine_names() {
 
 const std::vector<engine::SkillSource>& Team::skill_sources(bool refresh) const {
 	if (skill_sources_read_ && !refresh) return skill_sources_;
-	skill_sources_.clear();
-	const engine::SetupContext ctx = setup_context();
-	// Claude Code first (the house skills usually live there), then the registry's order
-	std::vector<std::string> ids = { "claude" };
-	for (const auto& e : engine::Registry::get().all())
-		if (e->id() != "claude") ids.push_back(e->id());
-	for (const std::string& id : ids) {
-		const auto setup = engine::setup_of(id);
-		if (!setup->caps().skills) continue;
-		const std::string name = engine::Registry::get().short_name(id);
-		for (const engine::SetupItem& s : setup->skills(ctx)) {
-			// a plugin's "kit:lint" is published as "lint"
-			const std::string bare = s.name.substr(s.name.rfind(':') == std::string::npos ? 0 : s.name.rfind(':') + 1);
-			if (bare.empty() || s.file.empty()) continue;
-			skill_sources_.push_back({ bare, s.file, name + " \xC2\xB7 " + s.scope });
-		}
-	}
+	skill_sources_ = engine::read_skill_sources(engine::skill_readers(), setup_context());
 	skill_sources_read_ = true;
 	return skill_sources_;
 }
@@ -64,28 +49,18 @@ team::SkillUse Team::skills_used(const team::Teammate& t) const {
 	return team::skills_used(t, known);
 }
 
-namespace {
-// the skills an engine already has wherever it reads them (a project's, a plugin's, its own folder)
-std::set<std::string> present_on(const engine::Setup& setup, const engine::SetupContext& ctx) {
-	std::set<std::string> out;
-	if (!setup.caps().skills) return out;
-	for (const engine::SetupItem& s : setup.skills(ctx)) out.insert(s.name.substr(s.name.rfind(':') == std::string::npos ? 0 : s.name.rfind(':') + 1));
-	return out;
-}
-} // namespace
-
 engine::BotSkillsStatus Team::bot_skills(const team::Teammate& t, const std::string& engine) const {
 	const std::string id = skills_engine(t, engine);
 	const auto setup = engine::setup_of(id);
 	const engine::SetupContext ctx = setup_context();
-	return engine::bot_skills_status(skills_used(t).names, skill_sources(), setup->skills_folder(ctx), present_on(*setup, ctx));
+	return engine::bot_skills_status(skills_used(t).names, skill_sources(), setup->skills_folder(ctx), engine::present_on(*setup, ctx));
 }
 
 engine::BotSkillsPublish Team::publish_bot_skills(const team::Teammate& t, const std::string& engine, const std::set<std::string>& overwrite) {
 	const std::string id = skills_engine(t, engine);
 	const auto setup = engine::setup_of(id);
 	const engine::SetupContext ctx = setup_context();
-	engine::BotSkillsPublish r = engine::publish_bot_skills(skills_used(t).names, skill_sources(true), setup->skills_folder(ctx), overwrite, present_on(*setup, ctx));
+	engine::BotSkillsPublish r = engine::publish_bot_skills(skills_used(t).names, skill_sources(true), setup->skills_folder(ctx), overwrite, engine::present_on(*setup, ctx));
 	if (!r.written.empty()) {
 		skill_sources(true);
 		refresh_engine_skills(); // its card's "skills: N of M" and the handoffs see them
@@ -93,7 +68,17 @@ engine::BotSkillsPublish Team::publish_bot_skills(const team::Teammate& t, const
 	return r;
 }
 
-std::vector<team::Redirect> Team::redirects() const { return team::redirects_for(members_, engine_names()); }
+std::vector<team::Redirect> Team::redirects() const {
+	return team::redirects_for(members_, engine_names(), [this](const team::Teammate& t) {
+		const team::RunPlan p = plan_run(t, {}, {}, "claude");
+		return std::pair(p.engine, p.model);
+	});
+}
+
+bool Team::relayed(const std::string& id) const {
+	const auto list = redirects();
+	return std::any_of(list.begin(), list.end(), [&](const team::Redirect& r) { return r.id == id; });
+}
 
 void Team::write_redirects() {
 	const std::string text = team::redirects_json(redirects());

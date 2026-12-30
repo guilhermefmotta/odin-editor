@@ -55,12 +55,12 @@ std::optional<AgentSession::AutoAnswer> decide_session_prompt(
 	// session's folders and its workspace map are what keeps those inside, workspace/scope_reach)
 	if (!is_assistant) {
 		const Json input = Json::parse(b.input_json).value_or(Json::object());
-		if (std::optional<std::string> why = app.sessions().scope_denial(session.key(), b.tool_name, input, session.cwd()))
+		if (std::optional<std::string> why = app.sessions().scope_denial(session.key(), b.tool_name, input, session.run_cwd()))
 			return AgentSession::AutoAnswer{ Block::Answer::Denied, std::move(*why) };
 		// reading a file the user attached to a message (its copy in the session's attachments folder,
 		// session/attachments): what the user asked for, no card
 		if (b.tool_name == "Read" || b.tool_name == "Grep" || b.tool_name == "Glob" || b.tool_name == "LS") {
-			const std::vector<scope::ToolPath> paths = scope::tool_paths(b.tool_name, input, files::generic(session.cwd()));
+			const std::vector<scope::ToolPath> paths = scope::tool_paths(b.tool_name, input, files::generic(session.run_cwd()));
 			const fs::path attached = session_attachments_dir(session.key());
 			if (!paths.empty() && std::all_of(paths.begin(), paths.end(), [&](const scope::ToolPath& p) { return in_reach(fs::path(p.path), attached, {}); }))
 				return AgentSession::AutoAnswer{ Block::Answer::Allowed, "a file you attached to the message" };
@@ -75,7 +75,7 @@ std::optional<AgentSession::AutoAnswer> decide_session_prompt(
 	ApprovalAsk ask;
 	ask.tool = b.tool_name;
 	ask.input = Json::parse(b.input_json).value_or(Json::object());
-	ask.cwd = session.cwd();
+	ask.cwd = session.run_cwd();
 	ask.teammate = session.agent();
 	const ApprovalRule* allow = nullptr;
 	for (const ApprovalRule& r : rules) {
@@ -85,11 +85,15 @@ std::optional<AgentSession::AutoAnswer> decide_session_prompt(
 		if (!allow) allow = &r;
 	}
 	if (allow) return AgentSession::AutoAnswer{ Block::Answer::Allowed, "rule " + allow->text() };
-	const bool bypass = session.permission_mode() == "bypassPermissions" ||
-		(app.config().ai_bypass_permissions && !is_assistant && !app.sessions().is_background(session.key()) &&
-			session.permission_mode() != "manual" && session.permission_mode() != "plan");
-	if (bypass && bypass_allows(ask)) return AgentSession::AutoAnswer{ Block::Answer::Allowed, "bypass permissions" };
-	return std::nullopt;
+	// bypass permissions: never a card, in the background too ("manual", chosen in the session's header, still asks)
+	const std::string& mode = session.permission_mode();
+	if (mode != "bypassPermissions" && !(app.config().ai_bypass_permissions && mode != "manual")) return std::nullopt;
+	const bool read_only = mode == "plan" || drafts.count(session.key()) > 0;
+	const auto decision = bypass_decision(ask, read_only);
+	if (!decision) return std::nullopt;
+	if (*decision == ApprovalRule::Decision::Allow) return AgentSession::AutoAnswer{ Block::Answer::Allowed, "bypass permissions" };
+	return AgentSession::AutoAnswer{ Block::Answer::Denied,
+		read_only ? "this session only reads and proposes (plan or draft mode)" : "bypass permissions never runs a command that wipes the machine or the home folder" };
 }
 
 } // namespace
@@ -105,6 +109,7 @@ void Approvals::resolve_pending(AgentSession& session) {
 	for (size_t i = 0; i < session.conversation().size(); ++i) {
 		const Block& b = session.conversation().blocks()[i];
 		if (b.kind != Block::Kind::Approval || b.answer != Block::Answer::Pending || !b.request_kind.empty()) continue;
+		if (!b.lane.empty()) continue; // another engine of the session: asked in its own conversation
 		if (const auto auto_answer = decide_session_prompt(app_, rules_, drafts_, session, b)) {
 			session.conversation().block(i).result = auto_answer->why;
 			session.answer(i, auto_answer->answer);

@@ -12,7 +12,9 @@
 #include "session/changes_tree.hpp"
 #include "session/chat_view.hpp"
 #include "session/direct_route.hpp"
+#include "session/fanout.hpp"
 #include "session/fork.hpp"
+#include "session/lanes.hpp"
 #include "session/session_model.hpp"
 #include "session/image_preview.hpp"
 #include "session/question_dialog.hpp"
@@ -73,7 +75,7 @@ public:
 		std::function<void(const std::string& key, const std::string& path)> review_done;
 		// "Always allow…" on a prompt: the rule editor (session/approvals); unset: Claude Code's "always"
 		std::function<void(const std::string& key, size_t block)> always_allow;
-		// "Continue in <engine>…": a new session on that engine, this one's handoff in its composer
+		// that engine added to the session, and made its primary (Sessions::continue_in)
 		std::function<void(const std::string& key, const std::string& engine)> continue_in;
 	};
 
@@ -108,7 +110,77 @@ public:
 	void select_place(const fs::path& root, bool outside = false);
 	// reviewed and listed files of a changes group (tests hidden when "Hide tests" is on)
 	std::pair<int, int> reviewed_of(size_t group) const;
+	// the primary engine's session: its conversation is the one on screen
 	AgentSession& session() { return *session_; }
+
+	// ---- the engines this session runs on (session/lanes, docs/plans/multi-engine-sessions.md; agent_view_lanes.cpp) ----
+	// One conversation, on screen; one lane per engine, all able to work at the same time. The primary gets
+	// what the composer sends; the others what send_to_lanes gives them.
+	struct LaneInfo {
+		std::string engine, name;      // "codex", "Codex"
+		std::string model, mode;       // as set ("" the engine's default)
+		std::string session_id;        // the engine's own ("" none yet)
+		AgentSession::State state = AgentSession::State::Idle;
+		bool primary = false, running = false, paused = false, stuck = false;
+		size_t queued = 0;             // messages of send_to_lanes waiting for its turn's end
+		size_t pending = 0;            // approvals / questions waiting for the user
+		double cost_usd = 0.0;         // its last turn's cost
+		int64_t unseen = 0;            // blocks of the conversation it has not been told yet
+	};
+	std::vector<LaneInfo> lanes() const;
+	// one engine's session (nullptr: the session does not run on it)
+	AgentSession* lane_session(const std::string& engine);
+	const AgentSession* lane_session(const std::string& engine) const;
+	// by "<key>#<engine>" (session/lanes: lane_key); a plain key: the primary's
+	AgentSession* session_by_key(const std::string& key);
+	// by AgentSession::writer_key (the file claims)
+	AgentSession* session_by_writer(const std::string& writer_key);
+	// each engine's session, the primary's first
+	std::vector<AgentSession*> all_sessions() const;
+	// one more engine; the others are left alone, its process starts with its first message, which carries the
+	// bot's persona and the conversation so far. false (and why): unknown, or there already
+	bool add_lane(const std::string& engine, const std::string& model = {}, const std::string& mode = {}, std::string* error = nullptr);
+	// an engine leaves: its process ends, what it said stays. The primary gone: the next one takes over.
+	// false: not one of them, or the last
+	bool remove_lane(const std::string& engine, std::string* error = nullptr);
+	// it answers from now on, at once: an engine at work finishes its turn, the next message goes to this one with
+	// what it has not seen (while a saved conversation loads: once it is there)
+	bool make_primary(const std::string& engine, std::string* error = nullptr);
+	// The same message to these engines, shown once; each answers in parallel (one at work gets it when its turn
+	// ends). The fan-out's id, which the message and every block of the answers carry (Block::fanout); "" (and why)
+	// when nothing was sent.
+	// `by`: the engine that asks the others (session_fanout; "" the user).
+	std::string send_to_lanes(const std::vector<std::string>& engines, const std::string& text, const std::vector<ImageAttachment>& images = {},
+		const std::vector<FileAttachment>& files = {}, std::string* error = nullptr, const std::string& by = {});
+	// the user's choice among the answers of a fan-out ("" engine: all are kept)
+	void pick_answer(const std::string& fanout, const std::string& engine);
+	// ---- a fan-out, each engine where it works best (agent_view_folders.cpp) ----
+	// What the composer calls to send one message to several of the session's engines. `folders`: Same, all in the
+	// session's folder (what two write in one file is merged as two bots' is); Worktrees, each in a git worktree of its
+	// own made from the folder as it is (uncommitted changes included), its changes a card to compare, apply, undo or
+	// discard; Auto: what fan_out_folders says. A folder without git: the same folder, and the chat says so. The
+	// fan-out's id as send_to_lanes ("" and why: nothing was sent).
+	std::string fan_out(const std::vector<std::string>& engines, const std::string& text, const std::vector<ImageAttachment>& images = {},
+		const std::vector<FileAttachment>& files = {}, LaneFolders folders = LaneFolders::Auto, std::string* error = nullptr, const std::string& by = {});
+	// what Auto does with this message (never Auto): the composer's choice shows it
+	LaneFolders fan_out_folders(const std::vector<std::string>& engines, const std::string& text) const;
+	// Worktrees can be chosen here; false: `why` ("its folder is not a git repository")
+	bool can_give_worktrees(std::string* why = nullptr) const;
+	// (flow/flow_lanes) the engines at rest leave their worktrees; one of them works in, or has a message for, this one
+	void leave_copies();
+	bool holds_copy(const std::string& name) const;
+	void note_lanes(const std::string& key, const std::string& text); // every engine is told with its next message
+	// told (UI thread) when a lane comes, goes, becomes the primary or changes state
+	void on_lanes_changed(std::function<void()> listener) { lane_listeners_.push_back(std::move(listener)); }
+	// every engine together: one waits for the user: Waiting; else one works: Working; else one starts; else the primary's
+	AgentSession::State state() const;
+	size_t pending_approvals() const;
+	bool any_running() const;     // a process of any of them runs
+	bool lanes_at_work() const;   // an engine beside the primary is at work, or has something waiting
+	void interrupt_lanes();       // the turns at work interrupted, every engine's
+	void stop_lanes();            // every process ended
+	void apply_engine_scope(const std::vector<std::string>& add_dirs, const std::string& system_prompt); // Sessions::apply_scope, every engine
+	void test_lane(const std::string& what); // EDITOR_RUN lane:<what>
 	bool valid() const;
 	// shows the tab (adding it to the active pane when it is not in one)
 	void show();
@@ -144,8 +216,6 @@ public:
 	void sync_outside(EngineSource outside);
 	// the conversation's settled blocks written to the editor's history (what is new since the last write)
 	void save_history();
-	// the conversation so far as a new engine session's first message (session/session_history)
-	std::string seed_text() const;
 	// "@path " typed into the composer
 	void insert_mention(const std::string& text);
 	// at the message box's caret (a clip inserted)
@@ -164,28 +234,25 @@ public:
 	void set_clip_count(size_t n);
 	// files dropped on the composer or the chat (and EDITOR_RUN drop:): images attached, others mentioned
 	void accept_files(const std::vector<fs::path>& paths);
+	// every file the bot flagged for review is marked reviewed (ai.accept_all)
+	void accept_all_changes();
+	// everything the agent's last turn wrote, undone (or redone) at once: Mod+Z in the conversation
+	void undo_turn(bool redo);
+	bool can_undo_turn(bool redo) const;
 	// replaces what the composer holds (not sent), and gives it the keyboard
 	void set_composer_text(const std::string& text);
 	// sends what the composer has, as the Send button does (an engine switch that takes over)
 	void send_composer() { send(); }
 	// a message from the editor (a review's comments): sent now, or queued while a turn is at work
 	// (the chip above the composer), without touching what the user is typing. false: not delivered
-	bool deliver(const std::string& text);
-	// Another engine takes this session over in place: the same tab, key and name, the conversation
-	// stays on screen; `handoff` (the conversation as text) goes before the next message to the new
-	// engine, unseen. false when it already runs there or the engine is unknown.
-	bool switch_engine(const std::string& engine, std::string handoff);
-	// Each session runs on its own engine (its record's; the default engine, Mod+Alt+E, is the one NEW
-	// sessions start on). "Continue in <engine>" (continue_on) moves this session alone: it switches in
-	// place with its whole conversation, a busy one (a turn at work, a transcript loading) once that is
-	// done. follow_engine runs that pending move (before a message is sent, after a load).
+	bool deliver(const std::string& text, bool front = true); // front false: the tab in front stays (nothing sent while a limit pauses it)
+	// "Use" in the engine switcher, the engine pill's menu, "engine:" in the tests: the engine added when the
+	// session does not run on it, and made its primary, at once (a turn at work goes on where it is)
 	void continue_on(const std::string& engine_id);
-	void follow_engine();
-	std::string wanted_engine() const;
 	// updates this session's permission mode when Settings › AI's global bypass switch changes
 	void apply_bypass(bool on);
-	// the engine pill's menu: what it runs on, "Continue in <engine>…" for the others
-	void choose_engine();
+	// the engine pill's menu: the engines it runs on, the primary changed, another one added
+	void choose_engine(); // the engines it does not run on yet, to add one
 	// the context meter's menu: its numbers, compact / continue fresh, Token Usage
 	void choose_context();
 	// Continue fresh / Edit Context: the record drops the old engine session id (its name stays)
@@ -204,8 +271,11 @@ public:
 	// the session's workspace's changes (or which workspaces share folders) changed: GIT CHANGES is
 	// split again ("Other changes"), no git run
 	void reisolate();
-	// Claude's AskUserQuestion: its dialog (the block, or the newest one waiting when npos)
-	void ask(size_t block = static_cast<size_t>(-1));
+	// a bot's question: its dialog (the block, or the newest one waiting when npos); false: none shown
+	bool ask(size_t block = static_cast<size_t>(-1));
+	// what this session waits for, answered in a dialog: its question; else, when its turn ended waiting
+	// (set_status), its last words with a field for the answer. false: nothing to ask (a permission has its card)
+	bool ask_waiting();
 	// AI CHANGES: what the session's own tools changed, from its transcript (session/ai_changes)
 	struct AiRow {
 		std::string path;   // absolute, '/' separators
@@ -216,6 +286,11 @@ public:
 	void refresh_ai();
 	const std::vector<AiRow>& ai_rows() const { return ai_rows_; }
 	void show_ai_diff(const std::string& path);
+	void review_diff(const std::string& diff_key, std::function<void()> again); // Accept / Reject on its hunks
+	std::string asker_name(const std::string& agent) const; // the bot that asks: a teammate's name, else its id
+	void tell_screen_reader(); // the conversation's name says what the agent does; a change of it is read
+	std::string told_state_, told_name_;
+	void files_changed_here(); // files written by an undo: the editor, git and the changes read again
 	void show_ai_diff_text(const std::string& key, const std::string& title, const std::string& text, const fs::path& dir, const std::string& path);
 	void show_ai_all(const std::string& only_root = {});
 	// AI CHANGES: a repository's header (its files under it)
@@ -238,7 +313,7 @@ public:
 	// the sessions list: "working · 2 agents", "needs you", "2 agents running", "paused until 20:40", ""
 	std::string activity_summary() const;
 	// the main agent works or waits, or an agent / command it started runs
-	bool busy() const { return session_->conversation().activity().active(); }
+	bool busy() const { return session_->conversation().activity().active() || lanes_busy(); }
 	// "Claude: Diagnose Changes": GIT CHANGES' inputs and decisions in <config>/logs/changes-diagnose.txt
 	void diagnose_changes();
 	// Zen mode: the conversation alone (the changes pane hidden)
@@ -295,7 +370,7 @@ public:
 private:
 	void build();
 	// `pick`: what a message typed while it works does (a key, the ▾ menu); none: Enter's ([ai] busy_send)
-	void send(std::optional<BusySend> pick = std::nullopt);
+	void send(std::optional<BusySend> pick = std::nullopt, bool everyone = false); // everyone: to every engine of the session
 	// the composer's message while a turn works: done the way `how` says (`chosen`: not Enter's setting);
 	// false: not done (why said; the composer keeps it)
 	bool send_busy(BusySend how, bool chosen, const std::string& message, const std::vector<ImageAttachment>& images,
@@ -324,7 +399,7 @@ private:
 	bool can_compact() const;
 	void compact_context();
 	std::string context_tooltip() const;
-	Rid ctx_box_ = R_INVALID_ID, ctx_bar_ = R_INVALID_ID, ctx_label_ = R_INVALID_ID, ctx_button_ = R_INVALID_ID;
+	Rid ctx_label_ = R_INVALID_ID, ctx_button_ = R_INVALID_ID;
 	std::string ctx_shown_; // what the meter shows now (label|level|button): repainted only when it changes
 	std::string agent_status_, agent_state_;
 	void update_files();
@@ -345,11 +420,9 @@ private:
 	void choose_mode();
 	void open_menu(Rid anchor); // menu_ under a header button
 	void sync_record();
-	void apply_persona(const std::string& agent);
+	void apply_persona(AgentSession& session, const std::string& agent);
 	std::string engine_handoff(const std::string& engine) const; // the hidden handoff (session/handoff)
-	bool follow_pending_ = false; // follow_engine waits for the turn / the transcript
 	Timer history_timer_;         // the conversation's settled blocks appended to its history as it goes
-	std::string target_engine_;   // "Continue in <engine>": where this session goes (only this one)
 	std::string base() const;
 	std::vector<fs::path> workspace_root_paths() const;
 	std::vector<fs::path> scope_filter_;
@@ -379,7 +452,9 @@ private:
 	std::unique_ptr<ContextEditor> ctx_editor_;
 	bool status_wanted_ = false;            // the sheet waits for the engine's status answers
 	std::set<std::string> mcp_dismissed_;   // "needs sign-in" notices put off ("Later")
-	void wire_engine();                     // the session's engine callbacks, the slash list (once built)
+	void wire_engine();                     // the slash list (once built)
+	void wire_engine_events(AgentSession& session, bool primary); // what an engine tells beyond its turns
+	void wire_primary();                    // session_'s callbacks (again when another engine becomes the primary)
 	void add_mcp_notice();                  // the chat's "🔑 <server> needs sign-in" on the main bubble
 	bool mcp_notice_action(const std::string& id); // its buttons ("mcp:auth:<server>"...); false: not one
 	std::string status_markdown() const;
@@ -431,15 +506,13 @@ private:
 	Rid attachments_box_ = R_INVALID_ID;
 	Rid root_ = R_INVALID_ID, composer_ = R_INVALID_ID;
 	Rid title_ = R_INVALID_ID, cwd_label_ = R_INVALID_ID, state_ = R_INVALID_ID, state_box_ = R_INVALID_ID;
-	Rid model_button_ = R_INVALID_ID, mode_button_ = R_INVALID_ID, send_button_ = R_INVALID_ID, stop_button_ = R_INVALID_ID;
+	Rid send_button_ = R_INVALID_ID, stop_button_ = R_INVALID_ID;
 	Rid files_ = R_INVALID_ID, files_count_ = R_INVALID_ID, files_stats_ = R_INVALID_ID;
 	float fitted_width_ = 0.0f;
 	Rid menu_ = R_INVALID_ID;
 	std::vector<std::string> menu_values_;
 	bool menu_is_model_ = false;
 	bool menu_is_ctx_ = false;    // the context meter's menu
-	bool menu_is_engine_ = false; // the engine pill's menu: "Continue in <engine>…"
-	Rid engine_button_ = R_INVALID_ID;
 
 	struct Binding {
 		AgentView* self;
@@ -618,7 +691,7 @@ public:
 	void edit_resume_message();
 	// what it will be told when it goes on
 	std::string resume_text() const;
-	// the changes drawer (badges, Mod+Alt+K): open / close it; a click on the chat closes it
+	// the changes drawer (badges, Mod+Alt+I): open / close it; a click on the chat closes it
 	void toggle_changes();
 	void expand_changes() {
 		if (ai_tree_) ai_tree_->expand_all();
@@ -639,8 +712,113 @@ private:
 		std::string text;
 		std::vector<ImageAttachment> images;
 		std::vector<FileAttachment> files;
+		std::string fanout; // send_to_lanes: its id, and its message's block (shown already)
+		uint64_t block = 0;
+		bool preparing = false;                 // its worktree is being made
+		std::string copy, folder, top, repo;    // the worktree it works in: its name, where in it, its top, whose copy
+		bool stay = false;                      // where the engine is (a resume after a limit)
 	};
 	std::vector<Queued> queue_;
+	// ---- the engines it runs on (agent_view_lanes.cpp) ----
+	struct LaneRun {
+		std::string engine;
+		std::unique_ptr<AgentSession> session; // null while it is the primary: session_ is it
+		LaneMirror mirror;                     // its conversation -> the one on screen
+		uint64_t seen = 0;                     // the last block it was told of or said itself (its uid)
+		uint64_t handed = 0;                   // the last block a handoff not sent yet tells of (restart, Edit Context)
+		uint64_t sending = 0;                  // the block of the message going to it now
+		std::deque<Queued> queue;              // send_to_lanes while it worked
+		std::optional<std::string> reseed;     // starts over with this before its next message (Edit Context, compact)
+		std::optional<LimitPause> pause;       // a usage limit (the primary's: pause_)
+		int limit_attempt = 0;
+		bool resumed = false;                  // its last message was a resume after a limit
+		Timer limit_timer;
+		std::string copy;                      // the worktree it works in ("" the session's folder)
+	};
+	LaneBook book_;
+	std::vector<std::unique_ptr<LaneRun>> runs_; // one per lane of book_
+	std::vector<std::function<void()>> lane_listeners_;
+	std::string wanted_primary_;  // asked for while a saved conversation loads
+	std::string stuck_engine_;    // whose stuck_ is
+	bool lanes_gone_ = false;     // being destroyed
+	void init_lanes(const SessionRecord& record);
+	void start_lanes(const SessionRecord& record);
+	void make_lane_session(LaneRun& run, const LaneRecord& lane, const std::string& agent);
+	void wire_lane(LaneRun& run);
+	LaneRun* run_of(const std::string& engine) const;
+	LaneRun& primary_run() const;
+	AgentSession& session_of_run(const LaneRun& run) const { return run.session ? *run.session : *session_; }
+	std::string engine_name(const std::string& engine) const;
+	std::vector<std::string> working_but(const std::string& engine) const; // the other engines in a turn
+	std::string seed_lane(LaneRun& run);
+	std::string delta_lane(LaneRun& run, bool handed);
+	void lane_saw_all(LaneRun& run);       // up to now (a handoff made now tells it)
+	void lanes_loaded();
+	void apply_wanted_primary();
+	void record_lanes(SessionRecord& record);
+	void lanes_changed();
+	void sync_lane(LaneRun& run);
+	enum class Where { Home, Copies, Stay };
+	std::string send_lanes(const std::vector<std::string>& engines, const std::string& text, const std::vector<ImageAttachment>& images,
+		const std::vector<FileAttachment>& files, std::string* error, Where where, const std::string& by = {});
+	bool give_lane(LaneRun& run, Queued message, bool next = false); // `next`: its turn in the queue came
+	// ---- worktrees (agent_view_folders.cpp) ----
+	void make_copies(const std::string& fanout, const std::vector<std::string>& engines, const std::string& text);
+	void enter_copy(LaneRun& run, const Queued& message);
+	void leave_copy(LaneRun& run);
+	void drop_preparing(const std::string& why); // messages whose worktree is still being made: not sent
+	bool preparing() const;
+	AgentSession& at_home() { // the primary, back in the session's folder: the composer's messages go there
+		if (session_->moved() && !session_->in_turn()) leave_copy(primary_run());
+		return *session_;
+	}
+	void flush_lane(LaneRun& run);
+	void reseed_lanes(const std::function<std::string(const std::string& to_engine)>& handoff);
+	void reseed_lanes_from_summary();
+	void settle_lanes();
+	void force_stop_lanes();
+	void restart_lane(const std::string& engine);
+	bool lanes_busy() const;      // one that is not the primary works
+	AgentSession::State lanes_state() const;
+	std::string lanes_summary() const; // "Codex working"
+	void pause_lane(LaneRun& run, const UsageLimit& limit);
+	void arm_lane(LaneRun& run);
+	void resume_lane(LaneRun& run);
+	void wake_lanes();
+	void check_lanes_stuck(Stuck& now, std::string& which, bool& turn);
+	Stuck stuck_of(const AgentSession& s, bool resting, bool& turn) const;
+	// ---- using several of them (agent_view_fanout.cpp) ----
+	Rid lane_menu_ = R_INVALID_ID, lane_button_ = R_INVALID_ID; // the header's one button for its engines
+	Rid lane_button() const { return lane_button_; }
+	void open_lane_menu();
+	std::vector<std::function<void()>> lane_actions_;
+	std::vector<std::string> targets_; // the engines the composer sends to (none: the primary)
+	void update_lane_chips();
+	void fresh_lane_menu();
+	void lane_menu(const std::string& engine);
+	void lane_entries(Rid menu, const LaneInfo& lane);
+	void add_entries(Rid menu);
+	void lane_item(Rid menu, const std::string& text, std::function<void()> action, bool enabled = true, int checked = -1);
+	void continue_primary(const std::string& engine);
+	std::vector<std::pair<std::string, std::string>> models_of(const AgentSession& s) const; // value, label
+	std::vector<std::pair<std::string, std::string>> modes_of(const std::string& engine) const;
+	std::vector<std::string> targets() const;
+	bool sends_to(const std::string& engine) const;
+	void set_targets(std::vector<std::string> engines);
+	void toggle_target(const std::string& engine);
+	void target_all();
+	void update_placeholder();
+	EngineMentions mentioned(const std::string& text) const;
+	bool direct_message(const std::string& text) const; // it starts with a bot (agent_view_direct.cpp)
+	bool send_fanout(std::string& text, bool everyone, const std::string& context, const std::vector<ImageAttachment>& images,
+		const std::vector<FileAttachment>& files);
+	void send_all(); // the composer's message to every engine
+	LaneFolders fan_folders_ = LaneFolders::Auto; // where they work, for the message being sent
+	void wire_fanout();
+	void fanout_entries(const std::function<void(const std::string&, std::function<void()>)>& add);
+	bool test_fanout(const std::string& what);
+	void after_change(); // something new on screen: repaint, kept, the meters
+	bool owns(const AgentSession* s) const;
 	bool send_after_stop_ = false; // Send Now: delivered once the interrupted turn ends
 	Timer queue_timer_;            // ... or after a restart when it does not end
 	Rid queue_box_ = R_INVALID_ID, queue_label_ = R_INVALID_ID;
@@ -665,6 +843,7 @@ private:
 	Rid badge_ai_ = R_INVALID_ID, badge_git_ = R_INVALID_ID, badge_dot_ = R_INVALID_ID;
 	Rid side_ = R_INVALID_ID, split_ = R_INVALID_ID, drawer_ = R_INVALID_ID, side_pin_ = R_INVALID_ID;
 	bool drawer_open_ = false;
+	bool zen_hid_changes_ = false; // set_zen hid the docked changes: they come back with it
 	size_t ai_badge_n_ = static_cast<size_t>(-1), git_badge_n_ = static_cast<size_t>(-1);
 	Timer badge_flash_, inspector_flash_;
 public:
@@ -685,7 +864,7 @@ private:
 	void apply_dock();
 	void set_badge(Rid badge, const char* prefix, size_t n, size_t& last);
 	bool tasks_open_ = false;
-	Rid clips_button_ = R_INVALID_ID;
+	size_t clip_count_ = 0;
 	Rid plan_chat_ = R_INVALID_ID;
 	void update_plan_bubble(double now);
 	Rid changes_filter_ = R_INVALID_ID;

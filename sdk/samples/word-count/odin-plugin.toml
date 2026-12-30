@@ -1,0 +1,16 @@
+id = "odin-samples.word-count"
+name = "Word Count"
+version = "1.0.0"
+description = "The time and the words of the document in front, in the status bar."
+publisher = "odin-samples"
+license = "MIT"
+odin = "^1"
+main = "main.lua"
+permissions = ["fs:workspace"]
+activation = ["onStartup"]
+
+[contributes]
+commands = [{ id = "odin-samples.word-count.count", title = "Word Count: Count Words in the Document" }]
+
+[settings]
+"clock" = { type = "boolean", default = true, description = "Show the time beside the count" }

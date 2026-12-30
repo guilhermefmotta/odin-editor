@@ -1,0 +1,20 @@
+# A native-executable plugin (docs/plans/plugins.md B2, G1 `native`): Odin starts the program of this
+# platform and speaks JSON-RPC with it over stdio (G3). Build the programs with build.sh (or by hand:
+# see src/main.c); the package (.odinplugin) carries one per platform it supports.
+id = "odin.native-hello"
+name = "Native Hello"
+version = "1.0.0"
+description = "A native plugin in plain C: a greeting, a workspace file read through the editor, crash and hang tests."
+publisher = "odin"
+license = "MIT"
+odin = "^1"
+native = { "macos-arm64" = "bin/macos-arm64/native-hello", "macos-x86_64" = "bin/macos-x86_64/native-hello", "linux-x86_64" = "bin/linux-x86_64/native-hello", "linux-arm64" = "bin/linux-arm64/native-hello", "windows-x86_64" = "bin/windows-x86_64/native-hello.exe" }
+permissions = ["native", "fs:workspace"]
+activation = ["onStartup"]
+
+[contributes]
+commands = [
+	{ id = "odin.native-hello.greet", title = "Native Hello: Greet" },
+	{ id = "odin.native-hello.count", title = "Native Hello: Count README.md Bytes" },
+	{ id = "odin.native-hello.write", title = "Native Hello: Write a File" },
+]

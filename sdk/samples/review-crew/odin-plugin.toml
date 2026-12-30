@@ -1,0 +1,31 @@
+# A sample plugin that brings a team (docs/plans/plugins.md, G1): two bots, a skill, a flow, a
+# routine, a language server, a debug adapter, an ACP engine, a run target and an MCP server for the
+# bots, all as data. Its one command is declared here and implemented in main.lua (the plugin host).
+id = "odin-samples.review-crew"
+name = "Review Crew"
+version = "1.0.0"
+description = "Release-minded reviewers: a changelog bot and a docs bot, a release-notes skill, a review flow and a weekly routine."
+publisher = "odin-samples"
+license = "MIT"
+repository = "https://github.com/odin-editor/odin/tree/main/sdk/samples/review-crew"
+odin = "^1"
+main = "main.lua"
+permissions = ["fs:workspace"]
+activation = ["onCommand:odin-samples.review-crew.checklist", "workspaceContains:CHANGELOG.md"]
+
+[contributes]
+bots = ["bots/*.md"]
+skills = ["skills/*"]
+flows = ["flows/*.yml"]
+routines = "routines.toml"
+lsp = [{ id = "crew-docs-ls", name = "Crew Docs", command = "crew-docs-ls", args = ["--stdio"], languages = ["markdown"] }]
+dap = [{ type = "crew-dap", command = "crew-dap", args = ["--dap"] }]
+engines = [{ id = "crew-agent", name = "Crew Agent", command = "crew-agent", args = ["acp"] }]
+run = [{ name = "Crew: Lint docs", command = "echo linting docs", cwd = "${workspace}" }]
+mcp = [{ name = "crew-notes", command = "crew-notes-mcp", args = ["--root", "${plugin}"] }]
+commands = [{ id = "odin-samples.review-crew.checklist", title = "Review Crew: Release Checklist" }]
+keybindings = [{ command = "odin-samples.review-crew.checklist", keys = "Mod+Alt+K" }]
+
+[settings]
+"changelog.file" = { type = "string", default = "CHANGELOG.md", description = "The changelog the bots keep" }
+"review.strict" = { type = "boolean", default = false, description = "Block a release on any open review comment" }

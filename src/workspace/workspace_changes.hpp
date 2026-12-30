@@ -167,6 +167,9 @@ public:
 	// EDITOR_RUN "changes:dump", "changes:show", "changes:forget:<path>", "changes:claim:<path>", "changes:diff:<n>"
 	void test(const std::string& what);
 
+	// an edit of `path` by this writer (AgentSession::writer_key) is on its way: called, not answered yet
+	bool edit_in_flight(const std::string& path, const std::string& writer) const;
+
 private:
 	struct Store;
 	struct Command; // a shell command of a session at work

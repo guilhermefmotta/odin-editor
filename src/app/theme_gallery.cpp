@@ -10,6 +10,7 @@
 #include "core/process.hpp"
 #include "core/rich_list.hpp"
 #include "core/theme_library.hpp"
+#include "core/signals_sources.hpp"
 #include "core/toml_edit.hpp"
 #include "core/vscode_theme.hpp"
 #include "core/zip_read.hpp"
@@ -547,6 +548,7 @@ void ThemeGallery::use(const std::string& name) {
 	text = toml_edit::set(std::move(text), "", "theme", toml_edit::quote(name));
 	text = toml_edit::set(std::move(text), "", "appearance", "2");
 	files::write(path, text);
+	signals_sources::config_written("", "theme", name);
 	const std::string title = themes::title_of(name);
 	app_.status("Theme: {}", title.empty() ? name : title);
 	if (list_) Rwidget_invalidate(list_->widget());
@@ -564,6 +566,8 @@ void ThemeGallery::use_for_system(const std::string& light, const std::string& d
 	text = toml_edit::set(std::move(text), "", "theme_light", toml_edit::quote(light));
 	text = toml_edit::set(std::move(text), "", "theme_dark", toml_edit::quote(dark));
 	files::write(path, text);
+	signals_sources::config_written("", "theme_light", light);
+	signals_sources::config_written("", "theme_dark", dark);
 	use("System");
 	app_.status("System appearance: {} (light) / {} (dark)", themes::title_of(light), themes::title_of(dark));
 }

@@ -29,6 +29,7 @@ struct Row {
 	std::string title;   // what it works on: the session's title, else what it does now
 	std::string status;  // "◆ needs you", "● working 2m", "✓ done"...
 	std::string tone;    // the status' text class: t-amber, t-emerald, t-red, t-cyan, dim
+	std::vector<std::string> engines; // of a session on several: small badges beside its work
 	std::string tip;     // its tooltip: bot · title · what it does now · engine / model
 	activity::State state = activity::State::Idle;
 	bool stoppable = false; // its ✕ (hover): a live turn or prompt, a task in a bot's queue

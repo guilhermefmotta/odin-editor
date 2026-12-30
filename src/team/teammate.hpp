@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ed::team {
@@ -33,10 +34,12 @@ struct Teammate {
 	// the skills it relies on (frontmatter `skills:`, as Claude Code's subagents): checked against its
 	// engine's skills (a missing one is a warning, never an error) and named in its handoffs
 	std::vector<std::string> skills;
-	std::string model;        // "", "haiku", "sonnet", "opus"
-	// the engine a session started as this teammate runs on ("" the session's / the default one):
-	// "codex", "gemini"... (frontmatter `engine:`, an editor key). A teammate Claude Code delegates
-	// to inside a session (the Agent tool) still runs in that session's engine.
+	std::string model;        // "", "haiku", "sonnet", "opus": for its own engine (`engine`, else Claude Code)
+	// its model on each engine, engine id -> model (frontmatter `models:`, an editor key); an engine left out:
+	// `model` when it is one of that engine's, else the engine's default (team/bot_run.hpp decides)
+	std::vector<std::pair<std::string, std::string>> models;
+	// the engine it prefers ("" the session's / the default one): "codex", "gemini"... (frontmatter
+	// `engine:`, an editor key). Missing, signed out or not picked: it runs on the session's (bot_run.hpp)
 	std::string engine;
 	// who it is on an engine other than Claude Code (team/persona.hpp): "" auto (the engine's own agent of
 	// its name, else its definition carried), "carry", "native:<the engine's agent>" (frontmatter `persona:`)
@@ -67,6 +70,9 @@ std::string tone_instruction(Tone tone);
 // frontmatter too: Claude Code ignores keys it does not know.
 // editor_keys false: a plain Claude Code agent file (the user's own agents keep their format)
 std::string to_markdown(const Teammate& t, bool editor_keys = true);
+// `models:` as text and back: "claude: opus, codex: gpt-5" (also "{ claude: opus }", one pair per line)
+std::string models_text(const std::vector<std::pair<std::string, std::string>>& models);
+std::vector<std::pair<std::string, std::string>> parse_models(std::string_view text);
 std::optional<Teammate> parse_markdown(std::string_view text);
 
 // The instructions a session gets: its own, its tone, how it signs, its notes.
@@ -82,6 +88,9 @@ std::vector<Teammate> builtin_team();
 // gets `maestro_extra` (its roster: claude_config's maestro_section).
 std::string agents_json(const std::vector<Teammate>& team, const std::vector<std::pair<fs::path, std::string>>& notes,
 	std::string_view maestro_extra = {});
+// a bot the editor did not make that Claude Code does not know either (another engine's agent file, a project's
+// .odin/agents): in the --agents JSON too, so it runs on Claude Code as well
+bool needs_agents_entry(const Teammate& t);
 // the editor's own teammate (built-in or personal)
 inline bool editor_own(const Teammate& t) { return t.scope == Scope::BuiltIn || t.scope == Scope::Personal; }
 // a Task / Agent call's subagent_type ("revi", "odin:revi") -> the teammate
@@ -107,12 +116,13 @@ const EngineSkills* skills_of(const std::vector<EngineSkills>& all, std::string_
 bool has_skill(const EngineSkills& on, std::string_view name);
 // the skills the bot declares that the engine lacks (none when its skills are not known)
 std::vector<std::string> missing_skills(const Teammate& t, const EngineSkills* on);
-// its declared skills for a roster line or a card: "lint, deploy (not on Antigravity)" ("" none)
-std::string declared_skills_text(const Teammate& t, const EngineSkills* on);
+// its declared skills for a roster line or a card: "lint, deploy" ("" none)
+std::string declared_skills_text(const Teammate& t);
 // what the bot is told of its skills when it gets work on `on`'s engine: the engine's skills (the bot's
 // declared ones first; `whole_list` false: the declared ones only, for an engine that lists its own, Claude
-// Code) and, for a declared one the engine lacks, to do that part another way or report it. "" nothing to say
-std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole_list = true);
+// Code) and the declared ones that are nowhere on this machine (`carried`: the ones that come in words beside
+// this, team/skill_carry.hpp). "" nothing to say
+std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole_list = true, const std::vector<std::string>& carried = {});
 
 // ---- best practices: what to fix in a definition ----
 struct Lint {

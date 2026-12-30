@@ -1,0 +1,12 @@
+# A language plugin, data only (docs/plans/plugins.md P6): a grammar TOML for the keyword colorer,
+# plus VS Code's language-configuration.json for the comments and brackets.
+id = "odin.dockerfile"
+name = "Dockerfile"
+version = "1.0.0"
+description = "Dockerfile and Containerfile syntax colors."
+publisher = "odin"
+license = "MIT"
+odin = "^1"
+
+[contributes]
+languages = [{ id = "dockerfile", extensions = [".dockerfile"], filenames = ["Dockerfile", "Containerfile"], grammar = "languages/dockerfile.toml", configuration = "languages/language-configuration.json" }]

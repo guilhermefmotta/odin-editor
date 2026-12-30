@@ -7,11 +7,10 @@
 //   own CLI (engine::Setup). Each engine's rows also show what its sessions reported (connected /
 //   failed / needs-auth: hub::mcp_live per engine), its tools and its sign-in, done through an open
 //   session of that engine when it can (EngineSession::capabilities), else its CLI in a terminal.
-// - Skills: every skill of every engine (each one's engine::Setup, read on a worker: Odin's own first,
-//   then each engine's, a copy Odin published marked), its SKILL.md rendered; "Save as Skill" drafts one from the last
-//   finished turn of the session in front (a template at once, the default engine's cheap one-shot
-//   mode on demand), reviewed in an editor, saved into the skills folders of the engines ticked
-//   (engine/skill_dirs: Claude Code's project / user folder, the editor's own, Codex's, Antigravity's).
+// - Skills: every skill Odin finds, each once whatever folder it is in (team/skill_sources, read on a worker),
+//   its SKILL.md rendered; "Save as Skill" drafts one from the last finished turn of the session in front
+//   (a template at once, the default engine's cheap one-shot mode on demand), reviewed in an editor, saved
+//   for this project or everywhere (engine/skill_dirs). Every engine gets it.
 // - Memory: each teammate's notes (what `remember` kept), read and edited.
 // - Team (premium): the Team Workspace — a company's shared teammates, skills, approval rules and
 //   routine templates, pulled by members and published by admins through Odin Cloud.
@@ -69,7 +68,7 @@ public:
 	// PDF / Office documents: opened with the system's program (they are not text); false: not one
 	bool open_binary_deliverable(const fs::path& path);
 
-	// the editor's own skills (<config>/skills), published through its plugin
+	// the editor's own skills (<config>/skills)
 	static fs::path editor_skills_dir();
 
 	// a session's engine reported its MCP servers (session/agent_view_engine): the MCP Servers tab follows
@@ -132,15 +131,14 @@ private:
 	void mcp_live_extras(const engine::McpOn& on, std::string& md, std::vector<Action>& first, std::vector<Action>& last, size_t index);
 	// `typed` pasted, not run; `mcp_hint`: the engine to tell to open its /mcp list ("" none)
 	void open_terminal(const std::string& title, const std::string& typed, const std::string& mcp_hint = {});
-	// the editor's own skills changed: a toast (`line` and Publish) for the engine in use: Claude Code
-	// through its plugin, another engine that keeps skills a copy (engine::publish_odin_skills); false: none
-	bool offer_publish(const std::string& line);
-	// skills (the other engines' own: read on a worker with the tab)
+	// a skill was saved or deleted: every engine's copies follow, no question
+	void share_skills();
+	// skills (read on a worker with the tab)
 	void skill_detail(size_t index);
 	void load_engine_skills();
 	void start_draft(std::string text, std::string origin);
 	void improve_draft();
-	// the "Save into" checkboxes under the draft (engine/skill_dirs), the default engine's ticked
+	// the "Save for" checkboxes under the draft (engine/skill_dirs)
 	void show_skill_targets();
 	void save_draft();
 	// memory
@@ -180,11 +178,8 @@ private:
 	Rid form_box_ = R_INVALID_ID, f_name_ = R_INVALID_ID, f_command_ = R_INVALID_ID, f_args_ = R_INVALID_ID, f_env_ = R_INVALID_ID, f_where_ = R_INVALID_ID;
 	Rid f_add_ = R_INVALID_ID, f_cancel_ = R_INVALID_ID, f_error_ = R_INVALID_ID;
 	std::vector<std::pair<std::string, Rid>> f_engines_; // engine id -> its checkbox
-	// every engine's skills as read (engine_skills_, on a worker: Claude Code's too), flat in skills_ (the
-	// editor's own first, then each engine's) with the engine of each (id, short name; "odin": the editor's own)
+	// every skill, each once, by name
 	std::vector<hub::SkillFile> skills_;
-	std::vector<std::pair<std::string, std::string>> skill_engines_;
-	std::vector<engine::EngineSkillList> engine_skills_;
 	bool engine_skills_loaded_ = false, engine_skills_loading_ = false;
 	std::pair<std::string, fs::path> pending_skill_; // open_skill while they are read
 	bool select_skill(const std::string& name, const fs::path& dir);

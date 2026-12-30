@@ -1,14 +1,14 @@
 // The sidebar's panels (Settings › Sidebar): which ones show, in what order. Kept in the
 // user's editor.toml:
 //   [sidebar]
-//   order = ["files", "workspaces", "ai", "live", "outline"]
+//   order = ["team", "files", "workspaces", "ai", "live", "outline"]
 //   hidden = ["outline"]
 //   shown = ["files"]
 // A hidden panel leaves the layout and does no work (no refresh, no watch). Ids the editor
 // does not know (an external panel not configured any more, one of a newer version) are
 // kept as they are written; a panel missing from `order` takes its default place.
-// FILE EXPLORER and LIVE BOTS are off by default (the file tree is the Files modal, View: Files…):
-// they show only when `shown` names them. Layouts written before had no `shown`, so they hide
+// FILE EXPLORER, AI SESSIONS, LIVE BOTS and OUTLINE / SYMBOLS are off by default (modals show them:
+// View: Files…, AI: Sessions of This Workspace…, View: Outline / Symbols…): they show only when `shown` names them. Layouts written before had no `shown`, so they hide
 // there too without a migration step; turning one on in Settings › Sidebar writes `shown`.
 //
 // Pure code (no Raven): unit-tested.
@@ -21,18 +21,18 @@
 namespace ed::sidebar {
 
 inline constexpr const char* kFiles = "files";     // FILE EXPLORER (the project's folders, its filter); off by default
-inline constexpr const char* kTeam = "team";       // (retired: TEAM & BOTS, its bots under each WORKSPACES row now; dropped from old lists)
+inline constexpr const char* kTeam = "team";       // TEAM & BOTS, on top (team/team_panel: the team drawn)
 inline constexpr const char* kPlaces = "places";   // (retired: SESSION PLACES is part of FILE EXPLORER; dropped from old lists)
 inline constexpr const char* kWorkspaces = "workspaces"; // WORKSPACES (this window's workspaces, one shown)
-inline constexpr const char* kAi = "ai";           // AI SESSIONS
+inline constexpr const char* kAi = "ai";           // AI SESSIONS; off by default
 inline constexpr const char* kLive = "live";       // LIVE BOTS (was "Claude", section "panel.claude"); off by default
-inline constexpr const char* kOutline = "outline"; // OUTLINE / SYMBOLS
+inline constexpr const char* kOutline = "outline"; // OUTLINE / SYMBOLS; off by default
 
 struct PanelInfo {
 	std::string id, title, description;
 };
 
-// a panel the sidebar leaves out unless the user turns it on (Layout::shown): FILE EXPLORER, LIVE BOTS
+// a panel the sidebar leaves out unless the user turns it on (Layout::shown): all but TEAM & BOTS, WORKSPACES and the external ones
 bool off_by_default(std::string_view id);
 
 // the built-in panels, in their default order (external panels go before OUTLINE / SYMBOLS)

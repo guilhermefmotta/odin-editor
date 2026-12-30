@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Plugins › Browse (src/plugins/plugin_browse.cpp): the public index (docs/plans/plugins.md G2). A
+  card per plugin (icon, name, publisher, description, tags; "Recommended for this workspace" first),
+  the selected one's details: Install / Update / Uninstall, its permissions (approved before it is
+  installed: plugin_consent.xml), its signature, its README. The Browse tab of the Plugins modal.
+-->
+<VBox Spacing="8" Slot.Padding="14,8,14,12">
+	<HBox Spacing="8">
+		<TextInput Name="pb.search" Placeholder="Search plugins (docker, theme, #go…)" Slot.Fill="1"/>
+		<Button Name="pb.refresh" Style="Flat" Tooltip="Fetch the index again">Refresh</Button>
+		<Button Name="pb.updateall" Style="Primary" Visibility="Collapsed" Tooltip="Update every plugin the index has a newer version of">Update All</Button>
+	</HBox>
+	<Label Name="pb.status" Class="dim" FontSize="12" Wrap="false">Loading the index…</Label>
+	<Border Name="pb.notice" Class="chip-amber" Padding="10,7" Visibility="Collapsed">
+		<Label Name="pb.notice.text" FontSize="12" Wrap="true"> </Label>
+	</Border>
+	<HBox Spacing="12" Slot.Fill="1">
+		<VBox Name="pb.results" Width="330"/>
+		<Separator Orientation="Vertical"/>
+		<VBox Spacing="8" Slot.Fill="1">
+			<HBox Spacing="12">
+				<Overlay Width="56" Height="56" Slot.VAlign="Top">
+					<Border Name="pb.iconbox" Class="chip-violet" Width="56" Height="56" CornerRadius="13" Padding="0">
+						<Label Name="pb.letters" Class="t-violet" FontSize="21" Slot.HAlign="Center" Slot.VAlign="Center"> </Label>
+					</Border>
+					<Image Name="pb.icon" Width="56" Height="56" Visibility="Collapsed"/>
+				</Overlay>
+				<VBox Spacing="3" Slot.Fill="1" Slot.VAlign="Center">
+					<Label Name="pb.title" Class="sheet-title">Choose a plugin</Label>
+					<Label Name="pb.meta" Class="muted" FontSize="12" Wrap="true"> </Label>
+				</VBox>
+				<HBox Spacing="6" Slot.VAlign="Center">
+					<Button Name="pb.uninstall" Style="Flat" Visibility="Collapsed">Uninstall</Button>
+					<Button Name="pb.enable" Visibility="Collapsed">Enable</Button>
+					<Button Name="pb.install" Style="Primary" Visibility="Collapsed">Install</Button>
+				</HBox>
+			</HBox>
+			<Label Name="pb.description" Wrap="true" FontSize="13"> </Label>
+
+			<!-- the publisher signs with another key than the one pinned on its first install -->
+			<Border Name="pb.keywarn" Class="chip-amber" Padding="12,9" Visibility="Collapsed">
+				<VBox Spacing="8">
+					<Label Name="pb.keywarn.text" FontSize="12" Wrap="true"> </Label>
+					<HBox Spacing="8">
+						<Spacer Slot.Fill="1"/>
+						<Button Name="pb.keywarn.cancel" Style="Flat">Cancel</Button>
+						<Button Name="pb.keywarn.trust">Trust the New Key</Button>
+					</HBox>
+				</VBox>
+			</Border>
+
+			<Label Class="group-title" Slot.Padding="4,2,0,0">PERMISSIONS</Label>
+			<Border Class="group" Padding="14,8">
+				<Label Name="pb.perms" Class="muted" FontSize="12" Wrap="true">Shown once the package is checked.</Label>
+			</Border>
+			<Label Name="pb.trust" Class="dim" FontSize="11" Wrap="true"> </Label>
+			<VBox Name="pb.readme" Slot.Fill="1"/>
+		</VBox>
+	</HBox>
+	<Label Name="pb.footer" Class="dim" FontSize="11" Wrap="true">Plugins come from the public index of the [plugins] index setting. Every package is checked before it is installed: its SHA-256 and its publisher's Ed25519 signature (the key is pinned the first time). Plugins are free.</Label>
+</VBox>

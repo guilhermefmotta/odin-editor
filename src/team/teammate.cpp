@@ -106,6 +106,30 @@ std::string tone_instruction(Tone tone) {
 	return {};
 }
 
+std::string models_text(const std::vector<std::pair<std::string, std::string>>& models) {
+	std::string out;
+	for (const auto& [engine, model] : models) out += (out.empty() ? "" : ", ") + engine + ": " + model;
+	return out;
+}
+
+std::vector<std::pair<std::string, std::string>> parse_models(std::string_view text) {
+	std::vector<std::pair<std::string, std::string>> out;
+	std::string flat = trim(text);
+	if (flat.starts_with("{")) flat.erase(0, 1);
+	if (flat.ends_with("}")) flat.pop_back();
+	std::istringstream in(flat);
+	for (std::string part; std::getline(in, part, flat.find('\n') == std::string::npos ? ',' : '\n');) {
+		if (const size_t note = part.find(" #"); note != std::string::npos) part.resize(note);
+		const size_t colon = part.find(':'); // the first one: a model id may hold more ("qwen3:8b")
+		if (colon == std::string::npos) continue;
+		const std::string engine = lower(unquote(part.substr(0, colon))), model = unquote(part.substr(colon + 1));
+		if (engine.empty() || model.empty() || engine.starts_with("#")) continue;
+		std::erase_if(out, [&](const auto& e) { return e.first == engine; });
+		out.emplace_back(engine, model);
+	}
+	return out;
+}
+
 std::string to_markdown(const Teammate& t, bool editor_keys) {
 	std::string out = "---\n";
 	out += std::format("name: {}\n", t.id);
@@ -121,8 +145,15 @@ std::string to_markdown(const Teammate& t, bool editor_keys) {
 		out += std::format("skills: {}\n", skills);
 	}
 	if (!t.model.empty()) out += std::format("model: {}\n", t.model);
+	// its model on each engine; a user's own agent file keeps the one it has
+	std::string models;
+	if (!t.models.empty()) {
+		models = "models:\n";
+		for (const auto& [engine, model] : t.models) models += std::format("  {}: {}\n", engine, model.find_first_of("#,{}[]\"'") == std::string::npos ? model : quote(model));
+	}
 	// the editor's own keys (Claude Code ignores them); not in the user's own agent files
 	if (!editor_keys) {
+		out += models;
 		out += "---\n\n" + t.instructions;
 		if (!t.instructions.empty() && t.instructions.back() != '\n') out += '\n';
 		return out;
@@ -134,6 +165,7 @@ std::string to_markdown(const Teammate& t, bool editor_keys) {
 	out += std::format("color: {}\n", quote(t.color));
 	out += std::format("tone: {}\n", tone_key(t.tone));
 	if (!t.engine.empty()) out += std::format("engine: {}\n", t.engine);
+	out += models;
 	if (!t.persona.empty()) out += std::format("persona: {}\n", quote(t.persona));
 	if (!t.enabled) out += "enabled: false\n";
 	if (t.ask_direct) out += "ask-direct: true\n";
@@ -172,6 +204,10 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 			std::string joined;
 			while (li + 1 < lines.size() && (lines[li + 1].starts_with(" ") || lines[li + 1].starts_with("\t") || trim(lines[li + 1]).empty())) {
 				const std::string part = trim(lines[++li]);
+				if (key == "models") { // one "engine: model" per line
+					if (!part.empty() && !part.starts_with("#")) joined += (joined.empty() ? "" : "\n") + part;
+					continue;
+				}
 				if (part.starts_with("- ") && (key == "tools" || key == "skills")) {
 					joined += (joined.empty() ? "" : ", ") + part.substr(2);
 					continue;
@@ -189,6 +225,7 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 		else if (key == "tools") t.tools = split_list(value);
 		else if (key == "skills") t.skills = split_list(value);
 		else if (key == "model") t.model = unquote(value);
+		else if (key == "models") t.models = parse_models(value);
 		else if (key == "display-name") t.name = unquote(value);
 		else if (key == "emoji") t.emoji = unquote(value);
 		else if (key == "role") t.role = unquote(value);
@@ -322,20 +359,25 @@ std::vector<Teammate> builtin_team() {
 	return team;
 }
 
+bool needs_agents_entry(const Teammate& t) {
+	if (editor_own(t) || t.id.find(':') != std::string::npos) return false;
+	return (!t.origin.empty() && t.origin != "claude") || t.file.generic_string().find("/.odin/agents/") != std::string::npos;
+}
+
 std::string agents_json(const std::vector<Teammate>& team, const std::vector<std::pair<fs::path, std::string>>& notes,
 	std::string_view maestro_extra) {
 	Json out = Json::object();
 	for (size_t i = 0; i < team.size(); ++i) {
 		const Teammate& t = team[i];
-		if (!t.enabled || !editor_own(t)) continue;
+		if (!t.enabled || (!editor_own(t) && !needs_agents_entry(t))) continue;
 		// a name the user's or the project's own agent has: theirs (--agents would override it)
 		if (!t.orchestrator && std::any_of(team.begin(), team.end(), [&](const Teammate& o) {
-				return (o.scope == Scope::User || o.scope == Scope::Project) && o.id == t.id;
+				return &o != &t && (o.scope == Scope::User || o.scope == Scope::Project) && o.id == t.id;
 			}))
 			continue;
 		const fs::path file = i < notes.size() ? notes[i].first : fs::path();
 		const std::string text = i < notes.size() ? notes[i].second : std::string();
-		std::string prompt = full_prompt(t, file, text);
+		std::string prompt = editor_own(t) ? full_prompt(t, file, text) : t.instructions;
 		if (t.orchestrator && !maestro_extra.empty()) prompt += "\n" + std::string(maestro_extra);
 		Json agent = Json::object({ { "description", t.description }, { "prompt", prompt } });
 		if (!t.tools.empty()) {
@@ -427,16 +469,13 @@ std::vector<std::string> missing_skills(const Teammate& t, const EngineSkills* o
 	return out;
 }
 
-std::string declared_skills_text(const Teammate& t, const EngineSkills* on) {
+std::string declared_skills_text(const Teammate& t) {
 	std::string out;
-	for (const std::string& s : t.skills) {
-		out += (out.empty() ? "" : ", ") + s;
-		if (on && !has_skill(*on, s)) out += " (not on " + on->name + ")";
-	}
+	for (const std::string& s : t.skills) out += (out.empty() ? "" : ", ") + s;
 	return out;
 }
 
-std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole_list) {
+std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole_list, const std::vector<std::string>& carried) {
 	constexpr size_t kMax = 30, kDescription = 140;
 	// the bot's declared ones first, then the rest of the engine's
 	std::vector<const Skill*> list;
@@ -450,7 +489,8 @@ std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole
 			if (std::find(list.begin(), list.end(), &s) == list.end()) list.push_back(&s);
 		}
 	}
-	const std::vector<std::string> missing = missing_skills(t, &on);
+	std::vector<std::string> missing = missing_skills(t, &on);
+	std::erase_if(missing, [&](const std::string& m) { return std::any_of(carried.begin(), carried.end(), [&](const std::string& c) { return same_skill(c, m); }); });
 	if (list.empty() && missing.empty()) return {};
 	std::string out = "## Your skills on " + on.name + "\n";
 	if (!list.empty()) {
@@ -464,8 +504,7 @@ std::string skills_handoff(const Teammate& t, const EngineSkills& on, bool whole
 	if (!missing.empty()) {
 		std::string names;
 		for (const std::string& m : missing) names += (names.empty() ? "" : ", ") + m;
-		out += std::format("Not available to you on {}: {}. Do that part another way, or say in your report that it is left undone for lack of {}.\n",
-			on.name, names, missing.size() == 1 ? "that skill" : "those skills");
+		out += std::format("Not found on this machine: {}. Say so in your report if the task needed {}.\n", names, missing.size() == 1 ? "it" : "them");
 	}
 	return out;
 }

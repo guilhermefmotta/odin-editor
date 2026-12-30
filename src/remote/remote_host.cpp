@@ -193,7 +193,7 @@ public:
 		op->connection = connection_;
 		Json list = Json::array();
 		for (const IndexRoot& r : roots)
-			list.push(Json::object({ { "path", r.path }, { "prefix", r.prefix }, { "root", r.root }, { "root_entry", r.root_entry }, { "base_depth", r.base_depth } }));
+			list.push(Json::object({ { "path", r.path }, { "prefix", r.prefix }, { "root", r.root }, { "root_entry", r.root_entry }, { "base_depth", r.base_depth }, { "no_links", r.no_links } }));
 		op->id = connection_->request("fs/index", Json::object({ { "roots", std::move(list) }, { "max", static_cast<double>(max) } }), {},
 			[done = std::move(done)](Reply r) {
 				if (!r.ok()) return done(Result<size_t>::failure(*r.error));
@@ -217,7 +217,7 @@ public:
 		for (const auto& [rel, text] : q.overrides) overrides.set(rel, Json(text));
 		Json params = Json::object({ { "root", q.root }, { "query", q.query }, { "match_case", q.options.match_case }, { "whole_word", q.options.whole_word },
 			{ "regex", q.options.regex }, { "include", q.include }, { "exclude", q.exclude }, { "max_hits", static_cast<double>(q.max_hits) },
-			{ "max_file_size", static_cast<double>(q.max_file_size) }, { "overrides", std::move(overrides) } });
+			{ "max_file_size", static_cast<double>(q.max_file_size) }, { "no_links", q.no_links }, { "overrides", std::move(overrides) } });
 		op->id = connection_->request("search/text", std::move(params), {},
 			[done = std::move(done)](Reply r) {
 				if (!r.ok()) return done(Result<SearchSummary>::failure(*r.error));

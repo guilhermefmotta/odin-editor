@@ -1,0 +1,129 @@
+--- a/src/platform/cocoa/cocoa_platform.m
++++ b/src/platform/cocoa/cocoa_platform.m
+@@ -375,6 +375,18 @@
+     if (e.wheel_x == 0.0f && e.wheel_y == 0.0f) return;
+     e.modifiers = rvn_cocoa_modifiers([event modifierFlags]); rvn_cocoa_emit(ravenWindow, &e);
+ }
++/* The menu bar shows the shortcuts, the window runs them: what has the keyboard (a text, a terminal, a
++   dialog) is asked first, as without a menu bar. Quit, Hide and Hide Others stay AppKit's. */
++- (BOOL)performKeyEquivalent:(NSEvent*)event {
++    NSEventModifierFlags held = [event modifierFlags] & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift);
++    NSString* key = [[event charactersIgnoringModifiers] lowercaseString];
++    if (!ravenWindow || !ravenWindow->menu_bar || [event type] != NSEventTypeKeyDown || [[self window] firstResponder] != self) return [super performKeyEquivalent:event];
++    if (([key isEqualToString:@"q"] && held == NSEventModifierFlagCommand) ||
++        ([key isEqualToString:@"h"] && (held == NSEventModifierFlagCommand || held == (NSEventModifierFlagCommand | NSEventModifierFlagOption))))
++        return [super performKeyEquivalent:event];
++    [self keyDown:event];
++    return YES;
++}
+ - (void)keyDown:(NSEvent*)event {
+     uint32_t mods = rvn_cocoa_modifiers([event modifierFlags]);
+     rvn_pevent_t e; memset(&e, 0, sizeof(e)); e.type = RVN_PEVENT_KEY; e.key = rvn_cocoa_key([event keyCode], [event charactersIgnoringModifiers]);
+@@ -1053,12 +1065,51 @@
+     g_cocoa.resize_region = edge;
+     g_cocoa.resize_start = [NSEvent mouseLocation];
+     g_cocoa.resize_frame = [window->handle frame];
++}
++/* The corner of a window of the system, for one without a title bar (drawn square by AppKit). */
++#define RVN_COCOA_CORNER 12.0
++static NSImage* rvn_cocoa_corner_mask(CGFloat radius) {
++    CGFloat side = radius * 2.0 + 1.0;
++    NSImage* image = [NSImage imageWithSize:NSMakeSize(side, side) flipped:NO drawingHandler:^BOOL(NSRect rect) {
++        [[NSColor blackColor] set];
++        [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] fill];
++        return YES;
++    }];
++    [image setCapInsets:NSEdgeInsetsMake(radius, radius, radius, radius)];
++    [image setResizingMode:NSImageResizingModeStretch];
++    return image;
+ }
++/* The material of the system under the content (vibrancy: the desktop blurred, opaque with "Reduce
++   transparency"), light or dark as the theme. It sits below the view of the window, in its frame. */
++static int rvn_cocoa_window_set_material(rvn_pwindow_t* window, int dark) {
++    NSView* frame = [window->view superview];
++    NSVisualEffectView* effect = nil;
++    BOOL rounded = !([window->handle styleMask] & NSWindowStyleMaskTitled);
++    if (!frame) return R_FALSE;
++    for (NSView* view in [frame subviews]) if ([view isKindOfClass:[NSVisualEffectView class]] && [[view identifier] isEqualToString:@"raven.backdrop"]) effect = (NSVisualEffectView*)view;
++    if (!effect) {
++        effect = [[[NSVisualEffectView alloc] initWithFrame:[window->view frame]] autorelease];
++        [effect setIdentifier:@"raven.backdrop"];
++        [effect setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
++        [effect setMaterial:NSVisualEffectMaterialSidebar];
++        [effect setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
++        [effect setState:NSVisualEffectStateFollowsWindowActiveState];
++        [frame addSubview:effect positioned:NSWindowBelow relativeTo:window->view];
++    }
++    [effect setAppearance:[NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]];
++    if (rounded) {
++        [effect setMaskImage:rvn_cocoa_corner_mask(RVN_COCOA_CORNER)];
++        [[window->view layer] setCornerRadius:RVN_COCOA_CORNER];
++        [[window->view layer] setMasksToBounds:YES];
++    }
++    [window->handle invalidateShadow];
++    return R_TRUE;
++}
+ static int rvn_cocoa_window_set_backdrop(rvn_pwindow_t* window, int backdrop, int dark) {
+-    RVN_UNUSED(dark);
+     if (!window->transparent) return (int)R_BACKDROP_NONE;
+     if (backdrop == (int)R_BACKDROP_NONE) { [window->handle setBackgroundColor:[NSColor windowBackgroundColor]]; [window->handle setOpaque:YES]; return (int)R_BACKDROP_NONE; }
+     [window->handle setBackgroundColor:[NSColor clearColor]]; [window->handle setOpaque:NO];
++    if (backdrop != (int)R_BACKDROP_TRANSPARENT && !window->overlay && !window->is_child && rvn_cocoa_window_set_material(window, dark)) return (int)R_BACKDROP_BLUR;
+     return (int)R_BACKDROP_TRANSPARENT;
+ }
+ static int rvn_cocoa_window_set_opacity(rvn_pwindow_t* window, float opacity) { [window->handle setAlphaValue:rvn_clampf(opacity, 0.0f, 1.0f)]; return R_TRUE; }
+--- a/src/widgets/background_blur.c
++++ b/src/widgets/background_blur.c
+@@ -70,8 +70,11 @@
+ 	int i;
+ 
+ 	for (i = 0; i < 4; i++) radii[i] = blur->has_radii ? blur->radii[i] : rvn_widget_metric(widget, R_METRIC_CORNER_RADIUS);
+-	/* the blur of the OS only exists behind a window that is seen through */
+-	if (style == R_BLUR_NATIVE && !(painter->window && rvn_window_see_through(painter->window))) style = R_BLUR_FROSTED;
++	/* the blur of the OS only exists behind a window that is seen through; elsewhere the panel is solid (nothing behind it to show) */
++	if (style == R_BLUR_NATIVE && !(painter->window && rvn_window_see_through(painter->window))) {
++		rvn_paint_box4(painter, rect, radii, rvn_widget_color(widget, R_COLOR_PANEL), 0.0f, 0);
++		return;
++	}
+ 
+ 	memset(&look, 0, sizeof(look));
+ 	look.radius = radius;
+@@ -100,7 +103,8 @@
+ 			/* a hole in everything the window drew there, then a light veil and a hairline over what the OS shows */
+ 			if (blur->shadow > 0.0f) rvn_paint_shadow(painter, rvn_rect(rect.x, rect.y + blur->shadow * 0.25f, rect.w, rect.h), radii[0], blur->shadow, look.shadow_color);
+ 			rvn_paint_erase(painter, rect, radii, 1.0f);
+-			rvn_paint_box4(painter, rect, radii, rvn_background_blur_veil(blur, 0.3f), 1.0f, hairline);
++			rvn_paint_box4(painter, rect, radii, rvn_background_blur_veil(blur, theme->dark ? 0.62f : 0.5f), 0.0f, 0);
++			(void)hairline;
+ 			break;
+ 		case R_BLUR_PLAIN:
+ 			look.tint = blur->has_tint ? blur->tint : 0;
+--- a/src/xml/xml_loader.c
++++ b/src/xml/xml_loader.c
+@@ -861,8 +861,16 @@
+ 				if (!window->backdrop) window->backdrop = (int)R_BACKDROP_TRANSPARENT;
+ 			}
+ 		} else if (RVN_ATTR("Backdrop")) {
++			ok = rvn_xml_parse_backdrop(value, &window->backdrop);
++			if (ok && window->backdrop != (int)R_BACKDROP_NONE) window->flags |= R_WINDOW_TRANSPARENT;
++		} else if (RVN_ATTR("MacBackdrop")) {
++			/* the material of the system on macOS only: the window stays opaque elsewhere */
++#ifdef __APPLE__
+ 			ok = rvn_xml_parse_backdrop(value, &window->backdrop);
+ 			if (ok && window->backdrop != (int)R_BACKDROP_NONE) window->flags |= R_WINDOW_TRANSPARENT;
++#else
++			ok = R_TRUE;
++#endif
+ 		} else if (RVN_ATTR("ClearColor")) {
+ 			ok = rvn_parse_color(value, &window->clear);
+ 			window->has_clear = ok;
+--- a/src/xml/xml_schema.c
++++ b/src/xml/xml_schema.c
+@@ -152,6 +152,7 @@
+ 	F("Background", "Image behind the content (what glass refracts)."),
+ 	B("Transparent", "The window can be seen through where nothing is drawn (needs a compositing window system)."),
+ 	C("Backdrop", "None|Transparent|Blur|Acrylic|Mica", "What the system shows behind a window that is seen through: the desktop as it is, blurred, or a material of Windows 11."),
++	C("MacBackdrop", "None|Transparent|Blur", "Backdrop on macOS only: the window stays opaque on the other systems."),
+ 	C("Theme", "Default|Dark|Light|GlassDark|GlassLight|HighContrastDark|HighContrastLight", "Theme of this window only (its content, island, menus and background): a name, or a theme file; the other windows keep the one of the application. Default: the one of the application."),
+ };
+ 

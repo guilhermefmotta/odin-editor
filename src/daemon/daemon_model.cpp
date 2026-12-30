@@ -51,9 +51,9 @@ Verdict decide(const std::vector<session::ApprovalRule>& rules, const HeadlessAs
 	a.input = ask.input;
 	a.cwd = ask.cwd;
 	a.teammate = ask.teammate;
-	if (const auto d = session::decide(rules, a)) {
+	if (const auto d = session::decide(rules, a, ask.bypass, ask.draft)) {
 		if (*d == session::ApprovalRule::Decision::Allow) return Verdict::Allow;
-		why = "An approval rule of the editor denies this.";
+		why = ask.bypass ? "The editor denies this (an approval rule, a draft's limits, or a command that wipes the machine)." : "An approval rule of the editor denies this.";
 		return Verdict::Deny;
 	}
 	return Verdict::Ask;
@@ -302,22 +302,25 @@ RoutineCommand routine_command(const std::string& engine_id, const std::string& 
 namespace ed::daemon {
 
 RoutineEngine routine_session_engine(const std::string& wanted, const std::string& in_use, bool fallback,
-	const std::function<bool(const std::string&)>& installed, const std::function<std::string(const std::string&)>& name_of) {
+	const std::function<bool(const std::string&)>& installed, const std::function<std::string(const std::string&)>& name_of,
+	const std::function<std::string(const std::string&)>& why) {
 	RoutineEngine e;
 	const std::string id = wanted.empty() ? (in_use.empty() ? std::string("claude") : in_use) : wanted;
 	const auto name = [&](const std::string& x) { return name_of ? name_of(x) : x; };
 	const auto there = [&](const std::string& x) { return installed && installed(x); };
+	std::string wrong = why ? why(id) : std::string();
+	if (wrong.empty()) wrong = "is not installed";
 	e.engine_id = id;
 	if (there(id)) return e;
 	if (fallback) {
 		for (const std::string& other : { in_use, std::string("claude") }) {
 			if (other.empty() || other == id || !there(other)) continue;
 			e.engine_id = other;
-			e.note = std::format("{} is not installed: {} ran it", name(id), name(other));
+			e.note = std::format("{} {}: {} ran it", name(id), wrong, name(other));
 			return e;
 		}
 	}
-	e.error = std::format("{} is not installed.", name(id));
+	e.error = std::format("{} {}.", name(id), wrong);
 	return e;
 }
 

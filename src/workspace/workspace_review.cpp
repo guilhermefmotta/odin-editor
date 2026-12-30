@@ -821,8 +821,8 @@ void WorkspaceReview::fill_who() {
 std::string WorkspaceReview::bot_name(const std::string& key) const {
 	const session::SessionRecord* r = app_.sessions().find_record(key);
 	if (!r) return "a bot";
-	if (const team::Teammate* t = app_.team().find(r->agent.empty() ? std::string("maestro") : r->agent); t && !t->name.empty()) return t->name;
-	return r->agent.empty() ? std::string("Maestro") : r->agent;
+	if (const team::Teammate* t = app_.team().find(r->agent.empty() ? std::string("maestro") : r->agent); t && !t->name.empty()) return t->name + app_.sessions().writer_engine(key);
+	return (r->agent.empty() ? std::string("Maestro") : r->agent) + app_.sessions().writer_engine(key);
 }
 
 std::string WorkspaceReview::writers_line(const wsledger::Entry& entry) const {
@@ -1281,7 +1281,7 @@ void WorkspaceReview::comment(const std::optional<std::string>& given) {
 	wsreview::Comment c = wsreview::comment_on(f.diffed->diff, first, last);
 	c.path = f.entry.path;
 	c.rel = f.place.rel;
-	c.session = f.entry.session;
+	c.session = session::session_of(f.entry.session); // (the chat, whichever engine of it wrote)
 	std::string text;
 	if (given) text = *given;
 	else {

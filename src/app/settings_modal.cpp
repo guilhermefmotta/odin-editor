@@ -10,6 +10,8 @@
 #include "app/editor_app.hpp"
 #include "app/shortcuts_page.hpp"
 #include "app/sidebar_page.hpp"
+#include "app/settings_plugins.hpp"
+#include "core/signals_sources.hpp"
 #include "app/themes_page.hpp"
 #include "core/theme_library.hpp"
 #include "browser/browser_page.hpp"
@@ -91,7 +93,7 @@ std::string join_words(const std::vector<std::string>& words) {
 	return out;
 }
 
-const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Sessions", "Panels", "Sidebar", "Remote", "Privacy", "Account", "Browser" };
+const char* kSections[] = { "Editor", "Appearance", "Keymap", "Keyboard Shortcuts", "Files & search", "Review / git", "AI", "Sessions", "Panels", "Sidebar", "Remote", "Privacy", "Account", "Browser", "Plugins" };
 
 } // namespace
 
@@ -158,6 +160,7 @@ bool SettingsModal::build() {
 	// parallel work (workspace/claims_center, flow/orchestrator, agentmsg): applied live
 	bind_combo("set.ai.overlap", kAiOverlap,
 		{ "Automatic: bots wait, your sessions warn", "Warn both bots", "Ask me", "Wait until the other is done", "Allow (no check)" });
+	bind_combo("set.ai.fixci", kAiFixCi, { "Send them back to the session that pushed", "Only tell me" });
 	bind_combo("set.ai.conflicts", kAiConflicts, { "Merge them automatically (you review)", "Ask me (Compare Writers)" });
 	bind_combo("set.ai.worktree", kAiWorktree,
 		{ "Ask when it names a file being edited", "Always (git folders)", "Never (claims only)" });
@@ -239,6 +242,7 @@ bool SettingsModal::build() {
 	themes_page_->on_leave = [this] { modal_->close(); };
 	themes_page_->on_changed = [this] { fill(); };
 	browser_page_ = std::make_unique<browser::BrowserPage>(app_, root_);
+	plugins_page_ = std::make_unique<SettingsPluginsPage>(app_, pages_); // its own XML, the last page (kPluginsSection)
 	Rlist_view_set_selected(sections_, 0);
 	return true;
 }
@@ -337,6 +341,7 @@ void SettingsModal::open(int section) {
 	if (sidebar_) sidebar_->fill();
 	if (themes_page_) themes_page_->fill();
 	if (browser_page_) browser_page_->fill();
+	if (plugins_page_) plugins_page_->fill();
 	if (section >= 0 && section < static_cast<int>(std::size(kSections))) {
 		Rlist_view_set_selected(sections_, section);
 		Rswitcher_set_index(pages_, section);
@@ -382,6 +387,7 @@ void SettingsModal::fill() {
 			if (c.agents_overlap == kOverlap[i]) overlap = i;
 		Rcombo_box_set_selected(find("set.ai.overlap"), overlap);
 	}
+	Rcombo_box_set_selected(find("set.ai.fixci"), c.agents_fix_ci ? 0 : 1);
 	Rcombo_box_set_selected(find("set.ai.conflicts"), c.agents_conflicts == "ask" ? 1 : 0);
 	Rcombo_box_set_selected(find("set.ai.worktree"), c.agents_worktree == "always" ? 1 : c.agents_worktree == "never" ? 2 : 0);
 	Rcombo_box_set_selected(find("set.ai.busysend"), c.ai_busy_send == "steer" ? 1 : c.ai_busy_send == "queue" ? 2 : 0);
@@ -552,7 +558,7 @@ void SettingsModal::refresh_integration() {
 		const std::string xml = std::format(R"(<HBox Spacing="8">
 				<Label Width="150" Slot.VAlign="Center">{}</Label>
 				<Label Name="int.{}" Class="dim" Slot.VAlign="Center" Slot.Fill="1" Wrap="false">Checking…</Label>
-				<Button Name="b" Style="Flat" Tooltip="This engine's page in Engines: its integration, MCP servers, skills">Engines…</Button>
+				<Button Name="b" Style="Flat" Tooltip="This engine's page in Engines: its integration, MCP servers, agents">Engines…</Button>
 			</HBox>)", xml_text(e->name()), xml_text(id));
 		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (row == R_INVALID_ID) continue;
@@ -598,6 +604,7 @@ void SettingsModal::write(std::string_view section, std::string_view key, const 
 	std::string text;
 	files::read(path, text);
 	files::write(path, toml_edit::set(std::move(text), section, key, literal));
+	signals_sources::config_written(std::string(section), std::string(key), literal); // config_changed on the bus
 }
 
 void SettingsModal::write_panels() {
@@ -616,6 +623,7 @@ void SettingsModal::write_panels() {
 	std::string text;
 	files::read(path, text);
 	files::write(path, toml_edit::set_table_array(std::move(text), "panels", blocks));
+	signals_sources::config_written("panels", "", "");
 	app_.commands().run("panels.refresh");
 }
 
@@ -856,6 +864,7 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 	}
 	case kAiBypass:
 		c.ai_bypass_permissions = checked != 0;
+		c.ai_bypass_set = true;
 		write("ai", "bypass_permissions", toml_edit::boolean(c.ai_bypass_permissions));
 		app_.sessions().apply_bypass();
 		app_.status(c.ai_bypass_permissions ? "Bypass permissions enabled for all engines." : "Bypass permissions turned off.");
@@ -871,6 +880,11 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		if (index < 0 || index > 4) break;
 		c.agents_overlap = kOverlap[index];
 		write("agents", "overlap", toml_edit::quote(c.agents_overlap));
+		break;
+	}
+	case kAiFixCi: {
+		c.agents_fix_ci = index != 1;
+		write("agents", "fix_ci", c.agents_fix_ci ? "true" : "false");
 		break;
 	}
 	case kAiConflicts: {
@@ -1232,7 +1246,7 @@ void SettingsModal::fill_ai() {
 		if (item.is_default) xml += "<Border Class=\"chip\" Padding=\"6,0\" Slot.VAlign=\"Center\"><Label FontSize=\"10\" Class=\"t-violet\">DEFAULT</Label></Border>";
 		xml += "<Spacer Slot.Fill=\"1\"/>";
 		if (!item.is_default) xml += "<Button Name=\"use\" Class=\"pill\" Tooltip=\"New sessions start on it\">Make Default</Button>";
-		xml += "<Button Name=\"setup\" Class=\"pill\" Tooltip=\"Its MCP servers, agents, skills, integration and permission mode (the Engines window)\">Setup\xE2\x80\xA6</Button>";
+		xml += "<Button Name=\"setup\" Class=\"pill\" Tooltip=\"Its MCP servers, agents, integration and permission mode (the Engines window)\">Setup\xE2\x80\xA6</Button>";
 		xml += "<Button Name=\"configure\" Class=\"pill\" Tooltip=\"Its command, arguments, environment and model, below\">Configure</Button></HBox>";
 		xml += std::string("<Label Class=\"") + tone + "\" FontSize=\"12\" Wrap=\"true\">" + esc(item.status) + "</Label>";
 		if (!item.hint.empty())

@@ -196,7 +196,7 @@ Look assign_look(std::string_view id, const std::vector<Look>& taken) {
 
 std::string maestro_section(const std::vector<Teammate>& roster, const std::vector<Skill>& skills, const std::vector<std::string>& mcp_servers,
 	std::string_view prefix, const std::vector<EngineSkills>& engines, const RosterFor& on) {
-	constexpr size_t kAgents = 60, kSkills = 50, kEngineSkills = 30, kDescription = 220;
+	constexpr size_t kAgents = 60, kSkills = 60, kDescription = 220;
 	const bool claude = on.session_engine == "claude";
 	// the session's engine delegates to its own agents natively (the roster's user / project agents are its own
 	// when the team reads its configuration)
@@ -209,8 +209,6 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 	} else if (!skills.empty()) {
 		by_engine.push_back({ on.config_engine, on.config_name, skills });
 	}
-	// a bot with no engine of its own runs on the session's engine
-	auto engine_of = [&](const Teammate& t) { return t.engine.empty() ? on.session_engine : t.engine; };
 	std::string out = claude ? "## Your team\nDelegate with the Agent tool, subagent_type = the name in backticks, exactly.\n"
 		: own_agents ? std::format("## Your team\nThe user's and the project's agents below are {}'s own: hand work to them with your own subagent tool, "
 								   "by the name in backticks. Any other bot: the editor's `delegate` MCP tool, teammate = the name in backticks, exactly.\n",
@@ -222,8 +220,9 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 	};
 	const std::string user_dir = on.user_agents.empty() ? std::format("~/{}/agents", on.config_folder) : on.user_agents;
 	const std::string project_dir = on.project_agents.empty() ? std::format("{}/agents", on.config_folder) : on.project_agents;
+	Group elsewhere{ claude ? "The user's agents from other engines" : "The user's agents from other engines (hand them work with `delegate`)", {} };
 	Group groups[] = { { std::format("The user's own agents ({})", user_dir), {} }, { std::format("This project's agents ({})", project_dir), {} },
-		{ "From the user's plugins", {} }, { "The editor's bots", {} } };
+		{ "From the user's plugins", {} }, { "The editor's bots", {} }, {} };
 	size_t listed = 0, left = 0;
 	for (const Teammate& t : roster) {
 		if (t.orchestrator || !t.enabled) continue;
@@ -232,6 +231,10 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 			continue;
 		}
 		++listed;
+		if (!editor_own(t) && !t.origin.empty() && t.origin != on.config_engine) {
+			elsewhere.list.push_back(&t);
+			continue;
+		}
 		switch (t.scope) {
 		case Scope::User: groups[0].list.push_back(&t); break;
 		case Scope::Project: groups[1].list.push_back(&t); break;
@@ -239,15 +242,17 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		default: groups[3].list.push_back(&t); break;
 		}
 	}
+	groups[4] = std::move(elsewhere);
 	for (const Group& g : groups) {
 		if (g.list.empty()) continue;
 		out += std::format("\n### {}\n", g.title);
 		for (const Teammate* t : g.list) {
 			const std::string name = editor_own(*t) ? std::string(prefix) + t->id : t->id;
 			std::vector<std::string> meta;
-			if (!t->engine.empty()) meta.push_back("engine: " + t->engine);
-			if (!t->model.empty()) meta.push_back("model: " + t->model);
-			if (!t->skills.empty()) meta.push_back("skills: " + declared_skills_text(*t, skills_of(by_engine, engine_of(*t))));
+			if (!t->engine.empty()) meta.push_back("prefers engine: " + t->engine);
+			if (!t->models.empty()) meta.push_back("models: " + models_text(t->models));
+			else if (!t->model.empty()) meta.push_back("model: " + t->model);
+			if (!t->skills.empty()) meta.push_back("skills: " + declared_skills_text(*t));
 			std::string runs;
 			for (const std::string& m : meta) runs += (runs.empty() ? " [" : ", ") + m;
 			if (!runs.empty()) runs += "]";
@@ -258,33 +263,23 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 	if (left > 0)
 		out += claude ? std::format("\n…and {} more bots (Claude Code lists them all to you as agents).\n", left)
 					  : std::format("\n…and {} more bots (team_list lists them all).\n", left);
-	// skills by engine: the session's (yours and its bots'), then each other engine an enabled bot runs on
-	std::vector<std::string> used;
-	for (const Teammate& t : roster) {
-		const std::string e = engine_of(t);
-		if (t.enabled && !t.orchestrator && e != on.session_engine && std::find(used.begin(), used.end(), e) == used.end()) used.push_back(e);
-	}
-	auto list = [&](const std::vector<Skill>& of, size_t max) {
-		for (size_t i = 0; i < of.size() && i < max; ++i) out += std::format("- {}: {}\n", of[i].name, cut(of[i].description, 160));
-		if (of.size() > max) out += std::format("…and {} more.\n", of.size() - max);
+	// the skills: the session's engine's first, then the ones found on the others. Odin copies every skill to every
+	// engine in use (or hands it over with the task), so one list serves them all
+	std::vector<const Skill*> known;
+	auto collect = [&](const EngineSkills* of) {
+		if (!of) return;
+		for (const Skill& sk : of->skills) {
+			const auto base = [](const std::string& n) { return n.substr(n.rfind(':') == std::string::npos ? 0 : n.rfind(':') + 1); };
+			if (std::none_of(known.begin(), known.end(), [&](const Skill* k) { return base(k->name) == base(sk.name); })) known.push_back(&sk);
+		}
 	};
-	const EngineSkills* mine = skills_of(by_engine, on.session_engine);
-	const bool own = mine && !mine->skills.empty();
-	const bool others = std::any_of(used.begin(), used.end(), [&](const std::string& e) { return skills_of(by_engine, e) != nullptr; });
-	if (own || others) {
-		out += "\n## Skills by engine\nSkills are per engine: a bot uses only its own engine's (a skill it declares that its engine lacks is marked \"not on\").\n";
-		if (own) {
-			const std::string& name = mine->name.empty() ? on.session_name : mine->name;
-			out += std::format("\n### {}: you and bots on {}{}\n", name, name, claude ? " (Skill tool)" : "");
-			list(mine->skills, kSkills);
-		}
-		for (const std::string& e : used) {
-			const EngineSkills* there = skills_of(by_engine, e);
-			if (!there) continue;
-			out += std::format("\n### {}: bots on {} can use (not you)\n", there->name, there->name);
-			if (there->skills.empty()) out += "(none installed)\n";
-			list(there->skills, kEngineSkills);
-		}
+	collect(skills_of(by_engine, on.session_engine));
+	for (const EngineSkills& e : by_engine) collect(&e);
+	if (!known.empty()) {
+		out += std::format("\n## Skills\nYou and every bot can use all of these, on any engine: a skill belongs to Odin, not to an engine, "
+						   "and Odin hands it to each one.{}\n", claude ? " You use them with the Skill tool." : "");
+		for (size_t i = 0; i < known.size() && i < kSkills; ++i) out += std::format("- {}: {}\n", known[i]->name, cut(known[i]->description, 160));
+		if (known.size() > kSkills) out += std::format("…and {} more.\n", known.size() - kSkills);
 	}
 	if (!mcp_servers.empty()) {
 		out += "\n## MCP servers the user has\n";
@@ -320,7 +315,11 @@ std::string delegation_section(const std::vector<Teammate>& roster, std::string_
 								"with no engine of its own runs on yours ({}): `delegate` it without `engine`.\n",
 						on.session_name, on.session_name)
 				  : std::format("- A bot with no engine of its own runs on yours ({}): `delegate` it without `engine`.\n", on.session_name);
-	out += "- Another engine or model (a bot marked [engine: ...], or the user asks for Codex, Gemini, a model like astra): call "
+	out += "- Every bot works on every engine. [prefers engine: ...] is a preference: when that engine is missing or signed out, Odin "
+		   "runs the bot on this session's engine and the report says so. Each bot has a model per engine; Odin picks the one set for the "
+		   "engine it runs on. Never tell the user that a bot, a skill or an open session is tied to one engine, or to stay on an "
+		   "engine for them: switching the engine moves the open session and its bots with it.\n"
+		   "- Another engine or model (a bot that prefers one, or the user asks for Codex, Gemini, a model like astra): call "
 		   "`delegate` {teammate, task, context?, files?, wait?, engine?, model?}. The bot runs as its own headless session on its "
 		   "engine in your folder, the user sees it as that bot's bubble and in the flow graph, and you get its report back "
 		   "(files changed, cost, its STATUS line). Give it a self-contained task and a short context (decisions, constraints), "
@@ -332,10 +331,12 @@ std::string delegation_section(const std::vector<Teammate>& roster, std::string_
 		   "- Talking to a bot (a question, a file to look at) or lining work up for it: `message_agent` {to, text, "
 		   "expect_reply?} (its running session gets it, else its queue starts one), `reply` {message_id, text}, `inbox_agent`; "
 		   "`queue_task` {to, task, priority?, after?} and `queue_status`. Keep such conversations short: they are limited.\n"
+		   "- A second opinion from the engines this session runs on: `session_fanout` {text, lanes?} asks them (the user compares the "
+		   "answers side by side), `session_lanes` lists them and shows what they answered.\n"
 		   "- Bots at work in the same folder at once: `claims_list` shows the files the others are editing now (a bot editing a "
 		   "file claims it until its turn ends; an edit of a claimed file may wait for the other bot), `claim_files` reserves yours.\n";
 	if (!other.empty()) {
-		out += "Bots on other engines:";
+		out += "Bots that prefer another engine:";
 		for (size_t i = 0; i < other.size() && i < 20; ++i) {
 			const Teammate* t = other[i];
 			const std::string name = editor_own(*t) ? std::string(prefix) + t->id : t->id;

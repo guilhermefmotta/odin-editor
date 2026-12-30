@@ -1,4 +1,6 @@
 #include "session/chat_view.hpp"
+#include "core/ui_kit.hpp"
+#include "session/chat_paint.hpp"
 #include "session/fork.hpp"
 
 #include "browser/links.hpp"
@@ -31,6 +33,8 @@
 
 namespace ed::session {
 
+using namespace chat_paint;
+
 namespace {
 
 #ifdef __APPLE__
@@ -38,43 +42,6 @@ constexpr Ruint kMod = R_MOD_SUPER;
 #else
 constexpr Ruint kMod = R_MOD_CTRL;
 #endif
-
-struct Rgba {
-	float r = 0, g = 0, b = 0, a = 0;
-};
-// the semantic colors of the theme in use (core/appearance), set at the start of each paint
-Rgba kGreen{ 0.204f, 0.827f, 0.600f, 1.0f };
-Rgba kRed{ 0.973f, 0.443f, 0.443f, 1.0f };
-Rgba kAmber{ 0.984f, 0.749f, 0.141f, 1.0f };
-Rgba kCyan{ 0.220f, 0.741f, 0.973f, 1.0f };
-Rgba kViolet{ 0.741f, 0.761f, 1.0f, 1.0f };
-bool g_dark = true;
-Rgba fade(Rgba c, float a) { return { c.r, c.g, c.b, a }; }
-// a veil of the text's side: white over a dark theme, black over a light one (light needs a bit more)
-Rgba ink(float a) { return g_dark ? Rgba{ 1, 1, 1, a } : Rgba{ 0, 0, 0, std::min(1.0f, a * 1.25f) }; }
-// a shadow / recess: black over a dark theme, a faint gray over a light one
-Rgba shade(float a) { return g_dark ? Rgba{ 0, 0, 0, a } : Rgba{ 0, 0, 0, a * 0.16f }; }
-void use_palette() {
-	const auto p = ed::appearance::palette();
-	auto c = [](ed::appearance::Rgba x) { return Rgba{ x.r, x.g, x.b, 1.0f }; };
-	g_dark = p.dark;
-	kGreen = c(p.green);
-	kRed = c(p.red);
-	kAmber = c(p.amber);
-	kCyan = c(p.accent);
-	kViolet = c(p.violet);
-}
-
-constexpr float kPadX = 22.0f;      // left and right margin of the conversation
-constexpr float kAvatarSize = 32.0f; // a speaker's mascot
-constexpr float kAvatarGutter = 44.0f; // its answers start right of it
-constexpr float kGap = 12.0f;       // between blocks
-constexpr float kCardPad = 10.0f;   // inside cards and bubbles
-constexpr float kToolHeader = 28.0f;
-constexpr float kButtonH = 26.0f;
-constexpr float kThumbH = 72.0f; // a user message's pictures
-constexpr float kFooterH = 20.0f; // a turn's footer: its steps, folded
-constexpr float kLivePad = 8.0f;  // inside a live bubble
 
 uint32_t decode(std::string_view s, size_t& i) {
 	const unsigned char c = static_cast<unsigned char>(s[i++]);
@@ -175,16 +142,17 @@ std::string short_tool_name(std::string_view name) {
 	return std::string(name);
 }
 
-const char* tool_glyph(Block::State state) {
-	switch (state) {
-	case Block::State::Running: return "●";
-	case Block::State::Done: return "✓";
-	case Block::State::Failed: return "✕";
-	}
-	return "●";
+double elapsed_since(int64_t started_ms) {
+	const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+	return static_cast<double>(std::max<int64_t>(0, now - started_ms)) / 1000.0;
 }
 
+const Icons* g_icons = nullptr;
+Rid chat_icon(std::string_view name) { return g_icons ? g_icons->get(name) : R_INVALID_ID; }
+
 } // namespace
+
+void ChatView::set_icons(const Icons* icons) { g_icons = icons; }
 
 namespace {
 std::vector<ChatView*>& chat_registry() {
@@ -197,6 +165,8 @@ ChatView::ChatView(Rid ui_font, Rid code_font, float font_size)
 	: ui_font_(ui_font != R_INVALID_ID ? ui_font : Rfont_get_default()),
 	  code_font_(code_font != R_INVALID_ID ? code_font : Rfont_get_monospace()), font_size_(font_size) {
 	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
+	Rwidget_set_accessible_role(widget_, R_ROLE_DOCUMENT);
+	Rwidget_set_accessible_name(widget_, "Conversation");
 	chat_registry().push_back(this);
 	Rwidget_set_focusable(widget_, R_TRUE);
 	Rcustom_set_paint_callback(widget_, &ChatView::on_paint, this);
@@ -228,6 +198,13 @@ void ChatView::on_measure(Rid, float* width, float* height, void* user_data) {
 	self->fit_height_ = self->content_height();
 	*width = 0.0f;
 	*height = std::max(18.0f, self->fit_height_);
+}
+
+void ChatView::open_all_steps() {
+	for (const TurnInfo& t : turns_) open_turns_.insert(t.first);
+	for (const ToolGroup& g : groups_) open_groups_.insert(conversation_->blocks()[g.first].tool_id);
+	if (width_ > 0.0f) relayout(width_);
+	refresh();
 }
 
 void ChatView::on_destroy(Rid, void* user_data) { static_cast<ChatView*>(user_data)->widget_ = R_INVALID_ID; }
@@ -839,11 +816,6 @@ float ChatView::tool_arg_room(const Block& b, float inner) const {
 	return inner - 2.0f * kCardPad - 16.0f - 18.0f - advance(ui_font_, size_of(Style::Dim), short_tool_name(name)) - 16.0f;
 }
 
-struct ChatView::CardPaint {
-	RPainter* painter;
-	Rgba text, dim, tint;
-};
-
 // A pipeline at a glance: its state and buttons, its stages as chips, what runs now and the
 // downstream pipelines (live), the failed job with its first errors.
 float ChatView::paint_card(const ci::Card& c, float x, float y, float w, bool live, const CardPaint* p) {
@@ -1009,10 +981,15 @@ void ChatView::layout_block(size_t index, float width) {
 	// the speaker's column: its messages, steps and questions start right of its mascot
 	// inside a live bubble (a delegated teammate's prompt): in from its edges
 	l.indent = indent_of(index);
-	const float col = column_x() + l.indent;
-	const float colw = std::max(80.0f, width - kPadX - col - l.indent);
+	// inside an engine's card (one message to several): the card's width
+	const Cell cell = cell_of(index);
+	l.cell_x = cell.x;
+	l.cell_w = cell.w;
+	l.plain = false;
+	const float col = left_of(l);
+	const float colw = cell.w > 0.0f ? cell.w : std::max(80.0f, width - kPadX - col - l.indent);
 	// a message bubble: at most three quarters of the pane (never narrower than a short paragraph)
-	const float bmax = std::min(colw, std::max(320.0f, inner * 0.75f));
+	const float bmax = cell.w > 0.0f ? cell.w : std::min(colw, std::max(320.0f, inner * 0.75f));
 	const int64_t now = static_cast<int64_t>(std::time(nullptr));
 	float y = 0.0f;
 	// a header over a message: "Maestro  15:27" (left) or "You  15:27" (right)
@@ -1052,7 +1029,15 @@ void ChatView::layout_block(size_t index, float width) {
 	case Block::Kind::User: {
 		const float max_w = std::min(inner * 0.75f, 720.0f);
 		// a message sent straight to bots (session/direct_route): who it went to, past the session's model
-		if (b.agent.empty()) header("You", Style::Strong, true);
+		if (b.agent.empty()) {
+			// to several engines, or to one that is not the one answering: who got it
+			std::string to;
+			if (!b.fanout.empty() && engine_name)
+				for (const std::string& e : b.to) to += (to.empty() ? "" : ", ") + engine_name(e);
+			if (to.empty()) header("You", Style::Strong, true);
+			else if (b.origin.kind == Block::Origin::Kind::Engine) header(engine_name(b.origin.engine) + " asks " + to, Style::Strong, true);
+			else header("You \xE2\x86\x92 " + to, Style::Strong, true);
+		}
 		else if (b.agent == kSteerMark) header("You \xC2\xB7 \xE2\x86\xAA sent while working", Style::Strong, true); // Steer (session/fork)
 		else if (b.agent == kForkMark) header("You \xC2\xB7 \xE2\x86\xB3 run in parallel", Style::Strong, true);     // a fork of this chat
 		else {
@@ -1103,19 +1088,36 @@ void ChatView::layout_block(size_t index, float width) {
 		bool first = true;
 		for (size_t k = index; k-- > 0;) {
 			const Block& before = conversation_->blocks()[k];
-			if (before.kind == Block::Kind::User || before.kind == Block::Kind::Result) break; // a new turn: its own header
+			if (before.kind == Block::Kind::User) break; // a new turn: its own header
+			if (k < owner_.size() && index < owner_.size() && owner_[k] != owner_[index]) continue;
+			if (before.kind == Block::Kind::Result) break;
 			if (before.kind == Block::Kind::Text) {
-				first = before.agent != b.agent; // another speaker before it: a header of its own
+				first = before.agent != b.agent || (several_ && before.origin.engine != b.origin.engine); // another speaker before it: a header of its own
 				break;
 			}
 		}
+		l.plain = cell.w > 0.0f && b.agent.empty();
+		if (l.plain) {
+			// its card says who and is its bubble: the text alone, across it
+			const std::string_view text = b.text.empty() ? std::string_view("\xE2\x80\xA6") : std::string_view(b.text);
+			bubble(col - kCardPad, cell.w + 2.0f * kCardPad, [&](float x, float w, std::vector<Line>& out, float& yy) { wrap_markdown(text, x, w, Style::Normal, out, yy); });
+			l.box_w = cell.w + 2.0f * kCardPad;
+			if (b.text.empty())
+				for (Line& line : l.lines)
+					for (Run& r : line.runs) r.src = kNoSource;
+			break;
+		}
 		if (first) {
-			l.avatar = has_who && who.texture != R_INVALID_ID;
+			l.avatar = cell.w <= 0.0f && has_who && who.texture != R_INVALID_ID;
 			header(has_who ? who.name : std::string("Agent"), Style::Name, false);
-			if (has_who && !who.via.empty() && !l.lines.empty()) {
+			// the session runs on several engines: which one said this
+			std::string via = has_who ? who.via : std::string();
+			if (several_ && engine_name && b.agent.empty() && b.origin.kind == Block::Origin::Kind::Engine)
+				via = engine_name(b.origin.engine) + (b.origin.model.empty() ? std::string() : " \xC2\xB7 " + b.origin.model);
+			if (!via.empty() && !l.lines.empty()) {
 				Line& head = l.lines.back();
 				const Run& last = head.runs.back();
-				head.runs.push_back({ "  \xC2\xB7 " + who.via, Style::Dim, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
+				head.runs.push_back({ "  \xC2\xB7 " + via, Style::Dim, last.x + advance(font_of(last.style), size_of(last.style), last.text), kNoSource });
 			}
 			// a teammate's report: the status it ends with, as a colored word in its header
 			if (l.own_who && report_status && !l.lines.empty()) {
@@ -1198,7 +1200,7 @@ void ChatView::layout_block(size_t index, float width) {
 			// "Backend (via Maestro)"; an agent that is no teammate: "Maestro (general-purpose)"
 			name = l.own_who && !l.who.name.empty() ? l.who.name + (l.who.via.empty() ? std::string() : " (" + l.who.via + ")") : b.agent;
 			// a delegated teammate's prompt (another session's): its mascot beside it, as its bubble has
-			l.avatar = !b.forward_key.empty() && l.own_who && l.who.texture != R_INVALID_ID && l.indent == 0.0f;
+			l.avatar = !b.forward_key.empty() && l.own_who && l.who.texture != R_INVALID_ID && l.indent == 0.0f && cell.w <= 0.0f;
 			// inside its bubble: the bubble says who and where; the card only what it asks
 			if (l.indent > 0.0f && l.own_who && !l.who.name.empty()) name = l.who.name;
 		}
@@ -1313,6 +1315,7 @@ void ChatView::layout_block(size_t index, float width) {
 		l.box_w = colw;
 		y += 6.0f;
 		break;
+	case Block::Kind::Pick: break; // its fan-out's cards show it
 	}
 	if (l.avatar) y = std::max(y, kAvatarSize + 4.0f);
 	l.height = std::ceil(y);
@@ -1352,17 +1355,18 @@ void ChatView::relayout(float width) {
 	const auto& all = conversation_->blocks();
 	if (const uint64_t version = find_version() ^ (fold_steps ? 1u : 0u); version != structure_version_) {
 		structure_version_ = version;
-		groups_ = fold_steps ? group_tools(all) : std::vector<ToolGroup>{}; // unfolded: every step its own card
+		find_fanouts(); // groups_ and turns_: the conversation's own, then each engine's card's
 		group_at_.assign(n, -1);
 		for (size_t g = 0; g < groups_.size(); ++g) {
-			for (size_t i = groups_[g].first; i < groups_[g].end; ++i) group_at_[i] = static_cast<int>(g);
+			for (size_t i = groups_[g].first; i < groups_[g].end; ++i)
+				if (owner_[i] == owner_[groups_[g].first]) group_at_[i] = static_cast<int>(g);
 		}
-		turns_ = turns_of(all);
 		turn_at_.assign(n, -1);
 		turn_folds_.assign(turns_.size(), 0);
 		for (size_t t = 0; t < turns_.size(); ++t) {
 			const TurnInfo& turn = turns_[t];
-			for (size_t i = turn.first; i < turn.end && i < n; ++i) turn_at_[i] = static_cast<int>(t);
+			for (size_t i = turn.first; i < turn.end && i < n; ++i)
+				if (owner_[i] == owner_[turn.first]) turn_at_[i] = static_cast<int>(t);
 			// a footer only when it has something to tell (steps, thoughts, hand-offs, a turn's time and cost)
 			turn_folds_[t] = turn.steps || turn.skills || turn.thoughts || turn.handoffs || turn.background ||
 				(turn.result != TurnInfo::kNone && !turn_footer(turn, all).empty());
@@ -1379,6 +1383,7 @@ void ChatView::relayout(float width) {
 	footer_top_.assign(n, -1.0f);
 	// none under the turn being worked on: its live bubble says what happens
 	live_ = live ? live() : std::vector<LiveRow>{};
+	arrange_fanouts(width);
 	// a delegated teammate's prompts still waiting: inside its bubble (answered ones stay in the history)
 	embed_row_.clear();
 	for (size_t k = 0; k < live_.size(); ++k) {
@@ -1392,7 +1397,12 @@ void ChatView::relayout(float width) {
 	}
 	for (size_t t = 0; t < turns_.size(); ++t) {
 		const TurnInfo& turn = turns_[t];
-		const bool working = t + 1 == turns_.size() && !live_.empty() && !turn.finished();
+		bool working = t + 1 == main_turns_ && !live_.empty() && !turn.finished();
+		if (t >= main_turns_) { // an engine's card: it says what it does itself
+			const int card = owner_[turn.first];
+			const bool last = t + 1 == turns_.size() || owner_[turns_[t + 1].first] != card;
+			working = last && fan_cards_[static_cast<size_t>(card)].busy && !turn.finished();
+		}
 		if (!fold_steps || !turn_folds_[t] || working || turn.end == 0) continue;
 		footer_at_[turn.answer != TurnInfo::kNone ? turn.answer : turn.end - 1] = static_cast<int>(t);
 	}
@@ -1444,21 +1454,23 @@ void ChatView::relayout(float width) {
 		const float view_h = height_ > 0.0f ? height_ : 600.0f;
 		const float margin = view_h * 0.75f;
 		const float from = scroll_ - margin, to = scroll_ + view_h + margin;
-		size_t first = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, from) - offsets_.begin());
-		first = first > 0 ? first - 1 : 0;
-		size_t anchor = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, scroll_) - offsets_.begin());
-		anchor = anchor > 0 ? anchor - 1 : 0;
-		float grew = 0.0f; // the blocks measured above the view: how much taller than estimated
+		const bool cards = !fanouts_.empty(); // side by side: the tops are not in the blocks' order
+		const size_t first = cards ? 0 : block_at(from);
+		const size_t anchor = block_at(scroll_);
+		const float anchor_top = offsets_[anchor];
 		bool measured = false;
-		for (size_t i = first; i < n && offsets_[i] <= to; ++i) {
-			if (hidden(i) || !stale(i, width)) continue;
-			const float before = layouts_[i].height;
+		for (size_t i = first; i < n; ++i) {
+			if (offsets_[i] > to) {
+				if (cards) continue;
+				break;
+			}
+			if (hidden(i) || !stale(i, width) || (cards && offsets_[i] + layouts_[i].height < from)) continue;
 			layout_block(i, width);
-			if (i < anchor) grew += layouts_[i].height - before;
 			measured = true;
 		}
 		if (!measured) break;
 		place(width);
+		const float grew = offsets_[anchor] - anchor_top; // the blocks measured above the view: how much taller than estimated
 		if (!stick_bottom_ && pin_block_ >= n && keep_from_bottom_ < 0.0f) scroll_ += grew;
 	}
 	pin_block_ = kNoSource;
@@ -1468,7 +1480,8 @@ void ChatView::relayout(float width) {
 bool ChatView::stale(size_t index, float width) const {
 	const Block& b = conversation_->blocks()[index];
 	const Layout& l = layouts_[index];
-	return l.revision != b.revision || l.width != width || l.collapsed != b.collapsed || l.indent != indent_of(index);
+	return l.revision != b.revision || l.width != width || l.collapsed != b.collapsed || l.indent != indent_of(index) ||
+		l.cell_x != cell_of(index).x || l.cell_w != cell_of(index).w;
 }
 
 float ChatView::indent_of(size_t block) const { return embed_row_.count(block) ? kLivePad : 0.0f; }
@@ -1476,6 +1489,8 @@ float ChatView::indent_of(size_t block) const { return embed_row_.count(block) ?
 void ChatView::estimate(size_t index, float width) {
 	const Block& b = conversation_->blocks()[index];
 	Layout& l = layouts_[index];
+	const Cell cell = cell_of(index);
+	if (cell.w > 0.0f) width = cell.w;
 	if (l.revision == UINT32_MAX && l.est_revision == b.revision && l.est_width == width && l.est_collapsed == b.collapsed) return; // estimated already
 	l.est_width = width;
 	l.est_collapsed = b.collapsed;
@@ -1491,7 +1506,7 @@ void ChatView::estimate(size_t index, float width) {
 	case Block::Kind::Text:
 	case Block::Kind::User: {
 		// a bubble at most three quarters of the pane, its header (name, time) above
-		const float w = std::max(120.0f, (width - column_x() - kPadX) * (b.kind == Block::Kind::User ? 0.75f : 1.0f) - 2.0f * kCardPad);
+		const float w = std::max(120.0f, (cell.w > 0.0f ? width : width - column_x() - kPadX) * (b.kind == Block::Kind::User ? 0.75f : 1.0f) - 2.0f * kCardPad);
 		const float per_line = std::max(8.0f, w / (font_size_ * 0.52f));
 		const float lines = static_cast<float>(l.est_lines) + static_cast<float>(l.est_chars) / per_line * 0.6f;
 		l.height = lines * line + 2.0f * kCardPad + line_height(Style::Dim) + 6.0f;
@@ -1518,8 +1533,10 @@ void ChatView::place(float width) {
 	const float history_card_w = std::min(560.0f, std::max(160.0f, width - column_x() - kPadX));
 	offsets_.resize(n + 1);
 	float y = fit_ ? 0.0f : 16.0f;
+	card_tops_.clear();
 	int prev_visible = -1;
-	for (size_t i = 0; i < n; ++i) {
+	// a block under what is above it: in the conversation's flow, or in an engine's card (`cell`)
+	const PutBlock put = [&](size_t i, float& y, int& prev_visible, Cell cell) {
 		const bool open_turn = turn_at_[i] < 0 || turn_open(turn_at_[i]);
 		if (open_turn && group_at_[i] >= 0 && groups_[static_cast<size_t>(group_at_[i])].first == i) {
 			row_top_[i] = y;
@@ -1528,6 +1545,7 @@ void ChatView::place(float width) {
 		// a further message of the same speaker sits close under the one before (its folded steps between)
 		const bool stacked = all[i].kind == Block::Kind::Text && prev_visible >= 0 && all[static_cast<size_t>(prev_visible)].kind == Block::Kind::Text &&
 			all[static_cast<size_t>(prev_visible)].agent == all[i].agent &&
+			(!several_ || all[static_cast<size_t>(prev_visible)].origin.engine == all[i].origin.engine) &&
 			turn_at_[static_cast<size_t>(prev_visible)] == turn_at_[i] && !hidden(i);
 		if (stacked) y -= kGap - 4.0f;
 		layouts_[i].stacked = stacked;
@@ -1544,11 +1562,18 @@ void ChatView::place(float width) {
 		}
 		if (const auto it = cards_at_.find(i); it != cards_at_.end()) {
 			for (const ci::Card& c : it->second) {
-				card_tops_.push_back({ y, c });
-				y += paint_card(c, 0.0f, 0.0f, history_card_w, false, nullptr) + kGap;
+				const float w = cell.w > 0.0f ? cell.w : history_card_w;
+				card_tops_.push_back({ y, cell.w > 0.0f ? cell.x : column_x(), w, c });
+				y += paint_card(c, 0.0f, 0.0f, w, false, nullptr) + kGap;
 			}
 			prev_visible = -1;
 		}
+	};
+	for (size_t i = 0; i < n; ++i) {
+		if (owner_[i] < 0) put(i, y, prev_visible, {});
+		if (fan_at_[i] < 0) continue;
+		y = place_fanout(static_cast<size_t>(fan_at_[i]), y, put); // the answers of several engines, under the message
+		prev_visible = -1;
 	}
 	// the live bubbles, after everything
 	live_top_ = y;
@@ -1592,6 +1617,8 @@ bool ChatView::turn_open(int turn) const {
 bool ChatView::hidden(size_t block) const { return block < hidden_.size() ? hidden_[block] != 0 : folded_away(block); }
 
 bool ChatView::folded_away(size_t block) const {
+	if (conversation_ && block < conversation_->size() && conversation_->blocks()[block].kind == Block::Kind::Pick) return true;
+	if (block < owner_.size() && owner_[block] >= 0 && !fan_cards_[static_cast<size_t>(owner_[block])].open) return true;
 	// a step of a turn: under its footer, shown when the turn is opened
 	if (fold_steps && block < turn_at_.size() && turn_at_[block] >= 0 && conversation_ && block < conversation_->size() &&
 		folded_step(conversation_->blocks()[block]) && !turn_open(turn_at_[block]))
@@ -1678,6 +1705,35 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	auto draw = [&](Rid font, float size, float x, float y, const std::string& s, Rgba c) {
 		if (!s.empty()) Rdraw_text(painter, font, size, x, y, s.c_str(), c.r, c.g, c.b, c.a);
 	};
+	// small vector icons (the look of SF Symbols), `s` wide, in the box whose top left is x, y
+	auto stroke = [&](float x0, float y0, float x1, float y1, float w, Rgba c) { Rdraw_line(painter, x0, y0, x1, y1, w, c.r, c.g, c.b, c.a); };
+	auto draw_check = [&](float x, float y, float s, Rgba c, float w = 1.6f) {
+		stroke(x + s * 0.24f, y + s * 0.53f, x + s * 0.43f, y + s * 0.71f, w, c);
+		stroke(x + s * 0.43f, y + s * 0.71f, x + s * 0.77f, y + s * 0.31f, w, c);
+	};
+	auto draw_cross = [&](float x, float y, float s, Rgba c, float w = 1.6f) {
+		stroke(x + s * 0.31f, y + s * 0.31f, x + s * 0.69f, y + s * 0.69f, w, c);
+		stroke(x + s * 0.69f, y + s * 0.31f, x + s * 0.31f, y + s * 0.69f, w, c);
+	};
+	auto draw_chevron = [&](float x, float y, float s, bool open, Rgba c) {
+		if (open) {
+			stroke(x + s * 0.27f, y + s * 0.40f, x + s * 0.50f, y + s * 0.63f, 1.5f, c);
+			stroke(x + s * 0.50f, y + s * 0.63f, x + s * 0.73f, y + s * 0.40f, 1.5f, c);
+		} else {
+			stroke(x + s * 0.40f, y + s * 0.27f, x + s * 0.63f, y + s * 0.50f, 1.5f, c);
+			stroke(x + s * 0.63f, y + s * 0.50f, x + s * 0.40f, y + s * 0.73f, 1.5f, c);
+		}
+	};
+	// a step's state: a disc in its color, with its sign (running: a ring with a dot)
+	auto draw_state = [&](float x, float y, float s, Block::State state) {
+		const Rgba c = state == Block::State::Running ? kAmber : state == Block::State::Done ? kGreen : kRed;
+		const float r = s * 0.5f;
+		Rdraw_circle(painter, x + r, y + r, r, c.r, c.g, c.b, c.a * 0.17f);
+		if (state == Block::State::Running) Rdraw_circle(painter, x + r, y + r, s * 0.21f, c.r, c.g, c.b, c.a);
+		else if (state == Block::State::Done) draw_check(x, y, s, c);
+		else draw_cross(x, y, s, c);
+	};
+	constexpr float kIcon = 14.0f;
 	auto color_of = [&](Style s) {
 		switch (s) {
 		case Style::Strong: return ink(0.98f);
@@ -1700,7 +1756,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 	// the lines of a block: the selection behind, the text, the file links underlined
 	auto draw_lines = [&](const Layout& l, float top, size_t index) {
 		size_t from = 0, to = 0;
-		const bool selected_here = any_selection && index >= sel_from.block && index <= sel_to.block;
+		const bool selected_here = any_selection && in_selection(index, sel_from, sel_to);
 		const auto marks_it = marks_.find(index);
 		const std::vector<Mark>* marks_here = marks_it == marks_.end() ? nullptr : &marks_it->second;
 		if (selected_here) {
@@ -1806,16 +1862,16 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const ToolGroup& g = groups_[index];
 		const auto& all = conversation_->blocks();
 		const bool open = open_groups_.count(all[g.first].tool_id) > 0;
-		const float x0 = column_x(), w = std::max(80.0f, width - kPadX - x0);
+		const Cell cell = cell_of(g.first);
+		const float x0 = cell.w > 0.0f ? cell.x : column_x(), w = cell.w > 0.0f ? cell.w : std::max(80.0f, width - kPadX - x0);
 		const bool hot = hover_group_ == static_cast<int>(g.first);
 		rect(x0, top, w, kToolHeader, 8.0f, ink(hot ? 0.055f : 0.03f));
 		outline(x0, top, w, kToolHeader, 8.0f, ink(0.07f));
 		const float ty = top + std::floor((kToolHeader - text_height(Style::Normal)) * 0.5f);
 		float x = x0 + kCardPad;
 		const Block::State st = g.running ? Block::State::Running : g.failed ? Block::State::Failed : Block::State::Done;
-		const Rgba state = g.running ? kAmber : g.failed ? kRed : kGreen;
-		draw(ui_font_, font_size_, x, ty, tool_glyph(st), state);
-		x += 18.0f;
+		draw_state(x - 1.0f, top + (kToolHeader - kIcon) * 0.5f, kIcon, st);
+		x += 21.0f;
 		const std::string count = std::format("{} steps", g.steps);
 		draw(ui_font_, font_size_, x, ty, count, ink(0.95f));
 		x += advance(ui_font_, font_size_, count);
@@ -1824,10 +1880,17 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const std::string lead = " \xC2\xB7 " + header_of(all[g.shown]);
 		std::string words;
 		for (size_t k = g.first; k < g.end && words.size() < 400; ++k) {
-			if (k == g.shown || all[k].kind != Block::Kind::Tool || header_of(all[k]).empty()) continue;
+			if (k == g.shown || owner_[k] != owner_[g.first] || all[k].kind != Block::Kind::Tool || header_of(all[k]).empty()) continue;
 			words += " \xC2\xB7 " + header_of(all[k]);
 		}
-		const float right = x0 + w - kCardPad - 16.0f;
+		// the time of all of them, once they ended
+		double spent = 0.0;
+		for (size_t k = g.first; k < g.end && !g.running; ++k)
+			if (owner_[k] == owner_[g.first] && all[k].kind == Block::Kind::Tool) spent += all[k].seconds;
+		const std::string took = step_time(spent);
+		const float took_w = took.empty() ? 0.0f : advance(ui_font_, size_of(Style::Dim), took) + 8.0f;
+		if (!took.empty()) draw(ui_font_, size_of(Style::Dim), x0 + w - kCardPad - 18.0f - took_w + 8.0f, ty + 1.0f, took, fade(dim, 0.9f));
+		const float right = x0 + w - kCardPad - 22.0f - took_w;
 		if (right > x) {
 			const Measure measure = [&](std::string_view piece) { return advance(ui_font_, font_size_, piece); };
 			Rdraw_push_clip_rect(painter, x, top, right - x, kToolHeader);
@@ -1838,11 +1901,11 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				draw(ui_font_, font_size_, after, ty, ellipsize_end(words, right - after, measure), fade(dim, 0.8f));
 			Rdraw_pop_clip_rect(painter);
 		}
-		draw(ui_font_, font_size_, x0 + w - kCardPad - 10.0f, ty, open ? "\xE2\x96\xBE" : "\xE2\x96\xB8", dim);
+		draw_chevron(x0 + w - kCardPad - 12.0f, top + (kToolHeader - kIcon) * 0.5f, kIcon, open, dim);
 		hits_.push_back({ x0, top, w, kToolHeader, g.first, Action::ToggleGroup });
 	};
 
-	// a turn's footer, under its answer: "🛠 9 steps · 💭 thought · 16.5 s ▸" (red when a step failed)
+	// a turn's footer, under its answer: "9 steps · thought · 16.5 s >" (red when a step failed)
 	auto paint_footer = [&](size_t i) {
 		if (i >= footer_at_.size() || footer_at_[i] < 0) return;
 		const float ftop = footer_top_[i] - scroll_;
@@ -1852,18 +1915,19 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 		const bool open = turn_open(static_cast<int>(t));
 		std::string label = turn_footer(turn, conversation_->blocks());
 		if (label.empty()) label = "details";
-		label += open ? "  \xE2\x96\xBE" : "  \xE2\x96\xB8";
 		const float fs = size_of(Style::Dim);
-		const float x = column_x() + 4.0f;
+		const Cell cell = cell_of(i);
+		const float x = cell.w > 0.0f ? cell.x : column_x() + 4.0f;
+		if (cell.w > 0.0f) label = ellipsize_end(label, cell.w - 16.0f, [&](std::string_view piece) { return advance(ui_font_, fs, piece); });
 		const float w = advance(ui_font_, fs, label);
 		draw(ui_font_, fs, x, ftop + 2.0f, label, turn.failed ? kRed : fade(dim, 0.9f));
-		hits_.push_back({ x - 4.0f, ftop, w + 8.0f, kFooterH, turn.first < conversation_->size() ? turn.first : i, Action::ToggleTurn, static_cast<int>(t) });
+		draw_chevron(x + w + 3.0f, ftop + 2.0f + (text_height(Style::Dim) - 12.0f) * 0.5f, 12.0f, open, turn.failed ? kRed : fade(dim, 0.9f));
+		hits_.push_back({ x - 4.0f, ftop, w + 24.0f, kFooterH, turn.first < conversation_->size() ? turn.first : i, Action::ToggleTurn, static_cast<int>(t) });
 	};
 
 	// the first block on screen (binary search over the tops)
 	const auto& blocks = conversation_->blocks();
-	size_t first = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, scroll_) - offsets_.begin());
-	first = first > 0 ? first - 1 : 0;
+	const size_t first = fanouts_.empty() ? block_at(scroll_) : 0;
 	// one block at `top` (the conversation's flow, or inside a live bubble: a delegated teammate's prompt)
 	auto paint_block = [&](size_t i, float top) {
 		const Block& b = blocks[i];
@@ -1948,7 +2012,9 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			if (b.state == Block::State::Failed && !b.agent.empty()) tint = kRed;
 			else if (l.own_who) tint = readable(who.r >= 0.0f ? Rgba{ who.r, who.g, who.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f });
 			if (l.avatar && who.texture != R_INVALID_ID) Rdraw_image(painter, who.texture, kPadX, top, kAvatarSize, kAvatarSize, 1, 1, 1, 1);
-			if (l.box_w > 0.0f) {
+			if (l.plain) {
+				if (selected && !any_selection) rect(l.box_x + 4.0f, bubble_top + 4.0f, l.box_w - 8.0f, bubble_h - 8.0f, 8.0f, ink(0.04f));
+			} else if (l.box_w > 0.0f) {
 				// a message card (macOS: a white card, a hairline, a soft shadow; the speaker's color in a
 				// stripe at its left and faint in its fill)
 				const bool sel = selected && !any_selection;
@@ -1970,33 +2036,39 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			if (hover_text_ == static_cast<int>(i) && on_save_clip && l.box_w > 0.0f) {
 				const float pw = 26.0f, ph = 22.0f, px = l.box_x + l.box_w - pw - 6.0f, py = bubble_top + 6.0f;
 				rect(px, py, pw, ph, 6.0f, shade(0.45f));
-				draw(ui_font_, size_of(Style::Dim), px + 5.0f, py + 3.0f, "\xF0\x9F\x93\x8C", ink(0.9f));
+				if (const Rid icon = chat_icon("pin"); icon != R_INVALID_ID) {
+					const Rgba pc = ink(0.9f);
+					Rdraw_image(painter, icon, px + 6.0f, py + 4.0f, 14.0f, 14.0f, pc.r, pc.g, pc.b, pc.a);
+				}
 				hits_.push_back({ px, py, pw, ph, i, Action::SaveClip });
 			}
 			break;
 		}
 		case Block::Kind::Thinking: {
-			const std::string head = std::string(b.collapsed ? "▸ " : "▾ ") + (b.streamed ? "Thinking…" : "Thought");
-			const float cx = column_x();
-			draw(ui_font_, size_of(Style::Dim), cx, top + 3.0f, "✻", fade(tint, 0.9f));
-			draw(ui_font_, size_of(Style::Dim), cx + 16.0f, top + 3.0f, head, dim);
+			const std::string head = b.streamed ? "Thinking…" : "Thought";
+			const float cx = left_of(l);
+			draw_chevron(cx - 2.0f, top + 3.0f + (text_height(Style::Dim) - 12.0f) * 0.5f, 12.0f, !b.collapsed, dim);
+			draw(ui_font_, size_of(Style::Dim), cx + 14.0f, top + 3.0f, head, dim);
 			hits_.push_back({ cx, top, 160.0f, 22.0f, i, Action::Toggle });
 			if (!b.collapsed) draw_lines(l, top, i);
 			break;
 		}
 		case Block::Kind::Tool: {
-			const Rgba state = b.state == Block::State::Running ? kAmber : b.state == Block::State::Done ? kGreen : kRed;
 			rect(l.box_x, top, l.box_w, l.height, 8.0f, ink(hover_ == static_cast<int>(i) ? 0.055f : 0.035f));
 			outline(l.box_x, top, l.box_w, l.height, 8.0f, ink(0.08f));
 			const float ty = top + std::floor((kToolHeader - text_height(Style::Normal)) * 0.5f);
 			float x = l.box_x + kCardPad;
-			draw(ui_font_, font_size_, x, ty, tool_glyph(b.state), state);
-			x += 18.0f;
-			// what it does, in words; the tool's name small and dim at the right
+			draw_state(x - 1.0f, top + (kToolHeader - kIcon) * 0.5f, kIcon, b.state);
+			x += 21.0f;
+			// what it does, in words; the tool's name and the time small and dim at the right
 			const std::string tag = short_tool_name(b.tool_name.empty() ? std::string("Tool") : b.tool_name);
 			const float tag_w = advance(ui_font_, size_of(Style::Dim), tag);
 			const bool expandable = !b.result.empty() || raw_hidden(b);
-			const float tag_x = l.box_x + l.box_w - kCardPad - (expandable ? 18.0f : 0.0f) - tag_w;
+			const std::string took = step_time(b.state == Block::State::Running && b.started_ms > 0 ? elapsed_since(b.started_ms) : b.seconds);
+			const float took_w = took.empty() ? 0.0f : advance(ui_font_, size_of(Style::Dim), took) + 10.0f;
+			const float edge = l.box_x + l.box_w - kCardPad - (expandable ? 18.0f : 0.0f);
+			if (!took.empty()) draw(ui_font_, size_of(Style::Dim), edge - took_w + 10.0f, ty + 1.0f, took, b.state == Block::State::Running ? kAmber : fade(dim, 0.9f));
+			const float tag_x = edge - took_w - tag_w;
 			draw(ui_font_, size_of(Style::Dim), tag_x, ty + 1.0f, tag, fade(dim, 0.8f));
 			const float right = tag_x - 12.0f;
 			const std::string& header = header_of(b);
@@ -2014,7 +2086,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 				Rdraw_pop_clip_rect(painter);
 				if (file) hits_.push_back({ x, top, std::min(right - x, measure(header)), kToolHeader, i, Action::OpenPath });
 			}
-			if (expandable) draw(ui_font_, font_size_, l.box_x + l.box_w - kCardPad - 10.0f, ty, b.collapsed ? "▸" : "▾", dim);
+			if (expandable) draw_chevron(l.box_x + l.box_w - kCardPad - 12.0f, top + (kToolHeader - kIcon) * 0.5f, kIcon, !b.collapsed, dim);
 			hits_.push_back({ l.box_x, top, l.box_w, kToolHeader, i, Action::Toggle });
 			if (!b.collapsed && !l.lines.empty()) {
 				rect(l.box_x + 1.0f, top + kToolHeader, l.box_w - 2.0f, 1.0f, 0.0f, ink(0.06f));
@@ -2025,7 +2097,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Skill: {
-			// a compact card of the speaker (a subagent's: its own color): 🧩, who, "Using skill
+			// a compact card of the speaker (a subagent's: its own color): its icon, who, "Using skill
 			// name", its scope as a badge, its state at the right; its description and arguments
 			const Rgba keep_tint = tint;
 			if (l.own_who) tint = readable(l.who.r >= 0.0f ? Rgba{ l.who.r, l.who.g, l.who.b, 1.0f } : Rgba{ accent.r, accent.g, accent.b, 1.0f });
@@ -2051,15 +2123,18 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			const float chevron_w = has_body ? 18.0f : 0.0f;
 			const char* state_word = b.state == Block::State::Running ? "loading\xE2\x80\xA6" : b.state == Block::State::Failed ? "failed" : "loaded";
 			const Rgba state_color = b.state == Block::State::Running ? kAmber : b.state == Block::State::Failed ? kRed : kGreen;
-			const std::string state_text = std::string(tool_glyph(b.state)) + " " + state_word;
-			const float state_w = advance(ui_font_, ds, state_text);
+			const std::string state_text = state_word;
+			const float state_w = advance(ui_font_, ds, state_text) + 18.0f;
 			const float right = bx + bw - kCardPad - chevron_w;
-			draw(ui_font_, ds, right - state_w, ty + 1.0f, state_text, state_color);
-			if (has_body) draw(ui_font_, fs, bx + bw - kCardPad - 10.0f, ty, b.collapsed ? "\xE2\x96\xB8" : "\xE2\x96\xBE", dim);
+			draw_state(right - state_w, y + (lh - kIcon) * 0.5f, kIcon, b.state);
+			draw(ui_font_, ds, right - state_w + 18.0f, ty + 1.0f, state_text, state_color);
+			if (has_body) draw_chevron(bx + bw - kCardPad - 12.0f, y + (lh - kIcon) * 0.5f, kIcon, !b.collapsed, dim);
 			const float title_right = right - state_w - 10.0f;
 			Rdraw_push_clip_rect(painter, x, top, std::max(0.0f, title_right - x), l.head_h);
-			draw(ui_font_, fs, x, ty, "\xF0\x9F\xA7\xA9", ink(0.95f)); // 🧩
-			x += advance(ui_font_, fs, "\xF0\x9F\xA7\xA9") + 7.0f;
+			if (const Rid icon = chat_icon("puzzle"); icon != R_INVALID_ID) {
+				Rdraw_image(painter, icon, x, y + (lh - 15.0f) * 0.5f, 15.0f, 15.0f, tint.r, tint.g, tint.b, 1.0f);
+				x += 22.0f;
+			}
 			// who: the teammate it is, else its subagent_type (an agent outside the team)
 			const std::string who_name = l.own_who ? (l.who.via.starts_with("via ") && !l.who.name.empty() ? l.who.name : b.agent) : std::string();
 			if (!who_name.empty()) {
@@ -2236,7 +2311,7 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			break;
 		}
 		case Block::Kind::Result:
-			rect(column_x(), top - kGap * 0.5f, width - kPadX - column_x(), 1.0f, 0.0f, ink(0.06f));
+			rect(left_of(l), top - kGap * 0.5f, l.cell_w > 0.0f ? l.cell_w : width - kPadX - column_x(), 1.0f, 0.0f, ink(0.06f));
 			draw_lines(l, top, i);
 			break;
 		case Block::Kind::Notice:
@@ -2247,30 +2322,32 @@ void ChatView::paint(RPainter* painter, float width, float height) {
 			outline(l.box_x, top - 4.0f, l.box_w, l.height + 4.0f, 8.0f, fade(kRed, 0.35f));
 			draw_lines(l, top, i);
 			break;
+		case Block::Kind::Pick: break;
 		}
 	};
+	card_actions_.clear();
+	const CardPaint card_paint{ painter, text, dim, tint };
+	paint_fanouts(card_paint, height); // behind what the engines said
 	for (size_t i = first; i < blocks.size(); ++i) {
 		const float top = offsets_[i] - scroll_;
-		if (top > height) break;
+		if (top > height) {
+			if (!fanouts_.empty()) continue; // cards side by side: a later block may be higher up
+			break;
+		}
 		if (row_top_[i] >= 0.0f) paint_group_row(static_cast<size_t>(group_at_[i]), row_top_[i] - scroll_);
 		if (hidden(i)) {
 			paint_footer(i);
 			continue;
 		}
-		paint_block(i, top);
+		if (fanouts_.empty() || top + layouts_[i].height + kGap >= 0.0f) paint_block(i, top);
 		paint_footer(i);
 	}
 
 	// the pipelines waited on, under their turns
-	card_actions_.clear();
-	const CardPaint card_paint{ painter, text, dim, tint };
-	{
-		const float cw = std::min(560.0f, std::max(160.0f, width - column_x() - kPadX));
-		for (const auto& [top, c] : card_tops_) {
-			const float cy = top - scroll_;
-			if (cy > height || cy + 400.0f < 0.0f) continue;
-			paint_card(c, column_x(), cy, cw, false, &card_paint);
-		}
+	for (const CardTop& c : card_tops_) {
+		const float cy = c.y - scroll_;
+		if (cy > height || cy + 400.0f < 0.0f) continue;
+		paint_card(c.card, c.x, cy, c.w, false, &card_paint);
 	}
 
 	// the live bubbles: who thinks, works, writes or waits now (each in its own color)
@@ -2542,6 +2619,10 @@ bool ChatView::handle(const REvent& event) {
 				stick_bottom_ = false;
 				break;
 			}
+			case Action::ToggleFan:
+			case Action::PickAnswer:
+				if (h->index >= 0) act_fanout(static_cast<size_t>(h->index), h->action);
+				break;
 			case Action::OpenSkill:
 				if (on_open_skill) on_open_skill(h->block);
 				break;
@@ -2683,6 +2764,10 @@ bool ChatView::handle(const REvent& event) {
 		const int group = h && h->action == Action::ToggleGroup ? static_cast<int>(h->block) : -1;
 		const int over = h && group < 0 && (conversation_->blocks()[h->block].kind == Block::Kind::Tool || conversation_->blocks()[h->block].kind == Block::Kind::Skill)
 			? static_cast<int>(h->block) : -1;
+		if (const int fan = h && (h->action == Action::ToggleFan || h->action == Action::PickAnswer) ? h->index : -1; fan != hover_fan_) {
+			hover_fan_ = fan;
+			refresh();
+		}
 		if (group != hover_group_) {
 			hover_group_ = group;
 			refresh();
@@ -2757,6 +2842,15 @@ bool ChatView::handle(const REvent& event) {
 		return true;
 	}
 	case R_EVENT_KEY_DOWN: {
+#ifdef __APPLE__
+		constexpr Ruint kMod = R_MOD_SUPER;
+#else
+		constexpr Ruint kMod = R_MOD_CTRL;
+#endif
+		if (event.key == R_KEY_Z && (event.modifiers & kMod) && !(event.modifiers & R_MOD_ALT) && on_undo_turn) {
+			on_undo_turn((event.modifiers & R_MOD_SHIFT) != 0);
+			return true;
+		}
 		const float page = std::max(40.0f, height_ - 60.0f);
 		switch (event.key) {
 		case R_KEY_PAGE_UP: scroll_ -= page; break;
@@ -2844,9 +2938,7 @@ ChatView::Pos ChatView::pos_at(float x, float y) const {
 	if (!conversation_ || layouts_.empty() || offsets_.size() < 2) return pos;
 	const float cy = y + scroll_;
 	const size_t n = layouts_.size();
-	size_t i = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.end() - 1, cy) - offsets_.begin());
-	i = i > 0 ? i - 1 : 0;
-	i = std::min(i, n - 1);
+	const size_t i = std::min(block_at(cy, x), n - 1);
 	pos.block = i;
 	const Layout& l = layouts_[i];
 	const float ly = cy - offsets_[i];
@@ -2944,6 +3036,7 @@ std::string ChatView::selected_text() const {
 	std::string out;
 	for (size_t i = from.block; i <= to.block && i < conversation_->size(); ++i) {
 		const Block& b = conversation_->blocks()[i];
+		if (!in_selection(i, from, to)) continue;
 		const std::string source = source_of(b);
 		const size_t a = i == from.block ? std::min(from.offset, source.size()) : 0;
 		const size_t z = i == to.block ? std::min(to.offset, source.size()) : source.size();
@@ -3017,9 +3110,9 @@ void ChatView::open_context_menu(const REvent& event) {
 	}
 	if (on_save_clip) {
 		Rmenu_add_separator(menu_);
-		add("\xF0\x9F\x93\x8C Save Selection to Clips", kMenuClipSelection, has_selection());
-		add("\xF0\x9F\x93\x8C Save Message to Clips", kMenuClipMessage, menu_at_.block < conversation_->size());
-		add("\xF0\x9F\x93\x8C Save Code Block to Clips", kMenuClipCode, in_code);
+		add("Save Selection to Clips", kMenuClipSelection, has_selection());
+		add("Save Message to Clips", kMenuClipMessage, menu_at_.block < conversation_->size());
+		add("Save Code Block to Clips", kMenuClipCode, in_code);
 	}
 	// on a running background task's line: stop that one
 	menu_task_.clear();
@@ -3370,6 +3463,7 @@ TextPos ChatView::find_cursor() const { return text_pos_of(caret_); }
 
 void ChatView::reveal(size_t block) {
 	if (!conversation_ || block >= conversation_->size()) return;
+	if (block < owner_.size() && owner_[block] >= 0) set_open(fan_cards_[static_cast<size_t>(owner_[block])], true); // an engine's card
 	// a folded turn: open it; a group of steps: open it; a collapsed card: expand it
 	if (block < turn_at_.size() && turn_at_[block] >= 0 && static_cast<size_t>(turn_at_[block]) < turns_.size())
 		open_turns_.insert(turns_[static_cast<size_t>(turn_at_[block])].first);

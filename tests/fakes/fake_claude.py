@@ -15,8 +15,8 @@ talks to a network or to the real Claude Code.
   "multiedit:<a>+<b>" Edits each of those files (its 2nd line changed, a line added at the end; made
   when missing: a Write that creates it), "rmcmd:<a>+<b>" a Bash call that deletes them (the review tests),
   "lineedit:<a>@<n>" an Edit of line n of that file alone (workspaces sharing a file); "wait:<s>" pauses
-  first, "linger:<s>" after the edits; the host's PreToolUse hooks (initialize's "hooks": Odin's file claims) are
-  asked before each multiedit write, their answer awaited ($FAKE_CLAUDE_HOOK_LOG gets each decision); "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG).
+  first, "linger:<s>" after the edits (Stop ends it); the host's PreToolUse hooks (initialize's "hooks": Odin's file claims) are
+  asked before each multiedit write, their answer awaited ($FAKE_CLAUDE_HOOK_LOG gets each decision); "mcp:<tool>:k=v;k=v" calls the editor's MCP tool (answer appended to $FAKE_CLAUDE_MCP_LOG), "mcplist" logs its tools/list names there.
   "stale:<a>@<n>" writes that file whole from the copy it read at the turn's start (after "wait:"), line n changed;
   a prompt starting "[Odin conflict resolver]" merges the conflict it describes ($FAKE_CLAUDE_RESOLVE=markers|drop|nothing: fails;
   =once: markers left unless told its previous attempt was not accepted (a retry); =twice: markers left unless another
@@ -104,6 +104,15 @@ def now():
 
 def call_mcp(tool, arguments):
     """initialize + tools/call on the editor's MCP server given by --mcp-config, as Claude Code does"""
+    return mcp_exchange({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+
+
+def list_mcp_tools():
+    """initialize + tools/list: the names of the tools the editor's MCP server offers (its plugins' too)"""
+    return mcp_exchange({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+
+
+def mcp_exchange(second):
     # FAKE_CLAUDE_MCP_CONFIG: the server when the editor gives none (its plugin is not installed in a test HOME)
     config = arg("--mcp-config") or os.environ.get("FAKE_CLAUDE_MCP_CONFIG")
     if not config:
@@ -119,7 +128,7 @@ def call_mcp(tool, arguments):
     msgs = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake"}}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
+        second,
     ]
     out, _ = p.communicate(("\n".join(json.dumps(m) for m in msgs) + "\n").encode(), timeout=60)
     for line in out.decode().splitlines():
@@ -129,6 +138,8 @@ def call_mcp(tool, arguments):
             continue
         if m.get("id") == 2:
             r = m.get("result") or {}
+            if second["method"] == "tools/list":
+                return " ".join(t.get("name", "") for t in r.get("tools", []))
             text = " ".join(c.get("text", "") for c in r.get("content", []))
             return ("error: " if r.get("isError") else "") + text
     return "no answer"
@@ -148,6 +159,26 @@ def read_line():
         with open(log_path, "a") as f:
             f.write(line)
     return line
+
+
+def linger(seconds):
+    """a pause the host's interrupt (Stop) ends, the turn with it: True then"""
+    end = time.time() + seconds
+    if os.name == "nt":
+        time.sleep(seconds)
+        return False
+    import select
+    while time.time() < end:
+        if not select.select([sys.stdin], [], [], 0.2)[0]:
+            continue
+        line = read_fresh()
+        if '"interrupt"' not in line:
+            pending.append(line)
+            continue
+        send({"type": "control_response", "response": {"subtype": "success", "request_id": json.loads(line).get("request_id", "")}})
+        send({"type": "result", "subtype": "error_during_execution", "is_error": True, "duration_ms": 500, "num_turns": 1, "session_id": session})
+        return True
+    return False
 
 
 def read_fresh():
@@ -530,7 +561,11 @@ def turn(prompt, content=None):
         if word.startswith("wait:"):
             time.sleep(num(word[5:]))
     # "mcp:<tool>[:k=v;k=v]": that tool of the editor's MCP server called (values with '+' are lists: only,
-    # include, exclude; "true"/"false" booleans); its answer appended to $FAKE_CLAUDE_MCP_LOG
+    # include, exclude, lanes; "true"/"false" booleans); its answer appended to $FAKE_CLAUDE_MCP_LOG
+    # "mcplist": the names of the editor's MCP tools (its plugins' too), appended to $FAKE_CLAUDE_MCP_LOG
+    if "mcplist" in prompt.split() and os.environ.get("FAKE_CLAUDE_MCP_LOG"):
+        with open(os.environ["FAKE_CLAUDE_MCP_LOG"], "a") as f:
+            f.write(json.dumps({"tool": "tools/list", "session": session, "answer": list_mcp_tools()}) + "\n")
     for word in prompt.split():
         if not word.startswith("mcp:"):
             continue
@@ -540,7 +575,7 @@ def turn(prompt, content=None):
             if "=" not in kv:
                 continue
             k, v = kv.split("=", 1)
-            args[k] = v.split("+") if k in ("only", "include", "exclude") else (v == "true" if v in ("true", "false") else v)
+            args[k] = v.split("+") if k in ("only", "include", "exclude", "lanes") else (v == "true" if v in ("true", "false") else v)
         answer = call_mcp(parts[0], args)
         if os.environ.get("FAKE_CLAUDE_MCP_LOG"):
             with open(os.environ["FAKE_CLAUDE_MCP_LOG"], "a") as f:
@@ -642,8 +677,8 @@ def turn(prompt, content=None):
         keep(res)
     # "linger:<s>": the turn goes on that long after its edits (its file claims stay)
     for word in prompt.split():
-        if word.startswith("linger:"):
-            time.sleep(num(word[7:]))
+        if word.startswith("linger:") and linger(num(word[7:])):
+            return
     # "lineedit:<a>@<n>": an Edit of that file's line n alone (1-based: " // edited by the bot" added to it)
     for word in prompt.split():
         if not word.startswith("lineedit:") or "@" not in word:
@@ -740,6 +775,10 @@ def turn(prompt, content=None):
         keep(done)
     marked = call_mcp("mark_for_review", {"files": [{"path": readme, "note": "edited on the remote"}], "summary": "README on " + socket.gethostname()})
     text = "Done on the remote host in %s. mark_for_review: %s" % (cwd, marked)
+    # "say:<words+joined+by+plus>": the answer's text
+    for word in prompt.split():
+        if word.startswith("say:"):
+            text = word[4:].replace("+", " ")
     # a bot's handoff asks for a STATUS line (flow/flow_model's report contract): it ends with one
     if "`STATUS: <word>`" in prompt:
         text += "\n\nSTATUS: READY"
@@ -782,4 +821,9 @@ while True:
             prompt = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
         else:
             prompt = str(content)
+        # what Odin tells before the user's own words (the other engines' turns of the session, a handoff)
+        # holds words of earlier messages: only what follows it is asked now
+        for end in ("</odin_handoff>", "</odin-context>"):
+            if end in prompt:
+                prompt = prompt.rsplit(end, 1)[1].lstrip()
         turn(prompt, content)

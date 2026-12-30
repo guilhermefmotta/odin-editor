@@ -1,5 +1,6 @@
 #include "mcp/mcp_server.hpp"
 #include "agentmsg/agentmsg_tools.hpp"
+#include "session/lanes_tools.hpp"
 #include "workspace/claims_tools.hpp"
 #include "core/brand.hpp"
 
@@ -7,6 +8,10 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <chrono>
 #include <format>
 #include <cstdio>
@@ -56,7 +61,14 @@ Json tool(const char* name, const char* title, const char* description, Json inp
 } // namespace
 
 Server::Server(EditorLink& editor, std::string session_key, std::string cwd)
-	: editor_(editor), session_key_(std::move(session_key)), cwd_(std::move(cwd)) {}
+	: editor_(editor), session_key_(std::move(session_key)), cwd_(std::move(cwd)), tools_(ToolRegistry::with_builtins()) {}
+
+void Server::refresh_tools() {
+	std::string error;
+	const auto listed = editor_.call(kListMethod, Json::object(), error);
+	// no editor, or one without run-time tools (an older one answers with an error): the built-ins only
+	tools_.replace_dynamic(listed && (*listed)["tools"].is_array() ? *listed : Json::object({ { "tools", Json::array() } }));
+}
 
 Json Server::tools() {
 	Json list = Json::array();
@@ -238,8 +250,8 @@ Json Server::tools() {
 	{
 		Json files = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) }, { "description", "Files the bot should start from" } });
 		list.push(tool("delegate", "Delegate to a bot",
-			"Hand a task to a bot that runs as its own headless session on ITS engine and model (its `engine:` / `model:`: Codex, "
-			"Gemini, Claude...), in your working folder (or the worktree given). Its progress shows in the user's chat as that "
+			"Hand a task to a bot that runs as its own headless session on the engine it prefers with its model there (Codex, "
+			"Gemini, Claude...; every bot works on every engine: one whose engine is missing or signed out runs on this session's), in your working folder (or the worktree given). Its progress shows in the user's chat as that "
 			"bot's bubble, in the Background panel and the flow graph; its permissions go through the user's approval rules and "
 			"inbox. Returns its final report (with the files it changed, its cost and its STATUS line). For a bot on your own "
 			"engine prefer your native Agent tool; use delegate for another engine or model. wait=false returns an id at once "
@@ -326,9 +338,9 @@ Json Server::tools() {
 		"query (a word of the id or title).",
 		schema({ { "query", prop("string", "Only commands whose id or title holds this") } }, {}), true));
 	list.push(tool("run_editor_command", "Run an editor command",
-		"Run a command of the editor's palette by its id (editor_commands lists them; commands take no arguments). One that quits, "
+		"Run a command of the editor's palette by its id (editor_commands lists them; those it marks takes_args take args and answer a result). One that quits, "
 		"deletes, resets or discards asks the user first and says whether they let it run.",
-		schema({ { "id", prop("string", "The command id (\"view.wrap\")") }, { "args", Json::object({ { "type", "object" }, { "description", "Unused: palette commands take none" } }) } },
+		schema({ { "id", prop("string", "The command id (\"view.wrap\")") }, { "args", Json::object({ { "type", "object" }, { "description", "Its arguments, for the commands editor_commands marks takes_args (their result is the answer); palette commands take none" } }) } },
 			{ "id" }),
 		false));
 	{
@@ -360,7 +372,8 @@ Json Server::tools() {
 	list.push(tool("team_list", "Team",
 		"The bots (Odin's team: Maestro, its specialists, the user's / project's / plugins' bots): id, name, role, source "
 		"(odin, built-in, user, project, plugin), enabled, engine and model as set (\"\" = the session's / the engine's default) and "
-		"effective, tools, skills (the ones it relies on) and skill_warnings (a skill its engine lacks).",
+		"effective, models (the model it uses on each engine), tools, skills (the ones it relies on; every skill works on every engine) and "
+		"skill_warnings (a skill found nowhere on this machine); all_skills: the one list of skills every bot and session has on every engine.",
 		schema({}, {}), true));
 	list.push(tool("engines_list", "Engines",
 		"The AI engines Odin can run (claude, codex, agy = Antigravity, opencode, kiro...): installed, logged in, and their models "
@@ -371,34 +384,38 @@ Json Server::tools() {
 		Json tools_list = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
 			{ "description", "Its tools (Read, Grep, Glob, Edit, Write, Bash, WebFetch, WebSearch, Agent); [\"all\"] every tool" } });
 		Json skills_list = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
-			{ "description", "The skills it relies on (names of its engine's skills: engine_setup_get lists them); [] none" } });
+			{ "description", "The skills it relies on, from the one list every bot shares on every engine; [] none" } });
+		Json models = Json::object({ { "type", "object" }, { "additionalProperties", Json::object({ { "type", "string" } }) },
+			{ "description", "Its model on each engine: {\"claude\": \"opus\", \"codex\": \"gpt-5\", \"agy\": \"default\"}; engines left out keep theirs" } });
 		list.push(tool("teammate_set", "Change a bot",
-			"Change a bot: where it runs (engine, model), on / off in Maestro's roster, its role, description, tools or skills. id may be its "
+			"Change a bot: where it prefers to run (engine), its model there (model) or on several engines at once (models), on / off in Maestro's roster, its role, description, tools or skills. id may be its "
 			"name (\"Revi\"); engine a name (\"agy\", \"antigravity\", \"codex\"; \"default\" = the session's); model as said (\"gemini low\", "
 			"\"Opus 5.5\"; \"default\"): the closest of the engine's models, or the candidates when several fit. The user approves the diff "
 			"first (the call waits); Odin's bots are saved in their file, the user's own bots get an Odin override (their file is "
 			"never rewritten unless write_file is true, after the user said yes to it).",
-			schema({ { "id", prop("string", "The bot (id or name)") }, { "engine", prop("string", "The engine its sessions run on") },
-					   { "model", prop("string", "The model") }, { "enabled", prop("boolean", "In Maestro's roster") },
+			schema({ { "id", prop("string", "The bot (id or name)") }, { "engine", prop("string", "The engine it prefers (missing or signed out: the session's runs it)") },
+					   { "model", prop("string", "The model on that engine") }, { "models", models }, { "enabled", prop("boolean", "In Maestro's roster") },
 					   { "role", prop("string", "A few words") }, { "description", prop("string", "What it does and when to use it") },
 					   { "tools", tools_list }, { "skills", skills_list }, { "write_file", prop("boolean", "A user / project bot: rewrite its own agent file too (ask the user first)") } },
 				{ "id" }),
 			false));
 		list.push(tool("teammate_create", "Create a bot",
 			"Add a bot to Odin's team (saved in Odin's teammates folder): name, role, description (what it does and when to use it: "
-			"agents read it), its instructions (optional: a short default), engine and model, tools (default Read, Grep, Glob), skills, a mascot "
+			"agents read it), its instructions (optional: a short default), engine and model (models: one per engine), tools (default Read, Grep, Glob), skills, a mascot "
 			"and color (optional). The form's checks apply; the user approves first.",
 			schema({ { "name", prop("string", "\"Testa Codex\"") }, { "role", prop("string", "\"testes\"") },
 					   { "description", prop("string", "What it does and when to use it (40+ characters)") },
-					   { "instructions", prop("string", "Its system prompt (optional)") }, { "engine", prop("string", "The engine") },
-					   { "model", prop("string", "The model") }, { "tools", tools_list }, { "skills", skills_list }, { "mascot", prop("string", "A mascot id or animal (optional)") },
+					   { "instructions", prop("string", "Its system prompt (optional)") }, { "engine", prop("string", "The engine it prefers") },
+					   { "model", prop("string", "The model on that engine") }, { "models", models }, { "tools", tools_list }, { "skills", skills_list }, { "mascot", prop("string", "A mascot id or animal (optional)") },
 					   { "color", prop("string", "#rrggbb (optional)") }, { "emoji", prop("string", "How it signs (optional)") } },
 				{ "name", "role", "description" }),
 			false));
 	}
 	list.push(tool("workflow_get", "Workflow",
 		"The user's workflow as Odin keeps it (the Team window's Workflow form): its stages in order (name, bots (its agents field), the engine / model "
-		"the stage runs on, the loop and its rounds), the status words, who commits. Read it before workflow_set.",
+		"the stage runs on, the loop and its rounds), the status words, who commits; and the setup: engines (the ones the user picked, [] not asked yet), engines_installed, "
+		"models ({bot: {engine: model}}). Read it before workflow_set. Setting the workflow up: ask first which engines the user wants to "
+		"use, then the model of each bot on each of them.",
 		schema({}, {}), true));
 	{
 		Json op = Json::object({ { "type", "object" },
@@ -411,11 +428,14 @@ Json Server::tools() {
 		Json ops = Json::object({ { "type", "array" }, { "items", std::move(op) }, { "description", "The edits, applied in order (all or none)" } });
 		Json stages = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "object" } }) },
 			{ "description", "Instead of ops: the whole list of stages [{name, agents, engine?, model?, loop_with?, max_rounds?}]" } });
+		Json engines = Json::object({ { "type", "array" }, { "items", Json::object({ { "type", "string" } }) },
+			{ "description", "The engines the user wants to use ([\"claude\", \"codex\"]): ask them first; [] every one" } });
+		Json grid = Json::object({ { "type", "object" }, { "description", "Each bot's model on each engine: {\"revi\": {\"claude\": \"opus\", \"codex\": \"default\"}}" } });
 		list.push(tool("workflow_set", "Change the workflow",
-			"Change the user's workflow: edits (ops) or the whole list of stages. A stage's engine / model is where that stage's work runs "
+			"Set the workflow up (engines: ask the user which ones first; then models: each bot's model on each of them), or change it: edits (ops) or the whole list of stages. A stage's engine / model is where that stage's work runs "
 			"(\"review on Antigravity gemini-4-hydrogen-low\"); its agents are bots (names work). Two reviewers on two engines: two stages. "
 			"The user approves the diff first (the call waits); Undo after.",
-			schema({ { "ops", std::move(ops) }, { "stages", std::move(stages) },
+			schema({ { "engines", std::move(engines) }, { "models", std::move(grid) }, { "ops", std::move(ops) }, { "stages", std::move(stages) },
 					   { "status_vocab", Json::object({ { "type", "object" }, { "description", "{ok: [...], warn: [...], error: [...]}" } }) },
 					   { "summary", prop("string", "2-4 lines") }, { "who_commits", prop("string", "Who commits") } },
 				{}),
@@ -424,7 +444,7 @@ Json Server::tools() {
 	// each engine's own setup (engine/engine_setup): read, and MCP servers added / removed through the engine's CLI
 	list.push(tool("engine_setup_get", "Engine setup",
 		"One engine's own setup as Odin sees it: installed / logged in, its models, its MCP servers (name, transport, command or URL, "
-		"scope, on / off, status), its own agents and skills, what Odin installs into it (the Claude plugin, Odin's MCP server) and "
+		"scope, on / off, status), its own agents, what Odin installs into it (the Claude plugin, Odin's MCP server) and "
 		"the permission mode its new sessions start in. A section the engine does not have says supported: false. engine: claude, "
 		"codex, agy (Antigravity), kiro, opencode.",
 		schema({ { "engine", prop("string", "The engine (\"codex\", \"agy\", \"claude\")") } }, { "engine" }), true));
@@ -451,6 +471,7 @@ Json Server::tools() {
 		false));
 	agentmsg::add_tools(list); // agent-to-agent messages and queues (src/agentmsg)
 	claims::add_tools(list);   // the live file claims (src/workspace/claims_center)
+	session::lanes_tools::add_tools(list); // the session's other engines (src/session/lanes_mcp)
 	return Json::object({ { "tools", std::move(list) } });
 }
 
@@ -479,12 +500,15 @@ Json Server::wait_for(const std::string& method, const std::string& id, int time
 }
 
 Json Server::call_tool(const std::string& name, const Json& arguments, const Json& progress_token) {
-	static const std::array<const char*, 52> known = { "search", "find_files", "engine_setup_get", "engine_mcp_add", "engine_mcp_remove", "team_list", "engines_list", "workflow_get", "teammate_set", "teammate_create", "workflow_set", "search_scope_get", "search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "open_workspace", "delegate", "delegation_status", "delegation_result", "delegation_cancel", "run_flow", "request_approval", "editor_state", "open_file", "show_diff", "mark_for_review", "add_place", "set_status",
-		"ask_user", "run_targets", "run_logs", "docker_containers", "pipeline_status", "job_log", "mr_list", "mr_detail", "mr_threads", "run_start",
-		"run_stop", "run_restart", "remember", "save_clip", "browser_open", "browser_reload", "browser_screenshot", "browser_console",
-		"browser_network_errors", "browser_dom_query", "browser_click", "browser_type" };
-	bool found = agentmsg::is_tool(name) || claims::is_tool(name);
-	for (const char* k : known) found = found || name == k;
+	// the built-in tools and the editor's run-time ones (mcp/tool_registry); a name not known yet: the
+	// editor is asked again (a plugin turned on since tools/list)
+	const Tool* known = tools_.find(name);
+	if (!known) {
+		refresh_tools();
+		known = tools_.find(name);
+	}
+	const bool found = known != nullptr;
+	const bool run_time = found && known->owner != kBuiltinOwner;
 	if (!found) return text_result("Unknown tool: " + name, true);
 	Json params = arguments.is_object() ? arguments : Json::object();
 	// which session asks: set by the editor when it started Claude; the folder otherwise
@@ -502,8 +526,13 @@ Json Server::call_tool(const std::string& name, const Json& arguments, const Jso
 		}
 		return wait_for("delegation_wait", params["id"].as_string(), timeout, progress_token, params);
 	}
-	const auto result = editor_.call(name, params, error);
+	// a run-time tool (a plugin's): its handler in the editor
+	const auto result = run_time
+		? editor_.call(kCallMethod, Json::object({ { "name", name }, { "arguments", arguments.is_object() ? arguments : Json::object() },
+			{ "session", session_key_ }, { "cwd", cwd_ } }), error)
+		: editor_.call(name, params, error);
 	if (!result) return text_result("Odin: " + (error.empty() ? std::string("no answer") : error), true);
+	if (run_time && (*result)["content"].is_array()) return *result; // an MCP result already
 	// delegate / run_flow: started; with wait, the report when it ends
 	if ((name == "delegate" && params["wait"].as_bool(true)) || (name == "run_flow" && params["wait"].as_bool(false))) {
 		const std::string id = (*result)["id"].as_string();
@@ -547,7 +576,10 @@ std::optional<std::string> Server::handle(std::string_view line) {
 			.dump();
 	}
 	if (method == "ping") return response(id, Json::object()).dump();
-	if (method == "tools/list") return response(id, tools()).dump();
+	if (method == "tools/list") {
+		refresh_tools();
+		return response(id, tools_.list()).dump();
+	}
 	if (method == "tools/call") {
 		if (!params["name"].is_string()) return error_response(id, -32602, "tools/call needs a tool name").dump();
 		return response(id, call_tool(params["name"].as_string(), params["arguments"], params["_meta"]["progressToken"])).dump();
@@ -566,11 +598,42 @@ public:
 			error = "the editor is not running (no ODIN_IPC and no current.json)";
 			return std::nullopt;
 		}
+		if (method == kListMethod) return list(endpoint, params, error);
 		if (!client_ || client_->endpoint() != endpoint) client_ = std::make_unique<ipc::Client>(endpoint);
 		return client_->call(method, params, error);
 	}
 
 private:
+	// The run-time tools, waited for a few seconds at most, on a connection of its own: an engine that
+	// starts must get the built-in tools at once even when the editor is busy (or waits for that engine)
+	static std::optional<Json> list(const std::string& endpoint, const Json& params, std::string& error) {
+		struct Answer {
+			std::mutex mutex;
+			std::condition_variable ready;
+			bool done = false;
+			std::optional<Json> result;
+			std::string error;
+		};
+		const auto answer = std::make_shared<Answer>();
+		std::thread([answer, endpoint, params] {
+			std::string why;
+			ipc::Client client(endpoint);
+			std::optional<Json> result = client.call(kListMethod, params, why);
+			const std::lock_guard lock(answer->mutex);
+			answer->result = std::move(result);
+			answer->error = std::move(why);
+			answer->done = true;
+			answer->ready.notify_all();
+		}).detach();
+		std::unique_lock lock(answer->mutex);
+		if (!answer->ready.wait_for(lock, std::chrono::seconds(3), [&] { return answer->done; })) {
+			error = "the editor is busy";
+			return std::nullopt;
+		}
+		error = answer->error;
+		return answer->result;
+	}
+
 	std::unique_ptr<ipc::Client> client_;
 };
 

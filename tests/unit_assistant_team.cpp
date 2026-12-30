@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -148,6 +149,23 @@ public:
 		reload();
 		return true;
 	}
+	bool set_models(const std::string& id, const std::optional<std::string>& engine, const std::vector<std::pair<std::string, std::string>>& models,
+		std::string& error) override {
+		++calls_["set_models"];
+		const team::Teammate* t = find(id);
+		if (!t || engine) return false;
+		team::Teammate c = *t;
+		team::RunFacts facts;
+		facts.default_engine = "claude";
+		for (const auto& [e, m] : models) team::set_model_on(c, e, m, facts);
+		return save(c, error, true);
+	}
+	std::vector<std::string> picked_engines() const override { return picked_; }
+	bool set_picked_engines(const std::vector<std::string>& engines, std::string&) override {
+		picked_ = engines;
+		return true;
+	}
+	std::vector<std::string> picked_;
 	bool set_enabled(const std::string& id, bool enabled, std::string& error) override {
 		++calls_["set_enabled"];
 		const team::Teammate* t = find(id);
@@ -440,26 +458,76 @@ void test_teammate_set(FakeStore& store) {
 	}
 }
 
-// skills: the ones a bot relies on, checked against its engine's (a warning, never an error)
+// skills: any engine's count for every bot; one found nowhere is a warning, never an error
 void test_skills(FakeStore& store) {
 	as::Change c = as::teammate_set(store, Json::object({ { "id", "Maestro" }, { "skills", Json::array({ "deploy", "lint" }) } }));
 	CHECK(c.error.empty() && c.apply && has_line(c.diff, "skills: none") && has_line(c.diff, "deploy, lint"));
-	CHECK(has_line(c.notes, "lint is not on Claude Code"));
+	CHECK(!has_line(c.notes, "lint")); // Codex has it: it reaches Maestro on Claude Code too
 	std::string error;
 	CHECK(c.apply(error) && read(store.personal_file("maestro")).find("skills: deploy, lint") != std::string::npos);
 	const Json list = as::team_list(store);
 	const Json& maestro = list["teammates"][0];
-	CHECK(maestro["skills"].size() == 2 && maestro["skill_warnings"].size() == 1 && maestro["skill_warnings"][0].as_string().find("lint is not on Claude Code") == 0);
+	CHECK(maestro["skills"].size() == 2 && !maestro.has("skill_warnings"));
 	CHECK(!list["teammates"][1].has("skills") && !list["teammates"][1].has("skill_warnings"));
 	c.undo();
 	CHECK(store.find("maestro")->skills.empty());
-	// a new bot on Codex declaring both: lint is there, deploy is not
+	// a new bot on Codex declaring one nobody has
 	as::Change n = as::teammate_create(store, Json::object({ { "name", "Linta" }, { "role", "linter" }, { "engine", "codex" },
-												{ "description", "Lints a change and reports the problems; use it before a review." }, { "skills", "lint, deploy" } }));
-	CHECK(n.apply && has_line(n.diff, "skills: lint, deploy") && has_line(n.notes, "deploy is not on Codex"));
-	CHECK(n.apply(error) && store.find("linta") && (store.find("linta")->skills == std::vector<std::string>{ "lint", "deploy" }));
+												{ "description", "Lints a change and reports the problems; use it before a review." }, { "skills", "lint, ghost" } }));
+	CHECK(n.apply && has_line(n.diff, "skills: lint, ghost") && has_line(n.notes, "ghost was not found on this machine") && !has_line(n.notes, "lint was"));
+	CHECK(n.apply(error) && store.find("linta") && (store.find("linta")->skills == std::vector<std::string>{ "lint", "ghost" }));
 	n.undo();
 	CHECK(!store.find("linta"));
+}
+
+// the setup in chat: the engines first, then each bot's model on each of them
+void test_models_per_engine(FakeStore& store) {
+	std::string error;
+	Json w = as::workflow_get(store);
+	CHECK(w["engines"].size() == 0 && w["engines_installed"].size() == 3 && w["how_to_set_up"].as_string().find("first which engines") != std::string::npos);
+	CHECK(w["models"]["maestro"].is_object() && w["models"]["maestro"].size() == 3);
+	// one bot, several engines, said as a person says them
+	as::Change c = as::teammate_set(store, Json::object({ { "id", "maestro" }, { "models", Json::object({ { "Claude Code", "Opus 5.5" }, { "codex", "astra" }, { "agy", "default" } }) } }));
+	CHECK(c.error.empty() && c.apply && has_line(c.diff, "on Codex: default") && !has_line(c.diff, "on Antigravity"));
+	CHECK(c.apply(error));
+	const std::string md = read(store.personal_file("maestro"));
+	CHECK(md.find("models:") != std::string::npos && md.find("codex: astra") != std::string::npos);
+	const Json list = as::team_list(store);
+	const Json& models = list["teammates"][0]["models"];
+	CHECK(models["codex"].as_string() == "astra" && models["claude"].as_string() == "opus" && models["agy"].as_string() == "default");
+	c.undo();
+	CHECK(store.find("maestro")->models.empty());
+	// a model that is not that engine's, an engine nobody has: said, nothing saved
+	c = as::teammate_set(store, Json::object({ { "id", "maestro" }, { "models", Json::object({ { "cursor", "x" } }) } }));
+	CHECK(!c.apply && !c.error.empty());
+	c = as::teammate_set(store, Json::object({ { "id", "maestro" }, { "models", Json::object({ { "agy", "gemini hydrogen" } }) } }));
+	CHECK(!c.apply && c.error.find("gemini-4-hydrogen-low") != std::string::npos);
+	// the whole setup in one call, the stages left alone, and Undo
+	const size_t stages = store.workflow()->stages.size();
+	const int saved = store.calls_["set_workflow"];
+	c = as::workflow_set(store, Json::object({ { "engines", Json::array({ "claude", "Codex" }) },
+								 { "models", Json::object({ { "Maestro", Json::object({ { "claude", "fable" }, { "codex", "nova" } }) } }) } }));
+	CHECK(c.error.empty() && c.apply && has_line(c.diff, "engines: every one") && has_line(c.diff, "Maestro on Codex: default"));
+	CHECK(c.apply(error) && (store.picked_ == std::vector<std::string>{ "claude", "codex" }) && store.calls_["set_workflow"] == saved);
+	CHECK(store.calls_["set_models"] == 1);
+	w = as::workflow_get(store);
+	CHECK(w["engines"].size() == 2 && w["models"]["maestro"].size() == 2 && w["models"]["maestro"]["claude"].as_string() == "fable" && w["models"]["maestro"]["codex"].as_string() == "nova");
+	CHECK(store.workflow()->stages.size() == stages);
+	c.undo();
+	CHECK(store.picked_.empty() && store.find("maestro")->models.empty());
+	// a new bot with a model per engine
+	c = as::teammate_create(store, Json::object({ { "name", "Dupla" }, { "role", "reviewer" }, { "description", "Reviews a change on two engines; use it before a merge." },
+										{ "engine", "codex" }, { "model", "astra" }, { "models", Json::object({ { "claude", "opus" } }) } }));
+	CHECK(c.apply && c.apply(error) && store.find("dupla") && store.find("dupla")->engine == "codex" && store.find("dupla")->model == "astra");
+	CHECK(store.find("dupla") && team::models_entry(*store.find("dupla"), "claude") == "opus");
+	// moved to Claude Code and back: each engine's model is still there
+	c = as::teammate_set(store, Json::object({ { "id", "dupla" }, { "engine", "claude" } }));
+	CHECK(c.apply && has_line(c.diff, "opus"));
+	for (const fs::path& f : store.files_of("dupla")) {
+		std::error_code ec;
+		if (f.filename() == "dupla.md") fs::remove(f, ec);
+	}
+	store.reload();
 }
 
 void test_teammate_create(FakeStore& store) {
@@ -616,6 +684,7 @@ int main() {
 		test_teammate_set(store);
 		test_teammate_create(store);
 		test_skills(store);
+		test_models_per_engine(store);
 		test_workflow(store);
 	}
 	fs::remove_all(tmp, error);

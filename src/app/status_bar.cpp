@@ -26,12 +26,7 @@ namespace ed {
 void StatusBar::init() {
 	header_crumbs_ = app_.widget("header.crumbs");
 	header_file_ = app_.widget("header.file");
-	badge_lsp_ = app_.widget("badge.lsp");
-	tb_folder_ = app_.widget("tb.folder");
-	tb_file_ = app_.widget("tb.file");
-	tb_dirty_ = app_.widget("tb.dirty");
-	tb_symbol_ = app_.widget("tb.symbol");
-	branch_ = app_.widget("status.branch");
+	symbol_ = app_.widget("status.symbol");
 	position_ = app_.widget("status.position");
 	lsp_ = app_.widget("status.lsp");
 	message_ = app_.widget("status.message");
@@ -47,14 +42,16 @@ void StatusBar::init() {
 	// (the keys shown on buttons: EditorApp::refresh_shortcut_hints, they follow keybindings.json)
 }
 
-void StatusBar::set_message(const std::string& text) { set_text(message_, text); }
+// an event, not a state: it goes away by itself
+void StatusBar::set_message(const std::string& text) {
+	set_text(message_, text);
+	if (text.empty()) message_timer_.cancel();
+	else message_timer_.start(8.0, false, [this] { set_text(message_, ""); });
+}
 
 void StatusBar::set_lsp(const std::string& text, bool ok) {
-	set_text(lsp_, text);
-	// the header badge only has room for the server name ("clangd: Connected" -> "clangd")
-	std::string badge = text.substr(0, text.find(':'));
-	if (badge.size() > 16) badge = badge.substr(0, 15) + "…";
-	set_text(badge_lsp_, (ok ? "● " : "○ ") + badge);
+	// said only when there is something to say: a file in front, or a server that runs
+	set_text(lsp_, ok || app_.docs().current() ? text : std::string());
 }
 
 void StatusBar::set_claude(const std::string& text) {
@@ -83,7 +80,7 @@ void StatusBar::show_claude() {
 	Rwidget_set_tooltip(claude_, tip.c_str());
 	set_class(claude_, "t-red", percent >= 95);
 	set_class(claude_, "t-amber", percent >= 80 && percent < 95);
-	set_class(claude_, "t-violet", percent < 80);
+	set_class(claude_, "t-violet", percent < 80 && claude_text_.find("working") != std::string::npos); // idle: quiet
 	started_ = true;
 }
 
@@ -120,11 +117,6 @@ void StatusBar::refresh() {
 		set_text(header_file_, doc ? "/  " + doc->title() : "");
 	}
 
-	// toolbar chips
-	set_text(tb_folder_, folder.empty() ? "no folder" : app_.workspace().display_name());
-	set_text(tb_file_, doc ? doc->name() : "no file");
-	set_text(tb_dirty_, doc && doc->modified() ? "●" : "");
-
 	// window title
 	// the window's target in its title: several windows, each on its own host
 	const remote::Target& target = app_.remote().target();
@@ -139,9 +131,6 @@ void StatusBar::refresh() {
 	set_text(language_, doc ? (language.empty() ? "Plain Text" : language) : "");
 	const Config& c = app_.config();
 	set_text(indent_, doc ? std::format("{}: {}", c.use_spaces ? "Spaces" : "Tabs", c.tab_size) : "");
-	const std::string branch = app_.git().branch();
-	set_text(branch_, branch.empty() ? "no repo" : branch);
-
 	// keymap badge and pane states
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		const Pane& pane = docs.pane(i);
@@ -150,12 +139,9 @@ void StatusBar::refresh() {
 		set_text(pane.mode, app_.keymap().footer_label());
 		set_class(pane.box, "active", i == docs.active_pane());
 	}
-	// the toolbar says it for the pane in front
-	{
-		const int count = Rtab_view_get_tab_count(docs.pane(docs.active_pane()).tabs);
-		set_text(app_.widget("tb.info"), std::format("{} file{}", count, count == 1 ? "" : "s"));
-		set_text(app_.widget("tb.mode"), app_.keymap().footer_label());
-	}
+	// the keymap, when it is not the default one
+	set_text(app_.widget("status.keymap"), app_.keymap().footer_label());
+	set_visible(app_.widget("status.keymap"), app_.config().keymap != KeymapMode::Default);
 	last_editor_ = R_INVALID_ID;
 	refresh_position();
 	app_.lsp().refresh_status(); // the server of the document in front
@@ -166,7 +152,10 @@ void StatusBar::refresh() {
 void StatusBar::refresh_position() {
 	Document* doc = app_.docs().current();
 	if (!doc) {
-		if (last_editor_ != R_INVALID_ID) set_text(position_, "");
+		if (last_editor_ != R_INVALID_ID) {
+			set_text(position_, "");
+			set_text(symbol_, "");
+		}
 		last_editor_ = R_INVALID_ID;
 		return;
 	}
@@ -175,9 +164,9 @@ void StatusBar::refresh_position() {
 	last_editor_ = doc->editor();
 	last_line_ = pos.line;
 	last_column_ = pos.column;
-	set_text(position_, std::format("Ln {}, Col {} (UTF-8)", pos.line + 1, pos.column + 1));
+	set_text(position_, std::format("Ln {}, Col {}", pos.line + 1, pos.column + 1));
 	const std::string symbol = app_.outline().symbol_at_line(pos.line);
-	set_text(tb_symbol_, symbol.empty() ? "" : ":: " + symbol);
+	set_text(symbol_, symbol);
 }
 
 } // namespace ed

@@ -52,6 +52,10 @@ public:
 	void step(const char* command); // "next", "stepIn", "stepOut"
 	void evaluate_prompt();
 	void attach_tcp_prompt();
+	// launch.toml / editor.toml read again, with the enabled plugins' adapters (src/plugins)
+	void refresh_configs() { reload_configs(); }
+	// the adapters known now (their ids): the plugin details, tests
+	std::vector<std::string> adapter_ids() const;
 
 private:
 	struct Frame {

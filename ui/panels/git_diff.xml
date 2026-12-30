@@ -25,6 +25,11 @@
 		<Button Name="diff.stage" Style="Flat" OnClicked="git.stage_hunk" Tooltip="Stage the hunk under the cursor, or the selected lines (S)">Stage Hunk</Button>
 		<Button Name="diff.unstage" Style="Flat" OnClicked="git.unstage_hunk" Tooltip="Unstage the hunk under the cursor, or the selected lines (U)">Unstage Hunk</Button>
 		<Button Name="diff.discard" Style="Flat" OnClicked="git.discard_hunk" Tooltip="Discard the hunk under the cursor, or the selected lines (X)">Discard</Button>
+		<!-- an agent's changes: decided hunk by hunk (keys A, X, M) -->
+		<Button Name="diff.reject" Style="Flat" OnClicked="diff.reject_hunk" Visibility="Collapsed" Tooltip="Take this change out of the file (X); Cmd+Z in the chat brings it back">Reject</Button>
+		<Button Name="diff.ask" Style="Flat" OnClicked="diff.ask_hunk" Visibility="Collapsed" Tooltip="Ask the agent for something else here (M)">Ask to Change…</Button>
+		<Button Name="diff.accept_all" Style="Flat" OnClicked="diff.accept_file" Visibility="Collapsed" Tooltip="Accept every change shown (Shift+A)">Accept All</Button>
+		<Button Name="diff.accept" Style="Primary" OnClicked="diff.accept_hunk" Visibility="Collapsed" Tooltip="Keep this change and go to the next one (A)">Accept</Button>
 		<Button Style="Flat" OnClicked="git.diff_open_file" Tooltip="Open the file at this line (Enter)">Open File</Button>
 		<Button Style="Flat" OnClicked="git.diff_reload" Tooltip="Refresh"><Image Source="../icons/refresh.svg" TintText="true" Width="15" Height="15"/></Button>
 	</HBox>

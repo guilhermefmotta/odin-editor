@@ -8,6 +8,9 @@
 # remote/<os>-<arch>/odin-server beside the program, where the editor looks for them.
 # ripgrep (Search in Files) goes beside the program too: $RG_BIN, else the pinned release fetched by
 # scripts/fetch_ripgrep.sh (REQUIRE_RG=1: no package without it); its licenses in licenses/ripgrep/.
+# odin-plugin-host (plugins with code, docs/plans/plugins.md G3) goes beside the program from the build
+# dir: required when the build defines that target, or with REQUIRE_PLUGIN_HOST=1 (releases); the remote
+# servers' folders must carry theirs too then.
 #
 #   scripts/package_linux.sh [build-dir] [out-dir]
 set -euo pipefail
@@ -23,6 +26,15 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/icons"
 cp "$BUILD/odin-editor" "$STAGE/"
 strip "$STAGE/odin-editor" 2>/dev/null || true
+if [ -x "$BUILD/odin-plugin-host" ]; then
+	cp "$BUILD/odin-plugin-host" "$STAGE/"
+	strip "$STAGE/odin-plugin-host" 2>/dev/null || true
+elif grep -q "/odin-plugin-host.dir" "$BUILD/CMakeFiles/TargetDirectories.txt" 2>/dev/null || [ "${REQUIRE_PLUGIN_HOST:-0}" = 1 ]; then
+	echo "no odin-plugin-host in $BUILD (cmake --build $BUILD --target odin-plugin-host)" >&2
+	exit 1
+else
+	echo "warning: no odin-plugin-host bundled: plugins with code will not run" >&2
+fi
 cp "$ROOT/assets/linux/odin-editor.desktop" "$STAGE/"
 cp -R "$ROOT/assets/linux/hicolor" "$STAGE/icons/"
 cp "$ROOT/assets/icon.png" "$STAGE/odin-editor.png"
@@ -39,5 +51,10 @@ if [ -x "$STAGE/rg" ]; then
 fi
 REMOTE_DIR="${REMOTE_DIR:-$ROOT/dist/remote}"
 [ -d "$REMOTE_DIR" ] && cp -R "$REMOTE_DIR" "$STAGE/remote"
+if [ "${REQUIRE_PLUGIN_HOST:-0}" = 1 ] && [ -d "$STAGE/remote" ]; then
+	for server in "$STAGE"/remote/*/odin-server; do
+		[ -x "$(dirname "$server")/odin-plugin-host" ] || { echo "no odin-plugin-host beside $server (scripts/package_remote_server.sh)" >&2; exit 1; }
+	done
+fi
 tar -C "$OUT" -czf "$OUT/$NAME.tar.gz" "$NAME"
 echo "$OUT/$NAME.tar.gz"

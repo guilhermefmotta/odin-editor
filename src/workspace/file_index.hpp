@@ -38,6 +38,7 @@ struct ScanRoot {
 	int root = 0;            // IndexEntry::root of its entries
 	std::string root_entry;  // several roots: the root's own folder row ("name"), else empty
 	int base_depth = 0;      // depth of the root's children
+	bool no_links = false;   // symbolic links left out (plugins: a link may lead out of the root)
 };
 
 // folders never descended (.git, node_modules, build...): the index, search in files, the remote

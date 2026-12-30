@@ -1,0 +1,12 @@
+name: crew-review
+description: Docs reviewed, then the changelog brought up to date
+inputs:
+  input: { description: What changed, required: true }
+steps:
+  - id: docs
+    teammate: docsy
+    prompt: "Review the documentation of this change: {{input}}"
+  - id: changelog
+    teammate: scribe
+    after: [docs]
+    prompt: "Add this change to CHANGELOG.md: {{input}}"

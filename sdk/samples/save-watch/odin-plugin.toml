@@ -1,0 +1,16 @@
+id = "odin-samples.save-watch"
+name = "Save Watch"
+version = "1.0.0"
+description = "On every save: counts the saves, flags trailing whitespace and leftover TODOs."
+publisher = "odin-samples"
+license = "MIT"
+odin = "^1"
+main = "main.lua"
+permissions = ["fs:workspace"]
+activation = ["onEvent:file_saved"]
+
+[contributes]
+commands = [{ id = "odin-samples.save-watch.stats", title = "Save Watch: Saves This Session" }]
+
+[settings]
+"warn_todo" = { type = "boolean", default = true, description = "A toast when a saved file still has TODOs" }

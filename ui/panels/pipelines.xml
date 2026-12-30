@@ -129,6 +129,8 @@
 						<Spacer Slot.Fill="1"/>
 						<Button Name="ci.mr.resolve" Class="pill" Tooltip="Merge the target into the branch here and resolve the conflicts in the editor (asks first)">Resolve Conflicts</Button>
 						<Button Name="ci.mr.ready" Class="pill" Tooltip="Mark as ready (no longer a draft)">Mark Ready</Button>
+						<Button Name="ci.mr.review" Class="pill" Tooltip="Approve it, ask for changes or comment, as you">Review…</Button>
+						<Button Name="ci.mr.merge" Class="pill" Tooltip="Merge it, now or when its checks pass (asks first)">Merge…</Button>
 						<Button Name="ci.mr.create" Class="pill" Tooltip="A draft merge request of the current branch: the New Merge Request sheet, Draft on">Draft MR</Button>
 						<Button Name="ci.mr.pipeline" Class="pill" Visibility="Collapsed" Tooltip="Its pipeline, in Pipelines">Pipeline</Button>
 						<Button Name="ci.mr.send" Class="pill ai" Tooltip="Draft its unresolved threads (or its conflicts) to the bot below (not sent)">To Bot</Button>

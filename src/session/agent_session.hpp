@@ -40,7 +40,36 @@ public:
 	AgentSession& operator=(const AgentSession&) = delete;
 
 	const std::string& key() const { return key_; }
+	// ---- one of the engines a session runs on (session/lanes) ----
+	// Who writes when several engines of one session work (the file claims): the session's key, or
+	// "<key>#<engine>" for one that joined it. Set once, before it starts: it stays whatever becomes primary.
+	const std::string& writer_key() const { return writer_key_; }
+	void set_writer_key(std::string key) { writer_key_ = std::move(key); }
+	// what it has not seen of the session, asked as each message goes to the engine, after the seed when
+	// there is one (session_history: delta_handoff): put before the message, never shown ("" nothing)
+	// `handed`: a handoff set by restart_fresh / restart went before it just now
+	void set_delta(std::function<std::string(bool handed)> delta) { delta_ = std::move(delta); }
+	// it joins a session at work: its bot's persona goes first, then the conversation so far
+	void set_persona_first(bool on) { persona_first_ = on; }
+	// a message the view already shows: goes to the engine without a user block here. `fanout`: the id its
+	// answer's blocks get ("" none)
+	bool send_unshown(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files,
+		const std::string& fanout = {});
+	// the conversation replaced (a saved one shown): its new blocks are this engine's
+	void set_conversation(Conversation conversation);
 	const fs::path& cwd() const { return cwd_; }
+	// ---- the folder its engine works in ----
+	// The session's, or a git worktree of it for a while (one engine of several told to edit: session/
+	// agent_view_folders). Going there or back ends the process and starts a new engine session, seeded with the
+	// editor's conversation (set_seed), on every engine: Claude Code keeps its transcripts per folder and resumes
+	// only from the same one, and what a Codex or another ACP agent does with a session of another folder is not
+	// something to count on. The settings stay; the old session's id is returned ("" none), for the record.
+	const fs::path& run_cwd() const { return run_cwd_.empty() ? cwd_ : run_cwd_; }
+	bool moved() const { return !run_cwd_.empty(); }
+	// `folder` "" the session's own again; `top` the worktree's top, `repo` the repository it is a copy of
+	std::string move_to(const fs::path& folder, const fs::path& top = {}, const fs::path& repo = {});
+	// in a worktree: the copy of this file of the user's repository, which it must edit instead ("" it may write `path`)
+	std::string own_copy_of(const std::string& path) const;
 	Conversation& conversation() { return conversation_; }
 	const Conversation& conversation() const { return conversation_; }
 	State state() const { return state_; }
@@ -91,11 +120,6 @@ public:
 	}
 	const std::string& persona_label() const { return persona_label_; }
 
-	// Another engine takes this session over (the engine switch): the old process stops, the
-	// conversation stays as it is, and the next message starts `engine` fresh with `handoff` (the whole
-	// conversation so far, as text) before it, never shown. The model and mode were the old engine's:
-	// cleared. The persona is set again by the caller (set_persona), it depends on the engine.
-	void switch_engine(const std::string& engine, std::string handoff);
 	// The same engine starts over with a fresh context (the context meter's "Continue fresh", for an
 	// engine that cannot compact): a new session of it, `handoff` before the next message. The
 	// model, mode and persona stay.
@@ -219,6 +243,13 @@ public:
 	using ToolGate = std::function<void(AgentSession& session, const std::string& tool, const Json& input, const std::string& tool_use_id,
 		std::function<void(GateAnswer)> answer)>;
 	static void set_tool_gate(ToolGate gate);
+	// Odin's skills (team/session_skills), set once by the app: the folders Claude Code is started with, and what the
+	// engine is told of them before a message (`fresh`: the engine's session starts with it; "" nothing)
+	struct SkillHost {
+		std::function<std::vector<std::string>(const AgentSession& session)> dirs;
+		std::function<std::string(const AgentSession& session, bool fresh, const std::string& message)> before_turn;
+	};
+	static void set_skill_host(SkillHost host);
 	// edits held by the file claims (a permission request not shown yet), for the views
 	size_t held_edits() const { return held_.size(); }
 
@@ -278,9 +309,10 @@ private:
 	engine::StartParams params() const;
 	bool takes_system_prompt() const; // the engine reads StartParams::system_prompt itself
 
+	void end_engine_session(); // the process and what it knew
 	std::string key_, engine_id_;
 	std::vector<std::string> extra_env_;
-	fs::path cwd_;
+	fs::path cwd_, run_cwd_, copy_top_, copy_of_; // move_to
 	std::string resume_id_, model_, mode_, agents_file_, agent_;
 	std::string native_agent_, carried_, persona_label_;
 	bool carried_sent_ = false;
@@ -292,7 +324,23 @@ private:
 	void log_turn();
 	void log_compactions();
 	UsageMeta usage_meta() const;
-	std::string handoff_; // switch_engine: before the next first message
+	std::string handoff_; // restart_fresh: before the next first message
+	std::string writer_key_;
+	std::function<std::string(bool)> delta_; // set_delta
+	bool persona_first_ = false;
+	std::string last_sent_; // the last message sent (last_request, when the conversation has no user block of it)
+	// an ACP agent resuming its session: the first message waits until it says whether it could (Ready), so
+	// that a session it no longer has gets the conversation with that very message
+	bool resuming_ = false;
+	struct Held {
+		std::string text;
+		std::vector<ImageAttachment> images;
+		std::vector<FileAttachment> files;
+	};
+	std::vector<Held> held_sends_;
+	bool dispatch(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files);
+	void transmit(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files);
+	std::string preamble(const std::string& text); // what Odin puts before the message going now
 	std::vector<std::pair<std::string, std::string>> notes_; // set_note: key, text (in order)
 	int steers_ = 0;          // steered messages whose own result has not come yet
 	double steer_hold_ = 0.0; // the turn held past a result for one of them: since when (0 not held)

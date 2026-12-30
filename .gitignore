@@ -19,3 +19,6 @@ cloud/**/*.pem
 cloud/**/*-debug.log
 cloud/.firebase
 cloud/functions/.env.local
+
+# plugin publishers' signing keys (scripts/plugin_pack.sh): never committed
+*.pem

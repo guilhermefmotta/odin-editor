@@ -538,6 +538,14 @@ void kind_color(SymbolKind kind, float& r, float& g, float& b, float& a) {
 	case SymbolKind::Package: r = 0.53f; g = 0.57f; b = 0.60f; break;
 	default: r = g = b = a = 0.0f; // the theme's text color
 	}
+	if (a > 0.0f && !Rtheme_is_dark()) { // the same hues, dark enough to read on a light background
+		switch (kind) {
+		case SymbolKind::Type: r = 0.00f; g = 0.40f; b = 0.66f; break;
+		case SymbolKind::Func: r = 0.05f; g = 0.45f; b = 0.29f; break;
+		case SymbolKind::Const: r = 0.33f; g = 0.30f; b = 0.75f; break;
+		default: r = 0.38f; g = 0.41f; b = 0.44f; break;
+		}
+	}
 }
 
 const char* group_title(SymbolKind kind) {
@@ -709,19 +717,26 @@ void Outline::rebuild_mini() {
 	moving_ = true;
 	Rtree_view_clear_items(mini_);
 	// hidden by the user: left empty (its rows would point at symbols gone since), filled when it shows again
-	if (!app_.explorer().panel_shown(sidebar::kOutline)) {
+	if (!app_.explorer().section_live(sidebar::kOutline)) {
 		moving_ = false;
 		return;
 	}
+	size_t listed = 0;
 	for (Symbol& s : symbols_) {
 		if (s.depth != 0 || s.kind == SymbolKind::Import || s.kind == SymbolKind::Package || s.kind == SymbolKind::Var) continue;
 		const char badge = s.kind == SymbolKind::Type ? 'S' : s.kind == SymbolKind::Func ? 'P' : 'E';
 		const std::string text = std::format("{}  {}    {}", badge, s.name, s.line + 1);
 		const Rid item = Rtree_view_add_item(mini_, R_INVALID_ID, text.c_str());
 		Rtree_item_set_user_handle(item, &s);
+		++listed;
 		float r, g, b, a;
 		kind_color(s.kind, r, g, b, a);
 		if (a > 0.0f) Rtree_item_set_text_color(item, r, g, b, a);
+	}
+	// nothing to list: said, not left blank (a row without a symbol: a click on it does nothing)
+	if (listed == 0) {
+		const Document* doc = app_.docs().current();
+		Rtree_view_add_item(mini_, R_INVALID_ID, doc ? "No symbols in this file" : "Open a file to see its symbols");
 	}
 	moving_ = false;
 }
@@ -756,7 +771,11 @@ void Outline::on_selected(Rid, Rid item, void* user_data) {
 
 void Outline::on_activated(Rid, Rid item, void* user_data) {
 	auto* self = static_cast<Outline*>(user_data);
-	if (const auto* s = static_cast<const Symbol*>(Rtree_item_get_user_handle(item))) self->move_to(*s, true);
+	if (const auto* s = static_cast<const Symbol*>(Rtree_item_get_user_handle(item))) {
+		const Symbol to = *s; // closing the modal rebuilds the lists
+		self->app_.explorer().close_section(sidebar::kOutline);
+		self->move_to(to, true);
+	}
 }
 
 void Outline::on_filter_changed(Rid, const char* text, void* user_data) {
@@ -1040,6 +1059,10 @@ void Outline::init() {
 	register_languages();
 	tree_ = app_.widget("outline");
 	mini_ = app_.widget("outline.mini");
+	// no ground of its own: the sidebar's material (or its modal's) shows behind the rows
+	Rwidget_set_color(mini_, R_COLOR_INPUT, 0.0f, 0.0f, 0.0f, 0.0f);
+	Rwidget_set_color(mini_, R_COLOR_BORDER, 0.0f, 0.0f, 0.0f, 0.0f);
+	Rwidget_set_metric(mini_, R_METRIC_BORDER_WIDTH, 0.0f);
 	filter_ = app_.widget("outline.filter");
 	count_ = app_.widget("outline.count");
 	mini_file_ = app_.widget("outline.mini.file");

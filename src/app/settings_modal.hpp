@@ -21,6 +21,7 @@ class EditorApp;
 class ModalPanel;
 class ShortcutsPage;
 class SidebarPage;
+class SettingsPluginsPage;
 class ThemesPage;
 namespace browser {
 class BrowserPage;
@@ -42,6 +43,7 @@ public:
 	static constexpr int kPrivacySection = 11;
 	static constexpr int kAccountSection = 12; // Odin account (docs/cloud.md)
 	static constexpr int kBrowserSection = 13; // the embedded browser (browser/browser_page)
+	static constexpr int kPluginsSection = 14; // the plugins' settings (app/settings_plugins)
 
 private:
 	enum Field {
@@ -49,7 +51,7 @@ private:
 		kThemeApply, kThemeCancel, kFontBrowse, kFontDefault, kLigatures, kSize, kScale, kContrast,
 		kKeymap, kMaxFile, kMaxIndex, kGitignore, kBasesSave, kClaudeExplorer, kClaudePanel, kClaudeInstall, kClaudeUninstall, kKeepAwake, kStallMinutes, kAutoResume, kRuleRemove,
 		kPanelAdd, kPanelRemove, kPanelSave, kOpenFile,
-		kAiDefault, kAiBypass, kAiScope, kAiRefresh, kAiEdit, kAiSave, kAiSetup, kAiOverlap, kAiWorktree, kAiConflicts, kAiBusySend, kAiPerFolder, kAiParallel, kAiQueue,
+		kAiDefault, kAiBypass, kAiScope, kAiRefresh, kAiEdit, kAiSave, kAiSetup, kAiOverlap, kAiWorktree, kAiConflicts, kAiFixCi, kAiBusySend, kAiPerFolder, kAiParallel, kAiQueue,
 		kRemoteSsh, kRemoteArgs, kRemoteDir, kRemoteKeep, kRemoteForward, kRemoteMaster, kRemoteCli, kRemoteForget, kRemoteClear,
 		kPrivacySend, kPrivacyFolder, kPrivacyLast, kPrivacyReport,
 		kAcctGoogle, kAcctGithub, kAcctSignIn, kAcctCreate, kAcctLink, kAcctPasteGo, kAcctCancel, kAcctSignOut, kAcctRefresh, kAcctTeam,
@@ -128,6 +130,7 @@ private:
 	std::unique_ptr<SidebarPage> sidebar_;
 	std::unique_ptr<ThemesPage> themes_page_; // Appearance: Browse VS Code Themes…, Import, Remove, System's light / dark
 	std::unique_ptr<browser::BrowserPage> browser_page_;
+	std::unique_ptr<SettingsPluginsPage> plugins_page_;
 	Rid root_ = R_INVALID_ID, sections_ = R_INVALID_ID, pages_ = R_INVALID_ID, themes_ = R_INVALID_ID;
 	Rid preview_ = R_INVALID_ID, bases_ = R_INVALID_ID, panels_ = R_INVALID_ID, rules_ = R_INVALID_ID;
 	std::vector<std::string> rule_ids_;

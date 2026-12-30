@@ -10,8 +10,8 @@ OpenCode and Kiro built in, others from `[ai.engines.<id>]` in `editor.toml`.
 |---|---|
 | Settings › AI | *Default engine* (`[ai] engine`): new sessions start on it. One card per engine: installed or not, where, its version, needs a login (with the install / login command and a Copy button), *Make Default*, *Configure* (command, arguments, environment, default model: `[ai.engines.<id>]`). *Check Again* looks again. |
 | New session (the **+** of AI SESSIONS, "AI: New Session...", the start screen's New) | a sheet: *Runs on* the default engine (`[ai] engine`, never chosen here; *Change default…* opens Settings › AI) with its status (`—` not installed, `⚠` needs a login), then the folder. No command per engine. |
-| A session's header | the engine pill (`Codex ▾`) next to the model and the permission mode. A session keeps its engine; the pill's menu has *Continue in <engine>…* for the others (also "AI: Continue This Session in Another Engine..."): a new session in the same folder, as the same bot, with a handoff of the conversation (`session/handoff`: the first request, the latest exchanges, the files changed) drafted in its composer. It is never sent by itself. |
-| A bot | `engine: codex` in its frontmatter (the editor's own bots) or the bot form's *Engine* row (saved in `looks.json` for agents the editor did not write): a session started as that bot runs on it. A bot Claude Code delegates to inside a session (the Agent tool) still runs in that session. |
+| A session's header | one pop-up button: "Claude", or "Claude + 1" when the session runs on several engines, with a dot while one of them works or waits. Its menu has each engine's model and permission mode, which one is the primary, which ones your messages go to, *Add Engine* and *Remove from Session*. A session is Odin's and runs on one engine or several at once |
+| A bot | `engine: codex` in its frontmatter (the editor's own bots) or the bot form's *Engine* row (saved in `looks.json` for agents the editor did not write): the engine it **prefers**. Every bot works on every engine: where the one it prefers is missing, signed out or not one of those you picked, it runs on the session's engine (else the default one), and the status line says so. A bot Claude Code delegates to inside a session (the Agent tool) still runs in that session. |
 
 The status bar and the composer name the engine: "✦ Codex idle", "Message Codex…" ("AI" when
 sessions of several engines are open). Claude Code's own features keep their name: its plugin
@@ -25,8 +25,9 @@ What is installed is found once in the background (`engine/engine_detect`: `whic
 looks again each time it opens. Nothing is spawned per frame; `npx` is never asked for a version
 (it would download the adapter).
 
-A session's record keeps its engine (`sessions.tsv`; no engine written means Claude Code), so
-changing the default never moves old sessions to another engine.
+A session's record keeps its engines (`sessions.tsv`: the primary in the `session` line, where no engine
+written means Claude Code; a `lane` line per engine once there are several), so changing the default
+never moves old sessions to another engine.
 
 ## Built-in profiles (`src/engine/engine_catalog.cpp`)
 
@@ -41,7 +42,7 @@ changing the default never moves old sessions to another engine.
 
 `[ai.engines.<id>]` changes one (`name`, `command`, `args`, `env`, `model`, `client_fs`; for
 `claude` only `name` and `model`) or adds an agent of yours. A `command` of your own replaces the
-npx fallback. The header's mode popup offers the modes a profile maps; the agent's current mode
+npx fallback. The header button's *Permissions* menu offers the modes a profile maps; the agent's current mode
 is shown as the editor's. An engine whose profile maps no modes keeps its own.
 
 ### Codex
@@ -72,8 +73,46 @@ the explorer's places) talks to the interfaces in `src/engine/engine.hpp`, not t
 
 ## Models (per bot, per step)
 
-A bot has an `engine:` and a `model:` (its frontmatter; for an agent of Claude Code `model:` is
-Claude's own field). The bot form asks for the **Engine** first, then **Models ▾** lists the
+A bot has an `engine:` it prefers and a model on **each** engine:
+
+```yaml
+engine: codex        # preferred; elsewhere it runs just the same
+models:
+  claude: opus
+  codex: gpt-5
+  agy: gemini-pro
+```
+
+The old single `model:` still loads and speaks of the bot's own engine (for an agent of Claude Code it
+is Claude's own field). One resolver decides every run (`team/bot_run`, `plan_run`: sessions, background
+runs, delegations, flows, the queue, routines, the background service): the model asked for with the run,
+else the workflow stage's, else `models[engine]`, else `model:` when it belongs to that engine, else the
+engine's default. A model id of one engine is never sent to another. For an agent file Odin did not write
+the models are kept in `looks.json`, its file untouched.
+
+**Team: Engines and Models…** (also *Engines & models…* in the Team window) sets it all up: first the
+engines you want to use, several if you like, then a grid with a row per bot, a column per engine and a
+model in each cell, filled in with what they use now. The Odin Assistant does the same in chat
+(`workflow_get`, then `workflow_set {engines, models}`; one bot: `teammate_set {id, models}`).
+
+**Skills** belong to Odin, never to an engine: there is one list, and every bot and every session has all of
+it on every engine, wherever the file lives (`~/.claude/skills`, `~/.codex/skills`,
+`~/.gemini/config/skills`, `~/.agents/skills`, a project's `.claude/skills` or `.agents/skills`, a plugin,
+Odin's own `<config>/skills`). How each engine gets the ones it does not find itself:
+
+- **Claude Code:** a folder of Odin's per set of project folders, `<config>/claude-skills/…`, given with
+  `--add-dir` (Claude Code loads an added folder's skills and watches it). Nothing is written into
+  `~/.claude` or your repository.
+- **Codex, Antigravity:** yours and Odin's are copied into their skills folder (a copy is stamped, one you
+  edited or a skill of your own of that name is never overwritten). A project's or a plugin's are not
+  copied, they would show up in your other projects: the session is told of them, with the file to read.
+- **Kiro, OpenCode, an ACP agent of yours:** the session is told of all of them. A bot is given the ones it
+  uses whole.
+
+A skill made, edited or deleted while sessions are open reaches each one with its next message: the copies
+are brought up to date and the engine is told what changed, with the file. Nothing to publish.
+
+The bot form asks for the **Engine** first, then **Models ▾** lists the
 models that engine advertises — Claude Code's handshake (`claude-opus-5-5`, `claude-fable-5-2`…),
 an ACP agent's `model` config option or `models` (Codex: `gpt-5`, `astra`…) — read from its sessions
 and cached in `<config>/models.json`; **↻** asks the engine again (a session started for its
@@ -192,9 +231,11 @@ their names are listed. The permission mode is the editor's: `[ai.engines.<id>] 
 in `editor.toml` (the editor's modes that map onto the engine's own; `bypassPermissions` is
 never offered as a default), applied to new sessions of that engine. The one way to bypass on
 every engine is Settings › AI's *Bypass permissions* switch (`[ai] bypass_permissions`): open and
-new sessions (not background runs, not plan mode) go to the engine's bypass mode, also after an
-engine switch, and Odin's approver allows what an engine still asks (Kiro has no modes at all),
-except questions and destructive commands; a Deny rule still wins. Everything that reads or
+new sessions, background runs included, go to the engine's bypass mode (plan mode and a routine's
+draft keep theirs), also after an engine switch, and Odin's approver answers what an engine still
+asks (Kiro has no modes at all): no card, only questions reach the user. A Deny rule still wins, and
+a command that wipes the machine is denied. Until the switch is set, it follows the user's own
+Claude Code `permissions.defaultMode`. Everything that reads or
 runs is on a worker (`run_async_slow`), when the window opens on a tab or on ↻ Refresh; nothing
 runs while it is closed. Tests: `tests/unit_engine_setup.cpp` with `tests/fakes/fake_mcp_cli.py`.
 
@@ -335,17 +376,73 @@ already) still gets the carried persona and instructions with that first message
 ## Switching engine (Mod+Alt+E)
 
 "AI: Default Engine…" (`Mod+Alt+E`, or a click on the engine in the status bar) changes the engine
-**new sessions start on** (`[ai] engine`). Each session keeps the engine its record names
-(`sessions.tsv`): the open ones are not moved.
+**new sessions start on** (`[ai] engine`) and moves the session in front to it, with its conversation,
+bots and skills.
 
-*Continue in <engine>…* in a session's header moves **that session alone** in place
-(`AgentView::continue_on` / `follow_engine`): same tab, same name, the conversation stays on screen,
-only the engine behind it changes (`AgentSession::switch_engine`) and its record keeps the new one.
-The new engine gets the whole conversation (every request, answer and step; `session/handoff`
-`handoff_prompt`) unseen, before your next message; up to ~400 KB goes inline, a longer one is
-referenced in `<config>/handoffs/<time>-<key>.md` with its latest part inline (a copy is always
-written there). A session busy with a turn moves once the turn ends. Read back from a transcript (a
-restart), the handoff shows as one line, "Earlier on <engine>…", not as your message.
+*Use* adds that engine to the session in focus, when it does not run on it yet, and makes it the one
+that answers, at once: see below.
+
+## One session, several engines
+
+A session is the editor's: its conversation, notes and bot are Odin's, and each engine that runs it is a
+**lane** (`session/lanes`, `session/agent_view_lanes.cpp`): an engine session of its own with its own
+model, permission mode and engine session id. One lane is the **primary**: it answers what you type.
+
+- **Adding** an engine stops nothing. Its first message carries the bot it plays and the whole
+  conversation (`session/handoff`: inline up to ~400 KB, a longer one referenced in
+  `<config>/handoffs/<time>-<key>.md`); you see your own words only.
+- **Before each turn** a lane is told what it missed since its last one (`session_history`
+  `delta_handoff`): your messages to the others, their answers labelled with engine and model, the files
+  they changed, pinned notes you edited. Never its own words back.
+- **Another primary** takes effect at once, also in the middle of a turn: the engine at work finishes on
+  its own, your next message goes to the new one.
+- **Sending to several**: `Mod+Shift+Enter` (or *Send to All Engines* in the send button's **▾**) sends the
+  message to every engine of the session; `@codex @claude which one is faster?` to those named (`@all`:
+  every one; an engine that is not in the session yet joins it); a chip's *Send My Messages to It* or a
+  `Mod+click` on it changes where every message goes from now on. A bot with an engine's name wins: `@name`
+  goes to the bot. One at work gets the message when its turn ends.
+- **The answers** to one message are a group: side by side (two or three engines, a wide pane), else one
+  above the other, each streaming on its own under its engine's name; a click on the name folds it. *Use This
+  Answer* chooses one: every engine is told so with its next message and goes on from it. *Keep All* takes the
+  choice back. The choice is a line of the session's history (`session_history`, `"k":"pick"`), so it survives
+  a restart; an older Odin skips it.
+- **Bots ask too**: `session_fanout` {text, lanes?} and `session_lanes` (MCP, `session/lanes_mcp`) let the bot
+  ask the session's other engines. It is refused in a turn that a message to several engines started, so
+  engines cannot call each other in circles, and after 5 in one turn.
+- **After a restart** each lane resumes its engine session and gets the delta; one that cannot be resumed
+  gets the conversation again. Edit Context and a compaction reseed every lane at its next turn.
+- **Bypass permissions** holds for every lane; Stop, Force Stop and closing the tab reach all of them.
+- **Two lanes on the same file** are two writers, as two bots are: each edit is recorded as its engine's
+  ("Maestro on Codex") and what both wrote is merged automatically; lines both changed go to a resolver bot
+  (`[agents] conflicts = "auto"`). An edit only waits for the other one's write under way, a few seconds
+  at most. Where nothing would merge them (`conflicts = "ask"`, a session in no workspace, a big or binary
+  file) the second one waits until the first one's turn is over. A shell command, and an engine that writes without
+  asking, wait for nothing.
+
+### A worktree per engine
+
+One message to several engines (`AgentView::fan_out`, `session/agent_view_folders.cpp`) runs them in the
+session's folder, or each in a **git worktree of its own** made from that folder as it is, uncommitted and
+untracked files included. By default two engines or more that are told to change something ("fix…",
+"corrija…") get one each; a question, a plan and engines in plan mode stay in the folder. `[agents] worktree` =
+`"always"` / `"never"` decides it for every message, and each message can choose. A folder that is no git
+repository has no such option: the engines work in it together, and the chat says so.
+
+- Your folder does not change while they work. A lane in a worktree is refused an edit of your folder's
+  files and told which copy to edit (a shell command writing there by its full path is not seen).
+- **The conversation follows.** An engine session belongs to its folder (Claude Code finds its transcripts by
+  it), so a lane that goes to a worktree, and one that comes back, starts a new engine session given the whole
+  conversation, on every engine. It is in the worktree for that one message.
+- When an engine is done, a card says what it changed: **Apply changes**, **Show diff**, **Discard**,
+  **Compare** (the answers and diffs side by side). Apply is all or nothing and never over your own edits; changes
+  that overlap are merged as above, or nothing is written. After one is applied you can apply another on top, or
+  **Discard the rest**. **Undo** takes an applied one out again (what you changed since stays; the same
+  lines changed since: it refuses). A discarded one has **Restore**. An engine that changed nothing leaves nothing.
+- Stop, Force Stop, Stop Workspace, removing the engine and closing the session end it there too: what it
+  did until then waits on its card. If Odin closes in the middle, the cards are there when the chat opens
+  again, and in **Bots: Worktrees…**.
+- The copies kept for Undo and Restore are git refs (`refs/odin/worktrees/<name>`), deleted after
+  `[agents] worktree_keep_days` or past the newest `worktree_keep_max`.
 
 ## Usage in the status bar
 

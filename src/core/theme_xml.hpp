@@ -41,4 +41,11 @@ std::string to_json(const Palette& p);
 // text made safe inside an XML comment ("--" and line breaks)
 std::string comment_safe(std::string text);
 
+// a theme for the system's "Reduce Transparency": what floats (menus, sheets, modals) solid
+std::string opaque(std::string xml);
+
+// a theme for the system's "Increase Contrast": the secondary texts nearer the text's color, the
+// hairlines and borders plain to see; the rest of the theme as it is
+std::string more_contrast(std::string xml);
+
 } // namespace ed::theme_xml

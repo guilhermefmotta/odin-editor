@@ -257,7 +257,7 @@ void ToolPatterns::add(const ToolCall& call) {
 
 void ToolPatterns::observe(const std::vector<Block>& blocks) {
 	for (const Block& b : blocks) {
-		if (b.kind != Block::Kind::Tool || b.state == Block::State::Running || b.tool_id.empty()) continue;
+		if (b.kind != Block::Kind::Tool || b.state == Block::State::Running || b.tool_id.empty() || !b.lane.empty()) continue; // (another lane's: not in this context)
 		if (!seen_ids_.insert(b.tool_id).second) continue;
 		ToolCall call;
 		call.name = b.tool_name;

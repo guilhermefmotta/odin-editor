@@ -1,6 +1,8 @@
 #include "core/config.hpp"
 
+#include "core/config_plugins.hpp"
 #include "core/files.hpp"
+#include "core/json.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -49,6 +51,17 @@ std::vector<std::string> array(std::string_view raw) {
 bool as_bool(const std::string& v) { return v == "true" || v == "1"; }
 
 } // namespace
+
+void Config::load_workspace_file(const fs::path& path) {
+	const bool bypass = ai_bypass_permissions, bypass_set = ai_bypass_set;
+	const std::string index = plugins_index;
+	const std::map<std::string, Json> values = plugin_values;
+	load_file(path);
+	ai_bypass_permissions = bypass;
+	ai_bypass_set = bypass_set;
+	plugins_index = index;
+	plugin_values = values;
+}
 
 void Config::load_file(const fs::path& path) {
 	std::string text;
@@ -141,7 +154,10 @@ void Config::load_file(const fs::path& path) {
 			if (key == "patterns") build_patterns = array(raw);
 		} else if (section == "ai") {
 			if (key == "engine") ai_engine = value;
-			else if (key == "bypass_permissions") ai_bypass_permissions = as_bool(value);
+			else if (key == "bypass_permissions") {
+				ai_bypass_permissions = as_bool(value);
+				ai_bypass_set = true;
+			}
 			else if (key == "enforce_scope") ai_enforce_scope = as_bool(value);
 			else if (key == "keep_awake") ai_keep_awake = as_bool(value);
 			else if (key == "stall_minutes") ai_stall_minutes = std::clamp(std::atoi(value.c_str()), 0, 24 * 60);
@@ -186,10 +202,22 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "worktree_keep_days") agents_worktree_keep_days = std::clamp(std::atoi(value.c_str()), 1, 3650);
 			else if (key == "worktree_keep_max") agents_worktree_keep_max = std::clamp(std::atoi(value.c_str()), 1, 1000);
 			else if (key == "conflicts" && (value == "auto" || value == "ask")) agents_conflicts = value;
+			else if (key == "fix_ci") agents_fix_ci = as_bool(value);
 			else if (key == "conflict_bot") agents_conflict_bot = value;
 			else if (key == "conflict_fallback_bot") agents_conflict_fallback_bot = value;
 			else if (key == "conflict_timeout") agents_conflict_timeout = std::clamp(std::atoi(value.c_str()), 10, 7200);
 			else if (key == "max_per_folder") agents_max_per_folder = std::clamp(std::atoi(value.c_str()), 0, 64);
+		} else if (section == "plugins") {
+			if (key == "index") plugins_index = value.empty() ? std::string(kDefaultPluginsIndex) : value;
+		} else if (section.starts_with("plugins.") && section.size() > 8) {
+			// a plugin's settings (core/config_plugins): any key, any value ("compose.file" = "x" quoted keys too)
+			std::string name = key;
+			if (name.size() >= 2 && (name.front() == '"' || name.front() == '\'')) name = name.substr(1, name.size() - 2);
+			std::string id = section.substr(8); // [plugins.acme.x] or [plugins."acme.x"]
+			if (id.size() >= 2 && (id.front() == '"' || id.front() == '\'')) id = id.substr(1, id.size() - 2);
+			Json& values = plugin_values[id];
+			if (!values.is_object()) values = Json::object();
+			values.set(std::move(name), plugin_settings::from_toml(raw));
 		} else if (section == "routines") {
 			if (key == "background") routines_background = as_bool(value);
 		} else if (section == "search") {
@@ -214,6 +242,21 @@ void Config::load_file(const fs::path& path) {
 			else if (key == "priority") server->priority = std::atoi(value.c_str());
 		}
 	}
+}
+
+void Config::inherit_bypass(const fs::path& claude_dir) {
+	if (ai_bypass_set) return;
+	std::string text;
+	if (!files::read(claude_dir / "settings.json", text)) return;
+	const auto settings = Json::parse(text);
+	if (!settings || !settings->is_object()) return;
+	const Json& permissions = (*settings)["permissions"];
+	ai_bypass_permissions = permissions["defaultMode"].as_string() == "bypassPermissions" && permissions["disableBypassPermissionsMode"].as_string() != "disable";
+}
+
+void Config::inherit_bypass() {
+	const char* dir = std::getenv("CLAUDE_CONFIG_DIR");
+	inherit_bypass(dir && *dir ? fs::path(dir) : files::home() / ".claude");
 }
 
 std::vector<engine::EngineOverride> Config::engine_overrides() const {

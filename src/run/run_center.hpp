@@ -69,6 +69,8 @@ public:
 	std::vector<RunningInfo> running_info() const;
 	// told when a target's state changes (UI thread)
 	void on_change(std::function<void()> fn) { change_listeners_.push_back(std::move(fn)); }
+	// the targets found again (a plugin's added or taken out: src/plugins)
+	void rescan() { detect(); }
 	// the shown log's error `index` opened at its line (tests drive it)
 	void open_error(size_t index) { open_location(index); }
 

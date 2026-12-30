@@ -1,4 +1,5 @@
 #include "flow/flow_center.hpp"
+#include "plugins/plugin_contrib.hpp"
 
 #include "app/editor_app.hpp"
 #include "board/board.hpp"
@@ -23,9 +24,12 @@
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <format>
+#include <utility>
 
 namespace ed {
 
@@ -111,10 +115,21 @@ public:
 		if (!t) return {};
 		// its skills follow it: the missing / outdated ones copied to that engine's skills folder before it runs
 		// (never over a copy the user edited; team_moves.cpp)
-		if (const std::string on = app_.team().skills_engine(*t, engine); on != "claude") app_.team().publish_bot_skills(*t, on);
+		app_.team().publish_bot_skills(*t, app_.team().skills_engine(*t, engine));
 		// a carried persona has them in its definition already (Team::persona_plan): said once
 		if (app_.team().persona_plan(*t, app_.team().skills_engine(*t, engine)).kind == team::PersonaPlan::Kind::Carried) return {};
 		return app_.team().skills_handoff(*t, engine);
+	}
+
+	void resolve_run(flow::LaunchRequest& r) override {
+		const team::Teammate* t = app_.team().find(r.teammate);
+		if (!t || (!r.engine.empty() && !engine_known(r.engine))) return;
+		const session::SessionRecord* rec = app_.sessions().find_record(r.caller.empty() ? r.session : r.caller);
+		const team::RunPlan p = app_.team().plan_run(*t, { r.engine, r.model }, {}, rec ? engine::record_engine(rec->engine) : std::string());
+		r.engine = p.engine;
+		r.model = p.model;
+		r.given_model = p.given_model;
+		r.run_note = p.note;
 	}
 
 	std::string launch(const flow::LaunchRequest& r, std::function<void(const std::string&)> progress, std::function<void(flow::LaunchResult)> done) override {
@@ -130,8 +145,13 @@ public:
 		if (!model.empty()) {
 			std::string error;
 			model = flow::resolve_model(r.model, c_.models_of(engine::choice_engine(r.engine)), error);
-			if (!error.empty()) return fail(error);
+			// the bot's own setting is not offered any more: the engine's default, said so
+			if (!error.empty() && !r.given_model) {
+				app_.status("{}'s model {} is not offered here: it runs on the engine's default.", app_.team().who(r.teammate).name, r.model);
+				model.clear();
+			} else if (!error.empty()) return fail(error);
 		}
+		if (!r.run_note.empty()) app_.status("{}", r.run_note);
 		const engine::Engine& eng = engine::Registry::get().engine(r.engine);
 		if (!eng.available()) {
 			const engine::EngineProfile* p = eng.profile_of();
@@ -213,7 +233,7 @@ public:
 	void stop(const std::string& key, const std::string& why) {
 		auto it = running_.find(key);
 		if (it == running_.end()) return;
-		if (session::AgentView* v = app_.sessions().session_view(key)) v->session().interrupt();
+		if (session::AgentView* v = app_.sessions().session_view(key)) v->interrupt_lanes();
 		flow::LaunchResult res;
 		res.stopped = true;
 		res.error = why;
@@ -269,10 +289,17 @@ public:
 
 	void make_worktree(const std::string& cwd, const std::string& name, std::function<void(std::string, std::string, std::string)> done) override {
 		std::weak_ptr<bool> alive = c_.alive_;
-		run_async([alive, cwd, name, done] {
-			const flow::WorktreeResult w = flow::make_worktree(cwd, worktrees_dir(), name);
-			post_ui([alive, w, done] {
-				if (const auto a = alive.lock(); a && *a) done(w.path, w.base, w.error);
+		run_async_slow([this, alive, cwd, name, done] {
+			// a flow's branch: a name of its own for good (its kept ref has it too; a flow's run ids start over with Odin)
+			static std::atomic<int> n{ 0 };
+			const std::string unique = name.starts_with("bot-") ? name
+				: std::format("{}-{}-{}", name, std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(), ++n);
+			const flow::WorktreeResult w = flow::make_worktree(cwd, worktrees_dir(), unique);
+			post_ui([this, alive, w, done] {
+				const auto a = alive.lock();
+				if (!a || !*a) return;
+				if (w.error.empty() && !w.note.empty()) c_.app_.toast().show(Toast::Kind::Error, "A bot's worktree is ready, but " + w.note, {}, {}, 10.0);
+				done(w.path, w.base, w.error);
 			});
 		});
 	}
@@ -297,9 +324,9 @@ public:
 			});
 		});
 	}
-	void remove_worktree(const std::string& cwd, const std::string& path) override {
-		run_async([cwd, path] { flow::remove_worktree(cwd, path, worktrees_dir()); });
-	}
+	void worktree_made(const flow::BranchTree& tree) override { c_.branch_made(tree); }
+	void retire_worktree(const flow::BranchTree& tree, const std::string& applied) override { c_.branch_retired(tree, applied); }
+	void keep_worktree(const flow::BranchTree& tree) override { c_.branch_kept(tree); }
 	void snapshot(const std::string& cwd, std::function<void(std::string)> done) override {
 		std::weak_ptr<bool> alive = c_.alive_;
 		run_async([alive, cwd, done] {
@@ -423,8 +450,14 @@ public:
 		if (r.request.model.empty()) return;
 		std::string error;
 		const std::string value = flow::resolve_model(r.request.model, list, error);
+		if (!error.empty() && !r.request.given_model) { // the bot's own setting: the engine's default goes on
+			app_.status("{}'s model {} is not offered here: it runs on the engine's default.", app_.team().who(r.request.teammate).name, r.request.model);
+			r.request.model.clear();
+			v->session().set_model({});
+			return;
+		}
 		if (!error.empty()) {
-			v->session().stop();
+			v->stop_lanes();
 			flow::LaunchResult res;
 			res.failed = true;
 			res.error = error;
@@ -629,19 +662,20 @@ void FlowCenter::init() {
 	fw.answer = [this, alive = std::weak_ptr<bool>(alive_)](const std::string& key, const std::string& id, session::Block::Answer answer) {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
-		session::AgentView* v = app_.sessions().session_view(key);
-		const int at = v ? v->session().conversation().approval_index(id) : -1;
+		// (or a prompt of one engine of a session, on screen in the conversation of all: session/lanes)
+		session::AgentSession* s = app_.sessions().engine_session(key);
+		const int at = s ? s->conversation().approval_index(id) : -1;
 		if (at < 0) return;
-		v->session().answer(static_cast<size_t>(at), answer);
+		s->answer(static_cast<size_t>(at), answer);
 		app_.sessions().activity_changed();
 	};
 	fw.questions = [this, alive = std::weak_ptr<bool>(alive_)](const std::string& key, const std::string& id, const std::vector<std::pair<std::string, std::string>>& answers) {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
-		session::AgentView* v = app_.sessions().session_view(key);
-		const int at = v ? v->session().conversation().approval_index(id) : -1;
+		session::AgentSession* s = app_.sessions().engine_session(key);
+		const int at = s ? s->conversation().approval_index(id) : -1;
 		if (at < 0) return;
-		v->session().answer_questions(static_cast<size_t>(at), answers);
+		s->answer_questions(static_cast<size_t>(at), answers);
 		app_.sessions().activity_changed();
 	};
 	session::AgentSession::set_forwarder(std::move(fw));
@@ -827,12 +861,18 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 		// else the caller's engine
 		std::optional<team::RunOn> stage;
 		if (const team::WorkflowProfile* wf = app_.team().workflow()) stage = team::stage_override(*wf, params["stage"].as_string(), t->id);
-		const team::RunOn run = team::delegate_run({ params["engine"].as_string(), params["model"].as_string() }, stage, { t->engine, t->model },
+		const std::string asked = !params["engine"].as_string().empty() ? params["engine"].as_string() : stage ? stage->engine : std::string();
+		if (!engine_known(asked)) {
+			reply(text(flow::unknown_engine_message(asked, engine_ids()), true));
+			return true;
+		}
+		const team::RunPlan run = app_.team().plan_run(*t, { params["engine"].as_string(), params["model"].as_string() }, stage,
 			// a record without an engine is Claude Code's; no record: the default engine
-			rec ? engine::record_engine(rec->engine) : engine::Registry::get().default_id(),
-			engine::Registry::get().default_id());
+			rec ? engine::record_engine(rec->engine) : std::string());
 		a.engine = run.engine;
 		a.model = run.model;
+		a.given_model = run.given_model;
+		a.run_note = run.note;
 		if (!engine_known(a.engine)) {
 			reply(text(flow::unknown_engine_message(a.engine, engine_ids()), true));
 			return true;
@@ -851,6 +891,9 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 			return true;
 		}
 		if (a.report == "auto") a.report.clear();
+		// (one engine of a chat in a worktree of its own: what it delegates belongs there too)
+		if (const session::AgentSession* lane = app_.sessions().engine_session(params["lane"].as_string_or(caller), true); cwd.empty() && lane && lane->moved())
+			cwd = files::generic(lane->run_cwd());
 		if (cwd.empty() && !caller.empty()) cwd = files::generic(app_.sessions().session_folder(caller));
 		if (cwd.empty()) cwd = params["cwd"].as_string();
 		a.cwd = cwd;
@@ -889,7 +932,7 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 		reply(Json::object({ { "result", Json::object({ { "id", id },
 										  { "text", std::format("Delegated to {} on {}{} as {}{}{}. delegation_status / delegation_result with this id.", t->name,
 											   d ? d->outcome.engine : std::string("?"), d && !d->outcome.model.empty() ? " (" + d->outcome.model + ")" : std::string(), id,
-											   d && d->args.isolate ? ", in a git worktree of its own (its changes come back as a diff the user applies)" : "", isolate_note) } }) } }));
+											   d && d->args.isolate ? ", in a git worktree of its own (its changes come back as a diff the user applies)" : "", isolate_note + (d && !d->args.run_note.empty() ? " (" + d->args.run_note + ")" : std::string())) } }) } }));
 		return true;
 	}
 	if (method == "delegation_wait" || method == "flow_wait") {
@@ -1014,9 +1057,11 @@ std::vector<std::string> FlowCenter::direct(const DirectSend& send, std::vector<
 		a.teammate = t->id;
 		a.teammate_name = t->name;
 		// the bot's own engine and model, else the chat's engine: never a workflow stage's (no flow here)
-		const team::RunOn run = team::delegate_run({}, std::nullopt, { t->engine, t->model }, chat_engine, engine::Registry::get().default_id());
+		const team::RunPlan run = app_.team().plan_run(*t, {}, {}, chat_engine);
 		a.engine = run.engine;
 		a.model = run.model;
+		a.given_model = run.given_model;
+		a.run_note = run.note;
 		if (!engine_known(a.engine)) {
 			errors.push_back(t->name + ": " + flow::unknown_engine_message(a.engine, engine_ids()));
 			continue;
@@ -1169,6 +1214,9 @@ bool FlowCenter::open_card(const std::string& task_id) {
 std::vector<flow::Loaded> FlowCenter::flows() {
 	std::vector<std::pair<fs::path, std::string>> dirs = { { files::config_dir() / "flows", "user" } };
 	for (const WorkspaceRoot& r : app_.workspace().roots().list()) dirs.push_back({ r.path / ".odin" / "flows", "project" });
+	// the enabled plugins' flows (src/plugins)
+	for (const plugins::Live& l : plugins::live())
+		for (const fs::path& d : l.flow_dirs) dirs.push_back({ d, "plugin " + l.name });
 	auto out = flow::load_flows(dirs);
 	flow::Known known;
 	known.check_engines = true;
@@ -1529,7 +1577,7 @@ void FlowCenter::build_view(Rid parent) {
 				<Label Name="flow.d.title" Class="sheet-title" Wrap="true" Slot.Fill="1">Select a node</Label>
 			</HBox>
 			<HBox Spacing="6">
-				<Button Name="flow.d.answer" Style="Flat" Tooltip="It waits for your permission: its card in the chat">Answer…</Button>
+				<Button Name="flow.d.answer" Style="Flat" Tooltip="It waits for you: its question, or the card of its permission in the chat">Answer…</Button>
 				<Button Name="flow.d.open" Style="Flat" Tooltip="Its session (its whole transcript)">Open session</Button>
 				<Button Name="flow.d.stop" Style="Flat" Tooltip="Stop it">Stop</Button>
 				<Button Name="flow.d.stoprun" Style="Flat" Tooltip="Stop the whole flow">Stop the flow</Button>
@@ -1827,7 +1875,7 @@ void FlowCenter::show_node(const std::string& id) {
 bool FlowCenter::node_waits_for_prompt(const flow::Node& n) {
 	if (n.session.empty() || flow::finished(n.state)) return false;
 	session::AgentView* v = app_.sessions().session_view(n.session);
-	return v && v->session().pending_approvals() > 0;
+	return v && v->pending_approvals() > 0;
 }
 
 void FlowCenter::node_action(const std::string& action) {
@@ -1835,6 +1883,7 @@ void FlowCenter::node_action(const std::string& action) {
 	const flow::Node* n = g && view_ ? g->node(view_->selected()) : nullptr;
 	if (!n) return;
 	if (action == "answer") {
+		if (app_.sessions().answer_dialog(n->session)) return; // a question: its dialog
 		if (!jump_to_prompt(n->session)) app_.status("Nothing of {} waits for you any more.", n->teammate);
 		return;
 	}
@@ -1874,9 +1923,9 @@ void FlowCenter::open_choice(const flow::Choice& choice, std::function<void(int)
 		choice_modal_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Compare results", "grid", "flow.choice.content");
 		choice_modal_->set_size_policy("flow-choice", 0.92f, 0.86f);
 	}
+	choice_views_.clear(); // before their widgets: those say they are gone later, to a view that must have let go
 	Rwidget_clear_children(choice_modal_->content());
 	choice_convs_.clear();
-	choice_views_.clear();
 	choice_pick_ = std::move(pick);
 	choice_modal_->set_subtitle(choice.title);
 	std::string cols;
@@ -1887,18 +1936,24 @@ void FlowCenter::open_choice(const flow::Choice& choice, std::function<void(int)
 			<HBox Spacing="8"><Image Name="c.{0}.face" Width="28" Height="28"/><VBox Spacing="0" Slot.Fill="1">
 				<Label Class="sheet-title" FontSize="14">{1} · {2}</Label>
 				<Label Class="dim" FontSize="11">{3}{4}{5}</Label></VBox>
-				<Button Name="c.{0}.use" Style="Primary" Slot.VAlign="Center">Use this</Button></HBox>
+				<Button Name="c.{0}.use" Style="Primary" Slot.VAlign="Center">{6}</Button></HBox>
 			<Border Class="plate" Padding="2" Slot.Fill="1"><VBox Name="c.{0}.body" Slot.Fill="1"/></Border>
 		</VBox>)x",
 			i, b.label, app_.team().who(b.teammate).name, engine.empty() ? std::string("its engine") : "on " + engine, b.model.empty() ? "" : " \xC2\xB7 " + b.model,
-			b.failed ? " \xC2\xB7 failed" : (b.status_word.empty() ? std::string() : " \xC2\xB7 STATUS: " + b.status_word));
+			b.failed ? " \xC2\xB7 failed" : (b.status_word.empty() ? std::string() : " \xC2\xB7 STATUS: " + b.status_word),
+			choice.use.empty() ? std::string("Use this") : choice.use);
 	}
 	const std::string xml = std::format(R"x(<VBox Spacing="10" Slot.Padding="14,10,14,12">
 		<HBox Spacing="12" Slot.Fill="1">{}</HBox>
-		<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" Wrap="true" Slot.Fill="1">Pick the result the flow goes on with (its changes are applied to your folder with git apply; the others' worktrees are removed), or let the judge compare them.</Label>
-			<Button Name="c.judge" Style="Flat" Visibility="{}">Ask the judge</Button><Button Name="c.stop" Style="Flat">Stop the flow</Button></HBox>
+		<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" Wrap="true" Slot.Fill="1">{}</Label>
+			<Button Name="c.judge" Style="Flat" Visibility="{}">{}</Button><Button Name="c.stop" Style="Flat">{}</Button></HBox>
 	</VBox>)x",
-		cols, choice.judge ? "Visible" : "Collapsed");
+		cols,
+		choice.hint.empty() ? std::string("Pick the result the flow goes on with (its changes are applied to your folder with git apply; what the others changed is kept as "
+										  "a git ref, their worktrees are removed), or let the judge compare them.")
+							: choice.hint,
+		choice.judge || !choice.second.empty() ? "Visible" : "Collapsed", choice.second.empty() ? std::string("Ask the judge") : choice.second,
+		choice.stop.empty() ? std::string("Stop the flow") : choice.stop);
 	const Rid root = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (root == R_INVALID_ID) return;
 	Rwidget_add_child(choice_modal_->content(), root);
@@ -1968,6 +2023,18 @@ void FlowCenter::test(const std::string& what) {
 		worktree_action(what.substr(8), "diff", true);
 		return;
 	}
+	for (const char* action : { "compare", "undo", "restore", "rest" }) {
+		const std::string head = std::string("wt:") + action + ":";
+		if (!what.starts_with(head)) continue;
+		worktree_action(what.substr(head.size()), action, true);
+		return;
+	}
+	if (what.starts_with("wt:pick:")) { // the comparison's button: a result's index, -1 (discard all), -2 (close)
+		auto fn = std::exchange(choice_pick_, nullptr);
+		if (choice_modal_) choice_modal_->close();
+		if (fn) fn(std::atoi(what.c_str() + 8));
+		return;
+	}
 	if (what == "wt:ask:yes" || what == "wt:ask:no") { // the "Run in a Worktree?" dialog answered so from now on
 		wt_ask_answer_ = what == "wt:ask:yes" ? 1 : 0;
 		return;
@@ -1981,8 +2048,9 @@ void FlowCenter::test(const std::string& what) {
 	if (what == "wt:dump") {
 		load_worktrees();
 		for (const flow::wtruns::Run& r : wt_reg_.runs)
-			std::fprintf(stderr, "[test] worktree: %s id=%s state=%s top=%s files=%zu ref=%s session=%s teammate=%s\n", r.name.c_str(), r.id.c_str(),
-				std::string(flow::wtruns::state_name(r.state)).c_str(), r.top.c_str(), r.files.size(), r.ref.c_str(), r.session.c_str(), r.teammate.c_str());
+			std::fprintf(stderr, "[test] worktree: %s id=%s state=%s top=%s files=%zu ref=%s session=%s teammate=%s kind=%s engine=%s group=%s\n", r.name.c_str(), r.id.c_str(),
+				std::string(flow::wtruns::state_name(r.state)).c_str(), r.top.c_str(), r.files.size(), r.ref.c_str(), r.session.c_str(), r.teammate.c_str(),
+				r.kind.c_str(), r.engine.c_str(), r.group.c_str());
 		return;
 	}
 	if (what == "demo" || what == "demo-bubble") {
@@ -2148,12 +2216,15 @@ void FlowCenter::test(const std::string& what) {
 		return;
 	}
 	if (what.starts_with("delegate:")) {
-		// delegate:<teammate>|<task>, from the session in front (as its MCP call would)
+		// delegate:<teammate>[@<engine>]|<task>, from the session in front (as its MCP call would)
 		const std::string spec = what.substr(9);
 		const size_t bar = spec.find('|');
+		const std::string who = spec.substr(0, bar);
+		const size_t at = who.find('@');
 		session::AgentView* v = app_.sessions().focus_view();
-		Json params = Json::object({ { "teammate", Json(spec.substr(0, bar)) }, { "task", Json(bar == std::string::npos ? std::string("say hello") : spec.substr(bar + 1)) },
+		Json params = Json::object({ { "teammate", Json(who.substr(0, at)) }, { "task", Json(bar == std::string::npos ? std::string("say hello") : spec.substr(bar + 1)) },
 			{ "session", Json(v ? v->key() : std::string()) }, { "cwd", Json(v ? files::generic(v->session().cwd()) : std::string()) } });
+		if (at != std::string::npos) params.set("engine", who.substr(at + 1));
 		dispatch("delegate", params, [](Json r) { std::fprintf(stderr, "[test] delegate: %s\n", r.dump().c_str()); });
 		return;
 	}

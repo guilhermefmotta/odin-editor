@@ -1,6 +1,7 @@
 #include "editor/document.hpp"
 
 #include "core/files.hpp"
+#include "editor/language_files.hpp"
 #include "remote/target.hpp"
 
 #include <cstring>
@@ -18,7 +19,8 @@ void Document::set_path(const fs::path& path) {
 	path_ = path;
 	remote_ = remote::is_remote_path(path);
 	if (!remote_) has_remote_stamp_ = false;
-	set_language(path.empty() ? nullptr : Rlanguage_for_file(files::generic(path).c_str()));
+	// a plugin's language by file name ("Dockerfile") first, then the extensions (editor/language_files)
+	set_language(path.empty() ? nullptr : langfiles::language_for_path(path));
 }
 
 std::string Document::name() const {

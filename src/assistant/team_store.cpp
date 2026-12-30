@@ -75,6 +75,15 @@ public:
 	bool set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error) override {
 		return app_.team().set_engine_model(id, engine, model, error);
 	}
+	bool set_models(const std::string& id, const std::optional<std::string>& engine, const std::vector<std::pair<std::string, std::string>>& models,
+		std::string& error) override {
+		return app_.team().set_models(id, engine, models, error);
+	}
+	std::vector<std::string> picked_engines() const override { return app_.team().picked_engines(); }
+	bool set_picked_engines(const std::vector<std::string>& engines, std::string&) override {
+		app_.team().set_picked_engines(engines);
+		return true;
+	}
 	bool set_enabled(const std::string& id, bool enabled, std::string& error) override { return app_.team().set_enabled(id, enabled, error); }
 	bool save(const team::Teammate& t, std::string& error, bool write_definition) override { return app_.team().save(t, error, write_definition); }
 	fs::path personal_file(const std::string& id) const override { return Team::personal_file(id); }

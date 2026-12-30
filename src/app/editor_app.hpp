@@ -23,6 +23,8 @@ namespace fs = std::filesystem;
 class Module;
 class Layout;
 class StatusBar;
+class MenuBar;
+class ContribUi;
 class Keymap;
 class DocumentManager;
 class Workspace;
@@ -38,7 +40,9 @@ class Team;
 class EditorBridge;
 class CrashSheet;
 class CloneSheet;
+class BranchSheet;
 class ThemeGallery;
+class PluginBrowse;
 class LspManager;
 class Debugger;
 class RunCenter;
@@ -69,6 +73,7 @@ class WorkspaceManager;
 class WorkspaceBoard;
 class WorkspaceChanges;
 class ClaimsCenter;
+class PluginManager;
 namespace browser {
 class Browser;
 }
@@ -144,9 +149,15 @@ public:
 	EditorBridge& bridge() { return *bridge_; }
 	Toast& toast() { return *toast_; }
 	CloneSheet& clone_sheet() { return *clone_sheet_; }
+	BranchSheet& branch_sheet() { return *branch_sheet_; }
 	ThemeGallery& theme_gallery() { return *theme_gallery_; } // Browse VS Code Themes… (Settings › Appearance)
+	PluginBrowse& plugin_browse() { return *plugin_browse_; } // Plugins › Browse: the marketplace (src/plugins, P5)
 	RemoteUi& remote() { return *remote_; }
 	browser::Browser& browser() { return *browser_; }
+	// the installed plugins and what they add, the Plugins modal (src/plugins)
+	PluginManager& plugins() { return *plugins_; }
+	// what modules and plugins contribute to the status bar, the title bar and the sidebar, drawn (core/contrib_ui)
+	ContribUi& contrib_ui() { return *contrib_ui_; }
 
 	// a widget of the window by name (reports a missing one)
 	Rid widget(const char* name) const;
@@ -177,6 +188,9 @@ private:
 	void find_paths();
 	void load_theme_and_fonts();
 	void follow_system_appearance();
+	void test_accessibility();
+	void follow_system_accessibility(bool start); // Reduce Motion, Increase Contrast
+	bool high_contrast_ = false, solid_ = false; // as the themes were loaded
 	void register_commands();
 	static int on_close(Rid window, void* user_data);
 	static int on_drop(Rid target, const RDropEvent* event, void* user_data);
@@ -201,6 +215,7 @@ private:
 	std::vector<Module*> modules_;
 	std::unique_ptr<Layout> layout_;
 	std::unique_ptr<StatusBar> status_bar_;
+	std::unique_ptr<MenuBar> menu_bar_;
 	std::unique_ptr<Keymap> keymap_;
 	std::unique_ptr<DocumentManager> docs_;
 	std::unique_ptr<Workspace> workspace_;
@@ -248,8 +263,12 @@ private:
 	std::unique_ptr<EditorBridge> bridge_;
 	std::unique_ptr<CrashSheet> crash_sheet_;
 	std::unique_ptr<CloneSheet> clone_sheet_;
+	std::unique_ptr<BranchSheet> branch_sheet_;
 	std::unique_ptr<ThemeGallery> theme_gallery_;
+	std::unique_ptr<PluginBrowse> plugin_browse_;
 	std::unique_ptr<plan::PlanCenter> plans_; // Plan Review (src/plan)
+	std::unique_ptr<PluginManager> plugins_; // plugins (src/plugins)
+	std::unique_ptr<ContribUi> contrib_ui_;   // contributed status / title / sidebar items (core/contrib_ui)
 
 	// EDITOR_FRAMES runs: a wheel held for some frames, the CPU time of the frames (EDITOR_PROFILE)
 	float wheel_ = 0.0f;

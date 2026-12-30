@@ -59,6 +59,8 @@ file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/src/*.c)
 # the slim remote server's own main (odin-server, below)
 list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/(server_main|headless)\\.cpp$")
+# odin-plugin-host's own sources (cmake/plugin_host.cmake): a program of its own
+list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/plugin_host/")
 
 # The version the remote server folder is named after (~/.odin-server/<version>/) and the
 # handshake compares (docs/remote.md, "Versions")
@@ -220,6 +222,10 @@ if(UNIX AND NOT APPLE)
 endif()
 endif()
 
+# odin-plugin-host, the plugins' runtime: beside the editor, and beside odin-server on a remote
+# (docs/plans/plugins.md G3, B1), so the server-only builds have it too
+include(cmake/plugin_host.cmake)
+
 # The remote server alone (docs/remote.md): the editor's pure sources without the interface, so it
 # runs on a headless machine (no X11, no Vulkan). Packaged as dist/remote/<os>-<arch>/odin-server
 # by scripts/package_remote_server.sh; `odin-editor --remote-server` is the same server.
@@ -243,6 +249,7 @@ set(EDITOR_REMOTE_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/files.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/ipc.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/mcp/mcp_server.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/mcp/tool_registry.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/routing.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/net.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/remote/port_forward.cpp
@@ -280,6 +287,7 @@ set(EDITOR_DAEMON_SOURCES
 	${CMAKE_CURRENT_SOURCE_DIR}/src/routines/routine_model.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/toml_edit.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/config.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/src/core/config_plugins.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/engine/engine_catalog.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/engine/engine_quick.cpp
 	${CMAKE_CURRENT_SOURCE_DIR}/src/core/environment.cpp

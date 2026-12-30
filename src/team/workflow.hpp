@@ -103,14 +103,8 @@ struct RunOn {
 };
 // The stage override that applies when `agent` is delegated to: the stage named `stage` (any case)
 // when it sets an engine or a model; with no stage named, the one stage with an override that lists
-// `agent` (none when no stage or several do).
+// `agent` (none when no stage or several do). What the run gets of it: team/bot_run.hpp's plan_run.
 std::optional<RunOn> stage_override(const WorkflowProfile& p, std::string_view stage, std::string_view agent);
-// The delegation's engine and model: given ones win, then the stage's override, then the teammate's
-// own, then the caller's engine, else `default_engine` (the registry's default_id). The teammate's model
-// goes along only on its own engine (an opus of Claude Code's is no Codex model): the one it names, else
-// the default engine (else the caller's).
-RunOn delegate_run(const RunOn& given, const std::optional<RunOn>& stage, const RunOn& teammate, std::string_view caller_engine,
-	std::string_view default_engine = {});
 // Maestro's note of the stages that run elsewhere ("" when none does): delegate with stage=<name>.
 std::string stage_overrides_prompt(const WorkflowProfile& p);
 

@@ -14,7 +14,7 @@ bool Toast::build() {
 	if (overlay == R_INVALID_ID) return false;
 	static const char xml[] =
 		R"(<Border Class="overlay" Padding="10,8" MaxWidth="520" Visibility="Collapsed"
-			Slot.HAlign="Right" Slot.VAlign="Bottom" Slot.Padding="0,0,18,18">
+			Slot.HAlign="Right" Slot.VAlign="Top" Slot.Padding="0,54,14,0">
 			<HBox Spacing="8">
 				<Label Name="toast.dot" Class="t-emerald" Slot.VAlign="Center">●</Label>
 				<Image Name="toast.avatar" Width="30" Height="30" Slot.VAlign="Center" Visibility="Collapsed"/>

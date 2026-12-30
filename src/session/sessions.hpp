@@ -25,6 +25,7 @@
 #include "session/folder_picker.hpp"
 #include "session/resume_picker.hpp"
 #include "core/raven.hpp"
+#include "team/bot_run.hpp"
 #include "workspace/search_scope.hpp"
 #include "workspace/workspace_list.hpp"
 #include "workspace/workspace_roots.hpp"
@@ -63,14 +64,18 @@ public:
 	// `text` written in the composer of the session at hand (the context's, else the one open in
 	// the workspace), shown and focused, not sent: false when no session is open
 	bool draft(const std::string& text);
+	// the selection of the file in front (else the file), for the session at hand: a question typed after
+	// it, explained or refactored, or only put in the message box
+	enum class CodeAsk { Ask, Explain, Refactor, Context };
+	void ask_code(CodeAsk what);
 	bool can_draft() { return draft_target() != nullptr; }
 	// a new agent session running in a folder; it becomes the editor's context
 	// agent: the teammate it runs as ("maestro" by default; "" plain Claude, Maestro's face kept)
 	// `engine`: the engine it runs on ("" the default one, [ai] engine)
 	// (a teammate with an `engine:` of its own runs on it when none is chosen); its key ("" none)
 	std::string new_session(const fs::path& cwd, const std::string& agent = "maestro", const std::string& engine = {});
-	// "Continue in <engine>…" (the engine pill's menu): this session alone goes on there, in place (its
-	// record keeps the engine); the default engine ([ai] engine) stays the one new sessions start on
+	// the engine pill's menu: that engine added to the session (session/lanes) when it does not run on it, and
+	// made its primary at once; the default engine ([ai] engine) stays the one new sessions start on
 	void continue_in(const std::string& key, const std::string& engine);
 	// the session in front (its key, "" none)
 	std::string front_session() const;
@@ -89,13 +94,14 @@ public:
 	// folders (the editor's records, then every engine's history), the workspace's roots
 	std::vector<fs::path> new_session_candidates();
 	// the default engine changed (engine_switch::set_default): the one new sessions start on; the open ones keep theirs
-	// (AgentView::follow_engine: same tab, the whole conversation carried); the status bar, the list
+	// (AgentView::continue_on changes one); the status bar, the list
 	void engine_changed();
-	// Settings › AI's global bypass switch changed: updates open non-background sessions
+	// Settings › AI's global bypass switch changed: updates every open session, the background ones too
 	void apply_bypass();
 	// "New Workspace" and the start screen (the editor opened without arguments): one sheet, a new
 	// session on the default engine in a folder above the past sessions of every engine
 	void show_start_screen();
+	void test_new_workspace(const std::string& what); // EDITOR_RUN "newws:…"
 	// ---- WORKSPACES (workspace/workspaces_panel): a window's workspaces each have their sessions ----
 	// the session belongs to the workspace shown now (its own, else its folder's, else the active one);
 	// `listing`: for the lists, where a session no folder of any workspace holds only shows when open
@@ -116,6 +122,8 @@ public:
 	void bench_activity(int n) const;
 	// a workspace closed: its sessions stop
 	void close_sessions_of(const std::string& workspace);
+	// Stop Workspace: its sessions, bots, flow runs and queued launches; how many sessions stopped
+	size_t stop_sessions_of(const std::string& workspace);
 	// ... and its records are archived (wslist::archived: "closed:<id>"): listed in no workspace (not
 	// in a sibling's "From This Folder" either), still resumable from the resume picker; how many
 	size_t archive_sessions_of(const std::string& workspace);
@@ -174,11 +182,20 @@ public:
 	// the session a tool call comes from: its editor key (ODIN_SESSION), else the session
 	// whose folder holds `cwd`, else the context's session; "" when there is none
 	std::string resolve_session(const std::string& key, const fs::path& cwd) const;
+	// the MCP tools session_lanes, session_fanout (session/lanes_mcp.cpp); false: another tool
+	bool dispatch(const std::string& method, const Json& params, const std::function<void(Json)>& reply);
+	// (`key`: a session's, or one engine's of it, "<key>#<engine>": who wrote a file, session/lanes)
 	std::string session_title(const std::string& key) const;
+	// " on Codex": which engine of a session on several wrote a file ("" a session on one engine)
+	std::string writer_engine(const std::string& writer);
 	fs::path session_folder(const std::string& key) const;
 	// a repository / worktree folder (it must be a place: its own .git) joins the session
 	bool add_session_place(const std::string& key, const fs::path& dir, std::string& message);
 	void set_session_status(const std::string& key, AgentStatus status);
+	void clear_waiting(const std::string& key); // its "waiting" status is over: answered, or a new turn began
+	// what a session waits for, in a dialog over whatever is shown (no jump to its chat); false: no
+	// question of it waits (a permission has its card and Allow / Deny)
+	bool answer_dialog(const std::string& key);
 	const AgentStatus* session_status(const std::string& key) const;
 	// files Claude asks the user to review: top of the session's AI CHANGES, flagged, with the note (kept per session)
 	void mark_for_review(const std::string& key, std::vector<ReviewMark> marks, const std::string& summary);
@@ -201,6 +218,7 @@ public:
 	struct SessionRow {
 		std::string key, title, folder;
 		std::string host; // a session on a remote: its target ("SSH: acme-dev"), shown as a badge
+		std::vector<std::string> engines; // short names, when it runs on several: a badge each
 		session::Status status = session::Status::Stopped;
 		bool open = false;
 		std::string activity; // "working · 2 agents", "needs you", "2 agents running" (session/activity)
@@ -243,6 +261,7 @@ public:
 	void diff_project(const WorkingProject& project);
 	void keep_project(const WorkingProject& project);
 	void remove_worktree(const WorkingProject& project);
+	void delete_worktree(const fs::path& root); // after the question (remove_worktree)
 
 private:
 	bool zen_ = false;
@@ -333,7 +352,7 @@ public:
 	struct Background {
 		std::string title;        // "⚙ Pipeline doctor · pipeline_failed"
 		std::string agent;        // the teammate ("maestro")
-		std::string mode = "default"; // its permission mode (never bypass)
+		std::string mode = "default"; // its permission mode ([ai] bypass_permissions wins, except for "plan" and drafts)
 		bool draft = false;       // it proposes, never edits (session/approvals)
 		std::string engine;       // its engine ("" the teammate's own, else the default one): a delegation's (flow/)
 		std::string model;        // its model ("" the engine's default)
@@ -352,6 +371,8 @@ public:
 	// the workspace something about `folder` happening now belongs to: the shown one when it holds it, else the one holding it
 	std::string workspace_for(const fs::path& folder) const;
 	bool is_background(const std::string& key) const { return quiet_.count(key) > 0; }
+	// a routine's session in draft mode: it proposes, never edits (session/approvals)
+	bool is_draft(const std::string& key) const;
 	// who started a background session: "flow", "routine", "background" ("" the user's own)
 	std::string origin_of(const std::string& key) const {
 		const auto it = origins_.find(key);
@@ -382,6 +403,9 @@ public:
 	void test_multitask(const std::string& what);
 	// a session's view ("" or not open: nullptr) — the Builds modal stops one of its commands
 	session::AgentView* session_view(const std::string& key) { return view_of(key); }
+	// one engine's session of a session: "<key>#<engine>" (session/lanes: lane_key), a plain key: the primary's;
+	// `writer`: by AgentSession::writer_key (the file claims). nullptr: not open, not one of its engines
+	session::AgentSession* engine_session(const std::string& key, bool writer = false);
 	// told when a session's activity changed (its step, its agents)
 	void on_activity(std::function<void()> fn) { activity_listeners_.push_back(std::move(fn)); }
 	void activity_changed() {
@@ -393,6 +417,7 @@ public:
 	// every session tab that is open (shown or in the background)
 	std::vector<session::AgentView*> open_views();
 	// a session's record by the editor's key, else by Claude Code's session id (nullptr: none)
+	const std::vector<session::SessionRecord>& records() const { return records_; }
 	const session::SessionRecord* find_record(const std::string& key_or_claude_id) const;
 	// a file a session changed, reviewed (or not) from outside its tab: the record's review state
 	// (what GIT CHANGES' boxes show), and its review request cleared
@@ -544,8 +569,10 @@ private:
 	Timer save_timer_;
 
 	Rid send_menu_ = R_INVALID_ID;
-	// the engine a session runs on: the one chosen, else its teammate's, else "" (the default)
-	std::string engine_for(const std::string& agent, const std::string& chosen) const;
+	// the engine and model a session runs on: the ones chosen, else its bot's, else the default engine
+	// (team/bot_run.hpp); a bot whose engine is not there runs on the default one, `note` says so
+	// (`base`: the engine where neither the user nor the bot names one; "" the default)
+	team::RunPlan engine_for(const std::string& agent, const std::string& chosen, const std::string& model = {}, const std::string& base = {}) const;
 	std::map<std::string, std::string> pending_drafts_; // key -> a handoff for a view not open yet
 	std::vector<fs::path> send_pending_;
 	std::vector<std::string> send_keys_;

@@ -1,4 +1,5 @@
 #include "engine/claude_engine.hpp"
+#include "plugins/plugin_contrib.hpp"
 
 #include "session/agent_protocol.hpp"
 #include "session/attachments.hpp"
@@ -133,6 +134,13 @@ bool ClaudeEngineSession::start(const StartParams& params) {
 			argv.push_back("--mcp-config");
 			argv.push_back(panels::mcp_json(files::executable_path(), "odin", {}));
 			disallowed.push_back(panels::kPluginToolsPrefix);
+		}
+	}
+	// the enabled plugins' MCP servers (src/plugins/plugin_contrib): offered to a session on this computer
+	if (!is_remote_cwd(params.cwd)) {
+		if (const std::string servers = plugins::claude_mcp_config(); !servers.empty()) {
+			argv.push_back("--mcp-config");
+			argv.push_back(servers);
 		}
 	}
 	if (!disallowed.empty()) {
@@ -625,6 +633,17 @@ void Registry::add(std::unique_ptr<Engine> engine) {
 		}
 	}
 	engines_.push_back(std::move(engine));
+}
+
+bool Registry::remove(const std::string& id) {
+	if (id == "claude") return false;
+	for (auto it = engines_.begin(); it != engines_.end(); ++it) {
+		if ((*it)->id() != id) continue;
+		removed_.push_back(std::move(*it));
+		engines_.erase(it);
+		return true;
+	}
+	return false;
 }
 
 Engine& Registry::engine(const std::string& id) {

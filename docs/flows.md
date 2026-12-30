@@ -35,8 +35,10 @@ engine in `session/new`) has:
 | `delegation_cancel` | `id` | stops it |
 | `run_flow` | `flow?`, `input?`, `wait?` (false) | runs a flow (below); without a name, lists them |
 
-**Which engine and model.** The `engine:` / `model:` given in the call, else the bot's own
-(its frontmatter, or the bot form), else the caller session's engine. A model is matched
+**Which engine and model.** The `engine:` / `model:` given in the call, else the workflow stage's, else
+the engine the bot prefers with its model there (`models:`, docs/engines.md), else the caller session's
+engine. An engine that is not installed or not signed in gives way to the caller's, and the report's
+status line says so; a model never follows a run to an engine it is not of. A model is matched
 against the engine's own list (read from its sessions, cached in `<config>/models.json`): any case,
 by value, label or a word of it (`astra` → the adapter's `astra`; `fable` → `claude-fable-5-2`). A
 model the engine does not offer (with your account) fails with the list it has. An engine id
@@ -71,7 +73,7 @@ on their node). Delegations nest (a delegated bot may delegate) up to 3 levels. 
 node's Stop in the Flow tab, the session's Stop, or `delegation_cancel`.
 
 **Maestro** gets a "Delegating across engines" section in its prompt (team/claude_config's
-`delegation_section`), with every bot's `[engine: …, model: …]` in its roster: same engine →
+`delegation_section`), with every bot's `[prefers engine: …, models: …]` in its roster: same engine →
 the native Agent tool; another engine or model → `delegate`; several engines on one task →
 `delegate` with `wait=false` to each, or `run_flow`. With the user's own CLAUDE.md orchestration
 (adaptive Maestro) the tools are listed and their workflow decides.
@@ -180,9 +182,13 @@ the diff, files; engine / model and STATUS on top) with *Use this*, *Ask the jud
 diff to the judge bot (read-only mode): for code it must end with `CHOICE: <letter>`; for plans
 its synthesis is the result. The chosen branch's patch is applied to the flow's folder with
 `git apply` (checked first: all or nothing; it refuses rather than overwrite your edits), its
-report goes on as `{{steps.<id>.report}}`, and the worktrees are removed. When a patch does not
-apply, nothing is changed, the run fails with the reason and **the worktrees are kept** (their paths
-on the flow's node). Only folders under `<config>/worktrees/` are ever removed.
+report goes on as `{{steps.<id>.report}}`, and the worktrees are retired: what a branch you did not choose
+(or one that failed) changed is kept as `refs/odin/worktrees/<name>` first, then its worktree is removed,
+never with `--force`; one that holds an ignored file found nowhere else stays, and the chat says so. When a patch
+does not apply, nothing is changed, the run fails with the reason and **the worktrees are kept** (their paths
+on the flow's node, a card each in the chat with Apply, Show diff and Discard). The branches are written down in
+`<config>/worktrees/runs.json` as they start: after a restart in the middle, their changes wait in **Bots:
+Worktrees…**. Only folders under `<config>/worktrees/` are ever removed.
 
 ## 5. Bot messages & queues
 
@@ -199,6 +205,8 @@ definitions), `agentmsg_center` (the editor's host and UI). Tests: `tests/unit_a
 | `reply` | `message_id`, `text` | the answer to a message you got (only its addressee answers) |
 | `inbox_agent` | — | your messages: the ones waiting for your reply first, then the newest others, with ids |
 | `queue_task` | `to`, `task`, `priority?` (`low` / `normal` / `high` / `urgent`), `after?` (a task id) | a task in the bot's queue; its id (`q4`) |
+| `session_lanes` | — | the engines this session runs on, which one asks, what each does, and what they answered to the last message several of them got (`src/session/lanes_mcp.cpp`) |
+| `session_fanout` | `text`, `lanes?` (all the others) | asks the session's other engines at once; see [One session, several engines](engines.md#one-session-several-engines) |
 | `queue_status` | `teammate?` | what runs and waits in the queues (ids, priority, who queued it, the owner, results) |
 
 **Routing.** A message goes to the target bot's **running session** when it has one: as a turn
@@ -321,10 +329,10 @@ a reminder").
    own are its profile's `instructions_files`) is included (bounded), and the engine is told that its
    own file next to it applies too. Nothing is carried when its own file has it already (`@`-imported,
    the same text or a link).
-   **The bot's skills on its engine** too: skills are per engine (Claude Code's `~/.claude/skills`,
-   Antigravity's `~/.gemini/config/skills`, Codex's `$CODEX_HOME/skills`), so the step is told
-   "Skills available to you on <engine>" (the ones its `skills:` frontmatter declares first) and,
-   for a declared skill its engine lacks, to do that part another way or say so in its report. On
+   **The bot's skills** too, on whichever engine (docs/engines.md): the ones the engine cannot find itself
+   are carried in the prompt (`team/skill_carry`), so
+   the step is told "Skills available to you on <engine>" (the ones its `skills:` frontmatter declares
+   first) and which declared ones are nowhere on this machine. On
    an engine that lists its skills itself (Claude Code, Codex, Antigravity: its profile's
    `lists_skills`) only the declared ones are named. A bot whose
    definition is carried to its engine gets the same lines inside the carried definition instead.
@@ -339,9 +347,8 @@ The exact package a node got is its **Context sent** in the Flow tab, so you can
 
 A delegation's prompt (`delegate`) is the same idea in short: the task, the context the caller
 gave, the files to start from, the folder, the project's rules for a non-Claude engine, the bot's
-skills on its engine, the report contract with your STATUS words. Maestro's roster lists the skills
-by engine (Claude Code's, then each engine an enabled bot runs on) and each bot's declared skills on
-its line, a missing one marked "(not on <engine>)".
+skills, the report contract with your STATUS words. Maestro's roster lists the skills once (every bot
+can use all of them on any engine) and each bot's declared skills on its line.
 
 ## Settings
 

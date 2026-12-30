@@ -24,12 +24,17 @@
 #include "engine/engine_quick.hpp"
 #ifndef EDITOR_HEADLESS
 #include "engine/engine_setup.hpp"
+#include "team/session_skills.hpp"
+#include "team/skill_carry.hpp"
 #endif
 #include "inbox/inbox_model.hpp"
 #include "routines/routine_model.hpp"
 #ifndef EDITOR_HEADLESS
 #include "session/attachments.hpp"
+#include "engine/run_facts.hpp"
+#include "team/bot_run.hpp"
 #include "team/mascot_png.hpp"
+#include "team/bot_move.hpp"
 #include "team/persona.hpp"
 #endif
 #include "team/teammate.hpp"
@@ -334,6 +339,29 @@ std::vector<team::Teammate> load_team() {
 	}
 	return list;
 }
+
+#ifndef EDITOR_HEADLESS
+// the engines the user picked and the models each one listed, as the editor keeps them
+std::vector<std::string> picked_engines() {
+	std::vector<std::string> out;
+	std::string text;
+	if (!files::read(files::config_dir() / "teammates" / "looks.json", text)) return out;
+	if (const auto j = Json::parse(text))
+		for (const Json& e : (*j)["engines"].items())
+			if (!e.as_string().empty()) out.push_back(e.as_string());
+	return out;
+}
+std::vector<std::string> cached_models(const std::string& engine) {
+	std::vector<std::string> out;
+	std::string text;
+	if (!files::read(files::config_dir() / "models.json", text)) return out;
+	if (const auto j = Json::parse(text))
+		for (const Json& m : (*j)[engine].items())
+			for (const char* key : { "value", "label" })
+				if (!m[key].as_string().empty()) out.push_back(m[key].as_string());
+	return out;
+}
+#endif
 
 fs::path mascot_png(const team::Teammate& t) {
 #ifdef EDITOR_HEADLESS
@@ -1002,7 +1030,7 @@ void Service::start(Pending p) {
 		bot = t;
 		break;
 	}
-	std::string prompt = routines::expand(r->prompt, p.vars);
+	std::string prompt = routines::expand_prompt(r->prompt, p.vars);
 	if (run->draft)
 		prompt += "\n\n(Routine in draft mode: do not edit files, do not commit, push or post anything. Your last message is the draft the user "
 				  "approves in the editor's inbox: write only what should be posted / applied, ready to use.)";
@@ -1015,13 +1043,20 @@ void Service::start(Pending p) {
 	engine::register_engines(profiles);
 	engine::Registry& registry = engine::Registry::get();
 	registry.set_default(config.ai_engine.empty() ? std::string("claude") : config.ai_engine);
-	const auto installed = [&registry](const std::string& e) {
-		engine::Engine& found = registry.engine(e);
-		return found.id() == e && found.available();
-	};
 	const bool resumed = !p.resume_id.empty();
-	const RoutineEngine how = routine_session_engine(resumed ? engine::record_engine(p.engine) : engine::choice_engine(bot_engine),
-		registry.default_id(), !resumed, installed, name_of);
+	const team::RunFacts facts = engine::run_facts(picked_engines(), cached_models);
+	const auto installed = [&facts, resumed](const std::string& e) {
+		const team::EngineFact* f = facts.find(e);
+		return f && f->installed && (resumed || f->signed_in);
+	};
+	const auto why = [&facts](const std::string& e) {
+		const team::EngineFact* f = facts.find(e);
+		return std::string(f && f->installed && !f->signed_in ? "is not signed in" : "");
+	};
+	// the bot's engine is a preference: one that is not there, or that the user did not pick, gives way to the default one
+	const std::string wants = bot && facts.is_picked(bot_engine) ? bot_engine : std::string();
+	const RoutineEngine how = routine_session_engine(resumed ? engine::record_engine(p.engine) : engine::choice_engine(wants),
+		registry.default_id(), !resumed, installed, name_of, why);
 	run->engine = how.engine_id;
 	run->engine_name = name_of(how.engine_id);
 	if (!how.note.empty()) run->note = run->note.empty() ? how.note : run->note + "; " + how.note;
@@ -1040,12 +1075,15 @@ void Service::start(Pending p) {
 	params.cwd = fs::path(p.dir);
 	params.resume_id = p.resume_id;
 	params.agent = run->agent;
+	if (bot) params.model = team::model_on(*bot, how.engine_id, facts);
 	brand::push_env(params.extra_env, ipc::kEndpointName, endpoint_);
 	brand::push_env(params.extra_env, ipc::kSessionName, run->id);
 	std::string first = resumed ? p.resume_text : prompt;
 	if (how.engine_id == "claude") {
-		params.permission_mode = "default"; // never bypass: its prompts are answered here
+		params.permission_mode = "default"; // its prompts are answered here (permission(): the rules, bypass permissions, the inbox)
 		if (!agents.empty()) params.agents_file = files::generic(agents_file());
+		// its name is a relay there (it prefers another engine): its real definition beside it
+		if (const std::string real = team::definition_name(run->agent); agents.count(real)) params.native_agent = real;
 	} else if (bot) {
 		// its bot there: one of the engine's own agents, else its definition before the first prompt (team/persona)
 		std::vector<team::NativeAgent> natives;
@@ -1056,6 +1094,19 @@ void Service::start(Pending p) {
 		const team::PersonaPlan plan = team::plan_persona(*bot, how.engine_id, natives, bot->instructions);
 		if (plan.kind == team::PersonaPlan::Kind::Native) params.native_agent = plan.native;
 		else if (plan.kind == team::PersonaPlan::Kind::Carried && !resumed) first = plan.carried + "\n" + first;
+	}
+	// every skill, whatever its engine (team/session_skills)
+	if (!files::is_remote(fs::path(p.dir))) {
+		const auto setup = engine::setup_of(how.engine_id);
+		const engine::SetupContext ctx = engine::session_context(engine::default_context({}, files::config_dir() / "skills"), fs::path(p.dir), {});
+		const engine::SessionSkills skills = engine::prepare_session_skills(*setup, engine::skill_readers(), ctx, files::config_dir(), true);
+		for (const fs::path& d : skills.dirs) params.add_dirs.push_back(files::generic(d));
+		if (!resumed) {
+			std::vector<std::string> known;
+			for (const engine::SkillSource& s : skills.all) known.push_back(s.name);
+			const std::vector<std::string> used = bot && !bot->orchestrator ? team::skills_used(*bot, known).names : std::vector<std::string>{};
+			if (const std::string told = team::carried_skills(used, skills.to_tell, true); !told.empty()) first = "<odin-context>\n" + told + "</odin-context>\n\n" + first;
+		}
 	}
 	run->session = registry.engine(how.engine_id).new_session();
 	run->session->on_events = [this, id](std::vector<engine::Event> events) { on_events(id, std::move(events)); };
@@ -1292,6 +1343,10 @@ void Service::permission(Run& run, const Json& line) {
 	ask.cwd = fs::path(run.p.dir);
 	ask.teammate = run.agent;
 	ask.draft = run.draft;
+	Config config;
+	config.load_file(Config::user_file());
+	config.inherit_bypass();
+	ask.bypass = config.ai_bypass_permissions;
 	std::string why;
 	const Verdict v = decide(session::load_rules(files::config_dir() / "approval-rules.json"), ask, why);
 	const std::string input_json = request["input"].dump();
@@ -1404,7 +1459,7 @@ bool Service::resume_after_limit(const Run& run) {
 	next.engine = engine::stored_engine(run.engine); // its session goes on on the engine it ran on
 	next.limit_attempt = run.p.limit_attempt + 1;
 	const Routine* r = find(run.p.key);
-	next.resume_text = session::resume_message(config.ai_resume_message, {}, r ? routines::expand(r->prompt, run.p.vars) : run.routine_name);
+	next.resume_text = session::resume_message(config.ai_resume_message, {}, r ? routines::expand_prompt(r->prompt, run.p.vars) : run.routine_name);
 	const std::string key = run.p.key;
 	set_result(key, std::format("paused until {} ({})", session::clock_label(at, now), session::describe_kind(limit.kind)), run.id);
 	log(std::format("{}: {} hit; resumes at {}", run.routine_name, session::describe_kind(limit.kind), session::clock_label(at, now)));

@@ -116,21 +116,35 @@ SkillUse skills_used(const Teammate& t, const std::vector<std::string>& known) {
 
 // ---------------------------------------------------------------- 2. redirects
 
-std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std::vector<std::pair<std::string, std::string>>& engine_names) {
+std::string definition_name(std::string_view bot_id) {
+	std::string out = "odin-";
+	for (char c : bot_id) out += c == ':' ? '-' : c; // --agents names cannot hold ':'
+	return out;
+}
+
+std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std::vector<std::pair<std::string, std::string>>& engine_names,
+	const std::function<std::pair<std::string, std::string>(const Teammate&)>& runs_on) {
 	std::vector<Redirect> out;
 	for (const Teammate& t : team) {
 		if (!t.enabled || t.orchestrator || t.engine.empty() || t.engine == "claude") continue;
+		std::string model = t.model;
+		if (runs_on) {
+			const auto [engine, on] = runs_on(t);
+			if (engine != t.engine) continue; // its engine is not there now: Claude Code runs it itself
+			model = on;
+		}
 		Redirect r;
 		r.id = t.id;
 		r.name = t.name.empty() ? t.id : t.name;
 		r.engine = t.engine;
 		r.engine_name = short_engine(engine_names, t.engine);
-		r.model = t.model;
+		r.model = model;
 		add_unique(r.names, t.id);
 		if (t.scope == Scope::Plugin) {
 			// "kit:lint": Claude Code takes the bare name too when no other agent has it
 			if (const size_t colon = t.id.rfind(':'); colon != std::string::npos) add_unique(r.names, t.id.substr(colon + 1));
 		} else {
+			add_unique(r.names, definition_name(t.id)); // its real definition beside the relay: not for Claude Code's own calls
 			add_unique(r.names, "odin:" + t.id); // the editor's plugin publishes its bots under its name
 		}
 		out.push_back(std::move(r));
@@ -239,6 +253,22 @@ std::string with_relays(std::string_view agents_json, const std::vector<Redirect
 		if (r.id.find(':') != std::string::npos) continue; // a plugin's agent: --agents names cannot hold ':' (the hook covers it)
 		out.set(r.id, Json::object({ { "description", relay_description(r) }, { "prompt", relay_prompt(r) }, { "model", "haiku" },
 							  { "tools", relay_tools() } }));
+	}
+	return out.dump();
+}
+
+std::string with_definitions(std::string_view agents_json, const std::vector<BotDefinition>& bots) {
+	auto v = Json::parse(agents_json);
+	Json out = v && v->is_object() ? std::move(*v) : Json::object();
+	for (const BotDefinition& b : bots) {
+		Json agent = Json::object({ { "description", std::format("{} itself on Claude Code, started by Odin only: call `{}` instead.", b.name, b.id) }, { "prompt", b.prompt } });
+		if (!b.tools.empty()) {
+			Json tools = Json::array();
+			for (const std::string& t : b.tools) tools.push(t);
+			agent.set("tools", std::move(tools));
+		}
+		if (!b.model.empty()) agent.set("model", b.model);
+		out.set(definition_name(b.id), std::move(agent));
 	}
 	return out.dump();
 }

@@ -20,6 +20,7 @@
 		</Border>
 		<Spacer Slot.Fill="1"/>
 		<Label Name="git.output" Class="dim" Slot.VAlign="Center"/>
+		<Button Name="git.fix" Class="pill ai" OnClicked="git.fix_failure" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Draft what git said to the bot (not sent)">Fix with Bot</Button>
 		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
 			<HBox Spacing="2">
 				<Button Style="Flat" Class="seg" OnClicked="git.fetch" Tooltip="Fetch every remote"><HBox Spacing="5"><Image Source="../icons/refresh.svg" TintText="true" Width="13" Height="13" Slot.VAlign="Center"/><Label Slot.VAlign="Center">Fetch</Label></HBox></Button>
@@ -99,6 +100,7 @@
 									<Label Name="git.staged" Class="muted" Slot.VAlign="Center" Slot.Fill="1">0 staged</Label>
 								</HBox>
 								<HBox Spacing="8">
+									<Button Name="git.commit.ai" Class="pill ai" OnClicked="git.write_message" Tooltip="The default engine writes the message from what is staged: read it before you commit">Write with AI</Button>
 									<Spacer Slot.Fill="1"/>
 									<Button Name="git.commit.push" Class="pill" OnClicked="git.commit_push" Tooltip="Commit, then push">Commit &amp; Push</Button>
 									<Button Name="git.commit.button" Style="Primary" OnClicked="git.commit">Commit</Button>

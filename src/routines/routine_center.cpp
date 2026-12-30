@@ -1,4 +1,5 @@
 #include "routines/routine_center.hpp"
+#include "plugins/plugin_contrib.hpp"
 
 #include "app/editor_app.hpp"
 #include "ci/ci_center.hpp"
@@ -8,6 +9,7 @@
 #include "core/files.hpp"
 #include "core/ipc.hpp"
 #include "core/process.hpp"
+#include "core/signals_sources.hpp"
 #include "core/toml_edit.hpp"
 #include "core/json.hpp"
 #include "core/modal_panel.hpp"
@@ -280,6 +282,7 @@ void RoutineCenter::write_background(bool on) {
 	std::string text;
 	files::read(path, text);
 	files::write(path, toml_edit::set(std::move(text), "routines", "background", toml_edit::boolean(on)));
+	signals_sources::config_written("routines", "background", toml_edit::boolean(on));
 }
 
 void RoutineCenter::ensure_service() {
@@ -342,6 +345,13 @@ void RoutineCenter::load() {
 		std::string t;
 		if (!files::read(f, t)) continue;
 		for (Routine& r : routines::parse(t, files::generic(f), true)) routines_.push_back(std::move(r));
+	}
+	// the enabled plugins' routines (src/plugins): kept in the plugin's own routines.toml
+	for (const plugins::Live& l : plugins::live()) {
+		if (l.routines.empty()) continue;
+		std::string t;
+		if (!files::read(l.routines, t)) continue;
+		for (Routine& r : routines::parse(t, files::generic(l.routines), false)) routines_.push_back(std::move(r));
 	}
 	// the background service reads the same projects' routines
 	{
@@ -578,7 +588,7 @@ void RoutineCenter::start(Pending p) {
 	how.mode = "default";
 	how.origin = "routine";
 	how.workspace = p.workspace;
-	std::string prompt = routines::expand(r->prompt, p.vars);
+	std::string prompt = routines::expand_prompt(r->prompt, p.vars);
 	if (how.draft)
 		prompt += "\n\n(Routine in draft mode: do not edit files, do not commit, push or post anything. Your last message is the draft the user "
 				  "approves in the editor's inbox: write only what should be posted / applied, ready to use.)";

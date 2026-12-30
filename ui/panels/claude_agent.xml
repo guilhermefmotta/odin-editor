@@ -13,9 +13,9 @@
 			<Label Name="agent.title" TextSize="14">New session</Label>
 			<Label Name="agent.cwd" Class="dim"/>
 		</VBox>
-		<!-- the session's changes as badges: a click opens them in a drawer over the chat (Mod+Alt+K) -->
-		<Button Name="agent.badge.ai" Class="pill" Visibility="Collapsed" Tooltip="What the agent changed in this session (Mod+Alt+K)">✦ 0</Button>
-		<Button Name="agent.badge.git" Class="pill" Visibility="Collapsed" Tooltip="What git sees changed in the session's places (Mod+Alt+K)">± 0</Button>
+		<!-- the session's changes as badges: a click opens them in a drawer over the chat (Mod+Alt+I) -->
+		<Button Name="agent.badge.ai" Class="pill" Visibility="Collapsed" Tooltip="What the agent changed in this session (Mod+Alt+I)">✦ 0</Button>
+		<Button Name="agent.badge.git" Class="pill" Visibility="Collapsed" Tooltip="What git sees changed in the session's places (Mod+Alt+I)">± 0</Button>
 		<Label Name="agent.badge.dot" Class="t-amber" FontSize="10" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Files the agent asks you to review">●</Label>
 		<!-- a session on a remote host (docs/remote.md): where Claude runs -->
 		<Border Name="agent.host" Class="chip-cyan" Padding="8,2" Slot.VAlign="Center" Visibility="Collapsed">
@@ -25,30 +25,21 @@
 		<Button Name="agent.browser.chip" Class="pill" Visibility="Collapsed" Tooltip="This session's browser: its picks, console errors and browser tools go to this session">🌐 browser</Button>
 		<!-- the session delegated to teammates or ran a flow (src/flow): its graph in the Agents Board -->
 		<Button Name="agent.flow" Class="pill" Visibility="Collapsed" Tooltip="Open flow: this session's delegations, flow steps and bots as a graph">⇶ flow</Button>
-		<!-- the session's state; a click: what can be done to THIS session (Stop, Force Stop, Restart,
-		     Open in Terminal, Show Pending, Diagnose…). The ✕ beside it, while it runs: kill it (its process
-		     tree), the session stays resumable -->
-		<Button Name="agent.state.box" Class="pill" Slot.VAlign="Center" Tooltip="This session: Stop, Force Stop, Restart, Open in Terminal, Show Pending, Diagnose…">
-			<Label Name="agent.state" FontSize="11" Class="muted">idle</Label>
+		<!-- the session's state while something goes on (nothing when idle); a click: the session's menu. The ✕ beside
+		     it kills its process tree, the session stays resumable -->
+		<Button Name="agent.state.box" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="This session: Stop, Force Stop, Restart, Open in Terminal, Show Pending, Diagnose…">
+			<Label Name="agent.state" FontSize="12" Class="muted">idle</Label>
 		</Button>
 		<Button Name="agent.kill" Style="Flat" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Stop this bot (kills its session)"><Image Source="../icons/close.svg" TintText="true" Width="11" Height="11"/></Button>
-		<!-- how full the context window is (session/agent_view: update_context): a small bar and
-		     "64% · 128k/200k" (amber from 80%, red from 90%); its tooltip says the last turn's tokens; a click: the context menu (details, compact / continue fresh, Token Usage).
-		     From 80%: Compact (/compact when the engine has it) or Continue fresh (the same engine, a handoff) -->
-		<Border Name="agent.ctx" Class="chip" Padding="8,2" Slot.VAlign="Center" Visibility="Collapsed">
-			<HBox Spacing="6">
-				<ProgressBar Name="agent.ctx.bar" Value="0" Width="36" Height="4" Slot.VAlign="Center"/>
-				<Button Name="agent.ctx.label" Style="Flat" Class="muted" Slot.VAlign="Center">0%</Button>
-			</HBox>
-		</Border>
+		<!-- how full the context window is: "15%" (amber from 80%, red from 90%), the numbers in its tooltip; a click: the
+		     context menu (details, compact / continue fresh, Token Usage). From 80%: Compact or Continue fresh beside it -->
+		<Button Name="agent.ctx.label" Style="Flat" Class="muted" Slot.VAlign="Center" Visibility="Collapsed">0%</Button>
 		<Button Name="agent.ctx.compact" Class="pill" Visibility="Collapsed" Tooltip="Free up the context window">Compact</Button>
-		<!-- macOS pop-up buttons: the engine (Claude Code, Codex, Gemini CLI...: read-only for a session,
-		     its menu continues the session in another one), the model, the permission mode (amber when it bypasses the prompts) -->
-		<Button Name="agent.engine" Class="popup" Tooltip="The engine this session runs on (click: continue in another engine)">engine</Button>
-		<Button Name="agent.model" Class="popup" Tooltip="Model (click to choose)">model</Button>
-		<Button Name="agent.mode" Class="popup" Tooltip="Permission mode (click to choose)">mode</Button>
-		<Button Name="agent.clips" Style="Flat" Tooltip="Session clips: what you kept of this session (Mod+Shift+Y)">📌</Button>
-		<Button Name="agent.terminal" Style="Flat" Tooltip="Continue this session in a terminal, in its engine's own CLI (claude --resume, codex resume...)"><Image Source="../icons/terminal.svg" TintText="true" Width="15" Height="15"/></Button>
+		<!-- one pop-up button for how the session runs: its engines, each one's model and permission mode, Add Engine
+		     (src/session/agent_view_fanout.cpp) -->
+		<HBox Name="agent.lanes" Spacing="4" Slot.VAlign="Center"/>
+		<!-- what can be done to the session: stop, restart, its clips, a terminal, diagnose -->
+		<Button Name="agent.more" AccessibleName="Session menu" Style="Flat" Slot.VAlign="Center" Tooltip="This session: Stop, Restart, Clips, Open in Terminal, Diagnose…"><Label FontSize="15" Slot.VAlign="Center">⋯</Label></Button>
 	</HBox>
 	<Separator/>
 	<!-- the changes: docked as the right pane (pinned), else a drawer over the chat -->
@@ -144,7 +135,7 @@
 					<HBox Spacing="6">
 						<Button Name="agent.mention" Style="Flat" Tooltip="Mention a file (@path): the list of the workspace's files, the open ones first. Files dropped here are mentioned too; images are attached">@ file</Button>
 						<Button Name="agent.builds" Style="Flat" Tooltip="Builds and tests the agent ran in this session: their errors open the file at the line (Mod+Shift+B: every session)">Builds</Button>
-						<Label Name="agent.hint" Class="dim" TextAlign="Right" Slot.VAlign="Center" Slot.Fill="1">Enter to send · Shift+Enter new line · Esc stops</Label>
+						<Spacer Slot.Fill="1"/>
 						<Button Name="agent.stop" Style="Flat" Tooltip="Stop the turn (Esc)">Stop</Button>
 						<Button Name="agent.send" Style="Primary" Tooltip="Send (Enter)">Send</Button>
 						<!-- while a turn works: the other ways to send (Run in parallel / Steer / Queue / Interrupt & Send) -->

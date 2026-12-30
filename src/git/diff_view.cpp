@@ -15,7 +15,10 @@
 #include "git/line_pane.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <format>
+#include <optional>
+#include <set>
 
 namespace ed {
 
@@ -104,6 +107,15 @@ public:
 	fs::path base_dir;                    // the diff's paths are relative to it
 	std::vector<std::string> row_files;   // the file each row belongs to (from the headers)
 	std::function<void(const fs::path&)> mark_reviewed;
+	std::optional<Review> review;         // an agent's changes: Accept / Reject on every hunk
+	std::set<std::string> accepted;       // the hunks accepted (hunk_id): kept when the diff is read again
+	Rid reject_button = R_INVALID_ID, ask_button = R_INVALID_ID, accept_button = R_INVALID_ID, accept_all_button = R_INVALID_ID;
+	int split_hunk = -1;                  // the hunk of the row the cursor is on, side by side
+	std::string hunk_id(int hunk) const;
+	int hunk_here() const;
+	int next_open(int after) const;       // the next hunk not accepted yet, wrapping; -1 none
+	void go_to(int hunk);
+	void mark_hunks(std::vector<LinePane::Row>& rows) const;
 
 	void render(std::string_view text, bool keep_view);
 	void update_chrome();
@@ -185,9 +197,73 @@ std::vector<LinePane::Row> diff_rows(const diffmodel::Diff& diff, const std::str
 	return rows;
 }
 
+// a hunk by its file and its lines (its numbers move when another one is rejected)
+std::string DiffView::Tab::hunk_id(int hunk) const {
+	if (hunk < 0 || hunk >= static_cast<int>(diff.hunks.size())) return {};
+	const dm::Hunk& h = diff.hunks[static_cast<size_t>(hunk)];
+	std::string id = static_cast<size_t>(h.header) < row_files.size() ? row_files[static_cast<size_t>(h.header)] : path;
+	for (int i = h.header + 1; i <= h.last; ++i) id += '\n' + diff.lines[static_cast<size_t>(i)].text;
+	return id;
+}
+
+int DiffView::Tab::hunk_here() const {
+	if (split && split_hunk >= 0 && split_hunk < static_cast<int>(diff.hunks.size())) return split_hunk;
+	return dm::hunk_at(diff, pane->cursor());
+}
+
+int DiffView::Tab::next_open(int after) const {
+	const int n = static_cast<int>(diff.hunks.size());
+	for (int k = 1; k <= n; ++k) {
+		const int h = ((after + k) % n + n) % n;
+		if (!accepted.count(hunk_id(h))) return h;
+	}
+	return -1;
+}
+
+void DiffView::Tab::go_to(int hunk) {
+	if (hunk < 0 || hunk >= static_cast<int>(diff.hunks.size())) return;
+	split_hunk = hunk;
+	pane->set_cursor(diff.hunks[static_cast<size_t>(hunk)].header + 1);
+	pane->reveal(diff.hunks[static_cast<size_t>(hunk)].header, 0.15f);
+	for (LinePane* side : { left.get(), right.get() }) {
+		if (!side) continue;
+		for (size_t r = 0; r < side->rows().size(); ++r) {
+			if (side->rows()[r].tag != hunk) continue;
+			side->set_cursor(static_cast<int>(r));
+			side->reveal(static_cast<int>(r), 0.15f);
+			break;
+		}
+	}
+	split_hunk = hunk;
+	update_chrome();
+}
+
+// a review: the hunks' own ✓ and ✕; an accepted one fades
+void DiffView::Tab::mark_hunks(std::vector<LinePane::Row>& rows) const {
+	if (!review) return;
+	for (size_t h = 0; h < diff.hunks.size(); ++h) {
+		const dm::Hunk& hunk = diff.hunks[h];
+		const bool done = accepted.count(hunk_id(static_cast<int>(h))) > 0;
+		if (!done) {
+			rows[static_cast<size_t>(hunk.header)].actions = "\xE2\x9C\x93\xE2\x9C\x95";
+			continue;
+		}
+		rows[static_cast<size_t>(hunk.header)].text += "   \xE2\x9C\x93 Accepted";
+		for (int i = hunk.header + 1; i <= hunk.last; ++i) {
+			LinePane::Row& r = rows[static_cast<size_t>(i)];
+			r.tint = LinePane::Tint::None;
+			r.mark_from = r.mark_to = -1;
+		}
+	}
+}
+
 void DiffView::Tab::render(std::string_view text, bool keep_view) {
 	diff = dm::parse(text);
 	std::vector<LinePane::Row> rows = diff_rows(diff, path, *pane, &row_files);
+	split_hunk = -1;
+	mark_hunks(rows);
+	pane->set_action_column(review.has_value());
+	if (left) left->set_action_column(review.has_value());
 	if (rows.empty()) {
 		LinePane::Row row;
 		row.text = "No changes.";
@@ -222,10 +298,20 @@ void DiffView::Tab::render(std::string_view text, bool keep_view) {
 				i = b;
 				continue;
 			}
-			// (the git header lines stay in the unified view: the file is in the bar above)
+			// (the git header lines stay in the unified view: here a bar with the file's name, when the
+			// diff is not of one file named above)
+			if (k == dm::LineKind::Header && path.empty() && i < row_files.size() && diff.lines[i].text.starts_with("diff --git ")) {
+				LinePane::Row bar;
+				bar.tint = LinePane::Tint::File;
+				bar.text = row_files[i];
+				l_rows.push_back(bar);
+				bar.text.clear();
+				r_rows.push_back(bar);
+			}
 			if (k != dm::LineKind::Header) {
 				l_rows.push_back(side(i, true));
 				r_rows.push_back(side(i, false));
+				r_rows.back().actions.clear(); // the glyphs are on the left side only
 			}
 			++i;
 		}
@@ -249,7 +335,21 @@ void DiffView::Tab::show_mode() {
 
 void DiffView::Tab::update_chrome() {
 	set_text(title_label, path.empty() ? title : path);
-	set_text(mode_label, fixed_text ? "COMMIT" : untracked ? "UNTRACKED" : staged ? "STAGED" : "UNSTAGED");
+	{
+		// a screen reader: the pane by its diff, and the line the cursor is on
+		const std::string name = "Diff, " + (path.empty() ? title : path);
+		for (const LinePane* p : { pane.get(), left.get(), right.get() }) {
+			if (!p || p->widget() == R_INVALID_ID) continue;
+			std::string label = name + (p == left.get() ? ", before" : p == right.get() ? ", after" : "");
+			const int at = p->cursor();
+			if (at >= 0 && static_cast<size_t>(at) < p->rows().size()) {
+				const LinePane::Row& r = p->rows()[static_cast<size_t>(at)];
+				label += std::string(", ") + (r.sign == '+' ? "added: " : r.sign == '-' ? "removed: " : "") + r.text;
+			}
+			Rwidget_set_accessible_name(p->widget(), label.c_str());
+		}
+	}
+	set_text(mode_label, review ? "AGENT" : fixed_text ? "COMMIT" : untracked ? "UNTRACKED" : staged ? "STAGED" : "UNSTAGED");
 	set_text(added_label, std::format("+{}", diff.added));
 	set_text(removed_label, std::format("−{}", diff.removed));
 	const bool lines = pane->has_range();
@@ -259,7 +359,15 @@ void DiffView::Tab::update_chrome() {
 	Rbutton_set_text(stage_button, lines ? "Stage Lines" : "Stage Hunk");
 	Rbutton_set_text(unstage_button, lines ? "Unstage Lines" : "Unstage Hunk");
 	Rbutton_set_text(discard_button, lines ? "Discard Lines" : "Discard Hunk");
-	const int hunk = dm::hunk_at(diff, pane->cursor());
+	const int hunk = review ? hunk_here() : dm::hunk_at(diff, pane->cursor());
+	const bool open = review && hunk >= 0 && !accepted.count(hunk_id(hunk));
+	set_visible(reject_button, review.has_value() && !diff.hunks.empty());
+	set_visible(ask_button, review.has_value() && review->ask && !diff.hunks.empty());
+	set_visible(accept_button, review.has_value() && !diff.hunks.empty());
+	set_visible(accept_all_button, review.has_value() && diff.hunks.size() > 1);
+	for (const Rid b : { reject_button, accept_button })
+		if (b != R_INVALID_ID) Rwidget_set_enabled(b, open ? R_TRUE : R_FALSE);
+	if (accept_all_button != R_INVALID_ID) Rwidget_set_enabled(accept_all_button, review && next_open(-1) >= 0 ? R_TRUE : R_FALSE);
 	std::string text;
 	if (hunk >= 0) text = std::format("hunk {}/{}", hunk + 1, diff.hunks.size());
 	if (!fixed_text) text += staged ? "   U unstage" : untracked ? "   S stage" : "   S stage · X discard";
@@ -268,7 +376,7 @@ void DiffView::Tab::update_chrome() {
 
 int DiffView::Tab::next_hunk(int step) const {
 	if (diff.hunks.empty()) return -1;
-	const int current = dm::hunk_at(diff, pane->cursor());
+	const int current = review ? hunk_here() : dm::hunk_at(diff, pane->cursor());
 	const int n = static_cast<int>(diff.hunks.size());
 	int next = current < 0 ? 0 : current + step;
 	// a cursor above the first hunk header: "next" is the first one
@@ -318,6 +426,21 @@ void DiffView::init() {
 		if (number <= 0 && line.hunk >= 0) number = tab->diff.hunks[static_cast<size_t>(line.hunk)].new_start;
 		app_.docs().open_at(git_.absolute(tab->path), TextPos{ std::max(0, number - 1), 0 });
 	}, has);
+	auto reviewing = [this] {
+		const Tab* tab = active();
+		return tab && tab->review;
+	};
+	auto decision = [this](Decision d) {
+		return [this, d] {
+			if (Tab* tab = active(); tab && tab->review) decide(*tab, d);
+		};
+	};
+	c.add("diff.accept_hunk", "Diff: Accept This Change", "", decision(Decision::Accept), reviewing);
+	c.add("diff.reject_hunk", "Diff: Reject This Change (taken out of the file)", "", decision(Decision::Reject), reviewing);
+	c.add("diff.ask_hunk", "Diff: Ask the Agent to Change This\xE2\x80\xA6", "", decision(Decision::Ask), reviewing);
+	c.add("diff.accept_file", "Diff: Accept Every Change Shown", "", [this] {
+		if (Tab* tab = active(); tab && tab->review) accept_all(*tab);
+	}, reviewing);
 	c.add("git.diff_reload", "Git: Refresh Diff", "", [this] {
 		if (Tab* tab = active(); tab && !tab->fixed_text) open(tab->path, tab->staged, tab->untracked);
 	}, has);
@@ -364,6 +487,10 @@ DiffView::Tab* DiffView::create(const std::string& key) {
 	tab->stage_button = find_widget(root, "diff.stage");
 	tab->unstage_button = find_widget(root, "diff.unstage");
 	tab->discard_button = find_widget(root, "diff.discard");
+	tab->reject_button = find_widget(root, "diff.reject");
+	tab->ask_button = find_widget(root, "diff.ask");
+	tab->accept_button = find_widget(root, "diff.accept");
+	tab->accept_all_button = find_widget(root, "diff.accept_all");
 	const Rid font = app_.code_font() != R_INVALID_ID ? app_.code_font() : Rfont_get_monospace();
 	tab->pane = std::make_unique<LinePane>(font, app_.config().font_size);
 	const Rid body = find_widget(root, "diff.body");
@@ -408,9 +535,38 @@ DiffView::Tab* DiffView::create(const std::string& key) {
 	tab->pane->on_activate = [this, self](int row) { open_row(*self, row, false); };
 	tab->pane->on_open = [this, self](int row, bool other_pane) { open_row(*self, row, other_pane); };
 	tab->pane->on_context = [this, self](int row, float x, float y) { open_context_menu(*self, row, x, y); };
-	tab->pane->on_key = [this, self](const REvent& event) {
+	auto on_action = [this, self](LinePane* pane) {
+		return [this, self, pane](int row, int action) {
+			if (row < 0 || static_cast<size_t>(row) >= pane->rows().size()) return;
+			decide(*self, action == 0 ? Decision::Accept : Decision::Reject, pane->rows()[static_cast<size_t>(row)].tag);
+		};
+	};
+	tab->pane->on_action = on_action(tab->pane.get());
+	if (tab->left) tab->left->on_action = on_action(tab->left.get());
+	for (LinePane* side : { tab->left.get(), tab->right.get() }) {
+		if (!side) continue;
+		side->on_cursor = [self, side] {
+			const int row = side->cursor();
+			if (row < 0 || static_cast<size_t>(row) >= side->rows().size()) return;
+			if (const int tag = side->rows()[static_cast<size_t>(row)].tag; tag >= 0) self->split_hunk = tag;
+			self->update_chrome();
+		};
+	}
+	auto keys = [this, self](const REvent& event) {
 		if (event.modifiers & (R_MOD_CTRL | R_MOD_SUPER | R_MOD_ALT)) return false;
 		const bool shift = (event.modifiers & R_MOD_SHIFT) != 0;
+		if (self->review) {
+			switch (event.key) {
+			case R_KEY_A: shift ? accept_all(*self) : decide(*self, Decision::Accept); return true;
+			case R_KEY_X: decide(*self, Decision::Reject); return true;
+			case R_KEY_M: decide(*self, Decision::Ask); return true;
+			case R_KEY_N: self->go_to(self->next_hunk(1)); return true;
+			case R_KEY_P: self->go_to(self->next_hunk(-1)); return true;
+			case R_KEY_S:
+			case R_KEY_U: return true;
+			default: return false;
+			}
+		}
 		switch (event.key) {
 		case R_KEY_S: apply(*self, Action::Stage, shift); return true;
 		case R_KEY_U: apply(*self, Action::Unstage, shift); return true;
@@ -421,6 +577,8 @@ DiffView::Tab* DiffView::create(const std::string& key) {
 		default: return false;
 		}
 	};
+	tab->pane->on_key = keys;
+	if (tab->left) tab->left->on_key = tab->right->on_key = keys;
 	// the tab was closed: drop it once the destroy callback has returned
 	std::weak_ptr<bool> alive = alive_;
 	tab->pane->on_destroyed = [this, self, alive] {
@@ -450,6 +608,7 @@ void DiffView::open(const std::string& path, bool staged, bool untracked) {
 	tab->fixed_text = false;
 	tab->base_dir = git_.repo_root();
 	tab->mark_reviewed = nullptr;
+	tab->review.reset();
 	tab->title = fs::path(path).filename().string() + (staged ? " (staged)" : "") + " Δ";
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		const Rid tabs = app_.docs().pane(i).tabs;
@@ -491,9 +650,14 @@ void DiffView::show(const std::string& key, const std::string& title, std::strin
 	tab->path.clear();
 	tab->base_dir = base_dir.empty() ? git_.repo_root() : base_dir;
 	tab->mark_reviewed = std::move(mark_reviewed);
+	tab->review.reset(); // (set_review, after)
 	tab->title = title;
 	tab->fixed_text = true;
 	++tab->generation;
+	if (quiet_.erase(key)) {
+		tab->render(text, true);
+		return;
+	}
 	for (int i = 0; i < DocumentManager::kPanes; ++i) {
 		const Rid tabs = app_.docs().pane(i).tabs;
 		if (Rtab_view_find_tab(tabs, tab->root) < 0) continue;
@@ -502,6 +666,133 @@ void DiffView::show(const std::string& key, const std::string& title, std::strin
 	}
 	tab->render(text, false);
 	Rwidget_focus(tab->pane->widget());
+}
+
+// ---------------------------------------------------------------------------
+//  An agent's changes: accepted, rejected, sent back
+// ---------------------------------------------------------------------------
+
+void DiffView::refresh_reviews() {
+	std::vector<std::function<void()>> again;
+	for (const auto& tab : tabs_) {
+		if (!tab->review || !tab->review->refresh || !Rwidget_is_valid(tab->root)) continue;
+		quiet_.insert(tab->key);
+		again.push_back(tab->review->refresh);
+	}
+	for (const auto& fn : again) fn();
+}
+
+void DiffView::set_review(const std::string& key, Review review) {
+	Tab* tab = find(key);
+	if (!tab) return;
+	tab->review = std::move(review);
+	// drawn again with the hunks' glyphs, on the first one left to decide
+	std::string text;
+	for (const dm::Line& l : tab->diff.lines) text += l.text + '\n';
+	tab->render(text, false);
+	if (const int h = tab->next_open(-1); h >= 0) tab->go_to(h);
+}
+
+void DiffView::decide(Tab& tab, Decision decision, int hunk) {
+	if (!tab.review) return;
+	if (hunk < 0) hunk = tab.hunk_here();
+	if (hunk < 0 || hunk >= static_cast<int>(tab.diff.hunks.size())) {
+		app_.status("Put the cursor on a change first.");
+		return;
+	}
+	const dm::Hunk h = tab.diff.hunks[static_cast<size_t>(hunk)];
+	fs::path file;
+	int line = 0;
+	if (!location_of(tab, h.header, file, line)) return;
+	if (decision == Decision::Ask) {
+		int from = 0, to = 0;
+		for (int i = h.header + 1; i <= h.last; ++i) {
+			const dm::Line& l = tab.diff.lines[static_cast<size_t>(i)];
+			if (l.new_no <= 0 || l.kind == dm::LineKind::Context) continue;
+			if (!from) from = l.new_no;
+			to = l.new_no;
+		}
+		if (!from) from = to = std::max(1, h.new_start); // only removed lines
+		if (tab.review->ask) tab.review->ask(file, from, to);
+		return;
+	}
+	const std::string id = tab.hunk_id(hunk);
+	if (tab.accepted.count(id)) return;
+	if (decision == Decision::Reject) {
+		session::AiHunk out;
+		out.old_start = h.old_start;
+		out.new_start = h.new_start;
+		bool old_no_newline = false, new_no_newline = false;
+		dm::LineKind before = dm::LineKind::Context;
+		for (int i = h.header + 1; i <= h.last; ++i) {
+			const dm::Line& l = tab.diff.lines[static_cast<size_t>(i)];
+			if (l.kind == dm::LineKind::NoNewline) {
+				old_no_newline = old_no_newline || before != dm::LineKind::Added;
+				new_no_newline = new_no_newline || before != dm::LineKind::Removed;
+				continue;
+			}
+			before = l.kind;
+			out.lines.push_back(l.text);
+		}
+		const std::string& head = tab.diff.file_headers[static_cast<size_t>(h.file_header)];
+		const bool created = head.find("\nnew file") != std::string::npos || head.find("--- /dev/null") != std::string::npos;
+		const bool deleted = head.find("\ndeleted file") != std::string::npos || head.find("+++ /dev/null") != std::string::npos;
+		if (tab.review->reject) tab.review->reject(file, out, created, deleted, old_no_newline, new_no_newline);
+		return;
+	}
+	tab.accepted.insert(id);
+	// the file's last one: the file is reviewed
+	const std::string& name = tab.row_files[static_cast<size_t>(h.header)];
+	bool all = true;
+	for (size_t k = 0; k < tab.diff.hunks.size(); ++k)
+		if (tab.row_files[static_cast<size_t>(tab.diff.hunks[k].header)] == name && !tab.accepted.count(tab.hunk_id(static_cast<int>(k)))) all = false;
+	const std::string shown = fs::path(name).filename().string();
+	std::string text;
+	for (const dm::Line& l : tab.diff.lines) text += l.text + '\n';
+	tab.render(text, true);
+	const int next = tab.next_open(hunk);
+	if (next >= 0) tab.go_to(next);
+	if (all) {
+		if (tab.review->accepted) tab.review->accepted(file);
+		if (next < 0) app_.status("Every change is accepted.");
+		else app_.status("{} accepted.", shown);
+	}
+}
+
+void DiffView::accept_all(Tab& tab) {
+	if (!tab.review) return;
+	std::set<std::string> done;
+	for (size_t k = 0; k < tab.diff.hunks.size(); ++k) {
+		tab.accepted.insert(tab.hunk_id(static_cast<int>(k)));
+		fs::path file;
+		int line = 0;
+		if (location_of(tab, tab.diff.hunks[k].header, file, line) && done.insert(files::generic(file)).second && tab.review->accepted) tab.review->accepted(file);
+	}
+	std::string text;
+	for (const dm::Line& l : tab.diff.lines) text += l.text + '\n';
+	tab.render(text, true);
+	app_.status("Every change is accepted.");
+}
+
+void DiffView::test(const std::string& what) {
+	Tab* tab = active();
+	if (!tab) {
+		std::fprintf(stderr, "diff: none\n");
+		return;
+	}
+	if (what == "accept") decide(*tab, Decision::Accept);
+	else if (what == "reject") decide(*tab, Decision::Reject);
+	else if (what == "ask") decide(*tab, Decision::Ask);
+	else if (what == "all") accept_all(*tab);
+	else if (what == "next") tab->go_to(tab->next_hunk(1));
+	else if (what == "unified" || what == "split") {
+		tab->split = what == "split";
+		tab->show_mode();
+	}
+	std::fprintf(stderr, "diff: %s hunks=%zu accepted=%zu at=%d review=%d\n", tab->title.c_str(), tab->diff.hunks.size(),
+		static_cast<size_t>(std::count_if(tab->diff.hunks.begin(), tab->diff.hunks.end(), [&](const dm::Hunk& h) {
+			return tab->accepted.count(tab->hunk_id(static_cast<int>(&h - tab->diff.hunks.data()))) > 0;
+		})), tab->hunk_here(), tab->review ? 1 : 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -612,6 +903,12 @@ void DiffView::open_context_menu(Tab& tab, int row, float x, float y) {
 		if (tab.staged) add(m, lines ? "Unstage Lines" : "Unstage Hunk", "U", [this, self] { apply(*self, Action::Unstage, false); });
 		if (!tab.staged && !tab.untracked) add(m, lines ? "Discard Lines" : "Discard Hunk", "X", [this, self] { apply(*self, Action::Discard, false); });
 		if (!tab.staged) add(m, "Stage This Line", "Shift+S", [this, self] { apply(*self, Action::Stage, true); });
+	}
+	if (tab.review && has_file) {
+		Rmenu_add_separator(m);
+		add(m, "Accept Change", "A", [this, self] { decide(*self, Decision::Accept); });
+		add(m, "Reject Change", "X", [this, self] { decide(*self, Decision::Reject); });
+		if (tab.review->ask) add(m, "Ask Agent to Change This\xE2\x80\xA6", "M", [this, self] { decide(*self, Decision::Ask); });
 	}
 	if (tab.mark_reviewed && has_file) {
 		Rmenu_add_separator(m);

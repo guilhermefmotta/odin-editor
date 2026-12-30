@@ -422,8 +422,7 @@ void EnginesWindow::render() {
 	// ---- Skills ----
 	if (caps.skills) {
 		shown_sections_.push_back("skills");
-		const bool claude = p.kind == engine::EngineKind::Claude;
-		item_list("SKILLS", snap ? snap->skills : std::vector<engine::SetupItem>{}, "No skill.", claude ? "Skills\xE2\x80\xA6" : nullptr, [this] {
+		item_list("SKILLS", {}, "Every skill works on every engine: yours, the project's, the plugins' and Odin's, one list.", "Skills\xE2\x80\xA6", [this] {
 			modal_->close();
 			app_.hub().open(Hub::Tab::Skills);
 		});

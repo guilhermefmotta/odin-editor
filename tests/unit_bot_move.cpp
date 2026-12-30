@@ -107,7 +107,7 @@ void test_redirects() {
 	CHECK(!redirect_for(list, "reviewer")); // a prefix is no match
 	// the file round trip
 	const std::vector<Redirect> back = parse_redirects(redirects_json(list));
-	CHECK(back.size() == 3 && back[0].id == "reviewer-p2" && back[0].model == "astra" && back[0].names.size() == 2);
+	CHECK(back.size() == 3 && back[0].id == "reviewer-p2" && back[0].model == "astra" && back[0].names.size() == 3);
 	// the hook: denied with a reason naming delegate, the bot and its engine
 	const std::string file = redirects_json(list);
 	const std::string input = R"({"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"reviewer-p2","description":"Review","prompt":"Review MR 12"}})";
@@ -135,6 +135,19 @@ void test_redirects() {
 	CHECK(a && (*a)["reviewer-p2"]["model"].as_string() == "haiku");
 	CHECK(a && (*a)["self-reviewer-p2"].is_object());
 	CHECK(a && !(*a)["kit:lint"].is_object()); // ':' is no --agents name
+	// run on Claude Code itself (asked for, or its engine is missing): its real definition, beside the relay, so
+	// a session of the bot is never the stub that only delegates; Claude Code's own call of it is redirected too
+	CHECK(definition_name("reviewer-p2") == "odin-reviewer-p2" && definition_name("kit:lint") == "odin-kit-lint");
+	const auto both = Json::parse(with_definitions(agents, { { "reviewer-p2", "Reviewer", "the real one", "opus", { "Read", "Grep" } }, { "kit:lint", "Lint", "lint it", "", {} } }));
+	CHECK(both && (*both)["reviewer-p2"]["model"].as_string() == "haiku");
+	CHECK(both && (*both)["odin-reviewer-p2"]["prompt"].as_string() == "the real one" && (*both)["odin-reviewer-p2"]["model"].as_string() == "opus" && (*both)["odin-reviewer-p2"]["tools"].size() == 2);
+	CHECK(both && (*both)["odin-kit-lint"]["prompt"].as_string() == "lint it" && !(*both)["odin-kit-lint"]["model"].is_string());
+	CHECK(redirect_for(list, "odin-reviewer-p2") == redirect_for(list, "reviewer-p2"));
+	// a bot whose engine is not there runs on Claude Code: no redirect, no relay
+	const std::vector<Redirect> now = redirects_for(team, kEngines, [](const Teammate& t) {
+		return t.engine == "codex" ? std::pair<std::string, std::string>{ "claude", "opus" } : std::pair<std::string, std::string>{ t.engine, "on-" + t.engine };
+	});
+	CHECK(now.size() == 1 && now[0].id == "kit:lint" && now[0].model == "on-kiro");
 	const std::string md = relay_markdown(list[0]);
 	CHECK(md.starts_with("---\nname: reviewer-p2\n") && md.find("model: haiku") != std::string::npos && md.find("delegate") != std::string::npos);
 	// where Odin cannot redirect: Kiro has an agent of its name

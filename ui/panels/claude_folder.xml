@@ -1,19 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   "AI: New Session..." (src/session/folder_picker.cpp): where the new session runs. It runs on the
-  default engine ([ai] engine, Settings › AI), shown with what is found of it (no choice here).
+  engine picked here (the default one first), shown with what is found of it.
   Recent repositories and worktrees first (the current file's first); Browse... for any folder.
   Up / Down move, Enter starts the session there, Esc closes.
 -->
 <VBox Spacing="8" Slot.Padding="12,8,12,10">
 	<HBox Spacing="8">
 		<Label Class="dim" Slot.VAlign="Center">Runs on</Label>
+		<ComboBox Name="folder.engine" Width="170" Slot.VAlign="Center" Tooltip="The AI engine this session starts on. You can switch it later, the conversation goes with it"/>
 		<Label Name="folder.engine.status" Wrap="true" Slot.Fill="1" Slot.VAlign="Center"> </Label>
 		<Button Name="folder.engine.settings" Style="Flat" Tooltip="Settings › AI: the default engine every new session runs on">Change default…</Button>
 	</HBox>
 	<HBox Spacing="6">
 		<TextInput Name="folder.filter" Placeholder="Filter folders..." Slot.Fill="1"/>
 		<Button Name="folder.browse" Style="Flat" Tooltip="Pick any folder">Browse…</Button>
+		<Button Name="folder.branch" Style="Flat" Tooltip="A worktree on a branch of the selected repository (a new one, an existing one, a pull request), then start the session in it">Branch…</Button>
 		<Button Name="folder.clone" Style="Flat" Tooltip="Clone a repository (a git URL, or yours on GitHub / GitLab), then start the session in it">Clone…</Button>
 	</HBox>
 	<ListView Name="folder.list" Slot.Fill="1" MinHeight="160"/>

@@ -16,6 +16,7 @@ namespace ed::session {
 
 bool AgentView::keeps_running() const {
 	if (!session_) return false;
+	if (lanes_at_work()) return true; // another of its engines
 	const AgentSession::State st = session_->state();
 	if (st == AgentSession::State::Working || st == AgentSession::State::Waiting) return true;
 	if (session_->in_turn() || session_->pending_approvals() > 0) return true;

@@ -54,8 +54,8 @@ void Layout::init() {
 	c.add("search.show", "Search in Files", "Mod+Shift+F", [this] { open_panel(ToolPanel::Search); });
 	c.add("git.studio", "Git Studio", "Mod+Shift+G", [this] { toggle_panel(ToolPanel::Git); });
 	c.add("debug.show", "Debugger", "Mod+Shift+D", [this] { toggle_panel(ToolPanel::Debug); });
-	c.add("claude.sessions", "AI Sessions", "Mod+Shift+C", [this] { toggle_panel(ToolPanel::Claude); });
-	c.add("tabs.show", "Show Open Tabs...", "Mod+Shift+A", [this] { open_tabs(); });
+	c.add("ai.sessions", "AI Sessions", "Mod+Shift+C", [this] { toggle_panel(ToolPanel::Claude); });
+	c.add("tabs.show", "Show Open Tabs...", "Mod+Alt+T", [this] { open_tabs(); });
 	c.add("view.sidebar", "Toggle Sidebar", "Mod+B", [this] { toggle_explorer(); });
 	// the explorer's key opens the file tree, a modal now (View: Files…, Mod+Shift+E; workspace/explorer.cpp)
 	c.add("explorer.show", "", "Mod+;", [this] { app_.explorer().show_files(); });
@@ -189,7 +189,6 @@ void Layout::apply_responsive() {
 		// collapsed in its splitter: the editor takes the width, and gets it back when shown
 		set_visible(sidebar_box_, explorer);
 	}
-	set_class(app_.widget("header.explorer"), "active", explorer_wanted_);
 }
 
 void Layout::toggle_zen() {
@@ -208,9 +207,7 @@ void Layout::toggle_zen() {
 		show_bottom(zen_saved_.bottom);
 	}
 	// the chrome around the text: hidden in Zen mode
-	for (const char* name : { "toolbar", "statusbar", "pane0.status", "pane1.status" }) {
-		if (const Rid w = app_.widget(name); w != R_INVALID_ID) set_visible(w, !zen_);
-	}
+	if (const Rid w = app_.widget("statusbar"); w != R_INVALID_ID) set_visible(w, !zen_);
 	// one pane only: the other split pane comes back as it was
 	if (pane1 != R_INVALID_ID && zen_saved_.pane1) set_visible(pane1, !zen_);
 	app_.sessions().set_zen(zen_);
@@ -231,9 +228,9 @@ void Layout::fit_zen() {
 		const float text = w / 10.0f * static_cast<float>(app_.config().zen_max_width) + 80.0f; // + gutter, scrollbar
 		side = std::max(0.0f, (static_cast<float>(width) - text) * 0.5f);
 	}
-	// out of Zen: the padding the layout has (workspace.xml: 12,12,6,8)
+	// out of Zen: none, as in workspace.xml (the editor touches the sidebar and the bars)
 	if (zen_) Rslot_set_padding(center, side, 12.0f, side, 8.0f);
-	else Rslot_set_padding(center, 12.0f, 12.0f, 6.0f, 8.0f);
+	else Rslot_set_padding(center, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
 void Layout::on_resize(Rid, int, int, void* user_data) {

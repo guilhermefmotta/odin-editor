@@ -16,6 +16,9 @@
 # A target with none of these is skipped with the steps to do it by hand (exit code 0 unless
 # nothing was built). JOBS=n bounds the compilers (default 4). SERVER_USE_ZIG=1 builds this
 # machine's Linux platform with zig too (glibc 2.17+, as the others; CI does).
+# Beside each server goes odin-plugin-host (plugins with code run on the remote next to the server,
+# docs/plans/plugins.md B1, P6): built when the tree has that target; REQUIRE_PLUGIN_HOST=1 (release
+# packaging) makes a platform without it an error instead of a warning.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -48,6 +51,34 @@ install_binary() { # <binary> <platform>
 	built=$((built + 1))
 }
 
+# the build tree has the odin-plugin-host target
+has_plugin_host() { grep -q "/odin-plugin-host.dir" "$1/CMakeFiles/TargetDirectories.txt" 2>/dev/null; }
+
+install_plugin_host() { # <binary> <platform>
+	cp "$1" "$OUT/$2/odin-plugin-host"
+	chmod 755 "$OUT/$2/odin-plugin-host"
+	echo "→ $OUT/$2/odin-plugin-host ($(wc -c < "$OUT/$2/odin-plugin-host" | tr -d ' ') bytes)"
+}
+
+no_plugin_host() { # <platform>
+	if [ "${REQUIRE_PLUGIN_HOST:-0}" = 1 ]; then
+		echo "error: no odin-plugin-host for $1 (REQUIRE_PLUGIN_HOST=1): plugins with code would not run on such hosts" >&2
+		exit 1
+	fi
+	echo "warning: no odin-plugin-host for $1: plugins with code will not run on such hosts" >&2
+}
+
+# builds and installs odin-plugin-host from a configured tree, or says it is missing
+plugin_host_from() { # <build dir> <platform> [strip]
+	if has_plugin_host "$1"; then
+		cmake --build "$1" --target odin-plugin-host --parallel "$JOBS"
+		[ "${3:-}" = strip ] && { strip "$1/odin-plugin-host" 2>/dev/null || true; }
+		install_plugin_host "$1/odin-plugin-host" "$2"
+	else
+		no_plugin_host "$2"
+	fi
+}
+
 build_native() {
 	local dir="$ROOT/build-server/$NATIVE"
 	cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON >/dev/null
@@ -55,6 +86,7 @@ build_native() {
 	strip "$dir/odin-server" 2>/dev/null || true
 	"$dir/odin-server" --version
 	install_binary "$dir/odin-server" "$NATIVE"
+	plugin_host_from "$dir" "$NATIVE" strip
 }
 
 build_zig() { # <arch: x86_64 | aarch64> <platform>
@@ -79,6 +111,7 @@ TC
 	env -u ODIN_SENTRY_DSN cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON -DCMAKE_TOOLCHAIN_FILE="$tc" >/dev/null
 	cmake --build "$dir" --target odin-server --parallel "$JOBS"
 	install_binary "$dir/odin-server" "$2"
+	plugin_host_from "$dir" "$2"
 }
 
 build_docker() { # <docker platform: linux/amd64 | linux/arm64> <platform>
@@ -89,11 +122,15 @@ FROM debian:bullseye AS build
 RUN apt-get update && apt-get install -y --no-install-recommends g++ cmake make git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY . /src
 RUN cmake -S /src -B /b -DCMAKE_BUILD_TYPE=Release -DEDITOR_SERVER_ONLY=ON \
- && cmake --build /b --target odin-server --parallel 4 && strip /b/odin-server
+ && cmake --build /b --target odin-server --parallel 4 && strip /b/odin-server \
+ && mkdir /out && cp /b/odin-server /out/ \
+ && if grep -q /odin-plugin-host.dir /b/CMakeFiles/TargetDirectories.txt; then \
+      cmake --build /b --target odin-plugin-host --parallel 4 && strip /b/odin-plugin-host && cp /b/odin-plugin-host /out/; fi
 FROM scratch
-COPY --from=build /b/odin-server /odin-server
+COPY --from=build /out/ /
 DOCKERFILE
 	install_binary "$dir/out/odin-server" "$2"
+	if [ -f "$dir/out/odin-plugin-host" ]; then install_plugin_host "$dir/out/odin-plugin-host" "$2"; else no_plugin_host "$2"; fi
 }
 
 manual_steps() { # <platform>

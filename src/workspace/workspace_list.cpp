@@ -347,6 +347,7 @@ Json to_json(const List& list) {
 			item.set("stage_from", Json(e.stage_from));
 		}
 		if (e.pinned) item.set("pinned", Json(true));
+		if (!e.engine.empty()) item.set("engine", Json(e.engine));
 		if (e.bots >= 0) item.set("bots", Json(e.bots > 0));
 		items.push(std::move(item));
 	}
@@ -375,6 +376,7 @@ std::optional<List> parse(std::string_view text) {
 		e.stage = w["stage"].as_string();
 		if (!e.stage.empty()) e.stage_from = w["stage_from"].as_string();
 		e.pinned = w["pinned"].as_bool();
+		e.engine = w["engine"].as_string();
 		if (w["bots"].is_bool()) e.bots = w["bots"].as_bool() ? 1 : 0;
 		if (std::find(e.sessions.begin(), e.sessions.end(), e.front) == e.sessions.end()) e.front.clear();
 		list.items.push_back(std::move(e));

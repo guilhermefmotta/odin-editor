@@ -62,9 +62,8 @@ struct RosterFor {
 };
 
 // Maestro's roster, appended to its prompt: every enabled agent but Maestro with what it is
-// for (and the skills it declares, flagged when its engine lacks one), grouped by where it comes from;
-// the skills by engine (`skills`: the config engine's; `engines`: the other engines' as Team keeps them, the
-// session's own first, then each engine an enabled bot runs on); the MCP servers. `prefix` names the editor's
+// for (and the skills it declares), grouped by where it comes from; the skills (`skills`: the config engine's;
+// `engines`: the other engines' as Team keeps them), one list for every engine; the MCP servers. `prefix` names the editor's
 // own agents ("" in the editor's sessions; "odin:" in its plugin). A bot with no engine runs on the session's.
 // On Claude Code it delegates with the Agent tool; on an engine with subagents of its own (on.native_subagents) to the
 // engine's own agents with its subagent tool, to the others with the editor's `delegate` tool; elsewhere with `delegate`.

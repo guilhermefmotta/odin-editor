@@ -84,9 +84,9 @@ struct ConflictSheet::Impl {
 	std::string bot_name(const wsledger::Writer& w) const {
 		const session::SessionRecord* r = app.sessions().find_record(w.session);
 		const std::string agent = !w.bot.empty() ? w.bot : r ? r->agent : std::string();
-		if (const team::Teammate* t = app.team().find(agent.empty() ? std::string("maestro") : agent); t && !t->name.empty()) return t->name;
-		if (!agent.empty()) return agent;
-		return r ? std::string("Maestro") : std::string("a session");
+		if (const team::Teammate* t = app.team().find(agent.empty() ? std::string("maestro") : agent); t && !t->name.empty()) return t->name + app.sessions().writer_engine(w.session);
+		if (!agent.empty()) return agent + app.sessions().writer_engine(w.session);
+		return r ? "Maestro" + app.sessions().writer_engine(w.session) : std::string("a session");
 	}
 
 	bool build() {

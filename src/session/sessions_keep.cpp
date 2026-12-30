@@ -92,7 +92,7 @@ bool Sessions::open_waiting() {
 	std::vector<std::string> keys;
 	for (const auto& v : views_) {
 		if (!v || !v->valid() || !record(v->key())) continue;
-		if (v->session().state() == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0) keys.push_back(v->key());
+		if (v->state() == session::AgentSession::State::Waiting || v->pending_approvals() > 0) keys.push_back(v->key());
 	}
 	for (const Live& l : live_) {
 		const SessionRecord* r = l.exited ? nullptr : record(l.key);
@@ -120,7 +120,7 @@ void Sessions::test_multitask(const std::string& what) {
 			const SessionRecord* r = record(v->key());
 			std::fprintf(stderr, "mt:view \"%s\" key=%s valid=%d in_panes=%d state=%d pending=%zu running=%d keeps=%d front=%d draft_file=%d\n",
 				r ? session::shown_title(*r).c_str() : "?", v->key().c_str(), v->valid() ? 1 : 0, v->in_panes() ? 1 : 0,
-				static_cast<int>(v->session().state()), v->session().pending_approvals(), v->session().running() ? 1 : 0, v->keeps_running() ? 1 : 0,
+				static_cast<int>(v->state()), v->pending_approvals(), v->any_running() ? 1 : 0, v->keeps_running() ? 1 : 0,
 				v.get() == front ? 1 : 0, fs::exists(session::view_state_file(files::config_dir(), v->key()), ec) ? 1 : 0);
 		}
 		for (const SessionRecord& r : records_) {

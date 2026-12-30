@@ -150,7 +150,7 @@ public:
 		auto op = std::make_shared<LocalOp>();
 		long_pool_.post([op, roots = std::move(roots), max, on_batch = std::move(on_batch), done = std::move(done)] {
 			std::vector<file_index::ScanRoot> scan;
-			for (const IndexRoot& r : roots) scan.push_back({ fs::path(fsops::expand(r.path)), r.prefix, r.root, r.root_entry, r.base_depth });
+			for (const IndexRoot& r : roots) scan.push_back({ fs::path(fsops::expand(r.path)), r.prefix, r.root, r.root_entry, r.base_depth, r.no_links });
 			const size_t n = file_index::scan(scan, max, &file_index::skipped_dir, [&](std::vector<IndexEntry>&& batch) {
 				if (op->cancelled) return false;
 				if (!batch.empty()) on_batch(std::move(batch));
@@ -177,6 +177,7 @@ public:
 			q.exclude = GlobList(query.exclude);
 			q.max_hits = query.max_hits;
 			q.max_file_size = query.max_file_size;
+			q.no_links = query.no_links;
 			q.overrides = query.overrides;
 			q.skip_dir = &file_index::skipped_dir;
 			const text_search::TreeSummary s = text_search::search_tree(q, op->cancelled, on_batch);

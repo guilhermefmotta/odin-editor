@@ -20,5 +20,5 @@
 			<Label Name="activity.preview" FontSize="12" Wrap="true" Slot.Fill="1"> </Label>
 		</Border>
 	</VBox>
-	<Label Name="activity.hint" Class="dim" FontSize="11" Wrap="false">↑↓ move · Enter jump · A allow · D deny · S stop · R mark read · Space preview · Tab next group · type to filter · Esc close</Label>
+	<Label Name="activity.hint" Class="dim" FontSize="11" Wrap="false">↑↓ move · Enter open / answer · A allow · D deny · S stop · R mark read · Space preview · Tab next group · type to filter · Esc close</Label>
 </VBox>

@@ -1,0 +1,14 @@
+Lua 5.4.7, vendored unmodified for odin-plugin-host (docs/plans/plugins.md, F1).
+
+Source:  https://www.lua.org/ftp/lua-5.4.7.tar.gz
+SHA-256: 9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
+
+Copied from the tarball: README, doc/, src/ (without its Makefile). LICENSE is the text at the end
+of src/lua.h. Built by cmake/plugin_host.cmake as the static library odin_lua, compiled as C++ (Lua
+errors are C++ exceptions then, safe across the host's C++ frames). Only the core and the safe
+libraries are compiled: lbaselib, lcorolib, lmathlib, lstrlib, ltablib, lutf8lib, lauxlib. liolib,
+loslib, loadlib, ldblib, linit, lua.c and luac.c are not built, so a plugin can never reach io, os,
+package or debug.
+
+To update: replace README, doc/ and src/ with a newer 5.4.x release, update this file and the
+version in THIRD_PARTY_NOTICES.md, run the unit_plugin_host tests.

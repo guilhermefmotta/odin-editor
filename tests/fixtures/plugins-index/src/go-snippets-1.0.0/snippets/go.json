@@ -1,0 +1,4 @@
+{
+  "Table test": { "prefix": "tt", "body": ["func Test${1:Name}(t *testing.T) {", "\ttests := []struct{ name string }{", "\t\t{name: \"${2:case}\"},", "\t}", "\tfor _, tc := range tests {", "\t\tt.Run(tc.name, func(t *testing.T) {", "\t\t\t$0", "\t\t})", "\t}", "}"] },
+  "Error check": { "prefix": "iferr", "body": ["if err != nil {", "\treturn ${1:err}", "}"] }
+}

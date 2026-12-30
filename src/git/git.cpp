@@ -14,6 +14,8 @@
 #include "core/path_key.hpp"
 #include "core/raven.hpp"
 #include "core/ui_kit.hpp"
+#include "core/untrusted.hpp"
+#include "engine/engine_quick.hpp"
 #include "editor/document_manager.hpp"
 #include "git/change_gutter.hpp"
 #include "git/conflict_view.hpp"
@@ -577,10 +579,11 @@ void Git::commit(const std::string& message, bool amend, bool signoff, bool then
 		if (r.exit_code == 0) {
 			app_.workspace_changes().forget(committed);
 			app_.status("Committed.");
+			if (studio_) studio_->show_fix(false);
 			if (studio_) studio_->clear_message();
 			if (then_push) push();
 		} else {
-			app_.status("git commit failed: {}", first_line(r));
+			report_failure("commit", r);
 		}
 		refresh();
 	}, message);
@@ -602,6 +605,98 @@ void Git::pull() {
 	run_mutation({ "pull", "--no-edit" }, "pull");
 }
 
+// a commit or a push refused (a hook, a check, the remote is ahead): said, and one click drafts it to the bot
+void Git::report_failure(const std::string& what, const ProcessResult& r) {
+	app_.status("git {} failed: {}", what, first_line(r));
+	std::string said = r.out + (r.out.empty() || r.out.back() == '\n' ? "" : "\n") + r.err;
+	if (said.size() > 6000) said = "...\n" + said.substr(said.size() - 6000);
+	const fs::path root = root_;
+	const std::string branch = status_.branch;
+	std::fprintf(stderr, "[test] git: %s failed\n", what.c_str());
+	failure_root_ = root;
+	failure_ = std::format("`git {}` failed in `{}` on the branch `{}`.\n{}\nFind why and fix the cause in the code or the setup. Do not skip the hooks (no --no-verify), do not force push. "
+		"Then say what you changed: I {} again myself.", what, files::generic(root), branch, untrusted::fence("what git and its hooks printed", said), what);
+	if (studio_) {
+		studio_->set_output(what + " failed");
+		studio_->show_fix(true); // a toast is under the Studio's sheet
+	}
+	app_.toast().show(Toast::Kind::Error, std::format("git {} failed: {}", what, first_line(r).substr(0, 160)), "Fix with Bot", [this] { fix_failure(); }, 14.0);
+}
+
+void Git::fix_failure() {
+	if (failure_.empty()) return;
+	ModalPanel& studio = app_.layout().panel(ToolPanel::Git);
+	if (studio.visible() && !studio.pinned()) studio.close();
+	app_.sessions().draft_prompt(failure_, failure_root_);
+	app_.status("Drafted in the session's composer: review it, then send.");
+}
+
+void Git::push_force() {
+	const std::string branch = status_.branch;
+	if (branch.empty() || branch == "(detached)" || status_.upstream.empty()) {
+		app_.status("Nothing to force: this branch was never pushed.");
+		return;
+	}
+	if (branch == "main" || branch == "master" || branch == "develop") {
+		app_.status("Odin does not force push {}.", branch);
+		return;
+	}
+	if (!confirm(app_.window(), "Force Push", std::format("Replace {} with this branch?\n\nCommits that are only on the remote are lost there. Git refuses it if someone pushed since your last fetch.", status_.upstream))) return;
+	run({ "push", "--force-with-lease", "--force-if-includes" }, [this](const ProcessResult& r) {
+		if (r.exit_code != 0) report_failure("push --force-with-lease", r);
+		else app_.status("git push: done (forced)");
+		refresh();
+	});
+}
+
+void Git::write_message() {
+	if (writing_ || !studio_) return;
+	if (status_.count_staged() == 0) {
+		app_.status("Stage something first: the message is written from it.");
+		return;
+	}
+	writing_ = true;
+	studio_->set_writing(true);
+	const std::string before = studio_->message();
+	std::vector<std::string> args{ "diff", "--cached", "--no-color", "--no-ext-diff", "--stat", "--patch", "--" };
+	for (const std::string& p : own_paths(true)) args.push_back(p); // only what this workspace's commit takes
+	run({ "log", "-8", "--format=%s" }, [this, before, args = std::move(args)](const ProcessResult& log) {
+		run(args, [this, before, subjects = log.exit_code == 0 ? log.out : std::string()](const ProcessResult& diff) {
+			auto stop = [this](const std::string& why) {
+				writing_ = false;
+				studio_->set_writing(false);
+				if (!why.empty()) app_.status("Write with AI: {}", why);
+			};
+			if (diff.exit_code != 0) return stop(first_line(diff));
+			std::string text = diff.out;
+			if (text.size() > 24000) text = text.substr(0, 24000) + "\n... (cut)";
+			engine::QuickRequest request;
+			request.prompt = "Write the commit message of the staged changes below. First line: a summary, imperative, at most 72 characters, in the style and language of the "
+				"repository's last commits. Then, only when the change needs it, a blank line and a short body that says why. Answer with the message only.\n\n" +
+				untrusted::fence("the last commits' summaries", subjects) + "\n" + untrusted::fence("the staged changes", text);
+			std::weak_ptr<bool> alive = alive_;
+			const engine::QuickCommand command = engine::quick_prompt_async({}, request, files::config_dir() / "cache" / "commit-message", [this, alive, before, stop](engine::QuickResult r) {
+				const auto a = alive.lock();
+				if (!a || !*a || !studio_) return;
+				std::string said = r.text;
+				if (said.starts_with("```")) {
+					said.erase(0, std::min(said.find('\n'), said.size() - 1) + 1);
+					if (const size_t end = said.rfind("```"); end != std::string::npos) said.resize(end);
+				}
+				while (!said.empty() && std::isspace(static_cast<unsigned char>(said.front()))) said.erase(0, 1);
+				while (!said.empty() && std::isspace(static_cast<unsigned char>(said.back()))) said.pop_back();
+				if (!r.ok || said.empty()) return stop("no message came back. " + r.error.substr(0, 200));
+				if (studio_->message() != before) return stop("you wrote one meanwhile: yours stays.");
+				studio_->set_message(said);
+				stop({});
+				app_.status("{}'s message: read it before you commit.", r.name);
+			});
+			if (!command.error.empty()) stop(command.error);
+			else app_.status("{} is writing the message\xE2\x80\xA6", command.name);
+		});
+	});
+}
+
 void Git::push() {
 	app_.status("git push...");
 	const bool first = status_.upstream.empty() && !status_.branch.empty() && status_.branch != "(detached)";
@@ -610,12 +705,13 @@ void Git::push() {
 	const fs::path folder = target_folder();
 	run(std::move(args), [this, branch, folder](const ProcessResult& r) {
 		if (!r.started) app_.status("git is not installed or not in PATH.");
-		else if (r.exit_code != 0) app_.status("git push failed: {}", first_line(r));
+		else if (r.exit_code != 0) report_failure("push", r);
 		else app_.status("git push: {}", first_line(r).empty() ? std::string("done") : first_line(r));
 		if (studio_) {
 			studio_->set_output(r.exit_code == 0 ? "push \xE2\x9C\x93" : "push failed");
 			// pushed: its merge request is one click away (Git Studio's New MR)
 			if (r.exit_code == 0) studio_->show_new_mr(true);
+			if (r.exit_code == 0) studio_->show_fix(false);
 		}
 		// a branch the remote did not have: offer to open its merge request
 		if (r.started && r.exit_code == 0 && (r.err + r.out).find("[new branch]") != std::string::npos) app_.ci().offer_new_mr(folder, branch);
@@ -921,6 +1017,9 @@ void Git::init() {
 	c.add("git.fetch", "Git: Fetch", "", [this] { fetch(); }, repo);
 	c.add("git.pull", "Git: Pull", "", [this] { pull(); }, repo);
 	c.add("git.push", "Git: Push", "", [this] { push(); }, repo);
+	c.add("git.fix_failure", "Git: Fix the Failed Commit or Push with the Bot", "", [this] { fix_failure(); }, [this] { return !failure_.empty(); });
+	c.add("git.push_force", "Git: Force Push (only if nobody pushed since)\xE2\x80\xA6", "", [this] { push_force(); }, repo);
+	c.add("git.write_message", "Git: Write the Commit Message with AI", "", [this] { write_message(); }, repo);
 	c.add("git.new_mr", "Git: New Merge Request of This Branch\xE2\x80\xA6", "", [this] { app_.ci().new_mr(target_folder()); }, repo);
 	c.add("git.checkout", "Git: Switch Branch...", "", [this] { studio_->open_branch_picker(); }, repo);
 	c.add("git.merge_continue", "Git: Continue Merge / Rebase / Cherry-pick", "", [this] { operation_continue(); }, repo);

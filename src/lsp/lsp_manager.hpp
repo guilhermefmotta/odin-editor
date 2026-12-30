@@ -74,6 +74,11 @@ public:
 	void rename_symbol();
 	// the status bar and pane labels for the documents in front
 	void refresh_status();
+	// the id of every server it may start (editor.toml's, the plugins', the defaults): the plugin details, tests
+	std::vector<std::string> server_ids() const;
+	// a plugin's servers came or went (src/plugins): the running ones of these ids stop, and the open
+	// files get the server they have now
+	void servers_changed(const std::vector<std::string>& ids);
 	// a remote target connected again (docs/remote.md): its servers (gone with the connection)
 	// start again for the documents of that target
 	void remote_reconnected(const std::string& target_key);

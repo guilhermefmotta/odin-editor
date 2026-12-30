@@ -1,5 +1,6 @@
 #include "core/command_registry.hpp"
 #include "core/crash.hpp"
+#include "core/raven.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -57,10 +58,31 @@ bool parse_key(const std::string& name, RKey& key) {
 	return false;
 }
 
+// the commands once named claude.<name>, ai.<name> now
+constexpr std::string_view kRenamed[] = { "pending_permissions", "sessions", "activity", "save_skill", "toggle", "new", "clips", "clip_selection", "changes", "new_here", "new_plain", "open", "resume", "transcript", "review", "terminal", "stop", "diagnose_changes", "diff_all", "allow", "allow_always", "deny", "refresh", "resume_any", "edit_context", "resume_id", "switch", "send_file" };
+
+// the name an ai.* command had before ("" none)
+std::string old_name(const std::string& id) {
+	if (id == "ai.mcp_servers") return "claude.connectors";
+	if (!id.starts_with("ai.")) return {};
+	const std::string old = "claude." + id.substr(3);
+	return CommandRegistry::canonical(old) == id ? old : std::string();
+}
+
 } // namespace
+
+std::string CommandRegistry::canonical(std::string_view id) {
+	if (!id.starts_with("claude.")) return std::string(id);
+	const std::string_view name = id.substr(7);
+	if (name == "connectors") return "ai.mcp_servers";
+	if (name == "skills") return "ai.skills";
+	if (std::find(std::begin(kRenamed), std::end(kRenamed), name) != std::end(kRenamed)) return "ai." + std::string(name);
+	return std::string(id); // claude.integration.*: Claude Code's own
+}
 
 void CommandRegistry::add(std::string id, std::string title, std::string keys, std::function<void()> run,
 	std::function<bool()> available) {
+	id = canonical(id);
 	Command* command = nullptr;
 	for (auto& existing : commands_) {
 		if (existing->id == id) command = existing.get();
@@ -73,10 +95,58 @@ void CommandRegistry::add(std::string id, std::string title, std::string keys, s
 	command->title = std::move(title);
 	command->default_keys = std::move(keys);
 	command->run = std::move(run);
+	command->run_ex = nullptr;
+	command->run_async = nullptr;
 	command->available = std::move(available);
 	apply(*command);
 	Raction_bind(command->id.c_str(), &CommandRegistry::on_action, command);
+	// a panel of the user's may still fire the old name
+	if (const std::string old = old_name(command->id); !old.empty()) Raction_bind(old.c_str(), &CommandRegistry::on_action, command);
 	if (window_ != R_INVALID_ID) rebind(); // a command added later (an external panel): its keys too
+}
+
+void CommandRegistry::add_ex(std::string id, std::string title, std::string keys, std::function<Json(const Json& args)> run,
+	std::function<bool()> available) {
+	auto shared = std::make_shared<std::function<Json(const Json&)>>(std::move(run));
+	const std::string key = canonical(id);
+	add(std::move(id), std::move(title), std::move(keys), [shared] { (*shared)(Json::object()); }, std::move(available));
+	for (auto& command : commands_)
+		if (command->id == key) command->run_ex = [shared](const Json& args) { return (*shared)(args); };
+}
+
+void CommandRegistry::add_async(std::string id, std::string title, std::string keys, std::function<void(const Json& args, Done done)> run,
+	std::function<bool()> available) {
+	auto shared = std::make_shared<std::function<void(const Json&, Done)>>(std::move(run));
+	const std::string key = canonical(id);
+	add(std::move(id), std::move(title), std::move(keys), [shared] { (*shared)(Json::object(), {}); }, std::move(available));
+	for (auto& command : commands_)
+		if (command->id == key) command->run_async = [shared](const Json& args, Done done) { (*shared)(args, std::move(done)); };
+}
+
+bool CommandRegistry::set_default_keys(std::string_view id, std::string keys) {
+	const std::string now = canonical(id);
+	for (auto& command : commands_) {
+		if (command->id != now) continue;
+		command->default_keys = std::move(keys);
+		apply(*command);
+		if (window_ != R_INVALID_ID) rebind();
+		return true;
+	}
+	return false;
+}
+
+bool CommandRegistry::remove(std::string_view name) {
+	const std::string id = canonical(name);
+	for (auto it = commands_.begin(); it != commands_.end(); ++it) {
+		if ((*it)->id != id) continue;
+		Raction_unbind(id.c_str());
+		if (const std::string old = old_name(id); !old.empty()) Raction_unbind(old.c_str());
+		removed_.push_back(std::move(*it));
+		commands_.erase(it);
+		if (window_ != R_INVALID_ID) rebind();
+		return true;
+	}
+	return false;
 }
 
 void CommandRegistry::apply(Command& command) const {
@@ -85,6 +155,18 @@ void CommandRegistry::apply(Command& command) const {
 }
 
 void CommandRegistry::set_overrides(keybindings::Overrides overrides) {
+	// keybindings.json with an old name: the new one's, unless it has its own
+	keybindings::Overrides renamed;
+	for (auto it = overrides.begin(); it != overrides.end();) {
+		const std::string now = canonical(it->first);
+		if (now == it->first) {
+			++it;
+			continue;
+		}
+		renamed.emplace(now, std::move(it->second));
+		it = overrides.erase(it);
+	}
+	for (auto& [id, combos] : renamed) overrides.emplace(id, std::move(combos));
 	if (overrides == overrides_) return;
 	overrides_ = std::move(overrides);
 	for (auto& command : commands_) apply(*command);
@@ -95,6 +177,7 @@ void CommandRegistry::set_overrides(keybindings::Overrides overrides) {
 void CommandRegistry::set_bindings(std::string_view id, std::vector<std::string> combos) {
 	keybindings::Overrides next = overrides_;
 	const Command* command = find(id);
+	id = command ? std::string_view(command->id) : id;
 	const std::vector<std::string> defaults = keybindings::effective(id, command ? command->default_keys : "", {});
 	// the default again: nothing to keep
 	const bool is_default = combos.size() == defaults.size() &&
@@ -106,7 +189,7 @@ void CommandRegistry::set_bindings(std::string_view id, std::vector<std::string>
 
 void CommandRegistry::reset(std::string_view id) {
 	keybindings::Overrides next = overrides_;
-	next.erase(std::string(id));
+	next.erase(canonical(id));
 	set_overrides(std::move(next));
 }
 
@@ -173,14 +256,95 @@ void CommandRegistry::on_action(Rid, const char*, void* user_data) {
 }
 
 const Command* CommandRegistry::find(std::string_view id) const {
+	const std::string now = canonical(id);
 	for (const auto& command : commands_) {
-		if (command->id == id) return command.get();
+		if (command->id == now) return command.get();
 	}
 	return nullptr;
 }
 
 void CommandRegistry::run(std::string_view id) const {
 	if (const Command* command = find(id)) run_gated(*command);
+}
+
+std::string CommandRegistry::held_back(const Command* command, std::string_view id) {
+	if (!command) return "no command " + std::string(id);
+	if (command->available && !command->available()) return std::string(id) + " is not available now";
+	const std::string reason = blocked(command->id);
+	if (!reason.empty()) {
+		if (g_observer) g_observer(command->id);
+		if (blocked_fn()) blocked_fn()(reason);
+	}
+	return reason;
+}
+
+Json CommandRegistry::execute(std::string_view id, const Json& args, std::string* error) const {
+	auto fail = [&](std::string why) {
+		if (error) *error = std::move(why);
+		return Json();
+	};
+	const Command* command = find(id);
+	if (std::string why = held_back(command, id); !why.empty()) return fail(std::move(why));
+	if (command->run_async) {
+		if (g_observer) g_observer(command->id);
+		crash::guarded("command " + command->id, [&] { command->run_async(args, {}); });
+		return Json();
+	}
+	if (!command->run_ex) {
+		run_gated(*command);
+		return Json();
+	}
+	if (g_observer) g_observer(command->id);
+	Json result;
+	bool done = false;
+	crash::guarded("command " + command->id, [&] {
+		result = command->run_ex(args);
+		done = true;
+	});
+	if (!done) return fail(std::string(id) + " failed (an exception, reported)");
+	return result;
+}
+
+void CommandRegistry::execute_async(std::string_view id, const Json& args, Done done, double timeout_seconds) const {
+	if (!done) done = [](Json, std::string) {};
+	const Command* command = find(id);
+	if (!command || !command->run_async) {
+		std::string error;
+		Json result = execute(id, args, &error);
+		done(std::move(result), std::move(error));
+		return;
+	}
+	if (std::string why = held_back(command, id); !why.empty()) {
+		done(Json(), std::move(why));
+		return;
+	}
+	if (g_observer) g_observer(command->id);
+	// answered once: the result, the timeout or the exception, whichever comes first
+	struct Wait {
+		Done done;
+		std::unique_ptr<Timer> timer; // its closure keeps the Wait: it goes with the answer
+	};
+	auto wait = std::make_shared<Wait>();
+	wait->done = std::move(done);
+	const auto finish = [wait](Json result, std::string error) {
+		const auto keep = wait;
+		const std::unique_ptr<Timer> timer = std::move(keep->timer);
+		if (Done d = std::exchange(keep->done, {})) d(std::move(result), std::move(error));
+	};
+	const std::string name(id);
+	bool started = false;
+	crash::guarded("command " + command->id, [&] {
+		command->run_async(args, finish);
+		started = true;
+	});
+	if (!started) {
+		finish(Json(), name + " failed (an exception, reported)");
+	} else if (timeout_seconds > 0 && wait->done) {
+		wait->timer = std::make_unique<Timer>();
+		wait->timer->start(timeout_seconds, false, [finish, name, timeout_seconds] {
+			finish(Json(), name + " did not answer in " + std::to_string(static_cast<int>(timeout_seconds)) + " s (it may still be running)");
+		});
+	}
 }
 
 std::string CommandRegistry::display_all(const Command& command) {
@@ -204,14 +368,18 @@ std::string CommandRegistry::key_name(RKey key) {
 
 std::string CommandRegistry::display(std::string_view keys) {
 	std::string out;
-	for (const std::string& part : split_keys(keys)) {
 #ifdef __APPLE__
-		if (part == "Mod") out += "⌘";
-		else if (part == "Shift") out += "⇧";
-		else if (part == "Alt") out += "⌥";
-		else if (part == "Ctrl") out += "⌃";
-		else out += part;
-#else
+	// macOS writes them in this order, whatever order they were typed in: ⌃⌥⇧⌘ and the key
+	const std::vector<std::string> parts = split_keys(keys);
+	static constexpr std::pair<const char*, const char*> kSigns[] = { { "Ctrl", "⌃" }, { "Alt", "⌥" }, { "Shift", "⇧" }, { "Mod", "⌘" } };
+	for (const auto& [name, sign] : kSigns)
+		if (std::find(parts.begin(), parts.end(), name) != parts.end()) out += sign;
+	for (const std::string& part : parts)
+		if (std::none_of(std::begin(kSigns), std::end(kSigns), [&](const auto& s) { return part == s.first; })) out += part;
+	return out;
+#endif
+	for (const std::string& part : split_keys(keys)) {
+#ifndef __APPLE__
 		if (!out.empty()) out += '+';
 		out += part == "Mod" ? "Ctrl" : part;
 #endif

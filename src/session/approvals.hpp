@@ -40,6 +40,7 @@ public:
 
 	// a session of a routine in draft mode: it may read and propose, never edit
 	void set_draft(const std::string& session_key, bool draft);
+	bool is_draft(const std::string& session_key) const { return drafts_.count(session_key) > 0; }
 	// re-checks pending prompts of `session` (called when bypass permissions turns on)
 	void resolve_pending(AgentSession& session);
 

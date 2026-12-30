@@ -60,27 +60,32 @@ void AgentView::wire_engine() {
 			if (const auto a = alive.lock(); a && *a) send();
 		});
 	};
-	session_->on_commands = [this] {
+}
+
+// what an engine tells beyond its turns: the slash list, the MCP servers and the status sheet are the
+// primary's; a sign-in any of the session's engines asks for is shown
+void AgentView::wire_engine_events(AgentSession& session, bool primary) {
+	session.on_commands = [this] {
 		if (slash_ && slash_->visible()) slash_->update();
 	};
-	session_->on_mcp = [this] {
-		hub::note_mcp_states(engine::record_engine(session_->engine_id()), session_->mcp_servers());
+	session.on_mcp = [this, s = &session] {
+		hub::note_mcp_states(engine::record_engine(s->engine_id()), s->mcp_servers());
 		app_.hub().mcp_changed();
 		update_activity(); // the "needs sign-in" notice
 		if (status_sheet_ && status_sheet_->is_open()) status_sheet_->show("Session status", status_markdown());
 	};
-	session_->on_auth_url = [this](const std::string& server, const std::string& url) {
+	session.on_auth_url = [this, s = &session](const std::string& server, const std::string& url) {
 		if (url.empty()) return;
 		// automated runs (tests, screenshots) never open a browser: the URL is printed
 		if (std::getenv("EDITOR_FRAMES")) std::fprintf(stderr, "auth url (%s): %s\n", server.c_str(), url.c_str());
 		else Ropen_url(url.c_str());
-		const std::string who = server.empty() ? engine::Registry::get().short_name(session_->engine_id()) : engine::slash::display_name(server);
+		const std::string who = server.empty() ? engine::Registry::get().short_name(s->engine_id()) : engine::slash::display_name(server);
 		app_.toast().show(Toast::Kind::Info,
 			server.empty() ? std::format("Sign in to {} in your browser: the session goes on once it is done.", who)
 						   : std::format("Sign in to {} in your browser: it reconnects by itself once you are done.", who),
 			"Copy link", [url] { Rclipboard_set_text(url.c_str()); }, 12.0);
 	};
-	session_->on_op_result = [this](const engine::Event& e) {
+	session.on_op_result = [this, s = &session](const engine::Event& e) {
 		const std::string who = e.id.empty() ? std::string() : engine::slash::display_name(e.id);
 		if (e.name == "mcp_authenticate" && e.error) {
 			const std::string server = e.id;
@@ -98,10 +103,10 @@ void AgentView::wire_engine() {
 		} else if (e.name == "login") {
 			if (e.error) {
 				app_.toast().show(Toast::Kind::Error, "The sign-in did not finish: " + e.text, "Sign in in a terminal",
-					[this, alive = std::weak_ptr<bool>(alive_)] {
-						if (const auto a = alive.lock(); a && *a) {
-							const auto argv = engine::Registry::get().engine(session_->engine_id()).login_command();
-							if (!argv.empty()) app_.terminal().open("Sign in", argv, session_->cwd());
+					[this, s, alive = std::weak_ptr<bool>(alive_)] {
+						if (const auto a = alive.lock(); a && *a && owns(s)) {
+							const auto argv = engine::Registry::get().engine(s->engine_id()).login_command();
+							if (!argv.empty()) app_.terminal().open("Sign in", argv, s->cwd());
 						}
 					},
 					12.0);
@@ -110,12 +115,13 @@ void AgentView::wire_engine() {
 			}
 		}
 	};
-	session_->on_status = [this] {
+	session.on_status = [this] {
 		if (status_wanted_ || (status_sheet_ && status_sheet_->is_open())) {
 			if (!status_sheet_) status_sheet_ = std::make_unique<StatusSheet>(app_);
 			status_sheet_->show("Session status", status_markdown());
 		}
 	};
+	if (!primary) session.on_commands = session.on_mcp = session.on_status = {};
 }
 
 bool AgentView::run_slash(const std::string& text) {
@@ -175,7 +181,7 @@ bool AgentView::run_slash(const std::string& text) {
 		return true;
 	}
 	if (ui == "resume") {
-		app_.commands().run("claude.switch");
+		app_.commands().run("ai.switch");
 		return true;
 	}
 	if (ui == "status") {

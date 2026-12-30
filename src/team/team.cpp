@@ -19,7 +19,10 @@
 #include "engine/engine_setup.hpp"
 #include "hub/hub.hpp"
 #include "panels/claude_integration.hpp"
+#include "engine/run_facts.hpp"
 #include "team/mascot_png.hpp"
+#include "team/skill_carry.hpp"
+#include "team/skill_sources.hpp"
 #include "team/team_window.hpp"
 #include "workspace/workspace.hpp"
 
@@ -40,6 +43,10 @@ std::shared_ptr<const engine::Setup> config_setup() { return engine::setup_of(co
 } // namespace
 
 namespace {
+
+using engine::present_on;
+using engine::read_skill_sources;
+using engine::skill_readers;
 
 fs::path personal_dir() { return files::config_dir() / "teammates"; }
 
@@ -68,6 +75,7 @@ Team::Team(EditorApp& app) : app_(app) {
 	});
 	// the editor's plugin publishes the editor's own teammates (the terminal's claude has them too)
 	panels::set_plugin_agents([this] { return plugin_agents(); });
+	host_session_skills();
 	// another workspace: its projects' teammates
 	app_.workspace().on_changed([this](bool) { reload(); });
 }
@@ -75,6 +83,7 @@ Team::Team(EditorApp& app) : app_(app) {
 Team::~Team() {
 	*alive_ = false;
 	panels::set_plugin_agents(nullptr);
+	session::AgentSession::set_skill_host({});
 	session::set_agent_namer(nullptr);
 	for (auto& [key, texture] : textures_) {
 		if (texture != R_INVALID_ID && Ris_initialized() && Rtexture_is_valid(texture)) Rtexture_destroy(texture);
@@ -101,6 +110,10 @@ void Team::reload() {
 			list.push_back(std::move(*t));
 		}
 	}
+	// the enabled Odin plugins' bots (src/plugins): the editor's own, unless the user has one of that id
+	for (const team::Teammate& p : plugin_bots_) {
+		if (std::none_of(list.begin(), list.end(), [&](const team::Teammate& b) { return b.id == p.id; })) list.push_back(p);
+	}
 	// what the engine in use has (the user's agents, the project's, Claude Code's plugins'): listed with a
 	// face, their files untouched; the engine loads them itself
 	const auto config = config_setup();
@@ -120,14 +133,23 @@ void Team::reload() {
 			if (std::none_of(setup.agents.begin(), setup.agents.end(), [&](const team::Teammate& o) { return o.id == t->id; })) setup.agents.push_back(std::move(*t));
 		}
 	}
+	// the bots of the user's other engines (a ~/.claude/agents bot while Codex is the default one, and so on)
+	std::vector<std::shared_ptr<const engine::Setup>> others;
+	if (config->id() != "claude") others.push_back(engine::setup_of("claude"));
+	for (const auto& e : engine::Registry::get().all())
+		if (e->id() != "claude" && e->id() != config->id()) others.push_back(engine::setup_of(e->id()));
+	engine::add_other_agents(setup, others, ctx);
 	skills_ = std::move(setup.skills);
 	mcp_servers_ = std::move(setup.mcp_servers);
 	discovery_stamp_ = discovery_stamp();
 	// the editor's sidecar: faces, tones and on/off of the agents it did not make, the starter pack
 	looks_.clear();
+	picked_.clear();
 	if (std::string text; files::read(personal_dir() / "looks.json", text)) {
 		if (const auto j = Json::parse(text)) {
 			starter_pack_ = (*j)["starter_pack"].is_bool() && (*j)["starter_pack"].as_bool();
+			for (const Json& e : (*j)["engines"].items())
+				if (!e.as_string().empty()) picked_.push_back(e.as_string());
 			for (const auto& [id, v] : (*j)["agents"].members()) {
 				LookEntry e;
 				e.mascot = v["mascot"].as_string();
@@ -138,6 +160,8 @@ void Team::reload() {
 				e.engine = v["engine"].as_string();
 				e.model = v["model"].as_string();
 				e.persona = v["persona"].as_string();
+				for (const auto& [on, model] : v["models"].members())
+					if (!model.as_string().empty()) e.models.emplace_back(on, model.as_string());
 				looks_[id] = e;
 			}
 		}
@@ -154,8 +178,19 @@ void Team::reload() {
 			if (!it->second.emoji.empty()) t.emoji = it->second.emoji;
 			if (!it->second.tone.empty()) t.tone = team::tone_from(it->second.tone);
 			t.enabled = it->second.enabled;
-			if (!it->second.engine.empty()) t.engine = it->second.engine;
-			if (!it->second.model.empty()) t.model = it->second.model;
+			const LookEntry& look = it->second;
+			if (!look.engine.empty() && look.engine != t.engine) {
+				// the model its file names is for the engine the file is of
+				const std::string own = !t.engine.empty() ? t.engine : t.origin.empty() ? std::string("claude") : t.origin;
+				if (!t.model.empty() && look.engine != own && team::models_entry(t, own).empty()) t.models.emplace_back(own, t.model);
+				if (look.engine != own) t.model.clear();
+				t.engine = look.engine;
+			}
+			if (!look.model.empty()) t.model = look.model;
+			for (const auto& m : look.models) {
+				std::erase_if(t.models, [&](const auto& o) { return o.first == m.first; });
+				t.models.push_back(m);
+			}
 			if (!it->second.persona.empty()) t.persona = it->second.persona;
 		} else if (!own_keys) {
 			const team::Look look = team::assign_look(t.id, taken);
@@ -181,26 +216,56 @@ void Team::reload() {
 	refresh_engine_skills();
 }
 
+void Team::use_engine(const std::string& engine) const {
+	if (!engines_used_.insert(engine::choice_engine(engine)).second) return;
+	// not from inside a session's start: the read ends in changed()
+	post_ui([self = const_cast<Team*>(this), alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) self->refresh_engine_skills();
+	});
+}
+
+void Team::set_plugin_bots(std::vector<team::Teammate> bots) {
+	plugin_bots_ = std::move(bots);
+	reload();
+}
+
 void Team::refresh_engine_skills() {
-	std::vector<std::string> ids = { engine::Registry::get().default_id() };
+	std::set<std::string> ids = engines_used_;
+	ids.insert(engine::Registry::get().engine().id());
+	ids.insert(picked_.begin(), picked_.end());
 	for (const team::Teammate& t : members_) {
-		if (!t.engine.empty()) ids.push_back(engine::Registry::get().engine(t.engine).id());
+		if (!t.engine.empty() && t.enabled) ids.insert(engine::Registry::get().engine(t.engine).id());
 	}
-	std::sort(ids.begin(), ids.end());
-	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
-	std::vector<std::shared_ptr<const engine::Setup>> setups;
-	for (const std::string& id : ids) setups.push_back(engine::setup_of(id));
+	std::vector<std::pair<std::shared_ptr<const engine::Setup>, bool>> setups; // published to: on this machine
+	for (const std::string& id : ids) {
+		const team::EngineFact* fact = run_facts().find(id);
+		if (fact) setups.emplace_back(engine::setup_of(id), fact->installed);
+	}
 	engine::SetupContext ctx = setup_context();
 	const int generation = ++skills_generation_;
-	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setups = std::move(setups), ctx = std::move(ctx), generation] {
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setups = std::move(setups), readers = skill_readers(), ctx = std::move(ctx), generation] {
+		const std::vector<engine::SkillSource> sources = read_skill_sources(readers, ctx);
+		std::vector<std::string> shared;
+		for (const engine::SkillSource& s : sources)
+			if (s.shared) shared.push_back(s.name);
 		std::vector<team::EngineSkills> found;
-		for (const auto& setup : setups) {
+		for (const auto& [setup, installed] : setups) {
+			if (const fs::path dir = setup->skills_folder(ctx); installed && !dir.empty()) {
+				engine::prune_bot_skills(dir, sources);
+				engine::publish_bot_skills(shared, sources, dir, {}, present_on(*setup, ctx));
+			}
 			if (auto skills = engine::engine_skills(*setup, ctx)) found.push_back(std::move(*skills));
 		}
-		post_ui([this, alive, found = std::move(found), generation]() mutable {
+		// the ones only Odin finds (a project's .agents/skills): in the one list too
+		team::EngineSkills all{ "odin", "Odin", {} };
+		for (const engine::SkillSource& s : sources) all.skills.push_back({ s.name, s.description, s.origin });
+		found.push_back(std::move(all));
+		post_ui([this, alive, found = std::move(found), sources, generation]() mutable {
 			const auto a = alive.lock();
 			if (!a || !*a || generation != skills_generation_) return;
 			engine_skills_ = std::move(found);
+			skill_sources_ = std::move(sources);
+			skill_sources_read_ = true;
 			changed();
 		});
 	});
@@ -221,14 +286,80 @@ std::string Team::skills_engine(const team::Teammate& t, const std::string& engi
 }
 
 std::vector<std::string> Team::missing_skills(const team::Teammate& t) const {
-	return team::missing_skills(t, team::skills_of(engine_skills_, skills_engine(t)));
+	std::vector<std::string> out = team::missing_skills(t, team::skills_of(engine_skills_, skills_engine(t)));
+	std::erase_if(out, [&](const std::string& name) {
+		return std::any_of(engine_skills_.begin(), engine_skills_.end(), [&](const team::EngineSkills& e) { return team::has_skill(e, name); }) ||
+			std::any_of(skill_sources().begin(), skill_sources().end(), [&](const engine::SkillSource& s) { return s.name == name; });
+	});
+	return out;
+}
+
+std::string Team::carried_skills(const team::Teammate& t, const std::string& engine) const {
+	const auto setup = engine::setup_of(engine);
+	const engine::SetupContext ctx = setup_context();
+	if (setup->id() == "claude") {
+		// a Claude Code session has every skill (team/session_skills): only a bot without the Skill tool is given its own
+		if (t.orchestrator || t.tools.empty() || std::find(t.tools.begin(), t.tools.end(), "Skill") != t.tools.end()) return {};
+		return team::carried_skills(skills_used(t).names, skill_sources(), false);
+	}
+	const bool folder = !setup->skills_folder(ctx).empty();
+	const std::set<std::string> there = present_on(*setup, ctx);
+	std::vector<engine::SkillSource> left; // the ones the engine cannot read itself
+	for (const engine::SkillSource& s : skill_sources())
+		if (!there.contains(s.name)) left.push_back(s);
+	// with a skills folder the shared ones are on their way there: only the bot's own, should one be missing
+	const std::vector<std::string> used = t.orchestrator ? std::vector<std::string>{} : skills_used(t).names;
+	if (folder) std::erase_if(left, [&](const engine::SkillSource& s) { return s.shared && std::find(used.begin(), used.end(), s.name) == used.end(); });
+	return team::carried_skills(used, left, true);
 }
 
 std::string Team::skills_handoff(const team::Teammate& t, const std::string& engine) const {
 	const std::string id = skills_engine(t, engine);
-	const team::EngineSkills* on = team::skills_of(engine_skills_, id);
-	// an engine that lists its skills to the bot itself (Claude Code, Codex, Antigravity): only the ones the bot relies on
-	return on ? team::skills_handoff(t, *on, !engine::setup_of(id)->profile().lists_skills) : std::string();
+	const auto setup = engine::setup_of(id);
+	const std::string carried = carried_skills(t, id);
+	std::string out;
+	if (!t.orchestrator) { // Maestro's prompt lists the skills
+		std::vector<std::string> known;
+		for (const engine::SkillSource& s : skill_sources()) known.push_back(s.name);
+		const team::EngineSkills* on = team::skills_of(engine_skills_, id);
+		const team::EngineSkills none{ id, setup->profile().name, {} };
+		// an engine that lists its skills to the bot itself (Claude Code, Codex, Antigravity): only the ones the bot relies on
+		out = team::skills_handoff(t, on ? *on : none, !setup->profile().lists_skills, known);
+	}
+	if (!carried.empty()) out += (out.empty() ? "" : "\n") + carried;
+	return out;
+}
+
+const team::RunFacts& Team::run_facts() const {
+	const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	if (facts_at_ < 0.0 || now - facts_at_ > 1.0 || facts_.default_engine != engine::Registry::get().engine().id() || facts_.picked != picked_) {
+		facts_ = engine::run_facts(picked_, [](const std::string& id) {
+			std::vector<std::string> out;
+			for (const engine::SetupModel& m : engine::setup_of(id)->models()) {
+				out.push_back(m.value);
+				if (!m.label.empty()) out.push_back(m.label);
+			}
+			return out;
+		});
+		facts_at_ = now;
+	}
+	return facts_;
+}
+
+team::RunPlan Team::plan_run(const team::Teammate& t, const team::RunOn& given, const std::optional<team::RunOn>& stage, const std::string& session_engine) const {
+	return team::plan_run(t, given, stage, session_engine, run_facts());
+}
+
+std::string Team::model_for(const std::string& bot_id, const std::string& engine) const {
+	const team::Teammate* t = find(bot_id);
+	return t ? team::model_on(*t, engine::choice_engine(engine), run_facts()) : std::string();
+}
+
+void Team::set_picked_engines(std::vector<std::string> engines) {
+	if (engines == picked_) return;
+	picked_ = std::move(engines);
+	save_looks();
+	reload();
 }
 
 void Team::changed() {
@@ -273,12 +404,11 @@ bool Team::owns_file(const team::Teammate& t) const {
 	return team::editor_own(t) || (t.scope == team::Scope::Project && !t.role.empty() && !t.file.empty() && t.plugin.empty() && looks_.find(t.id) == looks_.end());
 }
 
-// the model an agent's own file says (an override of Odin's aside)
-static std::string file_model(const team::Teammate& t) {
+// the agent as its own file has it (Odin's overrides aside)
+static std::optional<team::Teammate> file_agent(const team::Teammate& t) {
 	std::string text;
 	if (t.file.empty() || !files::read(t.file, text)) return {};
-	const auto parsed = team::parse_markdown(text);
-	return parsed ? parsed->model : std::string();
+	return team::parse_markdown(text);
 }
 
 bool Team::save(const team::Teammate& in, std::string& error, bool write_definition) {
@@ -289,10 +419,14 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 		const auto before = looks_.find(t.id);
 		const std::string kept_engine = before != looks_.end() ? before->second.engine : std::string();
 		const std::string kept_model = before != looks_.end() ? before->second.model : std::string();
-		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, kept_engine, kept_model, t.persona };
+		const auto kept_models = before != looks_.end() ? before->second.models : decltype(t.models){};
+		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, kept_engine, kept_model, t.persona, kept_models };
 		save_looks();
 		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
-			t.model = file_model(t); // Odin's override never goes into the agent's own file
+			// Odin's override never goes into the agent's own file
+			const auto own = file_agent(t);
+			t.model = own ? own->model : std::string();
+			t.models = own ? own->models : decltype(t.models){};
 			if (!files::write(t.file, team::to_markdown(t, false))) {
 				error = "cannot write " + files::generic(t.file);
 				return false;
@@ -326,23 +460,47 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 }
 
 bool Team::set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error) {
+	// with no engine of its own: the engine that has the model, else the default one
+	std::string on = engine;
+	if (on.empty()) {
+		const team::RunFacts& facts = run_facts();
+		on = facts.default_engine;
+		if (!model.empty() && !team::model_belongs(model, on, {}, facts)) {
+			for (const team::EngineFact& e : facts.engines) {
+				if (!team::model_belongs(model, e.id, {}, facts)) continue;
+				on = e.id;
+				break;
+			}
+		}
+	}
+	return set_models(id, engine, { { on, model } }, error);
+}
+
+bool Team::set_models(const std::string& id, const std::optional<std::string>& engine, const std::vector<std::pair<std::string, std::string>>& models,
+	std::string& error) {
 	const team::Teammate* found = find(id);
 	if (!found) {
 		error = "no bot " + id;
 		return false;
 	}
 	team::Teammate t = *found;
-	if (owns_file(t)) {
-		t.engine = engine; // "" the session's engine; "claude" pins Claude Code
-		t.model = model;
-		return save(t, error);
-	}
+	if (engine) team::set_preferred_engine(t, *engine, run_facts()); // "" the session's engine; "claude" prefers Claude Code
+	for (const auto& [on, model] : models) team::set_model_on(t, on, model, run_facts());
+	if (owns_file(t)) return save(t, error);
 	// the user's / a project's / a plugin's agent: Odin's override, never its file
 	auto it = looks_.find(t.id);
 	if (it == looks_.end()) it = looks_.emplace(t.id, LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled }).first;
-	it->second.engine = engine;
-	// the model its own file says already is no override
-	it->second.model = it->second.engine.empty() && model == file_model(t) ? std::string() : model;
+	const auto own = file_agent(t);
+	LookEntry& look = it->second;
+	look.engine = own && own->engine == t.engine ? std::string() : t.engine;
+	// what its own file says already is no override
+	look.model = look.engine.empty() && own && t.model == own->model ? std::string() : t.model;
+	look.models = t.models;
+	if (own) {
+		team::Teammate plain = *own;
+		plain.origin = t.origin;
+		std::erase_if(look.models, [&](const auto& m) { return look.engine.empty() && team::model_on(plain, m.first, run_facts()) == m.second; });
+	}
 	save_looks();
 	reload();
 	return true;
@@ -375,6 +533,7 @@ std::vector<team::NativeAgent> Team::native_agents(const std::string& engine) co
 
 team::PersonaPlan Team::persona_plan(const team::Teammate& t, const std::string& engine) const {
 	const std::string id = engine::Registry::get().engine(engine).id();
+	use_engine(id);
 	// an Odin bot's whole prompt (its tone, how it signs, its notes); an agent file's own body
 	// Maestro: its prompt generated for that engine (its roster, the adaptive layer when the user's setup orchestrates)
 	const std::string prompt = t.orchestrator && id != "claude" ? maestro_prompt(id)
@@ -390,11 +549,16 @@ team::PersonaPlan Team::persona_plan(const team::Teammate& t, const std::string&
 	}
 	team::PersonaPlan plan = team::plan_persona(t, id, native_agents(id), prompt, published);
 	// its skills there go with its definition (a delegation's handoff then leaves them out: flow_center's host)
-	if (plan.kind == team::PersonaPlan::Kind::Carried && !t.orchestrator) {
+	if (plan.kind == team::PersonaPlan::Kind::Carried) {
 		if (const std::string skills = skills_handoff(t, id); !skills.empty()) {
 			plan.carried += "\n" + skills;
 			plan.skills_chars = skills.size() + 1;
 		}
+	}
+	// its name is a relay in the --agents file (it prefers another engine): here it runs as its real definition
+	if (id == "claude" && plan.kind == team::PersonaPlan::Kind::Own && relayed(t.id)) {
+		plan.kind = team::PersonaPlan::Kind::Native;
+		plan.native = team::definition_name(t.id);
 	}
 	return plan;
 }
@@ -404,6 +568,8 @@ team::PersonaPlan Team::persona_plan(const std::string& id, const std::string& e
 	return {};
 }
 
+void Team::open_panel() { window_->open_panel(); }
+void Team::refresh_panel() { window_->refresh_panel(); }
 void Team::edit(const std::string& id) {
 	if (window_) window_->edit(id);
 }
@@ -414,7 +580,7 @@ void Team::test(const std::string& command) {
 
 bool Team::overridden(const std::string& id) const {
 	const auto it = looks_.find(id);
-	return it != looks_.end() && (!it->second.engine.empty() || !it->second.model.empty());
+	return it != looks_.end() && (!it->second.engine.empty() || !it->second.model.empty() || !it->second.models.empty());
 }
 
 fs::path Team::personal_file(const std::string& id) { return personal_dir() / (id + ".md"); }
@@ -479,6 +645,11 @@ std::string Team::agents_file() {
 	// the user's own workflow: Maestro adapts to it (a cached review of this setup, else the heuristic
 	// one while a review runs in the background)
 	review_workflow(false);
+	// an engine installed or gone since: other bots have relays
+	if (team::redirects_json(redirects()) != agents_redirects_) {
+		agents_dirty_ = true;
+		write_redirects();
+	}
 	if (agents_dirty_ || agents_path_.empty()) {
 		std::vector<std::pair<fs::path, std::string>> notes;
 		for (const auto& t : members_) notes.emplace_back(notes_file(t), this->notes(t));
@@ -489,7 +660,16 @@ std::string Team::agents_file() {
 		const std::vector<team::Teammate> roster = roster_for_agents({}, extra, "claude");
 		// a bot assigned to another engine: a relay of its name that delegates through Odin (--agents wins over
 		// the user's and the project's agents of that name)
-		files::write(file, team::with_relays(team::agents_json(roster, notes, extra), redirects()));
+		const std::vector<team::Redirect> moved = redirects();
+		std::vector<team::BotDefinition> real;
+		for (const team::Redirect& r : moved) {
+			const team::Teammate* t = find(r.id);
+			if (!t) continue;
+			real.push_back({ t->id, t->name, team::editor_own(*t) ? team::full_prompt(*t, notes_file(*t), this->notes(*t)) : t->instructions,
+				team::model_on(*t, "claude", run_facts()), t->tools });
+		}
+		files::write(file, team::with_definitions(team::with_relays(team::agents_json(roster, notes, extra), moved), real));
+		agents_redirects_ = team::redirects_json(moved);
 		agents_dirty_ = false;
 		agents_path_ = files::generic(file);
 	}
@@ -521,11 +701,23 @@ void Team::save_looks() const {
 		if (!e.engine.empty()) entry.set("engine", Json(e.engine));
 		if (!e.model.empty()) entry.set("model", Json(e.model));
 		if (!e.persona.empty()) entry.set("persona", Json(e.persona));
+		if (!e.models.empty()) {
+			Json models = Json::object();
+			for (const auto& [on, model] : e.models) models.set(on, Json(model));
+			entry.set("models", std::move(models));
+		}
 		agents.set(id, std::move(entry));
 	}
 	std::error_code ec;
 	fs::create_directories(personal_dir(), ec);
-	files::write(personal_dir() / "looks.json", Json::object({ { "starter_pack", starter_pack_ }, { "agents", std::move(agents) } }).dump());
+	Json out = Json::object({ { "starter_pack", starter_pack_ } });
+	if (!picked_.empty()) {
+		Json engines = Json::array();
+		for (const std::string& e : picked_) engines.push(e);
+		out.set("engines", std::move(engines));
+	}
+	out.set("agents", std::move(agents));
+	files::write(personal_dir() / "looks.json", out.dump());
 }
 
 // the times of the folders agents come from: cheap, read when a session starts
@@ -538,6 +730,10 @@ std::string Team::discovery_stamp() const {
 	};
 	const engine::SetupContext ctx = setup_context();
 	for (const fs::path& p : config_setup()->watched(ctx)) add(p);
+	for (const auto& e : engine::Registry::get().all()) {
+		if (e->id() == config_id()) continue;
+		for (const team::AgentDir& d : engine::setup_of(e->id())->agent_dirs(ctx)) add(d.dir);
+	}
 	for (const fs::path& root : ctx.roots) add(root / ".odin" / "agents");
 	return stamp;
 }
@@ -608,6 +804,7 @@ std::vector<std::pair<std::string, std::string>> Team::plugin_agents() const {
 		}
 		team::Teammate copy = t;
 		copy.instructions = team::full_prompt(t, notes_file(t), notes(t));
+		copy.models.clear();
 		if (t.orchestrator && !extra.empty()) copy.instructions += "\n" + extra;
 		out.emplace_back(t.id + ".md", team::to_markdown(copy, false));
 	}
@@ -705,6 +902,9 @@ bool Team::adaptive() const { return team::adaptive_mode(app_.config().team_orch
 
 std::vector<team::Teammate> Team::roster_for_agents(std::string_view prefix, std::string& maestro_extra, const std::string& session_engine) const {
 	std::vector<team::Teammate> roster = members_;
+	// an agent file of Claude Code's holds one model: its own engine's
+	if (session_engine == "claude")
+		for (team::Teammate& t : roster) t.model = team::model_on(t, "claude", run_facts());
 	maestro_extra = maestro_roster(prefix, session_engine);
 	// the stages the user set to run on another engine / model (the Workflow form): delegate with stage=<name>
 	if (profile_) {

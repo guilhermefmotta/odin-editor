@@ -1,0 +1,10 @@
+id = "odin.bad-signature"
+name = "Bad Signature Sample"
+version = "1.0.0"
+description = "Signed by another key."
+publisher = "odin"
+license = "MIT"
+odin = "^1"
+permissions = []
+
+[contributes]

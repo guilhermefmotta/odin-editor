@@ -8,6 +8,9 @@ name: build
 # once with zig for glibc 2.17+) and its own platform's odin-server. Every run uploads the packages
 # as artifacts; a tag v* also publishes them, with SHA256SUMS.txt, as a GitHub release.
 #
+# odin-plugin-host (plugins with code: docs/plans/plugins.md G3, P6) is built and bundled beside the program, and beside
+# each odin-server; REQUIRE_PLUGIN_HOST=1 fails a package that lacks one.
+#
 # ripgrep (Search in Files, the bots' search: src/features/ripgrep) is bundled beside the program: the release
 # pinned by version and SHA-256 in scripts/ripgrep.json, fetched by scripts/fetch_ripgrep.sh (cached in .cache/ripgrep).
 #
@@ -27,6 +30,7 @@ concurrency:
 env:
   BUILD_TYPE: Release
   ODIN_SENTRY_DSN: ${{ secrets.ODIN_SENTRY_DSN }}
+  REQUIRE_PLUGIN_HOST: "1"
 
 jobs:
   servers:
@@ -50,8 +54,8 @@ jobs:
       - name: Strip and check
         run: |
           STRIP=$(command -v llvm-strip || ls /usr/bin/llvm-strip-* | sort -V | tail -1)
-          "$STRIP" dist/remote/*/odin-server
-          file dist/remote/*/odin-server
+          "$STRIP" dist/remote/*/odin-server dist/remote/*/odin-plugin-host
+          file dist/remote/*/odin-server dist/remote/*/odin-plugin-host
           dist/remote/linux-x86_64/odin-server --version
           sudo apt-get update -q >/dev/null
           sudo apt-get install -y --no-install-recommends qemu-user-static libc6-arm64-cross >/dev/null
@@ -148,7 +152,7 @@ jobs:
         run: |
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $dumpbin = Get-ChildItem -Recurse "$vs\VC\Tools\MSVC" -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
-          foreach ($exe in "build/Release/odin-editor.exe", "build/Release/odin-server.exe") {
+          foreach ($exe in "build/Release/odin-editor.exe", "build/Release/odin-server.exe", "build/Release/odin-plugin-host.exe") {
             if (-not (Test-Path $exe)) { throw "no $exe" }
             $deps = & $dumpbin.FullName /nologo /dependents $exe | Where-Object { $_ -match '\.dll' } | ForEach-Object { $_.Trim().ToLower() }
             Write-Output "$exe imports:"; $deps | ForEach-Object { Write-Output "  $_" }
@@ -164,7 +168,7 @@ jobs:
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
-          chmod +x dist/remote/*/odin-server
+          chmod +x dist/remote/*/odin-server dist/remote/*/odin-plugin-host
           REQUIRE_RG=1 DMG=1 scripts/package_macos.sh build dist
           mv dist/odin-editor-macos.zip dist/odin-editor-macos-arm64.zip
           mv dist/odin-editor-macos.dmg dist/odin-editor-macos-arm64.dmg
@@ -172,7 +176,7 @@ jobs:
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
-          chmod +x dist/remote/*/odin-server
+          chmod +x dist/remote/*/odin-server dist/remote/*/odin-plugin-host
           REQUIRE_RG=1 scripts/package_linux.sh build dist
 
       - name: Package (Windows)
@@ -212,7 +216,7 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            Downloads: Linux x86_64 (`.tar.gz`: the program, its `.desktop` file and icons), macOS arm64 (`.dmg` / `.zip`), Windows x64 (`.zip`: `odin-editor.exe` + `odin-server.exe`). Each one carries the remote servers for Linux hosts (x86_64 and arm64) and ripgrep for Search in Files. Check the files against `SHA256SUMS.txt`.
+            Downloads: Linux x86_64 (`.tar.gz`: the program, its `.desktop` file and icons), macOS arm64 (`.dmg` / `.zip`), Windows x64 (`.zip`: `odin-editor.exe` + `odin-server.exe` + `odin-plugin-host.exe`). Each one carries the remote servers for Linux hosts (x86_64 and arm64) and ripgrep for Search in Files. Check the files against `SHA256SUMS.txt`.
 
             The macOS app is not signed nor notarized: the first time, right click Odin.app > Open (or `xattr -dr com.apple.quarantine /Applications/Odin.app`). Linux and Windows need a Vulkan driver (on Linux `libvulkan1` and the GPU's driver, e.g. `mesa-vulkan-drivers`).
           files: artifacts/*

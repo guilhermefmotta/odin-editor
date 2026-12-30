@@ -570,7 +570,7 @@ struct ScriptHost : Host {
 	std::string approve_answer = "Continue";
 	int choose_pick = 0;
 	std::vector<Choice> choices;
-	std::vector<std::string> removed;
+	std::vector<std::string> removed, made, kept; // the branches' worktrees: retired, made, left for the user
 	int64_t clock = 1000;
 	int keys = 0;
 	std::function<std::string(const std::string&)> folder; // the per-folder limit's answer ("" room)
@@ -614,7 +614,9 @@ struct ScriptHost : Host {
 		done("diff of " + path, { path + "/f.txt" }, {});
 	}
 	void apply_patch(const std::string&, const std::string&, std::function<void(std::string)> done) override { done({}); }
-	void remove_worktree(const std::string&, const std::string& path) override { removed.push_back(path); }
+	void retire_worktree(const BranchTree& t, const std::string& applied) override { removed.push_back(t.path + (applied.empty() ? "" : " applied")); }
+	void worktree_made(const BranchTree& t) override { made.push_back(t.path); }
+	void keep_worktree(const BranchTree& t) override { kept.push_back(t.path); }
 	void run_event(const std::string&, const std::string& what, const std::string& text) override { events.push_back(what + ":" + text); }
 	int64_t now() override { return clock++; }
 };
@@ -863,7 +865,8 @@ void test_orchestrator_script(const fs::path& dir) {
 		const std::string id = o.run_flow(*spec, { { "input", "plan X" } }, "s6", files::generic(work), "", error);
 		CHECK(o.run_info(id)->state == NodeState::Done);
 		CHECK(host.choices.size() == 1 && host.choices[0].branches.size() == 2 && host.choices[0].branches[0].patch.starts_with("diff of /wt/"));
-		CHECK(host.removed.size() == 2); // both worktrees removed after the merge
+		CHECK(host.made.size() == 2 && host.kept.empty() && host.removed.size() == 2); // both worktrees retired after the merge, one of them applied
+		CHECK(std::count_if(host.removed.begin(), host.removed.end(), [](const std::string& p) { return p.ends_with(" applied"); }) == 1);
 		// the implement step got the chosen (claude) plan
 		CHECK(host.launched.back().request.prompt.find(id + ":plans:claude") != std::string::npos);
 		const Graph* g = o.graph("s6");
@@ -1129,7 +1132,14 @@ struct ProcessHost : Host {
 		flow::apply_patch(cwd, patch, error);
 		done(error);
 	}
-	void remove_worktree(const std::string& cwd, const std::string& path) override { flow::remove_worktree(cwd, path, worktrees); }
+	void retire_worktree(const BranchTree& t, const std::string& applied) override {
+		const std::string name = fs::path(t.path).filename().string();
+		std::string kept, error;
+		if (!flow::retire_worktree(t.cwd, t.path, worktrees, t.base, wtruns::keep_ref(name), kept, error)) refused.push_back(error);
+		else if (!applied.empty() && drop_applied_ref(t.cwd, t.base, kept, applied)) kept.clear();
+		if (!kept.empty()) refs.push_back(kept);
+	}
+	std::vector<std::string> refs, refused; // the kept refs of the branches not chosen, why one stayed
 	void snapshot(const std::string& cwd, std::function<void(std::string)> done) override {
 		std::string base = Process::run({ "git", "stash", "create" }, cwd).out;
 		while (!base.empty() && base.back() == '\n') base.pop_back();
@@ -1401,16 +1411,10 @@ steps:
 		const std::string list = Process::run({ "git", "-C", repo.string(), "worktree", "list" }, repo).out;
 		CHECK(std::count(list.begin(), list.end(), '\n') == 1);
 		std::error_code e2;
-#ifdef _WIN32
-		// Windows keeps the folder while the fake agent still runs in it: end them, then the
-		// leftover goes on the next try
-		for (auto& [k, p] : host.procs) {
-			(void)k;
-			if (p->process) p->process->terminate();
-		}
-		for (int i = 0; i < 50 && flow::retry_leftover_worktrees() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-#endif
 		CHECK(!fs::exists(host.worktrees / (id + "-change-claude"), e2));
+		// what the user did not choose is not lost: claude's work is under its ref, codex's is in the folder
+		CHECK(host.refused.empty() && host.refs == std::vector<std::string>{ wtruns::keep_ref(id + "-change-claude") });
+		CHECK(Process::run({ "git", "-C", repo.string(), "show", wtruns::keep_ref(id + "-change-claude") + ":app.txt" }, repo).out.find("from-x") != std::string::npos);
 		// a choice that does not apply (the user changed the same line meanwhile): kept, with a note
 		git(repo, { "checkout", "-q", "--", "app.txt" });
 		host.choose_pick = 0;
@@ -1422,8 +1426,9 @@ steps:
 		const std::string list2 = Process::run({ "git", "-C", repo.string(), "worktree", "list" }, repo).out;
 		CHECK(std::count(list2.begin(), list2.end(), '\n') == 3);
 		// cleanup the kept ones as the user would
-		for (const char* b : { "claude", "codex" }) flow::remove_worktree(repo, host.worktrees / (id2 + "-change-" + b), host.worktrees);
-		CHECK(!flow::remove_worktree(repo, repo, host.worktrees)); // never outside its folder
+		std::string ref, why;
+		for (const char* b : { "claude", "codex" }) CHECK(flow::retire_worktree(repo, host.worktrees / (id2 + "-change-" + b), host.worktrees, {}, {}, ref, why));
+		CHECK(!flow::retire_worktree(repo, repo, host.worktrees, {}, {}, ref, why)); // never outside its folder
 	}
 	// the graphs were saved
 	CHECK(fs::exists(graph_file(dir / "graphs", "flow-session")) && fs::exists(graph_file(dir / "graphs", "fan-session")));
@@ -1604,14 +1609,13 @@ void test_skills_across_engines(const fs::path& dir) {
 	if (!revisor || !impl) return;
 	std::vector<team::Teammate> roster = { team::builtin_team()[0], *revisor, *impl };
 	roster[1].scope = roster[2].scope = team::Scope::User;
-	// Maestro's roster: skills by engine, each bot's declared ones on its line
+	// Maestro's roster: one list of skills for every engine, each bot's declared ones on its line
 	const std::string section = team::maestro_section(roster, claude->skills, {}, {}, engines);
-	const size_t by_engine = section.find("## Skills by engine"), on_claude = section.find("### Claude Code"), on_agy = section.find("### Antigravity");
-	CHECK(by_engine != std::string::npos && on_claude != std::string::npos && on_agy != std::string::npos && on_claude < on_agy);
-	CHECK(section.find("- deploy: Deploys the app to prod", on_claude) < on_agy);
-	CHECK(section.find("- lint: Lints the code base", on_agy) != std::string::npos && section.find("- lint:") > on_agy);
-	CHECK(section.find("[engine: agy, skills: lint, deploy (not on Antigravity)]") != std::string::npos);
-	CHECK(section.find("[engine: claude, skills: deploy]") != std::string::npos);
+	const size_t skills = section.find("## Skills\n");
+	CHECK(skills != std::string::npos && section.find("## Skills by engine") == std::string::npos && section.find("not on ") == std::string::npos);
+	CHECK(section.find("- deploy: Deploys the app to prod", skills) != std::string::npos && section.find("- lint: Lints the code base", skills) != std::string::npos);
+	CHECK(section.find("[prefers engine: agy, skills: lint, deploy]") != std::string::npos);
+	CHECK(section.find("[prefers engine: claude, skills: deploy]") != std::string::npos);
 	if (const size_t from = section.find("### The user's own"), to = section.find("## Delegating"); from != std::string::npos && to != std::string::npos && from < to)
 		std::printf("--- roster (skills) ---\n%s\n", section.substr(from, to - from).c_str());
 
@@ -1668,12 +1672,12 @@ void test_skills_across_engines(const fs::path& dir) {
 	}
 	CHECK(mode_revisor == "acp");
 	CHECK(to_revisor.find("Skills available to you on Antigravity:\n- lint: Lints the code base\n") != std::string::npos);
-	CHECK(to_revisor.find("Not available to you on Antigravity: deploy.") != std::string::npos);
+	CHECK(to_revisor.find("Not found on this machine: deploy.") != std::string::npos);
 	CHECK(to_revisor.find("Deploys the app") == std::string::npos);
 	// before the report contract (the last part of the handoff)
 	CHECK(to_revisor.find("## Your skills on Antigravity") < to_revisor.find("STATUS:"));
 	CHECK(to_impl.find("Skills available to you on Claude Code:\n- deploy: Deploys the app to prod\n") != std::string::npos);
-	CHECK(to_impl.find("lint") == std::string::npos && to_impl.find("Not available") == std::string::npos);
+	CHECK(to_impl.find("lint") == std::string::npos && to_impl.find("Not found") == std::string::npos);
 	if (const size_t from = to_revisor.find("## Your skills"); from != std::string::npos)
 		std::printf("--- handoff to revisor (skills) ---\n%s\n", to_revisor.substr(from, 400).c_str());
 	// a flow step's package carries them the same way
@@ -1835,6 +1839,53 @@ void test_isolated_runs(const fs::path& dir) {
 	const std::string diff = Process::run({ "git", "-C", repo.string(), "diff", w.base, "refs/odin/worktrees/bot-d1", "--", "a.txt" }, repo).out;
 	CHECK(diff.find("+TWO") != std::string::npos);
 	// a worktree that changed nothing: removed, no ref
+	{ // the user's setup for every new worktree: a command (what it changes is the start, not the bot's work), a shared folder
+		fs::create_directories(repo / "deps", ec);
+		files::write(repo / "deps" / "lib.txt", "shared\n");
+		const std::string excludes = "deps/\n";
+		files::write(repo / ".git" / "info" / "exclude", excludes);
+#ifdef _WIN32
+		const std::string command = "echo made> made.txt";
+#else
+		const std::string command = "echo made > made.txt";
+#endif
+		std::string why;
+		CHECK(flow::set_worktree_setup(repo, { command, { "deps", "../outside", "a.txt" } }, why));
+		CHECK(flow::worktree_setup(repo).command == command && flow::worktree_setup(repo).links.size() == 3);
+		const WorktreeResult s = flow::make_worktree(repo, root, "bot-setup");
+		CHECK(s.error.empty() && s.note.find("../outside") != std::string::npos);
+		CHECK(files::read(fs::path(s.path) / "made.txt", text) && text.starts_with("made"));
+		std::vector<std::string> none;
+		CHECK(flow::diff_worktree(s.path, s.base, patch, none, err) && none.empty());
+#ifndef _WIN32 // a link needs a privilege there
+		CHECK(files::read(fs::path(s.path) / "deps" / "lib.txt", text) && text == "shared\n");
+#endif
+		std::string ref;
+		CHECK(flow::retire_worktree(repo, s.top, root, s.base, "refs/odin/worktrees/bot-setup", ref, err) && ref.empty());
+		CHECK(!fs::exists(s.top, ec) && fs::exists(repo / "deps" / "lib.txt")); // the link went, not what it led to
+
+		CHECK(flow::set_worktree_setup(repo, { "exit 3", {} }, why));
+		const WorktreeResult n = flow::make_branch_worktree(repo, "feature/one", "");
+		CHECK(n.error.empty() && n.note.find("exit 3") != std::string::npos);
+		CHECK(n.top.ends_with("-worktrees/feature-one"));
+		CHECK(Process::run({ "git", "-C", n.top, "branch", "--show-current" }, repo).out.starts_with("feature/one"));
+		CHECK(flow::set_worktree_setup(repo, {}, why) && flow::worktree_setup(repo).command.empty());
+		CHECK(!flow::make_branch_worktree(repo, "feature/one", "").error.empty());
+		CHECK(!flow::make_branch_worktree(repo, "--force", "").error.empty() && !flow::make_branch_worktree(repo, "two", "nowhere").error.empty());
+		CHECK(!flow::make_branch_worktree(repo, "#4", "").error.empty()); // no origin
+		// from a worktree: beside the checkout; a branch that exists
+		git(repo, { "branch", "three" });
+		const WorktreeResult m = flow::make_branch_worktree(n.top, "three", "");
+		CHECK(m.error.empty() && fs::path(m.top).parent_path() == fs::path(n.top).parent_path());
+		// a request of a remote, and a branch only the remote has
+		const fs::path other = repo.parent_path() / "clone-of-it";
+		git(repo, { "update-ref", "refs/pull/4/head", "HEAD" });
+		git(repo, { "branch", "far" });
+		Process::run({ "git", "clone", "-q", files::generic(repo), files::generic(other) }, repo.parent_path());
+		const WorktreeResult p = flow::make_branch_worktree(other, "#4", ""), f = flow::make_branch_worktree(other, "far", "");
+		CHECK(p.error.empty() && f.error.empty());
+		CHECK(Process::run({ "git", "-C", f.top, "rev-parse", "--abbrev-ref", "far@{upstream}" }, repo).out.starts_with("origin/far"));
+	}
 	const WorktreeResult w2 = flow::make_worktree(repo, root, "bot-d2");
 	CHECK(flow::retire_worktree(repo, w2.top, root, w2.base, "refs/odin/worktrees/bot-d2", kept, err) && kept.empty() && !fs::exists(w2.top, ec));
 	// never outside its folder
@@ -1848,6 +1899,223 @@ void test_isolated_runs(const fs::path& dir) {
 	CHECK(!flow::apply_patch(repo, patch, err));
 	CHECK(files::read(repo / "a.txt", text) && text == "one\nUSER\nmine\n");
 	CHECK(flow::retire_worktree(repo, w3.top, root, w3.base, "refs/odin/worktrees/bot-d3", kept, err) && !kept.empty());
+	// the user's git config never changes the patch: a new nested file lands where the bot made it
+	files::write(repo / "a.txt", "one\ntwo\nmine\n");
+	const std::vector<std::vector<std::string>> configs = { { "diff.noprefix", "true" }, { "diff.mnemonicPrefix", "true" }, { "diff.external", "echo not-a-patch" } };
+	for (size_t i = 0; i < configs.size(); ++i) {
+		git(repo, { "config", configs[i][0], configs[i][1] });
+		const std::string n = std::to_string(i), file = "new" + n + ".txt";
+		const WorktreeResult wc = flow::make_worktree(repo, root, "bot-c" + n);
+		fs::create_directories(fs::path(wc.path) / "src", ec);
+		files::write(fs::path(wc.path) / "src" / file, "nested\n");
+		files::write(fs::path(wc.path) / "a.txt", "one\ntwo\nmine\n" + n + "\n");
+		CHECK(flow::diff_worktree(wc.path, wc.base, patch, changed, err) && changed.size() == 2);
+		CHECK(flow::apply_patch(repo, patch, err));
+		CHECK(files::read(repo / "src" / file, text) && text == "nested\n" && !fs::exists(repo / file, ec));
+		CHECK(files::read(repo / "a.txt", text) && text == "one\ntwo\nmine\n" + n + "\n");
+		files::write(repo / "a.txt", "one\ntwo\nmine\n");
+		CHECK(flow::retire_worktree(repo, wc.top, root, wc.base, {}, kept, err));
+		git(repo, { "config", "--unset", configs[i][0] });
+	}
+	// what git ignores is in no commit: a file only the worktree has keeps it, named; what an install makes
+	// again, or the checkout has too, does not
+	files::write(repo / ".gitignore", ".env\nnode_modules/\n");
+	files::write(repo / ".env", "KEY=1\n");
+	const WorktreeResult w4 = flow::make_worktree(repo, root, "bot-d4");
+	fs::create_directories(fs::path(w4.path) / "node_modules" / "x", ec);
+	files::write(fs::path(w4.path) / "node_modules" / "x" / "i.js", "1\n");
+	files::write(fs::path(w4.path) / ".env", "KEY=2\n");
+	std::vector<std::string> risk;
+	CHECK(flow::at_risk_files(w4.top, repo, risk) && risk == std::vector<std::string>{ ".env" });
+	CHECK(!flow::retire_worktree(repo, w4.top, root, w4.base, "refs/odin/worktrees/bot-d4", kept, err) && err.find(".env") != std::string::npos);
+	CHECK(files::read(fs::path(w4.path) / ".env", text) && text == "KEY=2\n");
+	files::write(fs::path(w4.path) / ".env", "KEY=1\n"); // the same as the user's
+	CHECK(flow::at_risk_files(w4.top, repo, risk) && risk.empty());
+	CHECK(flow::retire_worktree(repo, w4.top, root, w4.base, "refs/odin/worktrees/bot-d4", kept, err) && !fs::exists(w4.top, ec));
+}
+
+// the engines of a chat in worktrees of their own (flow/flow_lanes): git settings of the user's, git's lock held,
+// .worktreeinclude, two of them on one line, undo, restore, a restart in the middle
+void test_lane_worktrees(const fs::path& dir) {
+	using namespace ed::flow;
+	const fs::path repo = dir / "lane-repo", root = dir / "lane-worktrees";
+	std::error_code ec;
+	fs::create_directories(repo / "sub", ec);
+	auto git = [](const fs::path& at, std::vector<std::string> args) {
+		std::vector<std::string> argv = { "git", "-C", at.string() };
+		argv.insert(argv.end(), args.begin(), args.end());
+		return Process::run(argv, at);
+	};
+	auto text_of = [](const fs::path& p) {
+		std::string t;
+		files::read(p, t);
+		return t;
+	};
+	std::string lines;
+	for (int i = 1; i <= 30; ++i) lines += "line " + std::to_string(i) + "\n";
+	git(repo, { "init", "-q" });
+	git(repo, { "config", "user.email", "t@t" });
+	git(repo, { "config", "user.name", "t" });
+	// (a repository with no commit has nothing to start from: said, nothing made)
+	const WorktreeResult none = make_worktree(repo, root, "bot-none");
+	CHECK(!none.error.empty() && !fs::exists(root / "bot-none", ec));
+	files::write(repo / "a.txt", lines);
+	files::write(repo / ".gitignore", ".env\nlocal/\n*.big\n");
+	files::write(repo / "sub" / "s.txt", "s\n");
+	git(repo, { "add", "." });
+	git(repo, { "commit", "-qm", "init" });
+	files::write(repo / "a.txt", "mine\n" + lines); // uncommitted: both start from it
+
+	// ---- .worktreeinclude ----
+	files::write(dir / "outside.txt", "secret of another folder\n");
+	files::write(repo / ".env", "KEY=1\n");
+	fs::create_directories(repo / "local", ec);
+	files::write(repo / "local" / "dev.json", "{}\n");
+	files::write(repo / "local" / "other.json", "{}\n");
+	files::write(repo / "huge.big", std::string(65u << 20, 'x'));
+	files::write(repo / "seen.txt", "listed, not ignored\n");
+	fs::create_symlink(dir / "outside.txt", repo / "local" / "abs.link", ec);
+	fs::create_symlink(fs::path("..") / ".." / "outside.txt", repo / "local" / "rel.link", ec);
+	fs::create_directory_symlink(dir, repo / "local" / "up", ec);
+	files::write(repo / ".worktreeinclude", ".env\nlocal/dev.json\nlocal/*.link\nlocal/up/outside.txt\n../outside.txt\n" + (dir / "outside.txt").string() + "\n*.big\nseen.txt\n");
+	const WorktreeResult a = make_worktree(repo, root, "bot-a"), b = make_worktree(repo, root, "bot-b");
+	CHECK(a.error.empty() && b.error.empty() && a.top != b.top);
+	const fs::path wa(a.top), wb(b.top);
+	CHECK(text_of(wa / "a.txt") == "mine\n" + lines && text_of(wb / "a.txt") == "mine\n" + lines);
+	CHECK(text_of(wa / ".env") == "KEY=1\n" && fs::exists(wa / "local" / "dev.json", ec));
+	CHECK(!fs::exists(wa / "local" / "other.json", ec)); // not listed
+	CHECK(!fs::exists(fs::symlink_status(wa / "local" / "abs.link", ec)) && !fs::exists(fs::symlink_status(wa / "local" / "rel.link", ec)));
+	CHECK(!fs::exists(fs::symlink_status(wa / "local" / "up", ec)) && !fs::exists(root / "outside.txt", ec));
+	CHECK(!fs::exists(wa / "huge.big", ec) && a.note.find("left out") != std::string::npos);
+	// a bot that stops ignoring it and commits it: in no patch, under no ref
+	files::write(wa / ".gitignore", "local/\n");
+	files::write(wa / "sub" / "s.txt", "s\nfrom a\n");
+	git(wa, { "add", "-A" });
+	git(wa, { "commit", "-qm", "all of it" });
+	std::string patch, err, kept;
+	std::vector<std::string> changed;
+	CHECK(diff_worktree(a.top, a.base, patch, changed, err));
+	CHECK((changed == std::vector<std::string>{ ".gitignore", "sub/s.txt" }) && patch.find("KEY=1") == std::string::npos);
+	CHECK(retire_worktree(repo, wa, root, a.base, wtruns::keep_ref("bot-a"), kept, err) && !fs::exists(wa, ec) && !kept.empty());
+	CHECK(git(repo, { "log", "-p", "--format=%H", a.base + ".." + kept }).out.find("KEY=1") == std::string::npos);
+	CHECK(git(repo, { "show", kept + ":sub/s.txt" }).out == "s\nfrom a\n");
+	CHECK(text_of(repo / ".env") == "KEY=1\n");
+	// one the bot changed is nowhere else: the worktree stays
+	files::write(wb / ".env", "KEY=2\n");
+	CHECK(!retire_worktree(repo, wb, root, b.base, wtruns::keep_ref("bot-b"), kept, err) && err.find(".env") != std::string::npos && fs::exists(wb, ec));
+	files::write(wb / ".env", "KEY=1\n");
+	files::write(repo / ".env", "KEY=3\n"); // the user changed theirs meanwhile: the copy is still only a copy
+	CHECK(retire_worktree(repo, wb, root, b.base, wtruns::keep_ref("bot-b"), kept, err) && kept.empty());
+	fs::remove(repo / ".worktreeinclude", ec);
+	fs::remove(repo / "huge.big", ec);
+
+	// ---- restored from its ref ----
+	CHECK(restore_worktree(repo, wa, root, wtruns::keep_ref("bot-a"), err) && text_of(wa / "sub" / "s.txt") == "s\nfrom a\n");
+	CHECK(diff_worktree(a.top, a.base, patch, changed, err) && changed.size() == 2);
+	CHECK(!restore_worktree(repo, repo / "in", root, wtruns::keep_ref("bot-a"), err) && !restore_worktree(repo, root / "x", root, "HEAD", err));
+	CHECK(retire_worktree(repo, wa, root, a.base, wtruns::keep_ref("bot-a"), kept, err));
+
+	// ---- the user's git settings, two engines on one line ----
+	for (const auto& [k, v] : std::vector<std::pair<std::string, std::string>>{ { "diff.context", "0" }, { "diff.interHunkContext", "9" }, { "diff.renames", "copies" },
+			 { "diff.noprefix", "true" }, { "diff.relative", "true" }, { "color.ui", "always" }, { "apply.whitespace", "error" }, { "core.quotePath", "true" } })
+		git(repo, { "config", k, v });
+	const WorktreeResult c = make_worktree(repo, root, "bot-c"), d = make_worktree(repo, root, "bot-d");
+	CHECK(c.error.empty() && d.error.empty());
+	auto line5 = [&](const std::string& with) {
+		std::string t = "mine\n" + lines;
+		return t.replace(t.find("line 5\n"), 7, with);
+	};
+	files::write(fs::path(c.top) / "a.txt", line5("five by c   \n"));
+	fs::rename(fs::path(c.top) / "sub" / "s.txt", fs::path(c.top) / "sub" / "caf\xC3\xA9 s.txt", ec);
+	files::write(fs::path(d.top) / "a.txt", line5("five by d\n"));
+	std::string pc, pd;
+	std::vector<std::string> fc, fd;
+	CHECK(diff_worktree(c.top, c.base, pc, fc, err) && diff_worktree(d.top, d.base, pd, fd, err));
+	CHECK((fc == std::vector<std::string>{ "a.txt", "sub/caf\xC3\xA9 s.txt", "sub/s.txt" }) && fd == std::vector<std::string>{ "a.txt" });
+	const fs::path undo = root / "bot-c.undo";
+	CHECK(save_files(repo, fc, undo / "before"));
+	CHECK(apply_patch(repo, pc, err));
+	CHECK(save_files(repo, fc, undo / "after"));
+	CHECK(text_of(repo / "a.txt") == line5("five by c   \n") && fs::exists(repo / "sub" / "caf\xC3\xA9 s.txt", ec) && !fs::exists(repo / "sub" / "s.txt", ec));
+	CHECK(!apply_patch(repo, pd, err) && text_of(repo / "a.txt") == line5("five by c   \n")); // the same line: refused, nothing written
+	// undone: what the user wrote elsewhere since stays; in the same lines: refused, nothing changes
+	files::write(repo / "a.txt", line5("five by me\n"));
+	CHECK(!undo_apply(repo, undo, err) && text_of(repo / "a.txt") == line5("five by me\n") && !fs::exists(repo / "sub" / "s.txt", ec));
+	files::write(repo / "a.txt", line5("five by c   \n") + "added since\n");
+	CHECK(undo_apply(repo, undo, err) && text_of(repo / "a.txt") == "mine\n" + lines + "added since\n");
+	CHECK(text_of(repo / "sub" / "s.txt") == "s\n" && !fs::exists(repo / "sub" / "caf\xC3\xA9 s.txt", ec));
+	CHECK(!undo_apply(repo, root / "bot-none.undo", err));
+
+	// ---- git's lock held by another git ----
+	const std::string gitdir = git(d.top, { "rev-parse", "--absolute-git-dir" }).out;
+	const fs::path lock = fs::path(gitdir.substr(0, gitdir.find('\n'))) / "index.lock";
+	files::write(lock, "");
+	std::thread other([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(400));
+		std::error_code e;
+		fs::remove(lock, e);
+	});
+	CHECK(diff_worktree(d.top, d.base, pd, fd, err) && fd.size() == 1);
+	other.join();
+	files::write(lock, ""); // never let go: refused after a while, nothing lost
+	CHECK(!retire_worktree(repo, d.top, root, d.base, wtruns::keep_ref("bot-d"), kept, err) && fs::exists(d.top, ec));
+	fs::remove(lock, ec);
+	for (const WorktreeResult* w : { &c, &d }) CHECK(retire_worktree(repo, w->top, root, w->base, wtruns::keep_ref(fs::path(w->top).filename().string()), kept, err));
+	CHECK(git(repo, { "show", wtruns::keep_ref("bot-d") + ":a.txt" }).out == line5("five by d\n"));
+	const std::string left = git(repo, { "worktree", "list" }).out;
+	CHECK(std::count(left.begin(), left.end(), '\n') == 1);
+
+	// ---- an unfinished merge: the user's changes cannot be read, so no worktree without them ----
+	git(repo, { "checkout", "-q", "-f", "-b", "side" });
+	files::write(repo / "a.txt", "side\n");
+	git(repo, { "commit", "-qam", "side" });
+	git(repo, { "checkout", "-q", "-" });
+	files::write(repo / "a.txt", "main\n");
+	git(repo, { "commit", "-qam", "main" });
+	git(repo, { "merge", "side" });
+	const WorktreeResult m = make_worktree(repo, root, "bot-m");
+	CHECK(!m.error.empty() && !fs::exists(root / "bot-m", ec));
+}
+
+// the registry with the engines of a chat: a restart in the middle, two windows of Odin
+void test_lane_registry() {
+	using namespace ed::flow::wtruns;
+	Registry reg;
+	Run r;
+	r.name = "bot-codex-f1-1";
+	r.top = r.path = "/cfg/worktrees/bot-codex-f1-1";
+	r.kind = "lane";
+	r.group = "f1";
+	r.engine = "codex";
+	r.bot = "Codex";
+	r.pid = 77;
+	r.created = 10;
+	upsert(reg, r);
+	r.name = "bot-claude-f1-1";
+	r.engine = "claude";
+	r.pid = 78;
+	r.created = 11;
+	upsert(reg, r);
+	const std::string text = to_json(reg).dump();
+	const auto closed = parse(text); // nobody runs them any more: theirs to look at
+	CHECK(closed && closed->runs[0].state == State::Kept && closed->runs[1].state == State::Kept && closed->runs[0].pid == 0);
+	CHECK(closed && closed->runs[0].kind == "lane" && closed->runs[0].group == "f1" && closed->runs[0].engine == "codex");
+	const auto other = parse(text, [](int64_t pid) { return pid == 77; }); // the other window is open
+	CHECK(other && other->runs[0].state == State::Running && other->runs[0].pid == 77 && other->runs[1].state == State::Kept);
+	CHECK(group_runs(reg, "f1").size() == 2 && group_runs(reg, "").empty());
+	CHECK(ready_line(reg.runs[0], 2).find("wt-compare:bot-codex-f1-1") != std::string::npos && ready_line(Run{}, 1).find("compare") == std::string::npos);
+	// this window finishes one, the other window made one and took one out
+	Registry mine = reg, disk = reg;
+	mine.find("bot-codex-f1-1")->state = State::Ready;
+	Run n = r;
+	n.name = "bot-other";
+	n.created = 5;
+	upsert(disk, n);
+	std::erase_if(disk.runs, [](const Run& x) { return x.name == "bot-claude-f1-1"; });
+	const Registry both = merge(reg, mine, disk);
+	CHECK(both.runs.size() == 2 && both.runs[0].name == "bot-other" && both.runs[1].state == State::Ready);
+	mine.runs.clear();
+	CHECK(merge(reg, mine, reg).runs.empty()); // taken out here
 }
 
 // B3e: the worktree starts from the user's untracked files too (not the ignored ones), Apply works on such a
@@ -1960,6 +2228,8 @@ int main() {
 	test_isolated_runs(dir);
 	test_worktree_registry();
 	test_worktree_untracked_and_refs(dir);
+	test_lane_worktrees(dir);
+	test_lane_registry();
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

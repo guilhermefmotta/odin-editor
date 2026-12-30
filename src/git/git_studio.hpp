@@ -36,6 +36,9 @@ public:
 	// the sidebar's "Changes" source (the history / stashes / tags are git_history's)
 	void show_changes();
 	void clear_message();
+	void set_message(const std::string& text); // the summary, then the description
+	void show_fix(bool show); // a commit or a push failed: its Fix with Bot
+	void set_writing(bool writing);            // a bot writes the message: the button waits
 	void set_output(const std::string& text);
 	// the toolbar's New MR (after a push)
 	void show_new_mr(bool show);

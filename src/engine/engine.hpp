@@ -298,6 +298,9 @@ class Registry {
 public:
 	static Registry& get();
 	void add(std::unique_ptr<Engine> engine);
+	// an engine taken out of the list (a plugin's, disabled: src/plugins); kept alive aside, a session
+	// may still run on it. False when there is none of that id, or it is the built-in Claude Code
+	bool remove(const std::string& id);
 	Engine& engine(const std::string& id = {});
 	const std::vector<std::unique_ptr<Engine>>& all() const { return engines_; }
 	void set_default(std::string id) { default_ = std::move(id); }
@@ -309,6 +312,7 @@ public:
 
 private:
 	std::vector<std::unique_ptr<Engine>> engines_;
+	std::vector<std::unique_ptr<Engine>> removed_; // remove(): out of the list, alive
 	std::string default_ = "claude";
 };
 

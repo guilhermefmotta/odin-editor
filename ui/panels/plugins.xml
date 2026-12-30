@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Plugins (src/plugins/plugin_manager_modal.cpp), the content of a modal: "Plugins…". Installed: every
+  installed plugin (its switch turns it on and off at once, no restart), the selected one's details
+  (what it adds, the permissions it was given, its settings) with Enable / Disable and Uninstall…;
+  Install from File… (.odinplugin or a plugin folder) and Install from URL…. Browse: the
+  marketplace (src/plugins/plugin_browse mounts itself in plugins.browse).
+-->
+<VBox Spacing="8" Slot.Padding="14,8,14,12">
+	<HBox Spacing="8">
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="0">
+				<Button Name="plugins.tab.installed" Style="Flat" Class="seg active" Tooltip="The plugins on this computer">Installed</Button>
+				<Button Name="plugins.tab.browse" Style="Flat" Class="seg" Tooltip="Find plugins to install">Browse</Button>
+			</HBox>
+		</Border>
+		<TextInput Name="plugins.filter" Placeholder="Filter by name, id or publisher…" Slot.Fill="1"/>
+		<Spacer Name="plugins.space" Slot.Fill="1" Visibility="Collapsed"/>
+		<Button Name="plugins.file" Style="Flat" Tooltip="A .odinplugin package, or the odin-plugin.toml of a plugin folder">Install from File…</Button>
+		<Button Name="plugins.url" Style="Flat" Tooltip="The address of a .odinplugin (a company's or a release's download)">Install from URL…</Button>
+	</HBox>
+	<HBox Name="plugins.installed" Spacing="12" Slot.Fill="1">
+		<VBox Spacing="4" Width="320">
+			<Border Class="group" Padding="2" Slot.Fill="1"><VBox Name="plugins.list" Slot.Fill="1" MinHeight="220"/></Border>
+			<Label Name="plugins.count" Class="dim" FontSize="11"> </Label>
+		</VBox>
+		<Separator Orientation="Vertical"/>
+		<VBox Spacing="6" Slot.Fill="1">
+			<Label Name="plugins.title" Class="title">No plugin selected</Label>
+			<Label Name="plugins.meta" Class="muted" Wrap="true"> </Label>
+			<Label Name="plugins.description" Wrap="true"> </Label>
+			<VBox Name="plugins.details" Slot.Fill="1" MinHeight="160"/>
+			<HBox Spacing="6">
+				<Label Name="plugins.note" Class="dim" FontSize="11" Slot.Fill="1" Slot.VAlign="Center"> </Label>
+				<Button Name="plugins.reveal" Style="Flat" Tooltip="Show the plugin's folder in the file manager">Reveal in Finder</Button>
+				<Button Name="plugins.restart" Visibility="Collapsed" Tooltip="Start the plugin's code again">Restart</Button>
+				<Button Name="plugins.uninstall" Class="danger" Tooltip="Remove the plugin and everything it adds">Uninstall…</Button>
+				<Button Name="plugins.toggle" Style="Primary" Tooltip="Turn the plugin on or off (no restart)">Disable</Button>
+			</HBox>
+		</VBox>
+	</HBox>
+	<VBox Name="plugins.browse" Spacing="0" Slot.Fill="1" Visibility="Collapsed"/>
+	<Label Class="dim" FontSize="11" Wrap="true">Plugins add themes, snippets, bots, skills, language servers, run targets and MCP servers for your bots. A plugin's own code runs in Odin's plugin host with the permissions you approved; the servers and programs it adds run like any program of yours.</Label>
+</VBox>

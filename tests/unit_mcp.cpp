@@ -87,7 +87,7 @@ void test_mcp_protocol() {
 	// tools/list: the tools, each with an object input schema
 	r = parse(server.handle(R"({"jsonrpc":"2.0","id":3,"method":"tools/list"})"));
 	const Json tools = r["result"]["tools"]; // a copy: r is reassigned below
-	CHECK(tools.size() == 59); // 29 + claims_list, claim_files (src/workspace/claims_center) + search, find_files (features/index_search) + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
+	CHECK(tools.size() == 61); // 29 + claims_list, claim_files (src/workspace/claims_center) + search, find_files (features/index_search) + delegate, delegation_status, delegation_result, delegation_cancel, run_flow (src/flow) + message_agent, reply, inbox_agent, queue_task, queue_status (src/agentmsg) + search_scope_get, search_scope_set, editor_commands, run_editor_command, open_git, open_view, open_workspace + team_list, engines_list, teammate_set, teammate_create, workflow_get, workflow_set (the app: src/assistant) + engine_setup_get, engine_mcp_add, engine_mcp_remove (src/engine/engine_setup)
 	// the tool list is pinned with the plugin's version: a tool added or removed -> raise
 	// kPluginVersion too (an installed plugin is then updated quietly at startup, so the terminal's
 	// Claude and the sessions get the new list) and the count above

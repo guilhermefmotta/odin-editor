@@ -99,8 +99,16 @@ public:
 	// not hidden by the user (and there: LIVE AGENTS only with its panel on)
 	bool panel_shown(std::string_view id) const;
 	// the file tree does its work (built, badges, places): its sidebar panel is on or the modal open
+	// AI SESSIONS ("ai") and OUTLINE / SYMBOLS ("outline") as modals, their panels being off by default
+	void show_section(const std::string& id);
+	// its list is on screen: in the sidebar, or in its modal
+	bool section_live(const std::string& id) const;
+	void close_section(const std::string& id);
 	bool files_live() const { return panel_shown(sidebar::kFiles) || files_modal_open_; }
-	const sidebar::Layout& layout() const { return layout_; }
+	const sidebar::Layout& layout() const { return user_layout_; }
+	// the navigators, the icons on top of the sidebar: "" its panels as the user arranged them (bots and
+	// workspaces), else one panel alone (sidebar::kFiles, kAi, kOutline). Not kept: a window starts with "".
+	void navigate(const std::string& panel);
 	// the configuration's [sidebar] applied now: panes moved, hidden ones out, their work stopped
 	void apply_layout();
 	// changes written to the user's editor.toml and applied at once
@@ -175,6 +183,14 @@ private:
 	Rid files_body_ = R_INVALID_ID, files_hint_ = R_INVALID_ID;
 	void build_files_modal();
 	void files_modal_closed();
+	struct SectionModal {
+		std::unique_ptr<ModalPanel> panel;
+		Rid body = R_INVALID_ID, pane = R_INVALID_ID;
+		bool open = false;
+	};
+	std::map<std::string, SectionModal> section_modals_;
+	void build_section_modal(const std::string& id, const char* title, const char* icon, const char* body, const char* pane);
+	void fill_section(const std::string& id);
 	void open_from_tree(const TreeRow& row, bool keep_open);
 	Rid files_host() const; // what the SESSION PLACES rows are fitted to: the sidebar, else the modal
 	static int on_filter_key(Rid input, const REvent* event, void* user_data);
@@ -205,10 +221,10 @@ private:
 	float sessions_width_ = 0.0f;       // the AI SESSIONS list's width its lines were fitted to
 	float sessions_outer_width_ = 0.0f; // the sidebar's width then (what refit() follows)
 	std::array<SectionUi, kSections> sections_{ {
-		{ "files", "FILE EXPLORER", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
-		{ "places", "SESSION PLACES", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
-		{ "ai", "AI SESSIONS" },
-		{ "outline", "OUTLINE / SYMBOLS" },
+		{ "files", "Files", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 0 },
+		{ "places", "Session Places", R_INVALID_ID, R_INVALID_ID, R_INVALID_ID, false, false, {}, 1 },
+		{ "ai", "Sessions" },
+		{ "outline", "Outline" },
 	} };
 	struct ExtraSection {
 		std::string id, title, count;
@@ -221,7 +237,9 @@ private:
 	const ExtraSection* extra(const std::string& id) const;
 
 	// the layout: the user's, the TEAM pane, the "+ Panels…" row, the menus of a header
-	sidebar::Layout layout_;
+	sidebar::Layout user_layout_; // as in editor.toml
+	sidebar::Layout layout_;      // what shows: the user's, or the navigator's panel alone
+	std::string nav_;
 	bool layout_applied_ = false;
 	Rid hidden_row_ = R_INVALID_ID, hidden_label_ = R_INVALID_ID;
 	Rid panel_menu_ = R_INVALID_ID;

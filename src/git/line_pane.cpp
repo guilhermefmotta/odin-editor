@@ -171,6 +171,8 @@ void LinePane::find_focus() {
 LinePane::LinePane(Rid font, float font_size) : font_(font), font_size_(font_size) {
 	registry().push_back(this);
 	widget_ = Rwidget_create(R_WIDGET_CUSTOM);
+	Rwidget_set_accessible_role(widget_, R_ROLE_DOCUMENT);
+	Rwidget_set_accessible_name(widget_, "Diff lines");
 	Rwidget_set_focusable(widget_, R_TRUE);
 	Rcustom_set_paint_callback(widget_, &LinePane::on_paint, this);
 	Rwidget_set_event_callback(widget_, &LinePane::on_event, this);

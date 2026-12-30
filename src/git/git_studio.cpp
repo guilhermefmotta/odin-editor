@@ -308,6 +308,19 @@ void GitStudio::clear_message() {
 	Rtext_input_set_text(message_, "");
 	if (description_ != R_INVALID_ID) Rtext_editor_set_text(description_, "");
 }
+void GitStudio::set_message(const std::string& text) {
+	const size_t nl = text.find('\n');
+	Rtext_input_set_text(message_, text.substr(0, nl).c_str());
+	std::string body = nl == std::string::npos ? std::string() : text.substr(nl + 1);
+	body.erase(0, std::min(body.find_first_not_of("\r\n"), body.size()));
+	if (description_ != R_INVALID_ID) Rtext_editor_set_text(description_, body.c_str());
+}
+void GitStudio::show_fix(bool show) {
+	if (const Rid b = Rwidget_find(root_, "git.fix"); b != R_INVALID_ID) set_visible(b, show);
+}
+void GitStudio::set_writing(bool writing) {
+	if (const Rid b = Rwidget_find(root_, "git.commit.ai"); b != R_INVALID_ID) Rwidget_set_enabled(b, writing ? R_FALSE : R_TRUE);
+}
 void GitStudio::set_output(const std::string& text) { set_text(output_, text); }
 
 void GitStudio::show_new_mr(bool show) { set_visible(new_mr_, show); }

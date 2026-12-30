@@ -21,7 +21,9 @@ set(_odin_dsn "${ODIN_SENTRY_DSN}")
 if(NOT _odin_dsn AND DEFINED ENV{ODIN_SENTRY_DSN})
 	set(_odin_dsn "$ENV{ODIN_SENTRY_DSN}")
 endif()
-if(NOT _odin_dsn AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/sentry.local.cmake")
+# the remote server alone (EDITOR_SERVER_ONLY: scripts/package_remote_server.sh) is built without the local
+# DSN, as on CI: its cross-builds have no libcurl for sentry-native's transport
+if(NOT _odin_dsn AND NOT EDITOR_SERVER_ONLY AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/sentry.local.cmake")
 	include("${CMAKE_CURRENT_LIST_DIR}/sentry.local.cmake")
 	set(_odin_dsn "${ODIN_SENTRY_DSN}")
 endif()

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "Install <plugin>?" (src/plugins/plugin_consent.cpp): what a plugin adds and the permissions it asks
+  for, approved before it is installed or updated to a version that asks for more; also asked before a
+  plugin's own native program runs.
+-->
+<VBox Spacing="8" Slot.Padding="18,12,18,14">
+	<Label Name="consent.title" Class="sheet-title" Wrap="true"> </Label>
+	<Label Name="consent.subtitle" Class="muted" FontSize="12" Wrap="true"> </Label>
+	<VBox Name="consent.list" Slot.Fill="1" MinHeight="140"/>
+	<Label Name="consent.note" Class="dim" FontSize="11" Wrap="true"> </Label>
+	<HBox Spacing="8">
+		<Spacer Slot.Fill="1"/>
+		<Button Name="consent.deny" Style="Flat">Cancel</Button>
+		<Button Name="consent.allow" Style="Primary">Install</Button>
+	</HBox>
+</VBox>

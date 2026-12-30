@@ -22,8 +22,7 @@ ViewPlace ChatView::place() const {
 			p.dy = pin_dy_;
 		} else if (offsets_.size() >= 2) {
 			const size_t m = std::min(n, offsets_.size() - 1);
-			size_t top = static_cast<size_t>(std::upper_bound(offsets_.begin(), offsets_.begin() + static_cast<std::ptrdiff_t>(m), scroll_) - offsets_.begin());
-			top = top > 0 ? top - 1 : 0;
+			const size_t top = std::min(block_at(scroll_), m - 1);
 			p.top = block_ref(blocks, top);
 			p.dy = scroll_ - offsets_[top];
 		} else p.following = true;

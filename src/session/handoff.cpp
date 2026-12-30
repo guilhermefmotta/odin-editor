@@ -31,7 +31,13 @@ std::string clip(std::string_view text, size_t n, bool one_line = true) {
 
 struct Turn {
 	std::string request, answer;
+	std::string engine; // who answered ("" as HandoffInfo::from_engine says)
 };
+
+// the engine that said a block, by name
+std::string speaker(const Block& b, const HandoffInfo& info, const std::string& from) {
+	return info.name && !b.origin.engine.empty() ? info.name(b.origin.engine) : from;
+}
 
 } // namespace
 
@@ -42,10 +48,15 @@ std::string handoff_summary(const std::vector<Block>& blocks, const HandoffInfo&
 		if (b.kind == Block::Kind::User) {
 			const std::string text = without_image_lines(b.text);
 			if (text.find_first_not_of(" \n\t") == std::string::npos) continue;
-			turns.push_back({ text, {} });
+			turns.push_back({ text, {}, {} });
 		} else if (b.kind == Block::Kind::Text && b.agent.empty() && !turns.empty()) {
 			// the session's own answers (a teammate's report is not one); the last one of a turn wins
-			if (b.text.find_first_not_of(" \n\t") != std::string::npos) turns.back().answer = b.text;
+			if (b.text.find_first_not_of(" \n\t") != std::string::npos) {
+				// several engines answered and the user chose one: that one
+				if (const std::string pick = picked_engine(blocks, b.fanout); !pick.empty() && pick != b.origin.engine) continue;
+				turns.back().answer = b.text;
+				turns.back().engine = speaker(b, info, {});
+			}
 		} else if (b.kind == Block::Kind::Tool && !b.tool_arg.empty() &&
 				   (b.tool_name == "Edit" || b.tool_name == "Write" || b.tool_name == "MultiEdit" || b.tool_name == "NotebookEdit")) {
 			std::erase(edited, b.tool_arg);
@@ -83,7 +94,7 @@ std::string handoff_summary(const std::vector<Block>& blocks, const HandoffInfo&
 		std::string out = "\nLatest exchanges:\n";
 		for (size_t i = start; i < turns.size(); ++i) {
 			if (i > 0 || turns.size() > 1) out += std::format("- Me: {}\n", clip(turns[i].request, 300));
-			if (!turns[i].answer.empty()) out += std::format("- {}: {}\n", from, clip(turns[i].answer, 500));
+			if (!turns[i].answer.empty()) out += std::format("- {}: {}\n", turns[i].engine.empty() ? from : turns[i].engine, clip(turns[i].answer, 500));
 		}
 		return out == "\nLatest exchanges:\n" ? std::string() : out;
 	};
@@ -107,13 +118,20 @@ std::string handoff_transcript(const std::vector<Block>& blocks, const HandoffIn
 		case Block::Kind::User: {
 			const std::string text = without_image_lines(b.text);
 			if (text.find_first_not_of(" \n\t") == std::string::npos) break;
-			out += "\n## Me\n\n" + text + "\n";
+			// (an engine that asked the others, session_fanout: not the user)
+			out += std::format("\n## {}\n\n", b.origin.kind == Block::Origin::Kind::Engine ? speaker(b, info, from) + " asked the other engines" : std::string("Me")) + text + "\n";
 			steps = false;
 			break;
 		}
+		case Block::Kind::Pick:
+			if (b.to.empty() || !last_pick(blocks, static_cast<size_t>(&b - blocks.data()))) break;
+			out += std::format("\n> I chose {}'s answer to the message several engines got: go on from that one.\n", info.name ? info.name(b.to.front()) : b.to.front());
+			steps = false;
+			break;
 		case Block::Kind::Text:
-			if (b.text.find_first_not_of(" \n\t") == std::string::npos) break;
-			out += b.agent.empty() ? std::format("\n## {}\n\n", from) : std::format("\n### {} reported\n\n", b.agent);
+			if (b.text.find_first_not_of(" \n\t") == std::string::npos || b.origin.kind == Block::Origin::Kind::Editor) break; // (a card of Odin's)
+			out += b.agent.empty() ? std::format("\n## {}\n\n", speaker(b, info, from))
+								   : std::format("\n### {} reported\n\n", b.agent);
 			out += b.text + "\n";
 			steps = false;
 			break;
@@ -202,7 +220,7 @@ std::string curated_transcript(const std::vector<Block>& blocks, const std::vect
 		}
 		case Block::Kind::Text:
 			if (is_blank(b.text)) break;
-			out += b.agent.empty() ? std::format("\n## {}\n\n", from) : std::format("\n### {} reported\n\n", b.agent);
+			out += b.agent.empty() ? std::format("\n## {}\n\n", speaker(b, info, from)) : std::format("\n### {} reported\n\n", b.agent);
 			out += b.text + "\n";
 			steps = false;
 			break;

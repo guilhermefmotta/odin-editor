@@ -1,0 +1,11 @@
+id = "odin.go-snippets"
+name = "Go Snippets"
+version = "1.0.0"
+description = "Snippets for Go."
+publisher = "odin"
+license = "MIT"
+odin = "^1"
+permissions = []
+
+[contributes]
+snippets = [{ language = "go", path = "snippets/go.json" }]

@@ -76,6 +76,7 @@ size_t scan(const std::vector<ScanRoot>& roots, size_t max_entries, const std::f
 			const std::string name = entry.path().filename().string();
 			if (name == ".DS_Store") continue;
 			std::error_code error;
+			if (r.no_links && entry.is_symlink(error)) continue;
 			const bool is_dir = entry.is_directory(error);
 			if (!is_dir && name == ".git") continue; // a worktree's pointer to its repository
 			std::string child = folder.relative.empty() ? name : folder.relative + "/" + name;

@@ -24,9 +24,9 @@ namespace {
 
 // one result row; the names are looked up inside each row
 constexpr const char* kRowXml = R"(
-<Border Padding="10,7" CornerRadius="6" BorderWidth="1" BorderColor="#00000000">
+<Border Class="palrow" Padding="10,6">
 	<HBox Spacing="12">
-		<Border Name="r.icobox" Class="chip" Padding="7" Slot.VAlign="Center"><HBox><Image Name="r.icon" Width="18" Height="18"/><Label Name="r.kind" Font="monospace" TextSize="10.5" TextAlign="Center" MinWidth="18" Slot.VAlign="Center" Visibility="Collapsed"/></HBox></Border>
+		<Border Name="r.icobox" Padding="4" Slot.VAlign="Center"><HBox><Image Name="r.icon" Width="18" Height="18"/><Label Name="r.kind" Font="monospace" TextSize="10.5" TextAlign="Center" MinWidth="18" Slot.VAlign="Center" Visibility="Collapsed"/></HBox></Border>
 		<VBox Slot.Fill="1" Slot.VAlign="Center" Spacing="2">
 			<HBox Spacing="8">
 				<Label Name="r.name" Markdown="true" Wrap="false" Slot.Fill="1" Slot.VAlign="Center"/>
@@ -145,16 +145,14 @@ bool Palette::build() {
 	if (root_ == R_INVALID_ID) return false;
 	input_ = find_widget(root_, "pal.input");
 	count_ = find_widget(root_, "pal.count");
-	title_ = find_widget(root_, "pal.title");
 	hint_ = find_widget(root_, "pal.hint");
 	list_ = find_widget(root_, "pal.list");
 	rows_box_ = find_widget(root_, "pal.rows");
 	empty_ = find_widget(root_, "pal.empty");
 	drag_ = std::make_unique<Draggable>(Draggable::Kind::Popup, root_,
-		std::initializer_list<Rid>{ find_widget(root_, "pal.header"), find_widget(root_, "pal.status"), find_widget(root_, "pal.footer") });
+		std::initializer_list<Rid>{ find_widget(root_, "pal.header"), find_widget(root_, "pal.footer") });
 	if (const Rid icon = find_widget(root_, "pal.icon"); icon != R_INVALID_ID) {
 		Rimage_set_texture(icon, app_.icons().get("search"));
-		Rimage_set_tint_color(icon, 0.22f, 0.74f, 0.97f, 1.0f);
 	}
 	for (Row& row : rows_) {
 		row.box = Rwidget_create_from_xml(kRowXml, std::char_traits<char>::length(kRowXml));
@@ -186,7 +184,7 @@ bool Palette::build() {
 void Palette::place() {
 	int width = 0, height = 0;
 	Rwindow_get_size(app_.window(), &width, &height);
-	const float w = std::min(800.0f, static_cast<float>(width) - 32.0f);
+	const float w = std::min(680.0f, static_cast<float>(width) - 32.0f);
 	Rwidget_set_size(root_, w, -1.0f);
 	Rwidget_set_max_size(list_, -1.0f, std::max(160.0f, std::min(460.0f, static_cast<float>(height) * 0.55f)));
 	const float x = (static_cast<float>(width) - w) * 0.5f;
@@ -209,6 +207,15 @@ void Palette::open(std::string_view prefix) {
 		if (m != Mode::Files) {
 			mode_ = m;
 			text.erase(0, 1);
+		}
+	}
+	// what is selected in the editor: the agent's actions on it come first
+	selection_.clear();
+	if (const Document* doc = app_.docs().current()) {
+		TextRange range;
+		if (doc->selection(range) && !doc->selected_text().empty()) {
+			const int from = range.from.line + 1, to = std::max(from, range.to.line + (range.to.column > 0 ? 1 : 0));
+			selection_ = to > from ? std::format("{}, lines {}\xE2\x80\x93{}", doc->name(), from, to) : std::format("{}, line {}", doc->name(), from);
 		}
 	}
 	show_mode();
@@ -268,7 +275,7 @@ void Palette::show_mode() {
 		const char* hint = mode_ == Mode::Commands ? "Type a command (Backspace on empty: files)"
 			: mode_ == Mode::Line ? "Line number (:line or line:column)"
 			: mode_ == Mode::Symbols ? "Symbol in this file"
-			: "Search files by name (> commands, : line, @ symbols)";
+			: "Search files and commands";
 		Rwidget_set_attribute(input_, "Placeholder", hint);
 	}
 }
@@ -380,14 +387,70 @@ void Palette::update_files(const std::string& raw_query) {
 			if (!error) item.meta = human_size(size) + "    " + human_age(time);
 			items.push_back(std::move(item));
 		}
-		post_ui([this, generation, items = std::move(items), total]() mutable {
+		post_ui([this, generation, query, items = std::move(items), total]() mutable {
 			if (generation != generation_ || !open_) return;
-			items_ = std::move(items);
-			total_ = total;
+			items_ = selection_actions(query);
+			total_ = total + items_.size();
+			std::vector<Item> commands = command_matches(query, 5);
+			const size_t room = static_cast<size_t>(kMaxRows) - std::min<size_t>(kMaxRows, items_.size() + commands.size());
+			for (size_t i = 0; i < items.size() && i < room; ++i) items_.push_back(std::move(items[i]));
+			total_ += commands.size();
+			for (Item& c : commands) items_.push_back(std::move(c));
 			selected_ = std::clamp(selected_, 0, std::max(0, static_cast<int>(items_.size()) - 1));
 			show_items();
 		});
 	});
+}
+
+std::vector<Palette::Item> Palette::selection_actions(const std::string& query) const {
+	std::vector<Item> out;
+	if (selection_.empty()) return out;
+	static constexpr std::pair<const char*, const char*> kActions[] = { { "ai.ask_selection", "sparkle" }, { "ai.explain", "info" }, { "ai.refactor", "braces" }, { "ai.add_context", "plus" } };
+	const fuzzy::Pattern pattern(query);
+	for (const auto& [id, icon] : kActions) {
+		const Command* c = app_.commands().find(id);
+		if (!c) continue;
+		Item item;
+		if (!pattern.hit(c->title, 0, &item.matched)) continue;
+		if (pattern.empty()) item.matched.clear();
+		item.name = c->title;
+		item.detail = selection_;
+		item.meta = CommandRegistry::display_all(*c);
+		item.icon = icon;
+		item.command = id;
+		out.push_back(std::move(item));
+	}
+	return out;
+}
+
+std::vector<Palette::Item> Palette::command_matches(const std::string& query, size_t most) const {
+	std::vector<Item> out;
+	if (query.size() < 2) return out;
+	struct Hit {
+		fuzzy::Hit hit;
+		const Command* command;
+		std::vector<int> positions;
+	};
+	std::vector<Hit> hits;
+	const fuzzy::Pattern pattern(query);
+	for (const auto& command : app_.commands().all()) {
+		if (command->title.empty() || (command->available && !command->available()) || !CommandRegistry::blocked(command->id).empty()) continue;
+		if (!selection_.empty() && (command->id == "ai.ask_selection" || command->id == "ai.explain" || command->id == "ai.refactor" || command->id == "ai.add_context")) continue;
+		std::vector<int> positions;
+		if (const auto hit = pattern.hit(command->title, static_cast<uint32_t>(hits.size()), &positions)) hits.push_back({ *hit, command.get(), std::move(positions) });
+	}
+	std::sort(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) { return fuzzy::better(a.hit, b.hit); });
+	for (size_t i = 0; i < hits.size() && i < most; ++i) {
+		Item item;
+		item.name = hits[i].command->title;
+		item.matched = std::move(hits[i].positions);
+		item.detail = "Command";
+		item.meta = CommandRegistry::display_all(*hits[i].command);
+		item.icon = "command";
+		item.command = hits[i].command->id;
+		out.push_back(std::move(item));
+	}
+	return out;
 }
 
 void Palette::update_commands(const std::string& query) {
@@ -523,8 +586,7 @@ void Palette::fill_row(const Row& row, const Item& item, bool selected) {
 	}
 	set_text(row.badge, status ? std::string(1, status) : std::string());
 	set_visible(row.badge_box, status != 0);
-	Rwidget_set_attribute(row.box, "Background", selected ? "#38BDF81A" : "#00000000");
-	Rwidget_set_attribute(row.box, "BorderColor", selected ? "#38BDF859" : "#00000000");
+	Rwidget_set_attribute(row.box, "Class", selected ? "palrow-active" : "palrow");
 }
 
 void Palette::show_items() {
@@ -534,7 +596,7 @@ void Palette::show_items() {
 	}
 	set_visible(empty_, items_.empty());
 	set_visible(list_, !items_.empty());
-	set_text(count_, std::format("● {} {}", total_, total_ == 1 ? "match" : "matches"));
+	set_text(count_, std::format("{} {}", total_, total_ == 1 ? "result" : "results"));
 	if (!items_.empty()) Rwidget_scroll_into_view(rows_[static_cast<size_t>(selected_)].box);
 }
 
@@ -553,6 +615,11 @@ void Palette::accept(bool keep_open) {
 	if (selected_ < 0 || selected_ >= static_cast<int>(items_.size())) return;
 	const Item item = items_[static_cast<size_t>(selected_)];
 	const Mode mode = mode_of(query_text());
+	if (!item.command.empty()) {
+		close();
+		app_.commands().run(item.command);
+		return;
+	}
 	switch (mode) {
 	case Mode::Files:
 		if (!keep_open) close();

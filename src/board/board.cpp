@@ -711,7 +711,7 @@ RichList::Row Board::live_row(const Live& l, double now) const {
 	r.line2.push_back(sg);
 	std::vector<std::pair<std::string, std::string>> actions; // the primary last (rightmost)
 	if (prompt) {
-		if (l.prompt_question) actions = { { "open", "Answer" } };
+		if (l.prompt_question) actions = { { "open", "Open" }, { "answer", "Answer\xE2\x80\xA6" } };
 		else actions = { { "deny", "Deny" }, { "allow", "Allow" } };
 	} else if (l.state == Live::State::Paused) actions = { { "open", "Open" }, { "resume", "Resume" } };
 	else if (l.state == Live::State::Stalled) actions = { { "stop", "Stop" }, { "resume", "Resume" } };
@@ -1268,6 +1268,11 @@ void Board::act_live(const std::string& id, const std::string& action) {
 		v->show();
 		return;
 	}
+	if (action == "answer") {
+		modal_->close();
+		if (!sessions.answer_dialog(l.key)) sessions.open_session(l.key);
+		return;
+	}
 	if (action == "allow" || action == "deny") {
 		sessions.answer_prompt(l.key, l.block, action == "allow");
 		app_.status("{} {}", action == "allow" ? "Allowed" : "Denied", one_line(l.step, 80));
@@ -1278,7 +1283,7 @@ void Board::act_live(const std::string& id, const std::string& action) {
 		if (!v) return;
 		if (!l.task_tool.empty()) v->stop_task(l.task_tool);
 		else if (l.state == Live::State::Stalled) sessions.stalled_action(l.key, true);
-		else v->session().interrupt();
+		else v->interrupt_lanes();
 	}
 	collect_live();
 	fill();

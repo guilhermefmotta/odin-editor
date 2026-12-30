@@ -83,10 +83,14 @@ public:
 	// worktree, A: the worktree's file, B: the folder's), the files truly in conflict by a resolver bot;
 	// every one merged: all written (recorded in `workspace`'s ledger as merges), `done(true, note)`; else
 	// nothing written, `done(false, why)`. `progress`: what it does meanwhile (a resolver at work)
+	struct Written {
+		std::string rel, before, result; // a merged file: the folder's text until now, what was written
+	};
 	struct WorktreeApply {
 		std::string name, repo, worktree, base; // the run, the folder's repository, its worktree, its start commit
 		std::vector<std::string> files;         // relative to `repo`
 		std::string workspace, session, bot;    // the caller's workspace, the run's session and bot
+		std::function<void(const std::vector<Written>&)> wrote; // the files were written, just now (before `done`)
 	};
 	void worktree_refused(const WorktreeApply& run, std::function<void(bool applied, const std::string& note)> done,
 		std::function<void(const std::string&)> progress = {});

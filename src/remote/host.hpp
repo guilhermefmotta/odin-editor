@@ -49,6 +49,7 @@ struct IndexRoot {
 	int root = 0;
 	std::string root_entry;
 	int base_depth = 0;
+	bool no_links = false;
 };
 
 struct SearchQuery {
@@ -58,6 +59,7 @@ struct SearchQuery {
 	std::string include, exclude; // GlobList texts
 	size_t max_hits = 20000;
 	uint64_t max_file_size = 0;
+	bool no_links = false; // as text_search::TreeQuery
 	std::unordered_map<std::string, std::string> overrides; // relative path -> text (modified documents)
 };
 

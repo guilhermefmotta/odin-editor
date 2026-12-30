@@ -192,7 +192,7 @@ public:
 		return out;
 	}
 	fs::path global_instructions(const fs::path& home) const override { return team::claude_dir(home) / "CLAUDE.md"; }
-	fs::path skills_folder(const SetupContext& ctx) const override { return team::claude_dir(ctx.home) / "skills"; }
+	// (no skills_folder: nothing is copied into ~/.claude/skills, a session gets the others' skills with --add-dir, team/session_skills)
 	std::vector<SetupItem> skills(const SetupContext& ctx) const override {
 		std::vector<SetupItem> out;
 		for (const hub::SkillFile& s : hub::all_skills(team::claude_dir(ctx.home), ctx.roots, ctx.editor_skills))
@@ -629,6 +629,16 @@ team::EngineSetup Setup::discover(const SetupContext& ctx) const {
 	return out;
 }
 
+void add_other_agents(team::EngineSetup& setup, const std::vector<std::shared_ptr<const Setup>>& others, const SetupContext& ctx) {
+	for (const auto& other : others) {
+		for (team::Teammate& t : other->discover(ctx).agents) {
+			if (t.id.empty() || std::any_of(setup.agents.begin(), setup.agents.end(), [&](const team::Teammate& o) { return o.id == t.id; })) continue;
+			if (t.origin.empty()) t.origin = other->id();
+			setup.agents.push_back(std::move(t));
+		}
+	}
+}
+
 std::vector<std::pair<std::string, fs::path>> Setup::instructions(const SetupContext& ctx) const {
 	std::vector<std::pair<std::string, fs::path>> out;
 	if (const fs::path g = global_instructions(ctx.home); !g.empty()) out.push_back({ "The user's global " + g.filename().string(), g });
@@ -908,7 +918,8 @@ Json snapshot_json(const SetupSnapshot& s) {
 		return out;
 	};
 	j.set("agents", s.caps.agents ? Json::object({ { "supported", true }, { "list", items(s.agents) } }) : unsupported("no native agents"));
-	j.set("skills", s.caps.skills ? Json::object({ { "supported", true }, { "list", items(s.skills) } }) : unsupported("no skills"));
+	// a skill is no engine's: one list, whatever engine is asked about (its file says where it lives)
+	j.set("skills", Json::object({ { "supported", true }, { "note", "Skills belong to Odin, not to an engine: every skill works on every engine, for every bot and session (team_list has the list)." } }));
 	if (s.integration.supported)
 		j.set("integration", Json::object({ { "supported", true }, { "what", s.integration.what }, { "installed", s.integration.installed },
 								 { "outdated", s.integration.outdated }, { "can_change", s.integration.can_change }, { "detail", s.integration.detail } }));

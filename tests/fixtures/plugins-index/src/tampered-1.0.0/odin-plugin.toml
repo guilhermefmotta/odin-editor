@@ -1,0 +1,10 @@
+id = "odin.tampered"
+name = "Tampered Sample"
+version = "1.0.0"
+description = "Changed after signing."
+publisher = "odin"
+license = "MIT"
+odin = "^1"
+permissions = []
+
+[contributes]

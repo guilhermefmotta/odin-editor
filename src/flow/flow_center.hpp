@@ -17,6 +17,7 @@
 
 #include <Raven.h>
 
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
@@ -98,6 +99,21 @@ public:
 	// them: <config>/worktrees/runs.json, flow/worktree_runs), with the same actions and Open Folder.
 	// `name`: the worktree's name (its card's links); "apply" / "diff" / "discard" / "open"; false: no such run
 	bool worktree_action(const std::string& name, const std::string& action, bool confirmed = false);
+	// More of them: "compare" (every run of its fan-out side by side), "rest" (the others of its fan-out discarded),
+	// "undo" (an engine's applied changes taken out of the folder again), "restore" (a discarded run's worktree made
+	// again from its kept copy).
+	// ---- the engines of a chat, each in a worktree (session/agent_view_folders; flow/flow_lanes.cpp) ----
+	struct LaneCopy {
+		std::string engine, name, folder, top, repo; // its worktree: the run's name, where it works, its top, the repository
+		std::string note;                            // what .worktreeinclude asked for and was not copied
+	};
+	// One worktree of `cwd` as it is now per engine, all or none (none: `error`); `done` on the UI thread. They are
+	// the chat's from then on: once no engine of it holds one (AgentView::holds_copy: its turn ended, it was stopped, it
+	// left, the chat was closed) its changes wait on a card, or it goes when it holds none.
+	void lane_copies(const std::string& session, const std::string& cwd, const std::string& fanout, const std::vector<std::string>& engines,
+		const std::string& task, std::function<void(const std::vector<LaneCopy>& copies, const std::string& error)> done);
+	// a chat's saved conversation is shown: the cards of what ended without it (Odin closed in the middle)
+	void lanes_shown(const std::string& session);
 	// a folder is in a git repository (the option shows)
 	static bool can_isolate(const std::string& folder);
 	// whether a run of `cwd` goes in a worktree ([agents] worktree, the menu's choice, the message names a file
@@ -191,8 +207,26 @@ private:
 	void worktree_made(const std::string& id, const std::string& path);
 	void worktree_done(const std::string& id);
 	void worktree_card(const std::string& name, const std::string& line);
+	// an engine's or a flow branch's card (flow/flow_lanes.cpp): what became of it and what can be done, `more` under it
+	void run_card(const flow::wtruns::Run& run, const std::string& more);
+	std::string run_card_text(const flow::wtruns::Run& run);
 	// `patch`: what Apply wrote (its ref is deleted when it keeps nothing more)
 	void retire(const std::string& name, bool applied, const std::string& patch = {});
+	// flow/flow_lanes.cpp: a run nobody works in any more: its changes read, its card (nothing changed: put away)
+	void settle_run(const std::string& name);
+	void sweep_lanes(); // the chats' engines in worktrees: who is done
+	void compare_runs(const std::string& name);
+	void discard_rest(const std::string& name, bool all, bool confirmed);
+	void undo_run(const std::string& name, bool confirmed);
+	void restore_run(const std::string& name);
+	void tell_lanes(const std::string& name); // the chat's engines are told where its fan-out's changes are
+	std::string lane_answer(const flow::wtruns::Run& run);
+	void branch_made(const flow::BranchTree& tree);
+	void branch_retired(const flow::BranchTree& tree, const std::string& applied);
+	void branch_kept(const flow::BranchTree& tree);
+	static std::filesystem::path undo_dir(const std::string& name);
+	Timer lanes_timer_;
+	flow::wtruns::Registry wt_saved_; // as this window read or wrote it last (two windows write one file)
 	void load_worktrees();
 	void save_worktrees();
 	void fill_worktrees();
@@ -200,6 +234,7 @@ private:
 	flow::wtruns::Registry wt_reg_;
 	bool wt_loaded_ = false;
 	std::set<std::string> wt_busy_; // runs being applied / retired now
+	std::set<std::string> wt_applying_; // of those, the ones being applied (one at a time in a folder)
 	std::unique_ptr<ModalPanel> wt_modal_;
 	std::unique_ptr<RichList> wt_list_;
 	std::vector<std::string> wt_rows_;

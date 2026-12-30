@@ -97,6 +97,14 @@ struct AiBaseline {
 AiBaseline ai_baseline(const AiFile& file, const std::optional<std::string>& current);
 // undoes one step on a text: false when a hunk is not found
 bool ai_undo_step(const AiStep& step, std::string& text);
+// one hunk of a diff taken out of the file's text (the diff's Reject): `created` / `deleted` what the
+// diff says of the whole file; old_newline / new_newline: a side ends without a final newline there
+struct AiReject {
+	bool ok = false;     // false: the file changed since, the hunk is not there any more
+	bool absent = false; // the file goes (it was created by what is rejected)
+	std::string text;
+};
+AiReject ai_reject_hunk(const AiHunk& hunk, bool created, bool deleted, bool old_no_newline, bool new_no_newline, const std::optional<std::string>& current);
 // a unified diff of the hunks of every step (when no baseline is known), paths as given
 std::string ai_steps_diff(const AiFile& file, const std::string& shown_path);
 

@@ -26,8 +26,11 @@
 #include "team/team.hpp"
 #include "session/question_dialog.hpp"
 #include "app/editor_bridge.hpp"
+#include "core/contrib_ui.hpp"
+#include "app/branch_sheet.hpp"
 #include "app/clone_sheet.hpp"
 #include "app/theme_gallery.hpp"
+#include "plugins/plugin_browse.hpp"
 #include "app/crash_sheet.hpp"
 #include "core/crash.hpp"
 #include "core/crash_upload.hpp"
@@ -36,10 +39,14 @@
 #include "app/layout.hpp"
 #include "app/session.hpp"
 #include "app/status_bar.hpp"
+#include "app/menu_bar.hpp"
 #include "core/power.hpp"
 #include "session/agent_view.hpp"
+#include "session/chat_view.hpp"
+#include "git/diff_view.hpp"
 #include "session/sessions.hpp"
 #include "plan/plan_center.hpp"
+#include "plugins/plugin_manager.hpp"
 #include "session/session_workspace.hpp"
 #include "app/shortcuts_page.hpp"
 #include "core/draggable.hpp"
@@ -66,6 +73,7 @@
 #include "git/git.hpp"
 #include "lsp/lsp_manager.hpp"
 #include "panels/panels.hpp"
+#include "plugins/host_client.hpp"
 #include "terminal/terminal_panel.hpp"
 #include "workspace/conflict_resolver.hpp"
 #include "workspace/conflict_sheet.hpp"
@@ -73,6 +81,7 @@
 #include "workspace/workspace.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/claims_center.hpp"
+#include "plugins/plugin_ai.hpp"
 #include "workspace/workspace_review.hpp"
 #include "workspace/workspace_start.hpp"
 #include "workspace/workspace_manager.hpp"
@@ -135,8 +144,7 @@ void EditorApp::refresh_shortcut_hints() {
 		set_text(label, text);
 		set_visible(label, !text.empty());
 	};
-	set_keycap("header.quick.keys", keys("palette.files", "Mod+P"));
-	set_keycap("header.commands.keys", keys("palette.commands", "Mod+Shift+P"));
+	set_keycap("header.quick.keys", keys("palette.quick", "Mod+K"));
 	set_keycap("gsearch.keys", keys("search.show", "Mod+Shift+F"));
 	// the buttons that run a command and name its keys at the end of their tooltip
 	std::vector<Rid> stack{ Rwindow_get_content(window_) };
@@ -220,6 +228,47 @@ std::string EditorApp::use_theme(const std::string& name) {
 	return resolved;
 }
 
+void EditorApp::test_accessibility() {
+	int seen = 0, unnamed = 0;
+	std::function<void(Rid)> walk = [&](Rid w) {
+		if (w == R_INVALID_ID || Rwidget_get_visibility(w) != R_VISIBLE) return;
+		const RAccessibleRole role = Rwidget_get_accessible_role(w);
+		const bool control = role == R_ROLE_BUTTON || role == R_ROLE_TOGGLE_BUTTON || role == R_ROLE_CHECKBOX || role == R_ROLE_TEXT_FIELD ||
+			role == R_ROLE_COMBO_BOX || role == R_ROLE_SLIDER || role == R_ROLE_DOCUMENT || role == R_ROLE_CANVAS;
+		if (control) {
+			++seen;
+			const char* name = Rwidget_get_accessible_name(w);
+			// a name of signs only ("\xE2\x8B\xAF") says nothing either
+			bool word = false;
+			for (const char* c = name ? name : ""; *c; ++c) word = word || std::isalnum(static_cast<unsigned char>(*c));
+			if (!word) {
+				++unnamed;
+				std::string path;
+				for (Rid p = w; p != R_INVALID_ID && path.size() < 120; p = Rwidget_get_parent(p))
+					if (const char* n = Rwidget_get_name(p); n && *n) path += std::string(path.empty() ? "" : " < ") + n;
+				std::fprintf(stderr, "a11y:unnamed role=%x \"%s\" in %s\n", static_cast<int>(role), name ? name : "", path.c_str());
+			}
+		}
+		for (int i = 0, n = Rwidget_get_child_count(w); i < n; ++i) walk(Rwidget_get_child(w, i));
+	};
+	for (Rid top : { Rwindow_get_content(window_) }) walk(top);
+	std::fprintf(stderr, "a11y:dump controls=%d unnamed=%d\n", seen, unnamed);
+}
+
+void EditorApp::follow_system_accessibility(bool start) {
+	RAccessibilitySettings system{};
+	Raccessibility_get_system_settings(&system);
+	Raccessibility_set_reduce_motion(system.reduce_motion);
+	Raccessibility_set_focus_always_visible(system.high_contrast);
+	const bool solid = appearance::reduce_transparency();
+	const bool changed = high_contrast_ != (system.high_contrast != 0) || solid_ != solid;
+	solid_ = solid;
+	high_contrast_ = system.high_contrast != 0;
+	if (!changed || start) return;
+	themes::load_all(ui_dir_); // the same themes, with more contrast or without
+	use_theme(config_.theme);
+}
+
 void EditorApp::follow_system_appearance() {
 	// a theme that follows the system: checked when the window comes back to the front (no polling)
 	const std::string& t = config_.theme;
@@ -230,6 +279,7 @@ void EditorApp::follow_system_appearance() {
 void EditorApp::load_theme_and_fonts() {
 	// the editor's themes: the macOS-style originals, the bundled VS Code ones, the user's (<config>/themes;
 	// Settings › Appearance lists them by title, with Raven's own looks)
+	follow_system_accessibility(true);
 	const bool loaded = themes::load_all(ui_dir_);
 	// the interface in the system's own font (San Francisco, Segoe UI Variable), as macOS apps are
 	ui_font_ = appearance::system_ui_font();
@@ -289,11 +339,12 @@ void EditorApp::load_theme_and_fonts() {
 	}
 
 	icons_.load(ui_dir_ / "icons");
+	session::ChatView::set_icons(&icons_);
 }
 
 void EditorApp::register_commands() {
 	// (an old id: the Claude sessions modal)
-	commands_.add("claude.activity", "", "", [this] { layout_->open_panel(ToolPanel::Claude); });
+	commands_.add("ai.activity", "", "", [this] { layout_->open_panel(ToolPanel::Claude); });
 	commands_.add("file.quit", "Exit", "Mod+Q", [this] { quit(); });
 	commands_.add("settings.open", "Settings...", "Mod+,", [this] { layout_->open_settings(); });
 	// debug (EDITOR_RUN "debug:overlaps"): texts drawn over one another at the current scale, on stderr
@@ -358,6 +409,7 @@ void EditorApp::on_frame(double, void* user_data) {
 	// back from another program: what it changed on disk shows up (no polling)
 	const bool active = Rwindow_is_active(app->window_) != 0;
 	if (active && !app->window_active_) {
+		app->follow_system_accessibility(false);
 		app->follow_system_appearance();
 		app->workspaces_->sync(); // what another window made or changed in workspaces.json
 		app->workspace_changes_->reload_changed(); // and in the change ledgers (a workspace sharing a folder)
@@ -374,7 +426,12 @@ void EditorApp::save_capture(const std::string& path) {
 	if (uint8_t* pixels = Rwindow_capture(window_, &width, &height)) {
 		if (FILE* file = std::fopen(path.c_str(), "wb")) {
 			std::fprintf(file, "P6\n%d %d\n255\n", width, height);
-			for (int p = 0; p < width * height; ++p) std::fwrite(pixels + p * 4, 1, 3, file);
+			// (where the window shows the desktop, a mid gray stands for it)
+			for (int p = 0; p < width * height; ++p) {
+				uint8_t* c = pixels + p * 4;
+				for (int k = 0; k < 3; ++k) c[k] = static_cast<uint8_t>(std::min(255, c[k] + (255 - c[3]) * 128 / 255));
+				std::fwrite(c, 1, 3, file);
+			}
 			std::fclose(file);
 		}
 		Rpixels_free(pixels);
@@ -425,16 +482,21 @@ int EditorApp::run_automated(int frames) {
 				wheel_frames_ = times == std::string::npos ? 1 : std::atoi(args.c_str() + times + 1);
 			}
 			else if (command == "stats") frame_samples_.clear(); // the frame timings from here on
+			// contributed items, commands with args, run-time MCP tools, Settings › Plugins (core/contrib_ui.hpp)
+			else if ((command.starts_with("contrib:") || command.starts_with("cmd:") || command.starts_with("mcp:") ||
+						 command.starts_with("settings-plugins:")) && contrib_ui_->test(std::string(command))) {}
 			else if (command.starts_with("flowwait:")) { // flowwait:<s>: holds the list until the flows / delegations are over (at most s)
 				pause_until = std::chrono::steady_clock::now() + std::chrono::seconds(std::atoi(std::string(command.substr(9)).c_str()));
 				wait_flows_ = true;
 			}
 			else if (command.starts_with("shot:")) save_capture(std::string(command.substr(5))); // a capture now (several in one run)
 			else if (command.starts_with("themes:")) theme_gallery_->test(std::string(command.substr(7))); // themes:search:<q>, select:<n>, install:<ns.name>[/<label>], import:<path>, system, dump
+			else if (command.starts_with("market:")) plugin_browse_->test(std::string(command.substr(7))); // Plugins › Browse: open, search:<q>, select:<id>, install:<id>, approve, trust, updateall, uninstall:<id>, index:<url>, dump
 			else if (command.starts_with("theme:")) { // theme:<name or title>, used and remembered (screenshots)
 				const themes::Info* t = themes::find(command.substr(6));
 				theme_gallery_->use(t ? t->name : std::string(command.substr(6)));
 			}
+			else if (command == "menubar:dump") std::fprintf(stderr, "menubar: %s", menu_bar_->dump().c_str());
 			else if (command.starts_with("settings:")) layout_->open_settings(std::atoi(std::string(command.substr(9)).c_str())); // a page of Settings (screenshots)
 			else if (command.starts_with("remote:")) remote_->test(std::string(command.substr(7))); // remote:connect:host, remote:open:ssh://host/path...
 			else if (command.starts_with("open:")) workspace_->open_folder(std::string(command.substr(5))); // another workspace
@@ -446,6 +508,27 @@ int EditorApp::run_automated(int frames) {
 				if (Document* doc = docs_->current())
 					doc->set_cursor({ std::max(0, std::atoi(args.c_str()) - 1), colon == std::string::npos ? 0 : std::max(0, std::atoi(args.c_str() + colon + 1) - 1) });
 			}
+			else if (command.starts_with("select:")) { // select:<from>:<to> (1-based), whole lines of the current document
+				const std::string args(command.substr(7));
+				const size_t colon = args.find(':');
+				if (Document* doc = docs_->current(); doc && colon != std::string::npos)
+					doc->select({ std::max(0, std::atoi(args.c_str()) - 1), 0 }, { std::max(0, std::atoi(args.c_str() + colon + 1)), 0 });
+			}
+			else if (command == "a11y:dump") test_accessibility(); // the controls a screen reader cannot name
+			else if (command.starts_with("a11y:tab:")) { // Tab pressed n times: where the keyboard goes
+				for (int i = 0, n = std::atoi(std::string(command.substr(9)).c_str()); i < n; ++i) {
+					Rwindow_inject_key(window_, R_KEY_TAB, R_TRUE, 0);
+					Rwindow_inject_key(window_, R_KEY_TAB, R_FALSE, 0);
+					const Rid at = Rwindow_get_focused_widget(window_);
+					const char* name = at != R_INVALID_ID ? Rwidget_get_accessible_name(at) : nullptr;
+					std::fprintf(stderr, "a11y:tab %d type=%d \"%s\"\n", i + 1, at != R_INVALID_ID ? static_cast<int>(Rwidget_get_type(at)) : -1, name ? name : "");
+				}
+			}
+			else if (command == "aidiff") { // everything the session in front changed, in one diff
+				if (session::AgentView* v = sessions_->focus_view()) v->show_ai_all();
+			}
+			else if (command == "codemenu") docs_->test_context_menu(); // the code's right-click menu, open
+			else if (command.starts_with("diff:")) git_->diffs().test(std::string(command.substr(5))); // the diff in front: accept, reject, ask, next, unified, dump
 			else if (command.starts_with("drop:")) sessions_->drop_files({ fs::path(std::string(command.substr(5))) }); // a file dropped on the agent tab
 			else if (command.starts_with("assistant:")) assistant_->ask(std::string(command.substr(10))); // a message to the Odin Assistant (tests)
 			else if (command.starts_with("ascard:")) assistant_->test(std::string(command.substr(7))); // the assistant's newest card: apply, cancel, undo, dump
@@ -488,6 +571,10 @@ int EditorApp::run_automated(int frames) {
 				if (session::AgentView* v = sessions_->focus_view()) v->test_session(std::string(command.substr(5)));
 				else std::fprintf(stderr, "sess: no session in front\n");
 			}
+			else if (command.starts_with("lane:")) { // the engines of the session in front: add:|primary:|remove:<engine>, send:<e1+e2>:<text>, dump
+				if (session::AgentView* v = sessions_->focus_view()) v->test_lane(std::string(command.substr(5)));
+				else std::fprintf(stderr, "lane: no session in front\n");
+			}
 			else if (command == "stall:resume" || command == "stall:stop") { // the stall notice's buttons (tests)
 				if (session::AgentView* v = sessions_->focus_view()) command == "stall:stop" ? v->stop_stalled() : v->resume_stalled();
 			}
@@ -505,6 +592,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command == "ctx-edit") { // the session in front: its Edit Context modal (tests, screenshots)
 				if (session::AgentView* v = sessions_->focus_view()) v->edit_context();
 			}
+			else if (command.starts_with("plugins:")) plugins_->test(std::string(command.substr(8))); // install:<path>, url:<url>, list, enable:<id>, disable:<id>, uninstall:<id>, ask:<path>, approve, cancel, open, close, browse, select:<n>, palette:<t>, snippet:<id>, dump; the plugin host's: dev:<folder>, log, invoke:<cmd>[:k=v;..], event:<kind>, killhost, restart, pick:<n>, input:<t>, modal:<b>
 			else if (command.starts_with("plan:")) plans_->test(std::string(command.substr(5))); // Plan Review: open, grill, ask:<text>, edit:<text>, save, close, approve, dump... (src/plan)
 			else if (command.starts_with("ctx-edit:")) { // ctx-edit:drop:<n> / note:<text> / rewind:<n> / apply / dump... (session/context_editor)
 				if (session::AgentView* v = sessions_->focus_view()) v->test_context_edit(std::string(command.substr(9)));
@@ -572,8 +660,9 @@ int EditorApp::run_automated(int frames) {
 			else if (command == "rule:save" || command == "rule:cancel") session::Approvals::test_close(command == "rule:save"); // the rule editor's buttons
 			else if (command.starts_with("ci:")) ci_->open(std::string(command.substr(3))); // Pipelines & MRs: pipelines, mrs, mine, review
 			else if (command.starts_with("cisel:")) ci_->test_select(std::atoi(std::string(command.substr(6)).c_str()));
+			else if (command.starts_with("branch:")) branch_sheet_->test(std::string(command.substr(7))); // New Worktree on a Branch
 			else if (command.starts_with("ciact:")) ci_->test_action(std::string(command.substr(6)));
-			else if (command.starts_with("ciwatch:")) ci_->watch_command(std::string(command.substr(8)), fs::current_path().string(), "Fixo", "\xF0\x9F\xA6\x8A", R_INVALID_ID, {}); // a session's push (tests)
+			else if (command.starts_with("ciwatch:")) ci_->watch_command(std::string(command.substr(8)), fs::current_path().string(), "Fixo", "\xF0\x9F\xA6\x8A", R_INVALID_ID, {}, sessions_->front_session()); // the front session's push (tests)
 			else if (command.starts_with("hub:")) { // the Claude hub at a tab: connectors, skills, memory, packs; hub:skill drafts from the last turn
 				const std::string t(command.substr(4));
 				if (t == "skill") hub_->save_turn_as_skill();
@@ -591,6 +680,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("autoconflict:")) ConflictResolver::of(*this).test(std::string(command.substr(13))); // automatic merges: dump, undo:<path>, scan
 			else if (command.starts_with("conflict:")) ConflictSheet::of(*this).test(std::string(command.substr(9))); // Compare Writers: open:<path>, dump, take:<n>:<a|b|both>, edit:<n>:<text>, apply, ask:<a|b>
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
+			else if (command.starts_with("pluginai:")) plugins::AiCenter::of(*this).test(std::string(command.substr(9))); // AI plugins: load:<dir>, load-denied:<dir>, unload:<id>, dump
 			else if (command.starts_with("claims:")) claims_->test(std::string(command.substr(7))); // the live file claims: dump, claim:<session>:<path>, release:<session>
 			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
@@ -639,6 +729,7 @@ int EditorApp::run_automated(int frames) {
 				}
 			}
 			else if (command.starts_with("engine:")) sessions_->new_session(workspace_->current_root(), "maestro", std::string(command.substr(7))); // a session on that engine (tests)
+			else if (command.starts_with("newws:")) sessions_->test_new_workspace(std::string(command.substr(6))); // the New Workspace sheet: open, engine:<id>, folder:<path>, dump
 			else if (command.starts_with("engine-switch:")) engine_switcher_->test(std::string(command.substr(14))); // open, use:<id>, dump
 			else if (command.starts_with("usage:")) usage_->test(std::string(command.substr(6))); // AI: Token Usage: open, demo, range:<r>, scope:<s>, engine:<id>, feedback-demo, dump
 			else if (command.starts_with("engines:")) engines_->test(std::string(command.substr(8))); // engines:open[:id], tab:<id>, add:<name>=<cmd>, remove:<name>, mode:<m>, dump
@@ -736,6 +827,7 @@ int EditorApp::run(int argc, char** argv) {
 	// the settings file exists from the first run (beside the .exe on Windows)
 	const bool first_run = Config::write_default(config_);
 	config_.load_file(Config::user_file());
+	config_.inherit_bypass(); // not set in Odin: the user's own Claude Code default mode
 	// the macOS-style themes are the new default: the dark theme the old default file wrote follows the system now
 	if (config_.appearance_version < 2 && config_.theme == "ObsidianGlass") config_.theme = "System";
 	// the AI engines (Claude Code) and the one new sessions run on ([ai] engine)
@@ -870,8 +962,12 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(crash_sheet_.get());
 	clone_sheet_ = std::make_unique<CloneSheet>(*this); // Clone a Repository… (a workspace from a git URL)
 	modules_.push_back(clone_sheet_.get());
+	branch_sheet_ = std::make_unique<BranchSheet>(*this); // New Worktree on a Branch…
+	modules_.push_back(branch_sheet_.get());
 	theme_gallery_ = std::make_unique<ThemeGallery>(*this); // Browse VS Code Themes… / Import Theme File… (Open VSX)
 	modules_.push_back(theme_gallery_.get());
+	plugin_browse_ = std::make_unique<PluginBrowse>(*this); // Plugins › Browse: the marketplace on the GitHub index (P5)
+	modules_.push_back(plugin_browse_.get());
 	assistant_ = std::make_unique<Assistant>(*this); // the Odin Assistant (the sparkle beside Settings)
 	modules_.push_back(assistant_.get());
 	modules_.push_back(workspace_changes_.get());
@@ -886,6 +982,10 @@ int EditorApp::run(int argc, char** argv) {
 	modules_.push_back(workspace_board_.get());
 	plans_ = std::make_unique<plan::PlanCenter>(*this); // Plan Review (src/plan): after the sessions
 	modules_.push_back(plans_.get());
+	plugins_ = std::make_unique<PluginManager>(*this); // plugins (src/plugins): last, its contributions go to the modules above
+	modules_.push_back(plugins_.get());
+	contrib_ui_ = std::make_unique<ContribUi>(*this); // contributed status / title / sidebar items: last (the sidebar is there)
+	modules_.push_back(contrib_ui_.get());
 	register_commands();
 	// every command run, in the crash reports' breadcrumbs (its id only)
 	CommandRegistry::set_observer([](std::string_view id) { log::breadcrumb("command", id); });
@@ -893,11 +993,14 @@ int EditorApp::run(int argc, char** argv) {
 		profile::NamedScope init_time("startup.init ", typeid(*module).name());
 		module->init();
 	}
+	team_->open_panel(); // the sidebar's TEAM & BOTS: its sections are there now
 	ConflictResolver::of(*this).init(); // two bots on one file: merged by Odin ([agents] conflicts)
 	profile::mark("modules ready");
 	reload_keybindings(true);
 	commands_.register_shortcuts(window_);
 	commands_.on_changed([this] { refresh_shortcut_hints(); });
+	menu_bar_ = std::make_unique<MenuBar>(*this); // every command is there now
+	menu_bar_->init();
 	// keybindings.json edited by hand (or by another editor window): applied when saved
 	keybindings_watcher_ = std::make_unique<FileWatcher>();
 	keybindings_watcher_->start(keybindings::file(), [this] {
@@ -952,6 +1055,7 @@ int EditorApp::run(int argc, char** argv) {
 	crash::stop_watch_ui();
 	hang_beat_.cancel();
 	keybindings_watcher_.reset(); // its thread stops before what it posts to goes
+	plugins::HostClient::of(*this).shutdown(); // the plugin host stops first
 	for (auto it = modules_.rbegin(); it != modules_.rend(); ++it) (*it)->shutdown();
 	power::shutdown(); // the sleep assertion goes with the app
 	Rshutdown();

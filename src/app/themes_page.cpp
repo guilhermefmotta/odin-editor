@@ -6,6 +6,7 @@
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "core/theme_library.hpp"
+#include "core/signals_sources.hpp"
 #include "core/toml_edit.hpp"
 
 namespace ed {
@@ -74,6 +75,7 @@ void ThemesPage::write(const char* key, const std::string& value) {
 	std::string text;
 	files::read(path, text);
 	files::write(path, toml_edit::set(std::move(text), "", key, toml_edit::quote(value)));
+	signals_sources::config_written("", key, value);
 }
 
 void ThemesPage::on_button(Rid button, void* user_data) {

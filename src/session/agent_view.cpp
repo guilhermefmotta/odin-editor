@@ -82,13 +82,12 @@ bool resumes_in_terminal(const std::string& engine_id, const fs::path& cwd) {
 }
 
 // what Resume says to a stalled session
-constexpr const char* kNudge = "The editor saw no activity from you for a while (the computer may have slept, or a request hung). "
-							   "Continue where you left off; check your background tasks and restart any that are stuck.";
+constexpr const char* kNudge = "Continue.";
 
-enum Button { kSend, kStop, kMention, kModel, kMode, kTerminal, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
+enum Button { kSend, kStop, kMention, kRefresh, kReviewAll, kDiffAll, kFileDiff, kFileRevert,
 	kGroupToggle, kGroupDiff, kGroupReview, kGroupRevert, kGroupLink, kHideTests, kAllPlaces, kAiToggle, kGitToggle, kAiDiffAll, kAiDiff,
-	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kClips, kFlow, kDiagnose, kAiGroupToggle, kAiGroupDiff,
-	kBadge, kSidePin, kSideClose, kEngine, kCompact, kCtxMenu, kControl, kKill, kStuckRestart, kStuckTerminal, kStuckDiagnose,
+	kAiRevert, kTasksToggle, kTaskRow, kPlanToggle, kBuilds, kAiReviewed, kFlow, kDiagnose, kAiGroupToggle, kAiGroupDiff,
+	kBadge, kSidePin, kSideClose, kCompact, kCtxMenu, kControl, kKill, kStuckRestart, kStuckTerminal, kStuckDiagnose,
 	kStuckDismiss, kQueueSend, kQueueCancel, kBottom };
 
 // the changes docked at the right (pinned) or in a drawer over the chat: one choice for every session
@@ -235,15 +234,17 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	const fs::path cwd = record.cwd.empty() ? fs::path(record.repo) : fs::path(record.cwd);
 	// a record without an engine is Claude Code's (sessions.tsv leaves "claude" out), whatever the default is now
 	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine.empty() ? std::string("claude") : record.engine);
+	init_lanes(record); // every engine it runs on (session/agent_view_lanes.cpp); session_ is the primary's
 	session_->set_resume_id(record.claude_id);
 	// the conversation the editor keeps of it (session/session_history), and what a new engine session
 	// that continues it is given first
 	history_path_ = history_file(files::config_dir(), key_);
-	session_->set_seed([this] { return seed_text(); });
+	// (reopened without an engine session of its own, Odin closed while it worked in a worktree: a new one, told all)
+	if (std::error_code none; record.claude_id.empty() && fs::exists(history_path_, none)) session_->seed_next_fresh();
 	session_->set_extra_env(app_.bridge().claude_env(key_));
 	session_->set_add_dirs(record.add_dirs); // the workspace's other folders (a multi-folder workspace)
 	if (!record.model.empty()) session_->set_model(record.model);
-	if (app_.config().ai_bypass_permissions && record.mode != "plan" && !app_.sessions().is_background(key_))
+	if (app_.config().ai_bypass_permissions && record.mode != "plan" && !app_.sessions().is_draft(key_))
 		session_->set_permission_mode("bypassPermissions");
 	else if (!record.mode.empty()) session_->set_permission_mode(record.mode);
 	else if (record.claude_id.empty()) {
@@ -253,11 +254,34 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	}
 	// the team it can hand work to, and who it is (Maestro unless started as plain Claude)
 	session_->set_team(app_.team().agents_file(), record.agent);
-	apply_persona(record.agent);
+	apply_persona(*session_, record.agent);
 	build();
 	wire_engine(); // slash commands, MCP servers, sign-in (session/agent_view_engine.cpp)
+	wire_primary();
+	start_lanes(record);
+	// the computer slept through the reset: it goes on as it wakes
+	wake_listener_ = power::add_wake_listener([this, alive = std::weak_ptr<bool>(alive_)] {
+		const auto a = alive.lock();
+		if (!a || !*a) return;
+		wake_lanes();
+		if (!pause_ || !pause_->resume_at) return;
+		if (power::wall_now() + 0.5 >= static_cast<double>(pause_->resume_at)) resume_after_limit(true);
+		else {
+			arm_limit_timer();
+			update_activity();
+		}
+	});
+	update_header();
+	// a saved session loads its transcript next (load_transcript): one refresh after it, not two
+	post_ui([this, weak = std::weak_ptr<bool>(alive_)] {
+		const auto a = weak.lock();
+		if (a && *a && !transcript_pending_) refresh_changes();
+	});
+}
 
-	std::weak_ptr<bool> alive = alive_;
+// the engine whose conversation is on screen: what its session tells (again when another one becomes it)
+void AgentView::wire_primary() {
+	wire_engine_events(*session_, true);
 	session_->on_changed = [this] {
 		if (chat_) chat_->refresh();
 		// what settled is kept as it goes (a step done, an answer ended), a second at most behind: a
@@ -281,6 +305,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		sync_record();
 		update_activity();
 		push_name();
+		lanes_changed();
 	};
 	// the engine named it (Claude Code: a rename, its own AI title; an ACP agent: its session's title)
 	session_->on_title = [this](const std::string& title, const std::string& source) { app_.sessions().engine_titled(key_, title, source); };
@@ -293,6 +318,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 				if (const auto a = alive.lock(); a && *a) session_->send(kNudge);
 			});
 		}
+		flush_lane(primary_run()); // sent to it with other engines while it worked: before what was typed for it alone
 		// the messages typed while it worked go now (not after a Stop, unless Send Now asked for it; not
 		// while a usage limit pauses it)
 		if (!queue_.empty() && !queue_restored_ && (send_after_stop_ || !session_->stopped_by_user()) && !pause_)
@@ -304,11 +330,6 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 		ask_title();
 		refresh_changes();
 		if (host_.attention) host_.attention(key_);
-		// the engine in use changed during the turn: this session goes there now
-		if (follow_pending_)
-			post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
-				if (const auto a = alive.lock(); a && *a) follow_engine();
-			});
 	};
 	session_->on_files_touched = [this] {
 		// open tabs follow what Claude wrote; badges follow git
@@ -326,127 +347,17 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	};
 	// a usage limit ended the turn: paused, resumed once it resets
 	session_->on_usage_limit = [this](const UsageLimit& limit) { on_usage_limit(limit); };
-	// the computer slept through the reset: it goes on as it wakes
-	wake_listener_ = power::add_wake_listener([this, alive = std::weak_ptr<bool>(alive_)] {
-		if (const auto a = alive.lock(); !a || !*a || !pause_ || !pause_->resume_at) return;
-		if (power::wall_now() + 0.5 >= static_cast<double>(pause_->resume_at)) resume_after_limit(true);
-		else {
-			arm_limit_timer();
-			update_activity();
-		}
-	});
-	update_header();
-	// a saved session loads its transcript next (load_transcript): one refresh after it, not two
-	post_ui([this, weak = std::weak_ptr<bool>(alive_)] {
-		const auto a = weak.lock();
-		if (a && *a && !transcript_pending_) refresh_changes();
-	});
 }
 
-void AgentView::apply_persona(const std::string& agent) {
+void AgentView::apply_persona(AgentSession& session, const std::string& agent) {
 	// a bot's persona on this engine: one of the engine's own agents, else its definition carried
 	if (agent.empty()) return;
 	const team::Teammate* bot = app_.team().find(agent);
 	if (!bot) return;
-	const team::PersonaPlan plan = app_.team().persona_plan(*bot, session_->engine_id());
-	if (plan.kind == team::PersonaPlan::Kind::Native) session_->set_persona(plan.native, {}, plan.label);
-	else if (plan.kind == team::PersonaPlan::Kind::Carried) session_->set_persona({}, plan.carried, plan.label, plan.skills_chars);
-	else session_->set_persona({}, {}, plan.label);
-}
-
-bool AgentView::switch_engine(const std::string& engine_id, std::string handoff) {
-	const engine::Engine& to = engine::Registry::get().engine(engine_id);
-	if (to.id() != engine_id || to.id() == session_->engine_id()) return false;
-	const std::string from = engine::Registry::get().engine(session_->engine_id()).name();
-	const std::string prev_mode = session_->permission_mode();
-	nudge_pending_ = false;
-	nudge_timer_.cancel();
-	// the same session, the same tab, the same conversation on screen: only the engine behind it changes
-	session_->switch_engine(to.id(), std::move(handoff));
-	app_.sessions().apply_scope(key_); // the search scope's folders and workspace map, for the new engine's first turn
-	skill_index_at_ = -1.0; // the new engine's skills
-	set_visible(find_widget(root_, "agent.terminal"), resumes_in_terminal(to.id(), session_->cwd()));
-	if (const engine::EngineProfile* p = to.profile_of();
-		(app_.config().ai_bypass_permissions && prev_mode != "plan" && !background_) || prev_mode == "bypassPermissions")
-		session_->set_permission_mode("bypassPermissions");
-	else if (p && !p->permission_mode.empty())
-		session_->set_permission_mode(p->permission_mode);
-	apply_persona(session_->agent());
-	if (SessionRecord* r = host_.record(key_)) {
-		r->engine = to.id() == "claude" ? std::string() : to.id();
-		// the old engine's session, transcript, model and mode: the new one starts its own
-		retire_engine_id(*r);
-		r->transcript.clear();
-		r->model.clear();
-		r->mode.clear();
-		// its name stays (the new engine's own title for "a handed-over session" would replace it)
-		if (r->custom_title.empty() && !r->title.empty()) r->custom_title = r->title;
-		refresh_title(*r);
-	}
-	session_->conversation().add_notice(std::format("Now on {}: your next message goes to it, with the whole conversation so far on {}.", to.name(), from));
-	set_visible(find_widget(root_, "agent.terminal"), to.id() == "claude");
-	if (composer_ != R_INVALID_ID)
-		Rtext_editor_set_placeholder(composer_, std::format("Message {}… (@ mentions a file)", engine::Registry::get().short_name(to.id())).c_str());
-	chat_->set_placeholder(std::format("Ask {} to change something in {}", engine::Registry::get().short_name(to.id()), session_->cwd().filename().string()));
-	chat_->refresh();
-	update_header();
-	sync_record();
-	push_name();
-	return true;
-}
-
-std::string AgentView::wanted_engine() const {
-	// each session keeps the engine its record names (the default engine is for new sessions only);
-	// "Continue in <engine>" asked for another one: it goes there (once a turn at work is done)
-	if (!target_engine_.empty() && engine::Registry::get().engine(target_engine_).id() == target_engine_) return target_engine_;
-	return session_->engine_id();
-}
-
-void AgentView::continue_on(const std::string& engine_id) {
-	if (engine::Registry::get().engine(engine_id).id() != engine_id) return;
-	target_engine_ = engine_id == session_->engine_id() ? std::string() : engine_id;
-	follow_engine();
-	std::fprintf(stderr, "[test] session %s: continue on %s -> runs on %s%s\n", key_.c_str(), engine_id.c_str(), session_->engine_id().c_str(),
-		follow_pending_ ? " (after this turn)" : "");
-	if (follow_pending_)
-		app_.status("{} goes on in {} once this turn is done.", display_name(), engine::Registry::get().engine(engine_id).name());
-}
-
-void AgentView::follow_engine() {
-	const std::string want = wanted_engine();
-	if (want == session_->engine_id()) {
-		follow_pending_ = false;
-		target_engine_.clear();
-		return;
-	}
-	// a saved conversation still loading, a turn at work: it moves once that is done
-	const AgentSession::State st = session_->state();
-	if (transcript_pending_ || st == AgentSession::State::Working || st == AgentSession::State::Waiting || st == AgentSession::State::Starting) {
-		follow_pending_ = true;
-		return;
-	}
-	follow_pending_ = false;
-	const std::vector<Block>& blocks = session_->conversation().blocks();
-	const bool talked = std::any_of(blocks.begin(), blocks.end(), [](const Block& b) { return b.kind == Block::Kind::User; });
-	if (switch_engine(want, talked ? engine_handoff(want) : std::string())) target_engine_.clear();
-}
-
-void AgentView::apply_bypass(bool on) {
-	if (background_) return;
-	const std::string cur = session_->permission_mode();
-	if (on) {
-		if (cur != "plan" && cur != "bypassPermissions") {
-			session_->set_permission_mode("bypassPermissions");
-			sync_record();
-		}
-		app_.sessions().approvals().resolve_pending(*session_);
-	} else if (cur == "bypassPermissions") {
-		const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of();
-		const std::string next = p && !p->permission_mode.empty() ? p->permission_mode
-																  : (session_->engine_id() == "claude" ? std::string("default") : std::string("manual"));
-		session_->set_permission_mode(next);
-		sync_record();
-	}
+	const team::PersonaPlan plan = app_.team().persona_plan(*bot, session.engine_id());
+	if (plan.kind == team::PersonaPlan::Kind::Native) session.set_persona(plan.native, {}, plan.label);
+	else if (plan.kind == team::PersonaPlan::Kind::Carried) session.set_persona({}, plan.carried, plan.label, plan.skills_chars);
+	else session.set_persona({}, {}, plan.label);
 }
 
 std::string AgentView::engine_handoff(const std::string& engine_id) const {
@@ -454,6 +365,7 @@ std::string AgentView::engine_handoff(const std::string& engine_id) const {
 	HandoffInfo info;
 	info.from_engine = registry.engine(session_->engine_id()).name();
 	info.to_engine = registry.engine(engine_id).name();
+	info.name = [this](const std::string& engine) { return engine_name(engine); };
 	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
 	info.cwd = files::generic(session_->cwd());
 	info.session_id = session_->session_id();
@@ -471,6 +383,7 @@ std::string AgentView::engine_handoff(const std::string& engine_id) const {
 
 AgentView::~AgentView() {
 	if (session_) {
+		settle_lanes();
 		session_->conversation().settle(); // nothing of it runs any more: all of it is kept
 		save_history();
 	}
@@ -490,8 +403,10 @@ AgentView::~AgentView() {
 		if (w != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(w)) Rwidget_destroy(w);
 	}
 	if (menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+	if (lane_menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(lane_menu_)) Rwidget_destroy(lane_menu_);
 	if (ai_menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(ai_menu_)) Rwidget_destroy(ai_menu_);
 	session_.reset(); // ends the process
+	runs_.clear();    // the other engines' too
 }
 
 bool AgentView::valid() const { return root_ != R_INVALID_ID && Rwidget_is_valid(root_); }
@@ -526,9 +441,6 @@ void AgentView::build() {
 	cwd_label_ = find_widget(root_, "agent.cwd");
 	state_ = find_widget(root_, "agent.state");
 	state_box_ = find_widget(root_, "agent.state.box");
-	model_button_ = find_widget(root_, "agent.model");
-	engine_button_ = find_widget(root_, "agent.engine");
-	mode_button_ = find_widget(root_, "agent.mode");
 	send_button_ = find_widget(root_, "agent.send");
 	stop_button_ = find_widget(root_, "agent.stop");
 	files_ = find_widget(root_, "agent.files");
@@ -724,6 +636,7 @@ void AgentView::build() {
 		}
 		return s;
 	};
+	wire_fanout();
 	chat_->on_save_clip = [this](size_t block, const std::string& text) {
 		if (host_.save_clip) host_.save_clip(key_, static_cast<int>(block), text);
 	};
@@ -746,6 +659,7 @@ void AgentView::build() {
 	};
 
 	composer_ = Rtext_editor_create(nullptr);
+	Rwidget_set_accessible_name(composer_, "Message to the agent");
 	Rtext_editor_set_line_numbers(composer_, R_FALSE);
 	Rtext_editor_set_word_wrap(composer_, R_TRUE);
 	Rtext_editor_set_completion(composer_, R_FALSE);
@@ -754,14 +668,9 @@ void AgentView::build() {
 	Rwidget_set_metric(composer_, R_METRIC_BORDER_WIDTH, 0.0f);
 	Rwidget_set_color(composer_, R_COLOR_ROW_HOVERED, 0.0f, 0.0f, 0.0f, 0.0f);
 	Rwidget_set_color(composer_, R_COLOR_INPUT, 0.0f, 0.0f, 0.0f, 0.0f);
-	// the code font when it draws ligatures: what you type shows -> => != as one sign
-	if (app_.config().ligatures && app_.code_font() != R_INVALID_ID) Rtext_editor_set_font(composer_, app_.code_font(), app_.config().font_size);
-	else Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size + 1.0f);
-	{
-		// the engine the session runs on names it (Claude, Codex, Gemini, Kiro...)
-		const std::string who = engine::Registry::get().short_name(session_->engine_id());
-		Rtext_editor_set_placeholder(composer_, std::format("Message {}… (@ a file, or @bot to send straight to a bot)", who).c_str());
-	}
+	// a message is prose: the interface's font, as the conversation above it
+	Rtext_editor_set_font(composer_, Rfont_get_default(), app_.config().font_size);
+	update_placeholder(); // the engines its messages go to name it (Claude, Codex, Gemini, Kiro...)
 	Rwidget_set_event_callback(composer_, &AgentView::on_composer_event, this);
 	Rwidget_add_child(find_widget(root_, "agent.composer"), composer_);
 	Rslot_set_fill(composer_, 1.0f);
@@ -781,6 +690,7 @@ void AgentView::build() {
 	// attached, other files mentioned (the window's own drop, which opens files, is not used here)
 	attachments_box_ = find_widget(root_, "agent.attachments");
 	Rwidget_set_drop_callback(composer_, &AgentView::on_drop, this);
+	chat_->on_undo_turn = [this](bool redo) { undo_turn(redo); };
 	Rwidget_set_drop_callback(chat_->widget(), &AgentView::on_drop, this);
 
 	auto bind = [this](const char* name, int what) {
@@ -793,23 +703,13 @@ void AgentView::build() {
 	bind("agent.stop", kStop);
 	bind("agent.mention", kMention);
 	bind("agent.builds", kBuilds);
-	bind("agent.clips", kClips);
 	bind("agent.flow", kFlow);
-	clips_button_ = find_widget(root_, "agent.clips");
 	builds_button_ = find_widget(root_, "agent.builds");
-	bind("agent.engine", kEngine);
 	bind("agent.ctx.compact", kCompact);
 	bind("agent.ctx.label", kCtxMenu);
-	ctx_box_ = find_widget(root_, "agent.ctx");
-	ctx_bar_ = find_widget(root_, "agent.ctx.bar");
 	ctx_label_ = find_widget(root_, "agent.ctx.label");
 	ctx_button_ = find_widget(root_, "agent.ctx.compact");
-	if (ctx_box_ != R_INVALID_ID) Rwidget_set_hit_testable(ctx_box_, R_TRUE); // its tooltip has the details
-	bind("agent.model", kModel);
-	bind("agent.mode", kMode);
-	bind("agent.terminal", kTerminal);
 	// the engine's own CLI in a terminal (Engine::resume_command): hidden for an engine without one
-	set_visible(find_widget(root_, "agent.terminal"), resumes_in_terminal(session_->engine_id(), session_->cwd()));
 	bind("agent.files.refresh", kRefresh);
 	bind("agent.files.review_all", kReviewAll);
 	bind("agent.files.diff_all", kDiffAll);
@@ -821,7 +721,7 @@ void AgentView::build() {
 	bind("agent.ai.toggle", kAiToggle);
 	bind("agent.git.toggle", kGitToggle);
 	bind("agent.ai.diff_all", kAiDiffAll);
-	// the changes: badges in the header, the panel docked or in a drawer (Mod+Alt+K)
+	// the changes: badges in the header, the panel docked or in a drawer (Mod+Alt+I)
 	bind("agent.badge.ai", kBadge);
 	bind("agent.badge.git", kBadge);
 	bind("agent.side.pin", kSidePin);
@@ -899,6 +799,7 @@ void AgentView::build() {
 	bind("agent.activity.plan", kPlanToggle);
 	// the session's own controls: the state badge's menu, the ✕, the stuck banner, the queued chip
 	bind("agent.state.box", kControl);
+	bind("agent.more", kControl);
 	bind("agent.kill", kKill);
 	kill_button_ = find_widget(root_, "agent.kill");
 	stuck_box_ = find_widget(root_, "agent.stuck");
@@ -994,6 +895,17 @@ std::string escape_xml_text(std::string_view text) {
 }
 
 } // namespace
+
+void AgentView::accept_all_changes() {
+	const auto marks = host_.review_marks ? host_.review_marks(key_) : std::vector<std::pair<std::string, std::string>>{};
+	if (marks.empty()) {
+		app_.status("No change waits for your review");
+		return;
+	}
+	for (const auto& [path, note] : marks)
+		if (host_.review_done) host_.review_done(key_, path);
+	app_.status("{} file{} accepted", marks.size(), marks.size() == 1 ? "" : "s");
+}
 
 void AgentView::accept_files(const std::vector<fs::path>& paths) {
 	std::string mentions;
@@ -1188,7 +1100,7 @@ int AgentView::on_drop(Rid, const RDropEvent* event, void* user_data) {
 	return R_TRUE;
 }
 
-void AgentView::ask(size_t block) {
+bool AgentView::ask(size_t block) {
 	const Conversation& c = session_->conversation();
 	auto waiting = [&](size_t i) {
 		const Block& b = c.blocks()[i];
@@ -1202,19 +1114,20 @@ void AgentView::ask(size_t block) {
 			}
 		}
 	}
-	if (block >= c.size() || !waiting(block)) return;
+	if (block >= c.size() || !waiting(block)) return false;
 	if (!questions_) questions_ = std::make_unique<QuestionDialog>(app_);
-	if (questions_->is_open()) return;
+	if (questions_->is_open()) return true;
 	std::vector<AskQuestion> list = ask_questions(c.blocks()[block].input_json);
 	if (list.empty()) {
-		session_->answer(block, Block::Answer::Denied); // nothing to show: skipped, Claude goes on
-		return;
+		session_->answer(block, Block::Answer::Denied); // nothing to show: skipped, the bot goes on
+		return true;
 	}
 	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
 	const std::string who = r ? shown_title(*r) : std::string("New session");
 	const std::string request = c.blocks()[block].request_id;
 	std::weak_ptr<bool> alive = alive_;
-	questions_->open(std::move(list), who, [this, alive, block, request](bool answered, std::vector<std::pair<std::string, std::string>> answers) {
+	const std::string asker = asker_name(c.blocks()[block].agent);
+	return questions_->open(std::move(list), asker, who, true, [this, alive, block, request](bool answered, std::vector<std::pair<std::string, std::string>> answers) {
 		const auto a = alive.lock();
 		if (!a || !*a) return;
 		// the same request still (a session restarted meanwhile has other blocks)
@@ -1224,6 +1137,38 @@ void AgentView::ask(size_t block) {
 		else session_->answer(block, Block::Answer::Denied);
 		chat_->refresh();
 	});
+}
+
+std::string AgentView::asker_name(const std::string& agent) const {
+	const std::string& id = agent.empty() ? session_->agent() : agent;
+	return id != session_->agent() && !app_.team().find(id) ? id : app_.team().who(id).name;
+}
+
+bool AgentView::ask_waiting() {
+	if (ask()) return true;
+	if (pending_approvals() > 0 || session_->in_turn()) return false;
+	const std::vector<Block>& blocks = session_->conversation().blocks();
+	std::string said;
+	for (size_t i = blocks.size(); i-- > 0 && said.empty();) {
+		if (blocks[i].kind == Block::Kind::User) break;
+		if (blocks[i].kind == Block::Kind::Text && blocks[i].agent.empty()) said = blocks[i].text;
+	}
+	// what it said it waits for, over its last words
+	if (!agent_status_.empty() && agent_state_ == "waiting" && said.find(agent_status_) == std::string::npos) said = agent_status_ + (said.empty() ? "" : "\n\n" + said);
+	if (said.empty()) return false;
+	if (!questions_) questions_ = std::make_unique<QuestionDialog>(app_);
+	if (questions_->is_open()) return true;
+	const SessionRecord* r = host_.record ? host_.record(key_) : nullptr;
+	AskQuestion q;
+	q.question = said;
+	std::weak_ptr<bool> alive = alive_;
+	return questions_->open({ std::move(q) }, asker_name({}), r ? shown_title(*r) : std::string("New session"), false,
+		[this, alive](bool answered, std::vector<std::pair<std::string, std::string>> answers) {
+			const auto a = alive.lock();
+			if (!a || !*a || !answered || answers.empty()) return;
+			if (say(answers.front().second)) app_.sessions().clear_waiting(key_);
+			else app_.status("The answer could not be sent: open the session and try again.");
+		});
 }
 
 void AgentView::insert_mention(const std::string& text) {
@@ -1255,24 +1200,6 @@ void AgentView::save_history() {
 	const std::string chunk = history_chunk(blocks, history_written_, next);
 	if (!chunk.empty() && !append_history(history_path_, chunk)) return;
 	history_written_ = next;
-}
-
-std::string AgentView::seed_text() const {
-	const std::vector<Block>& blocks = session_->conversation().blocks();
-	if (seed_blocks(blocks).empty()) return {};
-	engine::Registry& registry = engine::Registry::get();
-	HandoffInfo info;
-	info.from_engine = info.to_engine = registry.engine(session_->engine_id()).name();
-	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
-	info.cwd = files::generic(session_->cwd());
-	// the whole conversation kept as a file too (a very long one is referenced there, its latest part inline)
-	std::error_code ec;
-	const fs::path dir = files::config_dir() / "handoffs";
-	fs::create_directories(dir, ec);
-	const fs::path file = dir / std::format("{}-{}.md", static_cast<long long>(power::wall_now()), key_.substr(0, 12));
-	files::write(file, handoff_transcript(seed_blocks(blocks), info));
-	return handoff_wrap(info.from_engine, files::generic(file),
-		seed_handoff(blocks, info, files::generic(file)) + pinned_notes_section(read_pinned_notes(files::config_dir(), key_)));
 }
 
 namespace {
@@ -1309,6 +1236,7 @@ void AgentView::sync_outside(EngineSource outside) {
 			const auto a = alive.lock();
 			if (!a || !*a || session_->running() || session_->conversation().size() != at) return; // it moved on meanwhile: the next open
 			for (const Block& b : added) session_->conversation().restore_append(b);
+			lane_saw_all(primary_run()); // it said them itself
 			session_->conversation().add_notice(std::format("{} message{} continued outside Odin added", added.size(), added.size() == 1 ? "" : "s"));
 			history_written_ = session_->conversation().size();
 			if (chat_) {
@@ -1334,10 +1262,11 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 			if (session_->conversation().size() > 0 && (part || !transcript_part_)) return;
 			const bool replacing = transcript_part_;
 			transcript_part_ = part;
-			session_->conversation() = std::move(*conversation);
+			session_->set_conversation(std::move(*conversation));
 			session_->conversation().add_notice(part ? "Saved session · loading earlier messages\xE2\x80\xA6" : "Saved session · your next message continues it");
 			history_written_ = session_->conversation().size(); // all of it is in the editor's history (or imported there)
 			blocks_seen_ = session_->conversation().size(); // what was said before is not new
+			lanes_loaded(); // what each engine has seen of it
 			if (chat_) {
 				if (replacing) chat_->replace_conversation(&session_->conversation());
 				else {
@@ -1353,7 +1282,7 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 			transcript_pending_ = false;
 			apply_pending_place(); // where its chat was when it closed (M6): now that it is all there
 			refresh_changes();
-			if (follow_pending_ || wanted_engine() != session_->engine_id()) follow_engine();
+			apply_wanted_primary(); // another engine asked for while it loaded
 		});
 	};
 	run_async([this, alive, jsonl, show, history = history_path_, outside = std::move(outside)]() mutable {
@@ -1432,7 +1361,7 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 				post_ui([this, alive] {
 					if (const auto a = alive.lock(); a && *a) {
 						transcript_part_ = transcript_pending_ = false;
-						follow_engine();
+						apply_wanted_primary();
 					}
 				});
 				return;
@@ -1466,10 +1395,12 @@ void AgentView::load_saved(const fs::path& jsonl, EngineSource outside) {
 //  Composer and header
 // ---------------------------------------------------------------------------
 
-void AgentView::send(std::optional<BusySend> pick) {
+void AgentView::send_all() { send(std::nullopt, true); }
+
+void AgentView::send(std::optional<BusySend> pick, bool everyone) {
 	if (composer_ == R_INVALID_ID) return;
 	const char* raw = Rtext_editor_get_text(composer_);
-	const std::string text = trim(raw ? raw : "");
+	std::string text = trim(raw ? raw : "");
 	if (text.empty() && attachments_.empty() && attached_files_.empty()) return;
 	// "/mcp", "/login", "/model"...: what the engine's terminal UI would do, done by the editor
 	// (engine/slash_commands.hpp); any other command goes to the engine as typed
@@ -1479,10 +1410,10 @@ void AgentView::send(std::optional<BusySend> pick) {
 		return;
 	}
 	// the context blocks (src/browser) go after the text; only real pictures go as images
-	std::string message = text;
+	std::string context;
 	std::vector<ImageAttachment> images;
 	for (const ImageAttachment& a : attachments_) {
-		if (!a.context.empty()) message += (message.empty() ? "" : "\n\n") + a.context;
+		if (!a.context.empty()) context += (context.empty() ? "" : "\n\n") + a.context;
 		if (!a.data.empty()) images.push_back(a);
 	}
 	// the files attached (agent_view_attach.cpp): sent once each is copied / read
@@ -1499,6 +1430,9 @@ void AgentView::send(std::optional<BusySend> pick) {
 		app_.status("Loading the session's earlier messages: send again in a moment.");
 		return;
 	}
+	// "@codex fix x", the engines picked in the header, Send to All Engines (agent_view_fanout.cpp)
+	if (send_fanout(text, everyone, context, images, attached)) return;
+	const std::string message = context.empty() ? text : text + (text.empty() ? "" : "\n\n") + context;
 	// "@frontend fix x": straight to that bot, run by the editor, never this session's model (busy or not;
 	// agent_view_direct.cpp, session/direct_route)
 	if (!text.empty() && text.front() == '@' && send_direct(text, images, attached)) return;
@@ -1517,9 +1451,8 @@ void AgentView::send(std::optional<BusySend> pick) {
 	}
 	// the user takes over from a pause: no resume by itself after this
 	if (pause_) cancel_auto_resume(true);
-	// a session still on another engine than the one in use goes there first (the conversation along)
-	follow_engine();
-	if (!session_->send(message, images, attached)) return;
+	if (!at_home().send(message, images, attached)) return;
+	if (text == "/compact" || text.starts_with("/compact ")) reseed_lanes_from_summary(); // the context is the session's: every engine's
 	attachments_.clear();
 	attachment_refs_.clear();
 	attached_files_.clear();
@@ -1541,8 +1474,7 @@ bool AgentView::say(const std::string& text) {
 		return true;
 	}
 	if (pause_) cancel_auto_resume(true);
-	follow_engine();
-	if (!session_->send(text)) return false;
+	if (!at_home().send(text)) return false;
 	if (chat_) chat_->scroll_to_bottom();
 	sync_record();
 	return true;
@@ -1564,15 +1496,32 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 	if (self->slash_ && self->slash_->handle_key(*event)) return R_TRUE; // the /command list first
 	if (self->mentions_ && self->mentions_->handle_key(*event)) return R_TRUE; // the @file list next
 	const bool shift = (event->modifiers & R_MOD_SHIFT) != 0;
+	// Tab leaves the message box (a message has no tabs): forward to its buttons, back to the conversation
+	if (event->key == R_KEY_TAB && !(event->modifiers & (R_MOD_CTRL | R_MOD_ALT | R_MOD_SUPER))) {
+		const Rid to = shift ? self->chat_->widget() : find_widget(self->root_, "agent.mention");
+		if (to != R_INVALID_ID) Rwidget_focus(to);
+		return R_TRUE;
+	}
 #ifdef __APPLE__
 	constexpr Ruint kPasteMod = R_MOD_SUPER;
 #else
 	constexpr Ruint kPasteMod = R_MOD_CTRL;
 #endif
+	// Mod+Z with nothing typed to undo: the agent's last turn
+	if (event->key == R_KEY_Z && (event->modifiers & (kPasteMod | R_MOD_ALT)) == kPasteMod && Rtext_editor_get_length(self->composer_) == 0 &&
+		self->can_undo_turn(shift)) {
+		self->undo_turn(shift);
+		return R_TRUE;
+	}
 	// Mod+V with an image on the clipboard (a screenshot): attached; text pastes as always
 	if (event->key == R_KEY_V && (event->modifiers & (kPasteMod | R_MOD_SHIFT | R_MOD_ALT)) == kPasteMod && self->paste_image()) return R_TRUE;
 	// ... and paths of files as text (one per line): attached as a drop would
 	if (event->key == R_KEY_V && (event->modifiers & (kPasteMod | R_MOD_SHIFT | R_MOD_ALT)) == kPasteMod && self->paste_files()) return R_TRUE;
+	// Mod+Shift+Enter: to every engine of the session
+	if ((event->key == R_KEY_ENTER || event->key == R_KEY_KP_ENTER) && shift && (event->modifiers & kPasteMod) != 0) {
+		self->send_all();
+		return R_TRUE;
+	}
 	if ((event->key == R_KEY_ENTER || event->key == R_KEY_KP_ENTER) && !shift && !Rtext_editor_is_completing(self->composer_)) {
 		// Mod+Enter: Steer, Alt+Enter: Queue (a turn at work; otherwise a plain send)
 		if ((event->modifiers & kPasteMod) != 0) self->send(BusySend::Steer);
@@ -1586,8 +1535,8 @@ int AgentView::on_composer_event(Rid, const REvent* event, void* user_data) {
 		self->apply_dock();
 		return R_TRUE;
 	}
-	if (event->key == R_KEY_ESCAPE && (self->session_->state() == AgentSession::State::Working || self->session_->state() == AgentSession::State::Waiting)) {
-		self->session_->interrupt();
+	if (event->key == R_KEY_ESCAPE && (self->state() == AgentSession::State::Working || self->state() == AgentSession::State::Waiting)) {
+		self->interrupt_lanes();
 		return R_TRUE;
 	}
 	return R_FALSE;
@@ -1630,28 +1579,18 @@ void AgentView::update_header() {
 			Rwidget_set_tooltip(host, tip.c_str());
 		}
 	}
-	const auto state = session_->state();
+	const auto state = this->state(); // of every engine it runs on
 	set_text(state_, state_text(state));
 	set_class(state_, "t-emerald", state == AgentSession::State::Working);
 	set_class(state_, "t-amber", state == AgentSession::State::Waiting || state == AgentSession::State::Starting);
 	set_class(state_, "muted", state == AgentSession::State::Idle || state == AgentSession::State::Exited);
-	// model: its display name when the CLI listed it
-	std::string model = session_->model();
-	for (const ModelChoice& m : session_->models()) {
-		if (m.value == model || (!m.resolved.empty() && m.resolved == model && m.value != "default")) {
-			model = m.label;
-			break;
-		}
-	}
-	if (model.empty()) model = session_->conversation().info().model;
-	set_text(model_button_, (model.empty() ? std::string("Default model") : model) + "  ▾");
-	set_text(engine_button_, engine::Registry::get().engine(session_->engine_id()).name() + "  ▾");
-	set_text(mode_button_, mode_label(session_->permission_mode()) + "  ▾");
-	set_class(mode_button_, "warn", session_->permission_mode() == "bypassPermissions");
+	update_lane_chips(); // its engines (agent_view_fanout.cpp)
 	const bool busy = state == AgentSession::State::Working || state == AgentSession::State::Waiting;
 	set_visible(stop_button_, busy);
-	update_send_button(busy); // "Run in parallel ▾" while a turn works (agent_view_busy.cpp)
+	// "Run in parallel ▾" while a turn of the engine a message goes to works (agent_view_busy.cpp)
+	update_send_button(session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting);
 	// the ✕ while it runs: kill it (its process tree); "stuck?" on the badge when it seems so
+	set_visible(state_box_, (state != AgentSession::State::Idle && state != AgentSession::State::Exited) || static_cast<bool>(stuck_)); // idle says nothing
 	set_visible(kill_button_, busy || state == AgentSession::State::Starting);
 	if (kill_button_ != R_INVALID_ID) Rwidget_set_tooltip(kill_button_, std::format("Stop {} (kills its session)", display_name()).c_str());
 	if (stuck_) {
@@ -1731,6 +1670,7 @@ void AgentView::compact_context() {
 	}
 	if (can_compact()) {
 		session_->send("/compact Keep: the files touched and why, the decisions made, the current task and its next steps.");
+		reseed_lanes_from_summary();
 		if (chat_) chat_->scroll_to_bottom();
 		focus_composer();
 		return;
@@ -1739,6 +1679,7 @@ void AgentView::compact_context() {
 	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
 	HandoffInfo info;
 	info.from_engine = info.to_engine = eng.name();
+	info.name = [this](const std::string& engine) { return engine_name(engine); };
 	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
 	info.cwd = files::generic(session_->cwd());
 	info.session_id = session_->session_id();
@@ -1752,6 +1693,8 @@ void AgentView::compact_context() {
 	session_->restart_fresh(handoff_wrap(info.from_engine, files::generic(file),
 		handoff_prompt(blocks, info, files::generic(file), 16000) + pinned_notes_section(read_pinned_notes(files::config_dir(), key_))));
 	forget_engine_session();
+	lane_saw_all(primary_run());
+	reseed_lanes_from_summary();
 	app_.sessions().apply_scope(key_); // a fresh context: the search scope's folders and workspace map again
 	session_->conversation().add_notice(std::format("Continuing fresh: your next message starts a new {} session with a summary of this one "
 		"(the whole conversation is in {})", eng.name(), files::generic(file)));
@@ -1784,7 +1727,7 @@ void AgentView::test_context_edit(const std::string& what) {
 }
 
 bool AgentView::apply_context_edit(const ContextEdit& edit, const std::string& notes, const std::string& summary) {
-	const auto st = session_->state();
+	const auto st = state();
 	if (st == AgentSession::State::Working || st == AgentSession::State::Waiting || st == AgentSession::State::Starting) {
 		app_.status("The bot is working: edit the context once this turn is over.");
 		return false;
@@ -1792,6 +1735,7 @@ bool AgentView::apply_context_edit(const ContextEdit& edit, const std::string& n
 	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
 	HandoffInfo info;
 	info.from_engine = info.to_engine = eng.name();
+	info.name = [this](const std::string& engine) { return engine_name(engine); }; // who said what, on several engines
 	if (const SessionRecord* r = host_.record(key_)) info.title = r->title;
 	info.cwd = files::generic(session_->cwd());
 	info.session_id = session_->session_id();
@@ -1811,6 +1755,13 @@ bool AgentView::apply_context_edit(const ContextEdit& edit, const std::string& n
 	session_->restart_fresh(
 		handoff_wrap(info.from_engine, files::generic(file), handoff_from_selection(blocks, keep, info, notes, summary, files::generic(file), kHandoffInline)));
 	forget_engine_session();
+	lane_saw_all(primary_run());
+	// the context is the session's: every other engine starts over with it too, at its next turn
+	reseed_lanes([&](const std::string& to) {
+		HandoffInfo other = info;
+		other.to_engine = to;
+		return handoff_wrap(info.from_engine, files::generic(file), handoff_from_selection(blocks, keep, other, notes, summary, files::generic(file), kHandoffInline));
+	});
 	app_.sessions().apply_scope(key_); // a fresh context: the search scope's folders and workspace map again
 	log::breadcrumb("session", std::format("{} context edited: kept {} of {}", key_.substr(0, 8), edit.kept_count(), edit.total_count()));
 	session_->conversation().add_notice(context_edited_notice(edit, notes));
@@ -1827,7 +1778,7 @@ bool AgentView::apply_context_edit(const ContextEdit& edit, const std::string& n
 }
 
 void AgentView::update_context() {
-	if (!valid() || ctx_box_ == R_INVALID_ID) return;
+	if (!valid() || ctx_label_ == R_INVALID_ID) return;
 	const AgentSession::ContextView c = session_->context();
 	const std::string text = context_text();
 	const int p = context_percent(c.used, c.size);
@@ -1838,23 +1789,14 @@ void AgentView::update_context() {
 		session_->conversation().context().revision, session_->injected().total() + session_->conversation().tool_totals().calls);
 	if (shown == ctx_shown_) return;
 	ctx_shown_ = shown;
-	set_visible(ctx_box_, !text.empty());
-	set_text(ctx_label_, text);
-	set_visible(ctx_bar_, p >= 0);
-	if (p >= 0) Rprogress_bar_set_value(ctx_bar_, static_cast<float>(std::min(p, 100)) / 100.0f);
+	set_visible(ctx_label_, !text.empty());
+	set_text(ctx_label_, p >= 0 ? std::format("{}%", p) : text);
+	Rwidget_set_accessible_name(ctx_label_, ("Context used: " + (p >= 0 ? std::format("{}%", p) : text)).c_str());
 	set_class(ctx_label_, "muted", level == 0);
 	set_class(ctx_label_, "t-amber", level == 1);
 	set_class(ctx_label_, "t-red", level == 2);
-	// the bar in the label's color (amber / red as the theme has them); the accent below 80%
-	if (level == 0) Rwidget_clear_color(ctx_bar_, R_COLOR_ACCENT);
-	else {
-		// the theme's warning / danger color (the label is a button now: its text color is not the class's)
-		float r = 0, g = 0, b = 0, a = 1;
-		Rwidget_get_color(ctx_bar_, level == 2 ? R_COLOR_DANGER : R_COLOR_WARNING, &r, &g, &b, &a);
-		Rwidget_set_color(ctx_bar_, R_COLOR_ACCENT, r, g, b, 1.0f);
-	}
-	const std::string tip = context_tooltip();
-	Rwidget_set_tooltip(ctx_box_, tip.c_str());
+	const std::string tip = "Context: " + text + "\n" + context_tooltip();
+	Rwidget_set_tooltip(ctx_label_, tip.c_str());
 	set_visible(ctx_button_, offer);
 	if (offer) {
 		set_text(ctx_button_, compacts ? "Compact" : "Continue fresh");
@@ -1870,7 +1812,11 @@ void AgentView::sync_record() {
 	SessionRecord* r = host_.record(key_);
 	if (!r) return;
 	const std::string id = session_->session_id();
-	if (!id.empty()) r->claude_id = id;
+	// (in a worktree for a while: that engine session ends with it, a restart of Odin starts from the conversation)
+	if (session_->moved()) {
+		retire_engine_id(*r);
+		if (!id.empty()) r->past_ids.insert(id);
+	} else if (!id.empty()) r->claude_id = id;
 	if (r->prompt.empty() && !session_->conversation().first_prompt().empty()) {
 		r->prompt = session_->conversation().first_prompt();
 		const std::string before = r->title;
@@ -1881,13 +1827,14 @@ void AgentView::sync_record() {
 	}
 	r->model = session_->model();
 	r->mode = session_->permission_mode();
-	switch (session_->state()) {
+	record_lanes(*r);
+	switch (state()) {
 	case AgentSession::State::Working:
 	case AgentSession::State::Starting: r->status = Status::Working; break;
 	case AgentSession::State::Waiting: r->status = Status::Waiting; break;
 	default: r->status = Status::Stopped; break;
 	}
-	if (r->transcript.empty() && !id.empty()) r->transcript = files::generic(history().transcript(session_->cwd(), id));
+	if (r->transcript.empty() && !id.empty() && !session_->moved()) r->transcript = files::generic(history().transcript(session_->cwd(), id));
 	r->history = false;
 	if (host_.changed) host_.changed(key_);
 }
@@ -1915,7 +1862,7 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kSend: self->send(); break;
 	case kStop:
 		self->cancel_auto_resume(true);
-		self->session_->interrupt();
+		self->interrupt_lanes();
 		break;
 	case kControl: self->control_menu(); break;
 	case kKill: post_ui([self] { self->force_stop(); }); break;
@@ -1940,18 +1887,9 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	case kBuilds:
 		if (self->host_.show_builds) self->host_.show_builds(self->key_);
 		break;
-	case kClips:
-		if (self->host_.show_clips) self->host_.show_clips(self->key_);
-		break;
 	case kFlow: self->app_.flows().open(self->key_); break;
 	case kCompact: self->compact_context(); break;
 	case kCtxMenu: self->choose_context(); break;
-	case kEngine: self->choose_engine(); break;
-	case kModel: self->choose_model(); break;
-	case kMode: self->choose_mode(); break;
-	case kTerminal:
-		if (self->host_.open_terminal) self->host_.open_terminal(self->key_);
-		break;
 	case kRefresh: self->refresh_changes(); break;
 	case kReviewAll:
 		if (SessionRecord* r = self->host_.record(self->key_)) {
@@ -2085,25 +2023,39 @@ void AgentView::on_clicked(Rid, void* user_data) {
 	}
 }
 
+std::vector<std::pair<std::string, std::string>> AgentView::models_of(const AgentSession& s) const {
+	std::vector<std::pair<std::string, std::string>> out;
+	for (const ModelChoice& m : s.models()) out.emplace_back(m.value, m.label);
+	if (out.empty()) {
+		// the models its profile names until the engine lists its own (Claude Code: default, opus...)
+		if (const engine::EngineProfile* p = engine::Registry::get().engine(s.engine_id()).profile_of())
+			for (const std::string& m : p->models) out.emplace_back(m, m);
+	}
+	return out;
+}
+
+std::vector<std::pair<std::string, std::string>> AgentView::modes_of(const std::string& engine) const {
+	// another engine: the modes its profile maps onto its own (Codex: read-only, auto, full access)
+	std::vector<std::pair<std::string, std::string>> out;
+	const engine::Engine& eng = engine::Registry::get().engine(engine);
+	const engine::EngineProfile* profile = eng.profile_of();
+	for (const ModeChoice& m : kModes) {
+		if (eng.id() != "claude" && (!profile || std::none_of(profile->modes.begin(), profile->modes.end(), [&](const auto& p) { return p.first == m.value; })))
+			continue;
+		out.emplace_back(m.value, m.label);
+	}
+	return out;
+}
+
 void AgentView::choose_model() {
 	menu_values_.clear();
 	std::vector<std::string> labels;
-	for (const ModelChoice& m : session_->models()) {
-		menu_values_.push_back(m.value);
-		labels.push_back(m.label);
-	}
-	if (menu_values_.empty()) {
-		// the models its profile names until the engine lists its own (Claude Code: default, opus...)
-		if (const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of()) {
-			for (const std::string& m : p->models) {
-				menu_values_.push_back(m);
-				labels.push_back(m);
-			}
-		}
+	for (auto& [value, label] : models_of(*session_)) {
+		menu_values_.push_back(value);
+		labels.push_back(label);
 	}
 	menu_is_model_ = true;
 	menu_is_ctx_ = false;
-	menu_is_engine_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
 	for (size_t i = 0; i < labels.size(); ++i) {
@@ -2117,7 +2069,7 @@ void AgentView::choose_model() {
 		const Rid item = Rmenu_add_item(menu_, "The agent lists no models: its default one runs");
 		Rwidget_set_enabled(item, R_FALSE);
 	}
-	open_menu(model_button_);
+	open_menu(lane_button());
 }
 
 void AgentView::open_menu(Rid anchor) {
@@ -2126,44 +2078,9 @@ void AgentView::open_menu(Rid anchor) {
 	Rmenu_open(menu_, app_.window(), x, y + h);
 }
 
-void AgentView::choose_engine() {
-	menu_values_.clear();
-	menu_is_model_ = false;
-	menu_is_engine_ = true;
-	menu_is_ctx_ = false;
-	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
-	menu_ = Rwidget_create(R_WIDGET_MENU);
-	const engine::Registry& registry = engine::Registry::get();
-	const std::string current = session_->engine_id();
-	{
-		// a running session keeps its engine: the menu starts another one from here
-		const Rid item = Rmenu_add_item(menu_, std::format("Runs on {}", engine::Registry::get().engine(current).name()).c_str());
-		Rmenu_item_set_checkable(item, R_TRUE);
-		Rmenu_item_set_checked(item, R_TRUE);
-		Rwidget_set_enabled(item, R_FALSE);
-	}
-	Rmenu_add_separator(menu_);
-	size_t i = 0;
-	for (const auto& e : registry.all()) {
-		if (e->id() == current) continue;
-		menu_values_.push_back(e->id());
-		const std::string label = std::format("Continue in {}\xE2\x80\xA6{}", e->name(), e->available() ? "" : "  (not installed)");
-		const Rid item = Rmenu_add_item(menu_, label.c_str());
-		Rmenu_item_set_clicked_callback(item, &AgentView::on_menu_item, this);
-		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
-	}
-	Rmenu_add_separator(menu_);
-	menu_values_.emplace_back("settings");
-	const Rid settings = Rmenu_add_item(menu_, "Engines\xE2\x80\xA6 (Settings \xE2\x80\xBA AI)");
-	Rmenu_item_set_clicked_callback(settings, &AgentView::on_menu_item, this);
-	Rwidget_set_user_handle(settings, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
-	open_menu(engine_button_);
-}
-
 void AgentView::choose_context() {
 	menu_values_.clear();
 	menu_is_model_ = false;
-	menu_is_engine_ = false;
 	menu_is_ctx_ = true;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
@@ -2198,31 +2115,24 @@ void AgentView::choose_context() {
 void AgentView::choose_mode() {
 	menu_values_.clear();
 	menu_is_model_ = false;
-	menu_is_engine_ = false;
 	menu_is_ctx_ = false;
 	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
-	// another engine: the modes its profile maps onto its own (Codex: read-only, auto, full access)
-	const engine::Engine& eng = engine::Registry::get().engine(session_->engine_id());
-	const engine::EngineProfile* profile = eng.profile_of();
-	const bool mapped = eng.id() == "claude" || (profile && !profile->modes.empty());
-	if (!mapped) {
-		const Rid item = Rmenu_add_item(menu_, std::format("{} keeps its own permission modes", eng.name()).c_str());
+	const auto modes = modes_of(session_->engine_id());
+	if (modes.empty()) {
+		const Rid item = Rmenu_add_item(menu_, std::format("{} keeps its own permission modes", engine_name(session_->engine_id())).c_str());
 		Rwidget_set_enabled(item, R_FALSE);
 	}
 	size_t i = 0;
-	for (const ModeChoice& m : kModes) {
-		if (!mapped) break;
-		if (eng.id() != "claude" && std::none_of(profile->modes.begin(), profile->modes.end(), [&](const auto& p) { return p.first == m.value; }))
-			continue;
-		menu_values_.emplace_back(m.value);
-		const Rid item = Rmenu_add_item(menu_, m.label);
+	for (const auto& [value, label] : modes) {
+		menu_values_.push_back(value);
+		const Rid item = Rmenu_add_item(menu_, label.c_str());
 		Rmenu_item_set_checkable(item, R_TRUE);
-		Rmenu_item_set_checked(item, session_->permission_mode() == m.value ? R_TRUE : R_FALSE);
+		Rmenu_item_set_checked(item, session_->permission_mode() == value ? R_TRUE : R_FALSE);
 		Rmenu_item_set_clicked_callback(item, &AgentView::on_menu_item, this);
 		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(++i)));
 	}
-	open_menu(mode_button_);
+	open_menu(lane_button());
 }
 
 void AgentView::on_menu_item(Rid item, void* user_data) {
@@ -2239,18 +2149,6 @@ void AgentView::on_menu_item(Rid item, void* user_data) {
 		});
 		else if (value == "usage-all") post_ui([app] { app->commands().run("ai.usage"); });
 		else post_ui([app, engine, all = value == "usage-project"] { app->usage().open_for_project(all ? std::string() : engine); });
-		return;
-	}
-	if (self->menu_is_engine_) {
-		const std::string key = self->key_;
-		if (value == "settings") {
-			EditorApp* app = &self->app_;
-			post_ui([app] { app->commands().run("settings.ai"); });
-		}
-		else if (self->host_.continue_in) {
-			auto continue_in = self->host_.continue_in;
-			post_ui([continue_in, key, value] { continue_in(key, value); });
-		}
 		return;
 	}
 	if (self->menu_is_model_) self->session_->set_model(value);
@@ -2624,6 +2522,7 @@ void AgentView::reisolate() {
 }
 
 void AgentView::refit() {
+	update_lane_chips(); // a narrow pane has one chip for all the engines
 	if (!valid() || files_ == R_INVALID_ID || groups_.empty()) return;
 	float x = 0, y = 0, w = 0, h = 0;
 	Rwidget_get_rect(files_, &x, &y, &w, &h);
@@ -2943,8 +2842,9 @@ void AgentView::update_tab_title() {
 std::string AgentView::tab_mark() const {
 	if (pause_) return "\xE2\x8F\xB8 "; // ⏸ a usage limit: waits for its reset
 	const Activity& a = session_->conversation().activity();
-	if (a.phase() == Activity::Phase::Permission) return "\xE2\x97\x86 "; // ◆
-	if (a.phase() != Activity::Phase::Idle) return "\xE2\x97\x8F "; // ●
+	const auto lanes = lanes_state();
+	if (a.phase() == Activity::Phase::Permission || lanes == AgentSession::State::Waiting) return "\xE2\x97\x86 "; // ◆
+	if (a.phase() != Activity::Phase::Idle || lanes != AgentSession::State::Idle) return "\xE2\x97\x8F "; // ●
 	if (a.running() > 0) return "\xE2\x97\x8C "; // ◌ only side work runs
 	return "\xE2\x9C\xA6 "; // ✦
 }
@@ -3023,8 +2923,9 @@ void AgentView::update_activity() {
 	const Activity& a = session_->conversation().activity();
 	const double now = Activity::now();
 	const bool active = a.active();
+	tell_screen_reader();
 	// paused by a usage limit: nothing keeps the computer awake just to wait for the reset
-	report_busy(active && !pause_);
+	report_busy((active && !pause_) || lanes_busy());
 	const bool shown = active || !a.tasks().empty() || !a.plan().empty();
 	// what happens now is told in the chat (the teammates' presence bubbles): no bar above the composer
 	set_visible(activity_box_, false);
@@ -3112,7 +3013,7 @@ void AgentView::update_activity() {
 	update_presence(now);
 	update_plan_bubble(now);
 	// animate only while something runs (or a finished teammate hops): no frame at all when idle
-	const bool animating = active || presence_animating(now);
+	const bool animating = active || lanes_busy() || presence_animating(now);
 	if (animating && !activity_timer_.active()) {
 		activity_timer_.start(0.25, true, [this] {
 			++spin_;
@@ -3328,6 +3229,7 @@ void AgentView::update_inspector(bool grew) {
 	const Rid box = app_.widget("header.inspector.badge");
 	set_text(app_.widget("header.inspector.count"), std::format("{}", ai + git));
 	set_visible(box, ai + git > 0);
+	Rwidget_set_accessible_name(app_.widget("header.inspector"), std::format("Changes of the session: {}", ai + git).c_str());
 	set_visible(app_.widget("header.inspector.dot"), host_.review_marks && !host_.review_marks(key_).empty());
 	set_class(app_.widget("header.inspector"), "active", changes_docked() || drawer_open_);
 	if (grew) {
@@ -4070,6 +3972,11 @@ void AgentView::show_ai_diff(const std::string& path) {
 
 // out of the nested lambdas above: MSVC 14.5x crashes (C1001) compiling this body inside them
 void AgentView::show_ai_diff_text(const std::string& key, const std::string& title, const std::string& text, const fs::path& dir, const std::string& path) {
+	if (text.empty() && app_.git().diffs().shown(key)) {
+		app_.git().diffs().show(key, title, text, dir); // open already: it says there is nothing left
+		review_diff(key, [this, path] { show_ai_diff(path); });
+		return;
+	}
 	if (text.empty()) {
 		// never a click that does nothing: open the file itself, and say why there is no diff
 		if (fs::exists(fs::path(path))) app_.docs().open(fs::path(path));
@@ -4077,6 +3984,7 @@ void AgentView::show_ai_diff_text(const std::string& key, const std::string& tit
 		return;
 	}
 	app_.git().diffs().show(key, title, text, dir);
+	review_diff(key, [this, path] { show_ai_diff(path); });
 }
 
 // a macOS inset group under a section title: a rounded container whose rows are split by hairlines
@@ -4286,7 +4194,6 @@ void AgentView::show_ai_all(const std::string& only_root) {
 	const fs::path cwd = only_root.empty() ? session_->cwd() : fs::path(only_root);
 	std::vector<std::pair<std::string, std::string>> files; // path, shown relative to cwd
 	for (const AiRow& r : ai_rows_) {
-		if (r.state == 'R') continue;
 		if (!only_root.empty()) {
 			if (path_in(fs::path(r.path), fs::path(only_root)).empty()) continue;
 		}
@@ -4299,7 +4206,7 @@ void AgentView::show_ai_all(const std::string& only_root) {
 	std::weak_ptr<bool> alive = alive_;
 	auto state = ai_;
 	const std::string session = key_;
-	run_async([this, alive, state, files, key, title, session, cwd] {
+	run_async([this, alive, state, files, key, title, session, cwd, only_root] {
 		auto text = std::make_shared<std::string>();
 		{
 			std::lock_guard lock(state->mutex);
@@ -4312,14 +4219,15 @@ void AgentView::show_ai_all(const std::string& only_root) {
 				}
 			}
 		}
-		post_ui([this, alive, text, key, title, cwd] {
+		post_ui([this, alive, text, key, title, cwd, only_root] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
-			if (text->empty()) {
+			if (text->empty() && !app_.git().diffs().shown(key)) {
 				app_.status("Everything is back as it was when the session started.");
 				return;
 			}
 			app_.git().diffs().show(key, title, *text, cwd);
+			review_diff(key, [this, only_root] { show_ai_all(only_root); });
 		});
 	});
 }
@@ -4484,11 +4392,10 @@ void AgentView::update_presence(double now) {
 					main_waits = text;
 					text.clear();
 				}
-				// the step with its icon: "🛠 running cmake", "📖 reading x.cpp", "🔎 searching", "✏️ editing x.cpp"
-				static const std::pair<const char*, const char*> kSteps[] = { { "Running ", "\xF0\x9F\x9B\xA0 running " },
-					{ "Reading ", "\xF0\x9F\x93\x96 reading " }, { "Searching", "\xF0\x9F\x94\x8E searching" },
-					{ "Editing ", "\xE2\x9C\x8F\xEF\xB8\x8F editing " }, { "Writing ", "\xE2\x9C\x8F\xEF\xB8\x8F writing " },
-					{ "Fetching ", "\xF0\x9F\x8C\x90 fetching " }, { "Starting an agent", "\xF0\x9F\x93\xA3 handing off" } };
+				// the step in lower case after the state: "running cmake", "reading x.cpp"
+				static const std::pair<const char*, const char*> kSteps[] = { { "Running ", "running " }, { "Reading ", "reading " },
+					{ "Searching", "searching" }, { "Editing ", "editing " }, { "Writing ", "writing " }, { "Fetching ", "fetching " },
+					{ "Starting an agent", "handing off" } };
 				for (const auto& [from, to] : kSteps) {
 					if (text.starts_with(from)) {
 						text = to + text.substr(std::string_view(from).size());
@@ -4702,11 +4609,7 @@ std::string AgentView::block_text(int block) const { return chat_ && block >= 0 
 
 std::string AgentView::chat_selection() const { return chat_ && chat_->has_selection() ? chat_->selected_text() : std::string(); }
 
-void AgentView::set_clip_count(size_t n) {
-	if (clips_button_ == R_INVALID_ID || !Rwidget_is_valid(clips_button_)) return;
-	const std::string label = n == 0 ? std::string("\xF0\x9F\x93\x8C") : std::format("\xF0\x9F\x93\x8C {}", n);
-	Rbutton_set_text(clips_button_, label.c_str());
-}
+void AgentView::set_clip_count(size_t n) { clip_count_ = n; } // the session menu says it
 
 } // namespace ed::session
 
@@ -4792,7 +4695,15 @@ void AgentView::set_zen(bool on) {
 	if (!valid()) return;
 	const Rid split = find_widget(root_, "agent.split");
 	if (split == R_INVALID_ID || Rwidget_get_child_count(split) < 2) return;
-	set_visible(Rwidget_get_child(split, Rwidget_get_child_count(split) - 1), !on);
+	const Rid pane = Rwidget_get_child(split, Rwidget_get_child_count(split) - 1);
+	// leaving Zen brings back only what Zen hid (the changes are not docked by default)
+	if (on && Rwidget_get_visibility(pane) == R_VISIBLE) {
+		zen_hid_changes_ = true;
+		set_visible(pane, false);
+	} else if (!on && zen_hid_changes_) {
+		zen_hid_changes_ = false;
+		set_visible(pane, true);
+	}
 }
 
 } // namespace ed::session
@@ -4902,19 +4813,15 @@ void AgentView::report_busy(bool busy) {
 	if (!busy) woke_at_ = 0.0;
 }
 
-// "no activity for 12m · may be stalled": a turn (or an agent it waits on) that says nothing for
-// [ai] stall_minutes. A background command alone says nothing while it runs: not a stall. After a
-// sleep, a minute for the stream to come back before it is called stalled.
+// "no activity for 12m · may be stalled": a turn that says nothing for [ai] stall_minutes with nothing
+// running. A tool, a background command or bot says nothing while it works: not a stall. After a sleep,
+// a minute for the stream to come back before it is called stalled.
 std::string AgentView::stall_notice() const {
 	if (!busy_reported_ || nudge_pending_ || stuck_) return {}; // (the stuck banner says it, with its buttons)
 	const Activity& a = session_->conversation().activity();
 	// waiting for the user, who can see what (a request no card shows is the stuck banner's)
 	if (a.phase() == Activity::Phase::Permission && session_->pending_approvals() > 0) return {};
-	bool talks = a.phase() != Activity::Phase::Idle;
-	for (const SideTask& t : a.tasks()) {
-		if (t.state == SideTask::State::Running && t.kind == SideTask::Kind::Agent) talks = true;
-	}
-	if (!talks) return {};
+	if (a.phase() == Activity::Phase::Idle || a.phase() == Activity::Phase::Tool || a.running_agents() > 0) return {};
 	const int minutes = app_.config().ai_stall_minutes;
 	const double now = power::wall_now();
 	double since = session_->last_event();
@@ -4932,9 +4839,8 @@ std::string AgentView::stall_notice() const {
 // the session, when the interrupt is not answered)
 void AgentView::resume_stalled() {
 	const bool turn = session_->state() == AgentSession::State::Working || session_->state() == AgentSession::State::Waiting;
-	if (!turn) {
-		session_->send(kNudge);
-		app_.status("Asked the agent to go on");
+	if (!turn) { // its turn is over: nothing to resume, and never a message the user did not write
+		update_activity();
 		return;
 	}
 	nudge_pending_ = true;
@@ -4968,6 +4874,7 @@ void AgentView::stop_stalled() {
 std::string AgentView::activity_summary() const {
 	if (pause_) return paused_label();
 	std::string summary = session_->conversation().activity().summary();
+	if (const std::string others = lanes_summary(); !others.empty()) summary += (summary.empty() ? "" : " \xC2\xB7 ") + others;
 	if (stuck_) summary = summary.empty() ? std::string(stuck_word()) : std::string(stuck_word()) + " \xC2\xB7 " + summary;
 	return summary;
 }
@@ -5183,23 +5090,26 @@ void AgentView::control_menu(float x, float y) {
 			post_ui([action] { action(); });
 		}, this);
 	};
-	const auto st = session_->state();
+	const auto st = state();
 	const bool busy = st == AgentSession::State::Working || st == AgentSession::State::Waiting || st == AgentSession::State::Starting;
-	const bool runs = session_->running();
+	const bool runs = any_running();
 	add("Stop", [this] { stop_turn(); }, busy);
 	add("Force Stop (kill the process)", [this] { force_stop(); }, runs || busy);
 	add("Restart (resume in a new process)", [this] { restart_session(); });
 	Rmenu_add_separator(control_menu_);
+	add(clip_count_ > 0 ? std::format("Clips ({})\xE2\x80\xA6", clip_count_) : std::string("Clips\xE2\x80\xA6"), [this] {
+		if (host_.show_clips) host_.show_clips(key_);
+	});
 	add("Open in Terminal", [this] { open_in_terminal(); }, resumes_in_terminal(session_->engine_id(), session_->cwd()) && !session_->session_id().empty());
-	const size_t pending = session_->pending_approvals();
+	const size_t pending = pending_approvals();
 	add(pending > 0 ? "Show Pending (" + std::to_string(pending) + ")" : std::string("Show Pending"), [this] { show_pending(); });
 	if (!queue_.empty()) add("Send Queued Now (" + std::to_string(queue_.size()) + ")", [this] { send_queued_now(); });
 	Rmenu_add_separator(control_menu_);
 	if (app_.plans().has_plan(key_)) add("Review Plan\xE2\x80\xA6", [this] { app_.plans().review_session(key_); }); // src/plan
 	add("Diagnose\xE2\x80\xA6", [this] { diagnose(); });
-	if (x < 0.0f && state_box_ != R_INVALID_ID) {
+	if (const Rid more = find_widget(root_, "agent.more"); x < 0.0f && more != R_INVALID_ID) {
 		float bx = 0, by = 0, bw = 0, bh = 0;
-		Rwidget_get_rect(state_box_, &bx, &by, &bw, &bh);
+		Rwidget_get_rect(more, &bx, &by, &bw, &bh);
 		x = bx;
 		y = by + bh;
 	}
@@ -5211,12 +5121,12 @@ void AgentView::stop_turn() {
 	cancel_auto_resume(true);
 	nudge_pending_ = false;
 	nudge_timer_.cancel();
-	const auto st = session_->state();
+	const auto st = state();
 	if (st == AgentSession::State::Working || st == AgentSession::State::Waiting) {
-		session_->interrupt();
+		interrupt_lanes();
 		app_.status("Stopping {}\xE2\x80\xA6 (Force Stop kills it if it does not answer)", display_name());
 	} else {
-		session_->stop();
+		stop_lanes();
 		app_.status("Stopped {}", display_name());
 	}
 }
@@ -5229,7 +5139,9 @@ void AgentView::force_stop() {
 	queue_timer_.cancel();
 	const long long pid = session_->pid();
 	session_->force_stop("Stopped by you");
+	force_stop_lanes();
 	stuck_ = {};
+	stuck_engine_.clear();
 	stuck_dismissed_ = StuckKind::None;
 	update_stuck_banner();
 	update_header();
@@ -5239,6 +5151,10 @@ void AgentView::force_stop() {
 }
 
 void AgentView::restart_session() {
+	if (!stuck_engine_.empty() && stuck_engine_ != session_->engine_id()) { // the banner's: another engine of it
+		restart_lane(stuck_engine_);
+		return;
+	}
 	cancel_auto_resume(true);
 	nudge_pending_ = false;
 	nudge_timer_.cancel();
@@ -5248,7 +5164,10 @@ void AgentView::restart_session() {
 	// the conversation so far before the next message
 	const engine::EngineProfile* p = engine::Registry::get().engine(session_->engine_id()).profile_of();
 	std::string handoff;
-	if (!(p && p->kind == engine::EngineKind::Claude) && !session_->conversation().blocks().empty()) handoff = engine_handoff(session_->engine_id());
+	if (!(p && p->kind == engine::EngineKind::Claude) && !session_->conversation().blocks().empty()) {
+		handoff = engine_handoff(session_->engine_id());
+		primary_run().handed = uid_before(session_->conversation().blocks(), session_->conversation().size());
+	}
 	if (!session_->restart(std::move(handoff))) {
 		app_.status("Cannot restart {}: its engine does not start (Settings \xE2\x80\xBA AI \xE2\x80\xBA Engines)", display_name());
 		return;
@@ -5368,33 +5287,17 @@ void AgentView::diagnose() {
 void AgentView::check_stuck() {
 	// a turn held for a steered message's own answer that never came (the engine took it into the same turn)
 	if (session_->steer_expired(power::wall_now(), 8.0)) return;
-	const auto st = session_->state();
-	const bool turn = st == AgentSession::State::Working || st == AgentSession::State::Waiting || (st == AgentSession::State::Starting && session_->in_turn());
-	StuckFacts f;
-	f.turn = turn;
-	f.process_running = session_->running();
-	const long long pid = session_->pid();
-	f.process_alive = pid <= 0 || ed::process_alive(pid);
-	const Activity& a = session_->conversation().activity();
-	f.asked = a.phase() == Activity::Phase::Permission;
-	f.pending_shown = session_->pending_approvals();
-	f.tool_running = a.phase() == Activity::Phase::Tool;
-	f.agent_running = a.running_agents() > 0;
-	f.now = power::wall_now();
-	f.last_event = session_->last_event();
-	// [ai] stall_minutes (10): a tool / an agent running; 3 min when nothing runs (0: off). The tests
-	// shorten both (ODIN_TEST_STUCK_SECONDS)
-	const int stall = app_.config().ai_stall_minutes;
-	f.silent_seconds = stall <= 0 ? 0.0 : std::min(3, stall) * 60.0;
-	f.busy_seconds = stall * 60.0;
-	if (const char* t = std::getenv("ODIN_TEST_STUCK_SECONDS"); t && *t) f.silent_seconds = f.busy_seconds = std::atof(t);
-	if (pause_ || nudge_pending_) f.turn = false; // a usage limit's pause, a resume on its way: not stuck
-	const Stuck now = detect_stuck(f);
+	bool turn = false;
+	// a usage limit's pause, a resume on its way: not stuck
+	Stuck now = stuck_of(*session_, pause_.has_value() || nudge_pending_, turn);
+	std::string which = now ? session_->engine_id() : std::string();
+	check_lanes_stuck(now, which, turn);
 	const bool changed = now.kind != stuck_.kind || now.text != stuck_.text;
 	if (now.kind != stuck_.kind && now.kind != StuckKind::None)
 		log::breadcrumb("session", std::format("{} stuck? kind {}", key_.substr(0, 8), static_cast<int>(now.kind)));
 	if (now.kind == StuckKind::None) stuck_dismissed_ = StuckKind::None;
 	stuck_ = now;
+	stuck_engine_ = which;
 	if (changed) {
 		update_stuck_banner();
 		update_header();
@@ -5408,6 +5311,28 @@ void AgentView::check_stuck() {
 	} else if (!turn && stuck_timer_.active()) {
 		stuck_timer_.cancel();
 	}
+}
+
+Stuck AgentView::stuck_of(const AgentSession& s, bool resting, bool& turn) const {
+	const auto st = s.state();
+	StuckFacts f;
+	f.turn = st == AgentSession::State::Working || st == AgentSession::State::Waiting || (st == AgentSession::State::Starting && s.in_turn());
+	turn = turn || f.turn;
+	f.process_running = s.running();
+	const long long pid = s.pid();
+	f.process_alive = pid <= 0 || ed::process_alive(pid);
+	const Activity& a = s.conversation().activity();
+	f.asked = a.phase() == Activity::Phase::Permission;
+	f.pending_shown = s.pending_approvals();
+	f.tool_running = a.phase() == Activity::Phase::Tool;
+	f.agent_running = a.running_agents() > 0;
+	f.now = power::wall_now();
+	f.last_event = s.last_event();
+	// [ai] stall_minutes (10; 0: off), with nothing running. The tests shorten it (ODIN_TEST_STUCK_SECONDS)
+	f.silent_seconds = app_.config().ai_stall_minutes * 60.0;
+	if (const char* t = std::getenv("ODIN_TEST_STUCK_SECONDS"); t && *t) f.silent_seconds = std::atof(t);
+	if (resting) f.turn = false;
+	return detect_stuck(f);
 }
 
 void AgentView::update_stuck_banner() {
@@ -5449,12 +5374,11 @@ bool AgentView::flush_queue() {
 	// the first one, as its own turn (never merged): the next ones go as each turn ends
 	Queued q = std::move(queue_.front());
 	queue_.erase(queue_.begin());
-	follow_engine();
 	queue_restored_ = false;
 	send_after_stop_ = false;
 	queue_timer_.cancel();
 	update_queue();
-	if (!session_->send(q.text, q.images, q.files)) {
+	if (!at_home().send(q.text, q.images, q.files)) {
 		queue_.insert(queue_.begin(), std::move(q)); // not sent: kept (the chip stays)
 		update_queue();
 		return false;
@@ -5467,7 +5391,7 @@ bool AgentView::flush_queue() {
 	return true;
 }
 
-bool AgentView::deliver(const std::string& text) {
+bool AgentView::deliver(const std::string& text, bool front) {
 	if (text.empty()) return false;
 	const auto st = session_->state();
 	if (transcript_part_ || st == AgentSession::State::Working || st == AgentSession::State::Waiting) {
@@ -5476,12 +5400,12 @@ bool AgentView::deliver(const std::string& text) {
 		update_queue();
 		return true;
 	}
+	if (pause_ && !front) return false; // a usage limit: not the moment
 	if (pause_) cancel_auto_resume(true);
-	follow_engine();
-	if (!session_->send(text)) return false;
+	if (!at_home().send(text)) return false;
 	if (chat_) chat_->scroll_to_bottom();
 	sync_record();
-	show();
+	if (front) show();
 	return true;
 }
 
@@ -5557,8 +5481,12 @@ void AgentView::test_session(const std::string& what) {
 			if (head.size() > 70) head = head.substr(0, 70);
 			std::fprintf(stderr, "sess:block %d %s\n", static_cast<int>(b.kind), head.c_str());
 		}
-	} else if (what.starts_with("engine:")) { // "Continue in <engine>" from the engine pill's menu (this session only)
+	} else if (what.starts_with("engine:")) { // that engine made the primary, as the engine pill's menu does
 		if (host_.continue_in) host_.continue_in(key_, what.substr(7));
+	} else if (what.starts_with("waits:")) { // as the agent's set_status(waiting)
+		app_.sessions().set_session_status(key_, { what.substr(6), "waiting" });
+	} else if (what == "steps") { // every turn's steps shown (screenshots)
+		if (chat_) chat_->open_all_steps();
 	} else if (what == "stuck") {
 		check_stuck();
 	} else if (what == "menu") {

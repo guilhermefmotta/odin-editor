@@ -54,7 +54,9 @@ std::string without_image_lines(std::string_view text);
 struct Block {
 	// Skill: a skill Claude (or a subagent, or the user's /name) loaded: tool_name "Skill", tool_arg
 	// its name, text the body Claude Code injected (the SKILL.md without its frontmatter)
-	enum class Kind : uint8_t { User, Text, Thinking, Tool, Approval, Result, Notice, Error, Skill };
+	// Pick: the user chose one engine's answer to a message several got (`fanout` the message's, `to` that
+	// engine; none: all are kept after all). Never painted: its fan-out's cards show it (session/fanout)
+	enum class Kind : uint8_t { User, Text, Thinking, Tool, Approval, Result, Notice, Error, Skill, Pick };
 	enum class State : uint8_t { Running, Done, Failed };
 	enum class Answer : uint8_t { Pending, Allowed, AlwaysAllowed, Denied, Expired };
 
@@ -95,6 +97,10 @@ struct Block {
 	bool streamed = false; // filled by deltas, waiting for its whole message
 	// when it was said (Unix seconds): the transcript line's timestamp, else its arrival; 0 unknown
 	int64_t when = 0;
+	// a step (Tool, Skill): when it started (Unix milliseconds, 0 unknown) and how long it took once it
+	// ended (seconds, 0 unknown)
+	int64_t started_ms = 0;
+	double seconds = 0.0;
 	// a teammate's report (Text): the subagent_type of the agent that wrote it ("" the session's
 	// own speaker) and the task it was given; tool_id "report-<tool_use_id>"; state Failed: it failed
 	std::string agent, agent_task;
@@ -110,10 +116,31 @@ struct Block {
 	bool skill_slash = false;
 	// bumped on every change: the view re-lays the block out
 	uint32_t revision = 0;
+	// ---- multi-engine sessions (session/lanes, docs/plans/multi-engine-sessions.md) ----
+	// who said it: the user, an engine (its id and model), the editor (a notice); Unknown: a block from
+	// before origins were kept
+	struct Origin {
+		enum class Kind : uint8_t { Unknown, User, Engine, Editor };
+		Kind kind = Kind::Unknown;
+		std::string engine, model;
+		bool operator==(const Origin&) const = default;
+	};
+	Origin origin;
+	// a user's message: the engines (lanes) it was sent to; a message and its replies of one fan-out: its id
+	std::vector<std::string> to;
+	std::string fanout;
+	// the lane whose conversation this block is a copy of ("" this conversation's own); its identity in
+	// every copy of it (never 0 for a block a Conversation made)
+	std::string lane;
+	uint64_t uid = 0;
 };
 
 // "2026-11-24T23:16:20.123Z" -> Unix seconds (UTC); 0 when it is not such a time
 int64_t parse_iso_time(std::string_view text);
+// the same in milliseconds
+int64_t parse_iso_time_ms(std::string_view text);
+// how long a step took: "0.4 s", "12 s", "1m 05s"; "" under a tenth of a second
+std::string step_time(double seconds);
 // a message's time as a chat shows it, in local time: "15:27" today, "24 Nov 15:27" another day
 // (`now`: the current Unix time, for "today")
 std::string chat_time(int64_t when, int64_t now);
@@ -220,9 +247,33 @@ public:
 	// one more such block at the end (turns continued outside Odin, merged in)
 	void restore_append(Block block);
 
+	// ---- several engines on one conversation (session/lanes) ----
+	// the engine that speaks here (AgentSession): its blocks get it as their origin, the user's messages
+	// as who they went to; `model` until the engine says its own
+	void set_origin(std::string engine, std::string model = {}) {
+		origin_engine_ = std::move(engine);
+		origin_model_ = std::move(model);
+	}
+	const std::string& origin_engine() const { return origin_engine_; }
+	// the fan-out the blocks from now on belong to ("" none)
+	void set_fanout(std::string id) { fanout_ = std::move(id); }
+	const std::string& fanout() const { return fanout_; }
+	// the user's choice among a fan-out's answers (Block::Kind::Pick; "" all are kept)
+	void add_pick(const std::string& fanout, const std::string& engine);
+	// another lane's block, copied here (Block::lane set by the caller): this conversation's own parsing,
+	// its turn's end and settle() leave it alone
+	void append_foreign(Block block) { blocks_.push_back(std::move(block)); }
+	// This lane becomes the one on screen: `screen`'s blocks taken in, the lane's own among them as they are
+	// here (a stream at work goes on in them), those of `screen`'s engine marked as `from`'s. `forward`: the
+	// key a waiting prompt of `from`'s is answered at. The files, folders and title seen so far come too.
+	void adopt(const Conversation& screen, const std::string& from, const std::string& forward);
+	// the files edited and the folders worked in there count here too (GIT CHANGES looks at the screen's)
+	void absorb_places(const Conversation& other);
+	// the bots the editor runs for the session (delegations, flow steps) are the one on screen's: moved here
+	void take_hosted_tasks(Conversation& from) { activity_.take_hosted(from.activity_); }
 	const SessionInfo& info() const { return info_; }
-	// the engine behind the conversation changed (AgentSession::switch_engine): its session, model and
-	// mode were the old engine's; the blocks stay
+	// a fresh engine session follows (AgentSession::restart_fresh): the old one's id, model and
+	// mode go; the blocks stay
 	void forget_session() { info_ = {}; }
 	const TurnStats& last_turn() const { return last_turn_; }
 	// AgentSession: what Odin injected into this turn's prompts, on its stats
@@ -271,7 +322,12 @@ public:
 
 private:
 	Block& push(Block::Kind kind);
+	void stamp(Block& block) const; // its uid, origin and fan-out
+	std::string origin_engine_, origin_model_, fanout_;
 	int64_t line_time_ = 0; // the timestamp of the line being applied (0: none, now)
+	int64_t line_ms_ = 0;   // the same in milliseconds
+	int64_t now_ms() const;
+	void end_step(Block& b, bool failed); // its state, and how long it took
 	void apply_stream_event(const Json& event);
 	void apply_assistant(const Json& message);
 	void apply_user(const Json& line);
@@ -411,6 +467,8 @@ struct ToolGroup {
 bool groupable_tool(const Block& block);
 // the groups of two steps or more, in order
 std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks);
+// ... of the blocks at `only` alone (ascending), as if the others were not there: one engine's among several
+std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks, const std::vector<size_t>& only);
 // A turn of the conversation: what Claude did after one message of the user. Its steps
 // (thinking, tools, hand-offs, the plan) fold under its last answer as one footer line;
 // background task cards, questions, errors and the answers stay in the flow.
@@ -426,7 +484,12 @@ struct TurnInfo {
 // a block folded into its turn's footer (shown only when the turn is opened)
 bool folded_step(const Block& block);
 std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks);
-// the footer: "🛠 9 steps · 🧩 1 skill · 💭 thought · 📣 2 hand-offs · 16.5 s · $0.41"
+std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks, const std::vector<size_t>& only);
+// a Pick is the last one of its fan-out (an earlier one was changed by the user)
+bool last_pick(const std::vector<Block>& blocks, size_t index);
+// the engine whose answer to the fan-out `id` the user chose ("" none)
+std::string picked_engine(const std::vector<Block>& blocks, const std::string& id);
+// the footer: "9 steps · 1 skill · thought · 2 hand-offs · 16.5 s · $0.41"
 std::string turn_footer(const TurnInfo& turn, const std::vector<Block>& blocks);
 
 // ---- skills, as Claude Code 2.1 writes them ----

@@ -14,6 +14,8 @@
 #include "lsp/location_peek.hpp"
 #include "lsp/lsp_client.hpp"
 #include "lsp/lsp_util.hpp"
+#include "plugins/plugin_contrib.hpp"
+#include "plugins/plugin_snippets.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -191,6 +193,27 @@ std::vector<ServerSpec> LspManager::specs() const {
 		spec.priority = 1000 + s.priority;
 		out.push_back(std::move(spec));
 	}
+	// the enabled plugins' servers (src/plugins): after editor.toml's, before the defaults
+	for (const plugins::Live& l : plugins::live()) {
+		for (const plugins::LspServer& s : l.lsp) {
+			ServerSpec spec;
+			spec.id = s.id;
+			spec.name = s.name.empty() ? s.id : s.name;
+			spec.command.push_back(plugins::resolve_command(l.dir, s.command));
+			for (const std::string& a : plugins::resolve_args(l.dir, s.args)) spec.command.push_back(a);
+			for (const auto& language : s.languages) {
+				std::vector<std::string> extensions = plugins::language_extensions(language);
+				for (const plugins::LanguageDecl& d : l.languages) { // a language the plugin itself adds
+					if (d.id != language) continue;
+					for (const std::string& e : d.extensions) extensions.push_back(e.starts_with('.') ? e.substr(1) : e);
+				}
+				if (extensions.empty()) extensions = extensions_for(language);
+				spec.extensions.insert(spec.extensions.end(), extensions.begin(), extensions.end());
+			}
+			spec.priority = 500;
+			out.push_back(std::move(spec));
+		}
+	}
 	struct Default {
 		const char* id;
 		const char* name;
@@ -215,6 +238,12 @@ std::vector<ServerSpec> LspManager::specs() const {
 		spec.extensions = d.extensions;
 		out.push_back(std::move(spec));
 	}
+	return out;
+}
+
+std::vector<std::string> LspManager::server_ids() const {
+	std::vector<std::string> out;
+	for (const ServerSpec& spec : specs()) out.push_back(spec.id);
 	return out;
 }
 
@@ -514,6 +543,32 @@ void LspManager::remote_reconnected(const std::string& target_key) {
 	for (Document* d : reopen) docs_.erase(d->editor());
 	for (const auto& doc : app_.docs().all()) {
 		if (!doc->untitled() && of_target(doc->path()) && !docs_.contains(doc->editor())) did_open(*doc);
+	}
+	refresh_status();
+}
+
+void LspManager::servers_changed(const std::vector<std::string>& ids) {
+	if (ids.empty()) return;
+	auto changed = [&](const std::string& id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+	std::erase_if(failed_, [&](const std::string& key) { return changed(key.substr(0, key.find('|'))); });
+	which_cache_.clear();
+	std::vector<Document*> reopen;
+	for (const auto& doc : app_.docs().all()) {
+		if (doc->untitled()) continue;
+		const DocState* state = state_of(doc->editor());
+		const ServerSpec* now = spec_for(doc->path());
+		const std::string had = state && state->client ? state->client->spec().id : std::string();
+		if ((!had.empty() && changed(had)) || (now && changed(now->id) && now->id != had)) reopen.push_back(doc.get());
+	}
+	// a file moving to another server leaves the one it had
+	for (Document* d : reopen) did_close(*d);
+	for (auto& client : clients_) {
+		if (changed(client->spec().id)) client->stop();
+	}
+	std::erase_if(clients_, [&](const auto& c) { return changed(c->spec().id); });
+	for (Document* d : reopen) {
+		docs_.erase(d->editor());
+		did_open(*d);
 	}
 	refresh_status();
 }

@@ -81,6 +81,11 @@ public:
 	// to, its first AI session started there (on `engine`, "" the default one) only when `with_session` (none by
 	// default: an empty "New session" counted as one, docs/plans/multitasking.md M1)
 	void new_workspace(const fs::path& folder, const std::string& engine, bool with_session = false);
+	// the engine the shown workspace's new sessions start on ("" the default one), and its change
+	std::string engine_here() const;
+	void set_engine_here(const std::string& engine);
+	// every bot at work in it stops: sessions, delegated bots, flows, what waits its turn (all resumable)
+	void stop(const std::string& id);
 
 	// Workspace::switch_to: the user did not cancel (no unsaved work kept the tabs) and the window is
 	// about to show `id`: it becomes the active one only now (rows drawn while the unsaved-changes

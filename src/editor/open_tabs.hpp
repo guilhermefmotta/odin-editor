@@ -1,4 +1,4 @@
-// "Show Open Tabs" (Mod+Shift+A): every open tab of both panes — files, Claude
+// "Show Open Tabs" (Mod+Alt+T): every open tab of both panes — files, Claude
 // sessions, diffs — most recently used first, in a modal: filter as you type,
 // Up / Down, Enter switches to it, Mod+W or Delete closes the selected tab
 // (unsaved edits are asked about), Esc closes the list.

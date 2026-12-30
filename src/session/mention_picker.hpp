@@ -57,6 +57,11 @@ public:
 		bool continues = false;
 	};
 	std::function<std::vector<Bot>()> bots;
+	// the engines of the session a message can go to ("@codex", session/fanout)
+	struct Engine {
+		std::string id, name, note;
+	};
+	std::function<std::vector<Engine>()> engines;
 
 	// the composer's text changed: open, filter or close
 	void update();
@@ -79,11 +84,12 @@ private:
 		int line = 0, from = 0, to = 0; // from: the '@'; to: the caret (bytes)
 		std::string query;
 	};
-	enum class RowKind { Header, Bot, Attached, Path, Recent, Browse };
+	enum class RowKind { Header, Bot, Engine, Attached, Path, Recent, Browse };
 	struct Row {
 		RowKind kind = RowKind::Path;
 		std::string text; // a token name, a path (relative to cwd_ or absolute; '/' at the end of folders), a bot's id
 	};
+	std::vector<Engine> shown_engines_;
 	std::vector<Bot> shown_bots_; // the bots of the rows shown (their faces, roles)
 	bool token_at_caret(Token& token) const;
 	void fill(const std::string& query);

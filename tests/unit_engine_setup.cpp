@@ -13,8 +13,10 @@
 #include "engine/engine_usage.hpp"
 #include "engine/mcp_all.hpp"
 #include "engine/skill_dirs.hpp"
+#include "team/session_skills.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -259,7 +261,7 @@ void test_files(const fs::path& dir) {
 
 	// the snapshot as the assistant's tool answers it: what an engine does not have says so
 	const Json oj = snapshot_json(os);
-	CHECK(oj["mcp"]["supported"].as_bool() && !oj["mcp"]["can_add_remove"].as_bool() && !oj["skills"]["supported"].as_bool());
+	CHECK(oj["mcp"]["supported"].as_bool() && !oj["mcp"]["can_add_remove"].as_bool() && oj["skills"]["supported"].as_bool() && !oj["skills"].has("list"));
 	CHECK(oj["mcp"]["servers"][0]["name"].as_string() == "o1" && !oj["mcp"]["servers"][0]["removable"].as_bool());
 	const Json cj = snapshot_json(cs);
 	CHECK(cj["mcp"]["can_add_remove"].as_bool() && cj["agents"]["list"].size() == 1 && cj["permissions"]["supported"].as_bool());
@@ -460,46 +462,139 @@ void test_mcp_all() {
 	}
 }
 
-// where a new skill can go: each engine's own skills folder, the one its Setup reads back
+// where a new skill can go: this project or everywhere, never an engine
 void test_skill_dirs(const fs::path& dir) {
-	const fs::path home = dir / "skill-home";
 	SkillTargetEnv env;
-	env.home = home;
+	env.home = dir / "skill-home";
 	env.project = dir / "proj";
 	env.editor_skills = dir / "odin-skills";
-	env.engines = { { "claude", "Claude" }, { "codex", "Codex" }, { "kiro", "Kiro" }, { "agy", "Antigravity" } };
-	const std::vector<SkillTarget> t = skill_targets(env);
-	std::vector<std::string> ids;
-	for (const SkillTarget& x : t) ids.push_back(x.id);
-	CHECK((ids == Argv{ "claude-project", "claude-user", "editor", "codex", "agy" })); // Kiro keeps no skills folder
-	CHECK(t[0].dir == env.project / ".claude" / "skills" && t[1].dir == home / ".claude" / "skills" && t[2].dir == env.editor_skills);
-	CHECK(t[3].dir == home / ".codex" / "skills" && t[4].dir == home / ".gemini" / "config" / "skills");
-	CHECK(t[0].label.find("Claude") == 0 && t[3].label == "Codex");
-	// the default engine's ticked: Claude Code's project folder when one is open, else the editor's own
-	CHECK((default_skill_targets(t, "claude") == Argv{ "claude-project" }));
-	CHECK((default_skill_targets(t, "codex") == Argv{ "codex" }));
-	CHECK((default_skill_targets(t, "agy") == Argv{ "agy" }));
-	CHECK((default_skill_targets(t, "kiro") == Argv{ "claude-project" })); // none of its own: the first
-	SkillTargetEnv no_project = env;
-	no_project.project.clear();
-	CHECK((default_skill_targets(skill_targets(no_project), "claude") == Argv{ "editor" }));
-	SkillTargetEnv only_codex = env;
-	only_codex.engines = { { "codex", "Codex" } };
-	only_codex.codex_home = files::generic(dir / "chome");
-	const std::vector<SkillTarget> c = skill_targets(only_codex);
-	CHECK(c.size() == 1 && c[0].dir == dir / "chome" / "skills");
-	CHECK(skills_dir("opencode", env).empty() && skills_dir("claude", no_project, true).empty());
-	// a skill written there is what each engine's Setup lists
-	write(t[3].dir / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship it\n---\nSteps\n");
-	write(t[4].dir / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship it\n---\nSteps\n");
-	write(t[0].dir / "deploy" / "SKILL.md", "---\nname: deploy\ndescription: Ship it\n---\nSteps\n");
+	std::vector<SkillTarget> t = skill_targets(env);
+	CHECK(t.size() == 2 && t[0].id == "project" && t[0].label == "This project" && t[1].id == "editor" && t[1].label == "Everywhere");
+	CHECK(t[0].dir == env.project / ".agents" / "skills" && t[1].dir == env.editor_skills);
+	for (const SkillTarget& x : t)
+		for (const char* engine : { "Claude", "Codex", "Antigravity" }) CHECK((x.label + x.hint).find(engine) == std::string::npos);
+	CHECK((default_skill_targets(t) == Argv{ "editor" }));
+	// a project that keeps its skills in .claude/skills goes on there
+	fs::create_directories(env.project / ".claude" / "skills");
+	CHECK(skill_targets(env)[0].dir == env.project / ".claude" / "skills");
+	SkillTargetEnv none = env;
+	none.project.clear();
+	CHECK(skill_targets(none).size() == 1 && (default_skill_targets(skill_targets(none)) == Argv{ "editor" }));
+	none = env;
+	none.editor_skills.clear();
+	CHECK((default_skill_targets(skill_targets(none)) == Argv{ "project" }));
+	CHECK(default_skill_targets({}).empty());
+	SkillTargetEnv codex = env;
+	codex.codex_home = files::generic(dir / "chome");
+	CHECK(skills_dir("codex", codex) == dir / "chome" / "skills" && skills_dir("opencode", env).empty());
+}
+
+const SkillSource* source_named(const std::vector<SkillSource>& list, const std::string& name) {
+	const auto it = std::find_if(list.begin(), list.end(), [&](const SkillSource& s) { return s.name == name; });
+	return it == list.end() ? nullptr : &*it;
+}
+
+// a skill is no engine's: wherever its file lives, a session on any engine has it (team/session_skills)
+void test_session_skills(const fs::path& dir) {
+	const fs::path home = dir / "ss-home", project = dir / "ss-proj", config = dir / "ss-config";
+	const auto skill = [](const fs::path& at, const std::string& name, const std::string& body) {
+		write(at / name / "SKILL.md", "---\nname: " + name + "\ndescription: About " + name + "\n---\n" + body + "\n");
+	};
+	skill(home / ".claude" / "skills", "review", "REVIEW");
+	skill(home / ".codex" / "skills", "railway", "RAILWAY");
+	write(home / ".codex" / "skills" / "railway" / "scripts" / "up.sh", "echo up\n");
+	skill(home / ".codex" / "skills", "review", "OTHER REVIEW"); // the same name: one skill
+	skill(home / ".gemini" / "config" / "skills", "lint", "LINT");
+	skill(home / ".agents" / "skills", "shared", "SHARED");
+	skill(project / ".claude" / "skills", "deploy", "DEPLOY");
+	skill(project / ".agents" / "skills", "migrate", "MIGRATE");
+	skill(config / "skills", "mine", "MINE");
+	write(home / ".codex" / "skills" / "evil" / "SKILL.md", "---\nname: ../../evil\ndescription: x\n---\n"); // never leaves the folder
+	fs::create_directories(project / ".git");
+	const SkillReaders readers = { { "Claude", setup("claude") }, { "Codex", setup("codex") }, { "Antigravity", setup("agy") } };
 	SetupContext ctx;
 	ctx.home = home;
-	ctx.roots = { env.project };
-	for (const char* id : { "codex", "agy", "claude" }) {
-		const std::vector<SetupItem> list = setup(id)->skills(ctx);
-		CHECK(std::any_of(list.begin(), list.end(), [](const SetupItem& i) { return i.name == "deploy"; }));
-	}
+	ctx.editor_skills = config / "skills";
+	ctx = session_context(ctx, project / "src", {});
+	CHECK(ctx.roots.size() == 2 && ctx.roots[1] == project);
+
+	// Claude Code: the others' in a folder of Odin's, nothing in ~/.claude or the repository
+	SessionSkills c = prepare_session_skills(*setup("claude"), readers, ctx, config, true);
+	Argv names;
+	for (const SkillSource& s : c.all) names.push_back(s.name);
+	std::sort(names.begin(), names.end());
+	CHECK((names == Argv{ "deploy", "lint", "migrate", "mine", "railway", "review", "shared" }));
+	const SkillSource* review = source_named(c.all, "review");
+	CHECK(review && review->dir == home / ".claude" / "skills" / "review" && review->origin == "yours" && review->shared);
+	CHECK(source_named(c.all, "migrate") && !source_named(c.all, "migrate")->shared && source_named(c.all, "mine")->origin == "Odin");
+	CHECK(c.to_tell.empty() && c.dirs.size() == 1);
+	const fs::path given = c.dirs.empty() ? fs::path() : c.dirs[0] / ".claude" / "skills";
+	Argv there;
+	for (const SetupItem& i : skills_in(given, "")) there.push_back(i.name);
+	CHECK((there == Argv{ "lint", "migrate", "mine", "railway", "shared" })); // review and deploy: it reads them itself
+	CHECK(fs::exists(given / "railway" / "scripts" / "up.sh"));
+	CHECK(!fs::exists(home / ".claude" / "skills" / "railway") && !fs::exists(project / ".claude" / "skills" / "railway"));
+	// Odin's plugin has the same one: not twice; an older one there: given
+	write(dir / "ss-plugin" / "mine" / "SKILL.md", "---\nname: mine\ndescription: About mine\n---\nMINE\n");
+	prepare_session_skills(*setup("claude"), readers, ctx, config, true, dir / "ss-plugin");
+	CHECK(!fs::exists(given / "mine"));
+	skill(config / "skills", "mine", "MINE v2");
+	prepare_session_skills(*setup("claude"), readers, ctx, config, false, dir / "ss-plugin");
+	CHECK(fs::exists(given / "mine"));
+
+	// Codex: the user's and Odin's copied, a project's told
+	SessionSkills x = prepare_session_skills(*setup("codex"), readers, ctx, config, false);
+	const fs::path codex = home / ".codex" / "skills";
+	CHECK(fs::exists(codex / "lint" / "SKILL.md") && fs::exists(codex / "mine" / "SKILL.md") && !fs::exists(codex / "deploy"));
+	CHECK(x.to_tell.size() == 1 && x.to_tell[0].name == "deploy" && x.dirs.empty()); // (it reads .agents/skills itself)
+	std::string text;
+	CHECK(files::read(codex / "review" / "SKILL.md", text) && text.find("OTHER REVIEW") != std::string::npos); // the user's own stays
+	// Kiro: told of all of them
+	SessionSkills k = prepare_session_skills(*setup("kiro"), readers, ctx, config, false);
+	CHECK(k.to_tell.size() == 7);
+	// what Odin copied is no source of its own
+	CHECK(read_skill_sources(readers, ctx).size() == 7);
+
+	// between two turns: a new one, an edited one, one gone
+	const SkillStamps before = x.stamps;
+	CHECK(skills_changed_text(before, x).empty());
+	skill(home / ".claude" / "skills", "fresh", "FRESH");
+	skill(home / ".gemini" / "config" / "skills", "lint", "LINT, longer than it was");
+	fs::remove_all(project / ".claude" / "skills" / "deploy");
+	x = prepare_session_skills(*setup("codex"), readers, ctx, config, false);
+	const std::string said = skills_changed_text(before, x);
+	CHECK(said.find("- fresh (new), About fresh: ") != std::string::npos && said.find("- lint (edited)") != std::string::npos && said.find("- deploy (removed)") != std::string::npos);
+	CHECK(said.find("railway") == std::string::npos);
+	CHECK(files::read(codex / "lint" / "SKILL.md", text) && text.find("longer than it was") != std::string::npos && fs::exists(codex / "fresh"));
+	c = prepare_session_skills(*setup("claude"), readers, ctx, config, false);
+	CHECK(files::read(given / "lint" / "SKILL.md", text) && text.find("longer than it was") != std::string::npos && !fs::exists(given / "fresh"));
+	CHECK(skills_changed_text(before, c).find(files::generic(given / "lint" / "SKILL.md")) != std::string::npos); // the copy it may read
+	fs::remove_all(home / ".gemini" / "config" / "skills" / "lint");
+	prepare_session_skills(*setup("claude"), readers, ctx, config, false);
+	CHECK(!fs::exists(given / "lint"));
+
+	// a plugin's: Claude Code has it, Codex is told, nothing copied
+	const fs::path kit = dir / "ss-kit";
+	skill(kit / "skills", "format", "FORMAT");
+	write(home / ".claude" / "settings.json", R"({"enabledPlugins": {"kit@market": true}})");
+	write(home / ".claude" / "plugins" / "installed_plugins.json",
+		"{\"plugins\": {\"kit@market\": [{\"installPath\": \"" + files::generic(kit) + "\"}]}}");
+	c = prepare_session_skills(*setup("claude"), readers, ctx, config, false);
+	CHECK(source_named(c.all, "format") && !fs::exists(given / "format"));
+	x = prepare_session_skills(*setup("codex"), readers, ctx, config, false);
+	CHECK(source_named(x.to_tell, "format") && source_named(x.to_tell, "format")->origin == "kit" && !fs::exists(codex / "format"));
+
+	// before every message: a big collection must not be felt
+	for (int i = 0; i < 200; ++i) skill(home / ".claude" / "skills", "many" + std::to_string(i), std::string(4000, 'x'));
+	prepare_session_skills(*setup("codex"), readers, ctx, config, false);
+	const auto t0 = std::chrono::steady_clock::now();
+	prepare_session_skills(*setup("codex"), readers, ctx, config, false);
+	const auto t1 = std::chrono::steady_clock::now();
+	prepare_session_skills(*setup("claude"), readers, ctx, config, false);
+	const auto t2 = std::chrono::steady_clock::now();
+	const auto ms = [](auto d) { return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(d).count()); };
+	std::printf("200 skills, nothing changed: codex %lld ms, claude %lld ms\n", ms(t1 - t0), ms(t2 - t1));
+	CHECK(ms(t2 - t0) < 5000);
 }
 
 // Odin's own skills copied into the engines that read a skills folder (their integration installed)
@@ -593,6 +688,26 @@ void test_team_setup(const fs::path& dir) {
 		if (t.id == "bare-agent") CHECK(t.scope == team::Scope::Project);
 	}
 	CHECK(agy.skills.empty() && agy.mcp_servers.empty());
+	// Codex the engine in use: it has no agents of its own, the user's Claude Code ones stay on the team
+	{
+		const std::vector<std::shared_ptr<const Setup>> others = { setup("claude"), setup("agy"), setup("kiro") };
+		team::EngineSetup codex = setup("codex")->discover(ctx);
+		CHECK(codex.agents.empty());
+		add_other_agents(codex, others, ctx);
+		Argv ids;
+		for (const team::Teammate& t : codex.agents) ids.push_back(t.id + "@" + t.origin);
+		std::sort(ids.begin(), ids.end());
+		CHECK((ids == Argv{ "bare-agent@agy", "impl@claude", "ops@kiro", "revisor@agy" }));
+		add_other_agents(codex, others, ctx); // nothing twice
+		CHECK(codex.agents.size() == 4);
+		// the engine in use wins a name both have
+		write(home / ".claude" / "agents" / "revisor.md", "---\nname: revisor\ndescription: Claude's\n---\nOther.\n");
+		team::EngineSetup in_use = setup("agy")->discover(ctx);
+		add_other_agents(in_use, others, ctx);
+		for (const team::Teammate& t : in_use.agents)
+			if (t.id == "revisor") CHECK(t.origin == "agy" && t.description == "Reviews diffs");
+		fs::remove(home / ".claude" / "agents" / "revisor.md");
+	}
 	const team::EngineSetup kiro = setup("kiro")->discover(ctx);
 	CHECK(kiro.agents.size() == 1 && kiro.agents[0].origin == "kiro");
 	CHECK(setup("claude")->discover(ctx).agents.size() == 1 && setup("claude")->discover(ctx).agents[0].origin == "claude");
@@ -655,6 +770,7 @@ int main() {
 	test_usage();
 	test_mcp_all();
 	test_skill_dirs(dir);
+	test_session_skills(dir);
 	test_publish_odin_skills(dir);
 	test_team_setup(dir);
 	fs::remove_all(dir, ec);

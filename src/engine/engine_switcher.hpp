@@ -1,8 +1,8 @@
 // "AI: Default Engine…" (Mod+Alt+E, or a click on the engine in the status bar): the engine new
 // sessions start on ([ai] engine), switched in one click. One card per engine with what
 // engine::Detector found of it (installed, version, a login it needs, with the command to copy);
-// Setup… opens its tab of the Engines window. The open sessions keep their own engine (a session
-// moves alone: its engine pill › Continue in…, AgentView::continue_on).
+// Setup… opens its tab of the Engines window. In the session in focus it is added and made the primary
+// at once (AgentView::continue_on, session/lanes); the other open sessions keep their engines.
 #pragma once
 
 #include "app/module.hpp"

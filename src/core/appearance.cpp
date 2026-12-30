@@ -51,6 +51,16 @@ bool system_prefers_dark() {
 #endif
 }
 
+bool reduce_transparency() {
+#if defined(__APPLE__)
+	const CFStringRef domain = CFSTR("com.apple.universalaccess");
+	CFPreferencesAppSynchronize(domain);
+	return CFPreferencesGetAppBooleanValue(CFSTR("reduceTransparency"), domain, nullptr) != 0;
+#else
+	return false;
+#endif
+}
+
 std::string resolve_theme(const std::string& configured, const std::string& light, const std::string& dark) {
 	if (configured.empty() || configured == "System" || configured == "system" || configured == "Auto")
 		return system_prefers_dark() ? (dark.empty() ? "MidnightCupertino" : dark) : (light.empty() ? "CupertinoLight" : light);

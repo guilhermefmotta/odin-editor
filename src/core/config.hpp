@@ -3,8 +3,12 @@
 // workspace file (<folder>/editor.toml).
 #pragma once
 
+#include "core/config_plugins.hpp"
+#include "core/json.hpp"
 #include "engine/engine_catalog.hpp"
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -53,8 +57,10 @@ struct Config {
 	int appearance_version = 0;
 	std::string ai_engine = "claude"; // [ai] engine: the engine new sessions run on (engine/engine.hpp)
 	// [ai] bypass_permissions: start sessions on every engine in bypass mode and auto-approve tool
-	// requests (questions and destructive commands like git reset --hard / push --force still ask)
+	// requests, background runs included: only questions reach the user (session/approval_rules, bypass_decision).
+	// Not in the file: what the user set for Claude Code (inherit_bypass)
 	bool ai_bypass_permissions = false;
+	bool ai_bypass_set = false; // the file says it, on or off
 	// [ai] enforce_scope: Odin's approver denies the file tools (Read, Grep, Glob, Edit...) of a session that
 	// reach into a folder out of the workspace's search scope (workspace/scope_reach)
 	bool ai_enforce_scope = true;
@@ -151,6 +157,9 @@ struct Config {
 	// the third attempt, after two of the resolver's were not accepted ("" the same bot on another
 	// installed engine, when there is one); then the conflict is the user's
 	std::string agents_conflicts = "auto";
+	// [agents] fix_ci: a pipeline a session's push started failed: its failed jobs go back to that session, which
+	// fixes them (at most 3 rounds a branch until it passes)
+	bool agents_fix_ci = true;
 	std::string agents_conflict_bot;
 	std::string agents_conflict_fallback_bot;
 	int agents_conflict_timeout = 600;
@@ -165,8 +174,31 @@ struct Config {
 	// [sidebar] order / hidden / shown: the sidebar's panels, in the user's order, the ones hidden,
 	// the ones off by default turned on (workspace/sidebar_layout.hpp; Settings › Sidebar)
 	std::vector<std::string> sidebar_order, sidebar_hidden, sidebar_shown;
+	// [plugins] index: where Plugins looks for plugins to install (docs/plans/plugins.md G2;
+	// core/config_plugins.hpp kDefaultPluginsIndex)
+	std::string plugins_index = kDefaultPluginsIndex;
+	// [plugins.<id>]: each plugin's settings as written (the id keeps its dots: [plugins.acme.docker-tools]);
+	// a later file's keys go over an earlier one's
+	std::map<std::string, Json> plugin_values;
+	// a plugin's settings: its manifest's defaults (when its schema is registered, core/config_plugins)
+	// with the written values over them
+	Json plugin_settings(const std::string& id) const;
+	// sets [plugins.<id>] key = value (of the schema's type when it has one), written to the user's
+	// editor.toml with core/toml_edit (comments and other keys kept); false with `error`
+	bool set_plugin_setting(const std::string& id, const std::string& key, const Json& value, std::string* error = nullptr);
+	// [plugins] index ("" the default)
+	bool set_plugins_index(const std::string& url);
+	// told after a setting is written through the two above (core/signals_sources: config_changed)
+	static inline std::function<void(const std::string& section, const std::string& key, const Json& value)> on_written;
 
 	void load_file(const fs::path& path); // lays the file over the current values
+	// a workspace's own editor.toml, the same but for what only the user's own file says (a repository
+	// must not): the bypass-permissions switch, the plugin index, the plugins' settings
+	void load_workspace_file(const fs::path& path);
+	// [ai] bypass_permissions not set by the user here: on when their own Claude Code settings start in bypass
+	// (<claude_dir>/settings.json permissions.defaultMode). Never a project's settings: a repository cannot turn it on
+	void inherit_bypass(const fs::path& claude_dir);
+	void inherit_bypass(); // the user's own folder (CLAUDE_CONFIG_DIR, ~/.claude)
 	static fs::path user_file();
 	static bool write_default(const Config& config); // never overwrites; true when it wrote the file
 };

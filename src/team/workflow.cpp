@@ -443,24 +443,6 @@ std::optional<RunOn> stage_override(const WorkflowProfile& p, std::string_view s
 	return RunOn{ found->engine, found->model };
 }
 
-RunOn delegate_run(const RunOn& given, const std::optional<RunOn>& stage, const RunOn& teammate, std::string_view caller_engine,
-	std::string_view default_engine) {
-	// a bot with no engine of its own runs on the caller's engine, else on the default one
-	const std::string fallback(caller_engine.empty() ? default_engine : caller_engine);
-	RunOn r;
-	r.engine = given.engine;
-	if (r.engine.empty() && stage) r.engine = stage->engine;
-	if (r.engine.empty()) r.engine = teammate.engine;
-	if (r.engine.empty()) r.engine = fallback;
-	r.model = given.model;
-	if (r.model.empty() && stage) r.model = stage->model;
-	// the teammate's model on its own engine: the one it names, else the default one (its models are picked
-	// from that engine's list), else the caller's
-	const std::string own = !teammate.engine.empty() ? teammate.engine : !default_engine.empty() ? std::string(default_engine) : fallback;
-	if (r.model.empty() && r.engine == own) r.model = teammate.model;
-	return r;
-}
-
 std::string stage_overrides_prompt(const WorkflowProfile& p) {
 	std::string lines;
 	for (const auto& s : p.stages) {

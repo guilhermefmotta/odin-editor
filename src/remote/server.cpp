@@ -633,6 +633,7 @@ private:
 			root.root = r["root"].as_int();
 			root.root_entry = r["root_entry"].as_string();
 			root.base_depth = r["base_depth"].as_int();
+			root.no_links = r["no_links"].as_bool();
 			roots.push_back(std::move(root));
 		}
 		const size_t max = static_cast<size_t>(p["max"].as_number(300000));
@@ -661,6 +662,7 @@ private:
 		q.exclude = GlobList(p["exclude"].as_string());
 		q.max_hits = static_cast<size_t>(p["max_hits"].as_number(20000));
 		q.max_file_size = static_cast<std::uintmax_t>(p["max_file_size"].as_number());
+		q.no_links = p["no_links"].as_bool();
 		for (const auto& [rel, text] : p["overrides"].members()) q.overrides.emplace(rel, text.as_string());
 		q.skip_dir = &file_index::skipped_dir;
 		const text_search::TreeSummary summary = text_search::search_tree(q, cancelled, [&](std::vector<text_search::FileHits>&& batch) {

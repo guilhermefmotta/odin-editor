@@ -1,0 +1,13 @@
+# Grammar for Odin's keyword colorer (src/editor/language_files.hpp has the format).
+name = "Dockerfile"
+id = "dockerfile"
+extensions = ["dockerfile"]
+filenames = ["Dockerfile", "Containerfile"]
+ignore_case = true
+keywords = """FROM AS RUN CMD LABEL MAINTAINER EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG
+ONBUILD STOPSIGNAL HEALTHCHECK SHELL"""
+types = ["scratch", "alpine", "debian", "ubuntu", "node", "python", "golang"]
+constants = ["NONE", "true", "false"]
+
+[strings]
+quotes = ["\"", "'"]

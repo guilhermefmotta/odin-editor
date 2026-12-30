@@ -1,5 +1,6 @@
 #include "session/folder_picker.hpp"
 
+#include "app/branch_sheet.hpp"
 #include "app/clone_sheet.hpp"
 #include "app/editor_app.hpp"
 #include "session/session_model.hpp"
@@ -99,12 +100,24 @@ const char* FolderList::on_item_text(Rid, int index, void* user_data) {
 	return index >= 0 && index < static_cast<int>(self->texts_.size()) ? self->texts_[static_cast<size_t>(index)].c_str() : "";
 }
 
-EngineLine default_engine_line() {
-	// a new session always runs on the default engine ([ai] engine): no choice, only what the
-	// engine abstraction says of it (installed, version, a login it needs)
+void fill_engines(Rid combo, const std::string& picked, std::vector<std::string>& ids) {
+	if (combo == R_INVALID_ID) return;
+	engine::Registry& registry = engine::Registry::get();
+	const engine::EnginePicker picker = engine::EnginePicker::make(registry.profiles(), engine::Detector::get().all(), registry.default_id(), picked);
+	Rcombo_box_clear_items(combo);
+	ids.clear();
+	for (size_t i = 0; i < picker.items().size(); ++i) {
+		ids.push_back(picker.items()[i].id);
+		Rcombo_box_add_item(combo, picker.label(i).c_str());
+	}
+	if (picker.selected() >= 0) Rcombo_box_set_selected(combo, picker.selected());
+}
+
+EngineLine engine_line(const std::string& picked) {
+	// what the engine abstraction says of it (installed, version, a login it needs)
 	engine::Registry& registry = engine::Registry::get();
 	const engine::EnginePicker picker =
-		engine::EnginePicker::make(registry.profiles(), engine::Detector::get().all(), registry.default_id(), registry.default_id());
+		engine::EnginePicker::make(registry.profiles(), engine::Detector::get().all(), registry.default_id(), picked);
 	EngineLine line;
 	line.id = picker.selected_id();
 	line.name = registry.engine(line.id.empty() ? registry.default_id() : line.id).name();
@@ -144,6 +157,15 @@ bool FolderPicker::build() {
 	path_ = find_widget(page, "folder.path");
 	browse_ = find_widget(page, "folder.browse");
 	engine_status_ = find_widget(page, "folder.engine.status");
+	engines_ = find_widget(page, "folder.engine");
+	if (engines_ != R_INVALID_ID) {
+		Rcombo_box_set_changed_callback(engines_, [](Rid, int index, void* user_data) {
+			auto* self = static_cast<FolderPicker*>(user_data);
+			if (self->filling_ || index < 0 || index >= static_cast<int>(self->engine_ids_.size())) return;
+			self->picked_ = self->engine_ids_[static_cast<size_t>(index)];
+			self->show_engine();
+		}, this);
+	}
 	if (const Rid settings = find_widget(page, "folder.engine.settings"); settings != R_INVALID_ID) {
 		Rbutton_set_clicked_callback(settings, [](Rid, void* user_data) {
 			auto* self = static_cast<FolderPicker*>(user_data);
@@ -157,6 +179,7 @@ bool FolderPicker::build() {
 	Rlist_view_set_selection_changed_callback(list_, &FolderPicker::on_selection, this);
 	if (browse_ != R_INVALID_ID) Rbutton_set_clicked_callback(browse_, &FolderPicker::on_browse, this);
 	if (const Rid clone = find_widget(page, "folder.clone"); clone != R_INVALID_ID) Rbutton_set_clicked_callback(clone, &FolderPicker::on_clone, this);
+	if (const Rid branch = find_widget(page, "folder.branch"); branch != R_INVALID_ID) Rbutton_set_clicked_callback(branch, &FolderPicker::on_branch, this);
 	panel_->on_open = [this] {
 		Rwidget_focus(filter_);
 		Rtext_input_select_all(filter_);
@@ -172,6 +195,7 @@ void FolderPicker::open(std::vector<fs::path> candidates, std::function<void(fs:
 	folders_.set(candidates);
 	chosen_ = std::move(chosen);
 	Rtext_input_set_text(filter_, "");
+	picked_.clear();
 	panel_->open();
 	fill();
 	show_engine();
@@ -182,7 +206,10 @@ void FolderPicker::open(std::vector<fs::path> candidates, std::function<void(fs:
 }
 
 void FolderPicker::show_engine() {
-	engine_ = default_engine_line();
+	engine_ = engine_line(picked_);
+	filling_ = true;
+	fill_engines(engines_, picked_, engine_ids_);
+	filling_ = false;
 	set_text(engine_status_, engine_.text.empty() ? std::string(" ") : engine_.text);
 	set_class(engine_status_, "t-amber", engine_.warn);
 }
@@ -243,6 +270,20 @@ void FolderPicker::on_browse(Rid, void* user_data) {
 	const std::string engine = self->engine_.id;
 	self->app_.workspace().ask_path(Workspace::Ask::Folder, "Start the session in", [chosen, engine](fs::path folder) {
 		if (chosen && !folder.empty()) chosen(folder, engine);
+	});
+}
+
+void FolderPicker::on_branch(Rid, void* user_data) {
+	auto* self = static_cast<FolderPicker*>(user_data);
+	const fs::path* picked = self->folders_.selected(self->list_);
+	if (!picked) return;
+	const fs::path repo = *picked;
+	self->panel_->close();
+	EditorApp& app = self->app_;
+	post_ui([&app, repo, chosen = self->chosen_, engine = self->engine_.id] {
+		app.branch_sheet().open(repo, [chosen, engine](const fs::path& folder) {
+			if (chosen) chosen(folder, engine);
+		});
 	});
 }
 

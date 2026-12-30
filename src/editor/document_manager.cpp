@@ -1140,6 +1140,18 @@ void DocumentManager::show_link(bool mod_down) {
 //  Right click in an editor: navigation, refactoring, git, clipboard
 // ---------------------------------------------------------------------------
 
+void DocumentManager::test_context_menu() {
+	Document* doc = current();
+	if (!doc) return;
+	REvent event{};
+	float x = 0, y = 0, w = 0, h = 0;
+	Rwidget_get_rect(doc->editor(), &x, &y, &w, &h);
+	event.local_x = event.local_y = -1.0f; // the caret stays
+	event.x = x + w * 0.4f;
+	event.y = y + 60.0f;
+	open_context_menu(*doc, event);
+}
+
 void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
 	// the caret goes where the click was, unless it was inside the selection
 	int line = 0, column = 0;
@@ -1162,6 +1174,13 @@ void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
 		}
 	};
 	const Rid m = context_menu_;
+	// what the agent can do with it, first
+	const bool chosen = !doc.selected_text().empty();
+	add(m, chosen ? "Ask Agent about Selection\xE2\x80\xA6" : "Ask Agent about This File\xE2\x80\xA6", "ai.ask_selection");
+	add(m, chosen ? "Explain Selection" : "Explain This File", "ai.explain");
+	add(m, chosen ? "Refactor Selection\xE2\x80\xA6" : "Refactor This File\xE2\x80\xA6", "ai.refactor");
+	add(m, "Add to Context", "ai.add_context");
+	Rmenu_add_separator(m);
 	add(m, "Go to Definition", "outline.goto_definition");
 	add(m, "Go to Implementation", "lsp.implementation");
 	add(m, "Go to Type Definition", "lsp.type_definition");
@@ -1185,7 +1204,6 @@ void DocumentManager::open_context_menu(Document& doc, const REvent& event) {
 	add(m, "Copy", "edit.copy");
 	add(m, "Paste", "edit.paste");
 	Rmenu_add_separator(m);
-	add(m, "Send to AI Session", "claude.send_file");
 	add(m, "Copy Path", "file.copy_path");
 	Rmenu_open(m, app_.window(), event.x, event.y);
 }

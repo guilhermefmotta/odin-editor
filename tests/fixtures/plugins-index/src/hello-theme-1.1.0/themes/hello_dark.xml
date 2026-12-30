@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hello Dark: a sample plugin theme (tests/fixtures/plugins-index) -->
+<Theme Name="HelloDark" Look="RavenDark" Dark="true" Accent="#BF5AF2" Material="Solid">
+	<Colors Window="#1C1A20" Panel="#24212A" Text="#E9E4F0" Accent="#BF5AF2"/>
+</Theme>

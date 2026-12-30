@@ -173,6 +173,22 @@ void test_registry(const std::filesystem::path& dir) {
 	fresh.add("git.blame", "Git: Toggle Blame", "", [] {}); // registered after the overrides came: they apply
 	CHECK(fresh.find("git.blame")->keys == "Mod+Alt+L");
 
+	// the AI commands were named claude.* (one engine then): a file with the old names still works
+	{
+		ed::CommandRegistry old;
+		int ran = 0;
+		old.add("ai.new", "AI: New Session", "", [&] { ++ran; });
+		old.add("ai.stop", "AI: Stop Session", "", [] {});
+		old.set_overrides({ { "claude.new", { "Mod+Alt+N" } }, { "claude.stop", { "Mod+1" } }, { "ai.stop", { "Mod+2" } } });
+		CHECK(old.find("ai.new")->keys == "Mod+Alt+N" && old.find("claude.new") == old.find("ai.new"));
+		CHECK(old.find("ai.stop")->keys == "Mod+2"); // the new name's wins
+		CHECK(!old.overrides().contains("claude.new") && old.overrides().contains("ai.new"));
+		old.run("claude.new");
+		CHECK(ran == 1);
+		CHECK(ed::CommandRegistry::canonical("claude.integration.install") == "claude.integration.install");
+		CHECK(ed::CommandRegistry::canonical("claude.skills") == "ai.skills");
+	}
+
 	// the same overrides again: no change, no listener called
 	const int before = changes;
 	r.set_overrides(r.overrides());

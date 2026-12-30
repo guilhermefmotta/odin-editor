@@ -65,7 +65,12 @@ Row row_of(const Item& item, int64_t now) {
 	r.tip = r.name;
 	if (!item.title.empty()) r.tip += " \xC2\xB7 " + item.title;
 	if (!item.snippet.empty()) r.tip += "\n" + item.snippet;
-	if (!item.engine.empty()) r.tip += "\n" + item.engine + (item.model.empty() ? std::string() : " / " + item.model);
+	r.engines = item.engines;
+	if (r.engines.size() > 1) {
+		std::string all;
+		for (const std::string& e : r.engines) all += (all.empty() ? "" : ", ") + e;
+		r.tip += "\nruns on " + all;
+	} else if (!item.engine.empty()) r.tip += "\n" + item.engine + (item.model.empty() ? std::string() : " / " + item.model);
 	r.tip += "\nclick: go to it";
 	return r;
 }
@@ -92,7 +97,11 @@ bool expanded(int stored, bool current, const activity::Counts& counts) {
 
 std::string structure(const Block& block) {
 	std::string out = std::format("{}|", block.idle);
-	for (const Row& r : block.rows) out += std::format("{}:{}:{}:{}:{};", r.id, r.mascot, r.color, r.name, r.stoppable ? 1 : 0);
+	for (const Row& r : block.rows) {
+		out += std::format("{}:{}:{}:{}:{}", r.id, r.mascot, r.color, r.name, r.stoppable ? 1 : 0);
+		for (const std::string& e : r.engines) out += "+" + e;
+		out += ";";
+	}
 	return out;
 }
 

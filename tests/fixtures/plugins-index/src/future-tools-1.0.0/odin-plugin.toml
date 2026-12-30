@@ -1,0 +1,11 @@
+id = "odin.future-tools"
+name = "Future Tools"
+version = "1.0.0"
+description = "Needs plugin API 2."
+publisher = "odin"
+license = "MIT"
+odin = "^2"
+main = "main.lua"
+permissions = []
+
+[contributes]

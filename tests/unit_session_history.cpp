@@ -71,6 +71,15 @@ void test_lines() {
 	CHECK(back && back->kind == Block::Kind::Tool && back->tool_name == "Bash" && back->tool_arg == "go test ./..." && back->label == "Run the tests");
 	CHECK(back && back->result.size() == 100 && back->state == Block::State::Failed);
 
+	{
+		// how long a step took is kept
+		session::Block step;
+		step.kind = session::Block::Kind::Tool;
+		step.tool_name = "Bash";
+		step.seconds = 2.5;
+		const auto kept = session::parse_history_line(session::history_line(step));
+		CHECK(kept && kept->seconds == 2.5);
+	}
 	CHECK(!session::parse_history_line(""));
 	CHECK(!session::parse_history_line("not json"));
 	CHECK(!session::parse_history_line(R"({"k":"approval","t":"x"})")); // never kept
@@ -573,6 +582,8 @@ void test_busy_send() {
 }
 
 
+int lane_tests(int& checks); // unit_lanes.cpp: its failures
+
 int main() {
 	test_busy_send();
 	test_view_state();
@@ -586,6 +597,7 @@ int main() {
 	test_unsaved_tail();
 	test_sync_live();
 	test_sync();
+	g_failures += lane_tests(g_checks);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;
 }

@@ -4,16 +4,21 @@
 #include "app/editor_app.hpp"
 #include "app/status_bar.hpp"
 #include "session/sessions.hpp"
+#include "session/agent_view.hpp"
+#include "team/team.hpp"
+#include "session/agent_session.hpp"
 #include "core/command_registry.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/raven.hpp"
+#include "core/signals_sources.hpp"
 #include "core/toml_edit.hpp"
 #include "engine/engine.hpp"
 #include "engine/engine_detect.hpp"
 #include "engine/engine_picker.hpp"
 #include "engine/engines_window.hpp"
+#include "workspace/workspaces_panel.hpp"
 #include "analytics/usage_window.hpp"
 
 #include <cstdio>
@@ -44,7 +49,9 @@ bool engine_switch::set_default(EditorApp& app, const std::string& id) {
 	files::write(path, toml_edit::set(std::move(text), "ai", "engine", toml_edit::quote(id)));
 	registry.set_default(id);
 	app.sessions().engine_changed();
-	app.status("New sessions start on {}: the open ones stay on their engine (Continue in Another Engine moves one).", registry.engine(id).name());
+	app.team().use_engine(id); // the user's and Odin's skills there too
+	signals_sources::config_written("ai", "engine", id);
+	app.status("New sessions start on {}: the open ones keep theirs (the engine pill in a session adds one).", registry.engine(id).name());
 	return true;
 }
 
@@ -94,11 +101,17 @@ void EngineSwitcher::open() {
 
 void EngineSwitcher::render() {
 	if (list_ == R_INVALID_ID) return;
-	// the engine chosen here is the one NEW sessions start on: the open ones keep theirs
+	// the engine chosen here is the one new sessions start on AND the one the session in focus moves to
+	// (added to it and made its primary at once: session/lanes). The other open sessions keep theirs.
+	session::AgentView* focus = app_.sessions().focus_view();
+	const std::string focus_engine = focus && focus->valid() ? focus->session().engine_id() : std::string();
+	const std::string focus_name = focus && focus->valid() ? focus->display_name() : std::string();
 	const size_t open = app_.sessions().open_session_count();
 	set_visible(note_, open > 0);
-	if (open > 0)
-		set_text(note_, std::format("New sessions start on the engine in use. The {} open session{} keep{} {} engine: its engine pill âº Continue inâ¦ moves one.",
+	if (!focus_engine.empty())
+		set_text(note_, std::format("In focus: {}. {} answers in it now.", focus_name, engine::Registry::get().engine(focus_engine).name()));
+	else if (open > 0)
+		set_text(note_, std::format("New sessions start on the engine in use. The {} open session{} keep{} {} engine: its engine pill changes it.",
 			open, open == 1 ? "" : "s", open == 1 ? "s" : "", open == 1 ? "its" : "their"));
 	hits_.clear();
 	shown_.clear();
@@ -124,10 +137,12 @@ void EngineSwitcher::render() {
 		xml += "<Label Class=\"dim\" FontSize=\"11\" Slot.VAlign=\"Center\">" + esc(kind) + "</Label>";
 		if (item.is_default) xml += "<Border Class=\"chip\" Padding=\"6,0\" Slot.VAlign=\"Center\"><Label FontSize=\"10\" Class=\"t-violet\">IN USE</Label></Border>";
 		xml += "<Spacer Slot.Fill=\"1\"/>";
-		xml += "<Button Name=\"setup\" Style=\"Flat\" Tooltip=\"Its MCP servers, agents, skills and permissions (the Engines window)\">Setup\xE2\x80\xA6</Button>";
-		if (!item.is_default)
+		xml += "<Button Name=\"setup\" Style=\"Flat\" Tooltip=\"Its MCP servers, agents and permissions (the Engines window)\">Setup\xE2\x80\xA6</Button>";
+		// "Use" also where the session in focus runs on another engine than the default
+		if (!item.is_default || (!focus_engine.empty() && focus_engine != item.id))
 			xml += std::string("<Button Name=\"use\" Class=\"pill\"") + (item.missing ? " IsEnabled=\"false\"" : "") +
-				" Tooltip=\"New sessions start on it from here on (the open ones keep their engine)\">Use</Button>";
+				(focus_engine.empty() ? " Tooltip=\"New sessions start on it from here on (the open ones keep their engine)\">Use</Button>"
+									  : " Tooltip=\"It answers in the session in focus from now on, with its whole conversation; new sessions start on it too\">Use</Button>");
 		xml += "</HBox>";
 		xml += std::string("<Label Class=\"") + tone + "\" FontSize=\"12\" Wrap=\"true\">" + esc(item.status) + "</Label>";
 		if (!item.hint.empty())
@@ -155,7 +170,17 @@ void EngineSwitcher::render() {
 }
 
 void EngineSwitcher::use(const std::string& id) {
+	// the session in focus moves too (multi-engine: one conversation, any engine); read before the
+	// default changes, it is the session the user was looking at
+	session::AgentView* focus = app_.sessions().focus_view();
+	const std::string key = focus && focus->valid() && focus->session().engine_id() != id ? focus->key() : std::string();
 	if (!engine_switch::set_default(app_, id)) return;
+	app_.workspaces().set_engine_here(id); // the shown workspace had one of its own: it follows this choice
+	if (!key.empty()) {
+		app_.sessions().continue_in(key, id);
+		if (session::AgentView* v = app_.sessions().session_view(key); v && v->valid() && v->session().engine_id() == id)
+			app_.status("{0}: {1} answers from now on, with its whole conversation; new sessions start on it too.", v->display_name(), engine::Registry::get().engine(id).name());
+	}
 	render();
 }
 

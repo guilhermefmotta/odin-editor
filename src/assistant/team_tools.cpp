@@ -8,6 +8,7 @@
 #include <cctype>
 #include <climits>
 #include <format>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
@@ -138,12 +139,88 @@ void put_back(const Snapshot& snap) {
 
 std::string tools_text(const std::vector<std::string>& tools) { return tools.empty() ? std::string("every tool") : join(tools); }
 std::string skills_text(const std::vector<std::string>& skills) { return skills.empty() ? std::string("none") : join(skills); }
-// "deploy is not on Antigravity": a declared skill its engine lacks (a warning, never an error)
-std::vector<std::string> skill_warnings(const team::Teammate& t, const std::string& default_engine, const std::vector<team::EngineSkills>& by_engine) {
-	const team::EngineSkills* on = team::skills_of(by_engine, t.engine.empty() ? default_engine : t.engine);
+// "deploy was found nowhere": a declared skill no engine has (a warning, never an error; one any engine has
+// reaches the bot on all of them)
+std::vector<std::string> skill_warnings(const team::Teammate& t, const std::vector<team::EngineSkills>& by_engine) {
 	std::vector<std::string> out;
-	for (const std::string& m : team::missing_skills(t, on))
-		out.push_back(std::format("{} is not on {}: {} is told to do that part another way", m, on->name, t.name.empty() ? t.id : t.name));
+	if (by_engine.empty()) return out; // not read yet
+	for (const std::string& m : t.skills) {
+		if (std::none_of(by_engine.begin(), by_engine.end(), [&](const team::EngineSkills& e) { return team::has_skill(e, m); }))
+			out.push_back(std::format("{} was not found on this machine: {} works without it until it is installed", m, t.name.empty() ? t.id : t.name));
+	}
+	return out;
+}
+
+// the engines as a run's resolver takes them
+team::RunFacts facts_of(const std::vector<EngineInfo>& engines, const std::string& default_engine, const std::vector<std::string>& picked) {
+	team::RunFacts f;
+	f.default_engine = default_engine;
+	f.picked = picked;
+	for (const EngineInfo& e : engines) {
+		team::EngineFact fact{ e.id, e.short_name.empty() ? e.name : e.short_name, e.installed, e.state != "needs-login", {} };
+		for (const auto& m : e.models)
+			for (const std::string* field : { &m.value, &m.label, &m.resolved })
+				if (!field->empty() && scope::fold(*field) != "default") fact.models.push_back(*field);
+		f.engines.push_back(std::move(fact));
+	}
+	return f;
+}
+
+// the engines the setup shows: the picked ones, else the installed ones
+std::vector<const EngineInfo*> setup_engines(const std::vector<EngineInfo>& engines, const std::vector<std::string>& picked) {
+	std::vector<const EngineInfo*> out;
+	for (const EngineInfo& e : engines)
+		if (picked.empty() ? e.installed : std::find(picked.begin(), picked.end(), e.id) != picked.end()) out.push_back(&e);
+	return out;
+}
+
+// the model the bot uses on each of them, "default" written out
+Json models_json(const team::Teammate& t, const std::vector<const EngineInfo*>& on, const team::RunFacts& facts) {
+	Json out = Json::object();
+	for (const EngineInfo* e : on) {
+		const std::string m = team::model_on(t, e->id, facts);
+		out.set(e->id, m.empty() ? std::string("default") : m);
+	}
+	return out;
+}
+
+using Models = std::vector<std::pair<std::string, std::string>>;
+
+// {"codex": "gpt-5", "Antigravity": "default"} -> engine ids and their model ids; false with `error`
+bool resolve_models(const Json& given, const std::vector<EngineInfo>& engines, Models& out, std::string& error, std::vector<std::string>& notes) {
+	if (!given.is_object()) {
+		error = "models is an object, engine: model ({\"claude\": \"opus\", \"codex\": \"default\"}).";
+		return false;
+	}
+	for (const auto& [name, model] : given.members()) {
+		const Pick e = resolve_engine(name, engines);
+		if (!e.found || e.value.empty()) {
+			error = e.found ? "models needs an engine's name for each model." : with_candidates(e);
+			return false;
+		}
+		const EngineInfo* info = engine_of(engines, e.value);
+		const Pick m = resolve_model(model.as_string(), info);
+		if (!m.found) {
+			error = with_candidates(m);
+			return false;
+		}
+		if (!m.value.empty() && (!info || info->models.empty()))
+			notes.push_back(std::format("{}'s models are not known yet: \"{}\" saved as said (engines_list with refresh asks it).", info ? info->name : e.value, m.value));
+		std::erase_if(out, [&](const auto& o) { return o.first == e.value; });
+		out.emplace_back(e.value, m.value);
+	}
+	return true;
+}
+
+// what the bot's models change to, engine by engine: "on Codex: gpt-5 → astra"
+std::vector<std::string> models_diff(const team::Teammate& before, const team::Teammate& after, const Models& asked, const std::vector<EngineInfo>& engines,
+	const team::RunFacts& facts) {
+	std::vector<std::string> out;
+	for (const auto& [engine, model] : asked) {
+		(void)model;
+		const std::string a = team::model_on(before, engine, facts), b = team::model_on(after, engine, facts);
+		if (a != b) out.push_back(std::format("on {}: {}{}{}", engine_name(engines, engine), a.empty() ? "default" : a, kArrow, b.empty() ? "default" : b));
+	}
 	return out;
 }
 
@@ -341,16 +418,20 @@ Json team_list(TeamStore& store) {
 	const std::vector<team::Teammate> team = store.members();
 	const std::string def = store.default_engine();
 	const std::vector<team::EngineSkills> by_engine = store.engine_skills();
+	const std::vector<EngineInfo> engines = store.engines(false, "");
+	const std::vector<std::string> picked = store.picked_engines();
+	const team::RunFacts facts = facts_of(engines, def, picked);
+	const auto columns = setup_engines(engines, picked);
 	Json list = Json::array();
 	for (const auto& t : team) {
 		Json tools = Json::array();
 		for (const auto& tool : t.tools) tools.push(tool);
 		Json skills = Json::array(), warnings = Json::array();
 		for (const auto& skill : t.skills) skills.push(skill);
-		for (const auto& w : skill_warnings(t, def, by_engine)) warnings.push(w);
+		for (const auto& w : skill_warnings(t, by_engine)) warnings.push(w);
 		Json one = Json::object({ { "id", t.id }, { "name", t.name }, { "role", t.role }, { "source", source_of(t) }, { "enabled", t.enabled },
 			{ "engine", t.engine }, { "model", t.model }, { "effective_engine", t.engine.empty() ? def : t.engine },
-			{ "effective_model", t.model.empty() ? std::string("default") : t.model }, { "tools", t.tools.empty() ? Json("all") : std::move(tools) },
+			{ "effective_model", t.model.empty() ? std::string("default") : t.model }, { "models", models_json(t, columns, facts) }, { "tools", t.tools.empty() ? Json("all") : std::move(tools) },
 			{ "description", cut(t.description, 160) } });
 		if (!t.skills.empty()) one.set("skills", std::move(skills));
 		if (warnings.size() > 0) one.set("skill_warnings", std::move(warnings));
@@ -364,8 +445,15 @@ Json team_list(TeamStore& store) {
 		}
 		list.push(std::move(one));
 	}
-	return Json::object({ { "teammates", std::move(list) }, { "default_engine", def }, { "starter_pack", store.starter_pack() },
-		{ "note", "engine \"\" = the session's engine (the default one); model \"\" = the engine's default. Starter specialists (built-in, "
+	// every skill, once: they belong to no engine
+	std::map<std::string, std::string> skills;
+	for (const team::EngineSkills& e : by_engine)
+		for (const team::Skill& s : e.skills) skills.emplace(s.name.substr(s.name.rfind(':') == std::string::npos ? 0 : s.name.rfind(':') + 1), s.description);
+	Json every = Json::array();
+	for (const auto& [name, description] : skills) every.push(Json::object({ { "name", name }, { "description", cut(description, 120) } }));
+	return Json::object({ { "teammates", std::move(list) }, { "all_skills", std::move(every) }, { "default_engine", def }, { "starter_pack", store.starter_pack() },
+		{ "note", "Every bot works on every engine: engine is the one it prefers (\"\" = the session's); models is the model it uses on each engine. When "
+				  "the engine it prefers is missing or signed out it runs on the session's. Starter specialists (built-in, "
 				  "not Maestro) stay off while starter_pack is off." } });
 }
 
@@ -419,7 +507,21 @@ Json workflow_get(TeamStore& store) {
 	Json readable = Json::array();
 	for (size_t i = 0; i < p->stages.size(); ++i) readable.push(std::format("{}. {}: {}", i + 1, p->stages[i].name, stage_text(p->stages[i], engines)));
 	Json profile = Json::parse(team::profile_json(*p)).value_or(Json::object());
-	return Json::object({ { "stages", std::move(readable) }, { "profile", std::move(profile) },
+	// the setup: which engines, and each bot's model on each of them
+	const std::vector<std::string> picked = store.picked_engines();
+	const team::RunFacts facts = facts_of(engines, store.default_engine(), picked);
+	const auto columns = setup_engines(engines, picked);
+	Json on = Json::array(), offered = Json::array(), models = Json::object();
+	for (const std::string& e : picked) on.push(e);
+	for (const EngineInfo& e : engines)
+		if (e.installed) offered.push(e.id);
+	for (const team::Teammate& t : store.members())
+		if (t.enabled) models.set(t.id, models_json(t, columns, facts));
+	return Json::object({ { "stages", std::move(readable) }, { "profile", std::move(profile) }, { "engines", std::move(on) },
+		{ "engines_installed", std::move(offered) }, { "models", std::move(models) },
+		{ "how_to_set_up", "Ask the user first which engines they want to use (engines_installed; several are fine), then which model each bot uses on each "
+						   "of those engines (propose the ones in models), then workflow_set {engines: [...], models: {bot: {engine: model}}} once. engines [] "
+						   "= not asked yet." },
 		{ "how_to_change", "workflow_set {ops: [...]}: replace_agent, add_agent, remove_agent, add_stage, remove_stage, rename_stage, move_stage, "
 						   "set_stage (engine, model, agents, loop_with, max_rounds), set_vocab, set; the user approves the diff." } });
 }
@@ -503,7 +605,25 @@ Change teammate_set(TeamStore& store, const Json& args) {
 	team::Teammate after = before;
 	const std::vector<EngineInfo> engines = store.engines(false, "");
 	const std::string def = store.default_engine();
-	if (!resolve_run(args, before.engine, before.model, def, engines, after.engine, after.model, c.error, c.notes)) return c;
+	const team::RunFacts facts = facts_of(engines, def, store.picked_engines());
+	// the engine it prefers and its model there
+	std::string run_engine, run_model;
+	const std::string was_model = team::model_on(before, before.engine.empty() ? def : before.engine, facts);
+	if (!resolve_run(args, before.engine, was_model, def, engines, run_engine, run_model, c.error, c.notes)) return c;
+	if (run_engine != before.engine) {
+		// the model it had stays with the engine it was for; what is set for the new one comes back
+		team::set_preferred_engine(after, run_engine, facts);
+		if (const std::string kept = team::model_on(after, run_engine.empty() ? def : run_engine, facts); !args["model"].is_string() && !kept.empty()) {
+			run_model = kept;
+			std::erase_if(c.notes, [](const std::string& n) { return n.find("goes back to the engine's default") != std::string::npos; });
+		}
+	}
+	const bool runs_elsewhere = run_engine != before.engine || run_model != was_model;
+	if (runs_elsewhere) team::set_model_on(after, run_engine.empty() ? def : run_engine, run_model, facts);
+	Models models;
+	if (args.has("models") && !args["models"].is_null() && !resolve_models(args["models"], engines, models, c.error, c.notes)) return c;
+	for (const auto& [on, model] : models) team::set_model_on(after, on, model, facts);
+	const std::vector<std::string> models_changed = models_diff(before, after, models, engines, facts);
 	if (args["enabled"].is_bool()) after.enabled = args["enabled"].as_bool();
 	if (args["role"].is_string()) after.role = trim(args["role"].as_string());
 	if (args["description"].is_string()) after.description = trim(args["description"].as_string());
@@ -517,12 +637,12 @@ Change teammate_set(TeamStore& store, const Json& args) {
 		if (skills.size() == 1 && skills[0] == "none") skills.clear();
 		after.skills = skills;
 	}
-	const bool run_changed = after.engine != before.engine || after.model != before.model;
+	const bool run_changed = runs_elsewhere || !models_changed.empty();
 	const bool enabled_changed = after.enabled != before.enabled;
 	const bool role_changed = after.role != before.role;
 	const bool definition_changed = after.description != before.description || after.tools != before.tools || after.skills != before.skills;
 	if (!run_changed && !enabled_changed && !role_changed && !definition_changed) {
-		c.done = std::format("Nothing changes: {} already runs on {}{}.", before.name, runs_on_text(before.engine, before.model, engines, "the session's engine, default model"),
+		c.done = std::format("Nothing changes: {} already runs on {}{}.", before.name, runs_on_text(before.engine, was_model, engines, "the session's engine, default model"),
 			before.enabled ? "" : " (disabled)");
 		return c;
 	}
@@ -566,9 +686,13 @@ Change teammate_set(TeamStore& store, const Json& args) {
 		c.diff.push_back("engine: " + engine_text(before.engine) + kArrow + engine_text(after.engine));
 		short_changes.push_back(engine_text(after.engine));
 	}
-	if (after.model != before.model) {
-		c.diff.push_back("model: " + model_text(before.model) + kArrow + model_text(after.model));
-		short_changes.push_back(model_text(after.model));
+	if (run_model != was_model) {
+		c.diff.push_back("model: " + model_text(was_model) + kArrow + model_text(run_model));
+		short_changes.push_back(model_text(run_model));
+	}
+	for (const std::string& line : models_changed) {
+		c.diff.push_back(line);
+		short_changes.push_back(line);
 	}
 	if (enabled_changed) {
 		c.diff.push_back("in Maestro's roster: " + on_off(before.enabled) + kArrow + on_off(after.enabled));
@@ -590,23 +714,24 @@ Change teammate_set(TeamStore& store, const Json& args) {
 		c.diff.push_back("skills: " + skills_text(before.skills) + kArrow + skills_text(after.skills));
 		short_changes.push_back("skills " + skills_text(after.skills));
 	}
-	for (const std::string& w : skill_warnings(after, def, store.engine_skills())) c.notes.push_back(w);
+	for (const std::string& w : skill_warnings(after, store.engine_skills())) c.notes.push_back(w);
 	if (owned) c.diff.push_back("saved in its file: " + file);
 	else if (definition_changed) c.diff.push_back("rewrites your agent's file: " + file);
 	else c.diff.push_back(std::format("an Odin override ({} agent): {} stays as it is", source_of(before), before.file.empty() ? std::string("its definition") : files::generic(before.file)));
 	c.title = std::format("Change {}?", before.name);
 	c.card = std::format("{}: {}", before.name, join(short_changes, " \xC2\xB7 "));
 	c.done = std::format("Applied: {} now {}runs on {}{}. The user can undo it from the assistant's card.", before.name, after.enabled ? "" : "is off the roster and ",
-		runs_on_text(after.engine, after.model, engines, "the session's engine with its default model"), owned ? " (saved in " + file + ")" : " (Odin override)");
+		runs_on_text(run_engine, run_model, engines, "the session's engine with its default model"), owned ? " (saved in " + file + ")" : " (Odin override)");
 	TeamStore* s = &store;
-	return wrap(std::move(c), store, before.id, [s, before, after, owned, run_changed, enabled_changed, definition_changed, role_changed](std::string& error) {
+	return wrap(std::move(c), store, before.id, [s, after, models, run_engine, run_model, runs_elsewhere, models_changed = !models_changed.empty(), owned, enabled_changed, definition_changed, role_changed](std::string& error) {
 		if (owned) return s->save(after, error, true); // the Team window's form saves it so
 		if (definition_changed || role_changed) {
 			if (!s->save(after, error, definition_changed)) return false;
 		} else if (enabled_changed && !s->set_enabled(after.id, after.enabled, error)) {
 			return false;
 		}
-		if (run_changed && !s->set_engine_model(after.id, after.engine, after.model, error)) return false;
+		if (runs_elsewhere && !s->set_engine_model(after.id, run_engine, run_model, error)) return false;
+		if (models_changed && !s->set_models(after.id, std::nullopt, models, error)) return false;
 		return true;
 	});
 }
@@ -646,6 +771,11 @@ Change teammate_create(TeamStore& store, const Json& args) {
 	const std::vector<EngineInfo> engines = store.engines(false, "");
 	const std::string def = store.default_engine();
 	if (!resolve_run(args, "", "", def, engines, t.engine, t.model, c.error, c.notes)) return c;
+	Models models;
+	if (args.has("models") && !args["models"].is_null() && !resolve_models(args["models"], engines, models, c.error, c.notes)) return c;
+	const team::RunFacts facts = facts_of(engines, def, store.picked_engines());
+	if (t.engine.empty() && !t.model.empty()) team::set_model_on(t, t.engine.empty() ? def : t.engine, t.model, facts);
+	for (const auto& [on, model] : models) team::set_model_on(t, on, model, facts);
 	// its face: the one asked, else one no teammate has
 	std::vector<team::Look> taken;
 	for (const auto& m : team) taken.push_back({ m.mascot, m.color });
@@ -685,9 +815,10 @@ Change teammate_create(TeamStore& store, const Json& args) {
 	c.diff.push_back(std::format("+ bot {} ({}): {}", t.name, t.id, t.role.empty() ? std::string("no role") : t.role));
 	c.diff.push_back("description: \"" + cut(t.description, 90) + "\"");
 	c.diff.push_back("runs on: " + runs_on_text(t.engine, t.model, engines, "the session's engine, default model"));
+	for (const auto& [on, model] : models) c.diff.push_back(std::format("on {}: {}", engine_name(engines, on), model.empty() ? std::string("default") : model));
 	c.diff.push_back("tools: " + tools_text(t.tools));
 	if (!t.skills.empty()) c.diff.push_back("skills: " + skills_text(t.skills));
-	for (const std::string& w : skill_warnings(t, def, store.engine_skills())) c.notes.push_back(w);
+	for (const std::string& w : skill_warnings(t, store.engine_skills())) c.notes.push_back(w);
 	c.diff.push_back(std::format("look: {} {} {}", t.emoji, t.mascot, t.color));
 	c.diff.push_back("saved in: " + file);
 	c.title = std::format("Add {} to the team?", t.name);
@@ -1058,7 +1189,7 @@ bool apply_workflow(team::WorkflowProfile& p, const Json& args, const std::vecto
 		any = true;
 	}
 	if (!any) {
-		error = "workflow_set needs ops ([{op: \"replace_agent\", stage, agent, with | engine, model}, ...]) or stages (the whole list).";
+		error = "workflow_set needs ops ([{op: \"replace_agent\", stage, agent, with | engine, model}, ...]) or stages (the whole list); or, to set it up, engines and models ({bot: {engine: model}}).";
 		return false;
 	}
 	return true;
@@ -1133,8 +1264,62 @@ Change workflow_set(TeamStore& store, const Json& args) {
 	const team::WorkflowProfile before = *current;
 	team::WorkflowProfile after = before;
 	const std::vector<EngineInfo> engines = store.engines(false, "");
-	if (!apply_workflow(after, args, store.members(), engines, store.default_engine(), c.error, c.notes)) return c;
+	const std::vector<team::Teammate> team = store.members();
+	// the setup (the engines to use, each bot's model on each), then the stages
+	const std::vector<std::string> picked_before = store.picked_engines();
+	std::vector<std::string> picked = picked_before;
+	const bool sets_engines = args["engines"].is_array(), sets_models = args["models"].is_object();
+	if (sets_engines) {
+		picked.clear();
+		for (const std::string& name : strings_of(args["engines"])) {
+			const Pick e = resolve_engine(name, engines);
+			if (!e.found || e.value.empty()) {
+				c.error = e.found ? "engines needs the engines' names." : with_candidates(e);
+				return c;
+			}
+			if (std::find(picked.begin(), picked.end(), e.value) == picked.end()) picked.push_back(e.value);
+			if (const EngineInfo* info = engine_of(engines, e.value); info && !info->installed)
+				c.notes.push_back(std::format("{} is not installed here{}.", info->name, info->install.empty() ? std::string() : " (" + info->install + ")"));
+		}
+	}
+	const team::RunFacts facts = facts_of(engines, store.default_engine(), picked);
+	std::vector<std::pair<std::string, Models>> bots;
+	std::vector<std::string> setup_diff;
+	if (sets_engines && picked != picked_before) {
+		const auto names = [&](const std::vector<std::string>& ids) {
+			std::vector<std::string> out;
+			for (const std::string& id : ids) out.push_back(engine_name(engines, id));
+			return out.empty() ? std::string("every one") : join(out);
+		};
+		setup_diff.push_back("engines: " + names(picked_before) + kArrow + names(picked));
+	}
+	if (sets_models) {
+		for (const auto& [name, given] : args["models"].members()) {
+			const Pick who = resolve_teammate(name, team);
+			if (!who.found) {
+				c.error = with_candidates(who);
+				return c;
+			}
+			Models models;
+			if (!resolve_models(given, engines, models, c.error, c.notes)) {
+				c.error = name + ": " + c.error;
+				return c;
+			}
+			const auto t = std::find_if(team.begin(), team.end(), [&](const team::Teammate& m) { return m.id == who.value; });
+			team::Teammate changed = *t;
+			for (const auto& [on, model] : models) team::set_model_on(changed, on, model, facts);
+			const std::vector<std::string> lines = models_diff(*t, changed, models, engines, facts);
+			if (lines.empty()) continue;
+			for (const std::string& line : lines) setup_diff.push_back(t->name + " " + line);
+			bots.emplace_back(who.value, std::move(models));
+		}
+	}
+	bool stages = false;
+	for (const char* key : { "ops", "op", "stages", "status_vocab", "summary", "who_commits", "human_contact", "has_orchestrator" }) stages = stages || args.has(key);
+	if ((stages || (!sets_engines && !sets_models)) && !apply_workflow(after, args, team, engines, store.default_engine(), c.error, c.notes)) return c;
 	c.diff = workflow_diff(before, after, engines);
+	const bool workflow_changed = !c.diff.empty();
+	c.diff.insert(c.diff.begin(), setup_diff.begin(), setup_diff.end());
 	if (c.diff.empty()) {
 		c.done = "Nothing changes: the workflow is already so.";
 		return c;
@@ -1145,11 +1330,27 @@ Change workflow_set(TeamStore& store, const Json& args) {
 	for (size_t i = 0; i < after.stages.size(); ++i) now += std::format("\n{}. {}: {}", i + 1, after.stages[i].name, stage_text(after.stages[i], engines));
 	c.done = "Applied to the workflow (Maestro follows it from the next session). The stages now:" + (now.empty() ? std::string(" none") : now) +
 		"\nThe user can undo it from the assistant's card.";
+	if (!setup_diff.empty()) c.done += "\nThe bots' engines and models are saved too:\n" + join(setup_diff, "\n");
 	TeamStore* s = &store;
-	c.apply = [s, after](std::string& error) { return s->set_workflow(after, error); };
-	c.undo = [s, before] {
+	auto snap = std::make_shared<Snapshot>();
+	const bool picks = picked != picked_before;
+	c.apply = [s, after, bots, picked, picks, workflow_changed, snap](std::string& error) {
+		std::vector<fs::path> files;
+		for (const auto& [id, models] : bots)
+			for (const fs::path& f : s->files_of(id))
+				if (std::find(files.begin(), files.end(), f) == files.end()) files.push_back(f);
+		*snap = take(files);
+		if (picks && !s->set_picked_engines(picked, error)) return false;
+		for (const auto& [id, models] : bots)
+			if (!s->set_models(id, std::nullopt, models, error)) return false;
+		return !workflow_changed || s->set_workflow(after, error);
+	};
+	c.undo = [s, before, picked_before, picks, workflow_changed, snap] {
 		std::string error;
-		s->set_workflow(before, error);
+		put_back(*snap);
+		s->reload();
+		if (picks) s->set_picked_engines(picked_before, error);
+		if (workflow_changed) s->set_workflow(before, error);
 	};
 	return c;
 }

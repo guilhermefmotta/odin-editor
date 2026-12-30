@@ -17,7 +17,10 @@
 #include "session/usage_limit.hpp"
 #include "team/team.hpp"
 #include "workspace/claims_tools.hpp"
+#include "workspace/change_ledger.hpp"
+#include "workspace/conflict_resolver.hpp"
 #include "workspace/conflict_sheet.hpp"
+#include "workspace/workspace_changes.hpp"
 #include "workspace/workspaces_panel.hpp"
 #include "core/toast.hpp"
 
@@ -49,6 +52,7 @@ Json text_reply(const std::string& t, bool error = false) { return Json::object(
 
 constexpr int64_t kStartGraceMs = 30'000; // a bot just started counts in its folder this long before its turn shows
 constexpr int64_t kHeartbeatMs = 30'000;
+constexpr int64_t kLandingMaxMs = 5'000; // another engine's write under way: waited for at most this long (it may wait for an answer itself)
 
 } // namespace
 
@@ -179,14 +183,16 @@ void ClaimsCenter::changed() {
 //  Who
 // ---------------------------------------------------------------------------
 
-ClaimsCenter::Who ClaimsCenter::who(const std::string& key) const {
+ClaimsCenter::Who ClaimsCenter::who(const std::string& writer) const {
 	Who w;
+	const auto [key, engine] = session::split_lane_key(writer); // one engine of a session that runs on several
 	const session::SessionRecord* rec = app_.sessions().find_record(key);
 	w.bot = rec ? rec->agent : std::string();
 	if (w.bot.empty())
 		if (session::AgentView* v = app_.sessions().session_view(key)) w.bot = v->session().agent();
 	const team::Teammate* t = w.bot.empty() ? nullptr : app_.team().find(w.bot);
 	w.name = t && !t->name.empty() ? t->name : !w.bot.empty() ? w.bot : app_.team().maestro().name;
+	if (!engine.empty()) w.name += " on " + engine::Registry::get().short_name(engine);
 	w.workspace = app_.sessions().workspace_of_session(key);
 	w.title = app_.sessions().session_title(key);
 	// a bot's own run: a delegation, a direct @bot run, a flow step, a queued task, a routine (they run out of
@@ -207,7 +213,7 @@ std::string ClaimsCenter::tool_path(const session::AgentSession& s, const Json& 
 	if (p.empty()) return {};
 	fs::path path(p);
 	if (p.starts_with("~/")) path = files::home() / p.substr(2);
-	if (path.is_relative()) path = s.cwd() / path;
+	if (path.is_relative()) path = s.run_cwd() / path;
 	if (files::is_remote(path)) return {};
 	return pathkey::normal(files::generic(path.lexically_normal()));
 }
@@ -219,10 +225,10 @@ std::string ClaimsCenter::tool_path(const session::AgentSession& s, const Json& 
 void ClaimsCenter::claim(const session::AgentSession& s, const std::string& path, const std::string& tool) {
 	const std::string anchor = anchor_of_file(path);
 	if (anchor.empty()) return;
-	const Who w = who(s.key());
+	const Who w = who(s.writer_key());
 	claims::Claim c;
 	c.path = path;
-	c.session = s.key();
+	c.session = s.writer_key();
 	c.bot = w.bot;
 	c.name = w.name;
 	c.workspace = w.workspace;
@@ -230,7 +236,7 @@ void ClaimsCenter::claim(const session::AgentSession& s, const std::string& path
 	c.pid = pid_;
 	c.heartbeat = now_ms();
 	update(anchor, [&](claims::Table& t) { return claims::claim(t, c); });
-	claimed_[s.key()].insert(anchor);
+	claimed_[s.writer_key()].insert(anchor);
 }
 
 void ClaimsCenter::release(const std::string& session) {
@@ -259,45 +265,63 @@ void ClaimsCenter::compare(const std::string& path) {
 }
 
 void ClaimsCenter::warn(const session::AgentSession& s, const claims::Claim& other, const std::string& path) {
-	const std::string tag = s.key() + '\n' + path;
+	const std::string tag = s.writer_key() + '\n' + path;
 	if (!warned_.insert(tag).second) return;
 	const std::string file = claims::short_path(path, anchor_of_file(path));
-	const Who me = who(s.key());
-	const std::string other_title = app_.sessions().session_title(other.session);
+	const Who me = who(s.writer_key());
+	const std::string other_title = app_.sessions().session_title(session::session_of(other.session));
 	// this bot, at its next turn
-	if (session::AgentView* v = app_.sessions().session_view(s.key()))
-		v->session().set_note("claims:" + path, claims::overlap_note(other, file, other_title, clock(other.since)));
+	if (session::AgentSession* v = app_.sessions().engine_session(s.writer_key(), true))
+		v->set_note("claims:" + path, claims::overlap_note(other, file, other_title, clock(other.since)));
 	// the other one too, when this window runs it (another window's bot sees the claim in claims_list)
-	if (session::AgentView* o = app_.sessions().session_view(other.session)) {
+	if (session::AgentSession* o = app_.sessions().engine_session(other.session, true)) {
 		claims::Claim mine;
 		mine.name = me.name;
-		o->session().set_note("claims:" + path, claims::overlap_note(mine, file, me.title, clock(now_ms())));
+		o->set_note("claims:" + path, claims::overlap_note(mine, file, me.title, clock(now_ms())));
 	}
 	app_.status("\xE2\x9A\xA0 {}: {} and {} are both editing it", file, me.name, other.name.empty() ? std::string("another bot") : other.name);
 	// the toast's Compare opens Compare Writers on what both wrote (the Activity item too, once both did)
 	app_.toast().show(Toast::Kind::Info, std::format("\xE2\x9A\xA0 {}: {} and {} are both editing it", file, me.name, other.name.empty() ? std::string("another bot") : other.name),
 		"Compare\xE2\x80\xA6", [this, path] { compare(path); }, 8.0);
-	log::info(std::format("claims: overlap on {} ({} / {})", path, s.key(), other.session));
+	log::info(std::format("claims: overlap on {} ({} / {})", path, s.writer_key(), other.session));
 }
 
 void ClaimsCenter::gate(session::AgentSession& s, const std::string& tool, const Json& input, const std::string& tool_use_id,
 	std::function<void(int, std::string)> answer) {
 	const std::string path = edit_tool(tool) ? tool_path(s, input) : std::string();
 	if (!tool_use_id.empty()) {
-		gated_ids_.insert(s.key() + '\n' + tool_use_id); // its call, when seen, is this gate's
-		seen_.erase(s.key() + '\n' + tool_use_id);
+		gated_ids_.insert(s.writer_key() + '\n' + tool_use_id); // its call, when seen, is this gate's
+		seen_.erase(s.writer_key() + '\n' + tool_use_id);
 	}
 	if (path.empty()) return answer(0, {});
+	// an engine of the session in a worktree of its own: the folder's files are not its to write (what it does is
+	// compared and applied by the user), and it is told which file is
+	if (const std::string own = s.own_copy_of(path); !own.empty())
+		return answer(2, std::format("You work in your own copy of this repository, {}: edit {} there. {} is in the user's folder, which gets your changes when they apply them.",
+							 files::generic(s.run_cwd()), own, path));
 	const std::string anchor = anchor_of_file(path);
-	const Who w = who(s.key());
-	const claims::Overlap mode = claims::effective(app_.config().agents_overlap, w.bot_run);
+	const Who w = who(s.writer_key());
+	claims::Overlap mode = claims::effective(app_.config().agents_overlap, w.bot_run);
 	const claims::Table t = read(anchor);
-	const std::vector<claims::Claim> others = claims::holders(t, path, s.key(), now_ms(), alive_fn());
+	const std::vector<claims::Claim> others = claims::holders(t, path, s.writer_key(), now_ms(), alive_fn());
 	if (others.empty() || mode == claims::Overlap::Off) {
 		claim(s, path, tool_use_id);
 		return answer(0, {});
 	}
 	const claims::Claim& other = others.front();
+	// two engines of one session, told to work at the same time: what both write is merged as two bots' is (the
+	// change ledger knows each as a writer, workspace/conflict_resolver merges), so nobody waits for a turn's end.
+	// Only the other's write under way is waited for (an edit reads the file, then writes it: two at once would
+	// drop one). Where nothing would merge them (no workspace, conflicts = ask, a file whose versions are not kept:
+	// big or binary), the second one waits for the first one's turn, as before.
+	bool landing = false;
+	if (mode == claims::Overlap::Warn && session::session_of(other.session) == session::session_of(s.writer_key())) {
+		const std::optional<std::string> text = wsfiles::read_small(fs::path(path));
+		std::error_code gone;
+		const bool kept = text ? wsledger::keepable(*text) : !fs::exists(fs::path(path), gone);
+		if (w.workspace.empty() || !kept || !ConflictResolver::of(app_).automatic()) mode = claims::Overlap::Hold;
+		else landing = app_.workspace_changes().edit_in_flight(path, other.session);
+	}
 	const std::string file = claims::short_path(path, anchor);
 	const std::string holder = other.name.empty() ? std::string("another bot") : other.name;
 	if (mode == claims::Overlap::Ask) {
@@ -313,31 +337,33 @@ void ClaimsCenter::gate(session::AgentSession& s, const std::string& tool, const
 		for (const Hold& h : holds_) {
 			if (h.session != other.session) continue;
 			for (const claims::Claim& mine : read(h.anchor).claims)
-				cycle |= mine.session == s.key() && pathkey::same(mine.path, h.path);
+				cycle |= mine.session == s.writer_key() && pathkey::same(mine.path, h.path);
 		}
 	}
-	if (mode == claims::Overlap::Warn || cycle) {
+	if ((mode == claims::Overlap::Warn && !landing) || cycle) {
 		claim(s, path, tool_use_id);
 		warn(s, other, path);
 		return answer(0, {});
 	}
 	Hold h;
-	h.session = s.key();
+	h.session = s.writer_key();
 	h.path = path;
 	h.anchor = anchor;
 	h.tool = tool_use_id;
 	h.holder = holder;
 	h.holder_session = other.session;
 	h.since = now_ms();
-	const std::string key = s.key();
+	h.landing = landing;
+	const std::string key = s.writer_key();
 	std::weak_ptr<bool> alive = alive_;
-	h.go = [this, alive, key, path, tool_use_id, holder, file, answer](bool timed_out) {
+	h.go = [this, alive, key, path, tool_use_id, holder, file, answer, landing, other](bool timed_out) {
 		const auto a = alive.lock();
-		session::AgentView* v = a && *a ? app_.sessions().session_view(key) : nullptr;
+		session::AgentSession* v = a && *a ? app_.sessions().engine_session(key, true) : nullptr;
 		if (v) {
-			claim(v->session(), path, tool_use_id);
-			if (timed_out)
-				v->session().set_note("claims:" + path,
+			claim(*v, path, tool_use_id);
+			if (landing) warn(*v, other, path);
+			else if (timed_out)
+				v->set_note("claims:" + path,
 					std::format("\xE2\x9A\xA0 You waited {}s for {} to finish editing {}; it still is. Re-read the file before you change it.",
 						claims::kHoldMaxMs / 1000, holder, file));
 		}
@@ -345,7 +371,7 @@ void ClaimsCenter::gate(session::AgentSession& s, const std::string& tool, const
 	};
 	log::info(std::format("claims: {} holds an edit of {} ({} edits it)", key, path, other.session));
 	holds_.push_back(std::move(h));
-	hold_timer_.start(0.5, true, [this] { pump_holds(); });
+	hold_timer_.start(landing ? 0.1 : 0.5, true, [this] { pump_holds(); });
 	changed();
 }
 
@@ -357,7 +383,7 @@ void ClaimsCenter::pump_holds() {
 	std::vector<Hold> keep;
 	const size_t before = holds_.size();
 	for (Hold& h : holds_) {
-		if (!app_.sessions().session_view(h.session)) continue; // gone: nothing to answer
+		if (!app_.sessions().engine_session(h.session, true)) continue; // gone: nothing to answer
 		const std::string k = pathkey::key(h.path);
 		if (taken.count(k)) {
 			keep.push_back(std::move(h));
@@ -365,8 +391,9 @@ void ClaimsCenter::pump_holds() {
 		}
 		if (!tables.count(h.anchor)) tables[h.anchor] = read(h.anchor);
 		const std::vector<claims::Claim> others = claims::holders(tables[h.anchor], h.path, h.session, now, alive_fn());
-		const bool timed_out = now - h.since >= claims::kHoldMaxMs;
-		if (others.empty() || timed_out) {
+		const bool timed_out = now - h.since >= (h.landing ? kLandingMaxMs : claims::kHoldMaxMs);
+		const bool landed = h.landing && !app_.workspace_changes().edit_in_flight(h.path, h.holder_session);
+		if (others.empty() || timed_out || landed) {
 			taken.insert(k);
 			log::info(std::format("claims: {} goes on with {}{}", h.session, h.path, timed_out && !others.empty() ? " (waited too long)" : ""));
 			go.emplace_back(std::move(h.go), timed_out && !others.empty());
@@ -396,7 +423,7 @@ std::vector<ClaimsCenter::Held> ClaimsCenter::held() const {
 
 std::string ClaimsCenter::waiting_reason(const std::string& session) const {
 	for (const Hold& h : holds_)
-		if (h.session == session) return claims::waiting_line(h.holder, claims::short_path(h.path));
+		if (session::session_of(h.session) == session) return claims::waiting_line(h.holder, claims::short_path(h.path));
 	return {};
 }
 
@@ -410,12 +437,12 @@ void ClaimsCenter::tool_seen(const session::AgentSession& s, const std::string& 
 	if (path.empty()) return;
 	// the gate usually comes right after the call shows (Claude Code's hook, an ACP permission request): the call
 	// is looked at again in a moment, claimed then only when nothing asked (an engine that edits without asking)
-	const std::string key = s.key() + '\n' + id;
+	const std::string key = s.writer_key() + '\n' + id;
 	if (id.empty() || gated_ids_.count(key)) {
-		if (id.empty()) settle(s.key(), path);
+		if (id.empty()) settle(s.writer_key(), path);
 		return;
 	}
-	seen_[key] = { s.key(), path, now_ms() };
+	seen_[key] = { s.writer_key(), path, now_ms() };
 	seen_timer_.start(0.5, true, [this] {
 		const int64_t now = now_ms();
 		std::vector<std::pair<std::string, std::string>> due;
@@ -437,9 +464,9 @@ void ClaimsCenter::tool_seen(const session::AgentSession& s, const std::string& 
 }
 
 void ClaimsCenter::settle(const std::string& key, const std::string& path) {
-	session::AgentView* v = app_.sessions().session_view(key);
+	const session::AgentSession* v = app_.sessions().engine_session(key, true);
 	if (!v) return;
-	const session::AgentSession& s = v->session();
+	const session::AgentSession& s = *v;
 	// another session holds it and nothing asked before this one ran: told
 	const claims::Table t = read(anchor_of_file(path));
 	const std::vector<claims::Claim> others = claims::holders(t, path, key, now_ms(), alive_fn());
@@ -456,11 +483,11 @@ void ClaimsCenter::on_event(const session::AgentSession& s, const engine::Event&
 	switch (e.kind) {
 	case Kind::ToolStarted: tool_seen(s, e.name, e.json, e.id); return;
 	case Kind::TurnResult:
-	case Kind::Exited: release(s.key()); return;
+	case Kind::Exited: release(s.writer_key()); return;
 	case Kind::Line: {
 		const std::string& type = e.json["type"].as_string();
 		if (type == "result") {
-			release(s.key());
+			release(s.writer_key());
 			return;
 		}
 		if (type != "assistant") return;
@@ -514,14 +541,22 @@ void ClaimsCenter::sweep() {
 	// this window's sessions at work
 	std::map<std::string, std::string> busy; // session -> its folder's anchor
 	std::map<std::string, bool> user;
+	std::set<std::string> writing; // each engine of them at work (AgentSession::writer_key): its claims stay
 	for (session::AgentView* v : app_.sessions().open_views()) {
 		const std::string key = v->key();
-		const auto st = v->session().state();
+		for (const session::AgentSession* s : v->all_sessions()) {
+			const auto its = s->state();
+			if (its == session::AgentSession::State::Working || its == session::AgentSession::State::Waiting || its == session::AgentSession::State::Starting ||
+				s->in_turn())
+				writing.insert(s->writer_key());
+		}
+		const auto st = v->state();
 		const bool at_work = st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting ||
 			st == session::AgentSession::State::Starting || v->session().in_turn();
 		const auto started = started_.find(key);
 		const bool just_started = started != started_.end() && now - started->second < kStartGraceMs;
 		if (!at_work && !just_started) continue;
+		if (just_started) writing.insert(key);
 		busy[key] = anchor_of_folder(files::generic(v->session().cwd()));
 		user[key] = !who(key).bot_run;
 	}
@@ -553,7 +588,7 @@ void ClaimsCenter::sweep() {
 	// claims of sessions no longer at work (stopped, closed, a turn that ended without a result line)
 	std::vector<std::string> idle;
 	for (const auto& [key, anchors] : claimed_)
-		if (!busy.count(key)) idle.push_back(key);
+		if (!writing.count(key)) idle.push_back(key);
 	for (const std::string& key : idle) release(key);
 	if (beat)
 		for (const auto& [key, anchors] : claimed_)
@@ -568,9 +603,12 @@ void ClaimsCenter::sweep() {
 
 bool ClaimsCenter::dispatch(const std::string& method, const Json& params, ipc::Server::Reply reply) {
 	if (!claims::is_tool(method)) return false;
-	const std::string key = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
-	session::AgentView* me = key.empty() ? nullptr : app_.sessions().session_view(key);
-	const std::string cwd = me ? files::generic(me->session().cwd()) : params["cwd"].as_string();
+	const std::string of = app_.sessions().resolve_session(params["session"].as_string(), fs::path(params["cwd"].as_string()));
+	// which engine of it, when it runs on several (`lane`: EditorBridge::dispatch)
+	const std::string key = params["lane"].as_string().empty() ? of : params["lane"].as_string();
+	session::AgentSession* me = key.empty() ? nullptr : app_.sessions().engine_session(key, true);
+	if (!me && !of.empty()) me = app_.sessions().engine_session(of);
+	const std::string cwd = me ? files::generic(me->run_cwd()) : params["cwd"].as_string();
 	if (method == "claims_list") {
 		std::string folder = params["path"].as_string();
 		if (!folder.empty() && fs::path(folder).is_relative() && !cwd.empty()) folder = files::generic(fs::path(cwd) / folder);
@@ -581,7 +619,7 @@ bool ClaimsCenter::dispatch(const std::string& method, const Json& params, ipc::
 			if (!within.empty() && !pathkey::under(within, c.path)) continue;
 			++n;
 			out += std::format("- {} \xE2\x80\x94 {}{}{} since {}\n", c.path, c.session == key ? std::string("you") : c.name.empty() ? std::string("a bot") : c.name,
-				c.session == key ? "" : " (session " + (app_.sessions().session_title(c.session).empty() ? c.session : app_.sessions().session_title(c.session)) + ")",
+				c.session == key ? "" : " (session " + (app_.sessions().session_title(session::session_of(c.session)).empty() ? c.session : app_.sessions().session_title(session::session_of(c.session))) + ")",
 				c.pid != pid_ ? " in another Odin window" : "", clock(c.since));
 		}
 		std::string head = n == 0 ? std::format("No file is being edited by a bot in {} now.", within.empty() ? std::string("this folder") : within)
@@ -601,7 +639,7 @@ bool ClaimsCenter::dispatch(const std::string& method, const Json& params, ipc::
 	for (const Json& p : paths) {
 		if (!p.is_string() || p.as_string().empty()) continue;
 		Json input = Json::object({ { "file_path", p } });
-		const std::string path = tool_path(me->session(), input);
+		const std::string path = tool_path(*me, input);
 		if (path.empty()) continue;
 		const claims::Table t = read(anchor_of_file(path));
 		const std::vector<claims::Claim> others = claims::holders(t, path, key, now_ms(), alive_fn());
@@ -609,7 +647,7 @@ bool ClaimsCenter::dispatch(const std::string& method, const Json& params, ipc::
 			busy_by.push_back(std::format("{} ({} since {})", path, others.front().name.empty() ? std::string("another bot") : others.front().name, clock(others.front().since)));
 			continue;
 		}
-		claim(me->session(), path, "claim_files");
+		claim(*me, path, "claim_files");
 		taken.push_back(path);
 	}
 	std::string out = taken.empty() ? std::string("Nothing claimed.") : std::format("Claimed {} file{} until your turn ends.", taken.size(), taken.size() == 1 ? "" : "s");

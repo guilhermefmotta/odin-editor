@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Plugin Log (src/plugins/host_ui.cpp), a modal from "Plugins: Show Plugin Log": every code plugin the
+  plugin host runs, its state (loaded, failed and why) and its log lines (odin.log.*, print, errors with
+  their Lua traceback), grouped by plugin, the newest last. With `odin-editor --plugin-dev <folder>`
+  it is the development loop's console: Reload loads the plugin again (saving a file does it too).
+-->
+<VBox Spacing="8" Slot.Padding="12,8,12,10">
+	<HBox Spacing="8">
+		<TextInput Name="pluginlog.filter" Placeholder="Filter by plugin or text…" Slot.Fill="1"/>
+		<Border Class="segmented" Padding="2" Slot.VAlign="Center">
+			<HBox Spacing="2">
+				<Button Name="pluginlog.all" Style="Flat" Class="seg active" Tooltip="Every line">All</Button>
+				<Button Name="pluginlog.errors" Style="Flat" Class="seg" Tooltip="Errors and warnings only">Errors</Button>
+			</HBox>
+		</Border>
+	</HBox>
+	<HBox Spacing="6">
+		<Label Name="pluginlog.host" Class="muted" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="false"> </Label>
+		<Button Name="pluginlog.reload" Style="Flat" Class="pill" Tooltip="Load the development plugin again (saving one of its files does it too)">Reload</Button>
+		<Button Name="pluginlog.restart" Style="Flat" Class="pill" Tooltip="Stop the plugin host and start it again with every plugin">Restart Host</Button>
+		<Button Name="pluginlog.clear" Style="Flat" Class="pill" Tooltip="Forget the lines shown">Clear</Button>
+	</HBox>
+	<VBox Name="pluginlog.list" Slot.Fill="1" MinHeight="220"/>
+	<Label Name="pluginlog.count" Class="dim" FontSize="11" Wrap="false"> </Label>
+</VBox>

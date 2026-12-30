@@ -1,8 +1,10 @@
 #include "core/theme_library.hpp"
 
+#include "core/appearance.hpp"
 #include "core/assets.hpp"
 #include "core/files.hpp"
 #include "core/json.hpp"
+#include "core/theme_xml.hpp"
 
 #include <Raven.h>
 
@@ -56,7 +58,12 @@ void origin_from_comment(std::string_view xml, Info& info) {
 bool load_file(const fs::path& path, bool user, std::vector<Info>& out) {
 	std::string xml;
 	if (user ? !files::read(path, xml) : !assets::read(path, xml)) return false;
-	const char* name = Rtheme_load(files::generic(path).c_str());
+	RAccessibilitySettings system{};
+	Raccessibility_get_system_settings(&system);
+	const bool solid = appearance::reduce_transparency() || system.high_contrast;
+	std::string strong = solid ? theme_xml::opaque(xml) : std::string();
+	if (system.high_contrast) strong = theme_xml::more_contrast(std::move(strong));
+	const char* name = strong.empty() ? Rtheme_load(files::generic(path).c_str()) : Rtheme_load_from_memory(strong.data(), strong.size());
 	if (!name || !*name) return false;
 	Info info;
 	info.name = name;
@@ -200,6 +207,45 @@ bool remove(std::string_view name) {
 	const std::string key(name);
 	g_all.erase(std::remove_if(g_all.begin(), g_all.end(), [&](const Info& x) { return x.name == key; }), g_all.end());
 	return removed;
+}
+
+std::optional<std::string> add_owned(const fs::path& xml_path, const std::string& owner, std::string* error) {
+	std::string xml;
+	if (!files::read(xml_path, xml)) {
+		if (error) *error = "cannot read " + files::generic(xml_path);
+		return std::nullopt;
+	}
+	const std::string name = name_from_xml(xml);
+	if (name.empty()) {
+		if (error) *error = files::generic(xml_path.filename()) + " is not an Odin theme (no Name=)";
+		return std::nullopt;
+	}
+	// a theme of the editor's or of another plugin keeps its name: Raven would replace it
+	if (const Info* same = find(name); same && same->name == name && same->owner != owner) {
+		if (error) *error = "a theme named " + name + " exists already";
+		return std::nullopt;
+	}
+	std::vector<Info> list = g_all;
+	if (!load_file(xml_path, true, list)) {
+		if (error) *error = files::generic(xml_path.filename()) + " did not load";
+		return std::nullopt;
+	}
+	for (Info& i : list) {
+		if (i.name == name) {
+			i.owner = owner;
+			i.user = false; // removed with its plugin, not from Settings
+		}
+	}
+	g_all = std::move(list);
+	return name;
+}
+
+std::vector<std::string> remove_owned(std::string_view owner) {
+	std::vector<std::string> names;
+	for (const Info& i : g_all)
+		if (!owner.empty() && i.owner == owner) names.push_back(i.name);
+	g_all.erase(std::remove_if(g_all.begin(), g_all.end(), [&](const Info& i) { return !owner.empty() && i.owner == owner; }), g_all.end());
+	return names;
 }
 
 } // namespace ed::themes

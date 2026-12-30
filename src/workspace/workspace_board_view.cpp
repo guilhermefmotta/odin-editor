@@ -230,8 +230,9 @@ void WorkspaceBoardView::draw_card(RPainter* p, const Card& c, float x, float y,
 			for (const Bot& b : c.bots) {
 				const float rh = m.bot_row, mid = cy + rh * 0.5f;
 				if (!ghost && hovered_ == c.id + "\n" + b.item) {
-					const Rgb hover = theme(R_COLOR_ROW_HOVERED);
-					Rdraw_rect(p, x + 4.0f, cy, w - 8.0f, rh, 6.0f, hover.r, hover.g, hover.b, 1.0f);
+					float r = 1, g = 1, b = 1, a = 1; // a veil: with its alpha
+					Rtheme_get_color(R_COLOR_ROW_HOVERED, &r, &g, &b, &a);
+					Rdraw_rect(p, x + 4.0f, cy, w - 8.0f, rh, 6.0f, r, g, b, a);
 				}
 				// the face: its mascot, else its initials in its color
 				const float av = std::min(18.0f, rh - 4.0f);

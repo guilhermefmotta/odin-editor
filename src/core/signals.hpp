@@ -10,6 +10,16 @@
 
 namespace ed::signals {
 
+// The kinds plugins also get (docs/plans/plugins.md G3), emitted by core/signals_sources.cpp with the
+// vars it lists: a file opened in a tab, another workspace shown, a session's view opened / gone, a
+// bot's state moved, a setting written (Settings, a plugin's [plugins.<id>])
+inline constexpr const char* kFileOpened = "file_opened";
+inline constexpr const char* kWorkspaceSwitched = "workspace_switched";
+inline constexpr const char* kSessionStarted = "session_started";
+inline constexpr const char* kSessionEnded = "session_ended";
+inline constexpr const char* kActivityChanged = "activity_changed";
+inline constexpr const char* kConfigChanged = "config_changed";
+
 struct Signal {
 	std::string kind;                         // "pipeline_failed", "build_failed", "file_saved"...
 	std::string dir;                          // the repository / folder it is about ("" none)

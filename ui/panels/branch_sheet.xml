@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  "New Branch Worktree…" (src/app/branch_sheet.cpp): a folder of its own for a branch of the repository, beside the
+  checkout, with what the user wants done in every new worktree (the setup command, the shared folders).
+-->
+<VBox Spacing="8" Slot.Padding="16,8,16,12">
+	<Label Name="wt.repo" Class="muted" Wrap="true"> </Label>
+	<Label Class="caption">ISSUE (OPTIONAL)</Label>
+	<TextInput Name="wt.issue" Placeholder="12: it names the branch, and its text is drafted to the bot"/>
+	<Label Class="caption">BRANCH</Label>
+	<TextInput Name="wt.name" Placeholder="feature/login  ·  an existing branch  ·  #12 (GitHub)  ·  !12 (GitLab)"/>
+	<Label Class="caption">FROM</Label>
+	<TextInput Name="wt.from" Placeholder="the remote's default branch"/>
+	<Label Class="caption">SETUP COMMAND</Label>
+	<TextInput Name="wt.setup" Placeholder="npm ci"/>
+	<Label Class="caption">SHARED FOLDERS</Label>
+	<TextInput Name="wt.links" Placeholder="node_modules, .venv"/>
+	<Label Class="dim" FontSize="11" Wrap="true">The setup command and the shared folders are for every new worktree of this repository, the bots' too. They stay on this computer. A shared folder is a link to the checkout's: what is written in one is in the other.</Label>
+	<Spacer Slot.Fill="1"/>
+	<Label Name="wt.status" Class="muted" Wrap="true"> </Label>
+	<HBox Spacing="8">
+		<Button Name="wt.save" Class="pill" Tooltip="Keep the setup command and the shared folders, without a new worktree">Save Setup Only</Button>
+		<Spacer Slot.Fill="1"/>
+		<Button Name="wt.cancel" Class="pill">Cancel</Button>
+		<Button Name="wt.create" Style="Primary">Create</Button>
+	</HBox>
+</VBox>

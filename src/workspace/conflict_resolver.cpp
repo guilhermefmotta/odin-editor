@@ -103,6 +103,7 @@ struct ConflictResolver::Impl {
 		std::vector<WtFile> files;
 		std::function<void(bool, const std::string&)> done;
 		std::function<void(const std::string&)> progress;
+		std::function<void(const std::vector<Written>&)> wrote;
 		int reruns = 0;
 	};
 	std::map<std::string, Group> groups;
@@ -119,14 +120,19 @@ struct ConflictResolver::Impl {
 	std::string bot_name(const std::string& session, const std::string& bot) const {
 		const session::SessionRecord* r = app.sessions().find_record(session);
 		const std::string agent = !bot.empty() ? bot : r ? r->agent : std::string();
-		if (const team::Teammate* t = app.team().find(agent.empty() ? std::string("maestro") : agent); t && !t->name.empty()) return t->name;
-		if (!agent.empty()) return agent;
-		return r ? std::string("Maestro") : std::string("a bot");
+		const std::string engine = app.sessions().writer_engine(session); // " on Codex": one engine of several
+		if (const team::Teammate* t = app.team().find(agent.empty() ? std::string("maestro") : agent); t && !t->name.empty()) return t->name + engine;
+		if (!agent.empty()) return agent + engine;
+		return r ? "Maestro" + engine : std::string("a bot");
 	}
 
 	std::string intent_of(const std::string& session) const {
 		const session::SessionRecord* r = app.sessions().find_record(session);
 		if (!r) return {};
+		// one engine of several: what it was asked last (the session's title is every engine's)
+		if (!app.sessions().writer_engine(session).empty())
+			if (const session::AgentSession* s = app.sessions().engine_session(session, true))
+				if (const std::string asked = s->last_request(); !asked.empty()) return asked.substr(0, 600);
 		std::string s = r->title;
 		if (!r->prompt.empty() && r->prompt != r->title) s += (s.empty() ? "" : " \xE2\x80\x94 ") + r->prompt.substr(0, 600);
 		return s;
@@ -391,9 +397,9 @@ struct ConflictResolver::Impl {
 		const std::string first = j.resolver_bot.empty() ? usual : j.resolver_bot;
 		if (!c.agents_conflict_fallback_bot.empty() && c.agents_conflict_fallback_bot != first) return Pick{ c.agents_conflict_fallback_bot, {}, false };
 		std::string engine = engine::choice_engine({});
-		if (const team::Teammate* t = app.team().find(first); t && !t->engine.empty()) engine = t->engine;
+		if (const team::Teammate* t = app.team().find(first)) engine = app.team().plan_run(*t).engine; // where it ran
 		for (const auto& e : engine::Registry::get().all())
-			if (e && e->id() != engine && e->available()) return Pick{ first, e->id(), false };
+			if (e && e->id() != engine && app.team().run_facts().usable(e->id())) return Pick{ first, e->id(), false };
 		return std::nullopt;
 	}
 
@@ -438,6 +444,8 @@ struct ConflictResolver::Impl {
 			if (!v || !v->valid() || v->busy()) continue;
 			const session::SessionRecord* r = sessions.find_record(v->key());
 			if (!r || r->agent != "maestro" || sessions.workspace_of_session(v->key()) != j.ws) continue;
+			// two engines of that very session wrote it: neither judges its own side
+			if (session::session_of(j.a_session) == v->key() && session::session_of(j.b_session) == v->key()) continue;
 			if (!v->deliver(text)) continue;
 			j.resolver = v->key();
 			j.resolver_bot = "maestro";
@@ -449,7 +457,7 @@ struct ConflictResolver::Impl {
 			how.title = "\xE2\x9A\x99 Resolve conflict \xC2\xB7 " + fs::path(j.rel).filename().string();
 			how.agent = who->bot;
 			how.engine = who->engine;
-			how.mode = "acceptEdits"; // it edits that one file; never bypass
+			how.mode = "acceptEdits"; // it edits that one file (bypass when the user has it on)
 			how.origin = "conflict";
 			how.workspace = j.ws;
 			std::string cwd = j.group.empty() ? wsreview::place_of(j.path, roots_of(j.ws)).root : files::generic(scratch_dir(j.group));
@@ -490,6 +498,7 @@ struct ConflictResolver::Impl {
 		if (!end) return;
 		for (auto& [k, j] : jobs) {
 			if (j.phase != Phase::Resolving || !j.via_view || j.resolver != s.key()) continue;
+			if (const session::AgentView* v = app.sessions().session_view(j.resolver); v && v->all_sessions().front() != &s) continue; // another engine of it
 			const std::string key = k;
 			const int gen = j.gen;
 			const bool exited = e.kind == engine::Event::Kind::Exited;
@@ -759,6 +768,11 @@ struct ConflictResolver::Impl {
 		std::erase_if(wt_failed, [&](const WorktreeItem& x) { return x.name == name; });
 		const Group done_group = std::move(grp);
 		groups.erase(g);
+		if (done_group.wrote) {
+			std::vector<Written> w;
+			for (const WtFile& f : done_group.files) w.push_back({ f.rel, f.b, f.result });
+			done_group.wrote(w);
+		}
 		const std::string note = resolved == 0
 			? std::format("merged with your folder's changes ({} file{}, no line in conflict)", written, written == 1 ? "" : "s")
 			: std::format("merged with your folder's changes ({} file{}; the lines both changed in {} merged by a resolver bot)", written,
@@ -1026,6 +1040,7 @@ void ConflictResolver::worktree_refused(const WorktreeApply& run, std::function<
 			g.bot = run.bot;
 			g.label_a = m.bot_name(run.session, run.bot);
 			g.done = std::move(done);
+			g.wrote = run.wrote;
 			g.progress = std::move(progress);
 			WorkspaceChanges& changes = m.app.workspace_changes();
 			int conflicts = 0;

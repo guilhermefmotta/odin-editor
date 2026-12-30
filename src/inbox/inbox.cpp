@@ -83,7 +83,7 @@ void Inbox::init() {
 	c.add("inbox.show", "Waiting for You... (prompts, reviews, drafts, failed pipelines)", "Mod+Alt+W", [this] { open(); });
 	// every permission / MCP input still asked, of any session and any of its agents: the inbox on
 	// the first (they sort first); answered there or in the session's chat
-	c.add("claude.pending_permissions", "AI: Pending Permissions", "", [this] {
+	c.add("ai.pending_permissions", "AI: Pending Permissions", "", [this] {
 		refresh();
 		std::string first;
 		size_t n = 0;
@@ -214,7 +214,7 @@ void Inbox::refresh() {
 			it.title = p.question ? std::format("asks a question \xC2\xB7 {}", one_line(w.title, 60))
 				: p.elicitation ? std::format("{} asks for input: {}", p.tool, one_line(p.arg, 80))
 								: std::format("wants to {} {}", p.tool == "Bash" ? "run" : "use", one_line(p.tool == "Bash" ? p.arg : p.tool + (p.arg.empty() ? "" : " " + p.arg), 90));
-			it.body = p.question ? std::string("Answer it in the session's chat.") : std::format("```\n{}\n```\n{}", p.arg.empty() ? p.tool : p.arg, p.why);
+			it.body = p.question ? p.why : std::format("```\n{}\n```\n{}", p.arg.empty() ? p.tool : p.arg, p.why);
 			it.session = w.key;
 			it.dir = w.folder;
 			it.time = p.when ? p.when : now;
@@ -361,7 +361,7 @@ void Inbox::update_badge() {
 	const Rid badge = app_.widget("tb.inbox");
 	if (badge == R_INVALID_ID) return;
 	set_visible(badge, count_ > 0);
-	set_text(badge, std::format("\xF0\x9F\x93\xA5 {}", count_));
+	set_text(badge, std::format("{} waiting", count_));
 }
 
 void Inbox::notify(const inbox::Item& it) {
@@ -441,7 +441,7 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 	const std::string& k = it.kind;
 	if (k == "permission" && it.data["elicitation"].as_bool()) out = { { "open", "Open session" }, { "deny", "Decline" }, { "allow", "Accept" } };
 	else if (k == "permission") out = { { "open", "Open session" }, { "rule", "Always allow..." }, { "deny", "Deny" }, { "allow", "Allow once" } };
-	else if (k == "question") out = { { "open", "Answer in the chat" } };
+	else if (k == "question") out = { { "open", "Open session" }, { "answer", "Answer\xE2\x80\xA6" } };
 	else if (k == "approval") {
 		out.push_back({ "decline", "Decline" });
 		for (const Json& a : it.data["actions"].items()) out.push_back({ "approve:" + a.as_string(), a.as_string() });
@@ -450,7 +450,7 @@ std::vector<std::pair<std::string, std::string>> Inbox::actions_of(const inbox::
 		// the file is in conflict between two writers: Compare Writers first
 		if (it.data["conflict_ws"].is_string()) out.insert(out.end() - 1, { "compare", "Compare Writers\xE2\x80\xA6" });
 	}
-	else if (k == "waiting") out = { { "dismiss", "Dismiss" }, { "open", "Open session" } };
+	else if (k == "waiting") out = { { "dismiss", "Dismiss" }, { "open", "Open session" }, { "answer", "Answer\xE2\x80\xA6" } };
 	else if (k == "stalled") out = { { "open", "Open session" }, { "stop", "Stop" }, { "resume", "Resume" } };
 	else if (k == "paused") out = { { "open", "Open session" }, { "limit:cancel", "Don't resume" }, { "limit:resume", "Resume now" } };
 	else if (k == "conflict" && it.data["writers"].as_bool()) out = { { "dismiss", "Dismiss" }, { "open", "Open session" }, { "compare", "Compare\xE2\x80\xA6" } };
@@ -496,6 +496,11 @@ void Inbox::act(const std::string& id, const std::string& action) {
 		store_.remove(id);
 		save();
 		refresh();
+		return;
+	}
+	if (action == "answer") {
+		if (modal_) modal_->close();
+		if (!claude.answer_dialog(it.session)) claude.open_session(it.session);
 		return;
 	}
 	if (action == "open") {

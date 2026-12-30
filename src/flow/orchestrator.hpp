@@ -28,6 +28,9 @@ struct LaunchRequest {
 	int timeout_s = 0;
 	std::string resume;        // a loop's later round: the session of its last round (it remembers), "" a new one
 	Vocabulary vocab;          // the STATUS words (a report without one is asked once for it)
+	bool given_model = true;   // the model was asked for (a flow's step, the caller): one the engine does not offer fails
+							   // the run. false: the bot's own setting, the engine's default runs instead
+	std::string run_note;      // why it runs elsewhere than the bot prefers ("Codex is not installed: Revi runs on Claude.")
 };
 
 // the shared checkout as a step sees it
@@ -53,14 +56,24 @@ struct Branch {
 	std::string report, status_word, patch, worktree, base, note, node_id;
 	std::vector<std::string> files;
 	bool failed = false;
+	bool settled = false; // its worktree was retired, or kept and said so
 	double cost_usd = 0.0;
 	int64_t tokens = 0;
+};
+
+// a branch's worktree and whose it is (the host keeps it known across a restart)
+struct BranchTree {
+	std::string cwd, path, base;          // the folder it was made from, the folder the branch works in, the commit it started from
+	std::string session, run, step;       // the flow's session, its run, the step
+	std::string label, teammate, engine, task;
 };
 
 struct Choice {
 	std::string run, session, step, title;
 	std::vector<Branch> branches;
 	bool judge = false; // a judge can be asked
+	// other words for its buttons ("" the flow's own): the runs of a chat's fan-out compared (flow/flow_lanes)
+	std::string use, hint, second, stop; // each result's, the line below, pick -1's (shown when set), pick -2's
 };
 
 class Host {
@@ -81,7 +94,14 @@ public:
 	virtual void make_worktree(const std::string& cwd, const std::string& name, std::function<void(std::string path, std::string base, std::string error)> done) = 0;
 	virtual void diff_worktree(const std::string& path, const std::string& base, std::function<void(std::string patch, std::vector<std::string> files, std::string error)> done) = 0;
 	virtual void apply_patch(const std::string& cwd, const std::string& patch, std::function<void(std::string error)> done) = 0;
-	virtual void remove_worktree(const std::string& cwd, const std::string& path) = 0;
+	// a branch got its worktree (before its bot starts): written down, so a restart in the middle finds it
+	virtual void worktree_made(const BranchTree&) {}
+	// a branch's worktree is not needed any more: `applied`, the patch the flow applied from it ("" it was not
+	// chosen, or changed nothing). Never forced: what it holds is kept as a git ref first, and one that cannot be
+	// kept stays where it is (worktrees.hpp retire_worktree)
+	virtual void retire_worktree(const BranchTree& tree, const std::string& applied) = 0;
+	// the flow ends (or failed) without a choice: the worktree stays for the user to apply or discard
+	virtual void keep_worktree(const BranchTree&) {}
 	// a bot's worktree ("Run in a worktree") made for one delegation: `done` with its path (the subfolder matching
 	// `cwd`), the commit it starts from, or an error (not a git repository: it runs in `cwd`, claims keep it apart)
 	virtual void make_run_worktree(const std::string& cwd, const std::string& name, std::function<void(std::string path, std::string base, std::string error)> done) {
@@ -93,6 +113,9 @@ public:
 	virtual void workspace(const std::string& cwd, const std::string& base, std::function<void(WorkspaceInfo)> done) { (void)cwd, (void)base, done({}); }
 	// the project's rules for an engine that does not read CLAUDE.md itself
 	virtual std::string rules(const std::string& cwd, const std::string& engine, std::string& source) { return project_rules(cwd, engine, source); }
+	// where a flow's step runs: its engine and model settled before its package is written (team/bot_run: the
+	// step's, else the bot's, else the session's; an engine that is not there gives way). Default: as asked
+	virtual void resolve_run(LaunchRequest& request) { (void)request; }
 	// what a bot is told of its skills on the engine it runs on (team::skills_handoff), "" nothing
 	virtual std::string skills(const std::string& teammate, const std::string& engine) { (void)teammate, (void)engine; return {}; }
 	// the graph of a session changed (save it, redraw)
@@ -133,6 +156,8 @@ struct DelegateArgs {
 	std::string resume;        // the session of an earlier delegation to continue (it remembers), "" a new one
 	bool direct = false;       // the user sent it straight to the bot from the caller's chat (session/direct_route)
 	bool fork = false;         // a parallel run of the caller's chat ("Run in parallel", session/fork): direct too
+	bool given_model = true;   // the model was asked for, not the bot's own setting (LaunchRequest::given_model)
+	std::string run_note;      // why it runs elsewhere than the bot prefers (its report says it)
 	bool isolate = false;      // "Run in a worktree" (B3e): a git worktree of `cwd` is made for it, its changes come back as a patch
 };
 
@@ -227,6 +252,7 @@ public:
 	const std::map<std::string, Graph>& graphs() const { return graphs_; }
 
 private:
+	void resolve(LaunchRequest& request);
 	struct StepState {
 		NodeState state = NodeState::Queued;
 		int rounds = 0;
@@ -283,6 +309,9 @@ private:
 		const std::string& note);
 	void after_gate(Run& run, const Step& step);
 	void end_run(Run& run, NodeState state, const std::string& note);
+	BranchTree tree_of(const Run& run, const std::string& step_id, const Branch& branch) const;
+	// every branch's worktree of a step left for the user
+	void keep_branches(Run& run, const std::string& step_id);
 	void spend(Run& run, double cost, int64_t tokens);
 	std::map<std::string, std::string> vars(const Run& run, const Step& step) const;
 	std::string node_of(const Run& run, const std::string& step_id) const { return run.info.id + ":" + step_id; }

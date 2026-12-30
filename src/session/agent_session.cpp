@@ -66,12 +66,17 @@ AgentSession::ToolGate& tool_gate() {
 	static AgentSession::ToolGate gate;
 	return gate;
 }
+AgentSession::SkillHost& skill_host() {
+	static AgentSession::SkillHost host;
+	return host;
+}
 // an edit request's key for the claims: its tool call, else its request
 std::string gate_key(const std::string& tool_use_id, const std::string& request_id) { return tool_use_id.empty() ? "r:" + request_id : tool_use_id; }
 } // namespace
 
 void AgentSession::add_event_listener(EventObserver observer) { event_listeners().push_back(std::move(observer)); }
 void AgentSession::set_tool_gate(ToolGate gate) { tool_gate() = std::move(gate); }
+void AgentSession::set_skill_host(SkillHost host) { skill_host() = std::move(host); }
 
 void AgentSession::gate_tool(const engine::Event& e) {
 	const std::string request = e.id, key = gate_key(e.tool_id, e.id);
@@ -127,7 +132,9 @@ bool AgentSession::hold_for_claims(const engine::Event& event) {
 }
 
 AgentSession::AgentSession(std::string key, fs::path cwd, std::string engine)
-	: key_(std::move(key)), engine_id_(engine::Registry::get().engine(engine).id()), cwd_(std::move(cwd)) {}
+	: key_(std::move(key)), engine_id_(engine::Registry::get().engine(engine).id()), cwd_(std::move(cwd)), writer_key_(key_) {
+	conversation_.set_origin(engine_id_);
+}
 
 AgentSession::~AgentSession() {
 	*alive_ = false;
@@ -147,7 +154,7 @@ void AgentSession::set_state(State state) {
 
 engine::StartParams AgentSession::params() const {
 	engine::StartParams p;
-	p.cwd = cwd_;
+	p.cwd = run_cwd();
 	p.resume_id = session_id();
 	p.model = model_;
 	p.permission_mode = mode_;
@@ -159,6 +166,8 @@ engine::StartParams AgentSession::params() const {
 	p.mcp_config = mcp_config_;
 	p.disallowed_tools = disallowed_tools_;
 	p.add_dirs = add_dirs_;
+	if (skill_host().dirs)
+		for (std::string& dir : skill_host().dirs(*this)) p.add_dirs.push_back(std::move(dir));
 	// the files attached to its messages that were copied from outside its folders (session/attachments)
 	if (!files::is_remote(cwd_)) {
 		std::error_code ec;
@@ -182,8 +191,10 @@ bool AgentSession::start() {
 	// a new session of the engine (not a resume): its first message carries what goes before it, even when
 	// the engine has named the session by then (an ACP agent's session/new answers before the first send)
 	starts_fresh_ = session_id().empty();
+	resuming_ = !starts_fresh_ && !takes_system_prompt();
 	if (!backend_->start(params())) {
 		backend_.reset();
+		resuming_ = false;
 		const engine::Engine& eng = engine::Registry::get().engine(engine_id_);
 		conversation_.add_notice(std::format("Cannot start {} (is it installed and on your PATH? Settings › AI › Engines)", eng.name()), true);
 		set_state(State::Exited);
@@ -242,6 +253,8 @@ void AgentSession::on_events(std::vector<engine::Event> events) {
 		backend_.reset();
 		conversation_.settle(); // nothing of it runs any more (its prompts expire)
 		in_turn_ = false;
+		resuming_ = false;
+		held_sends_.clear();
 		steers_ = 0;
 		steer_hold_ = 0.0;
 		set_state(State::Exited);
@@ -269,9 +282,11 @@ std::vector<std::string> AgentSession::running_tasks() const {
 std::string AgentSession::last_request() const {
 	const auto& blocks = conversation_.blocks();
 	for (size_t i = blocks.size(); i-- > 0;) {
-		if (blocks[i].kind == Block::Kind::User) return blocks[i].text;
+		const Block& b = blocks[i];
+		// (not one sent to another engine of the session)
+		if (b.kind == Block::Kind::User && (b.to.empty() || std::find(b.to.begin(), b.to.end(), engine_id_) != b.to.end())) return b.text;
 	}
-	return {};
+	return last_sent_;
 }
 
 // The background-task events and what the editor made of them, for diagnosis
@@ -313,6 +328,12 @@ void AgentSession::handle(const engine::Event& event) {
 		for (const auto& m : event.models) models_.push_back({ m.value, m.label, m.resolved });
 		if (models_observer() && !models_.empty()) models_observer()(engine_id_, models_);
 		if (mode_.empty()) mode_ = event.permission_mode;
+		resuming_ = false;
+		if (!held_sends_.empty()) {
+			// resumed or not is known now: what waited goes, with what this engine session has to be told
+			for (const Held& h : std::exchange(held_sends_, {})) transmit(h.text, h.images, h.files);
+			set_state(State::Working);
+		}
 		if (state_ == State::Starting) set_state(State::Idle);
 		if (on_state) on_state();
 		return;
@@ -490,11 +511,38 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 bool AgentSession::send(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
 	if (text.empty() && images.empty() && files.empty()) return false;
 	if (!running() && !start()) return false;
+	conversation_.set_fanout({});
 	show_user(text, images, files);
+	return dispatch(text, images, files);
+}
+
+bool AgentSession::send_unshown(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files,
+	const std::string& fanout) {
+	if (text.empty() && images.empty() && files.empty()) return false;
+	if (!running() && !start()) return false;
+	conversation_.set_fanout(fanout);
+	return dispatch(text, images, files);
+}
+
+void AgentSession::set_conversation(Conversation conversation) {
+	conversation_ = std::move(conversation);
+	conversation_.set_origin(engine_id_, model_);
+}
+
+bool AgentSession::dispatch(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
 	conversation_.activity().begin_turn();
 	in_turn_ = true;
 	stopped_by_user_ = false;
+	last_sent_ = text;
 	last_event_ = power::wall_now();
+	if (resuming_) held_sends_.push_back({ text, images, files });
+	else transmit(text, images, files);
+	set_state(State::Working);
+	if (on_changed) on_changed();
+	return true;
+}
+
+std::string AgentSession::preamble(const std::string& text) {
 	// an engine that takes no system prompt of ours (an ACP agent): it goes before the first message, and
 	// so does the bot's definition carried to it (its persona, team/persona.hpp)
 	std::string first;
@@ -503,8 +551,17 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	if (!injected_open_) turn_injected_ = {};
 	injected_open_ = true;
 	Injected& injected = turn_injected_;
+	auto persona = [&] {
+		if (carried_.empty() || carried_sent_ || !fresh) return;
+		carried_sent_ = true;
+		injected.skills += static_cast<int64_t>(carried_skills_);
+		injected.persona += static_cast<int64_t>(carried_.size() - carried_skills_);
+		first += carried_ + "\n";
+	};
+	if (persona_first_) persona();
 	// the engine switch: the conversation so far, before anything else (a transcript hides it again)
-	if (!handoff_.empty() && fresh) {
+	const bool handed = !handoff_.empty() && fresh;
+	if (handed) {
 		injected.handoff += static_cast<int64_t>(handoff_.size());
 		first += std::exchange(handoff_, {}) + "\n\n";
 		seed_pending_ = false;
@@ -516,12 +573,7 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 			first += seed + "\n\n";
 		}
 	}
-	if (!carried_.empty() && !carried_sent_ && fresh) {
-		carried_sent_ = true;
-		injected.skills += static_cast<int64_t>(carried_skills_);
-		injected.persona += static_cast<int64_t>(carried_.size() - carried_skills_);
-		first += carried_ + "\n";
-	}
+	persona();
 	if (!system_prompt_.empty() && !takes_system_prompt() && !prompt_sent_ && fresh) {
 		prompt_sent_ = true;
 		injected.instructions += static_cast<int64_t>(system_prompt_.size());
@@ -536,17 +588,40 @@ bool AgentSession::send(const std::string& text, const std::vector<ImageAttachme
 	// what happened in this chat without the engine (a message sent straight to a bot): told before the message
 	if (!notes_.empty()) {
 		std::vector<std::string> texts;
-		for (auto& [k, t] : notes_) texts.push_back(std::move(t));
+		std::string where; // about its folder and the worktrees ("worktree…"): not something sent to a bot
+		for (auto& [k, t] : notes_) {
+			if (k.starts_with("worktree")) where += "<odin-context>\n" + t + "\n</odin-context>\n\n";
+			else texts.push_back(std::move(t));
+		}
 		notes_.clear();
-		const std::string block = notes_block(texts);
+		const std::string block = notes_block(texts) + where;
 		injected.other += static_cast<int64_t>(block.size());
 		first += block;
 	}
+	// what happened in the session on its other engines since this one's last turn
+	// (a slash command has to be the message's first word: told with the message after it)
+	if (delta_ && (first.size() > 0 || !text.starts_with("/"))) {
+		const std::string delta = delta_(handed);
+		injected.other += static_cast<int64_t>(delta.size());
+		first += delta;
+	}
+	// the skills it does not find itself, or the ones that changed since its last turn: ahead of everything (a
+	// transcript drops what comes before a handoff)
+	if (skill_host().before_turn) {
+		if (std::string skills = skill_host().before_turn(*this, fresh, first + text); !skills.empty()) {
+			skills = "<odin-context>\n" + skills + "</odin-context>\n\n";
+			injected.skills += static_cast<int64_t>(skills.size());
+			first = skills + first;
+		}
+	}
+	return first;
+}
+
+void AgentSession::transmit(const std::string& text, const std::vector<ImageAttachment>& images, const std::vector<FileAttachment>& files) {
+	if (!backend_) return;
+	const std::string first = preamble(text);
 	if (files.empty() && images.empty()) backend_->send(first.empty() ? text : first + text, images);
 	else backend_->send_files(first.empty() ? text : first + text, images, files);
-	set_state(State::Working);
-	if (on_changed) on_changed();
-	return true;
 }
 
 bool AgentSession::can_steer() const { return takes_system_prompt() && running() && backend_ != nullptr; }
@@ -597,6 +672,14 @@ bool AgentSession::note_pending(const std::string& key) const {
 void AgentSession::interrupt() {
 	stopped_by_user_ = true;
 	if (!running()) return;
+	if (!held_sends_.empty()) {
+		// not sent yet (the engine is still resuming): it never goes
+		held_sends_.clear();
+		in_turn_ = false;
+		set_state(State::Idle);
+		if (on_changed) on_changed();
+		return;
+	}
 	backend_->interrupt();
 }
 
@@ -613,54 +696,60 @@ bool AgentSession::takes_system_prompt() const {
 	return p && p->kind == engine::EngineKind::Claude;
 }
 
-void AgentSession::switch_engine(const std::string& engine, std::string handoff) {
-	stopped_by_user_ = true;
-	backend_.reset(); // the old engine's process ends here; its late events are dropped with it
-	conversation_.settle();
-	conversation_.forget_session();
-	conversation_.reset_context();
-	engine_id_ = engine::Registry::get().engine(engine).id();
-	resume_id_.clear();
-	model_.clear();
-	mode_.clear();
-	models_.clear();
-	commands_.clear();
-	mcp_.clear();
-	mcp_reported_ = false;
-	status_ = Json::object();
-	native_agent_.clear();
-	carried_.clear();
-	carried_sent_ = false;
-	prompt_sent_ = false;
-	in_turn_ = false;
-	steers_ = 0;
-	steer_hold_ = 0.0;
-	handoff_ = std::move(handoff);
-	seed_pending_ = handoff_.empty() && seed_pending_;
-	log::breadcrumb("session", std::format("{} switched to {}", key_.substr(0, 8), engine_id_));
+std::string AgentSession::move_to(const fs::path& folder, const fs::path& top, const fs::path& repo) {
+	if (folder == run_cwd_) return {};
+	const std::string id = session_id();
+	const bool stopped = stopped_by_user_;
+	end_engine_session();
+	stopped_by_user_ = stopped;
+	run_cwd_ = folder;
+	std::error_code ec;
+	copy_top_ = top.empty() ? fs::path() : fs::weakly_canonical(top, ec);
+	copy_of_ = repo.empty() ? fs::path() : fs::weakly_canonical(repo, ec);
+	// (a handoff not sent yet, a restart's, is the newer word on what it should know)
+	seed_pending_ = handoff_.empty();
+	log::breadcrumb("session", std::format("{} on {} works in {}", key_.substr(0, 8), engine_id_, folder.empty() ? std::string("its folder") : folder.filename().string()));
 	set_state(State::Idle);
 	if (on_changed) on_changed();
+	return id;
+}
+
+std::string AgentSession::own_copy_of(const std::string& path) const {
+	if (copy_top_.empty() || copy_of_.empty()) return {};
+	std::error_code ec;
+	const fs::path real = fs::weakly_canonical(fs::path(path), ec);
+	if (ec) return {};
+	const std::string rel = files::generic(real.lexically_relative(copy_of_)), in_copy = files::generic(real.lexically_relative(copy_top_));
+	if (rel.empty() || rel == "." || rel.starts_with("..")) return {};
+	if (!in_copy.empty() && !in_copy.starts_with("..")) return {}; // (a copy kept inside the repository)
+	return files::generic(copy_top_ / fs::path(rel));
 }
 
 void AgentSession::restart_fresh(std::string handoff) {
 	stopped_by_user_ = true;
-	backend_.reset(); // this context ends here; the next message starts a new session of the engine
-	conversation_.settle();
-	conversation_.forget_session();
-	conversation_.reset_context();
-	resume_id_.clear();
-	commands_.clear();
-	status_ = Json::object();
-	carried_sent_ = false;
-	prompt_sent_ = false;
-	in_turn_ = false;
-	steers_ = 0;
-	steer_hold_ = 0.0;
+	end_engine_session();
 	handoff_ = std::move(handoff);
 	seed_pending_ = false; // what it carries is the caller's choice (Edit Context, Continue fresh)
 	log::breadcrumb("session", std::format("{} restarted fresh on {}", key_.substr(0, 8), engine_id_));
 	set_state(State::Idle);
 	if (on_changed) on_changed();
+}
+
+void AgentSession::end_engine_session() {
+	backend_.reset(); // this context ends here; the next message starts a new session of the engine
+	conversation_.settle();
+	conversation_.forget_session();
+	conversation_.reset_context();
+	resume_id_.clear();
+	resuming_ = false;
+	held_sends_.clear();
+	commands_.clear();
+	status_ = Json::object();
+	carried_sent_ = false;
+	prompt_sent_ = false;
+	in_turn_ = false;
+	steers_ = 0;
+	steer_hold_ = 0.0;
 }
 
 AgentSession::ContextView AgentSession::context() const {
@@ -750,6 +839,8 @@ void AgentSession::force_stop(const std::string& why) {
 	}
 	conversation_.settle(); // nothing of it runs any more (its prompts expire)
 	in_turn_ = false;
+	resuming_ = false;
+	held_sends_.clear();
 	steers_ = 0;
 	steer_hold_ = 0.0;
 	injected_open_ = false;
@@ -780,6 +871,7 @@ bool AgentSession::generate_title(const std::string& description, bool persist) 
 
 void AgentSession::set_model(std::string model) {
 	model_ = std::move(model);
+	conversation_.set_origin(engine_id_, model_);
 	if (running()) backend_->set_model(model_);
 	if (on_state) on_state();
 }

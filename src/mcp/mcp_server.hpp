@@ -11,6 +11,7 @@
 #pragma once
 
 #include "core/json.hpp"
+#include "mcp/tool_registry.hpp"
 
 #include <functional>
 #include <optional>
@@ -32,7 +33,8 @@ public:
 	explicit Server(EditorLink& editor, std::string session_key = {}, std::string cwd = {});
 	// one incoming line; the response line, or nullopt (a notification, or nothing to say)
 	std::optional<std::string> handle(std::string_view line);
-	// the tool definitions (tools/list)
+	// the built-in tool definitions (tools/list: these, then the running editor's run-time tools,
+	// mcp/tool_registry.hpp)
 	static Json tools();
 	// a notification line to write now (progress of a long call: delegate's keepalive); unset: none sent
 	std::function<void(const std::string& line)> notify;
@@ -43,8 +45,12 @@ private:
 	// a progress notification after each slice (the client's timeout does not run out)
 	Json wait_for(const std::string& method, const std::string& id, int timeout_s, const Json& progress_token, const Json& base_params);
 
+	// the run-time tools again from the editor ("mcp_tools"; none when it does not answer)
+	void refresh_tools();
+
 	EditorLink& editor_;
 	std::string session_key_, cwd_;
+	ToolRegistry tools_; // the built-ins and the editor's run-time tools
 };
 
 // the process: reads stdin until it closes; returns the exit code

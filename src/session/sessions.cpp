@@ -1,9 +1,11 @@
+#include "session/turn_undo.hpp"
 #include "session/sessions.hpp"
 #include "activity/activity_hub.hpp"
 #include "flow/flow_center.hpp"
 #include "flow/orchestrator.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "workspace/workspaces_panel.hpp"
+#include "flow/worktrees.hpp"
 #include "assistant/assistant_model.hpp"
 #include "core/power.hpp"
 #include "core/brand.hpp"
@@ -129,12 +131,12 @@ void Sessions::init() {
 	build_panel();
 
 	auto& c = app_.commands();
-	c.add("claude.toggle", "AI: Show Agent", "Mod+Alt+J", [this] { toggle(); });
+	c.add("ai.toggle", "AI: Show Agent", "Mod+Alt+J", [this] { toggle(); });
 	// in the folder of the current file (several roots: its root), else the first one
 	// where it runs is asked (recent repositories / worktrees); the session becomes the context
 	// one way in for every engine: a new session runs on the default one ([ai] engine), never chosen per command
 	// in the active workspace's folders when it has them (no question asked); a window without a folder asks where
-	c.add("claude.new", "AI: New Session (in this workspace)", "", [this] { choose_new_session(); });
+	c.add("ai.new", "AI: New Session (in this workspace)", "", [this] { choose_new_session(); });
 	// the primary way in: a workspace is an AI session, a new one on the default engine in a folder
 	// or one of any engine's to resume (one sheet: session/resume_picker, Workspace mode)
 	// WORKSPACES: another workspace in this window (its folder), switched to
@@ -163,23 +165,38 @@ void Sessions::init() {
 		builds_->open(front ? front->key() : std::string());
 	});
 	// session clips: what was kept of a session (a scenario, a command, an id), copied in one click
-	c.add("claude.clips", "Session Clips...", "Mod+Shift+Y", [this] {
+	c.add("ai.clips", "Session Clips...", "Mod+Shift+Y", [this] {
 		const session::AgentView* v = focus_view();
 		show_clips(v ? v->key() : context_key_);
 	});
-	c.add("claude.clip_selection", "Save Selection to Session Clips", "Mod+Alt+C", [this] { save_selection_clip(); });
-	c.add("claude.changes", "AI: Show / Hide the Session's Changes (AI / GIT CHANGES)", "Mod+Alt+K", [this] {
+	c.add("ai.clip_selection", "Save Selection to Session Clips", "Mod+Alt+C", [this] { save_selection_clip(); });
+	c.add("ai.changes", "AI: Show / Hide the Session's Changes (AI / GIT CHANGES)", "Mod+Alt+I", [this] {
 		if (session::AgentView* v = focus_view()) v->toggle_changes();
 	});
-	c.add("claude.new_here", "AI: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
-	c.add("ai.continue_in", "AI: Continue This Session in Another Engine...", "", [this] {
+	c.add("ai.accept_all", "AI: Accept All Changes (every file the bot flagged is marked reviewed)", "Mod+Shift+A", [this] {
+		if (session::AgentView* v = focus_view()) v->accept_all_changes();
+	});
+	c.add("ai.undo_turn", "AI: Undo the Agent's Last Turn (every file it wrote)", "", [this] {
+		if (session::AgentView* v = focus_view()) v->undo_turn(false);
+	});
+	c.add("ai.redo_turn", "AI: Redo the Agent's Turn", "", [this] {
+		if (session::AgentView* v = focus_view()) v->undo_turn(true);
+	});
+	auto has_doc = [this] { return app_.docs().current() != nullptr; };
+	c.add("ai.ask_selection", "Ask Agent about Selection\xE2\x80\xA6", "Mod+L", [this] { ask_code(CodeAsk::Ask); }, has_doc);
+	c.add("ai.explain", "Explain Selection", "", [this] { ask_code(CodeAsk::Explain); }, has_doc);
+	c.add("ai.refactor", "Refactor Selection\xE2\x80\xA6", "", [this] { ask_code(CodeAsk::Refactor); }, has_doc);
+	c.add("ai.add_context", "Add Selection to Context", "", [this] { ask_code(CodeAsk::Context); }, has_doc);
+	session::watch_turn_undo();
+	c.add("ai.new_here", "AI: New Session in the Current Folder", "", [this] { new_session(app_.workspace().current_root()); });
+	c.add("ai.continue_in", "AI: Add an Engine to This Session...", "", [this] {
 		if (session::AgentView* v = focus_view()) v->choose_engine();
 	});
-	c.add("claude.new_plain", "AI: New Session without the Team's Orchestrator (plain agent)", "", [this] { new_session(app_.workspace().current_root(), ""); });
-	c.add("claude.open", "AI: Open Selected Session", "", [this] {
+	c.add("ai.new_plain", "AI: New Session without the Team's Orchestrator (plain agent)", "", [this] { new_session(app_.workspace().current_root(), ""); });
+	c.add("ai.open", "AI: Open Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
-	c.add("claude.resume", "AI: Resume Selected Session", "", [this] {
+	c.add("ai.resume", "AI: Resume Selected Session", "", [this] {
 		if (SessionRecord* r = selected()) {
 			app_.status("Resuming {}", session::shown_title(*r));
 			open_view(*r, false);
@@ -194,20 +211,20 @@ void Sessions::init() {
 	c.add("ai.restart", "AI: Restart Session (resume in a new process)", "", [this] { session_control(front_key(), 12); });
 	c.add("ai.show_pending", "AI: Show Pending Approvals / Questions", "", [this] { session_control(front_key(), 14); });
 	c.add("ai.diagnose", "AI: Diagnose Session\xE2\x80\xA6", "", [this] { session_control(front_key(), 15); });
-	c.add("claude.transcript", "AI: Show Transcript", "", [this] {
+	c.add("ai.transcript", "AI: Show Transcript", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
-	c.add("claude.review", "AI: Review Changes", "", [this] {
+	c.add("ai.review", "AI: Review Changes", "", [this] {
 		if (SessionRecord* r = selected()) open_view(*r, false);
 	});
 	// the session in its engine's own CLI in a terminal (`claude --resume`, `codex resume`, ...:
 	// Engine::resume_command); an engine without one says so
-	c.add("claude.terminal", "AI: Continue Selected Session in Terminal", "", [this] {
+	c.add("ai.terminal", "AI: Continue Selected Session in Terminal", "", [this] {
 		SessionRecord* r = selected();
 		if (!r) return;
 		open_in_terminal(r->key);
 	});
-	c.add("claude.stop", "AI: Stop Session", "", [this] {
+	c.add("ai.stop", "AI: Stop Session", "", [this] {
 		if (front_view()) session_control(front_key(), 10);
 		else stop_selected();
 	});
@@ -226,11 +243,11 @@ void Sessions::init() {
 		}
 		app_.status("AI: nothing waits for an approval.");
 	};
-	c.add("claude.diagnose_changes", "AI: Diagnose Changes (GIT CHANGES report)", "", [this] {
+	c.add("ai.diagnose_changes", "AI: Diagnose Changes (GIT CHANGES report)", "", [this] {
 		if (session::AgentView* v = focus_view()) v->diagnose_changes();
 		else app_.status("Open an AI session first.");
 	});
-	c.add("claude.diff_all", "AI: Diff of the Session's Changes", "", [this] {
+	c.add("ai.diff_all", "AI: Diff of the Session's Changes", "", [this] {
 		for (auto it = views_.rbegin(); it != views_.rend(); ++it) {
 			if ((*it)->valid()) {
 				(*it)->show_all_diffs();
@@ -238,27 +255,27 @@ void Sessions::init() {
 			}
 		}
 	});
-	c.add("claude.allow", "AI: Allow Once", "", [answer] { answer(session::Block::Answer::Allowed); });
-	c.add("claude.allow_always", "AI: Always Allow", "", [answer] { answer(session::Block::Answer::AlwaysAllowed); });
-	c.add("claude.deny", "AI: Deny", "", [answer] { answer(session::Block::Answer::Denied); });
-	c.add("claude.refresh", "AI: Refresh Sessions", "", [this] { scan_history(); });
+	c.add("ai.allow", "AI: Allow Once", "", [answer] { answer(session::Block::Answer::Allowed); });
+	c.add("ai.allow_always", "AI: Always Allow", "", [answer] { answer(session::Block::Answer::AlwaysAllowed); });
+	c.add("ai.deny", "AI: Deny", "", [answer] { answer(session::Block::Answer::Denied); });
+	c.add("ai.refresh", "AI: Refresh Sessions", "", [this] { scan_history(); });
 	// every session on this machine, not only this workspace's
-	c.add("claude.resume_any", "AI: Switch Session (any project, any engine)\xE2\x80\xA6", "Mod+Shift+R", [this] {
+	c.add("ai.resume_any", "AI: Switch Session (any project, any engine)\xE2\x80\xA6", "Mod+Shift+R", [this] {
 		ensure_picker();
 		picker_->open(session::ResumePicker::Mode::Switch);
 	});
 	// a session by its id, or the resume line an engine printed (claude --resume <id>, codex resume <id>)
 	// what the model of the session in front carries, curated (session/context_editor): every engine
-	c.add("claude.edit_context", "AI: Edit Context of This Session\xE2\x80\xA6 (choose what the model keeps, pin facts)", "", [this] {
+	c.add("ai.edit_context", "AI: Edit Context of This Session\xE2\x80\xA6 (choose what the model keeps, pin facts)", "", [this] {
 		if (session::AgentView* v = focus_view()) v->edit_context();
 		else app_.status("No AI session in front: open one, then edit its context.");
 	});
-	c.add("claude.resume_id", "AI: Resume Session by ID\xE2\x80\xA6 (claude --resume, codex resume, any engine)", "", [this] { resume_by_id(); });
+	c.add("ai.resume_id", "AI: Resume Session by ID\xE2\x80\xA6 (claude --resume, codex resume, any engine)", "", [this] { resume_by_id(); });
 	// the status bar's AI item: the session that needs you (the next one again), else the default engine
 	c.add("ai.status", "AI: Go to the Session That Needs You", "", [this] {
 		if (!open_waiting()) app_.commands().run("ai.engine");
 	});
-	c.add("claude.switch", "AI: Switch Session\xE2\x80\xA6", "", [this] {
+	c.add("ai.switch", "AI: Switch Session\xE2\x80\xA6", "", [this] {
 		ensure_picker();
 		picker_->open(session::ResumePicker::Mode::Switch);
 	});
@@ -286,7 +303,7 @@ void Sessions::init() {
 	c.add("context.back_to_project", "Back to Project", "", [this] {
 		if (!app_.workspace().back_to_project()) app_.status("No project to go back to: Open Folder (Mod+Shift+K) opens one.");
 	});
-	c.add("claude.send_file", "AI: Send Current File to Session", "", [this] {
+	c.add("ai.send_file", "AI: Send Current File to Session", "", [this] {
 		if (Document* doc = app_.docs().current(); doc && !doc->untitled()) send_paths({ doc->path() });
 	});
 
@@ -502,20 +519,26 @@ void Sessions::always_allow(const std::string& key, size_t block) {
 	});
 }
 
-session::AgentView* Sessions::view_of(const std::string& key) {
+session::AgentSession* Sessions::engine_session(const std::string& key, bool writer) {
+	session::AgentView* v = view_of(key);
+	if (!v) return nullptr;
+	return writer ? v->session_by_writer(key) : v->session_by_key(key);
+}
+
+session::AgentView* Sessions::view_of(const std::string& full) {
+	const std::string key = session::session_of(full); // ("<key>#<engine>": one engine of it, session/lanes)
 	for (auto& v : views_) {
 		if (v->key() == key) return v.get();
 	}
 	return nullptr;
 }
 
-std::string Sessions::engine_for(const std::string& agent, const std::string& chosen) const {
-	if (!chosen.empty()) return chosen;
-	// a teammate with an engine of its own (its frontmatter's `engine:`) runs on it
-	if (!agent.empty()) {
-		if (const team::Teammate* t = app_.team().find(agent); t && !t->engine.empty()) return t->engine;
-	}
-	return {};
+team::RunPlan Sessions::engine_for(const std::string& agent, const std::string& chosen, const std::string& model, const std::string& base) const {
+	if (const team::Teammate* t = agent.empty() ? nullptr : app_.team().find(agent)) return app_.team().plan_run(*t, { chosen, model }, {}, base);
+	team::RunPlan p;
+	p.engine = engine::choice_engine(chosen.empty() ? base : chosen);
+	p.model = model;
+	return p;
 }
 
 std::string Sessions::new_session(const fs::path& cwd, const std::string& agent, const std::string& chosen_engine) {
@@ -523,7 +546,13 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 		app_.status("AI: open a folder first.");
 		return {};
 	}
-	const std::string engine_id = engine_for(agent, chosen_engine);
+	team::RunPlan run = engine_for(agent, chosen_engine, {}, app_.workspaces().engine_here()); // the workspace's engine where nothing else says one
+	// the engine the user picked for this session is the one it opens on, installed or not (its view says what to do)
+	if (!chosen_engine.empty() && run.engine != chosen_engine) {
+		run = { chosen_engine, app_.team().model_for(agent, chosen_engine) };
+	}
+	const std::string engine_id = run.engine;
+	if (!run.note.empty()) app_.status("{}", run.note);
 	fs::path root = session::find_repo_root(cwd);
 	SessionRecord fresh;
 	fresh.key = fresh_key();
@@ -539,8 +568,9 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 			const engine::EngineProfile* p = eng.profile_of();
 			app_.status("{}: not installed{}", eng.name(), p && !p->install.empty() ? " (" + p->install + ")" : std::string());
 		}
-		// the model its profile starts with ([ai.engines.<id>] model)
-		if (const engine::EngineProfile* p = eng.profile_of(); p && !p->model.empty()) fresh.model = p->model;
+		// the bot's model on that engine, else the one its profile starts with ([ai.engines.<id>] model)
+		fresh.model = run.model;
+		if (const engine::EngineProfile* p = eng.profile_of(); fresh.model.empty() && p && !p->model.empty()) fresh.model = p->model;
 	}
 	// a workspace of several folders: it runs in `cwd` (one of them) and works in the others too
 	{
@@ -591,8 +621,8 @@ std::string Sessions::new_session(const fs::path& cwd, const std::string& agent,
 }
 
 void Sessions::continue_in(const std::string& key, const std::string& engine_id) {
-	// this session alone moves (its record keeps its engine); the default engine stays the one new
-	// sessions start on
+	// this session: the engine added when it does not run on it, and made its primary at once (session/lanes);
+	// the ones it runs on stay
 	session::AgentView* v = view_of(key);
 	if (!v || !v->valid()) {
 		if (!record(key)) return;
@@ -614,8 +644,10 @@ void Sessions::engine_changed() {
 void Sessions::apply_bypass() {
 	const bool on = app_.config().ai_bypass_permissions;
 	for (const auto& v : views_)
-		if (v && v->valid() && !is_background(v->key())) v->apply_bypass(on);
+		if (v && v->valid()) v->apply_bypass(on);
 }
+
+bool Sessions::is_draft(const std::string& key) const { return approvals_ && approvals_->is_draft(key); }
 
 size_t Sessions::open_session_count() const {
 	size_t n = 0;
@@ -634,6 +666,7 @@ session::EngineSource Sessions::outside_source(const SessionRecord& r, const fs:
 	if (r.claude_id.empty() || files::is_remote(where)) return source;
 	const engine::Engine& eng = engine::Registry::get().engine(engine::record_engine(r.engine));
 	source.session_id = r.claude_id;
+	source.engine = eng.id();
 	source.cwd = files::generic(where);
 	if (eng.profile_of() && eng.profile_of()->kind == engine::EngineKind::Claude) {
 		source.file = transcript.empty() ? eng.history().transcript(where, r.claude_id) : transcript;
@@ -775,7 +808,7 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	}
 	if (!changes_scope_.empty()) v->set_scope_filter(changes_scope_);
 	// the workspace map in its first-turn instructions (a search scope set: session/session_scope.cpp)
-	if (std::string map = workspace_map_of(r.key); !map.empty()) v->session().set_system_prompt(std::move(map));
+	if (std::string map = workspace_map_of(r.key); !map.empty()) v->apply_engine_scope(r.add_dirs, map);
 	if (const session::ClipList* clips = clips_of(r.key)) v->set_clip_count(clips->items().size());
 	if (seed) v->session().seed_next_fresh();
 	if (!shown) return v; // a background session (a routine's): not in the panes
@@ -1056,7 +1089,7 @@ void Sessions::session_control(const std::string& key, int what) {
 void Sessions::stop_selected() {
 	SessionRecord* r = selected();
 	if (!r) return;
-	if (session::AgentView* v = view_of(r->key)) v->session().stop();
+	if (session::AgentView* v = view_of(r->key)) v->stop_lanes();
 	if (Live* l = live_of(r->key)) {
 		app_.terminal().close(l->terminal);
 		l->exited = true;
@@ -1089,7 +1122,7 @@ void Sessions::attention(const std::string& key) {
 	const SessionRecord* r = record(key);
 	session::AgentView* v = view_of(key);
 	if (!r || !v) return;
-	const bool waiting = v->session().state() == session::AgentSession::State::Waiting || v->session().pending_approvals() > 0;
+	const bool waiting = v->state() == session::AgentSession::State::Waiting || v->pending_approvals() > 0;
 	const std::string name = session::shown_title(*r);
 	// a question (AskUserQuestion) or a tool to allow; who asks (a subagent / background agent: itself)
 	bool question = false;
@@ -1115,7 +1148,9 @@ void Sessions::attention(const std::string& key) {
 		const team::Teammate& who = app_.team().who(waiting ? asker : v->session().agent());
 		const std::string key_copy = key;
 		app_.toast().show_as(app_.team().texture(who.mascot, who.color), Toast::Kind::Info,
-			waiting ? std::format("{} ({})", asks, name) : std::format("{} finished in {}", who.name, name), "Open", [this, key_copy] { open_session(key_copy); }, 8.0);
+			waiting ? std::format("{} ({})", asks, name) : std::format("{} finished in {}", who.name, name), waiting && question ? "Answer\xE2\x80\xA6" : "Open", [this, key_copy, question] {
+				if (!question || !answer_dialog(key_copy)) open_session(key_copy);
+			}, 8.0);
 	}
 	if (waiting) app_.status("{} ({})", asks, name);
 	else app_.status("The agent ({}) finished", name);
@@ -1461,10 +1496,17 @@ void Sessions::update_status_bar() {
 		here_working = here.working;
 		here_waiting = here.needs_you;
 	}
+	std::string only; // the one open session's engines ("Claude + Codex")
+	size_t shown_sessions = 0;
 	std::set<std::string> engines; // the engines of the open sessions: their name in the status bar
 	for (const auto& v : views_) {
 		if (!v->valid()) continue;
-		engines.insert(v->session().engine_id());
+		std::string several; // the engines of a session on more than one
+		for (const session::AgentSession* s : v->all_sessions()) {
+			engines.insert(s->engine_id());
+			several += (several.empty() ? "" : " + ") + engine::Registry::get().short_name(s->engine_id());
+		}
+		only = ++shown_sessions == 1 ? several : std::string();
 		if (v->paused()) {
 			++paused;
 			if (v->resume_at() > 0 && (paused_until == 0 || v->resume_at() < paused_until)) paused_until = v->resume_at();
@@ -1478,14 +1520,15 @@ void Sessions::update_status_bar() {
 		working += r && r->status == Status::Working ? 1 : 0;
 		waiting += r && r->status == Status::Waiting ? 1 : 0;
 	}
-	// "Codex idle" when the sessions run on one engine, "AI" when on several
-	const std::string who = engines.size() > 1 ? std::string("AI") : engine::Registry::get().short_name(engines.empty() ? std::string() : *engines.begin());
+	// "Codex idle" when the sessions run on one engine, "Claude + Codex idle" for one session on both, else "AI"
+	if (live_.size() > 0) only.clear();
+	const std::string who = !only.empty() && std::count(only.begin(), only.end(), '+') < 3 ? only : engines.size() > 1 ? std::string("AI") : engine::Registry::get().short_name(engines.empty() ? std::string() : *engines.begin());
 	std::string text;
 	if (waiting) text = std::format("✦ {} needs you ({})", who, waiting);
 	else if (working) text = std::format("✦ {} working{}", who, working > 1 ? std::format(" ({})", working) : "");
 	else if (paused) text = paused_until > 0 ? std::format("\xE2\x8F\xB8 {} paused until {}", who, session::clock_label(paused_until, now_seconds()))
 										   : std::format("\xE2\x8F\xB8 {} paused (usage limit)", who);
-	else if (open) text = std::format("✦ {} idle", who);
+	else if (open) text = who; // idle: just the engine
 	// no session: the default engine, what new sessions run on (a click switches it: "AI: Default Engine...")
 	else text = "✦ " + engine::Registry::get().short_name(engine::Registry::get().default_id());
 	app_.status_bar().set_claude(text);
@@ -1553,6 +1596,11 @@ void Sessions::refresh_list() {
 			badge = std::format(R"(<Border Class="chip-cyan" Padding="6,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="10" Wrap="false">{}</Label></Border>)",
 				xml_escape(at->target.label()));
 		}
+		// a session on several engines is one row: each as a small badge
+		if (const std::vector<session::LaneRecord> lanes = session::lanes_of(*r); lanes.size() > 1)
+			for (const session::LaneRecord& l : lanes)
+				badge += std::format(R"(<Border Class="chip" Padding="5,0" Slot.VAlign="Center"><Label Class="dim" FontSize="10" Wrap="false">{}</Label></Border>)",
+					xml_escape(engine::Registry::get().short_name(l.engine)));
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Class="{}"><HBox Spacing="8" Slot.Padding="2,2">
 				<Label Class="{}" Slot.VAlign="Center" FontSize="14">●</Label>
@@ -1701,6 +1749,58 @@ bool Sessions::draft(const std::string& text) {
 	v->insert_mention(text);
 	app_.status("A request is in the session's composer: check it and press Enter.");
 	return true;
+}
+
+void Sessions::ask_code(CodeAsk what) {
+	Document* doc = app_.docs().current();
+	if (!doc) return;
+	const std::string chosen = doc->selected_text();
+	TextRange range;
+	const bool part = !chosen.empty() && doc->selection(range);
+	session::AgentView* v = draft_target();
+	if (!v) {
+		// none open: a new session where the file is
+		const int root = doc->untitled() ? -1 : app_.workspace().roots().root_of(doc->path());
+		const fs::path folder = root >= 0 ? app_.workspace().roots().list()[static_cast<size_t>(root)].path : app_.workspace().current_root();
+		if (folder.empty()) {
+			app_.status("AI: open a folder first.");
+			return;
+		}
+		new_session(folder);
+		if (views_.empty()) return;
+		v = views_.back().get();
+	}
+	std::string where;
+	if (!doc->untitled()) {
+		where = files::relative_to(doc->path(), v->session().cwd());
+		if (where.empty() || where.starts_with("..")) where = files::generic(doc->path());
+		if (part) {
+			const int from = range.from.line + 1;
+			// (a selection that ends at a line's start does not hold that line)
+			const int to = std::max(from, range.to.line + (range.to.column > 0 ? 1 : 0));
+			where += std::format("#L{}{}", from, to > from ? std::format("-{}", to) : std::string());
+		}
+		where = where.find(' ') == std::string::npos ? "@" + where : "@\"" + where + "\"";
+	}
+	// what the disk does not have (typed and not saved): the text itself goes too
+	std::string code;
+	if (doc->untitled() || doc->modified()) {
+		const std::string text = part ? chosen : std::string(doc->text());
+		std::string fence = "```";
+		while (text.find(fence) != std::string::npos) fence += '`';
+		code = fence + "\n" + text + (text.ends_with('\n') ? "" : "\n") + fence + "\n";
+		if (where.empty()) where = "this code";
+	}
+	v->show();
+	const std::string after = code.empty() ? " " : " (not saved yet):\n" + code;
+	switch (what) {
+	case CodeAsk::Explain:
+		if (v->say("Explain " + where + (code.empty() ? "" : after))) app_.status("Asked the agent to explain it");
+		return;
+	case CodeAsk::Refactor: v->insert_mention("Refactor " + where + (code.empty() ? ": " : after)); return;
+	case CodeAsk::Ask:
+	case CodeAsk::Context: v->insert_mention(where + after); return;
+	}
 }
 
 void Sessions::send_to(const std::string& key, const std::vector<fs::path>& paths) {
@@ -1994,6 +2094,8 @@ std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max, size_t
 		const fs::path where = r->cwd.empty() ? fs::path(r->repo) : fs::path(r->cwd);
 		row.folder = where.filename().string();
 		if (const std::optional<remote::Split> at = remote::split_path(where)) row.host = at->target.label(); // a remote session's host
+		if (const std::vector<session::LaneRecord> lanes = session::lanes_of(*r); lanes.size() > 1)
+			for (const session::LaneRecord& l : lanes) row.engines.push_back(engine::Registry::get().short_name(l.engine));
 		row.status = r->status;
 		row.open = open;
 		row.loose = loose(*r);
@@ -2001,7 +2103,7 @@ std::vector<Sessions::SessionRow> Sessions::explorer_sessions(size_t max, size_t
 			if (view->key() == r->key && view->valid()) {
 				row.activity = view->activity_summary();
 				row.busy = view->busy();
-				const auto st = view->session().state();
+				const auto st = view->state();
 				row.running = st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting ||
 					st == session::AgentSession::State::Starting;
 			}
@@ -2060,10 +2162,16 @@ void Sessions::ensure_picker() {
 
 // "New Workspace" and the start screen: one sheet, a new session on the default engine in a
 // folder above the past sessions of every engine
+void Sessions::test_new_workspace(const std::string& what) {
+	if (what == "open") return show_start_screen();
+	ensure_picker();
+	picker_->test(what);
+}
+
 void Sessions::show_start_screen() {
 	ensure_picker();
 	picker_->open(session::ResumePicker::Mode::Workspace);
-	if (app_.workspace().has_folder()) app_.status("New workspace: choose its folder; it opens in this window (WORKSPACES), or resume a past session");
+	if (app_.workspace().has_folder()) app_.status("New workspace: choose its engine and folder; it opens in this window (WORKSPACES), or resume a past session");
 	else app_.status("Start a session in a folder, or resume one \xC2\xB7 Esc: an empty editor (Mod+Shift+R sessions, Mod+Shift+K open folder)");
 }
 
@@ -2210,13 +2318,50 @@ void Sessions::close_sessions_of(const std::string& workspace) {
 	}
 	for (const std::string& key : keys) {
 		if (session::AgentView* v = view_of(key)) {
-			v->session().stop();
+			v->stop_lanes();
 			v->detach();
 		}
 		close_view(key);
 	}
 	refresh_list();
 	app_.explorer().refresh_session_rows();
+}
+
+size_t Sessions::stop_sessions_of(const std::string& workspace) {
+	const auto here = [&](const std::string& key) {
+		const SessionRecord* r = record(key);
+		return r && app_.workspaces().workspace_of(*r) == workspace;
+	};
+	flow::Orchestrator& orch = app_.flows().orchestrator();
+	// what would start or go on by itself first: flow runs, then the launches waiting for a place
+	for (const auto& run : orch.runs())
+		if (!flow::finished(run.state) && here(run.session)) orch.stop_run(run.id);
+	for (const auto& q : orch.queued())
+		if (!q.delegation.empty() && here(q.session)) orch.cancel_delegation(q.delegation);
+	std::vector<std::string> keys;
+	for (const auto& v : views_)
+		if (v && v->valid() && here(v->key()) && (v->any_running() || v->lanes_at_work() || v->resume_at() > 0)) keys.push_back(v->key());
+	// the callers before the bots they called: a caller still at work would take "stopped" as news and go on
+	std::stable_partition(keys.begin(), keys.end(), [&](const std::string& k) { return !orch.delegation_of_session(k); });
+	size_t n = 0;
+	for (const std::string& key : keys) {
+		if (session::AgentView* v = view_of(key); v && v->valid()) {
+			v->force_stop();
+			++n;
+		}
+		if (const flow::Delegation* d = orch.delegation_of_session(key); d && !d->done) orch.cancel_delegation(std::string(d->id));
+	}
+	// the sessions running in a terminal
+	for (Live& l : live_) {
+		if (l.exited || !here(l.key)) continue;
+		app_.terminal().close(l.terminal);
+		l.exited = true;
+		++n;
+	}
+	save();
+	refresh_list();
+	app_.explorer().refresh_session_rows();
+	return n;
 }
 
 size_t Sessions::archive_sessions_of(const std::string& workspace) {
@@ -2317,9 +2462,51 @@ void Sessions::keep_project(const WorkingProject& project) {
 
 void Sessions::remove_worktree(const WorkingProject& project) {
 	if (!project.worktree || project.root.empty()) return;
-	if (!confirm(app_.window(), "Remove Worktree", "Remove the worktree " + files::generic(project.root) +
-		" (git worktree remove)? Uncommitted changes there make git refuse.")) return;
 	const fs::path root = project.root;
+	std::weak_ptr<bool> alive = alive_;
+	// what the removal would lose, looked up first: the dialog says it
+	run_async([this, alive, root] {
+		const auto git = [&](std::vector<std::string> args) {
+			args.insert(args.begin(), "git");
+			return Process::run(args, root);
+		};
+		// (the user's status.showUntrackedFiles=no would hide new files from git's own check)
+		const ProcessResult status = git({ "status", "--porcelain", "--untracked-files=all" });
+		// the main checkout: the first one git lists
+		std::string checkout = git({ "worktree", "list", "--porcelain" }).out;
+		checkout = checkout.starts_with("worktree ") ? checkout.substr(9, checkout.find('\n') - 9) : std::string();
+		if (!checkout.empty() && checkout.back() == '\r') checkout.pop_back();
+		std::vector<std::string> risk;
+		const bool known = status.exit_code == 0 && flow::at_risk_files(root, checkout, risk);
+		post_ui([this, alive, root, known, dirty = !status.out.empty(), risk] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			if (!known) return app_.status("Worktree {}: git could not say what it holds. Nothing removed.", root.filename().string());
+			if (dirty) return app_.status("Worktree {} has uncommitted changes: commit or discard them first. Nothing removed.", root.filename().string());
+			std::string ask = "Remove the worktree " + files::generic(root) + "? Its branch stays.";
+			if (!risk.empty()) {
+				ask += "\n\nDeleted for good (ignored by git, only here):";
+				for (size_t i = 0; i < risk.size() && i < 8; ++i) ask += "\n  " + risk[i];
+				if (risk.size() > 8) ask += std::format("\n  and {} more", risk.size() - 8);
+			}
+			std::vector<std::string> running;
+			for (const auto& v : views_) {
+				if (!v || !v->valid() || !v->any_running()) continue;
+				const std::string cwd = files::generic(v->session().cwd()), top = files::generic(root);
+				if (!files::same_path(cwd, root) && !cwd.starts_with(top + "/")) continue;
+				if (running.empty()) ask += "\n\nStopped first (they work in it):";
+				ask += "\n  " + v->display_name();
+				running.push_back(v->key());
+			}
+			if (!confirm(app_.window(), "Remove Worktree", ask)) return;
+			for (const std::string& key : running)
+				if (session::AgentView* v = view_of(key); v && v->valid()) v->force_stop();
+			delete_worktree(root);
+		});
+	});
+}
+
+void Sessions::delete_worktree(const fs::path& root) {
 	std::weak_ptr<bool> alive = alive_;
 	app_.status("Removing worktree {}...", root.filename().string());
 	run_async([this, alive, root] {
@@ -2553,15 +2740,15 @@ void Sessions::session_menu(const std::string& key, float x, float y, std::funct
 	if (r && !r->custom_title.empty()) add("Use Automatic Title", 4);
 	// what can be done to THIS session (the same items as its header's state menu)
 	if (session::AgentView* v = view_of(key); v && v->valid()) {
-		const auto st = v->session().state();
+		const auto st = v->state();
 		const bool busy = st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting ||
 			st == session::AgentSession::State::Starting;
 		Rmenu_add_separator(session_menu_);
 		Rwidget_set_enabled(add("Stop", 10), busy ? R_TRUE : R_FALSE);
-		Rwidget_set_enabled(add("Force Stop (kill the process)", 11), busy || v->session().running() ? R_TRUE : R_FALSE);
+		Rwidget_set_enabled(add("Force Stop (kill the process)", 11), busy || v->any_running() ? R_TRUE : R_FALSE);
 		add("Restart (resume in a new process)", 12);
 		add("Open in Terminal", 13);
-		const size_t pending = v->session().pending_approvals();
+		const size_t pending = v->pending_approvals();
 		add(pending > 0 ? std::format("Show Pending ({})", pending).c_str() : "Show Pending", 14);
 		add("Diagnose\xE2\x80\xA6", 15);
 	} else if (r) {
@@ -2627,14 +2814,33 @@ void Sessions::titles_changed(const std::string& key) {
 	activity_changed(); // the inbox, the board
 }
 
-std::string Sessions::session_title(const std::string& key) const {
+std::string Sessions::session_title(const std::string& writer) const {
+	const std::string key = session::session_of(writer);
 	for (const auto& r : records_) {
 		if (r.key == key) return session::shown_title(r);
 	}
 	return {};
 }
 
-fs::path Sessions::session_folder(const std::string& key) const {
+std::string Sessions::writer_engine(const std::string& writer) {
+	std::string engine;
+	size_t lanes = 0;
+	if (const session::AgentView* v = view_of(writer)) {
+		lanes = v->all_sessions().size();
+		if (const session::AgentSession* s = engine_session(writer, true)) engine = s->engine_id();
+	} else if (const SessionRecord* r = find_record(writer)) {
+		const std::vector<session::LaneRecord> all = session::lanes_of(*r);
+		lanes = all.size();
+		for (const session::LaneRecord& l : all)
+			if (l.primary) engine = l.engine;
+	}
+	if (const std::string named = session::split_lane_key(writer).second; !named.empty()) engine = named; // (it may have left the session)
+	else if (lanes < 2) return {};
+	return engine.empty() ? std::string() : " on " + engine::Registry::get().short_name(engine);
+}
+
+fs::path Sessions::session_folder(const std::string& writer) const {
+	const std::string key = session::session_of(writer);
 	for (const auto& r : records_) {
 		if (r.key == key) return fs::path(r.cwd.empty() ? r.repo : r.cwd);
 	}
@@ -2678,6 +2884,21 @@ void Sessions::set_session_status(const std::string& key, AgentStatus status) {
 	if (waiting) attention(key);
 	else activity_changed();
 	app_.explorer().refresh_claude();
+}
+
+void Sessions::clear_waiting(const std::string& key) {
+	const auto it = statuses_.find(key);
+	if (it == statuses_.end() || it->second.state != "waiting") return;
+	statuses_.erase(it);
+	if (session::AgentView* v = view_of(key)) v->set_agent_status({}, {});
+	app_.activity().touch(key);
+	activity_changed();
+	app_.explorer().refresh_claude();
+}
+
+bool Sessions::answer_dialog(const std::string& key) {
+	session::AgentView* v = view_of(key);
+	return v && v->ask_waiting();
 }
 
 const Sessions::AgentStatus* Sessions::session_status(const std::string& key) const {
@@ -2970,7 +3191,7 @@ void Sessions::answer_prompt(const std::string& key, size_t block, bool allow) {
 	const auto& blocks = v->session().conversation().blocks();
 	if (block >= blocks.size() || blocks[block].kind != session::Block::Kind::Approval) return;
 	if (blocks[block].tool_name == session::kAskTool && allow) {
-		open_session(key); // a question: answered in its chat
+		v->ask(block); // a question: its dialog
 		return;
 	}
 	v->session().answer(block, allow ? session::Block::Answer::Allowed : session::Block::Answer::Denied);
@@ -3007,7 +3228,7 @@ void Sessions::notify_resumed(const std::string& key) {
 bool Sessions::session_busy(const std::string& key) {
 	session::AgentView* v = view_of(key);
 	if (!v) return false;
-	const auto st = v->session().state();
+	const auto st = v->state();
 	return st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting || st == session::AgentSession::State::Starting;
 }
 
@@ -3027,9 +3248,15 @@ std::string Sessions::start_background(const fs::path& cwd, const std::string& p
 	// a workspace left meanwhile), never the one shown now
 	if (!how.workspace.empty() && app_.workspaces().ready() && app_.workspaces().list().find(how.workspace)) fresh.workspace = how.workspace;
 	session::refresh_title(fresh);
-	fresh.mode = how.mode.empty() || how.mode == "bypassPermissions" ? std::string("default") : how.mode;
-	if (const std::string& id = engine::Registry::get().engine(engine_for(how.agent, how.engine)).id(); id != "claude") fresh.engine = id;
-	if (!how.model.empty()) fresh.model = how.model;
+	// a run started from a session in bypass mode is in bypass too (AgentView applies the global switch itself)
+	fresh.mode = how.mode.empty() || (how.draft && how.mode == "bypassPermissions") ? std::string("default") : how.mode;
+	const team::RunPlan run = engine_for(how.agent, how.engine, how.model);
+	const std::string engine_id = engine::Registry::get().engine(run.engine).id();
+	if (engine_id != "claude") fresh.engine = engine_id;
+	if (!run.note.empty()) app_.status("{}", run.note);
+	// its skills there before its first turn (a flow's launch did it already)
+	if (const team::Teammate* t = how.agent.empty() || how.origin == "flow" ? nullptr : app_.team().find(how.agent)) app_.team().publish_bot_skills(*t, engine_id);
+	if (!run.model.empty()) fresh.model = run.model;
 	else if (const engine::EngineProfile* p = engine::Registry::get().engine(fresh.engine.empty() ? std::string("claude") : fresh.engine).profile_of(); p && !p->model.empty())
 		fresh.model = p->model;
 	records_.insert(records_.begin(), std::move(fresh));
@@ -3101,6 +3328,7 @@ std::vector<session::AgentView*> Sessions::open_views() {
 const SessionRecord* Sessions::find_record(const std::string& id) const {
 	if (id.empty()) return nullptr;
 	if (const SessionRecord* r = lookup(id)) return r;
+	if (id.find('#') != std::string::npos) return lookup(session::session_of(id)); // one engine of it (session/lanes)
 	return session::record_of_engine_id(const_cast<std::vector<SessionRecord>&>(records_), id);
 }
 

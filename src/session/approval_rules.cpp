@@ -281,13 +281,22 @@ bool rule_matches(const ApprovalRule& rule, const ApprovalAsk& ask) {
 	return spec_matches(ask.tool, rule.spec, ask.input, root);
 }
 
-bool bypass_allows(const ApprovalAsk& ask) {
-	if (ask.tool == "AskUserQuestion" || ask.tool == "ExitPlanMode") return false;
-	if (ask.tool == "Bash" && dangerous_command(ask.input["command"].as_string())) return false;
-	return true;
+bool catastrophic_command(std::string_view command) {
+	static const std::regex wipe(R"(\brm\b(\s+-\S+)*\s+(-\w*r\w*|--recursive)(\s+-\S+)*\s+["']?(/|~|\$HOME|\$\{HOME\})/?\*?["']?(\s|;|&|\||$)|\bmkfs\b|\bdd\b.*\bof=/dev/(sd|hd|vd|nvme|disk|rdisk|mmcblk))",
+		std::regex::icase);
+	return std::regex_search(std::string(command), wipe);
 }
 
-std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask, bool bypass) {
+std::optional<ApprovalRule::Decision> bypass_decision(const ApprovalAsk& ask, bool read_only) {
+	if (ask.tool == "AskUserQuestion" || ask.tool == "ExitPlanMode") return std::nullopt;
+	const std::string command = ask.tool == "Bash" ? ask.input["command"].as_string() : std::string();
+	if (catastrophic_command(command)) return ApprovalRule::Decision::Deny;
+	const bool edits = ask.tool == "Edit" || ask.tool == "Write" || ask.tool == "MultiEdit" || ask.tool == "NotebookEdit";
+	if (read_only && (edits || dangerous_command(command))) return ApprovalRule::Decision::Deny;
+	return ApprovalRule::Decision::Allow;
+}
+
+std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask, bool bypass, bool read_only) {
 	if (ask.tool == "AskUserQuestion" || ask.tool == "ExitPlanMode") return std::nullopt; // the user's own answer
 	std::optional<ApprovalRule::Decision> out;
 	for (const ApprovalRule& r : rules) {
@@ -295,7 +304,7 @@ std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& ru
 		if (r.decision == ApprovalRule::Decision::Deny) return r.decision;
 		out = r.decision;
 	}
-	if (!out && bypass && bypass_allows(ask)) return ApprovalRule::Decision::Allow;
+	if (!out && bypass) return bypass_decision(ask, read_only);
 	return out;
 }
 

@@ -61,10 +61,13 @@ std::vector<std::string> command_parts(std::string_view command);
 bool spec_matches(const std::string& tool, const std::string& spec, const Json& input, const fs::path& project_root);
 // the rule applies to this prompt (tool, spec, project, teammate); an Allow never applies to a dangerous command
 bool rule_matches(const ApprovalRule& rule, const ApprovalAsk& ask);
-// a prompt that bypass permissions may allow on its own (never questions, never dangerous commands)
-bool bypass_allows(const ApprovalAsk& ask);
-// the first matching rule's decision (a Deny wins over an Allow); none: allow when `bypass` permits, else ask
-std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask, bool bypass = false);
+// a command that wipes the machine or the home folder (rm -rf / or ~, mkfs, dd onto a device)
+bool catastrophic_command(std::string_view command);
+// Bypass permissions never asks: it allows, or denies a command that wipes the machine. `read_only` (a
+// routine's draft, plan mode) also denies edits and dangerous commands. nullopt: a question, the user's own
+std::optional<ApprovalRule::Decision> bypass_decision(const ApprovalAsk& ask, bool read_only = false);
+// the first matching rule's decision (a Deny wins over an Allow); none: bypass_decision with `bypass`, else ask
+std::optional<ApprovalRule::Decision> decide(const std::vector<ApprovalRule>& rules, const ApprovalAsk& ask, bool bypass = false, bool read_only = false);
 // a rule suggested for a prompt: "Bash(go test:*)" for "go test ./... -run X", "Edit(src/app/**)" for a file
 std::string suggest_rule(const std::string& tool, const Json& input, const fs::path& project_root);
 

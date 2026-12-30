@@ -1,7 +1,8 @@
 #pragma once
-// Claude's AskUserQuestion, answered in the editor: a dialog in front of the session with each
-// question, its options (one or several picked), an "Other…" field, Answer / Skip.
-// Keys: 1–9 pick an option of the question being answered, Enter answers, Esc skips.
+// What a bot asks, answered in the editor: a dialog with each question (AskUserQuestion, any engine),
+// its options (one or several picked), an "Other…" field, Answer / Skip. A question without options
+// is a free answer. Keys: 1–9 pick an option of the question being answered, Enter answers, Esc
+// closes it for later: the question goes on waiting.
 
 #include "session/agent_protocol.hpp"
 
@@ -20,7 +21,7 @@ namespace ed::session {
 
 class QuestionDialog {
 public:
-	// answered: false when skipped (Esc, Skip, the session went away)
+	// answered: false when skipped (Skip). Closed for later (Esc): not called
 	using Done = std::function<void(bool answered, std::vector<std::pair<std::string, std::string>> answers)>;
 
 	explicit QuestionDialog(EditorApp& app);
@@ -29,7 +30,8 @@ public:
 	QuestionDialog& operator=(const QuestionDialog&) = delete;
 
 	// false when it could not be shown (one is open already: that one is answered first)
-	bool open(std::vector<AskQuestion> questions, const std::string& who, Done done);
+	// asker: the bot ("Maestro"); who: its session's title; can_skip: false hides Skip (nothing waits on an answer)
+	bool open(std::vector<AskQuestion> questions, const std::string& asker, const std::string& who, bool can_skip, Done done);
 	bool is_open() const { return dialog_ != R_INVALID_ID; }
 	// closes it as skipped, without calling back (the session that asked is gone)
 	void cancel();
@@ -50,6 +52,7 @@ private:
 	void pick(size_t question, size_t option);
 	std::vector<std::pair<std::string, std::string>> collect() const;
 	size_t current_question() const;
+	void send(); // Answer: with nothing picked nor typed it stays open, on the question to answer
 
 	EditorApp& app_;
 	Rid dialog_ = R_INVALID_ID;

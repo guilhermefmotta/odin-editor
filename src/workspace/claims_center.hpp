@@ -83,6 +83,7 @@ private:
 	struct Hold {
 		std::string session, path, anchor, tool, holder, holder_session, holder_name;
 		int64_t since = 0;
+		bool landing = false; // only until the other's write is on disk (then both are merged), a few seconds
 		std::function<void(bool timed_out)> go; // claims the file and lets the edit go
 		std::shared_ptr<bool> alive;            // the session's (it went: nothing to answer)
 	};

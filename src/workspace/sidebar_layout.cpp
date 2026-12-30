@@ -22,9 +22,9 @@ std::vector<std::string> clean(std::vector<std::string> ids) {
 	std::vector<std::string> out;
 	for (std::string& raw : ids) {
 		std::string id = renamed(trimmed(raw));
-		// PLACES is a group of the FILE EXPLORER now ("Session places"), TEAM & BOTS' bots show under
-		// each WORKSPACES row: an older order / hidden / shown list naming them is read without them
-		if (id == kPlaces || id == kTeam) continue;
+		// PLACES is a group of the FILE EXPLORER now ("Session places"): an older order / hidden / shown
+		// list naming it is read without it
+		if (id == kPlaces) continue;
 		if (id.empty() || std::find(out.begin(), out.end(), id) != out.end()) continue;
 		out.push_back(std::move(id));
 	}
@@ -37,11 +37,12 @@ bool contains(const std::vector<std::string>& list, std::string_view id) { retur
 
 const std::vector<PanelInfo>& builtin_panels() {
 	static const std::vector<PanelInfo> panels = {
+		{ kTeam, "Team & Bots", "Maestro and your bots, drawn: who is at work, who called whom; a click opens a bot's specification" },
 		{ kFiles, "File Explorer", "Off by default (View: Files\xE2\x80\xA6 shows the tree in a modal): the project's folders, its filter, new file / folder" },
 		{ kWorkspaces, "Workspaces", "This window's workspaces (folders, tabs, AI sessions) and the bots working in each: a click switches to one" },
-		{ kAi, "AI Sessions", "The sessions of this workspace, on every engine" },
+		{ kAi, "AI Sessions", "Off by default (AI: Sessions of This Workspace\xE2\x80\xA6 shows them in a modal): the sessions of this workspace, on every engine" },
 		{ kLive, "Live Bots", "Off by default: bots running outside this window (a terminal, another window), on every engine" },
-		{ kOutline, "Outline / Symbols", "The symbols of the current file" },
+		{ kOutline, "Outline / Symbols", "Off by default (View: Outline / Symbols\xE2\x80\xA6 shows them in a modal): the symbols of the current file" },
 	};
 	return panels;
 }
@@ -68,7 +69,7 @@ std::vector<std::string> default_order(const std::vector<std::string>& externals
 	return out;
 }
 
-bool off_by_default(std::string_view id) { return id == kFiles || id == kLive; }
+bool off_by_default(std::string_view id) { return id == kFiles || id == kLive || id == kAi || id == kOutline; }
 
 bool Layout::is_hidden(std::string_view id) const {
 	if (off_by_default(id)) return !contains(shown, id) || contains(hidden, id);

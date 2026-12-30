@@ -7,6 +7,9 @@
 //   {"k":"tool","n":"Edit","a":"src/parse.cpp","l":"Edit parse.cpp","r":"(head of the result)","s":"done"}
 //   {"k":"text","t":"Done: the parser ..."}
 //
+// A session on several engines (session/lanes) adds, only when known: "o" who said it ("user", "editor", an
+// engine's id), "om" its model, "to" the engines a message went to, "fo" the fan-out it belongs to.
+//
 // Written as the conversation settles (a turn's end, a stop), read when the session opens (never at
 // startup): what its chat shows. An engine's transcript is read only for a session that has no such
 // file yet (one from before, one of an engine's history), and then copied here.
@@ -22,6 +25,7 @@
 #include "session/handoff.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -98,6 +102,7 @@ struct EngineSource {
 	std::string session_id, cwd;
 	fs::path search_root; // `file` not known: found by the session's id under it (Codex's ~/.codex/sessions)
 	bool live = false;    // `file` is the editor's live ACP transcript (unsaved_tail, not outside_turns)
+	std::string engine;   // whose it is: the origin of what is taken from it ("" left unknown)
 };
 std::vector<Block> sync_history(const fs::path& history, const std::vector<Block>& kept, const EngineSource& source, size_t& imported);
 
@@ -108,6 +113,29 @@ std::vector<Block> sync_history(const fs::path& history, const std::vector<Block
 // there by the caller (referenced when it is too long to go inline in `inline_max`).
 std::string seed_handoff(const std::vector<Block>& blocks, const HandoffInfo& info, const std::string& transcript_file,
 	size_t inline_max = 60000);
+// ---- a session on several engines (session/lanes) ----
+// What a lane has not seen since its last turn: `blocks` from `from` on, without what `lane` said itself and
+// the messages it got. The user's other messages, the other engines' answers labelled with their engine and
+// model, the files they changed (path, short stat), the pinned notes when they changed. An answer still being
+// written is left for the next time (`next` stops there). It comes from the editor, in its own tag, never in
+// the user's name. "" when there is nothing new.
+struct DeltaOptions {
+	std::function<std::string(const std::string& engine)> name; // "codex" -> "Codex" (none: the id)
+	std::vector<std::string> working;                           // the engines in a turn now
+	std::vector<uint64_t> later;                                // messages of its own that wait their turn: it hears up to the first
+	std::optional<std::string> notes;                           // the pinned notes, when changed since ("" removed)
+	std::string history_file;                                   // where the whole conversation is ("" not said)
+	size_t reply_max = 20000;                                   // one answer's share, bytes
+	size_t total_max = 120000;                                  // past it only the latest part goes (the file has the rest)
+};
+struct Delta {
+	std::string text; // to put before the lane's next message ("" nothing)
+	size_t next = 0;  // the block the next delta starts at
+};
+Delta delta_handoff(const std::vector<Block>& blocks, size_t from, const std::string& lane, const DeltaOptions& options = {});
+// where in `blocks` the copy's `kept` first blocks end (history_kept ones counted; negative: the end), and back
+size_t kept_position(const std::vector<Block>& blocks, int64_t kept);
+int64_t kept_count(const std::vector<Block>& blocks, size_t position);
 // the blocks seed_handoff hands over (the trailing user message out; none: empty)
 std::vector<Block> seed_blocks(const std::vector<Block>& blocks);
 

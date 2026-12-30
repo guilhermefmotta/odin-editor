@@ -27,12 +27,11 @@ Stuck detect_stuck(const StuckFacts& f) {
 		return out;
 	}
 	if (f.last_event <= 0.0) return out;
-	const double limit = f.tool_running || f.agent_running ? f.busy_seconds : f.silent_seconds;
-	if (limit <= 0.0 || out.silent < limit) return out;
+	// a build, a test run, a background bot says nothing for as long as it takes: at work, not stuck
+	if (f.tool_running || f.agent_running) return out;
+	if (f.silent_seconds <= 0.0 || out.silent < f.silent_seconds) return out;
 	out.kind = StuckKind::Silent;
-	out.text = f.tool_running || f.agent_running
-		? std::format("No activity for {} while a tool runs \xE2\x80\x94 it may be stuck.", stuck_duration(out.silent))
-		: std::format("No activity for {} \xE2\x80\x94 the engine may be waiting.", stuck_duration(out.silent));
+	out.text = std::format("No activity for {} \xE2\x80\x94 the engine may be waiting.", stuck_duration(out.silent));
 	return out;
 }
 

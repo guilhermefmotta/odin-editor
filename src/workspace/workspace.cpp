@@ -737,7 +737,7 @@ void Workspace::set_roots(WorkspaceRoots roots, fs::path file, bool switching) {
 	// the workspace's own editor.toml (of its first folder) goes over the user's
 	std::error_code error;
 	if (!remote() && !roots_.empty() && fs::exists(folder() / "editor.toml", error)) {
-		app_.config().load_file(folder() / "editor.toml");
+		app_.config().load_workspace_file(folder() / "editor.toml");
 		app_.docs().apply_options();
 		app_.keymap().set_mode(app_.config().keymap);
 	}

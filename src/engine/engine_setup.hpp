@@ -171,8 +171,8 @@ public:
 	OpResult remove_mcp(const SetupContext& ctx, const std::string& name, const std::string& scope, const fs::path& project = {}) const;
 	virtual std::vector<SetupItem> agents(const SetupContext& ctx) const;
 	virtual std::vector<SetupItem> skills(const SetupContext& ctx) const;
-	// where the skills a bot uses are published when it runs on this engine (engine/bot_skills): Claude Code
-	// ~/.claude/skills, Codex $CODEX_HOME/skills, Antigravity ~/.gemini/config/skills; "" it keeps none
+	// where Odin copies the user's skills for this engine (engine/bot_skills): Codex $CODEX_HOME/skills, Antigravity
+	// ~/.gemini/config/skills; "" none (Claude Code: its sessions are given a folder of Odin's, team/session_skills)
 	virtual fs::path skills_folder(const SetupContext& ctx) const;
 	// `servers`: mcp_servers' answer (Odin's MCP server among them, or not)
 	virtual SetupIntegration integration(const SetupContext& ctx, const std::vector<McpEntry>& servers) const;
@@ -228,6 +228,10 @@ protected:
 	std::string cli() const;
 	EngineProfile profile_;
 };
+
+// the bots of the other engines added to `setup` (the ones of the engine in use): every bot works on every
+// engine, so they stay on the team whichever engine is the default. A name already there wins
+void add_other_agents(team::EngineSetup& setup, const std::vector<std::shared_ptr<const Setup>>& others, const SetupContext& ctx);
 
 // the setup of an engine (the registry's profile when there is one, else the built-in one);
 // never null: an unknown id gets the generic setup

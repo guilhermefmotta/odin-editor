@@ -16,6 +16,7 @@
 #include "core/avatar.hpp"
 #include "core/config.hpp"
 #include "core/files.hpp"
+#include "core/untrusted.hpp"
 #include "core/modal_panel.hpp"
 #include "git/diff_preview.hpp"
 #include "git/diff_view.hpp"
@@ -328,7 +329,7 @@ std::string url_param(std::string_view s) {
 
 constexpr const char* kGhRunFields = "databaseId,status,conclusion,workflowName,displayTitle,headBranch,headSha,event,createdAt,updatedAt,url";
 constexpr const char* kGhPrFields =
-	"number,title,url,author,headRefName,baseRefName,isDraft,mergeable,reviewDecision,latestReviews,statusCheckRollup,updatedAt,state";
+	"number,title,url,author,headRefName,headRefOid,baseRefName,isDraft,mergeable,reviewDecision,latestReviews,statusCheckRollup,updatedAt,state";
 
 std::vector<Node> fetch_pipelines(const CiCenter::Repo& repo, const std::string& ref, const std::string& workflow, std::string& error) {
 	if (repo.remote.forge == Forge::GitLab) {
@@ -606,7 +607,7 @@ CiCenter::~CiCenter() {
 
 void CiCenter::init() {
 	auto& c = app_.commands();
-	c.add("ci.show", "Pipelines & MRs... (GitLab / GitHub: pipelines, jobs, merge requests)", "Mod+Alt+I", [this] { open("pipelines"); });
+	c.add("ci.show", "Pipelines & MRs... (GitLab / GitHub: pipelines, jobs, merge requests)", "Mod+Alt+K", [this] { open("pipelines"); });
 	c.add("ci.unmute_all", "Pipelines & MRs: Unmute Every Repository", "", [this] {
 		const size_t n = muted_.size();
 		muted_.clear();
@@ -2128,14 +2129,14 @@ void CiCenter::open_shown(const std::string& where, int line, int column) {
 //  Watching
 // ---------------------------------------------------------------------------
 
-void CiCenter::watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png) {
+void CiCenter::watch_command(const std::string& command, const std::string& cwd, const std::string& who, const std::string& emoji, Rid avatar, const fs::path& png, const std::string& session) {
 	const ci::Trigger t = ci::trigger_of(command, cwd);
 	if (t.kind == ci::Trigger::Kind::None) return;
 	const double since = epoch();
 	std::weak_ptr<bool> alive = alive_;
-	run_async([this, alive, t, who, emoji, avatar, png, since] {
+	run_async([this, alive, t, who, emoji, avatar, png, session, since] {
 		auto r = std::make_shared<std::optional<Repo>>(read_repo(t.cwd));
-		post_ui([this, alive, r, t, who, emoji, avatar, png, since] {
+		post_ui([this, alive, r, t, who, emoji, avatar, png, session, since] {
 			const auto a = alive.lock();
 			if (!a || !*a || !*r || (*r)->remote.forge == Forge::None) return;
 			if (t.forge != Forge::None && t.forge != (*r)->remote.forge) return;
@@ -2152,6 +2153,7 @@ void CiCenter::watch_command(const std::string& command, const std::string& cwd,
 			w.emoji = emoji;
 			w.avatar = avatar;
 			w.png = png;
+			w.session = session;
 			w.next = epoch() + (t.kind == ci::Trigger::Kind::Push ? 8.0 : 4.0);
 			add_watch(std::move(w));
 		});
@@ -2169,6 +2171,7 @@ void CiCenter::add_watch(Watch w) {
 		x.emoji = w.emoji;
 		x.avatar = w.avatar;
 		x.png = w.png;
+		if (!w.session.empty()) x.session = w.session;
 		x.since = std::min(x.since, w.since);
 		x.found_by = std::max(x.found_by, w.found_by);
 		x.next = std::min(x.next, w.next);
@@ -2280,6 +2283,62 @@ void CiCenter::poll() {
 	schedule_poll();
 }
 
+namespace {
+
+constexpr int kFixRounds = 3;     // a branch that keeps failing goes to the user
+constexpr size_t kFixJobs = 5;    // the logs read
+
+// the failed jobs with the end of their logs (off the UI thread)
+std::string read_failures(const CiCenter::Repo& repo, const Node& tree) {
+	const auto jobs = ci::failed_jobs(tree);
+	std::string out;
+	for (size_t i = 0; i < jobs.size() && i < kFixJobs; ++i) {
+		bool ok = false;
+		const std::string log = fetch_log(repo, jobs[i]->id, jobs[i]->project, ok);
+		std::vector<std::string> errors;
+		if (ok)
+			for (const session::BuildError& e : session::parse_build_errors(log, 20))
+				if (!e.path.empty() && e.line > 0) errors.push_back(std::format("{}:{}: {}", e.path, e.line, first_line(e.message, 200)));
+		out += (out.empty() ? "" : "\n") + ci::context_job(*jobs[i], tree, generic(repo.dir), ok ? ci::tail_lines(log, 80, 6000) : std::string(), errors);
+	}
+	if (jobs.size() > kFixJobs) {
+		out += "\nFailed too (the editor's job_log tool gives their logs):";
+		for (size_t i = kFixJobs; i < jobs.size() && i < 30; ++i) out += std::format("{} {} (job {})", i == kFixJobs ? "" : ",", untrusted::line(jobs[i]->name), jobs[i]->id);
+		out += "\n";
+	}
+	return out;
+}
+
+} // namespace
+
+void CiCenter::fix_in_session(const Watch& w) {
+	if (w.session.empty() || !w.tree || !app_.config().agents_fix_ci || ci::failed_jobs(*w.tree).empty()) return;
+	const std::string dir = generic(w.repo.dir);
+	// pushed again since: that pipeline is the one that counts
+	for (const Watch& x : watches_)
+		if (&x != &w && !x.done && x.ref == w.ref && generic(x.repo.dir) == dir) return;
+	int& rounds = fix_rounds_[w.session + "\x1f" + dir + "\x1f" + w.ref];
+	if (rounds >= kFixRounds) {
+		app_.status("The pipeline of {} failed again after {} rounds of fixes: it is yours now.", w.ref, kFixRounds);
+		return;
+	}
+	const int round = ++rounds;
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), repo = w.repo, tree = w.tree, ref = w.ref, session = w.session, round] {
+		const auto now = read_repo(repo.dir);
+		const bool same_branch = now && now->branch == ref;
+		std::string text = same_branch ? ci::fix_request(read_failures(repo, *tree), ref, generic(repo.dir), round, kFixRounds) : std::string();
+		post_ui([this, alive, text = std::move(text), ref, session, round] {
+			const auto a = alive.lock();
+			if (!a || !*a) return;
+			session::AgentView* v = app_.sessions().session_view(session); // (a session closed since: the toast said it)
+			if (text.empty()) return app_.status("The pipeline of {} failed, but its folder is on another branch now: not sent to the session.", ref);
+			if (!v || !v->deliver(text, false)) return;
+			std::fprintf(stderr, "[ci] failure of %s sent to %s (round %d)\n", ref.c_str(), session.c_str(), round);
+			app_.status("The failed jobs of {} went back to the session that pushed it (round {} of {}).", ref, round, kFixRounds);
+		});
+	});
+}
+
 void CiCenter::finished(Watch& w) {
 	if (w.done) return;
 	w.done = true;
@@ -2306,6 +2365,8 @@ void CiCenter::finished(Watch& w) {
 		run_async_slow([argv] { Process::run(argv, {}); });
 	}
 	update_status();
+	if (failed) fix_in_session(w);
+	else if (p.status == Status::Success) fix_rounds_.erase(w.session + "\x1f" + dir + "\x1f" + w.ref);
 	// the inbox and routines (pipeline_failed / pipeline_passed)
 	if (signals::wanted() && (failed || p.status == Status::Success)) {
 		signals::Signal sig;
@@ -2581,20 +2642,12 @@ void CiCenter::card_action(const std::string& key, const std::string& what) {
 	if (what == "send" && rec->has_tree) {
 		const auto failed = ci::failed_jobs(*rec->tree);
 		if (failed.empty()) return;
-		const Node job = *failed.front();
-		const Node head = *rec->tree;
-		const Repo repo = rec->repo;
-		const std::vector<std::string> errors = c->errors;
-		std::weak_ptr<bool> alive = alive_;
-		app_.status("Reading the log of {}\xE2\x80\xA6", job.name);
-		run_async_slow([this, alive, job, head, repo, errors] {
-			bool ok = false;
-			auto log = std::make_shared<std::string>(fetch_log(repo, job.id, job.project, ok));
-			post_ui([this, alive, job, head, repo, errors, log, ok] {
+		app_.status("Reading the log of {}\xE2\x80\xA6", failed.size() == 1 ? failed.front()->name : std::format("{} failed jobs", failed.size()));
+		run_async_slow([this, alive = std::weak_ptr<bool>(alive_), repo = rec->repo, tree = rec->tree] {
+			const std::string text = ci::fix_request(read_failures(repo, *tree), tree->ref, generic(repo.dir));
+			post_ui([this, alive, text, dir = repo.dir] {
 				const auto a = alive.lock();
-				if (!a || !*a) return;
-				const std::string tail = ok ? ci::tail_lines(*log, 80, 8000) : std::string();
-				send_to_agent(ci::context_job(job, head, generic(repo.dir), tail, errors), repo.dir);
+				if (a && *a) send_to_agent(text, dir);
 			});
 		});
 	}
@@ -3121,7 +3174,7 @@ void CiCenter::show_mr(bool force) {
 		if (changed || force) show_mr_overview(*mr);
 		break;
 	case MrTab::Threads:
-		if (changed || force || mr->threads.size() != shown_threads_) fill_threads(*mr);
+		if (changed || force || mr->threads.size() != shown_threads_ || mr->unresolved != shown_unresolved_) fill_threads(*mr);
 		show_thread();
 		break;
 	case MrTab::Pipelines:
@@ -3446,6 +3499,7 @@ bool thread_by_bot(const ci::Thread& t) { return !t.notes.empty() && is_bot(t.no
 
 void CiCenter::fill_threads(const ci::MergeRequest& mr) {
 	shown_threads_ = mr.threads.size();
+	shown_unresolved_ = mr.unresolved;
 	const int keep = Rlist_view_get_selected(mr_threads_);
 	const size_t kept = keep >= 0 && static_cast<size_t>(keep) < thread_rows_.size() ? thread_rows_[static_cast<size_t>(keep)] : kBots - 1;
 	thread_rows_.clear();
@@ -3514,8 +3568,9 @@ void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<s
 	}
 	if (sig == cards_for_) return;
 	cards_for_ = sig;
-	Rwidget_clear_children(thread_cards_);
+	// the views before their widgets: a widget says it is gone later, to a view that must have let go of it
 	note_views_.clear();
+	Rwidget_clear_children(thread_cards_);
 	note_convs_.clear();
 	card_ctx_.clear();
 	const double now = epoch();
@@ -3548,6 +3603,11 @@ void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<s
 			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
 				auto* c = static_cast<CardCtx*>(u);
 				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "send"); });
+			}, raw);
+		} else if (action == "resolve") {
+			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
+				auto* c = static_cast<CardCtx*>(u);
+				post_ui([self = c->self, row = c->row] { self->thread_card_action(row, "resolve"); });
 			}, raw);
 		} else if (action == "bots") {
 			Rbutton_set_clicked_callback(b, [](Rid, void* u) {
@@ -3592,11 +3652,13 @@ void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<s
 		}
 		std::string xml = std::format(R"X(<Border Class="{}" Padding="14,10,14,10"><VBox Spacing="10">
 			<HBox Spacing="8">{}{}<Spacer Slot.Fill="1"/><Label Class="dim" Slot.VAlign="Center">{}</Label>
-			<Button Name="send" Style="Flat" Class="ai" Tooltip="Draft this thread to the bot below (not sent)">To Agent</Button></HBox>
+			<Button Name="send" Style="Flat" Class="ai" Tooltip="Draft this thread to the bot below (not sent)">To Bot</Button></HBox>
 			<VBox Name="notes" Spacing="12"/>)X",
 			card_class, state, where, t.notes.size() > 1 ? std::format("{} repl{}", t.notes.size() - 1, t.notes.size() == 2 ? "y" : "ies") : std::string());
 		if (!t.id.empty())
-			xml += R"X(<HBox Spacing="8"><TextInput Name="reply.input" Placeholder="Reply…" Slot.Fill="1"/><Button Name="reply" Class="pill" Tooltip="Post the reply in this thread">Reply</Button></HBox>)X";
+			xml += std::string() + R"X(<HBox Spacing="8"><TextInput Name="reply.input" Placeholder="Reply…" Slot.Fill="1"/><Button Name="reply" Class="pill" Tooltip="Post the reply in this thread">Reply</Button>)X" +
+				(t.resolvable ? std::format(R"X(<Button Name="resolve" Class="pill" Tooltip="{}">{}</Button>)X", t.resolved ? "Open the thread again" : "Mark the thread as resolved",
+									t.resolved ? "Unresolve" : "Resolve") : std::string()) + "</HBox>";
 		xml += "</VBox></Border>";
 		const Rid card = make_xml(xml);
 		if (card == R_INVALID_ID) continue;
@@ -3638,6 +3700,7 @@ void CiCenter::fill_thread_cards(const ci::MergeRequest& mr, const std::vector<s
 		const Rid input = find_widget(card, "reply.input");
 		hook(card, "open", static_cast<int>(row), "open");
 		hook(card, "send", static_cast<int>(row), "send");
+		hook(card, "resolve", static_cast<int>(row), "resolve");
 		hook(card, "reply", static_cast<int>(row), "reply", input);
 		if (input != R_INVALID_ID) {
 			auto ctx = std::make_unique<CardCtx>();
@@ -3665,6 +3728,7 @@ void CiCenter::thread_card_action(int row, const std::string& what) {
 	Rlist_view_set_selected(mr_threads_, row);
 	if (what == "open") open_thread_file();
 	else if (what == "send") test_action("thread.send");
+	else if (what == "resolve") test_action("thread.resolve");
 	else if (what == "reply") {
 		for (const auto& c : card_ctx_) {
 			if (c->row != row || c->input == R_INVALID_ID) continue;
@@ -4009,6 +4073,8 @@ bool CiCenter::build_modal() {
 	mr_open_ = w("ci.mr.open");
 	mr_copy_ = w("ci.mr.copy");
 	mr_ready_ = w("ci.mr.ready");
+	mr_review_ = w("ci.mr.review");
+	mr_merge_ = w("ci.mr.merge");
 	mr_create_ = w("ci.mr.create");
 	mr_new_ = w("ci.mr.new");
 	mr_resolve_ = w("ci.mr.resolve");
@@ -4061,7 +4127,7 @@ bool CiCenter::build_modal() {
 	Rbutton_set_clicked_callback(w("ci.muted"), &CiCenter::on_button, this);
 	update_muted_pill();
 	for (const Rid b : { scope_all_, scope_finished_, scope_branches_, mine_toggle_, tab_pipes_, tab_mrs_, tab_mine_, tab_review_, refresh_, run_, again_, retry_failed_, cancel_, open_, copy_, job_retry_, job_play_, job_send_,
-			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_create_, mr_new_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_, mr_tab_overview_, mr_tab_threads_, mr_tab_pipes_, mr_tab_changes_ }) {
+			 job_open_, form_go_, form_cancel_, mr_open_, mr_copy_, mr_ready_, mr_review_, mr_merge_, mr_create_, mr_new_, mr_resolve_, mr_send_, mr_pipeline_, thread_open_, thread_reply_, thread_send_, mr_tab_overview_, mr_tab_threads_, mr_tab_pipes_, mr_tab_changes_ }) {
 		Rbutton_set_clicked_callback(b, &CiCenter::on_button, this);
 	}
 	modal_->on_open = [this] {
@@ -4077,7 +4143,7 @@ bool CiCenter::build_modal() {
 			Rcombo_box_add_item(agent_combo_, std::format("{} {}{}", t.emoji, t.name, t.role.empty() ? std::string() : " \xC2\xB7 " + t.role).c_str());
 		}
 		Rcombo_box_set_selected(agent_combo_, 0);
-		// Mod+Alt+I: straight into the repository filter (typing finds one)
+		// Mod+Alt+K: straight into the repository filter (typing finds one)
 		Rwidget_focus(repo_filter_);
 		schedule_poll();
 	};
@@ -4152,6 +4218,10 @@ void CiCenter::update_buttons() {
 	set_visible(mr_open_, mr != nullptr);
 	set_visible(mr_copy_, mr != nullptr);
 	set_visible(mr_ready_, mr && mr->draft);
+	const bool live = mr && mr->state != "merged" && mr->state != "closed";
+	set_visible(mr_review_, live);
+	set_visible(mr_merge_, live);
+	if (live) Rwidget_set_enabled(mr_merge_, ci::merge_blocked(*mr).empty() ? R_TRUE : R_FALSE);
 	set_visible(mr_resolve_, mr && mr->conflicts);
 	set_visible(mr_send_, mr != nullptr);
 	set_visible(mr_pipeline_, false); // its pipelines: the Pipelines tab
@@ -4209,7 +4279,7 @@ void CiCenter::on_button(Rid button, void* user_data) {
 			else if (button == s.mr_copy_) {
 				Rclipboard_set_text(mr->url.c_str());
 				s.app_.status("Copied: {}", mr->url);
-			} else s.test_action(button == s.mr_ready_ ? "mr.ready" : button == s.mr_create_ ? "mr.create" : button == s.mr_resolve_ ? "mr.resolve" :
+			} else s.test_action(button == s.mr_ready_ ? "mr.ready" : button == s.mr_review_ ? "mr.review" : button == s.mr_merge_ ? "mr.merge" : button == s.mr_create_ ? "mr.create" : button == s.mr_resolve_ ? "mr.resolve" :
 								 button == s.mr_send_ ? "mr.send" : button == s.mr_pipeline_ ? "mr.pipeline" : button == s.thread_reply_ ? "thread.reply" :
 								 button == s.thread_send_ ? "thread.send" : "");
 		}
@@ -4387,6 +4457,70 @@ void CiCenter::test_action(const std::string& what) {
 			if (!mr->detailed) text += "\n(The threads were not read yet: mr_detail of the editor's MCP tools has them.)";
 		}
 		send_to_agent(text, dir.empty() ? (r ? r->dir : fs::path()) : dir);
+	} else if (what == "thread.resolve") {
+		const ci::Thread* t = selected_thread();
+		if (!t || t->id.empty() || !t->resolvable) return;
+		const size_t index = static_cast<size_t>(mr - mrs_.data());
+		std::vector<std::string> args = ci::resolve_args(*mr, *t, !t->resolved, project);
+		if (gh && !copy.remote.host.empty() && copy.remote.host != "github.com") args.insert(args.end(), { "--hostname", copy.remote.host });
+		run_cli(copy, std::move(args), t->resolved ? "Opening the thread again" : "Resolving the thread", [this, index](bool ok, const std::string&) {
+			if (ok && index < mrs_.size()) load_mr_detail(index);
+		});
+	} else if (what == "mr.merge") {
+		float x = 0, y = 0, w = 0, h = 0;
+		Rwidget_get_rect(mr_merge_, &x, &y, &w, &h);
+		std::vector<std::pair<std::string, std::function<void()>>> items;
+		auto add = [&](const char* label, const char* action) { items.emplace_back(label, [this, action = std::string(action)] { test_action(action); }); };
+		add("Merge Commit\xE2\x80\xA6", "mr.merge:merge");
+		add("Squash and Merge\xE2\x80\xA6", "mr.merge:squash");
+		if (gh) add("Rebase and Merge\xE2\x80\xA6", "mr.merge:rebase");
+		items.emplace_back("", nullptr);
+		add("Merge When Its Checks Pass\xE2\x80\xA6", "mr.merge:merge:auto");
+		add("Squash When Its Checks Pass\xE2\x80\xA6", "mr.merge:squash:auto");
+		open_menu(std::move(items), x, y + h + 4.0f);
+	} else if (what.starts_with("mr.merge:")) {
+		if (const std::string why = ci::merge_blocked(*mr); !why.empty()) {
+			app_.toast().show(Toast::Kind::Info, why, {}, {}, 8.0);
+			return;
+		}
+		const bool later = what.ends_with(":auto");
+		const ci::MergeHow how = what.starts_with("mr.merge:squash") ? ci::MergeHow::Squash : what.starts_with("mr.merge:rebase") && gh ? ci::MergeHow::Rebase : ci::MergeHow::Merge;
+		std::string ask = std::format("{}{} {}\n\n{} into {}{}, {}.", gh ? "#" : "!", mr->iid, mr->title, mr->source, mr->target,
+			how == ci::MergeHow::Squash ? " as one commit" : how == ci::MergeHow::Rebase ? " by rebase" : "", later ? "as soon as its checks pass" : "now");
+		if (!later && mr->pipeline == Status::Failed) ask += "\n\nIts pipeline failed.";
+		else if (!later && ci::active(mr->pipeline)) ask += "\n\nIts pipeline is still running.";
+		if (mr->unresolved > 0) ask += std::format("\n\n{} review thread{} not resolved.", mr->unresolved, mr->unresolved == 1 ? " is" : "s are");
+		if (!confirm(app_.window(), later ? "Merge when its checks pass" : "Merge", ask)) return;
+		std::vector<std::string> args = ci::merge_args(*mr, how, later, project);
+		if (gh) for (std::string& x : gh_repo(copy, mr->project_path)) args.push_back(std::move(x));
+		run_cli(copy, std::move(args), std::format("{} {}{}", later ? "Setting the merge of" : "Merging", gh ? "#" : "!", mr->iid), [this](bool ok, const std::string&) {
+			if (ok) load_mrs();
+		});
+	} else if (what == "mr.review") {
+		float x = 0, y = 0, w = 0, h = 0;
+		Rwidget_get_rect(mr_review_, &x, &y, &w, &h);
+		std::vector<std::pair<std::string, std::function<void()>>> items;
+		items.emplace_back("Approve\xE2\x80\xA6", [this] { test_action("mr.review:approve"); });
+		if (gh) items.emplace_back("Request Changes\xE2\x80\xA6", [this] { test_action("mr.review:changes"); });
+		items.emplace_back("Comment\xE2\x80\xA6", [this] { test_action("mr.review:comment"); });
+		open_menu(std::move(items), x, y + h + 4.0f);
+	} else if (what.starts_with("mr.review:")) {
+		const std::string which = what.substr(10);
+		const ci::Verdict verdict = which == "approve" ? ci::Verdict::Approve : which == "changes" && gh ? ci::Verdict::RequestChanges : ci::Verdict::Comment;
+		std::string body;
+		if (verdict == ci::Verdict::Approve) {
+			if (!confirm(app_.window(), "Approve", std::format("Approve {}{} {} as you?", gh ? "#" : "!", mr->iid, mr->title))) return;
+		} else {
+			const auto said = prompt_text(app_.window(), verdict == ci::Verdict::RequestChanges ? "Request Changes" : "Comment", "What the author reads", "");
+			if (!said || trimmed(*said).empty()) return;
+			body = trimmed(*said);
+		}
+		const size_t index = static_cast<size_t>(mr - mrs_.data());
+		std::vector<std::string> args = ci::review_args(*mr, verdict, body, project);
+		if (gh) for (std::string& x : gh_repo(copy, mr->project_path)) args.push_back(std::move(x));
+		run_cli(copy, std::move(args), verdict == ci::Verdict::Approve ? "Approving" : "Sending the review", [this, index](bool ok, const std::string&) {
+			if (ok && index < mrs_.size()) load_mr_detail(index);
+		});
 	} else if (what == "thread.reply") {
 		const ci::Thread* t = selected_thread();
 		if (!t || t->id.empty()) return;

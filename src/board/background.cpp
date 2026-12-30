@@ -753,7 +753,7 @@ void Background::add_card(std::vector<RichList::Row>& rows, const board::AgentCa
 		else if (a.kind == BgItem::Kind::Agent) acts.push_back(button("stop", "Stop bot", false, "Stop the subagent (asks first)"));
 		else if (!a.session_key.empty()) acts.push_back(button("stop", "Interrupt", false, "Interrupt the session's turn"));
 	}
-	if (a.state == BgItem::State::Permission) acts.push_back(button("answer", "Answer\xE2\x80\xA6", true, "It waits for your permission: its card in the chat"));
+	if (a.state == BgItem::State::Permission) acts.push_back(button("answer", "Answer\xE2\x80\xA6", true, "It waits for you: its question, or the card of its permission in the chat"));
 	acts.push_back(button("open", a.kind == BgItem::Kind::Agent ? "Open" : "Open session", a.state != BgItem::State::Permission,
 		a.kind == BgItem::Kind::Agent ? "Its own conversation (the subagent viewer)" : "The session"));
 	line("actions", std::move(acts));
@@ -900,6 +900,7 @@ void Background::act(const std::string& id, const std::string& action) {
 	if (action == "answer") {
 		// its prompt's card: in the caller's chat for a delegated teammate (inside its bubble), else in its session
 		modal_->close();
+		if (app_.sessions().answer_dialog(i.session_key)) return; // a question: its dialog
 		if (!app_.flows().jump_to_prompt(i.session_key, i.kind == BgItem::Kind::Agent ? (i.agent_id.empty() ? i.task_id : i.agent_id) : std::string()))
 			act(id, "open");
 		return;
@@ -975,7 +976,7 @@ void Background::act(const std::string& id, const std::string& action) {
 		} else if (i.kind == BgItem::Kind::Pause) {
 			if (v) v->cancel_auto_resume();
 		} else if (i.kind == BgItem::Kind::Routine || i.kind == BgItem::Kind::Session) {
-			if (v) v->session().interrupt();
+			if (v) v->interrupt_lanes();
 		} else if (v) {
 			// the existing paths: Claude Code's stop_task, else the command killed (an agent asks first)
 			v->stop_task(!i.tool_use_id.empty() ? i.tool_use_id : i.task_id);

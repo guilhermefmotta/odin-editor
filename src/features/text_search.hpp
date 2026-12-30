@@ -96,6 +96,7 @@ struct TreeQuery {
 	GlobList include, exclude;
 	std::uintmax_t max_file_size = 0; // 0: no limit
 	size_t max_hits = 20000;
+	bool no_links = false; // linked files left out too (plugins: a link may lead out of the root)
 	// relative path -> the text to search instead of the file (modified open documents)
 	std::unordered_map<std::string, std::string> overrides;
 	std::function<bool(std::string_view folder_name)> skip_dir;

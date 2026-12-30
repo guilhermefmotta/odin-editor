@@ -1,4 +1,5 @@
 #include "workspace/explorer.hpp"
+#include "core/contrib.hpp"
 #include "workspace/workspace_changes.hpp"
 #include "remote/host.hpp"
 #include "session/activity.hpp"
@@ -6,6 +7,7 @@
 #include "session/text_fit.hpp"
 
 #include "app/editor_app.hpp"
+#include "team/team.hpp"
 #include "app/layout.hpp"
 #include "app/session.hpp"
 #include "app/settings_modal.hpp"
@@ -15,6 +17,7 @@
 #include "core/files.hpp"
 #include "core/modal_panel.hpp"
 #include "core/process.hpp"
+#include "core/signals_sources.hpp"
 #include "core/toml_edit.hpp"
 #include "core/ui_kit.hpp"
 #include "editor/document_manager.hpp"
@@ -250,6 +253,10 @@ void Explorer::init() {
 
 	files_source_ = std::make_unique<WorkspaceSource>(app_, *this);
 	files_ = std::make_unique<FileTreeView>(app_, app_.widget("explorer"), *files_source_);
+	// no ground of its own: the sidebar's material (or its modal's) shows behind the rows
+	Rwidget_set_color(app_.widget("explorer"), R_COLOR_INPUT, 0.0f, 0.0f, 0.0f, 0.0f);
+	Rwidget_set_color(app_.widget("explorer"), R_COLOR_BORDER, 0.0f, 0.0f, 0.0f, 0.0f);
+	Rwidget_set_metric(app_.widget("explorer"), R_METRIC_BORDER_WIDTH, 0.0f);
 	places_list_ = app_.widget("places.list");
 	sessions_list_ = app_.widget("ai.list");
 	files_->on_open = [this](const TreeRow& row) { open_from_tree(row, false); };
@@ -289,6 +296,8 @@ void Explorer::init() {
 	};
 	build_sections();
 	build_files_modal();
+	build_section_modal(sidebar::kAi, "AI Sessions", "sparkle", "ai.body", "sec.ai");
+	build_section_modal(sidebar::kOutline, "Outline / Symbols", "outline", "outline.body", "sec.outline");
 	apply_layout();
 	app_.workspace().on_indexed([this] { rebuild(); });
 
@@ -323,6 +332,8 @@ void Explorer::init() {
 		if (files_open()) close_files();
 		else show_files();
 	});
+	c.add("ai.sessions_list", "AI: Sessions of This Workspace\xE2\x80\xA6", "", [this] { show_section(sidebar::kAi); });
+	c.add("outline.show", "View: Outline / Symbols\xE2\x80\xA6", "", [this] { show_section(sidebar::kOutline); });
 	c.add("explorer.reveal_os", "Reveal Selection in the File Manager", "", [this] {
 		const TreeRow* r = selected();
 		if (!r || r->path.empty()) return;
@@ -350,8 +361,12 @@ void Explorer::init() {
 	// sections
 	c.add("explorer.section.files", "Explorer: Toggle File Explorer Section", "", [this] { set_collapsed(kFiles, !sections_[kFiles].collapsed, true); });
 	c.add("explorer.section.places", "Explorer: Toggle Session Places", "", [this] { set_collapsed(kPlaces, !sections_[kPlaces].collapsed, true); });
-	c.add("explorer.section.ai", "Explorer: Toggle AI Sessions Section", "", [this] { set_collapsed(kAi, !sections_[kAi].collapsed, true); });
+	c.add("explorer.section.ai", "Explorer: Toggle AI Sessions Section", "", [this] {
+		if (!panel_shown(sidebar::kAi)) return show_section(sidebar::kAi);
+		set_collapsed(kAi, !sections_[kAi].collapsed, true);
+	});
 	c.add("explorer.section.outline", "Explorer: Toggle Outline Section", "", [this] {
+		if (!panel_shown(sidebar::kOutline)) return show_section(sidebar::kOutline);
 		set_collapsed(kOutline, !sections_[kOutline].collapsed, true);
 	});
 	c.add("explorer.ai_search", "Places: Include in Search", "", [this] {
@@ -457,6 +472,10 @@ void Explorer::build_sections() {
 	hidden_label_ = app_.widget("sidebar.hidden.label");
 	auto& c = app_.commands();
 	c.add("sidebar.settings", "Sidebar: Panels... (show, hide, reorder)", "", [this] { app_.layout().open_settings(SettingsModal::kSidebarSection); });
+	c.add("nav.bots", "Sidebar: Bots & Workspaces", "Mod+Alt+1", [this] { navigate(""); });
+	c.add("nav.files", "Sidebar: Files", "Mod+Alt+2", [this] { navigate(sidebar::kFiles); });
+	c.add("nav.sessions", "Sidebar: Sessions", "Mod+Alt+3", [this] { navigate(sidebar::kAi); }, [this] { return app_.config().claude_show_in_explorer; });
+	c.add("nav.symbols", "Sidebar: Symbols", "Mod+Alt+4", [this] { navigate(sidebar::kOutline); });
 	c.add("sidebar.reset", "Sidebar: Reset Panels to Default", "", [this] { reset_layout(); });
 	c.add("sidebar.hidden_menu", "Sidebar: Show a Hidden Panel...", "", [this] {
 		float x = 0, y = 0, w = 0, h = 0;
@@ -472,6 +491,7 @@ void Explorer::build_sections() {
 
 void Explorer::set_collapsed(Section section, bool collapsed, bool by_user) {
 	SectionUi& s = sections_[section];
+	if (by_user && nav_ == s.id) return; // alone in the sidebar (navigate): nothing to fold it for
 	if (by_user) s.touched = true;
 	if (s.collapsed == collapsed) return;
 	s.collapsed = collapsed;
@@ -547,6 +567,12 @@ void Explorer::update_headers() {
 	sections_[kPlaces].count = std::to_string(places_count_);
 	sections_[kAi].count = std::to_string(sessions_count_);
 	sections_[kOutline].count.clear();
+	set_visible(app_.widget("nav.sessions"), ai_enabled);
+	if (nav_ == sidebar::kAi && !ai_enabled) { // turned off in Settings while it was the one shown
+		post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+			if (const auto a = alive.lock(); a && *a && nav_ == sidebar::kAi) navigate("");
+		});
+	}
 	bool any_open = false;
 	for (int i = 0; i < kSections; ++i) {
 		SectionUi& s = sections_[static_cast<size_t>(i)];
@@ -563,17 +589,17 @@ void Explorer::update_headers() {
 			continue;
 		}
 		const bool hidden = (i == kAi && !ai_enabled) || layout_.is_hidden(s.id);
-		const bool open = !hidden && !s.collapsed;
+		const bool open = !hidden && (!s.collapsed || !nav_.empty()); // a navigator's panel: never folded
 		any_open = any_open || open;
 		set_visible(s.pane, open);
-		set_visible(s.strip_head, !hidden && s.collapsed);
-		set_text(app_.widget(std::format("sec.{}.label", s.id).c_str()), std::format("\xE2\x96\xBE  {}", s.title));  // ▾
+		set_visible(s.strip_head, !hidden && !open);
+		set_text(app_.widget(std::format("sec.{}.label", s.id).c_str()), s.title); // open: its name alone (a macOS sidebar); collapsed: ▸
 		set_text(app_.widget(std::format("sec.{}.label2", s.id).c_str()), std::format("\xE2\x96\xB8  {}", s.title)); // ▸
 		// the count as a pill (none when empty)
 		for (const char* suffix : { "count", "count2" }) {
 			const Rid label = app_.widget(std::format("sec.{}.{}", s.id, suffix).c_str());
 			set_text(label, s.count);
-			if (label != R_INVALID_ID) set_visible(Rwidget_get_parent(label), !s.count.empty());
+			if (label != R_INVALID_ID) set_visible(Rwidget_get_parent(label), !s.count.empty() && std::string_view(suffix) == "count2"); // collapsed only
 		}
 	}
 	for (ExtraSection& x : extras_) {
@@ -581,18 +607,18 @@ void Explorer::update_headers() {
 		any_open = any_open || (!off && !x.collapsed);
 		set_visible(x.pane, !off && !x.collapsed);
 		set_visible(x.strip_head, !off && x.collapsed);
-		set_text(x.label, std::format("\xE2\x96\xBE  {}", x.title));
+		set_text(x.label, x.title);
 		set_text(x.label2, std::format("\xE2\x96\xB8  {}", x.title));
-		set_text(x.count_label, x.count);
+		set_text(x.count_label, "");
 		set_text(x.count_label2, x.count);
-		if (x.count_label != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label), !x.count.empty());
+		if (x.count_label != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label), false); // the rows are there to be seen
 		if (x.count_label2 != R_INVALID_ID) set_visible(Rwidget_get_parent(x.count_label2), !x.count.empty());
 	}
 	// the panels the user hid: "+ Panels… (n hidden)" brings them back
 	size_t hidden_count = 0;
 	// (the panels off by default are not counted: they are not missing, only not turned on)
-	for (const std::string& id : panel_ids()) hidden_count += layout_.is_hidden(id) && !sidebar::off_by_default(id) ? 1 : 0;
-	set_visible(hidden_row_, hidden_count > 0);
+	for (const std::string& id : panel_ids()) hidden_count += user_layout_.is_hidden(id) && !sidebar::off_by_default(id) ? 1 : 0;
+	set_visible(hidden_row_, hidden_count > 0 && nav_.empty());
 	set_text(hidden_label_, std::format("+  Panels\xE2\x80\xA6  ({} hidden)", hidden_count));
 	// every section collapsed: the strip of headers is all there is
 	set_visible(splitter_, any_open);
@@ -872,6 +898,8 @@ std::string Explorer::panel_title(const std::string& id) const {
 		}
 		return own;
 	}
+	// a contributed section (core/contrib): its owner's title
+	if (const contrib::Item* item = contrib::registry().sidebar_by_layout_id(id)) return item->title;
 	return id;
 }
 
@@ -911,10 +939,10 @@ void Explorer::open_panel_menu(const std::string& id, float x, float y) {
 			post_ui([self, what] { self->set_panel_hidden(what.substr(1), what.front() == '-'); });
 		}, &menu_bindings_.back());
 	};
-	if (!id.empty()) item("Hide " + panel_title(id), id, false);
+	if (!id.empty() && nav_.empty()) item("Hide " + panel_title(id), id, false);
 	bool any = false;
 	for (const std::string& other : panel_ids()) {
-		if (!layout_.is_hidden(other)) continue;
+		if (!user_layout_.is_hidden(other)) continue;
 		if (!any && !id.empty()) Rmenu_add_separator(panel_menu_);
 		any = true;
 		item("Show " + panel_title(other), other, true);
@@ -959,6 +987,13 @@ void Explorer::apply_layout() {
 	const sidebar::Layout before = layout_;
 	const bool first = !layout_applied_;
 	layout_applied_ = true;
+	user_layout_ = next;
+	if (!nav_.empty()) {
+		next.hidden.clear();
+		for (const std::string& id : panel_ids())
+			if (id != nav_) next.hidden.push_back(id);
+		next.shown = { nav_ };
+	}
 	layout_ = std::move(next);
 	arrange_panes();
 	update_headers();
@@ -972,6 +1007,20 @@ void Explorer::apply_layout() {
 	if (on_layout_changed) on_layout_changed();
 }
 
+void Explorer::navigate(const std::string& panel) {
+	app_.layout().show_explorer(true);
+	// its body may be in its modal: back into the sidebar
+	if (panel == sidebar::kFiles) close_files();
+	else if (!panel.empty()) close_section(panel);
+	if (nav_ != panel) {
+		nav_ = panel;
+		apply_layout();
+	}
+	static constexpr std::pair<const char*, const char*> kButtons[] = { { "nav.bots", "" }, { "nav.files", sidebar::kFiles }, { "nav.sessions", sidebar::kAi }, { "nav.symbols", sidebar::kOutline } };
+	for (const auto& [button, id] : kButtons)
+		if (const Rid b = app_.widget(button); b != R_INVALID_ID) Rwidget_set_attribute(b, "Class", nav_ == id ? "nav-active" : "nav");
+}
+
 void Explorer::panel_visibility_changed(const std::string& id, bool shown) {
 	if (id == sidebar::kFiles) {
 		if (shown) rebuild(); // (its SESSION PLACES too: rebuild refreshes them)
@@ -979,6 +1028,8 @@ void Explorer::panel_visibility_changed(const std::string& id, bool shown) {
 		if (shown) refresh_claude();
 	} else if (id == sidebar::kOutline) {
 		if (shown) app_.outline().rebuild_mini();
+	} else if (id == sidebar::kTeam) {
+		app_.team().refresh_panel();
 	} else if (id == sidebar::kWorkspaces) {
 		if (shown) app_.workspaces().rebuild_rows();
 	} else {
@@ -1001,23 +1052,26 @@ void Explorer::commit_layout(sidebar::Layout next) {
 	text = toml_edit::set(std::move(text), "sidebar", "shown", toml_edit::string_array(next.shown));
 	files::write(path, text);
 	apply_layout();
+	signals_sources::config_written("sidebar", "order", toml_edit::string_array(next.order));
+	signals_sources::config_written("sidebar", "hidden", toml_edit::string_array(next.hidden));
+	signals_sources::config_written("sidebar", "shown", toml_edit::string_array(next.shown));
 }
 
 void Explorer::set_panel_hidden(const std::string& id, bool hidden) {
-	sidebar::Layout next = layout_;
+	sidebar::Layout next = user_layout_;
 	if (!next.set_hidden(id, hidden)) return;
 	commit_layout(std::move(next));
 	if (hidden) app_.status("{} hidden \xE2\x80\x94 right-click a panel's header, or Settings \xE2\x80\xBA Sidebar, to show it again.", panel_title(id));
-	else app_.layout().show_explorer(true);
+	else navigate(""); // where the panel is
 }
 
 void Explorer::move_panel(const std::string& id, size_t to) {
-	sidebar::Layout next = layout_;
+	sidebar::Layout next = user_layout_;
 	if (next.move(panel_ids(), id, to)) commit_layout(std::move(next));
 }
 
 void Explorer::reset_layout() {
-	if (layout_.is_default()) return;
+	if (user_layout_.is_default()) return;
 	commit_layout({});
 	app_.status("Sidebar: the default panels, in the default order.");
 }
@@ -1247,7 +1301,7 @@ void Explorer::refit() {
 
 // AI SESSIONS: the sessions only (their places are under PLACES)
 void Explorer::refresh_sessions() {
-	if (sessions_list_ == R_INVALID_ID || !panel_shown(sidebar::kAi)) return;
+	if (sessions_list_ == R_INVALID_ID || !section_live(sidebar::kAi)) return;
 	if (session::InlineRename::shared().active()) return; // a name being edited in a row: after it
 	Rwidget_clear_children(sessions_list_);
 	session_bindings_.clear();
@@ -1304,7 +1358,7 @@ void Explorer::refresh_sessions() {
 			Rwidget_get_rect(sessions_list_, &lx, &ly, &lw, &lh);
 			sessions_width_ = lw;
 			if (lw > 0.0f) {
-				const float room = std::max(40.0f, lw - 12.0f - 6.0f - 4.0f - 16.0f);
+				float room = std::max(40.0f, lw - 12.0f - 6.0f - 4.0f - 16.0f);
 				auto fit = [&](const std::string& text, float size) {
 					const session::Measure measure = [size](std::string_view piece) {
 						float pw = 0, ph = 0;
@@ -1315,15 +1369,22 @@ void Explorer::refresh_sessions() {
 					};
 					return session::ellipsize_end(text, room, measure);
 				};
+				float badges = 0.0f; // its engines', beside the title
+				for (const std::string& e : r.engines) badges += 14.0f + 5.5f * static_cast<float>(e.size());
+				const float all = room;
+				room = std::max(40.0f, room - badges);
 				title = fit(clean, 12.0f);
+				room = all;
 				// under its name: "project · branch · what it does / when"
 				state = fit(session::compact_step(app_.sessions().session_line(r.key, state)), 10.0f);
 			}
 		}
 		// a session on a remote host: its badge (opening it connects there)
-		const std::string badge = r.host.empty() ? std::string()
+		std::string badge = r.host.empty() ? std::string()
 			: std::format(R"(<Border Class="chip-cyan" Padding="5,0" Slot.VAlign="Center"><Label Class="t-cyan" FontSize="9" Wrap="false">{}</Label></Border>)",
 				escape_xml("\xE2\x87\x84 " + r.host));
+		for (const std::string& e : r.engines)
+			badge += std::format(R"(<Border Class="chip" Padding="4,0" Slot.VAlign="Center"><Label Class="dim" FontSize="9" Wrap="false">{}</Label></Border>)", escape_xml(e));
 		// a session at work: its ✕ kills it (its process tree; the session stays resumable)
 		const std::string kill = !r.running ? std::string()
 			: std::format(R"(<Button Name="session.kill" Style="Flat" Slot.VAlign="Center" Tooltip="{}"><Image Source="{}" TintText="true" Width="10" Height="10"/></Button>)",
@@ -1475,7 +1536,10 @@ void Explorer::on_session_clicked(Rid, void* user_data) {
 	auto* b = static_cast<RowBinding*>(user_data);
 	Explorer* self = b->self;
 	const std::string key = b->key;
-	post_ui([self, key] { self->app_.sessions().open_session(key); });
+	post_ui([self, key] {
+		self->close_section(sidebar::kAi);
+		self->app_.sessions().open_session(key);
+	});
 }
 
 void Explorer::reveal(std::string_view relative_path) {
@@ -1548,6 +1612,61 @@ void Explorer::build_files_modal() {
 	files_modal_->on_close = [this] { files_modal_closed(); };
 	set_text(files_hint_, std::format("\xE2\x86\x91\xE2\x86\x93 move \xC2\xB7 Enter open \xC2\xB7 {} open, keep this \xC2\xB7 right-click for more \xC2\xB7 Esc",
 		CommandRegistry::display("Mod+Enter")));
+}
+
+// AI SESSIONS and OUTLINE / SYMBOLS, the same way: the list moves into its modal and back
+void Explorer::build_section_modal(const std::string& id, const char* title, const char* icon, const char* body, const char* pane) {
+	const Rid find = app_.widget("findwidget");
+	const Rid overlay = find != R_INVALID_ID ? Rwidget_get_parent(find) : R_INVALID_ID;
+	SectionModal m;
+	m.body = app_.widget(body);
+	m.pane = app_.widget(pane);
+	if (m.body == R_INVALID_ID || m.pane == R_INVALID_ID || overlay == R_INVALID_ID) return;
+	m.panel = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), title, icon, "section." + id);
+	m.panel->set_size_policy("section." + id, 0.38f, 0.7f);
+	m.panel->on_close = [this, id] {
+		SectionModal& s = section_modals_[id];
+		if (!std::exchange(s.open, false)) return;
+		if (id == sidebar::kAi) set_visible(app_.widget("ai.modal.bar"), false);
+		// back into its panel's pane, after the header row
+		Rwidget_insert_child(s.pane, s.body, std::min(1, Rwidget_get_child_count(s.pane)));
+		Rslot_set_fill(s.body, 1.0f);
+		if (panel_shown(id)) fill_section(id);
+	};
+	section_modals_[id] = std::move(m);
+}
+
+void Explorer::fill_section(const std::string& id) {
+	if (id == sidebar::kAi) refresh_sessions();
+	else app_.outline().rebuild_mini();
+}
+
+bool Explorer::section_live(const std::string& id) const {
+	const auto it = section_modals_.find(id);
+	return panel_shown(id) || (it != section_modals_.end() && it->second.open);
+}
+
+void Explorer::show_section(const std::string& id) {
+	const auto it = section_modals_.find(id);
+	if (it == section_modals_.end()) return;
+	SectionModal& s = it->second;
+	if (s.panel->visible()) return s.panel->close();
+	s.open = true;
+	Rwidget_add_child(s.panel->content(), s.body);
+	Rslot_set_fill(s.body, 1.0f);
+	if (id == sidebar::kAi) set_visible(app_.widget("ai.modal.bar"), true);
+	s.panel->open();
+	fill_section(id);
+	if (id == sidebar::kOutline) Rwidget_focus(app_.widget("outline.mini")); // Up / Down walk it, Enter goes there
+	// the rows are fitted to the list's width, known once it is laid out
+	else post_ui([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) refresh_sessions();
+	});
+}
+
+void Explorer::close_section(const std::string& id) {
+	const auto it = section_modals_.find(id);
+	if (it != section_modals_.end() && it->second.open && !it->second.panel->pinned()) it->second.panel->close();
 }
 
 bool Explorer::files_open() const { return files_modal_ && files_modal_->visible(); }

@@ -1,0 +1,11 @@
+id = "acme.docker-tools"
+name = "Docker Tools"
+version = "1.0.0"
+description = "Compose up / down, logs."
+publisher = "acme"
+license = "MIT"
+odin = "^1"
+permissions = ["fs:workspace", "process:spawn"]
+
+[contributes]
+run = [{ name = "Compose up", command = "docker compose up", cwd = "${workspace}" }]

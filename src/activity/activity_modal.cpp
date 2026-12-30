@@ -186,7 +186,7 @@ bool ActivityModal::build() {
 			auto* self = static_cast<ActivityModal*>(user_data);
 			if (!self->filling_) self->fill();
 		}, this);
-		// the arrows move the list from the filter (Down goes back to it), Enter jumps
+		// the arrows move the list from the filter (Down goes back to it), Enter open / answers
 		Rwidget_set_event_callback(filter_, [](Rid, const REvent* event, void* user_data) -> int {
 			auto* self = static_cast<ActivityModal*>(user_data);
 			// the character the list already put here (a letter typed with the list in front) comes once
@@ -357,7 +357,10 @@ void ActivityModal::fill() {
 			} else if (i->kind == Kind::Conflict && i->state == State::NeedsYou) {
 				r.line2.back() = button("Compare\xE2\x80\xA6", "open", RichList::Tone::Accent, "Compare Writers: base, A's write, the file now; pick per part (Enter)");
 			} else if (i->state == State::NeedsYou) {
-				r.line2.back() = button("Answer\xE2\x80\xA6", "open", RichList::Tone::Accent, "Answer it where it asks (Enter)");
+				if (i->need == activity::Need::Question || i->need == activity::Need::Status) {
+					if (i->need == activity::Need::Status) r.line2.push_back(button("Dismiss", "read", RichList::Tone::Dim, "Nothing to answer: it leaves this list (R)"));
+					r.line2.push_back(button("Answer\xE2\x80\xA6", "answer", RichList::Tone::Accent, "Its question, answered here (Enter)"));
+				}
 			}
 			if ((i->state == State::Working || i->state == State::Stuck || (i->state == State::NeedsYou && i->open)) && session)
 				r.line2.push_back(button("Stop", "stop", RichList::Tone::Dim, "Stop its turn (S)"));
@@ -405,7 +408,10 @@ void ActivityModal::act_selected(const std::string& action) {
 	const std::string id = selected_id();
 	if (id.empty()) return;
 	auto alive = std::weak_ptr<bool>(alive_);
-	post_ui([this, alive, id, action] {
+	post_ui([this, alive, id, asked = action] {
+		std::string action = asked;
+		// Enter is the row's main button: a question is answered
+		if (const activity::Item* i = hub_.model().find(id); action == "open" && i && (i->need == activity::Need::Question || i->need == activity::Need::Status)) action = "answer";
 		if (const auto a = alive.lock(); a && *a) hub_.act(id, action);
 	});
 }

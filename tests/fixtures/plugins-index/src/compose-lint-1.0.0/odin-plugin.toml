@@ -1,0 +1,10 @@
+id = "acme.compose-lint"
+name = "Compose Lint"
+version = "1.0.0"
+description = "Checks docker-compose.yml."
+publisher = "acme"
+license = "MIT"
+odin = "^1"
+permissions = ["fs:workspace"]
+
+[contributes]

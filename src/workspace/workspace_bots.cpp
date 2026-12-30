@@ -4,6 +4,7 @@
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
 #include "core/toast.hpp"
+#include "session/text_fit.hpp"
 #include "team/team.hpp"
 #include "workspace/workspaces_panel.hpp"
 
@@ -34,8 +35,19 @@ std::string esc(std::string_view text) {
 	return out;
 }
 
-// the one-time hint for the users who had TEAM & BOTS: given once (a file says so)
-fs::path hint_file() { return files::config_dir() / "hints" / "bots-under-workspaces"; }
+
+// one line of the sidebar, cut with an ellipsis (a label alone clips in the middle of a letter)
+std::string fitted(Rid label, const std::string& text) {
+	float x = 0, y = 0, w = 0, h = 0;
+	if (label != R_INVALID_ID) Rwidget_get_rect(label, &x, &y, &w, &h);
+	if (w <= 0.0f) return text; // not laid out yet: fitted right after (WorkspaceBots::add)
+	return session::ellipsize_end(text, w, [](std::string_view piece) {
+		float pw = 0, ph = 0;
+		const Rid font = Rtheme_get_font() != R_INVALID_ID ? Rtheme_get_font() : Rfont_get_default();
+		Rfont_measure_text(font, 11.0f, std::string(piece).c_str(), &pw, &ph);
+		return pw;
+	});
+}
 
 const char* const kTones[] = { "t-amber", "t-red", "t-emerald", "t-cyan", "dim" };
 
@@ -63,17 +75,13 @@ void WorkspaceBots::init() {
 	tick_.start(5.0, true, [this] { model_changed(); });
 	// the title bar's Activity pill: a right click opens Team… / New Bot… / Bots Board…
 	if (const Rid pill = app_.widget("tb.activity"); pill != R_INVALID_ID) Rwidget_set_event_callback(pill, &WorkspaceBots::on_pill_event, this);
-	std::weak_ptr<bool> alive = alive_;
-	post_ui([this, alive] {
-		const auto a = alive.lock();
-		if (a && *a) maybe_hint();
-	});
 }
 
 void WorkspaceBots::shutdown() {
 	*alive_ = false;
 	tick_.cancel();
 	change_timer_.cancel();
+	fit_timer_.cancel();
 	if (listener_ >= 0) app_.activity().model().unsubscribe(listener_);
 	listener_ = -1;
 }
@@ -119,20 +127,29 @@ void WorkspaceBots::add(Rid list, Rid row, const wslist::Entry& w, bool current)
 	const std::string close_icon = esc(files::generic(app_.ui_dir() / "icons" / "close.svg"));
 	for (const wsbots::Row& r : b.rows) {
 		const bool face = !r.mascot.empty();
+		std::string engines; // of a session on several: one row, a badge each
+		for (const std::string& e : r.engines)
+			engines += std::format(R"(<Border Class="chip" Padding="4,0" Slot.VAlign="Center"><Label Class="dim" FontSize="9" Wrap="false">{}</Label></Border>)", esc(e));
 		const std::string xml = std::format(
-			R"xml(<HBox Spacing="6" Slot.Padding="22,3,6,3" Tooltip="{0}">
-				<Image Name="img" Width="14" Height="14" Slot.VAlign="Center" Visibility="{1}"/>
-				<Label FontSize="11" Slot.VAlign="Center" Visibility="{2}">{3}</Label>
-				<VBox Slot.Fill="1" Slot.VAlign="Center"><HBox Spacing="5">
-					<Label FontSize="11" Wrap="false">{4}</Label>
-					<Label Name="title" Class="dim" FontSize="11" Wrap="false" Slot.Fill="1">{5}</Label>
-				</HBox></VBox>
-				<Border Name="qbox" Class="chip-amber" Padding="4,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue (Bots Board › Queue)"><Label Name="q" Class="t-amber" FontSize="9"> </Label></Border>
-				<Label Name="status" Class="{6}" FontSize="10" Wrap="false" Slot.VAlign="Center">{7}</Label>
-				<Image Name="kill" Source="{9}" TintText="true" Width="9" Height="9" Slot.VAlign="Center" Tooltip="{8}"/>
+			// columns: the face under the workspace's dot, the name and its work under the workspace's name, the
+			// state at the right edge. Two lines, so neither the name nor the work is cut by the other
+			R"xml(<HBox Spacing="6" Slot.Padding="40,4,8,4" Tooltip="{0}">
+				<VBox Width="22" Slot.VAlign="Center">
+					<Image Name="img" Width="22" Height="22" Slot.HAlign="Center" Visibility="{1}"/>
+					<Label FontSize="14" Slot.HAlign="Center" Visibility="{2}">{3}</Label>
+				</VBox>
+				<VBox Slot.Fill="1" Slot.VAlign="Center" Spacing="1">
+					<HBox Spacing="6">
+						<Label FontSize="12" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">{4}</Label>
+						<Border Name="qbox" Class="chip-amber" Padding="4,0" Slot.VAlign="Center" Visibility="Collapsed" Tooltip="Tasks in its queue (Bots Board › Queue)"><Label Name="q" Class="t-amber" FontSize="10"> </Label></Border>
+						<Label Name="status" Class="{6}" FontSize="11" Wrap="false" Slot.VAlign="Center">{7}</Label>
+						<Image Name="kill" Source="{9}" TintText="true" Width="10" Height="10" Slot.VAlign="Center" Tooltip="{8}"/>
+					</HBox>
+					<HBox Spacing="4"><Label Name="title" Class="muted" FontSize="11" Wrap="false" Slot.Fill="1" Slot.VAlign="Center">{5}</Label>{10}</HBox>
+				</VBox>
 			</HBox>)xml",
 			esc(r.tip), face ? "Visible" : "Collapsed", face ? "Collapsed" : "Visible", esc(r.emoji.empty() ? std::string("\xE2\x80\xA2") : r.emoji), esc(r.name),
-			esc(r.title), r.tone, esc(r.status), r.stoppable ? "Stop " + esc(r.name) : std::string(), close_icon);
+			esc(r.title), r.tone, esc(r.status), r.stoppable ? "Stop " + esc(r.name) : std::string(), close_icon, engines);
 		const Rid rid = Rwidget_create_from_xml(xml.c_str(), xml.size());
 		if (rid == R_INVALID_ID) continue;
 		Rwidget_add_child(list, rid);
@@ -157,7 +174,7 @@ void WorkspaceBots::add(Rid list, Rid row, const wslist::Entry& w, bool current)
 	if (b.idle > 0 || show_idle_.contains(w.id)) {
 		const std::string text = b.idle > 0 ? std::format("+{} idle", b.idle) : std::string("Hide idle");
 		const std::string xml = std::format(
-			R"(<Button Style="Flat" Tooltip="{}"><Label Class="dim" FontSize="10" Wrap="false" Slot.Padding="42,0,2,1">{}</Label></Button>)",
+			R"(<Button Style="Flat" Tooltip="{}"><Label Class="dim" FontSize="11" Wrap="false" Slot.Padding="60,2,2,3">{}</Label></Button>)",
 			b.idle > 0 ? "Open sessions doing nothing now: show them" : "Hide the sessions doing nothing", text);
 		if (const Rid rid = Rwidget_create_from_xml(xml.c_str(), xml.size()); rid != R_INVALID_ID) {
 			Rwidget_add_child(list, rid);
@@ -165,6 +182,10 @@ void WorkspaceBots::add(Rid list, Rid row, const wslist::Entry& w, bool current)
 		}
 	}
 	update_texts(w.id, b);
+	// the labels' width is known once they are laid out
+	if (!fit_timer_.active()) fit_timer_.start(0.03, false, [this] {
+		for (const wslist::Entry& e : panel_.list().items) update_texts(e.id, block(e.id));
+	});
 }
 
 void WorkspaceBots::update_texts(const std::string& workspace, const wsbots::Block& b) {
@@ -173,7 +194,7 @@ void WorkspaceBots::update_texts(const std::string& workspace, const wsbots::Blo
 	for (RowUi& u : it->second.rows) {
 		const auto r = std::find_if(b.rows.begin(), b.rows.end(), [&](const wsbots::Row& x) { return x.id == u.id; });
 		if (r == b.rows.end() || u.row == R_INVALID_ID || !Rwidget_is_valid(u.row)) continue;
-		set_text(u.title, r->title);
+		set_text(u.title, fitted(u.title, r->title));
 		set_text(u.status, r->status);
 		for (const char* tone : kTones) set_class(u.status, tone, r->tone == tone);
 		Rwidget_set_tooltip(u.row, r->tip.c_str());
@@ -281,8 +302,10 @@ void WorkspaceBots::next_needs_you() {
 	const std::string id = wsbots::next_after(ids, hub.model(), last_jump_);
 	last_jump_ = id;
 	const activity::Item* item = hub.model().find(id);
+	const bool question = item && item->need == activity::Need::Question; // its dialog too
 	if (item && ids.size() > 1) app_.status("Needs you: {} \xC2\xB7 {} ({} waiting)", item->bot_name, item->workspace_name, ids.size());
 	hub.act(id, "open");
+	if (question) hub.act(id, "answer");
 }
 
 // ---- where TEAM & BOTS' buttons went ----
@@ -291,7 +314,7 @@ void WorkspaceBots::open_plus_menu() {
 	if (menu_ != R_INVALID_ID) Rwidget_destroy(menu_);
 	menu_ = Rwidget_create(R_WIDGET_MENU);
 	Rwidget_set_action(Rmenu_add_item(menu_, "New Workspace\xE2\x80\xA6"), "workspace.new");
-	Rwidget_set_action(Rmenu_add_item(menu_, "New Session"), "claude.new");
+	Rwidget_set_action(Rmenu_add_item(menu_, "New Session"), "ai.new");
 	Rmenu_add_separator(menu_);
 	Rwidget_set_action(Rmenu_add_item(menu_, "New Bot\xE2\x80\xA6"), "team.new");
 	Rwidget_set_action(Rmenu_add_item(menu_, "Team\xE2\x80\xA6"), "team.show");
@@ -323,18 +346,6 @@ int WorkspaceBots::on_pill_event(Rid pill, const REvent* event, void* user_data)
 		if (a && *a) self->open_pill_menu(x, y + h);
 	});
 	return R_TRUE;
-}
-
-// users who had TEAM & BOTS (it was on unless hidden) learn once where their bots went
-void WorkspaceBots::maybe_hint() {
-	const Config& c = app_.config();
-	const bool had_team = std::find(c.sidebar_hidden.begin(), c.sidebar_hidden.end(), "team") == c.sidebar_hidden.end();
-	std::error_code ec;
-	if (!had_team || panel_.list().items.empty() || fs::exists(hint_file(), ec)) return;
-	fs::create_directories(hint_file().parent_path(), ec);
-	files::write(hint_file(), "shown\n");
-	app_.toast().show(Toast::Kind::Info, "Bots now live under each workspace (WORKSPACES) \xC2\xB7 Team\xE2\x80\xA6 is Mod+Shift+T", "Team\xE2\x80\xA6",
-		[this] { app_.commands().run("team.show"); }, 10.0);
 }
 
 // ---- tests ----
@@ -397,10 +408,6 @@ void WorkspaceBots::test(const std::string& what) {
 		float x = 0, y = 0, w = 0, h = 0;
 		if (pill != R_INVALID_ID) Rwidget_get_rect(pill, &x, &y, &w, &h);
 		open_pill_menu(x, y + h);
-	} else if (what == "hint") {
-		std::error_code ec;
-		fs::remove(hint_file(), ec);
-		maybe_hint();
 	}
 }
 

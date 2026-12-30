@@ -7,12 +7,14 @@
 
 #include "git/diff_model.hpp"
 #include "git/line_pane.hpp"
+#include "session/ai_changes.hpp"
 
 #include <Raven.h>
 
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -41,6 +43,18 @@ public:
 	// current repository). mark_reviewed: offered in the context menu (Claude's Changes)
 	void show(const std::string& key, const std::string& title, std::string_view text,
 		const std::filesystem::path& base_dir = {}, std::function<void(const std::filesystem::path& file)> mark_reviewed = {});
+	// what the agent changed, reviewed hunk by hunk (show): the buttons Reject, Ask to Change… and Accept
+	struct Review {
+		std::function<void(const std::filesystem::path& file)> accepted; // every hunk of the file was accepted
+		// the hunk taken out of the file; the diff is shown again by its owner
+		std::function<void(const std::filesystem::path& file, const session::AiHunk& hunk, bool created, bool deleted, bool old_no_newline, bool new_no_newline)> reject;
+		std::function<void(const std::filesystem::path& file, int from, int to)> ask; // lines of the file (1-based)
+		std::function<void()> refresh; // reads the diff again and shows it (show)
+	};
+	bool shown(const std::string& key) const { return find(key) != nullptr; }
+	void refresh_reviews(); // the files changed: the reviews open are read again, the tab in front stays
+	void set_review(const std::string& key, Review review);
+	void test(const std::string& what); // EDITOR_RUN diff:<what>
 	// after a git operation: the open tabs read their diff again
 	void reload_all();
 
@@ -52,6 +66,9 @@ private:
 	Tab* create(const std::string& key);
 	void apply(Tab& tab, Action action, bool lines_only);
 	void forget(Tab* tab);
+	enum class Decision { Accept, Reject, Ask };
+	void decide(Tab& tab, Decision decision, int hunk = -1); // hunk -1: the one under the cursor
+	void accept_all(Tab& tab);
 	void load(Tab& tab, bool keep_view); // runs the diff again
 	// the file of a row (absolute) and the new-side line for it (0-based)
 	bool location_of(const Tab& tab, int row, std::filesystem::path& file, int& line) const;
@@ -64,6 +81,7 @@ private:
 	EditorApp& app_;
 	Git& git_;
 	std::vector<std::unique_ptr<Tab>> tabs_;
+	std::set<std::string> quiet_; // keys whose next show() does not bring the tab to the front
 	// callbacks that come late (git, the destroy of a tab) check it
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

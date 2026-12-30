@@ -18,6 +18,7 @@
 #include "team/teammate.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,8 +47,10 @@ struct Redirect {
 };
 // the bots Claude Code must not run as its own sub-agents: enabled, not the orchestrator, assigned to an
 // engine other than Claude Code (its own `engine:` or Odin's override, already in Teammate::engine)
-// `engine_names`: each engine's id and short name ("codex", "Codex")
-std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std::vector<std::pair<std::string, std::string>>& engine_names);
+// `engine_names`: each engine's id and short name ("codex", "Codex"); `runs_on`: the engine and model a run of
+// it from Claude Code gets now (team/bot_run.hpp): a bot whose engine is missing runs on Claude Code, no redirect
+std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std::vector<std::pair<std::string, std::string>>& engine_names,
+	const std::function<std::pair<std::string, std::string>(const Teammate&)>& runs_on = {});
 std::string redirects_json(const std::vector<Redirect>& list);
 std::vector<Redirect> parse_redirects(std::string_view json);
 // the redirect a Task / Agent call's subagent_type hits (nullptr none)
@@ -66,6 +69,15 @@ std::string relay_prompt(const Redirect& r);
 std::string with_relays(std::string_view agents_json, const std::vector<Redirect>& list);
 // the relay as a Markdown agent file (the plugin's agents/<id>.md)
 std::string relay_markdown(const Redirect& r);
+// The real definition of a bot that has a relay in the --agents file, beside it as "odin-<id>"
+// (definition_name): what a session of the bot on Claude Code itself runs as, when the user asked for Claude
+// Code or its own engine is not there. `agents_json` with the entries added
+std::string definition_name(std::string_view bot_id);
+struct BotDefinition {
+	std::string id, name, prompt, model;
+	std::vector<std::string> tools;
+};
+std::string with_definitions(std::string_view agents_json, const std::vector<BotDefinition>& bots);
 
 // where Odin cannot redirect a native call: an engine that orchestrates with sub-agents of its own and has
 // an agent of the bot's name (Kiro, Antigravity) while the bot is assigned elsewhere

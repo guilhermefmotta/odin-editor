@@ -1,4 +1,4 @@
-// The engine switch: a session goes on in place on another engine (AgentView::follow_engine) and the
+// A session goes on in place on another engine (added to it: session/lanes, or a restart) and the
 // new engine gets the whole conversation, unseen, before the next message (handoff_prompt wrapped in
 // handoff_wrap; a transcript read back hides it again: handoff_unwrap). handoff_summary: a short one
 // (what was asked, where it got to, the files touched). Pure (unit tested in tests/unit_engines.cpp).
@@ -6,6 +6,7 @@
 
 #include "session/agent_protocol.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,8 @@ struct HandoffInfo {
 	std::string cwd;         // its folder
 	std::string session_id;  // the old session's id ("" not known)
 	std::vector<std::string> files; // what it changed (relative paths); empty: its Edit / Write steps say
+	std::function<std::string(const std::string& engine)> name; // "codex" -> "Codex": who said what, when several engines did (none: from_engine)
+	bool joined = false;     // the session keeps running on from_engine too: this one joins it (session/lanes)
 };
 
 // at most `max_chars` (the composer is no place for a whole transcript): the first request, the

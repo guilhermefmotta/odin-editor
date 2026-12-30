@@ -166,8 +166,9 @@ void MentionPicker::fill(const std::string& query) {
 		if (!rel.empty() && rel.front() != '/' && !rel.starts_with("..")) open.push_back(std::move(rel));
 	}
 	// the bots, when the "@" starts the message (what routes it straight to them): first
-	std::vector<Row> bot_rows;
+	std::vector<Row> bot_rows, engine_rows;
 	shown_bots_.clear();
+	shown_engines_.clear();
 	if (bots) {
 		std::vector<Bot> all = bots();
 		std::vector<session::BotRef> refs;
@@ -192,6 +193,21 @@ void MentionPicker::fill(const std::string& query) {
 				shown_bots_.push_back(all[i]);
 			}
 		}
+		// the engines: at its start or after others ("@codex @cl"); a bot of the same name is the bot
+		if (engines) {
+			std::vector<Engine> list = engines();
+			std::vector<session::BotRef> named;
+			for (const Engine& e : list) named.push_back({ e.id, e.name });
+			if (token_.line == 0 && session::leading_position(upto, at, named)) {
+				options.clear();
+				std::erase_if(list, [&](const Engine& e) { return session::match_bot(e.id, refs) >= 0; });
+				for (const Engine& e : list) options.push_back({ e.id, e.name, {} });
+				for (size_t i : session::rank_bots(query, options)) {
+					engine_rows.push_back({ RowKind::Engine, list[i].id });
+					shown_engines_.push_back(list[i]);
+				}
+			}
+		}
 	}
 	// the message's attachments and the recent ones: few, scored here
 	std::vector<Row> head, tail;
@@ -204,18 +220,22 @@ void MentionPicker::fill(const std::string& query) {
 		std::vector<std::string> ranked = rank(query, std::move(list), {});
 		for (size_t i = 0; i < ranked.size() && tail.size() < kMaxRecent; ++i) tail.push_back({ RowKind::Recent, ranked[i] });
 	}
-	auto show = [this, bot_rows = std::move(bot_rows), head = std::move(head), tail = std::move(tail)](std::vector<std::string> ranked) {
+	auto show = [this, bot_rows = std::move(bot_rows), engine_rows = std::move(engine_rows), head = std::move(head), tail = std::move(tail)](std::vector<std::string> ranked) {
 		std::vector<Row> rows;
 		if (!bot_rows.empty()) {
 			rows.push_back({ RowKind::Header, "Bots \xC2\xB7 straight to them, not through this session" });
 			rows.insert(rows.end(), bot_rows.begin(), bot_rows.end());
+		}
+		if (!engine_rows.empty()) {
+			rows.push_back({ RowKind::Header, "Engines \xC2\xB7 this session, answered by the ones you name" });
+			rows.insert(rows.end(), engine_rows.begin(), engine_rows.end());
 		}
 		if (!head.empty()) {
 			rows.push_back({ RowKind::Header, "Attached" });
 			rows.insert(rows.end(), head.begin(), head.end());
 		}
 		if (!ranked.empty()) {
-			if (!head.empty() || !tail.empty() || !bot_rows.empty()) rows.push_back({ RowKind::Header, "Files" });
+			if (!head.empty() || !tail.empty() || !bot_rows.empty() || !engine_rows.empty()) rows.push_back({ RowKind::Header, "Files" });
 			for (std::string& p : ranked) rows.push_back({ RowKind::Path, std::move(p) });
 		}
 		if (!tail.empty()) {
@@ -269,6 +289,14 @@ void MentionPicker::show_rows(std::vector<Row> rows) {
 			}
 			break;
 		}
+		case RowKind::Engine:
+			label = "@" + row.text;
+			for (const Engine& e : shown_engines_) {
+				if (e.id != row.text) continue;
+				label += "  " + e.name;
+				hint = e.note;
+			}
+			break;
 		case RowKind::Browse:
 			label = row.text;
 			hint = "any file on this computer";
@@ -316,6 +344,7 @@ void MentionPicker::show_rows(std::vector<Row> rows) {
 			}
 			continue;
 		}
+		if (row.kind == RowKind::Engine) continue;
 		const bool folder = !row.text.empty() && row.text.back() == '/';
 		const std::string name = fs::path(folder ? row.text.substr(0, row.text.size() - 1) : row.text).filename().string();
 		if (folder) {
@@ -449,7 +478,8 @@ void MentionPicker::accept(int index) {
 		return name.empty() ? std::string() : "@" + name + " ";
 	};
 	switch (row.kind) {
-	case RowKind::Bot: write_token("@" + row.text + " ", false); return;
+	case RowKind::Bot:
+	case RowKind::Engine: write_token("@" + row.text + " ", false); return;
 	case RowKind::Attached: write_token("@" + row.text + " ", false); return;
 	case RowKind::Recent: {
 		if (std::string t = attach_token(fs::path(row.text)); !t.empty()) write_token(t, false);
@@ -486,7 +516,7 @@ void MentionPicker::accept(int index) {
 std::string MentionPicker::dump() const {
 	std::string out;
 	for (const Row& r : rows_) {
-		const char k = r.kind == RowKind::Header ? 'H' : r.kind == RowKind::Bot ? 'T' : r.kind == RowKind::Attached ? 'A' : r.kind == RowKind::Path ? 'P' : r.kind == RowKind::Recent ? 'R' : 'B';
+		const char k = r.kind == RowKind::Header ? 'H' : r.kind == RowKind::Bot ? 'T' : r.kind == RowKind::Engine ? 'E' : r.kind == RowKind::Attached ? 'A' : r.kind == RowKind::Path ? 'P' : r.kind == RowKind::Recent ? 'R' : 'B';
 		out += std::string(1, k) + " " + r.text + "\n";
 	}
 	return out;

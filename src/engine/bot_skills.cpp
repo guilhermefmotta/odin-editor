@@ -8,6 +8,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 namespace ed::engine {
@@ -16,6 +17,7 @@ namespace {
 
 constexpr uintmax_t kMaxFile = 512u * 1024u;
 constexpr size_t kMaxFiles = 64;
+std::mutex g_publish;
 
 bool read_text(const fs::path& file, std::string& out) {
 	std::ifstream in(file, std::ios::binary);
@@ -120,11 +122,11 @@ BotSkill status_of(const std::string& name, const std::vector<SkillSource>& sour
 	const SkillSource* src = source_of(sources, name, dir);
 	if (src) b.source = src->dir;
 	if (dir.empty()) {
-		b.state = SkillState::Unknown;
+		b.state = src ? SkillState::Carried : SkillState::Unknown;
 		return b;
 	}
 	if (!is_dir(b.target)) {
-		b.state = present.contains(name) ? SkillState::Available : src ? SkillState::Missing : SkillState::Unknown;
+		b.state = present.contains(name) ? SkillState::Available : !src ? SkillState::Unknown : src->shared ? SkillState::Missing : SkillState::Carried;
 		return b;
 	}
 	const Stamp stamp = read_stamp(b.target);
@@ -136,7 +138,7 @@ BotSkill status_of(const std::string& name, const std::vector<SkillSource>& sour
 		b.state = SkillState::Edited;
 		return b;
 	}
-	b.state = src && hash_of(files_of(src->dir)) != stamp.source_hash ? SkillState::Outdated : SkillState::Available;
+	b.state = src && src->shared && hash_of(files_of(src->dir)) != stamp.source_hash ? SkillState::Outdated : SkillState::Available;
 	return b;
 }
 
@@ -148,13 +150,14 @@ const char* state_key(SkillState s) {
 	case SkillState::Outdated: return "outdated";
 	case SkillState::Edited: return "edited";
 	case SkillState::Missing: return "missing";
+	case SkillState::Carried: return "carried";
 	case SkillState::Unknown: return "unknown";
 	}
 	return "unknown";
 }
 
 size_t BotSkillsStatus::available() const {
-	return static_cast<size_t>(std::count_if(skills.begin(), skills.end(), [](const BotSkill& b) { return b.state == SkillState::Available || b.state == SkillState::Outdated || b.state == SkillState::Edited; }));
+	return static_cast<size_t>(std::count_if(skills.begin(), skills.end(), [](const BotSkill& b) { return b.state == SkillState::Available || b.state == SkillState::Outdated || b.state == SkillState::Edited || b.state == SkillState::Carried; }));
 }
 
 size_t BotSkillsStatus::publishable() const {
@@ -181,11 +184,13 @@ BotSkillsPublish publish_bot_skills(const std::vector<std::string>& wanted, cons
 		r.error = "this engine keeps no skills folder";
 		return r;
 	}
+	std::lock_guard lock(g_publish);
 	for (const std::string& name : wanted) {
 		const BotSkill b = status_of(name, sources, dir, present);
 		const Stamp stamp = read_stamp(b.target);
 		switch (b.state) {
 		case SkillState::Unknown: r.unknown.push_back(name); continue;
+		case SkillState::Carried: r.carried.push_back(name); continue;
 		case SkillState::Available:
 			if (stamp.present || present.contains(name)) r.kept.push_back(name);
 			else r.foreign.push_back(name);
@@ -200,17 +205,23 @@ BotSkillsPublish publish_bot_skills(const std::vector<std::string>& wanted, cons
 		case SkillState::Outdated: break;
 		}
 		const SkillSource* src = source_of(sources, name, dir);
-		if (!src) {
-			r.unknown.push_back(name);
+		if (!src || !src->shared) {
+			(src ? r.carried : r.unknown).push_back(name);
 			continue;
 		}
 		const auto files = translated(*src);
 		std::error_code ec;
 		fs::remove_all(b.target, ec);
 		bool ok = true;
-		for (const auto& [rel, text] : files) ok = write_text(b.target / fs::path(rel), text) && ok;
+		for (const auto& [rel, text] : files) {
+			ok = write_text(b.target / fs::path(rel), text) && ok;
+			// a script stays runnable
+			const fs::perms perms = fs::status(src->dir / fs::path(rel), ec).permissions();
+			if (!ec && (perms & fs::perms::owner_exec) != fs::perms::none)
+				fs::permissions(b.target / fs::path(rel), fs::perms::owner_exec, fs::perm_options::add, ec);
+		}
 		const std::string stamp_text = std::format(
-			"Published by Odin for a bot that runs on this engine: Odin rewrites this folder when its source changes, never after you edit it "
+			"Published by Odin so your bots have it on this engine too: Odin rewrites this folder when its source changes, never after you edit it "
 			"(it asks first).\nsource: {}\nsource-hash: {}\ncopy-hash: {}\n",
 			src->dir.generic_string(), hash_of(files_of(src->dir)), hash_of(files));
 		ok = write_text(b.target / kBotSkillMark, stamp_text) && ok;
@@ -275,6 +286,26 @@ std::string engine_skill_md(const std::string& name, const std::string& text) {
 	if (!front.empty() && front.back() != '\n') out += "\n";
 	out += "---\n" + body;
 	return out;
+}
+
+bool is_published_copy(const fs::path& dir) { return has_file(dir / kBotSkillMark) || has_file(dir / kOdinSkillMark); }
+
+std::vector<std::string> prune_bot_skills(const fs::path& dir, const std::vector<SkillSource>& sources) {
+	std::vector<std::string> gone;
+	if (dir.empty()) return gone;
+	std::lock_guard lock(g_publish);
+	std::error_code ec;
+	for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+		const Stamp stamp = read_stamp(it->path());
+		if (!stamp.present || stamp.source.empty()) continue;
+		const bool not_shared = std::any_of(sources.begin(), sources.end(), [&](const SkillSource& s) { return !s.shared && s.dir.generic_string() == stamp.source; });
+		if (!not_shared && has_file(fs::path(stamp.source) / "SKILL.md")) continue;
+		if (hash_of(files_of(it->path())) != stamp.copy_hash) continue; // the user's changes stay
+		gone.push_back(it->path().filename().string());
+	}
+	for (const std::string& name : gone) fs::remove_all(dir / name, ec);
+	std::sort(gone.begin(), gone.end());
+	return gone;
 }
 
 std::string skill_folder_hash(const fs::path& dir) { return hash_of(files_of(dir)); }

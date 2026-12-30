@@ -1,4 +1,4 @@
-// Where a new skill can go, per engine (skill_dirs.hpp)
+// Where a new skill can go (skill_dirs.hpp)
 #include "engine/skill_dirs.hpp"
 #include "core/files.hpp"
 
@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
 
 namespace ed::engine {
@@ -25,35 +26,20 @@ fs::path skills_dir(const std::string& engine, const SkillTargetEnv& env, bool p
 
 std::vector<SkillTarget> skill_targets(const SkillTargetEnv& env) {
 	std::vector<SkillTarget> out;
-	for (const auto& [id, name] : env.engines) {
-		if (id == "claude") {
-			if (fs::path d = skills_dir("claude", env, true); !d.empty())
-				out.push_back({ "claude-project", "claude", name + " \xC2\xB7 this project", ".claude/skills, shared through git", d });
-			if (fs::path d = skills_dir("claude", env); !d.empty())
-				out.push_back({ "claude-user", "claude", name + " \xC2\xB7 yours", "~/.claude/skills, every project", d });
-			if (!env.editor_skills.empty())
-				out.push_back({ "editor", "claude", "Odin's skills", "published to " + name + " with Odin's plugin, to the other engines with their integration", env.editor_skills });
-			continue;
-		}
-		const fs::path d = skills_dir(id, env);
-		if (d.empty()) continue;
-		out.push_back({ id, id, name, id == "codex" ? std::string("$CODEX_HOME/skills") : std::string("~/.gemini/config/skills"), d });
+	if (!env.project.empty()) {
+		// where the project keeps them already, else the folder every tool agrees on
+		std::error_code ec;
+		const fs::path claude = env.project / ".claude" / "skills";
+		const bool there = fs::is_directory(claude, ec);
+		out.push_back({ "project", "This project", "In the repository, shared through git", there ? claude : env.project / ".agents" / "skills" });
 	}
+	if (!env.editor_skills.empty()) out.push_back({ "editor", "Everywhere", "Odin's own skills: every project, every engine", env.editor_skills });
 	return out;
 }
 
-std::vector<std::string> default_skill_targets(const std::vector<SkillTarget>& targets, const std::string& default_engine) {
-	const auto has = [&](const std::string& id) {
-		return std::any_of(targets.begin(), targets.end(), [&](const SkillTarget& t) { return t.id == id; });
-	};
-	if (default_engine == "claude" || default_engine.empty()) {
-		if (has("claude-project")) return { "claude-project" };
-		if (has("editor")) return { "editor" };
-		if (has("claude-user")) return { "claude-user" };
-	} else {
-		for (const SkillTarget& t : targets)
-			if (t.engine == default_engine) return { t.id };
-	}
+std::vector<std::string> default_skill_targets(const std::vector<SkillTarget>& targets) {
+	for (const SkillTarget& t : targets)
+		if (t.id == "editor") return { t.id };
 	if (!targets.empty()) return { targets.front().id };
 	return {};
 }
@@ -64,6 +50,7 @@ namespace {
 
 constexpr uintmax_t kMaxSkillFile = 512u * 1024u;
 constexpr size_t kMaxSkillFiles = 64;
+std::mutex g_publish; // a session's start, the workers
 
 bool read_text(const fs::path& file, std::string& out) {
 	std::ifstream in(file, std::ios::binary);
@@ -134,6 +121,7 @@ PublishResult publish_odin_skills(const std::string& engine, const SkillTargetEn
 		r.error = "this engine keeps no skills folder";
 		return r;
 	}
+	std::lock_guard lock(g_publish);
 	std::error_code ec;
 	std::vector<std::string> names;
 	for (const fs::path& src : odin_skills(env.editor_skills)) {
@@ -206,5 +194,22 @@ SkillTargetEnv running_env() {
 PublishResult publish_odin_skills(const std::string& engine) { return publish_odin_skills(engine, running_env()); }
 
 PublishResult unpublish_odin_skills(const std::string& engine) { return unpublish_odin_skills(engine, running_env()); }
+
+std::vector<std::pair<std::string, PublishResult>> publish_odin_skills_everywhere() {
+	// every engine that reads a skills folder of its own (skills_dir), when it is on this machine: its home
+	// folder is there (~/.codex, ~/.gemini). Claude Code has none here: Odin's plugin carries the skills
+	const SkillTargetEnv env = running_env();
+	std::vector<std::pair<std::string, PublishResult>> out;
+	for (const char* id : { "codex", "agy" }) {
+		const fs::path dir = skills_dir(id, env);
+		if (dir.empty()) continue;
+		std::error_code ec;
+		// <home>/skills (Codex), <home>/config/skills (Antigravity): the engine's own folder must exist
+		const fs::path home = std::string(id) == "agy" ? dir.parent_path().parent_path() : dir.parent_path();
+		if (!fs::is_directory(home, ec)) continue;
+		out.emplace_back(id, publish_odin_skills(id, env));
+	}
+	return out;
+}
 
 } // namespace ed::engine

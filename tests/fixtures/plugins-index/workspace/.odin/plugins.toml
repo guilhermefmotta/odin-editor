@@ -1,0 +1,5 @@
+# Plugins this project recommends (Odin offers them, never installs them by itself)
+recommended = [
+  "odin.go-snippets",
+  "odin.gh-status", # pull requests in the status bar
+]

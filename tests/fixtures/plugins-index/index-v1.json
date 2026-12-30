@@ -1,0 +1,15 @@
+{
+  "comment": "TEST FIXTURE, made by make_fixtures.sh: sample plugins, throwaway test-only keys",
+  "version": 1,
+  "plugins": [
+    {
+      "id": "odin.hello-theme", "name": "Hello Theme", "publisher": "odin",
+      "description": "A calm purple theme in light and dark, on Odin's macOS shapes.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/hello-theme.png", "tags": ["theme", "purple"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^1", "url": "packages/odin.hello-theme-1.0.0.odinplugin", "sha256": "65ed8baa13efdf8c045aead3fdfb37971cba971728e2bd5ce460ff607b5c9081", "signature": "iiWFjxS3DXyKzjKXChd7jlW2Er+vRPHR/suIYUHgKxACtxisgYvBG6RajA5UhSWxkV8Mv9bd7aODsfJ08iqlDQ==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    }
+  ],
+  "revoked": []
+}

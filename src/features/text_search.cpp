@@ -281,6 +281,7 @@ TreeSummary search_tree(const TreeQuery& q, const std::atomic<bool>& cancelled, 
 			const fs::directory_entry& entry = *it;
 			std::error_code e;
 			const bool link = entry.is_symlink(e);
+			if (link && q.no_links) continue;
 			const bool dir = !link && entry.is_directory(e);
 			if (!dir && !entry.is_regular_file(e)) continue;
 			children.emplace_back(entry.path().filename().string(), dir);

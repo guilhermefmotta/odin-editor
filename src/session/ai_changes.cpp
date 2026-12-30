@@ -360,6 +360,22 @@ AiBaseline ai_baseline(const AiFile& file, const std::optional<std::string>& cur
 	return out;
 }
 
+AiReject ai_reject_hunk(const AiHunk& hunk, bool created, bool deleted, bool old_no_newline, bool new_no_newline, const std::optional<std::string>& current) {
+	AiReject out;
+	if (!current && !deleted) return out; // the file is gone
+	if (current && deleted) return out;   // it is back
+	std::string text = current.value_or(std::string());
+	AiStep step;
+	step.hunks.push_back(hunk);
+	if (!ai_undo_step(step, text)) return out;
+	if (old_no_newline && !text.empty() && text.back() == '\n') text.pop_back();
+	else if ((new_no_newline || deleted) && !old_no_newline && !text.empty() && text.back() != '\n') text += '\n';
+	out.ok = true;
+	out.absent = created && (text.empty() || text == "\n");
+	if (!out.absent) out.text = std::move(text);
+	return out;
+}
+
 std::string ai_steps_diff(const AiFile& file, const std::string& shown_path) {
 	std::string out;
 	std::vector<const AiStep*> steps;

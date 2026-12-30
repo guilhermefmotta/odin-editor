@@ -1,4 +1,5 @@
 #include "hub/hub.hpp"
+#include "team/skill_sources.hpp"
 #include "account/account.hpp"
 #include "app/layout.hpp"
 #include "app/settings_modal.hpp"
@@ -109,16 +110,6 @@ fs::path personal_agents_dir() { return files::config_dir() / "teammates"; }
 // a session view's engine (its record: "" is Claude Code's, from before engines)
 std::string view_engine(session::AgentView& v) { return engine::record_engine(v.session().engine_id()); }
 
-// the editor's skills reach Claude Code with its plugin: "Publish" is offered only when that plugin is in
-// use (Claude Code the default engine, installed, the integration installed). No PATH lookup: the
-// registry's answer is cached
-bool claude_plugin_in_use() {
-	engine::Registry& reg = engine::Registry::get();
-	if (reg.default_id() != "claude") return false;
-	engine::Engine& claude = reg.engine("claude");
-	return claude.id() == "claude" && claude.available() && claude.integration().installed();
-}
-
 // a session of `engine` the editor has open: the one in front when it is that engine's, else the first
 // open one (nullptr none): that engine's MCP actions go through it
 session::AgentView* view_of_engine(session::AgentView* focus, const std::vector<session::AgentView*>& open, const std::string& engine) {
@@ -144,6 +135,11 @@ Rid g_window = R_INVALID_ID;
 bool ask(std::string_view title, std::string_view text) {
 	if (std::getenv("EDITOR_FRAMES")) return true;
 	return confirm(g_window, title, text);
+}
+
+// where a skill comes from, in the user's words: never an engine's name
+std::string skill_origin(const std::string& source) {
+	return source == "user" ? "yours" : source == "editor" ? std::string(brand::kName) : source == "project" ? "this project" : source;
 }
 
 // the editor's own skills as plugin files: skills/<name>/<file>
@@ -178,12 +174,10 @@ void Hub::init() {
 	g_window = app_.window();
 	CommandRegistry& c = app_.commands();
 	// every engine's MCP servers and skills in one view each (the Engines window keeps the per-engine
-	// one); the old ids stay as untitled actions (keybindings.json, buttons)
+	// one); the old claude.* ids still run (CommandRegistry::canonical)
 	c.add("ai.mcp_servers", "AI: MCP Servers (Connectors)...", "", [this] { open(Tab::Connectors); });
 	c.add("ai.skills", "AI: Skills...", "", [this] { open(Tab::Skills); });
-	c.add("claude.connectors", "", "", [this] { open(Tab::Connectors); });
-	c.add("claude.skills", "", "", [this] { open(Tab::Skills); });
-	c.add("claude.save_skill", "AI: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
+	c.add("ai.save_skill", "AI: Save Last Turn as Skill...", "", [this] { save_turn_as_skill(); });
 	c.add("team.memory", "Team: Bots' Memory (notes)...", "", [this] { open(Tab::Memory); });
 	c.add("team.packs", "Team: Packs & Templates (export, import, templates)...", "", [this] { open(Tab::Packs); });
 	c.add("team.workspace", "Team: Team Workspace (shared bots, skills, rules, routines)...", "", [this] { open(Tab::Team); });
@@ -203,7 +197,7 @@ void Hub::init() {
 		team_loaded_ = false;
 		if (modal_ && modal_->visible() && tab_ == Tab::Team) fill();
 	});
-	// the editor's own skills go to Claude Code with its plugin
+	// the editor's own skills go to the terminal's Claude Code with its plugin (a session of Odin's: team/session_skills)
 	panels::set_plugin_skills([] { return plugin_skill_files(); });
 	// a session's MCP report noted without its engine: the engine in use
 	hub::set_mcp_default_engine([] { return engine::Registry::get().default_id(); });
@@ -969,33 +963,10 @@ void Hub::open_terminal(const std::string& title, const std::string& typed, cons
 	if (!mcp_hint.empty()) app_.toast().show(Toast::Kind::Info, "In " + mcp_hint + ", open its MCP servers (/mcp) and pick the server to log in.", {}, {}, 8.0);
 }
 
-bool Hub::offer_publish(const std::string& line) {
-	engine::Registry& reg = engine::Registry::get();
-	const std::string id = reg.default_id();
-	if (id == "claude") {
-		if (!claude_plugin_in_use()) return false;
-		app_.toast().show(Toast::Kind::Info, line + " Publish to " + reg.short_name("claude") + " now (Odin's plugin)?", "Publish",
-			[this] { app_.commands().run("claude.integration.install"); }, 12.0);
-		return true;
-	}
-	if (!engine::setup_of(id)->caps().skills) return false;
-	const std::string who = reg.short_name(id);
-	app_.toast().show(Toast::Kind::Info, line + " Publish Odin's skills to " + who + " now (a copy in its skills folder)?", "Publish", [this, id, who] {
-		run_async_slow([this, alive = std::weak_ptr<bool>(alive_), id, who] {
-			const engine::PublishResult r = engine::publish_odin_skills(id);
-			post_ui([this, alive, r, who] {
-				const auto a = alive.lock();
-				if (!a || !*a) return;
-				std::string msg = r.ok ? std::format("{}'s skills in {}: {} written, {} unchanged{}.", brand::kName, who, r.written.size(), r.kept.size(),
-											 r.skipped.empty() ? std::string() : std::format(", {} left (yours has that name)", r.skipped.size()))
-									   : "Cannot publish to " + who + ": " + r.error;
-				app_.status(msg);
-				engine_skills_loaded_ = false;
-				if (modal_ && modal_->visible() && tab_ == Tab::Skills && !drafting_) fill();
-			});
-		});
-	}, 12.0);
-	return true;
+void Hub::share_skills() {
+	// a skill is every engine's: their copies follow right away, an open session hears of it with its next message
+	app_.team().skills_changed();
+	engine_skills_loaded_ = false;
 }
 
 // ------------------------------------------------------------------ skills
@@ -1006,50 +977,22 @@ void Hub::fill_skills() {
 		list_->set_rows({});
 		return;
 	}
-	// every engine's skills (Claude Code's too) through its engine::Setup, read on a worker
+	// every skill Odin finds, each once whatever folder it is in, read on a worker
 	if (!engine_skills_loaded_) load_engine_skills();
-	skills_.clear();
-	skill_engines_.clear();
-	// Odin's own (the Claude Code Setup lists them as scope "editor") first, then each engine's group
-	for (const engine::EngineSkillList& l : engine_skills_)
-		for (const engine::SetupItem& i : l.skills)
-			if (i.scope == "editor") {
-				skills_.push_back({ i.name, i.description, i.scope, i.file });
-				skill_engines_.emplace_back("odin", brand::kName);
-			}
-	for (const engine::EngineSkillList& l : engine_skills_)
-		for (const engine::SetupItem& i : l.skills)
-			if (i.scope != "editor") {
-				skills_.push_back({ i.name, i.description, i.scope, i.file });
-				skill_engines_.emplace_back(l.engine, l.name);
-			}
-	std::string published; // where Odin's own go: Claude Code with its plugin, the others with their integration
-	for (const auto& e : engine::Registry::get().all())
-		if (engine::setup_of(e->id())->caps().skills) published += (published.empty() ? "" : ", ") + engine::Registry::get().short_name(e->id());
 	const std::string q = filter();
 	std::vector<RichList::Row> rows;
 	shown_.clear();
-	std::string group;
 	for (size_t i = 0; i < skills_.size(); ++i) {
 		const hub::SkillFile& s = skills_[i];
-		const auto& [eng, eng_name] = skill_engines_[i];
-		if (!matches(q, { s.name, s.description, s.source, eng, eng_name })) continue;
-		if (eng != group) {
-			group = eng;
-			std::string title = eng == "odin" ? std::string(brand::kName) + "'S OWN (published to " + published + ")" : eng_name;
-			std::transform(title.begin(), title.end(), title.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-			rows.push_back(header_row("h-e-" + eng, title));
-			shown_.push_back(kHeader);
-		}
+		const std::string from = skill_origin(s.source);
+		if (!matches(q, { s.name, s.description, from })) continue;
 		RichList::Row r;
-		r.key = eng + ":" + files::generic(s.dir);
+		r.key = files::generic(s.dir);
 		RichList::Seg name = seg(s.name);
 		name.bold = true;
 		name.fill = true;
 		r.line1.push_back(name);
-		if (eng != "odin") r.line1.push_back(chip(eng_name, RichList::Tone::Dim));
-		if (!s.source.empty() && s.source != "editor")
-			r.line1.push_back(chip(s.source == "odin" ? std::string("from ") + brand::kName : s.source, RichList::Tone::Faint));
+		r.line1.push_back(chip(from, RichList::Tone::Faint));
 		RichList::Seg d = seg(s.description, RichList::Tone::Dim);
 		d.fill = true;
 		r.line2.push_back(d);
@@ -1057,10 +1000,10 @@ void Hub::fill_skills() {
 		shown_.push_back(i);
 	}
 	const size_t total = skills_.size();
-	list_->set_empty_text(engine_skills_loading_ && total == 0 ? "Reading every engine's skills\xE2\x80\xA6"
+	list_->set_empty_text(engine_skills_loading_ && total == 0 ? "Reading the skills\xE2\x80\xA6"
 						  : total == 0 ? "No skill yet. Finish a piece of work in a session, then \"Save last turn as skill\"." : "Nothing matches the filter.");
 	list_->set_rows(std::move(rows));
-	set_status(std::format("{} skill{}{}", total, total == 1 ? "" : "s", engine_skills_loading_ ? " \xC2\xB7 reading the engines\xE2\x80\xA6" : ""));
+	set_status(std::format("{} skill{}{}", total, total == 1 ? "" : "s", engine_skills_loading_ ? " \xC2\xB7 reading\xE2\x80\xA6" : " \xC2\xB7 every bot and session can use them, on any engine"));
 	global_actions_ = { { "Save last turn as skill\xE2\x80\xA6", "A skill drafted from what the agent just did in the session in front", [this] { save_turn_as_skill(); }, true } };
 	if (list_->selected() < 0) {
 		for (size_t r = 0; r < shown_.size(); ++r)
@@ -1074,40 +1017,32 @@ void Hub::fill_skills() {
 		set_actions({}, global_actions_);
 		show_markdown("Skills", "A **skill** is a procedure the agent follows when it applies (a `SKILL.md`: its name, when to use it, the steps).\n\n"
 								"When a piece of work went well, **Save last turn as skill** drafts one from what the agent did; you review it and save it "
-								"into the skills folders of the engines you pick (a project's, shared through git, or yours).");
+								"for this project (shared through git) or everywhere. Every bot and session can use it, on any engine.");
 	}
 }
 
 void Hub::load_engine_skills() {
 	if (engine_skills_loading_) return;
 	engine_skills_loading_ = true;
-	// every engine that keeps skills of its own, installed (or configured); Claude Code's whether it is
-	// installed or not (its folders hold the editor's own skills too)
-	std::vector<std::pair<std::shared_ptr<const engine::Setup>, std::string>> setups;
-	engine::Registry& reg = engine::Registry::get();
-	for (const auto& e : reg.all()) {
-		const engine::EngineProfile* p = e->profile_of();
-		if (e->id() != "claude" && !e->available() && !(p && p->configured)) continue;
-		std::shared_ptr<const engine::Setup> setup = engine::setup_of(e->id());
-		if (setup->caps().skills) setups.emplace_back(setup, reg.short_name(e->id()));
-	}
+	engine::SkillReaders readers = engine::skill_readers();
 	const engine::SetupContext ctx = app_.engines().context();
-	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), setups, ctx] {
-		std::vector<engine::EngineSkillList> lists;
-		for (const auto& [setup, name] : setups) {
-			engine::EngineSkillList l = engine::read_engine_skills(*setup, name, ctx);
-			// a copy of the editor's own (publish_odin_skills) says so
-			std::error_code ec;
-			for (engine::SetupItem& i : l.skills)
-				if (i.scope != "editor" && fs::is_regular_file(i.file / engine::kOdinSkillMark, ec)) i.scope = "odin";
-			if (!l.skills.empty()) lists.push_back(std::move(l));
+	run_async_slow([this, alive = std::weak_ptr<bool>(alive_), readers = std::move(readers), ctx] {
+		std::vector<hub::SkillFile> list;
+		for (const engine::SkillSource& s : engine::read_skill_sources(readers, ctx)) {
+			hub::SkillFile f;
+			f.name = s.name;
+			f.description = s.description;
+			f.source = s.origin == "yours" ? "user" : s.origin == "Odin" ? "editor" : s.origin;
+			f.dir = s.dir;
+			list.push_back(std::move(f));
 		}
-		post_ui([this, alive, lists = std::move(lists)]() mutable {
+		std::sort(list.begin(), list.end(), [](const hub::SkillFile& a, const hub::SkillFile& b) { return a.name < b.name; });
+		post_ui([this, alive, list = std::move(list)]() mutable {
 			const auto a = alive.lock();
 			if (!a || !*a) return;
 			engine_skills_loading_ = false;
 			engine_skills_loaded_ = true;
-			engine_skills_ = std::move(lists);
+			skills_ = std::move(list);
 			if (modal_ && modal_->visible() && tab_ == Tab::Skills && !drafting_) {
 				fill();
 				if (!pending_skill_.first.empty() || !pending_skill_.second.empty()) {
@@ -1123,7 +1058,6 @@ void Hub::load_engine_skills() {
 void Hub::skill_detail(size_t index) {
 	if (index >= skills_.size()) return;
 	const hub::SkillFile s = skills_[index];
-	const auto [eng, eng_name] = skill_engines_[index];
 	std::error_code ec;
 	const fs::path file = fs::is_directory(s.dir, ec) ? s.dir / "SKILL.md" : s.dir;
 	std::string text;
@@ -1134,21 +1068,19 @@ void Hub::skill_detail(size_t index) {
 		const size_t end = body.find("\n---", 3);
 		if (end != std::string::npos) body = body.substr(body.find('\n', end + 1) == std::string::npos ? body.size() : body.find('\n', end + 1) + 1);
 	}
-	const bool own = eng == "odin";
-	std::string where = "`" + files::generic(file) + "`";
-	if (s.source == "odin") where += " (a copy of " + std::string(brand::kName) + "'s own: it is rewritten when " + brand::kName + "'s changes)";
-	show_markdown(s.name + " \xC2\xB7 " + eng_name + (s.source.empty() || own ? std::string() : " \xC2\xB7 " + s.source), "*" + md_escape(s.description) + "*\n\n" + where + "\n\n---\n\n" + body);
+	const std::string where = "`" + files::generic(file) + "`";
+	show_markdown(s.name + " \xC2\xB7 " + skill_origin(s.source), "*" + md_escape(s.description) + "*\n\n" + where + "\n\n---\n\n" + body);
 	std::vector<Action> item{ { "Open SKILL.md", "Edit it in a tab", [this, file] {
 								   app_.docs().open(file);
 								   modal_->close();
 							   } } };
-	// the editor's own and a project's (shared through git) can go from here; an engine's own stay its
-	if (own || s.source == "project")
+	// Odin's own and a project's (shared through git) can go from here
+	if (s.source == "editor" || s.source == "project")
 		item.push_back({ "Delete\xE2\x80\xA6", "Remove the skill's folder (asks first)", [this, s] {
 							if (!ask("Delete skill", "Delete the skill " + s.name + " (" + files::generic(s.dir) + ")?")) return;
 							std::error_code e;
 							fs::remove_all(s.dir, e);
-							engine_skills_loaded_ = false;
+							share_skills();
 							fill();
 						} });
 	set_actions(std::move(item), global_actions_);
@@ -1211,7 +1143,7 @@ void Hub::start_draft(std::string text, std::string origin) {
 	show_skill_targets();
 	show_editor("New skill \xC2\xB7 " + draft_origin_, text);
 	set_status("A template from the steps; \"Improve with AI\" asks the default engine's cheapest model to generalize it (a few cents at most).");
-	set_actions({ { "Save", "Into the skills folders ticked under the draft", [this] { save_draft(); }, true },
+	set_actions({ { "Save", "Where ticked under the draft; every engine gets it", [this] { save_draft(); }, true },
 					{ improving_ ? "Improving\xE2\x80\xA6" : "Improve with AI", "Asks the default AI engine (its cheapest model, one quick call) to write it from the turn", [this] { improve_draft(); } },
 					{ "Cancel", "Drop the draft", [this] {
 						 drafting_ = false;
@@ -1227,28 +1159,19 @@ void Hub::show_skill_targets() {
 		targets_box_ = R_INVALID_ID;
 	}
 	target_boxes_.clear();
-	// the engines installed (or configured) whose Setup keeps skills in a folder of its own
-	engine::Registry& reg = engine::Registry::get();
 	engine::SkillTargetEnv env;
 	env.home = files::home();
 	env.project = project_root();
 	if (!env.project.empty() && files::is_remote(env.project)) env.project.clear();
 	env.editor_skills = editor_skills_dir();
 	if (const char* c = std::getenv("CODEX_HOME"); c && *c) env.codex_home = c;
-	for (const auto& e : reg.all()) {
-		const engine::EngineProfile* p = e->profile_of();
-		// Claude Code's folders (and the editor's own) are offered whether it is installed or not
-		if (e->id() != "claude" && !e->available() && !(p && p->configured)) continue;
-		if (!engine::setup_of(e->id())->caps().skills) continue;
-		env.engines.emplace_back(e->id(), reg.short_name(e->id()));
-	}
 	skill_targets_ = engine::skill_targets(env);
-	const std::vector<std::string> ticked = engine::default_skill_targets(skill_targets_, reg.default_id());
+	const std::vector<std::string> ticked = engine::default_skill_targets(skill_targets_);
 	std::string boxes;
 	for (const engine::SkillTarget& t : skill_targets_)
 		boxes += std::format("<Checkbox Name=\"t.{}\" Slot.VAlign=\"Center\">{}</Checkbox>", esc_xml(t.id), esc_xml(t.label));
-	const std::string xml = "<HBox Spacing=\"14\"><Label Class=\"muted\" Slot.VAlign=\"Center\">Save into</Label>" +
-		(boxes.empty() ? std::string("<Label Class=\"dim\" Slot.VAlign=\"Center\">No engine keeps skills in a folder.</Label>") : boxes) + "</HBox>";
+	const std::string xml = "<HBox Spacing=\"14\"><Label Class=\"muted\" Slot.VAlign=\"Center\">Save for</Label>" +
+		(boxes.empty() ? std::string("<Label Class=\"dim\" Slot.VAlign=\"Center\">Nowhere to save it.</Label>") : boxes) + "</HBox>";
 	targets_box_ = Rwidget_create_from_xml(xml.c_str(), xml.size());
 	if (targets_box_ == R_INVALID_ID) return;
 	Rwidget_add_child(editor_box_, targets_box_);
@@ -1312,7 +1235,7 @@ void Hub::save_draft() {
 		if (t != skill_targets_.end()) chosen.push_back(*t);
 	}
 	if (chosen.empty()) {
-		set_status(skill_targets_.empty() ? "No engine keeps skills in a folder: nowhere to save it." : "Tick where to save it (under the draft).");
+		set_status("Tick where to save it (under the draft).");
 		return;
 	}
 	std::error_code ec;
@@ -1321,8 +1244,8 @@ void Hub::save_draft() {
 		if (fs::exists(t.dir / name / "SKILL.md", ec)) existing += "\n" + files::generic(t.dir / name);
 	if (!existing.empty() && !ask("Replace skill", "A skill named " + name + " exists in:" + existing + "\n\nReplace it?")) return;
 	std::string saved, failed;
-	bool project = false, editor = false;
-	fs::path first_file;
+	bool project = false;
+	fs::path first_file, project_dir;
 	for (const engine::SkillTarget& t : chosen) {
 		const fs::path dir = t.dir / name;
 		fs::create_directories(dir, ec);
@@ -1331,8 +1254,7 @@ void Hub::save_draft() {
 			continue;
 		}
 		saved += (saved.empty() ? "" : ", ") + t.label;
-		project = project || t.id == "claude-project";
-		editor = editor || t.id == "editor";
+		if (t.id == "project") project = true, project_dir = t.dir;
 		if (first_file.empty()) first_file = dir / "SKILL.md";
 	}
 	if (saved.empty()) {
@@ -1340,15 +1262,15 @@ void Hub::save_draft() {
 		return;
 	}
 	drafting_ = false;
-	engine_skills_loaded_ = false; // the other engines' lists show it too
+	share_skills();
+	pending_skill_ = { name, {} }; // shown once they are read again
+	modal_->set_title("Skills");
 	fill();
-	std::string line = "Skill " + name + " saved: " + saved + ".";
+	std::string line = "Skill " + name + " saved: " + saved + ". Every bot and session can use it, on any engine.";
 	if (!failed.empty()) line += " Cannot write " + failed + ".";
 	set_status(line);
-	// the editor's own skills reach the engine in use: Claude Code with its plugin, another one a copy in its skills folder
-	if (editor && offer_publish(line)) {}
-	else if (project)
-		app_.toast().show(Toast::Kind::Info, line + " Commit the project's .claude/skills to share it.", "Open", [this, first_file] { app_.docs().open(first_file); }, 8.0);
+	if (project)
+		app_.toast().show(Toast::Kind::Info, line + " Commit " + files::generic(fs::relative(project_dir, project_root(), ec)) + " to share it.", "Open", [this, first_file] { app_.docs().open(first_file); }, 8.0);
 	else
 		app_.toast().show(Toast::Kind::Info, line, "Open", [this, first_file] { app_.docs().open(first_file); }, 6.0);
 }
@@ -1560,25 +1482,17 @@ void Hub::fill_packs() {
 				 if (t.scope != team::Scope::Plugin && !t.orchestrator && t.enabled) export_agents_.emplace_back(t.id, t.scope == team::Scope::Personal);
 			 export_skill_from_.clear();
 			 export_targets_.clear();
-			 // every engine's own skills (its Setup's: files only), the editor's ticked; a plugin's and the
-			 // editor's copies in another engine (publish_odin_skills) left out
 			 engine::Registry& reg = engine::Registry::get();
-			 const engine::SetupContext ctx = app_.engines().context();
-			 std::set<std::string> seen;
 			 for (const auto& e : reg.all()) {
 				 const engine::EngineProfile* p = e->profile_of();
 				 const bool usable = e->id() == "claude" || e->available() || (p && p->configured);
 				 if (usable && hub::project_layout(e->id())) export_targets_.emplace_back(e->id(), e->id() == reg.default_id());
-				 const auto setup = engine::setup_of(e->id());
-				 if (!usable || !setup->caps().skills) continue;
-				 for (const engine::SetupItem& i : setup->skills(ctx)) {
-					 std::error_code ec;
-					 const bool claude_own = e->id() == "claude" && (i.scope == "user" || i.scope == "project" || i.scope == "editor");
-					 const bool other_own = e->id() != "claude" && !fs::is_regular_file(i.file / engine::kOdinSkillMark, ec);
-					 if (!(claude_own || other_own) || !seen.insert(files::generic(i.file)).second) continue;
-					 export_skills_.emplace_back(files::generic(i.file), i.scope == "editor");
-					 export_skill_from_.push_back(i.scope == "editor" ? std::string(brand::kName) : reg.short_name(e->id()) + (i.scope.empty() ? "" : " \xC2\xB7 " + i.scope));
-				 }
+			 }
+			 // every skill once, Odin's own ticked; a plugin's left out
+			 for (const engine::SkillSource& s : engine::read_skill_sources(engine::skill_readers(), app_.engines().context())) {
+				 if (!s.shared && s.origin != "project") continue;
+				 export_skills_.emplace_back(files::generic(s.dir), s.origin == "Odin");
+				 export_skill_from_.push_back(s.origin == "project" ? "this project" : s.origin);
 			 }
 			 if (!export_targets_.empty() && std::none_of(export_targets_.begin(), export_targets_.end(), [](const auto& t) { return t.second; }))
 				 export_targets_.front().second = true;
@@ -1834,7 +1748,7 @@ void Hub::fill_import() {
 		n += include_[i];
 	}
 	list_->set_rows(std::move(rows));
-	set_status(std::format("{} of {} ticked \xC2\xB7 bots go to your personal ones, skills to the editor's (published with its plugin). Nothing is run.", n, plan_.size()));
+	set_status(std::format("{} of {} ticked \xC2\xB7 bots go to your personal ones, skills to Odin's (every engine gets them). Nothing is run.", n, plan_.size()));
 	if (list_->selected() < 1 && shown_.size() > 1) list_->select(1);
 	select_changed();
 	set_actions({ { "Import ticked", "Write them (asks first)", [this] { apply_import(); }, true },
@@ -1877,11 +1791,11 @@ void Hub::apply_import() {
 		}
 	}
 	importing_ = false;
-	app_.team().reload();
+	app_.team().reload(); // the skills too: every engine's copies follow
+	engine_skills_loaded_ = false;
 	fill();
-	// the skills go to the editor's own: offered to the engine in use (Claude Code with its plugin)
 	const std::string line = std::format("Imported {} bot(s) and {} skill(s).", agents, skills);
-	if (!skills || !offer_publish(line)) app_.toast().show(Toast::Kind::Info, line, {}, {}, 10.0);
+	app_.toast().show(Toast::Kind::Info, line, {}, {}, 10.0);
 }
 
 // ------------------------------------------------------------------ previews

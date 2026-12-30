@@ -7,6 +7,7 @@
 
 #include "team/bot_move.hpp"
 #include "team/bot_sheet.hpp"
+#include "team/engine_grid.hpp"
 #include "team/model_choices.hpp"
 #include "team/teammate.hpp"
 #include "team/workflow.hpp"
@@ -25,6 +26,8 @@ namespace ed {
 
 class EditorApp;
 class ModalPanel;
+class TeamMap;
+class TeamPanel;
 class Team;
 
 class TeamWindow {
@@ -32,6 +35,8 @@ public:
 	TeamWindow(EditorApp& app, Team& team);
 	~TeamWindow();
 	void open();
+	void open_panel(); // the sidebar's TEAM & BOTS, made once its sections are there
+	void refresh_panel();
 	// a new one (from scratch, or a copy of `from`)
 	void edit_new(const team::Teammate* from = nullptr);
 	void edit(const std::string& id);
@@ -46,9 +51,12 @@ public:
 	void publish_skills(const std::string& id);
 	// its card's Test run: the sheet with a sample (the last commit's diff, or `sample`), then both reports
 	void test_run(const std::string& id, const std::string& sample = {});
+	// the engines to use, then each bot's model on each of them (team/engine_grid)
+	void open_setup();
 
 private:
 	void build_roster();
+	void open_map(); // the team drawn (team/team_map)
 	void fill_roster();
 	void build_form();
 	void fill_form(const team::Teammate& t);
@@ -80,6 +88,8 @@ private:
 	std::vector<team::ModelEntry> model_entries_of(const std::string& engine);
 	// "Claude Code · Opus 5.5", "Session's engine · default model"
 	std::string run_badge(const team::Teammate& t);
+	// its model on the engine it prefers (else the default one)
+	std::string shown_model(const team::Teammate& t) const;
 	// the form's Model popup filled for its engine (from the cache; the engine asked again once per form)
 	void fill_model_popup();
 	void select_engine(const std::string& engine);
@@ -118,9 +128,14 @@ private:
 	std::vector<std::pair<std::string, Rid>> f_tools_;     // tool, checkbox
 	std::vector<std::pair<std::string, Rid>> f_tone_btns_, f_scope_btns_, f_mascot_btns_;
 	team::Teammate editing_;
+	team::Teammate form_base_; // as it was when the form opened (its models per engine)
 	bool editing_existing_ = false;
 
 	// ---- a bot's move between engines (M10) ----
+	std::unique_ptr<TeamPanel> panel_;
+	std::unique_ptr<TeamMap> map_;
+	bool back_to_map_ = false; // the form was opened from the map: closing it shows the map again
+	std::unique_ptr<EngineGridSheet> setup_;
 	std::unique_ptr<BotSheet> sheet_;
 	BotSheet& sheet();
 	// the engine / model a bot ran on before its last move here (the test run compares with it)

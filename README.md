@@ -148,13 +148,13 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   its live bubble says what it does ("running go test · 12s"), Maestro's plan shows as a
   checklist, and a finished turn folds its steps into a footer (steps, thinking time, cost).
   Questions and permission prompts are answered with buttons in the chat.
-- **Sessions have names.** A session is named after what it is about (the name you gave it, else the engine's own title, else one made from the first prompt), the same in the tabs, AI SESSIONS, the switcher, the Bots Board, the inbox and notifications; rename it in place (double-click, F2 or the header title).
+- **Sessions have names.** A session is named after what it is about (the name you gave it, else the engine's own title, else one made from the first prompt), the same in the tabs, Sessions, the switcher, the Bots Board, the inbox and notifications; rename it in place (double-click, F2 or the header title).
 - **Auto-resume after a usage limit.** A session that hits the 5-hour or weekly limit pauses and continues by itself when the limit resets (`[ai] auto_resume`).
 - **Your agents are the team.** The agents of the engine in use (Claude Code's `~/.claude/agents`,
   the project's `.claude/agents` and your plugins'; Antigravity's, OpenCode's and Kiro's own) and the
   editor's own bots, read without being changed; switch engines and the team follows. Maestro's instructions are regenerated at every session start from what
-  the engines have right now, with each engine's skills (a bot's skills missing on its engine are
-  flagged).
+  the engines have right now, with the one list of skills every bot has on every engine (a
+  skill found nowhere is flagged).
 - **Maestro adapts to your workflow.** When your `CLAUDE.md` (or the engine in use's own
   instructions: `AGENTS.md`, `GEMINI.md`, Kiro's steering) already defines an orchestration,
   the editor follows it instead of imposing its own (`[team] orchestrator`).
@@ -171,7 +171,7 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   (what git sees against the branch's base), with review checkboxes and diffs.
 - **Waiting for you** (`Mod+Alt+W`): every permission prompt, review request, stalled session,
   conflict, failed pipeline, routine draft and approval in one inbox, with desktop notifications.
-- **Bots Board** (`Mod+Alt+B`, ▦ in the toolbar): every bot at work across workspaces and
+- **Bots Board** (`Mod+Alt+B`, Agent › Bots Board… in the menu bar): every bot at work across workspaces and
   engines (subagents, background commands, routine runs, remote sessions) and a reviewable history
   of every task done, with its files, commits, builds, MRs, tokens and outcome; CSV / Markdown export.
 - **Multi-engine orchestration** ([docs/flows.md](docs/flows.md)): Maestro hands work to a bot
@@ -204,7 +204,7 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   commit and push.
 - **Conflicts** resolved in an IntelliJ-style 3-way merge (yours · result · theirs, apply /
   ignore per change, "resolve simple conflicts").
-- **Pipelines & MRs** (`Mod+Alt+I`): GitLab (`glab`, self-hosted included) and GitHub (`gh`)
+- **Pipelines & MRs** (`Mod+Alt+K`): GitLab (`glab`, self-hosted included) and GitHub (`gh`)
   through the CLIs you are already logged in with. Pipelines as a tree with downstream / child
   pipelines nested under their trigger jobs, live job logs with clickable `file:line`, run /
   retry / cancel / play manual jobs, merge requests with badges and threads. "To bot" drafts
@@ -223,7 +223,7 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 
 ### Keyboard first
 
-Everything is a command in the palette (`Mod+Shift+P`) and most have a key: `Mod+Shift+R` switch session, `Mod+Alt+K` the session's changes, `Mod+Alt+W` waiting for you, `Mod+Alt+B` Bots Board, `Mod+Alt+G` Background, `Mod+Shift+G` Git Studio, `Mod+Alt+I` Pipelines & MRs, `Mod+Alt+D` Containers, `Mod+Alt+R` Run. Every key can be rebound ([docs/reference.md](docs/reference.md#keys)).
+Everything is a command in the palette (`Mod+Shift+P`) and most have a key: `Mod+Shift+R` switch session, `Mod+Alt+I` the session's changes, `Mod+Z` in the conversation undoes the agent's whole turn, `Mod+Alt+W` waiting for you, `Mod+Alt+B` Bots Board, `Mod+Alt+G` Background, `Mod+Shift+G` Git Studio, `Mod+Alt+K` Pipelines & MRs, `Mod+Alt+D` Containers, `Mod+Alt+R` Run. Every key can be rebound ([docs/reference.md](docs/reference.md#keys)).
 
 ### Routines in the background
 
@@ -272,8 +272,8 @@ Dracula, Gruvbox Dark and Handmade Hero.
   it. Codex, Antigravity and Kiro get Odin's MCP server through their own CLI (the same command, or
   the Engines window's *Integration*).
 - **Engines.** The UI talks to engine interfaces, not to a CLI. The default engine is switched with
-  "AI: Switch Engine…" (`Mod+Alt+E`, or the engine in the status bar), and every open session follows
-  it in place, conversation included ([Engines](#engines)).
+  "AI: Switch Engine…" (`Mod+Alt+E`, or the engine in the status bar). A session is Odin's, not an
+  engine's: it can run on several at once, the conversation told to each ([Engines](#engines)).
 - **Engines window** ("AI: Engines…"): a tab per engine with its status, models, MCP servers (added /
   removed through the engine's own CLI), its own agents and skills, Odin's integration and the
   permission mode its new sessions start in ([docs/engines.md](docs/engines.md#engines-window)).
@@ -377,6 +377,7 @@ The most used keys:
 | `[ai] engine` | `"claude"` | the engine of new sessions: `claude`, `codex`, `gemini`, `opencode`, `kiro` or an `[ai.engines.<id>]` (Settings › AI) |
 | `[ai] keep_awake`, `stall_minutes` | true, 10 | keep the computer awake while a session works; stall detection |
 | `[ai] auto_resume`, `resume_message` | true, "" | resume a session by itself when its usage limit resets; what it is told |
+| `[agents] fix_ci` | true | a pipeline a session's push broke goes back to that session, up to 3 times in a row |
 | `[agents] queue_concurrency`, `max_depth`, `messages_per_thread`, `messages_per_minute`, `ping_pong` | 1, 4, 24, 12, 10 | bot messages and queues: tasks at once per bot, loop protection |
 | `[routines] background` | true | routines run in the background service |
 | `[builds] patterns` | built-in list | the commands Builds tracks |
@@ -404,11 +405,12 @@ agent you add. Everything in the editor follows it. To switch:
   files; engines that report nothing show no percentage. Nothing is asked over the network.
   The card says whether the engine is installed, where, its version, and whether it needs a login,
   with the command to copy.
-- **A new session:** the **+** of AI SESSIONS (or "AI: New Session...") always runs on the
+- **A new session:** the **+** of Sessions (or "AI: New Session...") always runs on the
   default engine; its sheet shows that engine's status and the folder list. No command per engine.
-- **For a running session:** the engine pill in its header (`Codex ▾`) → *Continue in Gemini CLI…*
-  starts a new session in the same folder, with a short handoff of the conversation drafted in its
-  composer. Nothing is sent until you press Send.
+- **For a running session:** the engine button in its header adds another engine, told the whole conversation; the
+  others go on. The button's menu has each engine with its state; ★ answers by default, and the menu changes that.
+- **One message to several:** `Mod+Shift+Enter` sends it to every engine of the session, `@codex @claude …`
+  to those you name. The answers stand side by side; *Use This Answer* picks the one they all go on from.
 
 <table>
 <tr>
@@ -416,7 +418,7 @@ agent you add. Everything in the editor follows it. To switch:
 <td><img src="docs/images/engines-new-session-dark.png" alt="New session: the default engine and the folder"></td>
 </tr>
 <tr>
-<td colspan="2"><img src="docs/images/engines-header-light.png" alt="A Codex session: the engine pill next to the model and the permission mode"></td>
+<td colspan="2"><img src="docs/images/engines-header-light.png" alt="A Codex session: its engine next to the model and the permission mode"></td>
 </tr>
 </table>
 
@@ -487,10 +489,11 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
   `codex mcp add`, `agy mcp add`, `kiro-cli mcp add` for the others. Your agents'
   `.md` files are only written back after you confirm an edit in the Team window; plugin agents
   are read-only.
-- **Permissions are never bypassed by the editor's automation.** Routines run with permission
-  mode `default`, never `bypassPermissions`; a prompt is answered only by an approval rule you
-  wrote, or waits in the inbox (an hour) for you. A routine draft never edits; dangerous commands
-  are never allowed by a rule. A new session record never starts in bypass mode.
+- **Permissions are bypassed only when you say so.** With *Bypass permissions* off, a prompt is
+  answered only by an approval rule you wrote, or waits for you (a routine's in the inbox, an hour);
+  dangerous commands are never allowed by a rule. With it on (Settings › AI, or your own Claude Code
+  default mode), nothing asks, routines and background bots included: your Deny rules still hold, and
+  a routine draft still never edits.
 - **Read-only CI access for agents.** `pipeline_status`, `job_log`, `mr_list`, `mr_detail` and
   `mr_threads` only read. Running pipelines, replying or merging are actions you take in the UI.
 - **ACP agents stay in their folder.** With `client_fs = true`, writes through the editor are

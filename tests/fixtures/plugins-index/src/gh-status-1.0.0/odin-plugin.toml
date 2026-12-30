@@ -1,0 +1,12 @@
+id = "odin.gh-status"
+name = "GitHub Status"
+version = "1.0.0"
+description = "Your pull requests and checks in the status bar."
+publisher = "odin"
+license = "MIT"
+odin = "^1"
+main = "main.lua"
+permissions = ["network:api.github.com", "secrets"]
+
+[contributes]
+commands = [{ id = "odin.gh-status.refresh", title = "GitHub Status: Refresh" }]

@@ -4,7 +4,9 @@
 # Also dist\odin-editor-windows-x64.zip: odin-editor.exe, odin-server.exe and the remote servers
 # of -Remote (default dist\remote: scripts/package_remote_server.sh) as remote\<os>-<arch>\odin-server,
 # and ripgrep (Search in Files): -Rg <rg.exe> (scripts/fetch_ripgrep.sh windows-x86_64 <dir>) as rg.exe beside the
-# program, its licenses in licenses\ripgrep\.
+# program, its licenses in licenses\ripgrep\. odin-plugin-host.exe (plugins with code, docs/plans/plugins.md G3)
+# goes beside the program: required when the build defines that target, or with $env:REQUIRE_PLUGIN_HOST = "1"
+# (releases), which also requires one beside every remote server.
 #
 #   scripts\package_windows.ps1 [-Build build] [-Out dist] [-Config Release]
 param(
@@ -31,7 +33,26 @@ New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item $Exe $Stage
 $Server = Join-Path (Split-Path $Exe) "odin-server.exe"
 if (Test-Path $Server) { Copy-Item $Server $Stage }
+$PluginHost = Join-Path (Split-Path $Exe) "odin-plugin-host.exe"
+$Targets = Join-Path $Build "CMakeFiles\TargetDirectories.txt"
+$Defined = (Test-Path $Targets) -and (Select-String -Path $Targets -Pattern "odin-plugin-host.dir" -SimpleMatch -Quiet)
+if (Test-Path $PluginHost) {
+	Copy-Item $PluginHost $Stage
+} elseif ($Defined -or $env:REQUIRE_PLUGIN_HOST -eq "1") {
+	Write-Error "no odin-plugin-host.exe beside $Exe (cmake --build $Build --target odin-plugin-host)"
+	exit 1
+} else {
+	Write-Warning "no odin-plugin-host.exe bundled: plugins with code will not run"
+}
 if (Test-Path $Remote) { Copy-Item -Recurse $Remote (Join-Path $Stage "remote") }
+if ($env:REQUIRE_PLUGIN_HOST -eq "1" -and (Test-Path (Join-Path $Stage "remote"))) {
+	foreach ($server in Get-ChildItem -Recurse -Path (Join-Path $Stage "remote") -Filter "odin-server") {
+		if (-not (Test-Path (Join-Path $server.DirectoryName "odin-plugin-host"))) {
+			Write-Error "no odin-plugin-host beside $($server.FullName) (scripts/package_remote_server.sh)"
+			exit 1
+		}
+	}
+}
 if ($Rg -and (Test-Path $Rg)) {
 	Copy-Item $Rg (Join-Path $Stage "rg.exe")
 	$Licenses = Join-Path $Stage "licenses\ripgrep"

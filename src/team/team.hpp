@@ -8,8 +8,10 @@
 #include "engine/bot_skills.hpp"
 #include "engine/engine_setup.hpp"
 #include "team/bot_move.hpp"
+#include "team/bot_run.hpp"
 #include "team/claude_config.hpp"
 #include "team/persona.hpp"
+#include "team/session_skills.hpp"
 #include "team/teammate.hpp"
 #include "team/workflow.hpp"
 
@@ -39,6 +41,9 @@ struct PresenceLine {
 
 class EditorApp;
 class TeamWindow;
+namespace session {
+class AgentSession;
+}
 
 class Team {
 public:
@@ -76,6 +81,25 @@ public:
 	// file; an agent the editor did not make (the user's, a project's, a plugin's) gets an override in
 	// the editor's looks.json, its own file untouched
 	bool set_engine_model(const std::string& id, const std::string& engine, const std::string& model, std::string& error);
+	// the same with its models on several engines at once (engine id -> model, "" the engine's default); the
+	// engines not named keep theirs. `engine`: nullopt leaves its preference as it is
+	bool set_models(const std::string& id, const std::optional<std::string>& engine, const std::vector<std::pair<std::string, std::string>>& models,
+		std::string& error);
+
+	// ---- where a bot runs (team/bot_run.hpp) ----
+	// what is installed, signed in, listed and picked now (kept for a second)
+	const team::RunFacts& run_facts() const;
+	// the engine and model a run of the bot gets: `session_engine` the engine of the session that starts it
+	team::RunPlan plan_run(const team::Teammate& t, const team::RunOn& given = {}, const std::optional<team::RunOn>& stage = {},
+		const std::string& session_engine = {}) const;
+	// the model bot `bot_id` uses on `engine` ("" the engine's default, or no such bot): a session that moves
+	// to another engine takes this one
+	std::string model_for(const std::string& bot_id, const std::string& engine) const;
+	// the engines the user wants to use (the setup's first step); {} every one
+	const std::vector<std::string>& picked_engines() const { return picked_; }
+	void set_picked_engines(std::vector<std::string> engines);
+	// a session runs on `engine` from now on: the user's and Odin's skills are copied there (once, on a worker)
+	void use_engine(const std::string& engine) const;
 	// an agent the editor did not make whose engine / model the editor overrides
 	bool overridden(const std::string& id) const;
 	// its persona on other engines (team/persona.hpp: "" auto, "carry", "native:<name>"): the editor's own
@@ -98,15 +122,20 @@ public:
 	const std::vector<team::Skill>& skills() const { return skills_; }
 	const std::vector<std::string>& mcp_servers() const { return mcp_servers_; }
 	// each engine's skills (engine::Setup's discovery, read on a worker when the team is read again and
-	// when the Engines window reads an engine): the roster's "Skills by engine", the bots' checks, handoffs
+	// when the Engines window reads an engine): the roster's one list of skills, the bots' checks, handoffs
 	const std::vector<team::EngineSkills>& engine_skills() const { return engine_skills_; }
 	void set_engine_skills(team::EngineSkills skills);
 	// the engine a bot runs on as its skills go: `engine`, else its own, else the default one
 	std::string skills_engine(const team::Teammate& t, const std::string& engine = {}) const;
-	// its declared skills its engine lacks (none when that engine's skills are not read yet)
+	// its declared skills found nowhere on this machine (every other one reaches it on any engine)
 	std::vector<std::string> missing_skills(const team::Teammate& t) const;
-	// what the bot is told of its skills on `engine` (team::skills_handoff), "" nothing
+	// what the bot is told of its skills on `engine`: the ones that engine has (team::skills_handoff), and the ones it
+	// cannot read there (a project's, a plugin's; all of them without a skills folder) in words
+	// (team/skill_carry). "" nothing
 	std::string skills_handoff(const team::Teammate& t, const std::string& engine) const;
+	// a skill was saved, imported or deleted: every engine's copies and the lists follow (on a worker); an open session
+	// hears of it with its next message
+	void skills_changed() { refresh_engine_skills(); }
 	// Maestro's roster (claude_config's maestro_section); prefix: how the editor's own are named;
 	// `session_engine`: the engine Maestro's session runs on ("" the default one)
 	std::string maestro_roster(std::string_view prefix = {}, const std::string& session_engine = {}) const;
@@ -198,6 +227,9 @@ public:
 	const team::WorkflowProfile* read_workflow();
 	void review_workflow(bool force);
 
+	// the sidebar's TEAM & BOTS (team/team_panel): made after the sidebar; drawn again when it is shown
+	void open_panel();
+	void refresh_panel();
 	// a bot's form (the Team window's Edit bot)
 	void edit(const std::string& id);
 	// tests and screenshots (EDITOR_RUN "team:..."): the Team window's (team_window.hpp)
@@ -205,12 +237,16 @@ public:
 
 	// told when the team changed (saved, removed, reloaded)
 	void listen(std::function<void()> fn) { listeners_.push_back(std::move(fn)); }
+	// the bots the enabled plugins bring (src/plugins/plugin_manager): listed as the editor's own after
+	// the user's (one of the user's with the same id wins), each one's `plugin` naming its plugin; reloads
+	void set_plugin_bots(std::vector<team::Teammate> bots);
 
 private:
 	void changed();
 	EditorApp& app_;
 	std::unique_ptr<TeamWindow> window_;
 	std::vector<team::Teammate> members_;
+	std::vector<team::Teammate> plugin_bots_; // set_plugin_bots
 	std::map<std::string, Rid> textures_; // "mascot|#color"
 	std::list<std::string> texture_order_; // most recently used first (the cache is bounded)
 	std::vector<std::function<void()>> listeners_;
@@ -227,8 +263,26 @@ private:
 	mutable bool skill_sources_read_ = false;
 	// <config>/bot-redirects.json written again (the team changed)
 	void write_redirects();
+	std::string agents_redirects_; // the redirects the --agents file was written with
+	std::string carried_skills(const team::Teammate& t, const std::string& engine) const;
+	// Claude Code is given a relay under the bot's name (redirects): a session of it there runs as its real definition
+	bool relayed(const std::string& id) const;
+	// what each open session knows of the skills: its engine, their stamps at its last turn (team_skills.cpp)
+	struct SkillsTold {
+		std::string engine;
+		engine::SkillStamps stamps;
+	};
+	std::map<std::string, SkillsTold> skills_told_;
+	void host_session_skills();
+	std::vector<std::string> session_skill_dirs(const session::AgentSession& s);
+	std::string session_skills_text(const session::AgentSession& s, bool fresh, const std::string& message);
+	std::vector<std::string> picked_;
+	mutable std::set<std::string> engines_used_; // engines a session ran on since Odin started
+	mutable team::RunFacts facts_;
+	mutable double facts_at_ = -1.0;
 	std::string redirects_written_;
-	// every engine a bot runs on (and Claude Code, the default one): their skills read again on a worker
+	// every engine in use (the default one, the picked ones, the bots', the sessions'): the shared skills
+	// published to it, then its skills read again, on a worker
 	void refresh_engine_skills();
 	std::string discovery_stamp_; // the agent folders' times when read: a session start reads them again when they moved
 	std::string discovery_stamp() const;
@@ -239,6 +293,7 @@ private:
 		std::string engine; // the engine its sessions run on ("" the default)
 		std::string model;  // the model the editor runs it with ("" its file's)
 		std::string persona; // its persona on other engines (team/persona.hpp; "" auto)
+		std::vector<std::pair<std::string, std::string>> models; // its models per engine ("default" the engine's)
 	};
 	std::map<std::string, LookEntry> looks_;
 	std::optional<team::WorkflowProfile> profile_;

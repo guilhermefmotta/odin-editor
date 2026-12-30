@@ -14,6 +14,9 @@ namespace ed::appearance {
 // where it is read at most every 30 s).
 bool system_prefers_dark();
 
+// The system asks for no see-through surfaces (macOS: Accessibility, Reduce transparency). false elsewhere.
+bool reduce_transparency();
+
 // "System" (the default) follows the system: the light or the dark theme given;
 // any other name is itself.
 std::string resolve_theme(const std::string& configured, const std::string& light, const std::string& dark);

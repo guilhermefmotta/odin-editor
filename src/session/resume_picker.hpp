@@ -1,7 +1,7 @@
 // The session sheet, in two modes:
 //
 //   Workspace  "New Workspace" (and the start screen, the editor opened without arguments): a new
-//              session on the default engine in a folder (the recent repositories / worktrees,
+//              session on the engine picked (the default first) in a folder (the recent repositories / worktrees,
 //              Browse…, Clone…, as "AI: New Session…" lists them: session/folder_picker's FolderList)
 //              above "Resume a session": the past sessions of every engine
 //   Switch     "AI: Switch Session (any project)…" (Mod+Shift+R): only the sessions
@@ -99,6 +99,8 @@ public:
 	ResumePicker& operator=(const ResumePicker&) = delete;
 
 	void open(Mode mode = Mode::Switch);
+	// EDITOR_RUN "newws:engine:<id>", "newws:folder:<path>", "newws:dump"
+	void test(const std::string& what);
 	Mode mode() const { return mode_; }
 	// reads the history in the background (no modal), for recent_folders()
 	void prefetch() { scan(); }
@@ -136,11 +138,15 @@ private:
 	std::unique_ptr<ModalPanel> panel_;
 	Rid filter_ = R_INVALID_ID, list_ = R_INVALID_ID, path_ = R_INVALID_ID, count_ = R_INVALID_ID;
 	Rid new_box_ = R_INVALID_ID, folder_list_ = R_INVALID_ID, engine_title_ = R_INVALID_ID, engine_status_ = R_INVALID_ID;
+	Rid engines_ = R_INVALID_ID;
 	Rid resume_title_ = R_INVALID_ID, hint_ = R_INVALID_ID;
-	Rid browse_ = R_INVALID_ID, clone_ = R_INVALID_ID, settings_ = R_INVALID_ID;
+	Rid browse_ = R_INVALID_ID, clone_ = R_INVALID_ID, branch_ = R_INVALID_ID, settings_ = R_INVALID_ID;
 	Rid open_folder_ = R_INVALID_ID, project_ = R_INVALID_ID;
 	FolderList folders_;
 	EngineLine engine_;
+	std::string picked_;                  // the engine picked for the new workspace ("" the default)
+	std::vector<std::string> engine_ids_; // the popup's rows
+	bool filling_ = false;
 	std::vector<PastSession> sessions_; // newest first
 	std::vector<size_t> shown_;         // indexes into sessions_, in display order
 	std::vector<std::string> texts_;    // the rows' text (the list reads them by index)

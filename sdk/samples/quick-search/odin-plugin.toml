@@ -1,0 +1,16 @@
+id = "odin-samples.quick-search"
+name = "Quick Search"
+version = "1.0.0"
+description = "Search the workspace from a command: type a query, pick a hit from a quick pick."
+publisher = "odin-samples"
+license = "MIT"
+odin = "^1"
+main = "main.lua"
+permissions = ["fs:workspace"]
+activation = ["onCommand:odin-samples.quick-search.find", "onCommand:odin-samples.quick-search.todos"]
+
+[contributes]
+commands = [
+	{ id = "odin-samples.quick-search.find", title = "Quick Search: Find in Workspace…" },
+	{ id = "odin-samples.quick-search.todos", title = "Quick Search: TODOs in Workspace…" },
+]

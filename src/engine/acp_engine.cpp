@@ -10,6 +10,7 @@
 #include "engine/engine_setup.hpp"
 #include "engine/kiro_model.hpp"
 #include "engine/slash_commands.hpp"
+#include "plugins/plugin_contrib.hpp"
 #include "remote/host.hpp"
 #include "team/claude_config.hpp"
 #include "team/workflow.hpp"
@@ -257,6 +258,11 @@ bool AcpEngineSession::start(const StartParams& params) {
 	if (!at.host) options.additional_directories = params.add_dirs; // (a remote session: its host's folders, not these)
 	options.mcp_servers = Json::array({ Json::object({ { "name", "odin" }, { "command", Json(mcp_command) },
 		{ "args", Json::array({ "--mcp" }) }, { "env", std::move(mcp_env) } }) });
+	// the enabled plugins' MCP servers (src/plugins/plugin_contrib), for an agent on this computer
+	if (!at.host) {
+		const Json servers = plugins::acp_mcp_servers(); // named: items() refers into it
+		for (const Json& server : servers.items()) options.mcp_servers.push(server);
+	}
 	acp::Out out;
 	im.client.begin(options, out);
 	im.apply(out);

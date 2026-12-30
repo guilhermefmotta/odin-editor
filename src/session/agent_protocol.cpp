@@ -8,11 +8,14 @@
 #include "hub/hub_model.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstring>
 #include <cstdlib>
 #include <format>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 
 namespace ed::session {
 
@@ -162,6 +165,25 @@ int64_t parse_iso_time(std::string_view t) {
 	return secs;
 }
 
+int64_t parse_iso_time_ms(std::string_view t) {
+	const int64_t secs = parse_iso_time(t);
+	if (secs == 0) return 0;
+	int64_t ms = 0, unit = 100;
+	if (t.size() > 19 && t[19] == '.') {
+		for (size_t i = 20; i < t.size() && t[i] >= '0' && t[i] <= '9' && unit > 0; ++i, unit /= 10) ms += (t[i] - '0') * unit;
+	}
+	return secs * 1000 + ms;
+}
+
+std::string step_time(double seconds) {
+	if (seconds < 0.1) return {};
+	if (seconds < 9.95) return std::format("{:.1f} s", seconds);
+	const int whole = static_cast<int>(seconds + 0.5);
+	if (whole < 60) return std::format("{} s", whole);
+	if (whole < 3600) return std::format("{}m {:02}s", whole / 60, whole % 60);
+	return std::format("{}h {:02}m", whole / 3600, whole / 60 % 60);
+}
+
 std::string chat_time(int64_t when, int64_t now) {
 	if (when <= 0) return {};
 	const std::time_t a = static_cast<std::time_t>(when), b = static_cast<std::time_t>(now);
@@ -178,10 +200,105 @@ std::string chat_time(int64_t when, int64_t now) {
 	return std::format("{} {} {:02}:{:02}", at.tm_mday, kMonths[at.tm_mon % 12], at.tm_hour, at.tm_min);
 }
 
+namespace {
+uint64_t next_uid() {
+	static uint64_t last = 0; // the UI thread's conversations and the workers' (a transcript parsed): one counter each
+	static std::mutex mutex;
+	const std::lock_guard<std::mutex> lock(mutex);
+	return ++last;
+}
+} // namespace
+
+void Conversation::stamp(Block& b) const {
+	if (b.uid == 0) b.uid = next_uid();
+	if (origin_engine_.empty() || b.origin.kind != Block::Origin::Kind::Unknown) return;
+	if (b.kind == Block::Kind::User) {
+		b.origin.kind = Block::Origin::Kind::User;
+		b.to = { origin_engine_ };
+	} else if (b.kind == Block::Kind::Notice) {
+		b.origin.kind = Block::Origin::Kind::Editor;
+		return; // never part of a fan-out's replies
+	} else {
+		b.origin = { Block::Origin::Kind::Engine, origin_engine_, info_.model.empty() ? origin_model_ : info_.model };
+	}
+	b.fanout = fanout_;
+}
+
+void Conversation::adopt(const Conversation& screen, const std::string& from, const std::string& forward) {
+	std::unordered_map<uint64_t, size_t> mine; // this lane's own blocks as they are here
+	for (size_t i = 0; i < blocks_.size(); ++i)
+		if (blocks_[i].lane.empty()) mine[blocks_[i].uid] = i;
+	std::vector<Block> all;
+	all.reserve(screen.blocks_.size());
+	std::unordered_map<size_t, size_t> moved; // old index here -> new index
+	for (const Block& b : screen.blocks_) {
+		if (b.lane == origin_engine_ && !b.lane.empty()) {
+			const auto it = mine.find(b.uid);
+			Block own = it != mine.end() ? blocks_[it->second] : b;
+			if (it != mine.end()) moved[it->second] = all.size();
+			own.lane.clear();
+			own.revision = b.revision + 1;
+			own.collapsed = b.collapsed; // opened / closed on screen
+			all.push_back(std::move(own));
+			continue;
+		}
+		Block copy = b;
+		if (copy.lane.empty() && copy.kind != Block::Kind::User && copy.kind != Block::Kind::Pick) {
+			copy.lane = from;
+			if (copy.kind == Block::Kind::Approval && copy.forward_key.empty()) {
+				copy.forward_key = forward;
+				copy.forward_id = copy.request_id;
+				copy.request_id = "fwd:" + forward + ":" + copy.request_id;
+			}
+			++copy.revision;
+		}
+		all.push_back(std::move(copy));
+	}
+	blocks_ = std::move(all);
+	auto remap = [&](auto& indices) {
+		for (auto it = indices.begin(); it != indices.end();) {
+			const auto to = moved.find(it->second);
+			if (to == moved.end()) {
+				it = indices.erase(it);
+				continue;
+			}
+			it->second = to->second;
+			++it;
+		}
+	};
+	remap(stream_blocks_);
+	remap(skill_waiting_);
+	if (!screen.title_.empty()) title_ = screen.title_;
+	if (!screen.prompt_.empty()) prompt_ = screen.prompt_;
+	absorb_places(screen);
+}
+
+void Conversation::absorb_places(const Conversation& other) {
+	for (const auto& [path, n] : other.edited_) {
+		const auto at = std::find_if(edited_.begin(), edited_.end(), [&](const auto& e) { return e.first == path; });
+		if (at == edited_.end()) edited_.emplace_back(path, n);
+		else at->second = std::max(at->second, n);
+	}
+	for (const std::string& dir : other.touched_dirs_)
+		if (std::find(touched_dirs_.begin(), touched_dirs_.end(), dir) == touched_dirs_.end()) touched_dirs_.push_back(dir);
+}
+
+int64_t Conversation::now_ms() const {
+	if (line_ms_ > 0) return line_ms_;
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void Conversation::end_step(Block& b, bool failed) {
+	if (b.state == Block::State::Running && b.started_ms > 0) b.seconds = static_cast<double>(std::max<int64_t>(0, now_ms() - b.started_ms)) / 1000.0;
+	b.state = failed ? Block::State::Failed : Block::State::Done;
+}
+
 Block& Conversation::push(Block::Kind kind) {
 	Block& b = blocks_.emplace_back();
 	b.kind = kind;
+	stamp(b);
 	b.when = line_time_ > 0 ? line_time_ : static_cast<int64_t>(std::time(nullptr));
+	if (kind == Block::Kind::Tool || kind == Block::Kind::Skill) b.started_ms = now_ms();
 	b.collapsed = kind == Block::Kind::Tool || kind == Block::Kind::Thinking || kind == Block::Kind::Skill;
 	return b;
 }
@@ -212,6 +329,7 @@ void Conversation::clear() {
 void Conversation::restore_append(Block block) {
 	if (block.state == Block::State::Running) block.state = Block::State::Done;
 	if (prompt_.empty() && block.kind == Block::Kind::User) prompt_ = block.text;
+	if (block.uid == 0) block.uid = next_uid();
 	blocks_.push_back(std::move(block));
 }
 
@@ -221,6 +339,7 @@ void Conversation::restore(std::vector<Block> blocks) {
 	for (Block& b : blocks_) {
 		if (b.state == Block::State::Running) b.state = Block::State::Done;
 		if (prompt_.empty() && b.kind == Block::Kind::User) prompt_ = b.text;
+		if (b.uid == 0) b.uid = next_uid();
 	}
 }
 
@@ -286,6 +405,18 @@ void Conversation::add_user(std::string text, std::vector<BlockImageRef> images,
 	b.files = std::move(files);
 }
 
+void Conversation::add_pick(const std::string& fanout, const std::string& engine) {
+	Block b;
+	b.kind = Block::Kind::Pick;
+	b.state = Block::State::Done;
+	b.origin.kind = Block::Origin::Kind::User;
+	b.fanout = fanout;
+	if (!engine.empty()) b.to = { engine };
+	b.when = static_cast<int64_t>(std::time(nullptr));
+	b.uid = next_uid();
+	blocks_.push_back(std::move(b));
+}
+
 void Conversation::add_notice(std::string text, bool error) {
 	Block& b = push(error ? Block::Kind::Error : Block::Kind::Notice);
 	b.text = std::move(text);
@@ -296,7 +427,7 @@ void Conversation::add_notice(std::string text, bool error) {
 void Conversation::add_report(const std::string& tool_use_id, std::string text, bool failed, const std::string& agent, const std::string& task) {
 	add_report(tool_use_id, std::move(text), failed);
 	for (Block& b : blocks_) {
-		if (b.kind != Block::Kind::Text || b.tool_id != "report-" + tool_use_id) continue;
+		if (b.kind != Block::Kind::Text || !b.lane.empty() || b.tool_id != "report-" + tool_use_id) continue;
 		if (!agent.empty()) b.agent = agent;
 		if (!task.empty()) b.agent_task = task;
 		++b.revision;
@@ -309,7 +440,7 @@ void Conversation::add_report(const std::string& tool_use_id, std::string text, 
 	if (tool_use_id.empty() || text.empty()) return;
 	const std::string id = "report-" + tool_use_id;
 	for (Block& b : blocks_) {
-		if (b.kind != Block::Kind::Text || b.tool_id != id) continue;
+		if (b.kind != Block::Kind::Text || !b.lane.empty() || b.tool_id != id) continue;
 		if (text.size() > b.text.size()) b.text = std::move(text);
 		if (failed) b.state = Block::State::Failed;
 		++b.revision;
@@ -338,6 +469,7 @@ bool Conversation::take_files_touched() { return std::exchange(files_touched_, f
 int Conversation::find_tool(std::string_view id) const {
 	if (id.empty()) return -1;
 	for (size_t i = blocks_.size(); i-- > 0;) {
+		if (!blocks_[i].lane.empty()) continue; // another lane's: its ids are its own
 		if ((blocks_[i].kind == Block::Kind::Tool || blocks_[i].kind == Block::Kind::Skill) && blocks_[i].tool_id == id) return static_cast<int>(i);
 	}
 	return -1;
@@ -391,10 +523,11 @@ bool Conversation::apply_line(std::string_view text) {
 bool Conversation::apply(const Json& line) {
 	// the time of what this line adds (a transcript says it; a live line is now)
 	line_time_ = parse_iso_time(line["timestamp"].as_string());
+	line_ms_ = parse_iso_time_ms(line["timestamp"].as_string());
 	struct Reset {
-		int64_t& t;
-		~Reset() { t = 0; }
-	} reset_time{ line_time_ };
+		int64_t &t, &ms;
+		~Reset() { t = ms = 0; }
+	} reset_time{ line_time_, line_ms_ };
 	const std::string& type = line["type"].as_string();
 	// builds: the main agent's and its subagents' commands (a transcript line names its folder)
 	{
@@ -464,7 +597,8 @@ bool Conversation::apply(const Json& line) {
 	else if (type == "attachment") {
 		// a transcript: the tools a skill allows, right after its body
 		const Json& a = line["attachment"];
-		if (a["type"].as_string() != "command_permissions" || blocks_.empty() || blocks_.back().kind != Block::Kind::Skill) return active;
+		if (a["type"].as_string() != "command_permissions" || blocks_.empty() || blocks_.back().kind != Block::Kind::Skill || !blocks_.back().lane.empty())
+			return active;
 		Block& b = blocks_.back();
 		b.skill_tools.clear();
 		for (const Json& t : a["allowedTools"].items()) b.skill_tools.push_back(t.as_string());
@@ -486,13 +620,14 @@ bool Conversation::apply(const Json& line) {
 void Conversation::settle() {
 	// nobody asks any more: the process that asked is gone
 	for (Block& b : blocks_) {
+		if (!b.lane.empty()) continue; // another lane's: its own conversation says
 		if (b.kind == Block::Kind::Approval && b.answer == Block::Answer::Pending) {
 			b.answer = Block::Answer::Expired;
 			++b.revision;
 		}
 		// a skill whose result never came (the process ended)
 		if (b.kind == Block::Kind::Skill && b.state == Block::State::Running) {
-			b.state = Block::State::Failed;
+			end_step(b, true);
 			if (b.result.empty()) b.result = "(interrupted)";
 			++b.revision;
 		}
@@ -668,7 +803,7 @@ void Conversation::apply_assistant(const Json& message) {
 		Block* target = nullptr;
 		if (!id.empty()) {
 			for (Block& b : blocks_) {
-				if (b.streamed && b.kind == want && b.message_id == id) {
+				if (b.streamed && b.lane.empty() && b.kind == want && b.message_id == id) {
 					target = &b;
 					break;
 				}
@@ -741,7 +876,7 @@ void Conversation::apply_user(const Json& line) {
 			if (at < 0) continue;
 			Block& b = blocks_[static_cast<size_t>(at)];
 			const bool failed = item["is_error"].as_bool();
-			b.state = failed ? Block::State::Failed : Block::State::Done;
+			end_step(b, failed);
 			{
 				const std::string full = text_of(item["content"]);
 				b.result_chars = full.size(); // what it put into the context (session/tool_patterns)
@@ -830,11 +965,12 @@ void Conversation::apply_result(const Json& line) {
 		return false;
 	};
 	for (Block& b : blocks_) {
+		if (!b.lane.empty()) continue; // another lane's turn goes on
 		// a skill a background agent loads goes on after the main turn
 		const bool skill_runs_on = b.kind == Block::Kind::Skill && !b.agent.empty();
 		if ((b.kind == Block::Kind::Tool || (b.kind == Block::Kind::Skill && !skill_runs_on)) && b.state == Block::State::Running &&
 			!in_background(b.tool_id)) {
-			b.state = Block::State::Failed;
+			end_step(b, true);
 			if (b.result.empty()) b.result = "(interrupted)";
 			++b.revision;
 		}
@@ -915,6 +1051,8 @@ int Conversation::forwarded_index(std::string_view key, std::string_view request
 size_t Conversation::add_forwarded(Block approval) {
 	approval.kind = Block::Kind::Approval;
 	approval.collapsed = false;
+	approval.uid = next_uid(); // a card of its own, whatever it was copied from
+	approval.lane.clear();
 	if (approval.when == 0) approval.when = static_cast<int64_t>(std::time(nullptr));
 	blocks_.push_back(std::move(approval));
 	++blocks_.back().revision;
@@ -1682,7 +1820,7 @@ bool Conversation::apply_sub_skill(const std::string& parent, const Json& line) 
 		if (at < 0 || blocks_[static_cast<size_t>(at)].kind != Block::Kind::Skill) continue;
 		Block& b = blocks_[static_cast<size_t>(at)];
 		const bool failed = item["is_error"].as_bool();
-		b.state = failed ? Block::State::Failed : Block::State::Done;
+		end_step(b, failed);
 		b.result = preview(without_error_tags(text_of(item["content"])));
 		++b.revision;
 		if (!failed && b.text.empty() && b.result.find("(forked execution") == std::string::npos) skill_waiting_[parent] = static_cast<size_t>(at);
@@ -1702,7 +1840,13 @@ bool groupable_tool(const Block& b) {
 	return b.input_json.find("\"run_in_background\":true") == std::string::npos;
 }
 
-std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks) {
+std::vector<ToolGroup> group_tools(const std::vector<Block>& all, const std::vector<size_t>& only) {
+	struct {
+		const std::vector<Block>& all;
+		const std::vector<size_t>& only;
+		size_t size() const { return only.size(); }
+		const Block& operator[](size_t i) const { return all[only[i]]; }
+	} const blocks{ all, only };
 	std::vector<ToolGroup> out;
 	size_t i = 0;
 	while (i < blocks.size()) {
@@ -1744,11 +1888,41 @@ std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks) {
 				g.running = true;
 				g.shown = last_tool;
 			}
+			const size_t next = g.end;
+			g.first = only[g.first];
+			g.shown = only[g.shown];
+			g.end = only[last_tool] + 1;
 			out.push_back(g);
+			i = next;
+			continue;
 		}
 		i = g.end;
 	}
 	return out;
+}
+
+namespace {
+std::vector<size_t> every(size_t n) {
+	std::vector<size_t> out(n);
+	for (size_t i = 0; i < n; ++i) out[i] = i;
+	return out;
+}
+} // namespace
+
+std::vector<ToolGroup> group_tools(const std::vector<Block>& blocks) { return group_tools(blocks, every(blocks.size())); }
+
+std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) { return turns_of(blocks, every(blocks.size())); }
+
+bool last_pick(const std::vector<Block>& blocks, size_t index) {
+	for (size_t i = index + 1; i < blocks.size(); ++i)
+		if (blocks[i].kind == Block::Kind::Pick && blocks[i].fanout == blocks[index].fanout) return false;
+	return index < blocks.size() && blocks[index].kind == Block::Kind::Pick;
+}
+
+std::string picked_engine(const std::vector<Block>& blocks, const std::string& id) {
+	for (size_t i = blocks.size(); i-- > 0 && !id.empty();)
+		if (blocks[i].kind == Block::Kind::Pick && blocks[i].fanout == id) return blocks[i].to.empty() ? std::string() : blocks[i].to.front();
+	return {};
 }
 
 bool folded_step(const Block& b) {
@@ -1761,19 +1935,23 @@ bool folded_step(const Block& b) {
 	}
 }
 
-std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
+std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks, const std::vector<size_t>& only) {
 	std::vector<TurnInfo> out;
 	TurnInfo t;
+	// first / end: places in `only` until a turn is closed
 	auto close = [&](size_t end) {
-		t.end = end;
-		if (t.end > t.first) out.push_back(t);
+		if (end <= t.first) return;
+		t.first = only[t.first];
+		t.end = only[end - 1] + 1;
+		out.push_back(t);
 	};
-	for (size_t i = 0; i < blocks.size(); ++i) {
+	for (size_t k = 0; k < only.size(); ++k) {
+		const size_t i = only[k];
 		const Block& b = blocks[i];
 		if (b.kind == Block::Kind::User) {
-			close(i);
+			close(k);
 			t = TurnInfo{};
-			t.first = i + 1;
+			t.first = k + 1;
 			continue;
 		}
 		switch (b.kind) {
@@ -1783,9 +1961,9 @@ std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
 		case Block::Kind::Result:
 			// the end of a turn: what comes next (Claude answering on its own, a task that ended) is a new one
 			t.result = i;
-			close(i + 1);
+			close(k + 1);
 			t = TurnInfo{};
-			t.first = i + 1;
+			t.first = k + 1;
 			continue;
 		case Block::Kind::Thinking: ++t.thoughts; break;
 		case Block::Kind::Skill:
@@ -1808,18 +1986,18 @@ std::vector<TurnInfo> turns_of(const std::vector<Block>& blocks) {
 		default: break;
 		}
 	}
-	close(blocks.size());
+	close(only.size());
 	return out;
 }
 
 std::string turn_footer(const TurnInfo& t, const std::vector<Block>& blocks) {
 	std::vector<std::string> parts;
-	if (t.steps) parts.push_back(std::format("\xF0\x9F\x9B\xA0 {} step{}", t.steps, t.steps == 1 ? "" : "s")); // 🛠
-	if (t.skills) parts.push_back(std::format("\xF0\x9F\xA7\xA9 {} skill{}", t.skills, t.skills == 1 ? "" : "s")); // 🧩
+	if (t.steps) parts.push_back(std::format("{} step{}", t.steps, t.steps == 1 ? "" : "s"));
+	if (t.skills) parts.push_back(std::format("{} skill{}", t.skills, t.skills == 1 ? "" : "s"));
 	if (t.failed) parts.push_back(std::format("{} failed", t.failed));
-	if (t.thoughts) parts.push_back("\xF0\x9F\x92\xAD thought"); // 💭
-	if (t.handoffs) parts.push_back(std::format("\xF0\x9F\x93\xA3 {} hand-off{}", t.handoffs, t.handoffs == 1 ? "" : "s")); // 📣
-	if (t.plans && !t.steps) parts.push_back("\xF0\x9F\x93\x8B plan updated"); // 📋
+	if (t.thoughts) parts.push_back("thought");
+	if (t.handoffs) parts.push_back(std::format("{} hand-off{}", t.handoffs, t.handoffs == 1 ? "" : "s"));
+	if (t.plans && !t.steps) parts.push_back("plan updated");
 	if (t.background) parts.push_back(std::format("{} background task{} \xE2\x9C\x93", t.background, t.background == 1 ? "" : "s"));
 	// the time and the cost of the turn, from its "Done" line
 	if (t.result != TurnInfo::kNone && t.result < blocks.size()) {

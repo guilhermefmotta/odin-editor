@@ -3,18 +3,20 @@
 // read from the activity model (src/activity, no polling of its own):
 //
 //   ▾ ● Workspace 1           wsA · 2 sessions · needs you
-//        [owl] Maestro  Permission A2        ◆ permission
-//        [owl] Maestro  long job A1          ● working 2m
+//     [owl] Maestro            ◆ permission
+//           Permission A2
+//     [owl] Maestro            ● working 2m
+//           long job A1
 //        +2 idle
 //
-// The rows (workspace/workspace_bots_model): the bot's mascot (14 px) and name, what it works on, its
-// state. A click goes to it (its workspace, its tab, the card that waits: ActivityHub::act "open");
+// The rows (workspace/workspace_bots_model): the bot's mascot (22 px, under the workspace's dot) and name, its
+// state at the right, what it works on below. A click goes to it (its workspace, its tab, the card that waits: ActivityHub::act "open");
 // hovering shows ✕ (stop). A workspace's bots are open by default when it is the one shown or one of
 // them needs the user; ▾ / ▸ on its row folds them (kept per workspace: wslist::Entry::bots).
 //
 // Where TEAM & BOTS' other functions went: New Bot… in WORKSPACES' "+" menu (with New Workspace,
 // New Session); Team… / New Bot… / Bots Board… in the title-bar Activity pill's right-click menu and the
-// command palette; a bot's queue as "☰ n" on its row. Users who had TEAM & BOTS get a one-time hint.
+// command palette; a bot's queue as "☰ n" on its row.
 //
 // B2e: a click on a workspace row that needs the user fronts the waiting session (not the last front
 // tab); Mod+Alt+N ("Go to Next Needs You") cycles every waiting item across workspaces.
@@ -90,7 +92,6 @@ private:
 	void act(const std::string& id, const std::string& action);
 	void open_plus_menu();
 	void open_pill_menu(float x, float y);
-	void maybe_hint();
 	Binding& bind(const std::string& workspace, const std::string& id, int what);
 	static void on_clicked(Rid button, void* user_data);
 	static int on_row_event(Rid row, const REvent* event, void* user_data);
@@ -104,7 +105,7 @@ private:
 	std::set<std::string> show_idle_;   // the workspaces whose idle sessions are listed
 	std::deque<Binding> bindings_;
 	std::string last_jump_;             // the item Mod+Alt+N went to last
-	Timer tick_, change_timer_;
+	Timer tick_, change_timer_, fit_timer_;
 	Rid menu_ = R_INVALID_ID;
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

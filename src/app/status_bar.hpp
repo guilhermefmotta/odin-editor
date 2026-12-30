@@ -27,14 +27,14 @@ public:
 	const std::string& claude_text() const { return claude_text_; }
 
 private:
-	Rid header_crumbs_{}, header_file_{}, badge_lsp_{};
-	Rid tb_folder_{}, tb_file_{}, tb_dirty_{}, tb_symbol_{};
-	Rid branch_{}, position_{}, lsp_{}, message_{}, claude_{}, language_{}, indent_{};
+	Rid header_crumbs_{}, header_file_{}, symbol_{};
+	Rid position_{}, lsp_{}, message_{}, claude_{}, language_{}, indent_{};
 	Rid last_editor_ = R_INVALID_ID;
 	int last_line_ = -1, last_column_ = -1;
 	std::string claude_text_;
 	bool started_ = false; // show_claude ran once (at init, before the sessions exist): the sessions are there after it
 	void show_claude();
+	Timer message_timer_;
 	Timer usage_timer_; // the usage read again now and then (an engine's files change without an event)
 };
 

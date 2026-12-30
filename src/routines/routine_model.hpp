@@ -92,6 +92,8 @@ int64_t last_due(const Schedule& s, int64_t now);
 
 // {{name}} replaced by vars[name] ("" when unknown); {{name|fallback}} with a fallback
 std::string expand(std::string_view text, const std::map<std::string, std::string>& vars);
+// a prompt: what others wrote (a job's log, a comment, a title) marked as data (core/untrusted.hpp)
+std::string expand_prompt(std::string_view text, std::map<std::string, std::string> vars);
 // '*' any run of characters, '?' one; an empty pattern matches anything
 bool glob_match(std::string_view pattern, std::string_view text);
 // the routine wants this event: its trigger, and its filter against the event's subject

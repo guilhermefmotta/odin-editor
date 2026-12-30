@@ -97,6 +97,9 @@ public:
 	void fetch();
 	void pull();
 	void push();
+	void push_force();    // with lease, asks first; never main / master / develop
+	void write_message(); // the commit message written by the default engine from what is staged
+	fs::path target_folder() const;
 	void merge_continue();
 	void merge_abort();
 	void load_branches(std::function<void(std::vector<gitmodel::Branch>)> done);
@@ -169,7 +172,11 @@ private:
 	fs::path last_folder_;
 	fs::path pinned_; // a root chosen in Git Studio; empty: follow the current file
 	Rid repo_menu_ = R_INVALID_ID;
-	fs::path target_folder() const;
+	void report_failure(const std::string& what, const ProcessResult& r);
+	std::string failure_; // what "Fix with Bot" drafts
+	fs::path failure_root_;
+	void fix_failure();
+	bool writing_ = false; // write_message is waiting for its answer
 	// worker results check it before touching the module after shutdown
 	std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 

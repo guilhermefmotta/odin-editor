@@ -47,6 +47,18 @@ bool event_status(const HookPayload& payload, Status& status);
 
 // A session the editor knows: started here (live while its terminal runs),
 // or found in Claude Code's history of the repository (~/.claude/projects).
+// One engine a session runs on (docs/plans/multi-engine-sessions.md): a session runs on 0..N at once, one
+// lane per engine.
+struct LaneRecord {
+	std::string engine;     // the engine id ("claude", never "")
+	std::string model, mode;
+	std::string session_id; // the engine's own session id: only to resume it
+	int64_t synced = -1;    // how many blocks of the editor's copy (session_history) it has seen; -1 all of them
+	bool primary = false;   // the one that answers by default: the record's old fields are its own
+	std::string notes;      // a mark of the pinned notes it was told last ("" none)
+	bool operator==(const LaneRecord&) const = default;
+};
+
 struct SessionRecord {
 	std::string key;        // ours: "<time>-<n>"; history entries: "h-<claude id>"
 	std::string repo;       // repository root ('/' separators)
@@ -77,7 +89,15 @@ struct SessionRecord {
 	// the window's workspace it belongs to (WORKSPACES, workspace/workspace_list): "ws" line; "" an
 	// older record (it belongs to the workspace whose folders hold it, else the active one)
 	std::string workspace;
+	// every engine it runs on, the primary among them ("lane" lines); empty: one lane, the fields above
+	// (claude_id, model, mode, engine), which always are the primary's: an older Odin reads those
+	std::vector<LaneRecord> lanes;
 };
+// the record's lanes, the primary's from the old fields (never empty; one primary, one lane an engine)
+std::vector<LaneRecord> lanes_of(const SessionRecord& record);
+// `lanes` written into the record: the primary's into the old fields; `lanes` kept only when they say more
+// than those (more than one, or one that has not seen everything)
+void set_lanes(SessionRecord& record, std::vector<LaneRecord> lanes);
 
 // ---- session names ----
 // A short title from a first prompt: mentions (@path), attachments ([image: x]), code blocks,

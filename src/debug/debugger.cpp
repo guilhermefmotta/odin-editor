@@ -8,6 +8,7 @@
 #include "core/process.hpp"
 #include "remote/host.hpp"
 #include "editor/document_manager.hpp"
+#include "plugins/plugin_contrib.hpp"
 #include "workspace/workspace.hpp"
 
 #include <algorithm>
@@ -219,7 +220,25 @@ void Debugger::reload_configs() {
 	fill_configs();
 }
 
+std::vector<std::string> Debugger::adapter_ids() const {
+	std::vector<std::string> out;
+	for (const dap::AdapterConfig& a : configs_.adapters) out.push_back(a.id);
+	return out;
+}
+
 void Debugger::fill_configs() {
+	// the enabled plugins' debug adapters (src/plugins), after the configured ones of the same type
+	for (const plugins::Live& l : plugins::live()) {
+		for (const plugins::DapAdapter& d : l.dap) {
+			if (configs_.adapter(d.type)) continue;
+			dap::AdapterConfig a;
+			a.id = d.type;
+			a.command.push_back(plugins::resolve_command(l.dir, d.command));
+			for (const std::string& arg : plugins::resolve_args(l.dir, d.args)) a.command.push_back(arg);
+			a.languages = d.languages;
+			configs_.adapters.push_back(std::move(a));
+		}
+	}
 	if (config_combo_ == R_INVALID_ID) return;
 	const int selected = Rcombo_box_get_selected(config_combo_);
 	Rcombo_box_clear_items(config_combo_);

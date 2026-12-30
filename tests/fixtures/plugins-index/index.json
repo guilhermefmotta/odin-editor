@@ -1,0 +1,75 @@
+{
+  "comment": "TEST FIXTURE, made by make_fixtures.sh: sample plugins, throwaway test-only keys",
+  "version": 1,
+  "plugins": [
+    {
+      "id": "odin.hello-theme", "name": "Hello Theme", "publisher": "odin",
+      "description": "A calm purple theme in light and dark, on Odin's macOS shapes.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/hello-theme.png", "tags": ["theme", "purple"],
+      "versions": [
+        { "version": "1.1.0", "odin": "^1", "url": "packages/odin.hello-theme-1.1.0.odinplugin", "sha256": "936219986b00381cbc93b9de49cab8a6c8557c57b4b3cec2a6848b0b8d2b6468", "signature": "DrNvH4+UiseOiYqRlnqbOp0vNMfNsa0lDRODrVsITI5IaXJ5QI8O1pYXOCV1lgjo+PbxKIdheKR4KQYu94OpBg==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" },
+        { "version": "1.0.0", "odin": "^1", "url": "packages/odin.hello-theme-1.0.0.odinplugin", "sha256": "65ed8baa13efdf8c045aead3fdfb37971cba971728e2bd5ce460ff607b5c9081", "signature": "iiWFjxS3DXyKzjKXChd7jlW2Er+vRPHR/suIYUHgKxACtxisgYvBG6RajA5UhSWxkV8Mv9bd7aODsfJ08iqlDQ==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    },
+    {
+      "id": "odin.gh-status", "name": "GitHub Status", "publisher": "odin",
+      "description": "Your pull requests and checks in the status bar.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/gh-status.png", "tags": ["github", "status-bar"],
+      "versions": [
+        { "version": "1.1.0", "odin": "^1", "url": "packages/odin.gh-status-1.1.0.odinplugin", "sha256": "7981e41874d92f56bfaf519fd8f270686cb80a25beffe9a9f313f2f2a671cb29", "signature": "RyKMGkkwgWlyIiOohtfX7w1vZBW7FS3DE5Dpz6LkFUUbc7Dqx3Z/9YoY6QGxrw51+DpvFd9G1jPAx0sPoh8iBQ==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" },
+        { "version": "1.0.0", "odin": "^1", "url": "packages/odin.gh-status-1.0.0.odinplugin", "sha256": "ea4c2b94012c64f12ce813d6574066f809e7918f9378eaca02f7350bb463c43c", "signature": "ar6dfvOAIJzAzGp4ZwgpvJ6+c4kdXN1rl+QDfIc6+W+OGpVF+rV6uepsk6b2jJrC6ly5Wicm0GV6GX4A97B5Cw==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    },
+    {
+      "id": "odin.go-snippets", "name": "Go Snippets", "publisher": "odin",
+      "description": "Snippets for Go: tests, table-driven tests, error checks.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/go-snippets.png", "tags": ["go", "snippets"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^1", "url": "packages/odin.go-snippets-1.0.0.odinplugin", "sha256": "cdb574882c46de4b71a7569ec56afaa1464ff3900e9652c42f5fcce61251679f", "signature": "cekKtDQfz6sTYN3C1LzHhyz9qDMmfMZaSlMYZHlI4KYsptibVayPKcqJ1bs4I1GHx5BeGQg2qtbv1zL1lN1jAg==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    },
+    {
+      "id": "odin.future-tools", "name": "Future Tools", "publisher": "odin",
+      "description": "Needs plugin API 2 (a newer Odin).",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/future-tools.png", "tags": ["api2"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^2", "url": "packages/odin.future-tools-1.0.0.odinplugin", "sha256": "adb3259a81c3713833a75e2df8dd0fb551074ad2ddb90c7d24362d000a4135bc", "signature": "aN1bnCxd08kCPPRGLY8Y4dY7IJpmRo/hgDZsQd6S15DZgDgMDidT5oXvpTvXMyEN2DVfqAug98ow+2l4Y2jyAA==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    },
+    {
+      "id": "acme.docker-tools", "name": "Docker Tools", "publisher": "acme",
+      "description": "Compose up / down, logs and a Dockerfile language.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/docker-tools.png", "tags": ["docker", "containers"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^1", "url": "packages/acme.docker-tools-1.0.0.odinplugin", "sha256": "b97373f75de6eda574386e77b6a4e285a7cc4d9e54b1ba2c424ceebf665ec4f3", "signature": "i7IhtySgU3tkxGDwlxLjgjdNT6PfQKEFxjGwSmbTmSuiESEglzFXyXOEZgn0va0z7VbuV4ydGJCo0pnNl5TdBg==", "publisherKey": "DiVeYOAdVxb5nyO4bqJMc+q405+HXGTHv6nzoaEIo8g=" }
+      ]
+    },
+    {
+      "id": "acme.compose-lint", "name": "Compose Lint", "publisher": "acme",
+      "description": "Checks docker-compose.yml as you type.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/compose-lint.png", "tags": ["docker", "lint"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^1", "url": "packages/acme.compose-lint-1.0.0.odinplugin", "sha256": "e464ad9f8ec95551605df45427a99f48aee544439a8b76ae2058a8f3b47fd6ff", "signature": "LSoFBoguxH3nsfQKPxMco5fEYjVl9M8GcnN3BdCuz4pY413AwctTj8aZaQuG8wOCae8oz7A1AqGSlsOBff89BA==", "publisherKey": "JRfo0/AxJ1OAnOHG8MSEc8wK4q07n0EqC52q6YsSh08=" }
+      ]
+    },
+    {
+      "id": "odin.tampered", "name": "Tampered Sample", "publisher": "odin",
+      "description": "A package changed after it was signed: Odin refuses it.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/tampered.png", "tags": ["test"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^1", "url": "packages/odin.tampered-1.0.0.odinplugin", "sha256": "686ea92cceed3fc304fa49b86e97de5e2137713a7437ee708151369d13b249ad", "signature": "omERa101JJ0M/Mw5pEMekytx7hqYJlRo84e8ZYAnZZLP148xNbxcf1ncWsEQazAiV2uCoCy2/F/AFTFiGFvuBA==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    },
+    {
+      "id": "odin.bad-signature", "name": "Bad Signature Sample", "publisher": "odin",
+      "description": "Signed by a key that is not its publisher's: Odin refuses it.",
+      "repo": "https://github.com/odin-editor/plugins-samples", "icon": "icons/bad-signature.png", "tags": ["test"],
+      "versions": [
+        { "version": "1.0.0", "odin": "^1", "url": "packages/odin.bad-signature-1.0.0.odinplugin", "sha256": "09efd5e094726787ba9772441cb76bd667adaa7917cb84c69258df3a4a9550f8", "signature": "6wMP7nZUqJbzXSopIy2jlzwvzPIDD36X3v9D/GqJbtYjnfP15sGp5iNgzjIDXfhDdnWd+dXq+dLERRsnImkEAw==", "publisherKey": "scn0B4T9GQP1nD3pMiLhhOGoCBZQo1TmDgFmj7jsg28=" }
+      ]
+    }
+  ],
+  "revoked": [
+    { "id": "odin.go-snippets", "versions": ["0.9.0"], "reason": "Sample: an old version with a bug" }
+  ]
+}

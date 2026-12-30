@@ -1,0 +1,33 @@
+--- a/src/widgets/menu.c
++++ b/src/widgets/menu.c
+@@ -106,6 +106,19 @@
+ 
+ static void rvn_shortcut_format(RKey key, uint32_t modifiers, char* out, size_t size) {
+ 	char single[2];
++#ifdef __APPLE__
++	/* as the menus of macOS write it: control, option, shift, command, then the key */
++	static const struct { RKey key; const char* sign; } signs[] = {
++		{ R_KEY_ENTER, "\xE2\x86\xA9" }, { R_KEY_BACKSPACE, "\xE2\x8C\xAB" }, { R_KEY_DELETE, "\xE2\x8C\xA6" }, { R_KEY_ESCAPE, "\xE2\x8E\x8B" },
++		{ R_KEY_TAB, "\xE2\x87\xA5" }, { R_KEY_LEFT, "\xE2\x86\x90" }, { R_KEY_RIGHT, "\xE2\x86\x92" }, { R_KEY_UP, "\xE2\x86\x91" }, { R_KEY_DOWN, "\xE2\x86\x93" }
++	};
++	const char* name = rvn_key_name(key, single);
++	size_t i;
++	for (i = 0; i < RVN_COUNT_OF(signs); i++) if (signs[i].key == key) name = signs[i].sign;
++	snprintf(out, size, "%s%s%s%s%s", (modifiers & R_MOD_CTRL) ? "\xE2\x8C\x83" : "", (modifiers & R_MOD_ALT) ? "\xE2\x8C\xA5" : "",
++		(modifiers & R_MOD_SHIFT) ? "\xE2\x87\xA7" : "", (modifiers & R_MOD_SUPER) ? "\xE2\x8C\x98" : "", name);
++	return;
++#endif
+ 	snprintf(out, size, "%s%s%s%s%s", (modifiers & R_MOD_CTRL) ? "Ctrl+" : "", (modifiers & R_MOD_SUPER) ? "Super+" : "",
+ 		(modifiers & R_MOD_ALT) ? "Alt+" : "", (modifiers & R_MOD_SHIFT) ? "Shift+" : "", rvn_key_name(key, single));
+ }
+--- a/src/widgets/text_input.c
++++ b/src/widgets/text_input.c
+@@ -88,7 +88,7 @@
+ 				rvn_color_fade(rvn_widget_color(widget, R_COLOR_FOCUS), lit * (1.0f - lit) * 2.0f));
+ 		}
+ 	}
+-	if (input->edit.length == 0 && input->placeholder && (!focused || rvn_widget_family(widget) != RVN_FAMILY_RAVEN)) {
++	if (input->edit.length == 0 && input->placeholder) {
+ 		rvn_paint_push_clip(painter, area);
+ 		rvn_paint_text_in(painter, R_INVALID_ID, rvn_widget_font_size(widget, 0.0f), area, 0.0f, input->placeholder, -1,
+ 			rvn_widget_color(widget, R_COLOR_TEXT_PLACEHOLDER));

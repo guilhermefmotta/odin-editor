@@ -688,7 +688,7 @@ struct FakeWorld : flow::Host, Router::Host {
 	void make_worktree(const std::string&, const std::string&, std::function<void(std::string, std::string, std::string)> done) override { done({}, {}, "no"); }
 	void diff_worktree(const std::string&, const std::string&, std::function<void(std::string, std::vector<std::string>, std::string)> done) override { done({}, {}, "no"); }
 	void apply_patch(const std::string&, const std::string&, std::function<void(std::string)> done) override { done("no"); }
-	void remove_worktree(const std::string&, const std::string&) override {}
+	void retire_worktree(const flow::BranchTree&, const std::string&) override {}
 	int64_t now() override { return clock++; }
 	// ---- Router::Host ----
 	std::vector<Live> live_sessions(const std::string& teammate) override {

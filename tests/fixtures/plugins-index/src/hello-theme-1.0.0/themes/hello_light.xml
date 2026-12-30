@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Hello Light: a sample plugin theme (tests/fixtures/plugins-index) -->
+<Theme Name="HelloLight" Look="RavenLight" Dark="false" Accent="#AF52DE" Material="Solid">
+	<Colors Window="#F5F2F8" Panel="#FFFFFF" Text="#1D1B20" Accent="#AF52DE"/>
+</Theme>
