@@ -38,6 +38,7 @@ struct SessionRecord;
 class WorkspaceRoots;
 class FileLock;
 class WorkspaceBots;
+class ModalPanel;
 
 namespace fs = std::filesystem;
 
@@ -148,6 +149,10 @@ private:
 	void update_activity();
 	void open_menu(size_t index, float x, float y);
 	void rename_row(size_t index, bool inline_field);
+	// a sheet of every AI session the workspace has had (open or not), newest first: a click opens it
+	// in a tab (the workspace shown first). A workspace row's double-click, its menu's "All Sessions…"
+	void show_all_sessions(size_t index);
+	static void on_session_clicked(Rid button, void* user_data);
 	static void on_row_clicked(Rid button, void* user_data);
 	static int on_row_event(Rid row, const REvent* event, void* user_data);
 
@@ -171,6 +176,10 @@ private:
 	std::vector<Rid> rows_;
 	Rid menu_ = R_INVALID_ID;
 	size_t menu_index_ = 0;
+	std::unique_ptr<ModalPanel> sessions_sheet_; // show_all_sessions
+	Rid sessions_list_ = R_INVALID_ID;
+	std::string sessions_ws_;                    // the workspace it lists
+	std::deque<std::string> session_keys_;       // a row's session (its button's user data)
 	Timer save_timer_, activity_timer_;
 	bool capture_frozen_ = false; // capture_for_quit: the tabs as they were before close_all
 	// whether each local folder of the workspaces is on disk, as a worker last found it (a slow

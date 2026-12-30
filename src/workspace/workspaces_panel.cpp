@@ -7,6 +7,7 @@
 #include "core/files.hpp"
 #include "core/ipc.hpp"
 #include "core/log.hpp"
+#include "core/modal_panel.hpp"
 #include "core/ui_kit.hpp"
 #include "engine/engine.hpp"
 #include "editor/document_manager.hpp"
@@ -17,6 +18,7 @@
 #include "session/session_model.hpp"
 #include "session/session_workspace.hpp"
 #include "session/sessions.hpp"
+#include "team/team.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/search_scope.hpp"
 #include "workspace/sidebar_layout.hpp"
@@ -30,6 +32,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <format>
 #include <optional>
 
@@ -711,8 +714,8 @@ void WorkspacesPanel::rebuild_rows() {
 			tip += r + (std::find(missing.begin(), missing.end(), r) != missing.end() ? "  (missing: not on disk now; back when it is)\n" : "\n");
 		if (w.roots.empty()) tip += "No folder yet\n";
 		if (asks > 0) tip += std::format("{} request{} of its sessions wait{} for it\n", asks, asks == 1 ? "" : "s", asks == 1 ? "s" : "");
-		tip += current ? "Shown now \xC2\xB7 double-click: rename \xC2\xB7 right click: more"
-					   : "click: switch to it \xC2\xB7 double-click: rename \xC2\xB7 right click: more";
+		tip += current ? "Shown now \xC2\xB7 double-click: all its sessions \xC2\xB7 F2: rename \xC2\xB7 right click: more"
+					   : "click: switch to it \xC2\xB7 double-click: all its sessions \xC2\xB7 F2: rename \xC2\xB7 right click: more";
 		const std::string xml = std::format(
 			R"(<Button Style="Flat" Class="{}" Tooltip="{}"><HBox Spacing="6" Slot.Padding="2,2">
 				<Button Name="ws.fold" AccessibleName="Show or hide its bots" Style="Flat" Slot.VAlign="Center" Tooltip="Show / hide its bots"><Label Class="muted" FontSize="14" MinWidth="12">{}</Label></Button>
@@ -750,8 +753,11 @@ int WorkspacesPanel::on_row_event(Rid, const REvent* event, void* user_data) {
 	const auto* b = static_cast<const RowBinding*>(user_data);
 	WorkspacesPanel* self = b->self;
 	const size_t index = b->index;
-	if ((event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT && event->clicks == 2) ||
-		(event->type == R_EVENT_KEY_DOWN && event->key == R_KEY_F2 && event->modifiers == 0)) {
+	if (event->type == R_EVENT_MOUSE_DOWN && event->button == R_MOUSE_LEFT && event->clicks == 2) {
+		post_ui([self, index] { self->show_all_sessions(index); });
+		return R_TRUE;
+	}
+	if (event->type == R_EVENT_KEY_DOWN && event->key == R_KEY_F2 && event->modifiers == 0) {
 		post_ui([self, index] { self->rename_row(index, true); });
 		return R_TRUE;
 	}
@@ -794,6 +800,7 @@ void WorkspacesPanel::open_menu(size_t index, float x, float y) {
 				case 4: self->remove_folder(ws, at.x, at.y); break;
 				case 5: self->close(ws); break;
 				case 8: self->stop(ws); break;
+				case 9: self->show_all_sessions(index); break;
 				case 6:
 					if (ws != self->list_.active && !self->activate(ws)) break;
 					self->app_.workspace_changes().show();
@@ -809,6 +816,7 @@ void WorkspacesPanel::open_menu(size_t index, float x, float y) {
 		return item;
 	};
 	if (w.id != list_.active) add("Switch to Workspace", 1);
+	add("All Sessions\xE2\x80\xA6", 9);
 	add("Review Changes\xE2\x80\xA6", 7);
 	add("Show Changes\xE2\x80\xA6", 6);
 	add("Rename\xE2\x80\xA6", 2);
@@ -832,6 +840,96 @@ void WorkspacesPanel::rename_row(size_t index, bool inline_field) {
 		return;
 	}
 	if (const auto text = prompt_text(app_.window(), "Rename Workspace", "The workspace's name (empty: Workspace N)", w.name)) rename(w.id, *text);
+}
+
+// ---- every session of a workspace (its row's double-click) ----
+
+namespace {
+// "just now", "5 min ago", "3 h ago", "2 days ago"
+std::string ago(int64_t when, int64_t now) {
+	if (when <= 0) return {};
+	const int64_t s = std::max<int64_t>(0, now - when);
+	if (s < 60) return "just now";
+	if (s < 3600) return std::format("{} min ago", s / 60);
+	if (s < 86400) return std::format("{} h ago", s / 3600);
+	const int64_t d = s / 86400;
+	return d == 1 ? "yesterday" : std::format("{} days ago", d);
+}
+} // namespace
+
+void WorkspacesPanel::show_all_sessions(size_t index) {
+	if (index >= list_.items.size()) return;
+	const wslist::Entry w = list_.items[index];
+	if (!sessions_sheet_) {
+		const Rid find_bar = app_.widget("findwidget");
+		const Rid overlay = find_bar != R_INVALID_ID ? Rwidget_get_parent(find_bar) : R_INVALID_ID;
+		if (overlay == R_INVALID_ID) return;
+		sessions_sheet_ = std::make_unique<ModalPanel>(overlay, files::generic(app_.ui_dir()), "Sessions", "chat", "wssessions.content");
+		sessions_sheet_->set_size_policy("workspace-sessions", 0.42f, 0.6f);
+		const std::string xml = R"(<ScrollBox Slot.Fill="1"><VBox Name="wssessions.list" Spacing="1" Slot.Padding="6,4,6,6"/></ScrollBox>)";
+		const Rid root = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (root == R_INVALID_ID) return;
+		Rwidget_add_child(sessions_sheet_->content(), root);
+		Rslot_set_fill(root, 1.0f);
+		sessions_list_ = find_widget(root, "wssessions.list");
+	}
+	if (sessions_list_ == R_INVALID_ID) return;
+	sessions_ws_ = w.id;
+	// its sessions, newest first (the ones it holds, open or not)
+	std::vector<const session::SessionRecord*> mine;
+	for (const session::SessionRecord& r : app_.sessions().records()) {
+		if (workspace_of(r) == w.id) mine.push_back(&r);
+	}
+	std::stable_sort(mine.begin(), mine.end(), [](const auto* a, const auto* b) {
+		return std::max(a->updated, a->started) > std::max(b->updated, b->started);
+	});
+	Rwidget_clear_children(sessions_list_);
+	session_keys_.clear();
+	const int64_t now = static_cast<int64_t>(std::time(nullptr));
+	if (mine.empty()) {
+		const std::string xml = R"(<Label Class="dim" FontSize="12" Wrap="true" Slot.Padding="6,6">No AI session in this workspace yet.</Label>)";
+		if (const Rid hint = Rwidget_create_from_xml(xml.c_str(), xml.size()); hint != R_INVALID_ID) Rwidget_add_child(sessions_list_, hint);
+	}
+	for (const session::SessionRecord* r : mine) {
+		const char* dot = r->status == session::Status::Waiting ? "t-amber" : r->status == session::Status::Working ? "t-emerald" : "dim";
+		std::string line = engine::Registry::get().engine(r->engine.empty() ? std::string("claude") : r->engine).name();
+		if (!r->agent.empty()) line += " \xC2\xB7 " + app_.team().who(r->agent).name;
+		if (r->status == session::Status::Working) line += " \xC2\xB7 working";
+		else if (r->status == session::Status::Waiting) line += " \xC2\xB7 needs you";
+		if (const std::string when = ago(std::max(r->updated, r->started), now); !when.empty()) line += " \xC2\xB7 " + when;
+		std::string title = session::shown_title(*r);
+		if (title.empty()) title = "Untitled session";
+		const std::string xml = std::format(
+			R"(<Button Style="Flat" Class="navrow" Tooltip="Open this session in a tab"><HBox Spacing="6" Slot.Padding="4,3">
+				<Label Class="{}" FontSize="12" Slot.VAlign="Center">{}</Label>
+				<VBox Slot.Fill="1" Spacing="0">
+					<Label FontSize="13" Wrap="false">{}</Label>
+					<Label Class="muted" FontSize="11" Wrap="false">{}</Label>
+				</VBox>
+			</HBox></Button>)",
+			dot, "\xE2\x97\x8F", escape_xml(title), escape_xml(line));
+		const Rid row = Rwidget_create_from_xml(xml.c_str(), xml.size());
+		if (row == R_INVALID_ID) continue;
+		Rwidget_add_child(sessions_list_, row);
+		session_keys_.push_back(r->key);
+		Rwidget_set_user_handle(row, &session_keys_.back());
+		Rbutton_set_clicked_callback(row, &WorkspacesPanel::on_session_clicked, this);
+	}
+	sessions_sheet_->set_title(w.name + " \xC2\xB7 Sessions");
+	sessions_sheet_->set_badge(std::to_string(mine.size()));
+	sessions_sheet_->open();
+}
+
+void WorkspacesPanel::on_session_clicked(Rid button, void* user_data) {
+	auto* self = static_cast<WorkspacesPanel*>(user_data);
+	const auto* key = static_cast<const std::string*>(Rwidget_get_user_handle(button));
+	if (!key) return;
+	post_ui([self, key = *key] {
+		if (self->sessions_sheet_) self->sessions_sheet_->close();
+		// its workspace in front first: the tab opens there (a session opened belongs to the one shown)
+		if (self->sessions_ws_ != self->list_.active && !self->activate(self->sessions_ws_)) return;
+		self->app_.sessions().open_session(key);
+	});
 }
 
 // ---- what the menu does ----

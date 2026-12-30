@@ -72,8 +72,10 @@ the header and the window's title ("Workspace 2 › api"). The **WORKSPACES** se
 dot turns green / amber). A click on a row **switches the window to that workspace in place**: its
 folders become the explorer's, its editor tabs come back, its AI session tabs show and Sessions
 lists only its sessions. The sidebar's panels and their sizes stay exactly as they are (the same
-window, the same panels). Double-click (or F2) renames in place; the right click has Switch to
-Workspace, Rename…, Add Folder…, Remove Folder… (several folders) and Close Workspace (its sessions
+window, the same panels). A double-click opens **every AI session the workspace has had** (open
+or not, newest first, with its engine, bot, state and when): a click on one opens its tab (the
+workspace shown first). F2 renames in place; the right click has Switch to Workspace, All
+Sessions…, Rename…, Add Folder…, Remove Folder… (several folders) and Close Workspace (its sessions
 stop, asked first when some are open). In the palette: "Workspace: Rename…", "Workspace: Close
 Workspace", "Workspace: Next / Previous Workspace".
 - **A workspace owns its sessions.** Every AI session belongs to one workspace (a `ws` line in
