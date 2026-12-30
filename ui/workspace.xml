@@ -19,10 +19,10 @@
   Saving this file in a Debug build reloads the window.
 -->
 <Window Title="Odin" Width="1440" Height="900" MinWidth="640" MinHeight="420"
-	CustomHeader="true" MacBackdrop="Blur">
+	CustomHeader="true" MacBackdrop="Blur" WinBackdrop="Acrylic">
 	<!-- the modals float over the whole window (a layer above the header, sidebar and panes) -->
 	<Overlay Name="window.overlay">
-	<!-- the chrome's material: the system's own on macOS (vibrancy), the theme's panel color elsewhere. The header and the
+	<!-- the chrome's material: the system's own on macOS (vibrancy) and Windows (Mica / Acrylic), the theme's panel color elsewhere. The header and the
 	     sidebar draw nothing over it; the canvas and the status bar are solid -->
 	<BackgroundBlur Name="window.shell" Class="shell" Style="Native" CornerRadius="0">
 	<VBox>

@@ -56,6 +56,13 @@ bool reduce_transparency() {
 	const CFStringRef domain = CFSTR("com.apple.universalaccess");
 	CFPreferencesAppSynchronize(domain);
 	return CFPreferencesGetAppBooleanValue(CFSTR("reduceTransparency"), domain, nullptr) != 0;
+#elif defined(_WIN32)
+	// Settings > Personalization > Colors > Transparency effects off
+	DWORD enabled = 1, size = sizeof(enabled);
+	if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+			L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &enabled, &size) != ERROR_SUCCESS)
+		return false;
+	return enabled == 0;
 #else
 	return false;
 #endif

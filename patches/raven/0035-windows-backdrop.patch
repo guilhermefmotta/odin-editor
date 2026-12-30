@@ -1,0 +1,81 @@
+diff --git a/src/xml/xml_loader.c b/src/xml/xml_loader.c
+--- a/src/xml/xml_loader.c
++++ b/src/xml/xml_loader.c
+@@ -870,6 +870,14 @@ void rvn_xml_window_read(const rvn_xml_node_t* root, rvn_xml_window_t* window, i
+ 			if (ok && window->backdrop != (int)R_BACKDROP_NONE) window->flags |= R_WINDOW_TRANSPARENT;
+ #else
+ 			ok = R_TRUE;
++#endif
++		} else if (RVN_ATTR("WinBackdrop")) {
++			/* a material of Windows (acrylic, mica) on Windows only: the window stays opaque elsewhere */
++#ifdef _WIN32
++			ok = rvn_xml_parse_backdrop(value, &window->backdrop);
++			if (ok && window->backdrop != (int)R_BACKDROP_NONE) window->flags |= R_WINDOW_TRANSPARENT;
++#else
++			ok = R_TRUE;
+ #endif
+ 		} else if (RVN_ATTR("ClearColor")) {
+ 			ok = rvn_parse_color(value, &window->clear);
+diff --git a/src/xml/xml_schema.c b/src/xml/xml_schema.c
+--- a/src/xml/xml_schema.c
++++ b/src/xml/xml_schema.c
+@@ -153,6 +153,7 @@ static const rvn_schema_attribute_t g_window[] = {
+ 	B("Transparent", "The window can be seen through where nothing is drawn (needs a compositing window system)."),
+ 	C("Backdrop", "None|Transparent|Blur|Acrylic|Mica", "What the system shows behind a window that is seen through: the desktop as it is, blurred, or a material of Windows 11."),
+ 	C("MacBackdrop", "None|Transparent|Blur", "Backdrop on macOS only: the window stays opaque on the other systems."),
++	C("WinBackdrop", "None|Transparent|Blur|Acrylic|Mica", "Backdrop on Windows only: the window stays opaque on the other systems."),
+ 	C("Theme", "Default|Dark|Light|GlassDark|GlassLight|HighContrastDark|HighContrastLight", "Theme of this window only (its content, island, menus and background): a name, or a theme file; the other windows keep the one of the application. Default: the one of the application."),
+ };
+ 
+diff --git a/src/platform/win32/win32_platform.c b/src/platform/win32/win32_platform.c
+--- a/src/platform/win32/win32_platform.c
++++ b/src/platform/win32/win32_platform.c
+@@ -1412,6 +1412,11 @@ static void rvn_win32_set_accent(rvn_pwindow_t* window, int state, DWORD color)
+ 	g_dwm.set_composition(window->handle, &data);
+ }
+ 
++/* Rset_backdrop_transparency, 0 (a hint of what is behind) to 4 (the most): on Windows 11 22H2 and later
++   one of the system's materials (Mica Alt, Mica, Acrylic); before, the veil of the acrylic accent gets thinner */
++static int rvn_win32_transparency = 2;
++static void rvn_win32_set_backdrop_transparency(int level) { rvn_win32_transparency = level; }
++
+ static int rvn_win32_window_set_backdrop(rvn_pwindow_t* window, int backdrop, int dark) {
+ 	BOOL dark_mode = dark ? TRUE : FALSE;
+ 	int system_type = 1; /* DWMSBT_NONE */
+@@ -1422,6 +1427,8 @@ static int rvn_win32_window_set_backdrop(rvn_pwindow_t* window, int backdrop, in
+ 	/* the materials of the system are light or dark with the theme of the application */
+ 	if (g_dwm.set_attribute) g_dwm.set_attribute(window->handle, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
+ 
++	/* acrylic follows the level of transparency asked for: mica at the lowest two, on the systems that have it */
++	if (backdrop == (int)R_BACKDROP_ACRYLIC && rvn_win32_transparency <= 1 && g_dwm.build >= 22621u) backdrop = (int)R_BACKDROP_MICA;
+ 	if (backdrop == (int)R_BACKDROP_MICA && g_dwm.build < 22000u) given = backdrop = (int)R_BACKDROP_ACRYLIC;
+ 	rvn_win32_set_alpha(window, backdrop != (int)R_BACKDROP_NONE);
+ 	/* the surface under the frame no longer white: the copies of the screen show the backdrop, not white */
+@@ -1436,14 +1443,16 @@ static int rvn_win32_window_set_backdrop(rvn_pwindow_t* window, int backdrop, in
+ 		if (g_dwm.build >= 22621u && g_dwm.set_attribute) {
+ 			system_type = 3; /* DWMSBT_TRANSIENTWINDOW: acrylic */
+ 		} else if (g_dwm.set_composition) {
+-			/* ACCENT_ENABLE_ACRYLICBLURBEHIND, with a veil of the color of the theme (0xAABBGGRR) */
+-			rvn_win32_set_accent(window, 4, dark ? 0x99202020u : 0x99F3F3F3u);
++			/* ACCENT_ENABLE_ACRYLICBLURBEHIND, with a veil of the color of the theme (0xAABBGGRR), thinner as the level rises */
++			static const DWORD veil[5] = { 0xE6u, 0xCCu, 0x99u, 0x70u, 0x48u };
++			rvn_win32_set_accent(window, 4, (veil[rvn_win32_transparency] << 24) | (dark ? 0x202020u : 0xF3F3F3u));
+ 		} else {
+ 			given = (int)R_BACKDROP_TRANSPARENT;
+ 		}
+ 	} else if (backdrop == (int)R_BACKDROP_MICA) {
+ 		if (g_dwm.build >= 22621u) {
+-			system_type = 2; /* DWMSBT_MAINWINDOW: mica */
++			/* DWMSBT_TABBEDWINDOW (Mica Alt, the least seen through) at the lowest level, else DWMSBT_MAINWINDOW: mica */
++			system_type = rvn_win32_transparency == 0 ? 4 : 2;
+ 		} else if (g_dwm.set_attribute) {
+ 			BOOL mica = TRUE;
+ 			g_dwm.set_attribute(window->handle, 1029 /* DWMWA_MICA_EFFECT, Windows 11 21H2 */, &mica, sizeof(mica));
+@@ -2005,6 +2014,7 @@ const rvn_platform_t* rvn_platform_win32(void) {
+ 		.window_begin_resize = rvn_win32_window_begin_resize,
+ 		.native_regions = R_TRUE,
+ 		.window_set_backdrop = rvn_win32_window_set_backdrop,
++		.set_backdrop_transparency = rvn_win32_set_backdrop_transparency,
+ 		.window_set_opacity = rvn_win32_window_set_opacity,
+ 		.window_set_topmost = rvn_win32_window_set_topmost,
+ 		.window_set_picture_in_picture = rvn_win32_window_set_picture_in_picture,

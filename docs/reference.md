@@ -118,7 +118,7 @@ keymap_mode = "default"   # default, vim, emacs
 
 [ui]
 scale = 1.0               # the whole interface
-transparency = 2          # macOS: what the sidebar and the bars let through, 0 subtle .. 4 clear
+transparency = 2          # macOS, Windows: what the sidebar and the bars let through, 0 subtle .. 4 clear
 
 [font]
 size = 14

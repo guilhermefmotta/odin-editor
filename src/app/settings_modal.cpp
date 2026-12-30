@@ -145,8 +145,8 @@ bool SettingsModal::build() {
 	bind_spin("set.scale", kScale, 0.75, 2.0, 0.05, 2);
 	bind_spin("set.contrast", kContrast, 0.0, 2.0, 0.25, 2);
 	bind_combo("set.transparency", kTransparency, { "Subtle", "Soft", "Medium", "Strong", "Clear" });
-#ifndef __APPLE__
-	set_visible(find("set.transparency.row"), false); // the material is the system's: macOS only
+#if !defined(__APPLE__) && !defined(_WIN32)
+	set_visible(find("set.transparency.row"), false); // the material is the system's: macOS and Windows only
 #endif
 	bind_combo("set.keymap", kKeymap, { "Default", "Vim", "Emacs" });
 	bind_spin("set.maxfile", kMaxFile, 64, 1024 * 1024, 1024, 0);

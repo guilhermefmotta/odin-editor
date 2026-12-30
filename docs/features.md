@@ -38,7 +38,7 @@ arranged above), Files, Sessions, Symbols (`Mod+Alt+1` … `Mod+Alt+4`), each al
 the line, three open their own window: Search in Files, Git Studio, Run. A window starts on Bots & Workspaces.
 
 **The window** follows macOS. The title bar, the sidebar and the status bar are one translucent surface (the
-system's own material on macOS, solid with *Reduce transparency* and on Windows and Linux); the editor and the
+system's own material on macOS and Windows 11 (Mica / Acrylic; a blur on Windows 10), solid with *Reduce transparency* / *Transparency effects* off and on Linux); the editor and the
 conversation are solid. What floats over them (modals, menus, dialogs, the palette, notices, completion, the drawers on
 the right) is translucent too: what is behind shows through blurred, on every platform, and becomes solid with *Reduce
 transparency* or *Increase contrast*. How much shows through is up to you: Settings › Appearance › Transparency, from Subtle to Clear, seen at once. The title bar has the search (`Mod+K`), where the workspace runs (**Local ▾**: this computer, a host over
