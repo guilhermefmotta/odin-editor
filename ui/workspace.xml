@@ -23,7 +23,7 @@
 	<!-- the modals float over the whole window (a layer above the header, sidebar and panes) -->
 	<Overlay Name="window.overlay">
 	<!-- the chrome's material: the system's own on macOS (vibrancy) and Windows (Mica / Acrylic), the theme's panel color elsewhere. The header and the
-	     sidebar draw nothing over it; the canvas and the status bar are solid -->
+	     sidebar draw nothing over it (the sidebar to the bottom of the window); the canvas and the status bar under it are solid -->
 	<BackgroundBlur Name="window.shell" Class="shell" Style="Native" CornerRadius="0">
 	<VBox>
 		<!-- ================================================================ header -->
@@ -327,35 +327,34 @@
 							</VBox>
 						</Border>
 					</Splitter>
+					<!-- ================================================ status bar: under the editor only, the sidebar runs to the bottom of the window -->
+					<Border Name="statusbar" Class="statusbar" Padding="14,3">
+						<HBox Spacing="10">
+							<Label Name="status.position" Class="muted" FontSize="11.5" Slot.VAlign="Center"/>
+							<Label Name="status.symbol" Class="dim" FontSize="11.5" Slot.VAlign="Center"/>
+							<Label Name="status.lsp" Class="muted" FontSize="11.5" Slot.VAlign="Center"/>
+							<!-- items other modules and plugins contribute (src/core/contrib_ui.cpp): "left" ones here, the others before the language -->
+							<HBox Name="status.contrib.left" Spacing="8" Slot.VAlign="Center" Visibility="Collapsed"/>
+							<Button Name="status.remote" Style="Flat" OnClicked="remote.menu" Visibility="Collapsed" Tooltip="The remote target of the workspace"/>
+							<Label Name="status.message" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center"/>
+							<Button Name="status.panels" Style="Flat" Class="t-amber" OnClicked="panels.next_attention" Visibility="Collapsed" Tooltip="Items waiting for you in the panels (next one)"/>
+							<Button Name="status.gitop" Style="Flat" Class="t-amber" OnClicked="git.resolve" Visibility="Collapsed" Tooltip="A merge / rebase / cherry-pick in progress: resolve its conflicts"/>
+							<Button Name="status.awake" Style="Flat" OnClicked="settings.open" Visibility="Collapsed" Tooltip="Keeping the computer awake while an AI session works (the screen may still sleep) · Settings › Sessions"><Image Source="icons/awake.svg" TintText="true" Width="13" Height="13"/></Button>
+							<Button Name="status.run" Style="Flat" OnClicked="run.show" Visibility="Collapsed" Tooltip="What runs (Mod+Alt+R)"/>
+							<Button Name="status.ci" Style="Flat" OnClicked="ci.show" Visibility="Collapsed" Tooltip="Pipelines watched · the last one's result (Mod+Alt+K)"/>
+							<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>
+							<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, bots, builds, pipelines, Run, routines (Mod+Alt+G)"/>
+							<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="The agent's builds and tests (Mod+Shift+B)"/>
+							<Button Name="status.claude" Style="Flat" OnClicked="ai.status" Tooltip="The AI sessions' state: click to go to the session that needs you (again: the next one); with none waiting, switch the engine new sessions run on (Mod+Alt+E)"/>
+							<HBox Name="status.contrib" Spacing="8" Slot.VAlign="Center" Visibility="Collapsed"/>
+							<Button Name="status.keymap" Style="Flat" Class="muted" OnClicked="keymap.menu" Visibility="Collapsed" Tooltip="Keymap: Default, Vim or Emacs"/>
+							<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+							<Label Name="status.indent" Class="muted" FontSize="12" Slot.VAlign="Center"/>
+						</HBox>
+					</Border>
 				</VBox>
 			</Splitter>
 		</HBox>
-
-		<!-- ================================================================ status bar -->
-		<Border Name="statusbar" Class="statusbar" Padding="14,3">
-			<HBox Spacing="10">
-				<Label Name="status.position" Class="muted" FontSize="11.5" Slot.VAlign="Center"/>
-				<Label Name="status.symbol" Class="dim" FontSize="11.5" Slot.VAlign="Center"/>
-				<Label Name="status.lsp" Class="muted" FontSize="11.5" Slot.VAlign="Center"/>
-				<!-- items other modules and plugins contribute (src/core/contrib_ui.cpp): "left" ones here, the others before the language -->
-				<HBox Name="status.contrib.left" Spacing="8" Slot.VAlign="Center" Visibility="Collapsed"/>
-				<Button Name="status.remote" Style="Flat" OnClicked="remote.menu" Visibility="Collapsed" Tooltip="The remote target of the workspace"/>
-				<Label Name="status.message" Class="muted" FontSize="12" Slot.Fill="1" Slot.VAlign="Center"/>
-				<Button Name="status.panels" Style="Flat" Class="t-amber" OnClicked="panels.next_attention" Visibility="Collapsed" Tooltip="Items waiting for you in the panels (next one)"/>
-				<Button Name="status.gitop" Style="Flat" Class="t-amber" OnClicked="git.resolve" Visibility="Collapsed" Tooltip="A merge / rebase / cherry-pick in progress: resolve its conflicts"/>
-				<Button Name="status.awake" Style="Flat" OnClicked="settings.open" Visibility="Collapsed" Tooltip="Keeping the computer awake while an AI session works (the screen may still sleep) · Settings › Sessions"><Image Source="icons/awake.svg" TintText="true" Width="13" Height="13"/></Button>
-				<Button Name="status.run" Style="Flat" OnClicked="run.show" Visibility="Collapsed" Tooltip="What runs (Mod+Alt+R)"/>
-				<Button Name="status.ci" Style="Flat" OnClicked="ci.show" Visibility="Collapsed" Tooltip="Pipelines watched · the last one's result (Mod+Alt+K)"/>
-				<Button Name="status.docker" Style="Flat" Class="t-cyan" OnClicked="containers.show" Visibility="Collapsed" Tooltip="Docker containers running · with a problem (Mod+Alt+D)"/>
-				<Button Name="status.background" Style="Flat" Class="t-cyan" OnClicked="background.show" Visibility="Collapsed" Tooltip="What runs in the background: shells, bots, builds, pipelines, Run, routines (Mod+Alt+G)"/>
-				<Button Name="status.builds" Style="Flat" OnClicked="builds.show" Visibility="Collapsed" Tooltip="The agent's builds and tests (Mod+Shift+B)"/>
-				<Button Name="status.claude" Style="Flat" OnClicked="ai.status" Tooltip="The AI sessions' state: click to go to the session that needs you (again: the next one); with none waiting, switch the engine new sessions run on (Mod+Alt+E)"/>
-				<HBox Name="status.contrib" Spacing="8" Slot.VAlign="Center" Visibility="Collapsed"/>
-				<Button Name="status.keymap" Style="Flat" Class="muted" OnClicked="keymap.menu" Visibility="Collapsed" Tooltip="Keymap: Default, Vim or Emacs"/>
-				<Label Name="status.language" Class="muted" FontSize="12" Slot.VAlign="Center"/>
-				<Label Name="status.indent" Class="muted" FontSize="12" Slot.VAlign="Center"/>
-			</HBox>
-		</Border>
 	</VBox>
 	</BackgroundBlur>
 	</Overlay>
