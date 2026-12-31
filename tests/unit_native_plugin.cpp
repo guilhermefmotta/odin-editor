@@ -683,7 +683,8 @@ void test_remote(const fs::path& dir) {
 		RpcResult r = ask(ctx, "workspace.read", Json::object({ { "path", path } }));
 		CHECK(!r.ok() && r.error->code == kRpcDenied);
 	}
-	for (const Json& f : ask(ctx, "workspace.find", Json::object()).result.items()) CHECK(!f.as_string().starts_with("out") && f.as_string() != "link.txt");
+	const RpcResult found = ask(ctx, "workspace.find", Json::object()); // (kept: a loop over a temporary's member reads freed memory)
+	for (const Json& f : found.result.items()) CHECK(!f.as_string().starts_with("out") && f.as_string() != "link.txt");
 	CHECK(ask(ctx, "workspace.search", Json::object({ { "query", "secret" } })).result.size() == 0);
 	CHECK(ask(ctx, "workspace.write", Json::object({ { "path", "out/new/x.txt" }, { "text", "x" } })).error.has_value() && !fs::exists(remote_home / "new"));
 	auto anywhere = std::make_shared<RouterContext>(*ctx);

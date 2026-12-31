@@ -275,7 +275,8 @@ std::string with_definitions(std::string_view agents_json, const std::vector<Bot
 
 std::string relay_markdown(const Redirect& r) {
 	std::string tools;
-	for (const Json& t : relay_tools().items()) tools += (tools.empty() ? "" : ", ") + t.as_string();
+	const Json list = relay_tools(); // (kept: a loop over a temporary's member reads freed memory)
+	for (const Json& t : list.items()) tools += (tools.empty() ? "" : ", ") + t.as_string();
 	return std::format("---\nname: {}\ndescription: {}\ntools: {}\nmodel: haiku\n---\n\n{}\n", r.id, Json::quote(relay_description(r)), tools, relay_prompt(r));
 }
 
