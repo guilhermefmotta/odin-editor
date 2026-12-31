@@ -25,12 +25,18 @@ installed engine (and follows your own workflow file, such as `CLAUDE.md`, when 
 hands each step to the bot made for it, on the engine made for it, while the editor shows who is
 doing what, what changed, what was built, which pipeline failed and what is waiting for you.
 
+Several bots can work at once: a message sent while a bot works runs **in parallel** (a fork of the chat,
+in a git worktree of its own when needed), and when two bots edit the same file **Odin merges both
+changes itself**: you only review the result. **Lua plugins** extend the editor (commands, panels, status
+items, tools and bots for the agents, languages, themes) from a GitHub-hosted marketplace.
+
 It is a single native executable written in C++20 on [Raven](https://github.com/oscar-soirey/Raven)
 (a Vulkan GUI toolkit), for macOS, Windows and Linux. Nothing is drawn while nothing changes:
 idle CPU is zero, and a 170k-file repository opens from a cached index.
 
 > Status: early and moving fast. It is used daily on macOS and Windows; Linux builds and runs,
-> with less mileage. See the [roadmap](ROADMAP.md).
+> with less mileage. Builds for every platform are on the [Releases](https://github.com/guilhermefmotta/odin-editor/releases)
+> page. See the [roadmap](ROADMAP.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
@@ -124,7 +130,8 @@ idle CPU is zero, and a 170k-file repository opens from a cached index.
 - [Contributing](#contributing) · [Roadmap](ROADMAP.md) · [License](#license)
 
 More: [features in depth](docs/features.md) · [reference: keys, configuration, panels,
-architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [remote development](docs/remote.md).
+architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [remote development](docs/remote.md) ·
+[writing plugins](docs/plugins.md).
 
 ## Features
 
@@ -139,9 +146,10 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
   terminal resume in the editor and the other way round.
 - **Workspaces, in one window.** A workspace is a set of folders with its own editor tabs and its own AI
   sessions, named "Workspace 1", "Workspace 2"… until you rename it. The WORKSPACES section lists this
-  window's workspaces (folders, open sessions, working / needs you); a click switches the window to one in
-  place (its folders, tabs and sessions; the same panels), while the others' sessions keep running in the
-  background. "+" makes a new workspace (its folder, a first session); the list and the last active one
+  window's workspaces (folders, open sessions, working / needs you) with the bots at work in each right
+  under its row; a click switches the window to one in place (its folders, tabs and sessions; the same
+  panels), while the others' sessions keep running in the background; a double-click lists every session
+  the workspace has had. "+" makes a new workspace (its folder, a first session); the list and the last active one
   come back on restart. A new session starts in the active workspace's folders without asking: in the
   first, with the others added (Claude Code `--add-dir`, ACP `additionalDirectories` or a note in its first turn).
 - **A chat that reads like a messenger.** Each bot speaks with its mascot, name and color;
@@ -198,6 +206,36 @@ architecture, tests](docs/reference.md) · [AI engines](docs/engines.md) · [rem
 - **Approval rules:** "Always allow..." opens a rule editor; the editor answers matching prompts
   for you. Dangerous commands are never allowed by a rule.
 
+### Many things at once
+
+- **Send while a bot works.** Enter no longer waits for the turn to end: **Run in parallel** starts a
+  fork of the chat now, on the same bot, engine and model, seeded with the conversation and what the chat
+  is doing; its report comes back with *Merge into this chat*. **Steer** (`Mod+Enter`) writes into the
+  turn at work, **Queue** (`Alt+Enter`) holds each message as its own next turn, kept across restarts.
+  Parallel runs know their siblings, so two forks do not redo each other's work.
+- **A worktree per run.** In a git folder a parallel run can work in a git worktree of its own, started
+  from your checkout as it is (uncommitted changes included), and be applied, compared or discarded when
+  it ends (`[agents] worktree = ask | always | never`).
+- **Two bots, one file: Odin resolves it.** Edits never overwrite each other. When they touch the same
+  lines, Odin 3-way merges both writes; a true conflict goes to a resolver bot (any engine) with both
+  intents, and its result is verified (no markers, every change kept), retried by another bot if needed.
+  You review the merged file (*See How It Was Merged…*, *Undo Merge*); only when every attempt fails do
+  you get *Compare Writers* (`[agents] conflicts = auto | ask`).
+- **Workspace Board** (`Mod+Alt+Shift+K`): every workspace as a kanban card (Todo · In progress ·
+  In review · Done, a pinned strip), its column following what its bots do, with each bot's face and state.
+- **Back to where you were.** Chats keep their scroll position, open cards and draft; `Ctrl+R` switches
+  to recent sessions and back / forward walk the places you visited.
+
+### Plugins
+
+Plugins add commands, sidebar panels, status bar items, settings, tools and bots for the agents,
+languages and themes. Code is Lua, running in its own `odin-plugin-host` process, so a plugin that
+crashes or loops never takes the editor down and users install no runtime. **Plugins…** (command
+palette) installs from the marketplace (a public `index.json` on GitHub), a file, a folder or a URL;
+everything a plugin adds goes away with it, without a restart. Write one with
+`odin-editor --plugin-dev <folder>` (reloaded on save): [docs/plugins.md](docs/plugins.md), the SDK and
+samples in [`sdk/`](sdk/).
+
 ### Git, CI and the rest of the loop
 
 - **Git Studio** (`Mod+Shift+G`): changes as a tree, history graph, stashes, tags, branches,
@@ -241,8 +279,11 @@ Fira Code with ligatures, color emoji, image preview, Markdown preview, Zen mode
 ### Hub and looks
 
 Connectors (MCP servers), skills, memory, team packs and templates in one hub. macOS-style themes
-(Cupertino Light, Midnight Cupertino) that follow the system appearance, plus Obsidian Glass,
-Dracula, Gruvbox Dark and Handmade Hero.
+(Cupertino Light, Midnight Cupertino) that follow the system appearance, plus 30+ more (Dracula,
+Catppuccin, Tokyo Night, Rosé Pine, Nord, Gruvbox, Solarized, GitHub, One Dark Pro…). The sidebar and the
+bars are translucent with the system's own material on macOS and Windows 11 (Mica / Acrylic), as much
+as you like (Settings › Appearance › Transparency), and solid with the system's reduce-transparency
+setting.
 
 ## How it works
 
@@ -280,9 +321,9 @@ Dracula, Gruvbox Dark and Handmade Hero.
 
 ## Install and build
 
-There are no prebuilt packages yet ([#17](https://github.com/guilhermefmotta/custom-editor/issues/17),
-[#18](https://github.com/guilhermefmotta/custom-editor/issues/18),
-[#19](https://github.com/guilhermefmotta/custom-editor/issues/19)); build from source.
+Prebuilt packages (macOS `.dmg`, Windows `.zip`, Linux `.tar.gz`) are on the
+[Releases](https://github.com/guilhermefmotta/odin-editor/releases) page (CI builds them from each tag).
+To build from source:
 
 Requirements: CMake 3.21+, a C++20 compiler with `<format>` (MSVC 2022, Clang 17+ / Apple
 Clang 15+, GCC 13+), Git. Raven is a submodule; the editor's patches to it (`patches/raven/`)
@@ -293,8 +334,8 @@ At run time you want at least one engine on the PATH ([Claude Code](https://docs
 Codex, Antigravity `agy`, Kiro `kiro-cli`, OpenCode...), and optionally `git`, `glab` / `gh`, `docker` and language servers.
 
 ```sh
-git clone --recursive https://github.com/guilhermefmotta/custom-editor.git
-cd custom-editor          # the repository keeps its name; or: git submodule update --init --recursive
+git clone --recursive https://github.com/guilhermefmotta/odin-editor.git
+cd odin-editor            # or, after a plain clone: git submodule update --init --recursive
 ```
 
 ### macOS
@@ -343,6 +384,7 @@ your distribution's package):
 
 ```sh
 scripts/build_windows_mingw.sh          # -> dist/windows/odin-editor.exe
+scripts/package_windows_local.sh        # the release zip, as CI makes it (+ the Linux remote servers; needs zig, llvm)
 ```
 
 ### Run
@@ -429,7 +471,7 @@ agent you add. Everything in the editor follows it. To switch:
 | Codex | the ACP adapter [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) (on the PATH, else `npx -y @agentclientprotocol/codex-acp`) | built in; tested with a scripted adapter, not yet with the real one |
 | Gemini CLI | `gemini --acp` | built in; flag checked on gemini 0.58, no real session tested |
 | OpenCode | `opencode acp` | built in; not tested against the real CLI |
-| Kiro | `kiro-cli acp`, plus the Kiro tab (specs, steering, agents) | built in; needs verification ([#4](https://github.com/guilhermefmotta/custom-editor/issues/4)) |
+| Kiro | `kiro-cli acp`, plus the Kiro tab (specs, steering, agents) | built in; needs verification ([#4](https://github.com/guilhermefmotta/odin-editor/issues/4)) |
 | Any ACP agent | `[ai.engines.<id>]` with `command`, `args`, `env`, `model`, `client_fs` | generic |
 
 ```toml
@@ -530,13 +572,13 @@ editor). Design, protocol and status: [docs/remote.md](docs/remote.md).
   upload debug symbols (`scripts/upload_symbols.sh`).
 
 Found a security issue? Please open a private
-[security advisory](https://github.com/guilhermefmotta/custom-editor/security/advisories/new)
+[security advisory](https://github.com/guilhermefmotta/odin-editor/security/advisories/new)
 instead of a public issue.
 
 ## Contributing
 
 Contributions are welcome: issues labeled
-[`good first issue`](https://github.com/guilhermefmotta/custom-editor/labels/good%20first%20issue)
+[`good first issue`](https://github.com/guilhermefmotta/odin-editor/labels/good%20first%20issue)
 are a good start, and the [roadmap](ROADMAP.md) lists what is planned.
 
 - Build with tests: `cmake -S . -B build-tests -DEDITOR_BUILD_TESTS=ON && cmake --build build-tests`,

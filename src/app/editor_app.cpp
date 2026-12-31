@@ -96,6 +96,7 @@
 #include <typeinfo>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace ed {
 
@@ -427,10 +428,16 @@ void EditorApp::save_capture(const std::string& path) {
 	if (uint8_t* pixels = Rwindow_capture(window_, &width, &height)) {
 		if (FILE* file = std::fopen(path.c_str(), "wb")) {
 			std::fprintf(file, "P6\n%d %d\n255\n", width, height);
-			// (where the window shows the desktop, a mid gray stands for it)
+			// (where the window shows the desktop, a mid gray stands for it; EDITOR_CAPTURE_BACKDROP=RRGGBB: that
+			// color instead, the system's material for screenshots)
+			unsigned backdrop[3] = { 128, 128, 128 };
+			if (const char* hex = std::getenv("EDITOR_CAPTURE_BACKDROP"); hex && std::strlen(hex) >= 6) {
+				const unsigned long rgb = std::strtoul(hex + (hex[0] == '#' ? 1 : 0), nullptr, 16);
+				backdrop[0] = (rgb >> 16) & 0xFF; backdrop[1] = (rgb >> 8) & 0xFF; backdrop[2] = rgb & 0xFF;
+			}
 			for (int p = 0; p < width * height; ++p) {
 				uint8_t* c = pixels + p * 4;
-				for (int k = 0; k < 3; ++k) c[k] = static_cast<uint8_t>(std::min(255, c[k] + (255 - c[3]) * 128 / 255));
+				for (int k = 0; k < 3; ++k) c[k] = static_cast<uint8_t>(std::min(255u, c[k] + (255u - c[3]) * backdrop[k] / 255u));
 				std::fwrite(c, 1, 3, file);
 			}
 			std::fclose(file);
