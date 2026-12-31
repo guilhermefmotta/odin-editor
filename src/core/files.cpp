@@ -136,11 +136,14 @@ std::vector<std::string> names(const fs::path& folder) {
 bool read(const fs::path& path, std::string& out) {
 	// ssh://, wsl://: through its Host (docs/remote.md), never a local file
 	if (remote_uri(path)) return file_routing().read && file_routing().read(path, out);
+	// a folder is not read: Linux opens one as a stream, and its end is at LLONG_MAX (a string that size throws)
+	std::error_code error;
+	if (fs::is_directory(os_path(path), error)) return false;
 	std::ifstream file(os_path(path), std::ios::binary);
 	if (!file) return false;
 	file.seekg(0, std::ios::end);
 	const auto size = file.tellg();
-	if (size < 0) return false;
+	if (size < 0 || static_cast<unsigned long long>(size) > std::string().max_size()) return false;
 	out.resize(static_cast<size_t>(size));
 	file.seekg(0, std::ios::beg);
 	file.read(out.data(), size);

@@ -465,10 +465,11 @@ bool FlowCenter::worktree_action(const std::string& given, const std::string& ac
 								std::error_code ec;
 								fs::remove_all(undo_dir(name), ec);
 								for (const ConflictResolver::Written& w : files)
-									for (const auto& [side, text] : { std::pair{ "before", &w.before }, std::pair{ "after", &w.result } }) {
-										const fs::path to = undo_dir(name) / side / fs::path(w.rel);
+									// (a plain pair, not a structured binding: MSVC takes those for captures in a lambda)
+									for (const std::pair<const char*, const std::string*>& copy : { std::pair<const char*, const std::string*>{ "before", &w.before }, std::pair<const char*, const std::string*>{ "after", &w.result } }) {
+										const fs::path to = undo_dir(name) / copy.first / fs::path(w.rel);
 										fs::create_directories(to.parent_path(), ec);
-										files::write(to, *text);
+										files::write(to, *copy.second);
 									}
 							};
 						wt_busy_.insert(name);
