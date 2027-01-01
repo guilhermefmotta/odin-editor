@@ -366,9 +366,12 @@ WorktreeResult make_worktree(const fs::path& cwd, const fs::path& root_dir, cons
 			// the user's own new files would read as the bot's. Forced, the one place it is right: no bot ran in it,
 			// all it holds is the copies made a moment ago
 			out.error = "your untracked files could not be carried (" + why(commit) + ")";
-			std::error_code canon;
-			const fs::path real = fs::weakly_canonical(path, canon);
-			git(repo, { "worktree", "remove", "--force", files::generic(canon ? path : real) });
+			// (made with `path` a moment ago: git knows it by that spelling; the real one if not)
+			if (git(repo, { "worktree", "remove", "--force", files::generic(path) }).exit_code != 0) {
+				std::error_code canon;
+				const fs::path real = fs::weakly_canonical(path, canon);
+				if (!canon) git(repo, { "worktree", "remove", "--force", files::generic(real) });
+			}
 			git(repo, { "worktree", "prune" });
 			return out;
 		}
@@ -636,11 +639,16 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 			files::generic(path));
 		return false;
 	}
-	// no --force: git refuses a worktree that is still dirty (it is kept then). Named by its real path: git knows
-	// a worktree by the path it was made with, and Windows may spell the same folder short (C:/Users/RUNNER~1/...)
+	// no --force: git refuses a worktree that is still dirty (it is kept then). git knows a worktree by the path
+	// it was made with, and Windows may spell the same folder short or long (C:/Users/RUNNER~1/... or
+	// C:/Users/runneradmin/...): the path as given first, then the real one
 	unlink_shared(path, included);
-	const std::string where = files::generic(canon ? path : real_path);
+	std::string where = files::generic(path);
 	ProcessResult rm = git(repo, { "worktree", "remove", where });
+	if (rm.exit_code != 0 && !canon && files::generic(real_path) != where && (rm.err + rm.out).find("not a working tree") != std::string::npos) {
+		where = files::generic(real_path);
+		rm = git(repo, { "worktree", "remove", where });
+	}
 	if (rm.exit_code != 0 && !included.empty()) {
 		// a file of .worktreeinclude the bot made git stop ignoring: the copy goes when it is as the user has it
 		size_t gone = 0;
