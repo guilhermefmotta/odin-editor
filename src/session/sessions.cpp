@@ -2515,7 +2515,10 @@ void Sessions::delete_worktree(const fs::path& root) {
 	std::weak_ptr<bool> alive = alive_;
 	app_.status("Removing worktree {}...", root.filename().string());
 	run_async([this, alive, root] {
-		const ProcessResult r = Process::run({ "git", "worktree", "remove", files::generic(root) }, root.parent_path());
+		// by its real path: git knows a worktree by the path it was made with (Windows may spell it short, RUNNER~1)
+		std::error_code canon;
+		const fs::path real = fs::weakly_canonical(root, canon);
+		const ProcessResult r = Process::run({ "git", "worktree", "remove", files::generic(canon ? root : real) }, root.parent_path());
 		post_ui([this, alive, root, r] {
 			const auto a = alive.lock();
 			if (!a || !*a) return;

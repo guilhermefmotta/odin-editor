@@ -366,7 +366,9 @@ WorktreeResult make_worktree(const fs::path& cwd, const fs::path& root_dir, cons
 			// the user's own new files would read as the bot's. Forced, the one place it is right: no bot ran in it,
 			// all it holds is the copies made a moment ago
 			out.error = "your untracked files could not be carried (" + why(commit) + ")";
-			git(repo, { "worktree", "remove", "--force", files::generic(path) });
+			std::error_code canon;
+			const fs::path real = fs::weakly_canonical(path, canon);
+			git(repo, { "worktree", "remove", "--force", files::generic(canon ? path : real) });
 			git(repo, { "worktree", "prune" });
 			return out;
 		}
@@ -634,30 +636,18 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 			files::generic(path));
 		return false;
 	}
-	// no --force: git refuses a worktree that is still dirty (it is kept then)
+	// no --force: git refuses a worktree that is still dirty (it is kept then). Named by its real path: git knows
+	// a worktree by the path it was made with, and Windows may spell the same folder short (C:/Users/RUNNER~1/...)
 	unlink_shared(path, included);
-	ProcessResult rm = git(repo, { "worktree", "remove", files::generic(path) });
+	const std::string where = files::generic(canon ? path : real_path);
+	ProcessResult rm = git(repo, { "worktree", "remove", where });
 	if (rm.exit_code != 0 && !included.empty()) {
 		// a file of .worktreeinclude the bot made git stop ignoring: the copy goes when it is as the user has it
 		size_t gone = 0;
 		for (const Included& i : included)
 			if (same_content(path / fs::path(i.rel), repo / fs::path(i.rel)) && fs::remove(path / fs::path(i.rel), ec)) ++gone;
-		if (gone > 0) rm = git(repo, { "worktree", "remove", files::generic(path) });
+		if (gone > 0) rm = git(repo, { "worktree", "remove", where });
 	}
-#ifdef _WIN32
-	// Windows: a folder stays locked while a process that just ended (the bot's engine, its tools) still has it
-	// as its current folder or a file of it open: the removal is tried again a little later
-	// (only for a lock: a worktree git refuses because it is dirty is kept at once)
-	auto locked = [](const ProcessResult& r) {
-		const std::string text = r.err + r.out;
-		return text.find("Permission denied") != std::string::npos || text.find("failed to delete") != std::string::npos ||
-			text.find("Directory not empty") != std::string::npos || text.find("being used") != std::string::npos;
-	};
-	for (int attempt = 0; rm.exit_code != 0 && locked(rm) && attempt < 6 && fs::exists(path, ec); ++attempt) {
-		std::this_thread::sleep_for(std::chrono::milliseconds(250 << std::min(attempt, 3)));
-		rm = git(repo, { "worktree", "remove", files::generic(path) });
-	}
-#endif
 	if (rm.exit_code != 0) {
 		error = why(rm) + " (kept at " + files::generic(path) + ")";
 		return false;
