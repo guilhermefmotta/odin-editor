@@ -47,6 +47,9 @@ struct Teammate {
 	// "@id ..." sent straight to it from a chat (session/direct_route) asks first (frontmatter `ask-direct: true`;
 	// default off: a direct message goes straight)
 	bool ask_direct = false;
+	// its sessions' Lean / Terse mode levels (modes/modes.hpp: "off", "lite", "full", "ultra"; "" Settings › AI's);
+	// a session's own choice wins (frontmatter `lean:` / `terse:`, editor keys)
+	std::string lean, terse;
 	std::string mascot = "maestro"; // ui/icons/mascots/<mascot>.svg
 	std::string color = "#a78bfa";  // its body color (any "#rrggbb")
 	Tone tone = Tone::Animated;

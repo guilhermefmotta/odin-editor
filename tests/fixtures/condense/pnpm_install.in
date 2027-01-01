@@ -1,0 +1,22 @@
+Lockfile is up to date, resolution step is skipped
+Progress: resolved 40, reused 38, downloaded 2, added 30
+Progress: resolved 80, reused 76, downloaded 4, added 60
+Progress: resolved 120, reused 114, downloaded 6, added 90
+Progress: resolved 160, reused 152, downloaded 8, added 120
+Progress: resolved 200, reused 190, downloaded 10, added 150
+Progress: resolved 240, reused 228, downloaded 12, added 180
+Progress: resolved 280, reused 266, downloaded 14, added 210
+Packages: +280
+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+Progress: resolved 280, reused 270, downloaded 10, added 280, done
+
+dependencies:
++ react 18.3.1
++ react-dom 18.3.1
+
+ WARN  Issues with peer dependencies found
+.
+└─┬ eslint-plugin-x 1.0.0
+  └── ✕ unmet peer eslint@^8: found 9.0.0
+
+Done in 4.2s

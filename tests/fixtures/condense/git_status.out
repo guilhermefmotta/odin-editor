@@ -1,0 +1,11 @@
+On branch feature/condense
+Your branch is ahead of 'origin/feature/condense' by 2 commits.
+Changes to be committed:
+  modified: src/condense/condense.cpp
+  new file: src/condense/filters.cpp
+Changes not staged for commit:
+  modified: src/main.cpp
+  deleted: docs/old.md
+Untracked files:
+  tests/fixtures/condense/
+  (draft).txt

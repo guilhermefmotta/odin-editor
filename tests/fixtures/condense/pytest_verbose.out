@@ -1,0 +1,10 @@
+tests/test_b.py::test_four FAILED                                        [ 80%]
+
+=================================== FAILURES ===================================
+__________________________________ test_four ___________________________________
+tests/test_b.py:9: in test_four
+    assert 1 == 2
+E   assert 1 == 2
+=========================== short test summary info ============================
+FAILED tests/test_b.py::test_four - assert 1 == 2
+==================== 1 failed, 3 passed, 1 skipped in 0.05s ====================

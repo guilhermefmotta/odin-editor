@@ -292,7 +292,10 @@ std::string maestro_section(const std::vector<Teammate>& roster, const std::vect
 		   "section: its in-scope folders (one line each) and the ones out of scope. Use it to plan and delegate: give each bot the folder "
 		   "its part lives in (`delegate` with worktree = that folder, or say it in the task) and never send work into an excluded "
 		   "folder. To find code, use Odin's `search` (text / regex, file:line results) and `find_files` (file names) MCP tools: they "
-		   "search only what is in scope.\n";
+		   "search only what is in scope.\n"
+		   "When your instructions have a \"Code graph\" section, the workspace has Odin's code graph (native graphify): ask it first "
+		   "(`graph_query` {question}, `graph_callers` / `graph_callees` {symbol}, `graph_report`) to plan on a short path, and tell "
+		   "each bot you hand code work to that it can do the same, instead of grepping and reading the tree.\n";
 	if (claude)
 		out += "\nThe user's CLAUDE.md files, permissions and output style are Claude Code's own settings, already in effect: follow them; "
 			   "they are not repeated here.\n";

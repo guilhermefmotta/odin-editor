@@ -1,0 +1,20 @@
+Nodes: 177
+Edges: 246
+Communities: 16
+EXTRACTED: 83%
+INFERRED: 17%
+AMBIGUOUS: 0%
+
+=====
+God nodes (most connected):
+  1. Value - 15 edges
+  2. GPT - 9 edges
+  3. Layer - 8 edges
+  4. Neuron - 7 edges
+  5. Encoder - 7 edges
+  6. CfgNode - 7 edges
+  7. AdditionDataset - 7 edges
+  8. CharDataset - 7 edges
+  9. Trainer - 6 edges
+  10. MLP - 6 edges
+=====

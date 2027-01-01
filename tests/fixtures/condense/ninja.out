@@ -1,0 +1,5 @@
+ninja: Entering directory `build'
+FAILED: CMakeFiles/odin.dir/src/d.cpp.o
+/usr/bin/c++ -O2 -std=c++20 -c /work/src/d.cpp -o CMakeFiles/odin.dir/src/d.cpp.o
+/work/src/d.cpp:7:1: error: expected ';' after class
+ninja: build stopped: subcommand failed.

@@ -191,6 +191,20 @@
 					<Checkbox Style="Switch" Name="set.ai.scope" Slot.VAlign="Center" Tooltip="With a search scope set in the Explorer, Odin denies an agent's Read, Grep, Glob, Edit or Write in a folder out of scope (on every engine, bypass mode too). Tools an engine runs without asking are limited only by where the session runs and its instructions.">Keep agents inside the search scope</Checkbox>
 					<Spacer Slot.Fill="1"/>
 				</HBox>
+				<HBox Spacing="8">
+					<Checkbox Style="Switch" Name="set.ai.condense" Slot.VAlign="Center" Tooltip="Claude Code's commands with a filter (git, cargo, go, npm, pytest, jest, make, ls, grep, docker, kubectl...) run through odin-editor --condense: every error, warning, file:line and summary kept, progress bars, passing tests and repeated lines dropped, the same exit code. The full output stays one path away; Token Usage shows the tokens saved.">Condense command output for the model</Checkbox>
+					<Spacer Slot.Fill="1"/>
+				</HBox>
+				<Label Class="section" Slot.Padding="0,8,0,0">MODES</Label>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Lean</Label>
+					<ComboBox Name="set.ai.lean" Width="320" Tooltip="The smallest complete change: reuse before writing, no speculative code, a last line with what was skipped and the risks"/>
+				</HBox>
+				<HBox Spacing="8">
+					<Label Slot.VAlign="Center" Width="220">Terse</Label>
+					<ComboBox Name="set.ai.terse" Width="320" Tooltip="Short replies without filler; code, commands, errors and technical terms stay exact. Commits, code comments, docs and PR text stay normal prose"/>
+				</HBox>
+				<Label Class="muted" FontSize="12" Wrap="true">Given to every session on every engine, with the context Odin writes for it (your CLAUDE.md and agent files are not changed). A bot's own level (its definition) and a session's (the ▾ beside Send) win; Maestro passes a session's levels on to the bots it delegates to.</Label>
 				<Label Class="section" Slot.Padding="0,8,0,0">PARALLEL WORK</Label>
 				<HBox Spacing="8">
 					<Label Slot.VAlign="Center" Width="220">Enter while a bot works</Label>

@@ -375,7 +375,13 @@ public:
 	bool write(std::string_view data) override {
 		std::lock_guard lock(write_mutex_);
 		DWORD written = 0;
-		return running_ && WriteFile(pipes_.in_write, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
+		return running_ && pipes_.in_write && WriteFile(pipes_.in_write, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) &&
+			written == data.size();
+	}
+	void close_input() override {
+		std::lock_guard lock(write_mutex_);
+		if (pipes_.in_write) CloseHandle(pipes_.in_write);
+		pipes_.in_write = nullptr;
 	}
 	void terminate() override {
 		if (!running_) return;
@@ -749,6 +755,11 @@ public:
 			done += static_cast<size_t>(w);
 		}
 		return done == data.size();
+	}
+	void close_input() override {
+		std::lock_guard lock(write_mutex_);
+		if (in_ >= 0) close(in_);
+		in_ = -1;
 	}
 	void terminate() override {
 		if (running_ && pid_ > 0) ::kill(group_ ? -pid_ : pid_, SIGTERM); // a tree: its whole process group

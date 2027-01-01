@@ -1,0 +1,8 @@
+[1/4] FROM docker.io/library/node:20@sha256:abcdef
+[2/4] COPY package*.json ./
+[3/4] RUN npm ci
+0.512 npm warn deprecated inflight@1.0.6: leaks memory
+[4/4] COPY . .
+exporting to image
+writing image sha256:9999 done
+naming to docker.io/library/odin done

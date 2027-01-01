@@ -168,6 +168,9 @@ RemoteAllowlist RemoteAllowlist::with_defaults() {
 		"delegation_cancel", "run_flow", "flow_wait", "message_agent", "reply", "inbox_agent", "queue_task", "queue_status", "search_scope_get",
 		"search_scope_set", "editor_commands", "run_editor_command", "open_git", "open_view", "team_list", "engines_list", "workflow_get",
 		"teammate_set", "teammate_create", "workflow_set", "claims_list", "claim_files", "session_lanes", "session_fanout",
+		// the code graph (src/graph): read-only
+		"graph_query", "graph_node", "graph_neighbors", "graph_path", "graph_callers", "graph_callees", "graph_importers", "graph_tests",
+		"graph_outline", "graph_community", "graph_report", "graph_stats", "graph_god_nodes",
 		// the run-time tools (a plugin's): listed and called through these two
 		kListMethod, kCallMethod };
 	for (const char* m : kMethods) a.methods_.insert(m);

@@ -284,11 +284,14 @@ void AgentView::busy_menu(float x, float y) {
 		Rmenu_add_separator(busy_menu_);
 		add("Interrupt & Send\xE2\x80\xA6", [this] { send(BusySend::Interrupt); });
 	}
+	// the session's Lean / Terse levels and its condenser switch (session/agent_view_modes.cpp)
+	Rmenu_add_separator(busy_menu_);
+	mode_entries(busy_menu_);
 	if (x < 0.0f && send_more_ != R_INVALID_ID) {
 		float bx = 0, by = 0, bw = 0, bh = 0;
 		Rwidget_get_rect(send_more_, &bx, &by, &bw, &bh);
 		x = bx + bw - 380.0f;
-		y = by - static_cast<float>((busy || lanes == 0 ? 6 : 0) + lanes) * 30.0f; // above the composer (it sits at the window's bottom)
+		y = by - static_cast<float>((busy || lanes == 0 ? 6 : 0) + lanes + 4) * 30.0f; // above the composer (it sits at the window's bottom)
 		if (x < 0.0f) x = 0.0f;
 	}
 	if (x < 0.0f) Rwindow_get_mouse_position(app_.window(), &x, &y);

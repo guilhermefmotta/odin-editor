@@ -1,0 +1,9 @@
+Name:  web
+Namespace:  default
+Annotations:  deployment.kubernetes.io/revision: 3
+Selector:  app=web
+Replicas:  2 desired | 2 updated | 2 total | 1 available | 1 unavailable
+Events:
+  Type  Reason  Age  From  Message
+  ----  ------  ----  ----  -------
+  Normal  ScalingReplicaSet  3m  deployment-controller  Scaled up replica set web-7d9c8b6f5d to 2

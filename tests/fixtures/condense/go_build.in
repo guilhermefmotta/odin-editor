@@ -1,0 +1,5 @@
+go: downloading golang.org/x/text v0.14.0
+go: downloading golang.org/x/sys v0.16.0
+# example.com/odin/render
+render/render.go:14:2: undefined: widthOf
+render/render.go:20:9: cannot use s (variable of type string) as int value in return statement

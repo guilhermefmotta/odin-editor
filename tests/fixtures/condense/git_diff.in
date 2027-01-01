@@ -1,0 +1,99 @@
+diff --git a/src/app.cpp b/src/app.cpp
+index 3f4ca61..8d2e0b1 100644
+--- a/src/app.cpp
++++ b/src/app.cpp
+@@ -10,7 +10,8 @@ int main() {
+ 	int a = 1;
+ 	int b = 2;
+ 	int c = 3;
+-	return a + b;
++	// the sum
++	return a + b + c;
+ }
+ 
+ void other() {
+@@ -40,20 +41,20 @@ void far() {
+ line 1
+ line 2
+ line 3
+ line 4
+ line 5
+ line 6
+ line 7
+ line 8
+ line 9
+ line 10
+ line 11
+ line 12
+ line 13
+ line 14
+-old
++new
+ line 1
+ line 2
+ line 3
+ line 4
+ line 5
+ line 6
+ line 7
+ line 8
+ line 9
+ line 10
+ line 11
+ line 12
+ line 13
+ line 14
+diff --git a/package-lock.json b/package-lock.json
+index 1111111..2222222 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,40 +1,40 @@
+-    "dep0": "1.0.0",
++    "dep0": "1.1.0",
+-    "dep1": "1.0.1",
++    "dep1": "1.1.1",
+-    "dep2": "1.0.2",
++    "dep2": "1.1.2",
+-    "dep3": "1.0.3",
++    "dep3": "1.1.3",
+-    "dep4": "1.0.4",
++    "dep4": "1.1.4",
+-    "dep5": "1.0.5",
++    "dep5": "1.1.5",
+-    "dep6": "1.0.6",
++    "dep6": "1.1.6",
+-    "dep7": "1.0.7",
++    "dep7": "1.1.7",
+-    "dep8": "1.0.8",
++    "dep8": "1.1.8",
+-    "dep9": "1.0.9",
++    "dep9": "1.1.9",
+-    "dep10": "1.0.10",
++    "dep10": "1.1.10",
+-    "dep11": "1.0.11",
++    "dep11": "1.1.11",
+-    "dep12": "1.0.12",
++    "dep12": "1.1.12",
+-    "dep13": "1.0.13",
++    "dep13": "1.1.13",
+-    "dep14": "1.0.14",
++    "dep14": "1.1.14",
+-    "dep15": "1.0.15",
++    "dep15": "1.1.15",
+-    "dep16": "1.0.16",
++    "dep16": "1.1.16",
+-    "dep17": "1.0.17",
++    "dep17": "1.1.17",
+-    "dep18": "1.0.18",
++    "dep18": "1.1.18",
+-    "dep19": "1.0.19",
++    "dep19": "1.1.19",
+diff --git a/docs/new.md b/docs/new.md
+new file mode 100644
+index 0000000..e69de29
+--- /dev/null
++++ b/docs/new.md
+@@ -0,0 +1,2 @@
++# New
++Text
+\ No newline at end of file

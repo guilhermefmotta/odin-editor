@@ -824,6 +824,7 @@ add_executable(editor_browser_tests
 	${PROJECT_SOURCE_DIR}/src/browser/inspect.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/resolver.cpp
 	${PROJECT_SOURCE_DIR}/src/browser/links.cpp
+	${PROJECT_SOURCE_DIR}/src/browser/design.cpp
 	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
 	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
 	${PROJECT_SOURCE_DIR}/src/core/files.cpp
@@ -1215,6 +1216,20 @@ if(MSVC)
 endif()
 add_test(NAME unit_claims COMMAND editor_claims_tests)
 
+# Teams of bots (src/team/squads): ids from names, the active team's isolation, edits, the JSON kept
+add_executable(editor_squads_tests
+	unit_squads.cpp
+	${PROJECT_SOURCE_DIR}/src/team/squads.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp)
+target_include_directories(editor_squads_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+if(WIN32)
+	target_compile_definitions(editor_squads_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_squads_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_squads COMMAND editor_squads_tests)
+
 # A workspace's review (src/workspace/review_model, the ledger's "viewed"): a hunk undone in a text,
 # the reviewed state reset by a later change, the comments' message per session, services and filters
 add_executable(editor_review_tests
@@ -1605,6 +1620,97 @@ if(MSVC)
 endif()
 add_test(NAME unit_native_plugin COMMAND editor_native_plugin_tests)
 set_tests_properties(unit_native_plugin PROPERTIES TIMEOUT 180)
+
+# Odin's output condenser (src/condense, docs/plans/native-intelligence.md N5): the filters on golden files
+# (tests/fixtures/condense), commands without a filter byte for byte, exit codes, the full output's log, the
+# stats, the Claude Code hook's rewrite and permission decision; end to end through odin-editor --condense
+add_executable(editor_condense_tests
+	unit_condense.cpp
+	${PROJECT_SOURCE_DIR}/src/condense/condense.cpp
+	${PROJECT_SOURCE_DIR}/src/condense/filters.cpp
+	${PROJECT_SOURCE_DIR}/src/condense/hook.cpp
+	${PROJECT_SOURCE_DIR}/src/condense/engines.cpp
+	${PROJECT_SOURCE_DIR}/src/condense/run.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp)
+target_include_directories(editor_condense_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_condense_tests PRIVATE Threads::Threads)
+add_dependencies(editor_condense_tests editor)
+target_compile_definitions(editor_condense_tests PRIVATE CONDENSE_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fixtures/condense"
+	EDITOR_BIN="$<TARGET_FILE:editor>")
+if(WIN32)
+	target_compile_definitions(editor_condense_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_condense_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_condense COMMAND editor_condense_tests)
+set_tests_properties(unit_condense PROPERTIES TIMEOUT 120)
+
+# The Lean and Terse modes (modes/modes, docs/features.md): each level's text, Off left out, session > bot >
+# [ai], the context Claude Code and an ACP agent get, a bot's front matter, a session's record, [ai] lean / terse
+add_executable(editor_modes_tests
+	unit_modes.cpp
+	${PROJECT_SOURCE_DIR}/src/modes/modes.cpp
+	${PROJECT_SOURCE_DIR}/src/team/teammate.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config.cpp
+	${PROJECT_SOURCE_DIR}/src/core/config_plugins.cpp
+	${PROJECT_SOURCE_DIR}/src/core/toml_edit.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/acp_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/engine/slash_commands.cpp
+	${PROJECT_SOURCE_DIR}/src/core/fuzzy.cpp
+	${PROJECT_SOURCE_DIR}/src/core/files.cpp
+	${PROJECT_SOURCE_DIR}/src/core/json.cpp
+	${PROJECT_SOURCE_DIR}/src/core/process.cpp
+	${PROJECT_SOURCE_DIR}/src/core/png_encode.cpp
+	${PROJECT_SOURCE_DIR}/src/git/merge3.cpp
+	${PROJECT_SOURCE_DIR}/src/session/session_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_protocol.cpp
+	${PROJECT_SOURCE_DIR}/src/session/tool_patterns.cpp
+	${PROJECT_SOURCE_DIR}/src/session/attachments.cpp
+	${PROJECT_SOURCE_DIR}/src/session/activity.cpp
+	${PROJECT_SOURCE_DIR}/src/session/builds.cpp
+	${PROJECT_SOURCE_DIR}/src/ci/ci_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/docker_model.cpp
+	${PROJECT_SOURCE_DIR}/src/run/run_model.cpp
+	${PROJECT_SOURCE_DIR}/src/session/ai_changes.cpp
+	${PROJECT_SOURCE_DIR}/src/session/agent_summary.cpp
+	${PROJECT_SOURCE_DIR}/src/session/text_fit.cpp
+	${PROJECT_SOURCE_DIR}/src/session/approval_rules.cpp
+	${PROJECT_SOURCE_DIR}/src/hub/hub_model.cpp)
+target_include_directories(editor_modes_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(editor_modes_tests PRIVATE raven::raven)
+if(WIN32)
+	target_compile_definitions(editor_modes_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(editor_modes_tests PRIVATE /W4 /utf-8 /permissive-)
+endif()
+add_test(NAME unit_modes COMMAND editor_modes_tests)
+
+# The code graph (src/graph, native graphify): the pipeline's pure parts against graphify's own
+# worked examples and fixtures (unit_graph: build, Louvain, analysis, report, graph.json, queries;
+# unit_graph_extract: the corpus scan and the per-language extractors, cross-file resolution)
+foreach(graph_test IN ITEMS unit_graph unit_graph_extract)
+	if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${graph_test}.cpp)
+		add_executable(editor_${graph_test}_tests ${graph_test}.cpp
+			${PROJECT_SOURCE_DIR}/src/core/json.cpp
+			${PROJECT_SOURCE_DIR}/src/core/files.cpp)
+		target_include_directories(editor_${graph_test}_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+		target_link_libraries(editor_${graph_test}_tests PRIVATE odin_graph Threads::Threads)
+		target_compile_definitions(editor_${graph_test}_tests PRIVATE
+			GRAPH_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/graph")
+		if(WIN32)
+			target_compile_definitions(editor_${graph_test}_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+		endif()
+		if(MSVC)
+			target_compile_options(editor_${graph_test}_tests PRIVATE /W4 /utf-8 /permissive-)
+		endif()
+		add_test(NAME ${graph_test} COMMAND editor_${graph_test}_tests)
+		set_tests_properties(${graph_test} PROPERTIES TIMEOUT 300)
+	endif()
+endforeach()
 
 # Windows: the test programs run with UTF-8 as their code page, as odin-editor.exe does (its manifest), so a
 # narrow path with accents means the same file in a test and in the editor

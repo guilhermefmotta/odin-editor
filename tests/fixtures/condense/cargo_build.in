@@ -1,0 +1,23 @@
+    Updating crates.io index
+  Downloaded serde v1.0.200
+  Downloaded 12 crates (1.2 MB) in 0.88s
+   Compiling proc-macro2 v1.0.80
+   Compiling unicode-ident v1.0.12
+   Compiling serde v1.0.200
+   Compiling odin-tool v0.1.0 (/work/odin-tool)
+[1m[33mwarning[0m[1m: unused variable: `x`[0m
+ --> src/main.rs:4:9
+  |
+4 |     let x = 5;
+  |         ^ help: if this is intentional, prefix it with an underscore: `_x`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+[1m[31merror[E0308][0m[1m: mismatched types[0m
+ --> src/lib.rs:10:5
+   |
+10 |     "text"
+   |     ^^^^^^ expected `i32`, found `&str`
+
+warning: `odin-tool` (bin "odin-tool") generated 1 warning
+error: could not compile `odin-tool` (lib) due to 1 previous error

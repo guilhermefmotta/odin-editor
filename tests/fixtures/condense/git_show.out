@@ -1,0 +1,10 @@
+4481550a9c1e fix: loops over a temporary's member no longer read freed memory (HEAD -> main, origin/main)
+  by Ana Dev <ana@example.com>, Fri Jan 1 10:00:00 2027 +0000
+  The range-for kept a reference to a member of a temporary.
+  Co-Authored-By: Bot <bot@example.com>
+diff --git a/src/a.cpp b/src/a.cpp
+@@ -1,3 +1,4 @@
+ #include <vector>
+-for (auto& x : make().items) use(x);
++const auto list = make();
++for (auto& x : list.items) use(x);

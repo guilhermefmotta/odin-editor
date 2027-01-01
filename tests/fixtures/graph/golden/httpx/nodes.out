@@ -1,0 +1,94 @@
+Ambiguous: 'Client' matches 2 nodes in worked/httpx/raw/client.py.
+  L1
+    id: client
+  L70
+    id: client_client
+Retry with the full node id.
+=====
+Ambiguous: 'send()' matches 2 nodes in different files.
+  worked/httpx/raw/transport.py
+    id: transport_httptransport_send
+  worked/httpx/raw/client.py
+    id: client_asyncclient_send
+Retry with path::symbol using one of the paths above (e.g. <path>::._send()) or the full node id.
+=====
+Node: HTTPTransport
+  ID: transport_httptransport
+  Source: worked/httpx/raw/transport.py L59
+  Type: code
+  Community: HTTPTransport
+  Degree: 17
+=====
+No node matching 'GPT' found.
+=====
+No node matching 'train' found.
+=====
+No node matching 'nonexistent_xyz' found.
+=====
+Ambiguous: 'model' matches 32 nodes in worked/httpx/raw/models.py.
+  L68
+    id: models_request
+  L76
+    id: models_request_repr
+  L80
+    id: models_response
+  L81
+    id: models_response_init
+  L91
+    id: models_response_json
+  L105
+    id: models_response_raise_for_status
+  L94
+    id: models_response_read
+  L119
+    id: models_response_repr
+  L1
+    id: models
+  L48
+    id: models_cookies
+  L61
+    id: models_cookies_clear
+  L58
+    id: models_cookies_delete
+  L55
+    id: models_cookies_get
+  L49
+    id: models_cookies_init
+  L64
+    id: models_cookies_items
+  L52
+    id: models_cookies_set
+  L26
+    id: models_headers
+  L44
+    id: models_headers_contains
+  L32
+    id: models_headers_get
+  L41
+    id: models_headers_getitem
+  L27
+    id: models_headers_init
+  L35
+    id: models_headers_items
+  L38
+    id: models_headers_setitem
+  L102
+    id: models_is_error
+  L98
+    id: models_is_success
+  L69
+    id: models_request_init
+  L88
+    id: models_text
+  L9
+    id: models_url
+  L16
+    id: models_url_copy_with
+  L10
+    id: models_url_init
+  L22
+    id: models_url_repr
+  L19
+    id: models_url_str
+Retry with the full node id.
+=====

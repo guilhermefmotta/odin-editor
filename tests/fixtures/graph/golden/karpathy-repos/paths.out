@@ -1,0 +1,13 @@
+No node matching source 'Client' found.
+=====
+No node matching source 'send()' found.
+=====
+No directed path found between 'GPT' and 'train.py'. Retry with undirected=true to search ignoring edge direction.
+=====
+Ambiguous: 'forward' matches 2 nodes in different files.
+  /home/safi/graphify-benchmark/repos/nanoGPT/model.py
+    id: model_block_forward
+  /home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py
+    id: model_newgelu_forward
+Retry with path::symbol using one of the paths above (e.g. <path>::.forward()) or the full node id.
+=====

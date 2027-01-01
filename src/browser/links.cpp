@@ -134,8 +134,19 @@ bool matches_site(std::string_view url, const std::vector<std::string>& sites) {
 	return false;
 }
 
+bool is_public_artifact(std::string_view url) {
+	std::string scheme, host;
+	int port = 0;
+	size_t path = 0;
+	if (!split_url(url, scheme, host, port, path) || path >= url.size()) return false;
+	const std::string_view rest = url.substr(path);
+	if (host == "claude.ai" || host == "www.claude.ai") return rest.starts_with("/public/artifacts/");
+	if (host == "claude.site" || host.ends_with(".claude.site")) return rest.starts_with("/artifacts/");
+	return false;
+}
+
 LinkTarget route_link(std::string_view url, LinkMode mode, bool mod_click, const std::vector<std::string>& external_sites) {
-	if (is_web_url(url) && matches_site(url, external_sites)) return mod_click ? LinkTarget::Internal : LinkTarget::External;
+	if (is_web_url(url) && matches_site(url, external_sites) && !is_public_artifact(url)) return mod_click ? LinkTarget::Internal : LinkTarget::External;
 	return route_link(url, mode, mod_click);
 }
 

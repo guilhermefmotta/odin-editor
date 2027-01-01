@@ -175,6 +175,12 @@ public:
 			// the workspace of the session that asked (a delegation's caller, the flow's session), not the shown one
 			how.workspace = app_.sessions().workspace_of_session(r.caller.empty() ? r.session : r.caller);
 			if (how.workspace.empty() && !r.session.empty()) how.workspace = app_.sessions().workspace_of_session(r.session);
+			// the Lean / Terse levels its caller's session was given (Maestro passes them on; none: the bot's own, else
+			// the settings')
+			if (const session::SessionRecord* from = app_.sessions().find_record(r.caller.empty() ? r.session : r.caller)) {
+				how.lean = from->lean;
+				how.terse = from->terse;
+			}
 			key = app_.sessions().start_background(fs::path(r.cwd), r.prompt, how, {});
 		}
 		if (key.empty()) return fail("the session could not start in " + r.cwd);
@@ -851,6 +857,11 @@ bool FlowCenter::dispatch(const std::string& method, const Json& params, ipc::Se
 				if (m.enabled && !m.orchestrator) ids += (ids.empty() ? "" : ", ") + m.id;
 			}
 			reply(text(std::format("No bot \"{}\". Bots: {}", who, ids), true));
+			return true;
+		}
+		// out of the selected team (docs/plans/bot-teams.md): not delegated
+		if (const std::string why = app_.team().bench_reason(t->id); !why.empty()) {
+			reply(text(why, true));
 			return true;
 		}
 		const session::SessionRecord* rec = app_.sessions().find_record(caller);

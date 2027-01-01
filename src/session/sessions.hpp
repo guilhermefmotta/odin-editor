@@ -363,6 +363,8 @@ public:
 		// the WORKSPACES workspace it belongs to: the one of the session / flow / routine that started it
 		// (pinned there, never the one shown when it starts); "" the one its folder gives
 		std::string workspace;
+		// its own Lean / Terse levels ("" its bot's, else the settings'): a delegation's, the caller's own (flow/)
+		std::string lean, terse;
 	};
 	// started in `cwd` with `prompt`, not in front (its tab opens from AI SESSIONS / the inbox);
 	// `done` when its turn ends: its last words and whether it failed. "" when it could not start.
@@ -460,7 +462,13 @@ public:
 	// does not walk its tree each time) until something changes there (its ledger records a change: a
 	// session's edit or command, WorkspaceChanges), its folders or scope change, or kFileListAge passes.
 	void files_changed_in(const std::string& workspace_key);
-	// the workspace map of a session's first-turn instructions ("" no scope)
+	// a session's Lean / Terse modes (modes/modes.hpp): its own (`own` false: left out), else its bot's, else
+	// Settings › AI's ([ai] lean / terse)
+	modes::ModeSettings modes_of(const std::string& key, bool own = true) const;
+	// [ai] lean / terse or a bot changed: every open session gets its modes again
+	void modes_changed();
+	// what a session's instructions say about its workspace on every engine: the workspace map ("" no
+	// scope), then the note on its code graph (src/graph) when one is built; "" neither
 	std::string workspace_map_of(const std::string& key);
 	// a session's extra folders and workspace map again (resumed, engine switched, restarted fresh, the
 	// scope changed): its folder stays
@@ -469,6 +477,8 @@ public:
 	void scope_changed_for(const std::string& workspace);
 
 private:
+	// the workspace map alone ("" no scope)
+	std::string scope_map_of(const std::string& key);
 	// a session's folder (`can_move`: one not started yet) and extra folders from the scope; no scope: unchanged
 	void apply_reach(session::SessionRecord& record, bool can_move);
 	std::optional<ScopeOf> scope_of_record(const session::SessionRecord& record) const;

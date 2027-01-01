@@ -122,6 +122,20 @@ std::string definition_name(std::string_view bot_id) {
 	return out;
 }
 
+namespace {
+// what Claude Code calls the bot by (subagent_type)
+void add_call_names(std::vector<std::string>& names, const Teammate& t) {
+	add_unique(names, t.id);
+	if (t.scope == Scope::Plugin) {
+		// "kit:lint": Claude Code takes the bare name too when no other agent has it
+		if (const size_t colon = t.id.rfind(':'); colon != std::string::npos) add_unique(names, t.id.substr(colon + 1));
+	} else {
+		add_unique(names, definition_name(t.id)); // its real definition beside the relay: not for Claude Code's own calls
+		add_unique(names, "odin:" + t.id); // the editor's plugin publishes its bots under its name
+	}
+}
+} // namespace
+
 std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std::vector<std::pair<std::string, std::string>>& engine_names,
 	const std::function<std::pair<std::string, std::string>(const Teammate&)>& runs_on) {
 	std::vector<Redirect> out;
@@ -139,14 +153,21 @@ std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std
 		r.engine = t.engine;
 		r.engine_name = short_engine(engine_names, t.engine);
 		r.model = model;
-		add_unique(r.names, t.id);
-		if (t.scope == Scope::Plugin) {
-			// "kit:lint": Claude Code takes the bare name too when no other agent has it
-			if (const size_t colon = t.id.rfind(':'); colon != std::string::npos) add_unique(r.names, t.id.substr(colon + 1));
-		} else {
-			add_unique(r.names, definition_name(t.id)); // its real definition beside the relay: not for Claude Code's own calls
-			add_unique(r.names, "odin:" + t.id); // the editor's plugin publishes its bots under its name
-		}
+		add_call_names(r.names, t);
+		out.push_back(std::move(r));
+	}
+	return out;
+}
+
+std::vector<Redirect> benched_for(const std::vector<Teammate>& team, const std::set<std::string>& benched, std::string_view team_name) {
+	std::vector<Redirect> out;
+	for (const Teammate& t : team) {
+		if (t.orchestrator || !benched.contains(t.id)) continue;
+		Redirect r;
+		r.id = t.id;
+		r.name = t.name.empty() ? t.id : t.name;
+		r.team = team_name.empty() ? std::string("the selected one") : std::string(team_name);
+		add_call_names(r.names, t);
 		out.push_back(std::move(r));
 	}
 	return out;
@@ -157,8 +178,10 @@ std::string redirects_json(const std::vector<Redirect>& list) {
 	for (const Redirect& r : list) {
 		Json names = Json::array();
 		for (const std::string& n : r.names) names.push(n);
-		bots.push(Json::object({ { "id", r.id }, { "name", r.name }, { "names", std::move(names) }, { "engine", r.engine },
-			{ "engine_name", r.engine_name }, { "model", r.model } }));
+		Json bot = Json::object({ { "id", r.id }, { "name", r.name }, { "names", std::move(names) }, { "engine", r.engine },
+			{ "engine_name", r.engine_name }, { "model", r.model } });
+		if (!r.team.empty()) bot.set("team", r.team);
+		bots.push(std::move(bot));
 	}
 	return Json::object({ { "version", 1 }, { "bots", std::move(bots) } }).dump() + "\n";
 }
@@ -174,6 +197,7 @@ std::vector<Redirect> parse_redirects(std::string_view json) {
 		r.engine = b["engine"].as_string();
 		r.engine_name = b["engine_name"].as_string();
 		r.model = b["model"].as_string();
+		r.team = b["team"].as_string();
 		for (const Json& n : b["names"].items())
 			if (n.is_string()) add_unique(r.names, n.as_string());
 		if (r.id.empty()) continue;
@@ -199,6 +223,11 @@ std::string run_text(const Redirect& r) {
 } // namespace
 
 std::string redirect_reason(const Redirect& r) {
+	if (!r.team.empty())
+		return std::format(
+			"{} is not in the team {} the user selected in Odin, so it must not be called in this session. Do the step with a bot of "
+			"the team on your roster (or yourself when it is small), or tell the user that {} belongs to another team.",
+			r.id, r.team, r.name);
 	return std::format(
 		"{} is assigned to {} in Odin, so it must not run as a Claude Code sub-agent here (that would run it on Claude). "
 		"Call Odin's MCP tool `delegate` instead (mcp__plugin_odin_odin__delegate, or mcp__odin__delegate) with "
@@ -208,7 +237,6 @@ std::string redirect_reason(const Redirect& r) {
 }
 
 std::string redirect_hook_output(std::string_view redirects, std::string_view input, bool editor_running) {
-	if (!editor_running) return {}; // nobody to take the delegation: the native call goes on
 	const auto v = Json::parse(input);
 	if (!v || !v->is_object()) return {};
 	const std::string& tool = (*v)["tool_name"].as_string();
@@ -216,6 +244,7 @@ std::string redirect_hook_output(std::string_view redirects, std::string_view in
 	const std::vector<Redirect> list = parse_redirects(redirects);
 	const Redirect* r = redirect_for(list, (*v)["tool_input"]["subagent_type"].as_string());
 	if (!r) return {};
+	if (!editor_running && r->team.empty()) return {}; // nobody to take the delegation: the native call goes on (out of the team: denied still)
 	return Json::object({ { "hookSpecificOutput", Json::object({ { "hookEventName", "PreToolUse" }, { "permissionDecision", "deny" },
 								  { "permissionDecisionReason", redirect_reason(*r) } }) } })
 			   .dump() +

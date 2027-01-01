@@ -1,0 +1,19 @@
+go: downloading github.com/stretchr/testify v1.9.0
+=== RUN   TestParse
+--- PASS: TestParse (0.00s)
+=== RUN   TestRender
+=== RUN   TestRender/wide
+    render_test.go:12: rendering at width 120
+=== RUN   TestRender/narrow
+    render_test.go:20: got 80, want 40
+--- FAIL: TestRender (0.00s)
+    --- PASS: TestRender/wide (0.00s)
+    --- FAIL: TestRender/narrow (0.00s)
+=== RUN   TestSlow
+    slow_test.go:8: waiting
+--- PASS: TestSlow (0.50s)
+FAIL
+FAIL	example.com/odin/render	0.512s
+ok  	example.com/odin/parse	0.003s
+?   	example.com/odin/cmd	[no test files]
+FAIL

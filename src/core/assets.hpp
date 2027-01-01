@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 namespace assets {
 
 struct EmbeddedFile {
-	const char* path; // relative to ui/, '/' separators
+	const char* path; // relative to ui/ (bundled_skills/), '/' separators
 	const unsigned char* data;
 	size_t size;
 };
@@ -28,6 +28,12 @@ namespace generated {
 extern const EmbeddedFile kFiles[];
 extern const size_t kFileCount;
 } // namespace generated
+
+// bundled_skills/: the skills every copy of Odin comes with (installed at start: hub::install_bundled_skills)
+namespace bundled_skills {
+extern const EmbeddedFile kFiles[];
+extern const size_t kFileCount;
+} // namespace bundled_skills
 
 // registers every embedded file under root (a folder that need not exist)
 void mount(const fs::path& root);

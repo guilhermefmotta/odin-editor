@@ -1,0 +1,19 @@
+commit 4481550a9c1e6e3f7b2d8e1f0a9b8c7d6e5f4a3b (HEAD -> main, origin/main)
+Author: Ana Dev <ana@example.com>
+Date:   Fri Jan 1 10:00:00 2027 +0000
+
+    fix: loops over a temporary's member no longer read freed memory
+
+    The range-for kept a reference to a member of a temporary.
+
+    Co-Authored-By: Bot <bot@example.com>
+
+diff --git a/src/a.cpp b/src/a.cpp
+index 1234567..89abcde 100644
+--- a/src/a.cpp
++++ b/src/a.cpp
+@@ -1,3 +1,4 @@
+ #include <vector>
+-for (auto& x : make().items) use(x);
++const auto list = make();
++for (auto& x : list.items) use(x);

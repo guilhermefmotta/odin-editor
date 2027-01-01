@@ -1,0 +1,24 @@
+commit 0a1b2c3d4e5f60718293a4b5c6d7e8f9012345678 (HEAD -> main)
+Author: Ana Dev <ana@example.com>
+Date:   Fri Jan 1 10:00:00 2027 +0000
+
+    feat: change number 0
+
+    Longer explanation of change 0.
+
+commit 1a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+Author: Ana Dev <ana@example.com>
+Date:   Fri Jan 2 10:00:00 2027 +0000
+
+    feat: change number 1
+
+    Longer explanation of change 1.
+
+commit 2a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+Author: Ana Dev <ana@example.com>
+Date:   Fri Jan 3 10:00:00 2027 +0000
+
+    feat: change number 2
+
+    Longer explanation of change 2.
+

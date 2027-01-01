@@ -1,4 +1,7 @@
 #include "app/editor_app.hpp"
+#include "condense/engines.hpp"
+#include "panels/claude_integration.hpp"
+#include "graph/editor/graph_service.hpp"
 #include "core/layout_check.hpp"
 #include "browser/browser.hpp"
 
@@ -689,6 +692,7 @@ int EditorApp::run_automated(int frames) {
 			else if (command.starts_with("conflict:")) ConflictSheet::of(*this).test(std::string(command.substr(9))); // Compare Writers: open:<path>, dump, take:<n>:<a|b|both>, edit:<n>:<text>, apply, ask:<a|b>
 			else if (command.starts_with("review:")) workspace_changes_->review().test(std::string(command.substr(7))); // the workspace's review: open, dump, file:<n>, next, viewed, select:<a>:<b>, comment:<text>, send, revert-hunk[:<n>], revert-file, undo, filter:<t>, who:<w>
 			else if (command.starts_with("pluginai:")) plugins::AiCenter::of(*this).test(std::string(command.substr(9))); // AI plugins: load:<dir>, load-denied:<dir>, unload:<id>, dump
+			else if (command.starts_with("graph:")) graph::GraphService::of(*this).test(std::string(command.substr(6))); // the code graphs: dump, rebuild
 			else if (command.starts_with("claims:")) claims_->test(std::string(command.substr(7))); // the live file claims: dump, claim:<session>:<path>, release:<session>
 			else if (command.starts_with("changes:")) workspace_changes_->test(std::string(command.substr(8))); // the workspace's changes: dump, show, diff:<n>, forget:<path>, claim:<path>, expand
 			else if (command.starts_with("workspaces:")) workspaces_->test(std::string(command.substr(11))); // WORKSPACES: dump, rename:<name>, click:<n>, menu:<n>, new:<folder>, open:<folder>, add:<folder>, close:<n>
@@ -844,6 +848,8 @@ int EditorApp::run(int argc, char** argv) {
 	engine::register_engines(engine::resolve_profiles(config_.engine_overrides()));
 	engine::Registry::get().set_default(config_.ai_engine);
 	power::set_enabled(config_.ai_keep_awake); // [ai] keep_awake
+	// Codex's and Gemini CLI's hooks run Odin's output condenser while [ai] condense is on (condense/engines.hpp)
+	condense::sync_engine_hooks(files::home(), panels::condense_hook_command(files::executable_path()), config_.ai_condense);
 
 	profile::mark("config loaded");
 	environment::prepare(); // PATH of the login shell, the Vulkan library on macOS
@@ -1004,6 +1010,7 @@ int EditorApp::run(int argc, char** argv) {
 	}
 	team_->open_panel(); // the sidebar's TEAM & BOTS: its sections are there now
 	ConflictResolver::of(*this).init(); // two bots on one file: merged by Odin ([agents] conflicts)
+	graph::GraphService::of(*this).init(); // each workspace's code graph, in the background (src/graph)
 	profile::mark("modules ready");
 	reload_keybindings(true);
 	commands_.register_shortcuts(window_);
@@ -1068,6 +1075,7 @@ int EditorApp::run(int argc, char** argv) {
 	hang_beat_.cancel();
 	keybindings_watcher_.reset(); // its thread stops before what it posts to goes
 	plugins::HostClient::of(*this).shutdown(); // the plugin host stops first
+	graph::GraphService::of(*this).shutdown(); // the graphs being built deliver nothing after this
 	for (auto it = modules_.rbegin(); it != modules_.rend(); ++it) (*it)->shutdown();
 	power::shutdown(); // the sleep assertion goes with the app
 	Rshutdown();

@@ -1,0 +1,8 @@
+how does the client send requests
+auth flow
+what calls transport
+attention mechanism
+training loop
+graph
+model
+error handling and exceptions

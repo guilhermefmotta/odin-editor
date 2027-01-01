@@ -89,6 +89,8 @@ public:
 		Rid header_extra = R_INVALID_ID);
 	void remove_section(const std::string& id);
 	void set_section_count(const std::string& id, const std::string& count);
+	// an added section's header text ("Team & Bots (Impl)")
+	void set_section_title(const std::string& id, const std::string& title);
 	void set_section_collapsed(const std::string& id, bool collapsed);
 	bool section_collapsed(const std::string& id) const;
 

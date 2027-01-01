@@ -3,6 +3,8 @@
 #include "activity/activity_hub.hpp"
 #include "app/editor_app.hpp"
 #include "core/files.hpp"
+#include "core/ui_kit.hpp"
+#include "team/squad_dialog.hpp"
 #include "team/team.hpp"
 #include "workspace/explorer.hpp"
 #include "workspace/sidebar_layout.hpp"
@@ -12,6 +14,7 @@
 #include <cstdio>
 #include <ctime>
 #include <format>
+#include <tuple>
 #include <utility>
 
 namespace ed {
@@ -34,24 +37,163 @@ TeamPanel::TeamPanel(EditorApp& app, Team& team, std::function<void(const std::s
 	Rwidget_set_event_callback(canvas_, &TeamPanel::event, this);
 	const std::string buttons = std::format(R"x(<HBox Spacing="0">
 			<Button Style="Flat" OnClicked="team.map" Tooltip="The map of the whole team: who is at work, who called whom"><Image Source="{}" TintText="true" Width="12" Height="12"/></Button>
+			<Button Name="team.teams.button" Style="Flat" OnClicked="team.teams" AccessibleName="Teams" Tooltip="Teams: pick the team at work (only its bots and skills load), make one, choose its bots"><Image Source="{}" TintText="true" Width="12" Height="12"/></Button>
 			<Button Style="Flat" OnClicked="team.new" AccessibleName="New bot" Tooltip="New Bot...">+</Button>
-		</HBox>)x", files::generic(app_.ui_dir() / "icons" / "grid.svg"));
-	app_.explorer().add_section(sidebar::kTeam, "Team & Bots", canvas_, "explorer.section.team", Rwidget_create_from_xml(buttons.c_str(), buttons.size()));
+		</HBox>)x", files::generic(app_.ui_dir() / "icons" / "grid.svg"), files::generic(app_.ui_dir() / "icons" / "bots.svg"));
+	header_ = Rwidget_create_from_xml(buttons.c_str(), buttons.size());
+	app_.explorer().add_section(sidebar::kTeam, team::squad_title(team_.squad()), canvas_, "explorer.section.team", header_);
+	app_.commands().add("team.teams", "Team: Switch Team...", "", [this] { open_teams_menu(); });
+	app_.commands().add("team.teams.new", "Team: New Team...", "", [this] { new_team(); });
+	app_.commands().add("team.teams.bots", "Team: Choose the Bots of the Team...", "", [this] {
+		if (const team::Squad* s = team_.squad()) edit_team(s->id);
+		else new_team();
+	});
 	listener_ = app_.activity().model().subscribe([this, alive = alive_] {
 		if (*alive) refresh();
 	});
 	refresh();
 }
 
-TeamPanel::~TeamPanel() { *alive_ = false; }
+TeamPanel::~TeamPanel() {
+	*alive_ = false;
+	if (menu_ != R_INVALID_ID && Ris_initialized() && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+}
 
 void TeamPanel::refresh() {
+	app_.explorer().set_section_title(sidebar::kTeam, team::squad_title(team_.squad())); // folded too: its header shows it
 	const Explorer& explorer = app_.explorer();
 	if (!explorer.panel_shown(sidebar::kTeam) || explorer.section_collapsed(sidebar::kTeam)) return;
 	faces_ = read(app_, team_, demo_);
 	std::erase_if(faces_, [this](const Face& f) { return !f.enabled && f.id != team_.maestro().id; });
 	app_.explorer().set_section_count(sidebar::kTeam, std::to_string(faces_.size() - 1));
 	Rwidget_invalidate(canvas_);
+}
+
+// ---- teams of bots (team/squads, docs/plans/bot-teams.md) ----
+
+void TeamPanel::open_teams_menu() {
+	std::vector<std::tuple<std::string, bool, std::function<void()>>> items; // label ("" a separator), checked, action
+	const team::Squads& all = team_.squads();
+	items.emplace_back("All bots (no team)", all.current() == nullptr, [this] { select_team(""); });
+	for (const team::Squad& s : all.list) {
+		const std::string id = s.id;
+		items.emplace_back(std::format("{}  \xC2\xB7 {} bot{}", s.name, s.bots.size(), s.bots.size() == 1 ? "" : "s"), all.active == s.id, [this, id] { select_team(id); });
+	}
+	items.emplace_back("", false, nullptr);
+	items.emplace_back("New Team...", false, [this] { new_team(); });
+	if (const team::Squad* s = all.current()) {
+		const std::string id = s->id, name = s->name;
+		items.emplace_back(std::format("Bots and Skills of {}...", name), false, [this, id] { edit_team(id); });
+		items.emplace_back(std::format("Rename {}...", name), false, [this, id] { rename_team(id); });
+		items.emplace_back(std::format("Delete {}...", name), false, [this, id] { delete_team(id); });
+	}
+	if (menu_ != R_INVALID_ID && Rwidget_is_valid(menu_)) Rwidget_destroy(menu_);
+	menu_ = Rwidget_create(R_WIDGET_MENU);
+	menu_actions_.clear();
+	for (auto& [label, checked, fn] : items) {
+		if (label.empty()) {
+			Rmenu_add_separator(menu_);
+			continue;
+		}
+		const Rid item = Rmenu_add_item(menu_, label.c_str());
+		if (checked) {
+			Rmenu_item_set_checkable(item, R_TRUE);
+			Rmenu_item_set_checked(item, R_TRUE);
+		}
+		menu_actions_.push_back(std::move(fn));
+		Rwidget_set_user_handle(item, reinterpret_cast<void*>(static_cast<uintptr_t>(menu_actions_.size())));
+		Rmenu_item_set_clicked_callback(item, &TeamPanel::on_menu_item, this);
+	}
+	float x = 0, y = 0, width = 0, height = 0;
+	const Rid anchor = header_ != R_INVALID_ID ? Rwidget_find(header_, "team.teams.button") : R_INVALID_ID;
+	if (anchor != R_INVALID_ID) Rwidget_get_rect(anchor, &x, &y, &width, &height);
+	Rmenu_open(menu_, app_.window(), x, y + height + 4.0f);
+}
+
+void TeamPanel::on_menu_item(Rid item, void* user_data) {
+	auto* self = static_cast<TeamPanel*>(user_data);
+	const size_t i = static_cast<size_t>(reinterpret_cast<uintptr_t>(Rwidget_get_user_handle(item)));
+	if (i == 0 || i > self->menu_actions_.size()) return;
+	std::function<void()> fn = self->menu_actions_[i - 1];
+	post_ui([fn, alive = self->alive_] {
+		if (*alive && fn) fn();
+	});
+}
+
+bool TeamPanel::save_teams(team::Squads squads) {
+	std::string error;
+	if (!team_.set_squads(std::move(squads), error)) {
+		app_.status("Teams not saved: {}", error);
+		return false;
+	}
+	refresh();
+	return true;
+}
+
+void TeamPanel::select_team(const std::string& id) {
+	team::Squads squads = team_.squads();
+	if (squads.active == id || !squads.select(id)) return;
+	if (save_teams(std::move(squads))) {
+		const team::Squad* s = team_.squad();
+		if (s) app_.status("Team {} at work: only its bots and skills load in the sessions started from now on.", s->name);
+		else app_.status("All bots at work (no team selected).");
+	}
+}
+
+void TeamPanel::new_team() {
+	const auto name = prompt_text(app_.window(), "New Team", "Its name (Impl, Marketing...). A team answers to one kind of work: only its bots load while it is selected.", "");
+	if (!name || name->find_first_not_of(" \t") == std::string::npos) return;
+	team::Squads squads = team_.squads();
+	const std::string id = squads.add(*name).id;
+	const auto picked = team::edit_squad(app_.window(), *squads.find(id), team_bots(), team_skills());
+	if (!picked) return; // cancelled: no team made
+	*squads.find(id) = *picked;
+	squads.select(id);
+	save_teams(std::move(squads));
+}
+
+void TeamPanel::edit_team(const std::string& id) {
+	team::Squads squads = team_.squads();
+	team::Squad* s = squads.find(id);
+	if (!s) return;
+	const auto picked = team::edit_squad(app_.window(), *s, team_bots(), team_skills());
+	if (!picked) return;
+	*s = *picked;
+	save_teams(std::move(squads));
+}
+
+void TeamPanel::rename_team(const std::string& id) {
+	team::Squads squads = team_.squads();
+	const team::Squad* s = squads.find(id);
+	if (!s) return;
+	const auto name = prompt_text(app_.window(), "Rename Team", "Its new name", s->name);
+	if (name && squads.rename(id, *name)) save_teams(std::move(squads));
+}
+
+void TeamPanel::delete_team(const std::string& id) {
+	team::Squads squads = team_.squads();
+	const team::Squad* s = squads.find(id);
+	if (!s) return;
+	if (!confirm(app_.window(), "Delete Team", std::format("Delete the team {}? Its bots stay, and every bot works again.", s->name))) return;
+	squads.remove(id);
+	save_teams(std::move(squads));
+}
+
+std::vector<team::Teammate> TeamPanel::team_bots() const {
+	// the bots the user has on (a bot they turned off stays off in any team)
+	std::vector<team::Teammate> out;
+	for (const team::Teammate& t : team_.members())
+		if (t.enabled || team_.benched(t.id)) out.push_back(t);
+	return out;
+}
+
+std::vector<team::Skill> TeamPanel::team_skills() const {
+	std::vector<team::Skill> out = team_.skills();
+	for (const team::EngineSkills& e : team_.engine_skills())
+		for (const team::Skill& s : e.skills)
+			if (std::none_of(out.begin(), out.end(), [&](const team::Skill& o) { return o.name == s.name; })) out.push_back(s);
+	std::sort(out.begin(), out.end(), [](const team::Skill& a, const team::Skill& b) { return a.name < b.name; });
+	return out;
 }
 
 void TeamPanel::fit_height(float needed) {

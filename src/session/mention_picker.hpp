@@ -4,6 +4,9 @@
 //   Bots                the team's bots, first, when the "@" starts the message (only bot mentions
 //                       before it): "@frontend fix x" goes straight to that bot (session/direct_route)
 //   Attached            the message's attachments (pasted / dropped images, documents): "@name"
+//   Browser tabs        the pages open in the editor's browser (a Claude artifact, a Stitch screen):
+//                       chosen, the page's design (tokens, structure, HTML, picture) goes with the
+//                       message as a chip (browser/design.hpp), "@name " written
 //   Files               the workspace's files and folders: below the session's folder as paths
 //                       relative to it (what Claude Code reads), the workspace's other folders as
 //                       absolute paths
@@ -62,6 +65,14 @@ public:
 		std::string id, name, note;
 	};
 	std::function<std::vector<Engine>()> engines;
+	// the browser's open tabs; one chosen: its design goes with the message (`token`: the name
+	// written after '@')
+	struct Page {
+		uint64_t id = 0;
+		std::string title, url;
+	};
+	std::function<std::vector<Page>()> pages;
+	std::function<void(const Page& page, const std::string& token)> pick_page;
 
 	// the composer's text changed: open, filter or close
 	void update();
@@ -74,7 +85,7 @@ public:
 	// the repositories / worktrees the session works in outside the workspace: offered
 	// too (absolute paths), whether or not they are in the workspace's search
 	void set_extra_roots(std::vector<fs::path> roots);
-	// the rows shown, one per line ("H Attached", "A @x.csv", "P src/a.go", "R /abs", "B Browse…"): tests
+	// the rows shown, one per line ("H Attached", "A @x.csv", "W stitch-home", "P src/a.go", "R /abs", "B Browse…"): tests
 	std::string dump() const;
 	// the row at `index` of the shown ones chosen (tests: "mention:<query>" then pick)
 	void choose(int index) { accept(index); }
@@ -84,13 +95,14 @@ private:
 		int line = 0, from = 0, to = 0; // from: the '@'; to: the caret (bytes)
 		std::string query;
 	};
-	enum class RowKind { Header, Bot, Engine, Attached, Path, Recent, Browse };
+	enum class RowKind { Header, Bot, Engine, Attached, Page, Path, Recent, Browse };
 	struct Row {
 		RowKind kind = RowKind::Path;
 		std::string text; // a token name, a path (relative to cwd_ or absolute; '/' at the end of folders), a bot's id
 	};
 	std::vector<Engine> shown_engines_;
 	std::vector<Bot> shown_bots_; // the bots of the rows shown (their faces, roles)
+	std::vector<std::pair<std::string, Page>> shown_pages_; // the tabs of the rows shown, by token
 	bool token_at_caret(Token& token) const;
 	void fill(const std::string& query);
 	void show_rows(std::vector<Row> rows);

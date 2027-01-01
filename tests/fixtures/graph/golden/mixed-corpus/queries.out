@@ -1,0 +1,58 @@
+No matching nodes found.
+=====
+No matching nodes found.
+=====
+No matching nodes found.
+=====
+No matching nodes found.
+=====
+No matching nodes found.
+=====
+Traversal: BFS depth=3 | Start: ['graph_diff()'] | 13 nodes found
+
+NODE graph_diff() [src=worked/mixed-corpus/raw/analyze.py loc=L438 community=analyze.py]
+NODE analyze.py [src=worked/mixed-corpus/raw/analyze.py loc=L1 community=analyze.py]
+NODE _cross_file_surprises() [src=worked/mixed-corpus/raw/analyze.py loc=L181 community=analyze.py]
+NODE _cross_community_surprises() [src=worked/mixed-corpus/raw/analyze.py loc=L239 community=analyze.py]
+NODE _is_file_node() [src=worked/mixed-corpus/raw/analyze.py loc=L11 community=analyze.py]
+NODE _is_concept_node() [src=worked/mixed-corpus/raw/analyze.py loc=L89 community=analyze.py]
+NODE _node_community_map() [src=worked/mixed-corpus/raw/analyze.py loc=L6 community=analyze.py]
+NODE suggest_questions() [src=worked/mixed-corpus/raw/analyze.py loc=L321 community=analyze.py]
+NODE _surprise_score() [src=worked/mixed-corpus/raw/analyze.py loc=L130 community=_surprise_score]
+NODE god_nodes() [src=worked/mixed-corpus/raw/analyze.py loc=L35 community=analyze.py]
+NODE surprising_connections() [src=worked/mixed-corpus/raw/analyze.py loc=L57 community=analyze.py]
+NODE _file_category() [src=worked/mixed-corpus/raw/analyze.py loc=L114 community=_surprise_score]
+NODE _top_level_dir() [src=worked/mixed-corpus/raw/analyze.py loc=L125 community=_surprise_score]
+EDGE analyze.py --contains [EXTRACTED]--> graph_diff() at=worked/mixed-corpus/raw/analyze.py:L438
+EDGE analyze.py --contains [EXTRACTED]--> _is_file_node() at=worked/mixed-corpus/raw/analyze.py:L11
+EDGE analyze.py --contains [EXTRACTED]--> _file_category() at=worked/mixed-corpus/raw/analyze.py:L114
+EDGE analyze.py --contains [EXTRACTED]--> _top_level_dir() at=worked/mixed-corpus/raw/analyze.py:L125
+EDGE analyze.py --contains [EXTRACTED]--> _surprise_score() at=worked/mixed-corpus/raw/analyze.py:L130
+EDGE analyze.py --contains [EXTRACTED]--> _cross_file_surprises() at=worked/mixed-corpus/raw/analyze.py:L181
+EDGE analyze.py --contains [EXTRACTED]--> _cross_community_surprises() at=worked/mixed-corpus/raw/analyze.py:L239
+EDGE analyze.py --contains [EXTRACTED]--> suggest_questions() at=worked/mixed-corpus/raw/analyze.py:L321
+EDGE analyze.py --contains [EXTRACTED]--> god_nodes() at=worked/mixed-corpus/raw/analyze.py:L35
+EDGE analyze.py --contains [EXTRACTED]--> surprising_connections() at=worked/mixed-corpus/raw/analyze.py:L57
+EDGE analyze.py --contains [EXTRACTED]--> _node_community_map() at=worked/mixed-corpus/raw/analyze.py:L6
+EDGE analyze.py --contains [EXTRACTED]--> _is_concept_node() at=worked/mixed-corpus/raw/analyze.py:L89
+EDGE _cross_community_surprises() --calls [INFERRED]--> _node_community_map() at=worked/mixed-corpus/raw/analyze.py:L274
+EDGE _cross_community_surprises() --calls [INFERRED]--> _is_file_node() at=worked/mixed-corpus/raw/analyze.py:L283
+EDGE _cross_file_surprises() --calls [INFERRED]--> _cross_community_surprises() at=worked/mixed-corpus/raw/analyze.py:L236
+EDGE surprising_connections() --calls [INFERRED]--> _cross_community_surprises() at=worked/mixed-corpus/raw/analyze.py:L86
+EDGE _cross_file_surprises() --calls [INFERRED]--> _node_community_map() at=worked/mixed-corpus/raw/analyze.py:L195
+EDGE _cross_file_surprises() --calls [INFERRED]--> _is_concept_node() at=worked/mixed-corpus/raw/analyze.py:L202
+EDGE _cross_file_surprises() --calls [INFERRED]--> _is_file_node() at=worked/mixed-corpus/raw/analyze.py:L204
+EDGE _cross_file_surprises() --calls [INFERRED]--> _surprise_score() at=worked/mixed-corpus/raw/analyze.py:L213
+EDGE surprising_connections() --calls [INFERRED]--> _cross_file_surprises() at=worked/mixed-corpus/raw/analyze.py:L84
+EDGE _surprise_score() --calls [INFERRED]--> _file_category() at=worked/mixed-corpus/raw/analyze.py:L151
+EDGE god_nodes() --calls [INFERRED]--> _is_concept_node() at=worked/mixed-corpus/raw/analyze.py:L45
+EDGE god_nodes() --calls [INFERRED]--> _is_file_node() at=worked/mixed-corpus/raw/analyze.py:L45
+EDGE suggest_questions() --calls [INFERRED]--> _is_concept_node() at=worked/mixed-corpus/raw/analyze.py:L353
+EDGE suggest_questions() --calls [INFERRED]--> _is_file_node() at=worked/mixed-corpus/raw/analyze.py:L353
+EDGE suggest_questions() --calls [INFERRED]--> _node_community_map() at=worked/mixed-corpus/raw/analyze.py:L333
+EDGE _surprise_score() --calls [INFERRED]--> _top_level_dir() at=worked/mixed-corpus/raw/analyze.py:L158
+=====
+No matching nodes found.
+=====
+No matching nodes found.
+=====

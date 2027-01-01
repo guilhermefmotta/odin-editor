@@ -1,0 +1,4 @@
+20: Pulling from library/node
+Digest: sha256:0123456789abcdef
+Status: Downloaded newer image for node:20
+docker.io/library/node:20

@@ -197,6 +197,7 @@ void AgentView::make_lane_session(LaneRun& run, const LaneRecord& lane, const st
 	s.set_persona_first(true);
 	s.set_extra_env(app_.bridge().claude_env(s.writer_key()));
 	s.set_add_dirs(session_->add_dirs());
+	s.set_modes(session_->modes()); // the session's Lean / Terse (agent_view_modes.cpp), before it resumes
 	std::string id = lane.session_id;
 	const engine::Engine& eng = engine::Registry::get().engine(lane.engine);
 	if (!id.empty() && !files::is_remote(session_->cwd()) && eng.profile_of() && eng.profile_of()->kind == engine::EngineKind::Claude) {
@@ -217,6 +218,7 @@ void AgentView::make_lane_session(LaneRun& run, const LaneRecord& lane, const st
 	else if (!lane.mode.empty()) s.set_permission_mode(lane.mode);
 	else if (const engine::EngineProfile* p = eng.profile_of(); p && !p->permission_mode.empty()) s.set_permission_mode(p->permission_mode);
 	s.set_team(app_.team().agents_file(), agent);
+	s.set_disallowed_tools(app_.team().benched_skill_rules()); // the skills out of the selected team
 	apply_persona(s, agent);
 }
 

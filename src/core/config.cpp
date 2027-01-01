@@ -161,10 +161,13 @@ void Config::load_file(const fs::path& path) {
 			}
 			else if (key == "enforce_scope") ai_enforce_scope = as_bool(value);
 			else if (key == "keep_awake") ai_keep_awake = as_bool(value);
+			else if (key == "condense") ai_condense = as_bool(value);
 			else if (key == "stall_minutes") ai_stall_minutes = std::clamp(std::atoi(value.c_str()), 0, 24 * 60);
 			else if (key == "auto_resume") ai_auto_resume = as_bool(value);
 			else if (key == "resume_message") ai_resume_message = value;
 			else if (key == "busy_send" && (value == "parallel" || value == "steer" || value == "queue")) ai_busy_send = value;
+			else if ((key == "lean" || key == "terse") && (value == "off" || value == "lite" || value == "full" || value == "ultra"))
+				(key == "lean" ? ai_lean : ai_terse) = value;
 		} else if (section.starts_with("ai.engines.") && section.size() > 11) {
 			const std::string id = section.substr(11);
 			auto it = std::find_if(ai_engines.begin(), ai_engines.end(), [&](const AiEngine& e) { return e.id == id; });
@@ -224,6 +227,10 @@ void Config::load_file(const fs::path& path) {
 		} else if (section == "search") {
 			if (key == "ripgrep") search_ripgrep = as_bool(value);
 			else if (key == "respect_gitignore") search_respect_gitignore = as_bool(value);
+		} else if (section == "graph") {
+			// the code graph (src/graph, docs/graph.md)
+			if (key == "enabled") graph_enabled = as_bool(value);
+			else if (key == "max_files") graph_max_files = std::max(1, std::atoi(value.c_str()));
 		} else if (section == "performance") {
 			if (key == "max_file_size_kb") max_file_size_kb = std::atoi(value.c_str());
 			else if (key == "max_index_entries") max_index_entries = std::max(1000, std::atoi(value.c_str()));

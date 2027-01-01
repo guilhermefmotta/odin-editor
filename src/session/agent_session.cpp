@@ -8,6 +8,7 @@
 #include "core/power.hpp"
 #include "core/raven.hpp"
 #include "session/direct_route.hpp"
+#include "modes/modes.hpp"
 
 #include <cstdio>
 #include <ctime>
@@ -162,7 +163,9 @@ engine::StartParams AgentSession::params() const {
 	p.agent = agent_;
 	p.native_agent = native_agent_;
 	p.extra_env = extra_env_;
-	p.system_prompt = system_prompt_;
+	// Odin's instructions and the session's modes: Claude Code's system prompt (an ACP agent's go with its first
+	// message: preamble)
+	if (takes_system_prompt()) p.system_prompt = modes::engine_context(modes::Family::Claude, system_prompt_, modes_).system_prompt;
 	p.mcp_config = mcp_config_;
 	p.disallowed_tools = disallowed_tools_;
 	p.add_dirs = add_dirs_;
@@ -188,6 +191,7 @@ bool AgentSession::start() {
 		if (const auto a = alive.lock(); a && *a) note_wire(direction, line);
 	};
 	system_counted_ = false; // Claude Code gets the system prompt again with this process
+	if (takes_system_prompt()) modes_due_ = false; // the modes as they are now are in it
 	// a new session of the engine (not a resume): its first message carries what goes before it, even when
 	// the engine has named the session by then (an ACP agent's session/new answers before the first send)
 	starts_fresh_ = session_id().empty();
@@ -574,16 +578,28 @@ std::string AgentSession::preamble(const std::string& text) {
 		}
 	}
 	persona();
-	if (!system_prompt_.empty() && !takes_system_prompt() && !prompt_sent_ && fresh) {
-		prompt_sent_ = true;
-		injected.instructions += static_cast<int64_t>(system_prompt_.size());
-		first += "<instructions>\n" + system_prompt_ + "\n</instructions>\n\n";
+	if (!takes_system_prompt() && !prompt_sent_ && fresh) {
+		if (std::string block = modes::engine_context(modes::Family::Acp, system_prompt_, modes_).first_message; !block.empty()) {
+			prompt_sent_ = true;
+			modes_due_ = false; // the modes as they are now are in it
+			injected.instructions += static_cast<int64_t>(block.size());
+			first += block;
+		}
 	}
 	// Claude Code: the system prompt went with its start (--append-system-prompt), in every call's
 	// context; counted with the first message of each process
-	if (!system_prompt_.empty() && takes_system_prompt() && !system_counted_) {
-		system_counted_ = true;
-		injected.instructions += static_cast<int64_t>(system_prompt_.size());
+	if (takes_system_prompt() && !system_counted_) {
+		const std::string sp = modes::engine_context(modes::Family::Claude, system_prompt_, modes_).system_prompt;
+		if (!sp.empty()) {
+			system_counted_ = true;
+			injected.instructions += static_cast<int64_t>(sp.size());
+		}
+	}
+	// the modes changed after its engine session got them: the new ones, which replace those
+	if (std::exchange(modes_due_, false)) {
+		const std::string note = modes::changed_note(modes_);
+		injected.instructions += static_cast<int64_t>(note.size());
+		first += note;
 	}
 	// what happened in this chat without the engine (a message sent straight to a bot): told before the message
 	if (!notes_.empty()) {
@@ -653,6 +669,13 @@ bool AgentSession::steer_expired(double now, double after) {
 	if (steer_hold_ <= 0.0 || now - steer_hold_ < after) return false;
 	end_held_turn();
 	return true;
+}
+
+void AgentSession::set_modes(std::string text) {
+	if (text == modes_) return;
+	modes_ = std::move(text);
+	// an engine session that began (running, or one to resume) has the old ones: told with the next message
+	modes_due_ = running() || !session_id().empty();
 }
 
 void AgentSession::set_note(const std::string& key, std::string text) {

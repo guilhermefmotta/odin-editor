@@ -1,0 +1,27 @@
+Community 0 — analyze.py (10 nodes):
+  analyze.py [worked/mixed-corpus/raw/analyze.py]
+  _cross_community_surprises() [worked/mixed-corpus/raw/analyze.py]
+  _cross_file_surprises() [worked/mixed-corpus/raw/analyze.py]
+  god_nodes() [worked/mixed-corpus/raw/analyze.py]
+  graph_diff() [worked/mixed-corpus/raw/analyze.py]
+  _is_concept_node() [worked/mixed-corpus/raw/analyze.py]
+  _is_file_node() [worked/mixed-corpus/raw/analyze.py]
+  _node_community_map() [worked/mixed-corpus/raw/analyze.py]
+  suggest_questions() [worked/mixed-corpus/raw/analyze.py]
+  surprising_connections() [worked/mixed-corpus/raw/analyze.py]
+=====
+Community 1 — cluster.py (6 nodes):
+  cluster.py [worked/mixed-corpus/raw/cluster.py]
+  build_graph() [worked/mixed-corpus/raw/cluster.py]
+  cluster() [worked/mixed-corpus/raw/cluster.py]
+  cohesion_score() [worked/mixed-corpus/raw/cluster.py]
+  score_all() [worked/mixed-corpus/raw/cluster.py]
+  _split_community() [worked/mixed-corpus/raw/cluster.py]
+=====
+Community 2 — _surprise_score (3 nodes):
+  _file_category() [worked/mixed-corpus/raw/analyze.py]
+  _surprise_score() [worked/mixed-corpus/raw/analyze.py]
+  _top_level_dir() [worked/mixed-corpus/raw/analyze.py]
+=====
+Community 99 not found.
+=====

@@ -171,6 +171,29 @@ const char* kDoc = "# Workflow\n"
 				   "- Rode o reviewer-p2 no Codex quando der.\n"
 				   "- Always commit with gito. See CLAUDE.md.\n";
 
+// a bot out of the selected team (docs/plans/bot-teams.md): denied, even with no editor to delegate to
+void test_benched() {
+	std::vector<Teammate> team = { bot("maestro"), bot("copywriter"), bot("fixer"), bot("kit:lint") };
+	team[0].orchestrator = true;
+	team[3].scope = Scope::Plugin;
+	const std::vector<Redirect> list = benched_for(team, { "maestro", "fixer", "kit:lint" }, "MKT");
+	CHECK(list.size() == 2); // Maestro is in every team
+	CHECK(redirect_for(list, "fixer") && redirect_for(list, "odin:fixer") && redirect_for(list, "lint"));
+	CHECK(!redirect_for(list, "copywriter") && !redirect_for(list, "maestro"));
+	const std::vector<Redirect> back = parse_redirects(redirects_json(list));
+	CHECK(back.size() == 2 && back[0].team == "MKT");
+	const std::string input = R"({"tool_name":"Agent","tool_input":{"subagent_type":"fixer","prompt":"fix it"}})";
+	for (const bool running : { true, false }) {
+		const auto j = Json::parse(redirect_hook_output(redirects_json(list), input, running));
+		CHECK(j && (*j)["hookSpecificOutput"]["permissionDecision"].as_string() == "deny");
+		const std::string reason = j ? (*j)["hookSpecificOutput"]["permissionDecisionReason"].as_string() : std::string();
+		CHECK(reason.find("not in the team MKT") != std::string::npos && reason.find("delegate") == std::string::npos);
+	}
+	CHECK(benched_for(team, {}, "MKT").empty());
+	// a moved bot (no team) keeps no "team" in the file
+	CHECK(redirects_json(redirects_for({ bot("r", "codex") }, kEngines)).find("\"team\"") == std::string::npos);
+}
+
 void test_drift() {
 	const Teammate t = bot("reviewer-p2");
 	const RunNames before{ "claude", "Claude Code", "opus" }, after{ "codex", "Codex", "astra" };
@@ -306,11 +329,15 @@ void test_plugin_hooks() {
 	CHECK(j.has_value());
 	if (!j) return;
 	const Json& pre = (*j)["hooks"]["PreToolUse"];
-	CHECK(pre.is_array() && pre.size() == 1);
+	CHECK(pre.is_array() && pre.size() == 2);
 	CHECK(pre[0]["matcher"].as_string() == "Task|Agent");
 	CHECK(pre[0]["hooks"][0]["command"].as_string() == "/Applications/Odin.app/Contents/MacOS/odin-editor --bot-redirect-hook");
+	// Bash commands through the output condenser (condense/hook.hpp)
+	CHECK(pre[1]["matcher"].as_string() == "Bash");
+	CHECK(pre[1]["hooks"][0]["command"].as_string() == "/Applications/Odin.app/Contents/MacOS/odin-editor --condense-hook");
 	CHECK((*j)["hooks"]["Stop"].is_array() && (*j)["hooks"]["SessionStart"].is_array());
 	CHECK(panels::redirect_hook_command("/opt/my apps/odin-editor") == "\"/opt/my apps/odin-editor\" --bot-redirect-hook");
+	CHECK(panels::condense_hook_command("/opt/my apps/odin-editor") == "\"/opt/my apps/odin-editor\" --condense-hook");
 }
 
 void test_note_ran() {
@@ -340,6 +367,7 @@ int main() {
 	fs::create_directories(tmp);
 	test_skills_used();
 	test_redirects();
+	test_benched();
 	test_drift();
 	test_rules();
 	test_runs();

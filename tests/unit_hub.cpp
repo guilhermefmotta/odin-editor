@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -243,6 +244,42 @@ void test_previews() {
 		  hub::preview_kind("a.pdf") == hub::PreviewKind::Pdf && hub::preview_kind("a.go") == hub::PreviewKind::None);
 }
 
+std::string slurp(const fs::path& file) {
+	std::ifstream in(file, std::ios::binary);
+	return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+void test_bundled_skills(const fs::path& dir) {
+	const fs::path skills = dir / "bundled" / "skills", state = dir / "bundled" / "bundled_skills.state";
+	write(skills / "mine" / "SKILL.md", "theirs"); // a skill of the user's with a bundled name
+	std::vector<std::pair<std::string, std::string_view>> v1 = { { "alpha/SKILL.md", "a1" }, { "alpha/references/r.md", "r1" },
+		{ "beta/SKILL.md", "b1" }, { "mine/SKILL.md", "bundled" }, { "nofile/README.md", "x" }, { "../evil/SKILL.md", "x" } };
+	std::vector<std::string> w = hub::install_bundled_skills(skills, state, v1);
+	CHECK((w == std::vector<std::string>{ "alpha", "beta" }));
+	CHECK(slurp(skills / "alpha" / "SKILL.md") == "a1" && slurp(skills / "alpha" / "references" / "r.md") == "r1");
+	CHECK(slurp(skills / "mine" / "SKILL.md") == "theirs");
+	CHECK(!fs::exists(skills / "nofile") && !fs::exists(dir / "bundled" / "evil"));
+	// the same version again: nothing written
+	CHECK(hub::install_bundled_skills(skills, state, v1).empty());
+	// the user deletes beta and edits alpha; a new version of both: neither comes back or is replaced
+	std::error_code error;
+	fs::remove_all(skills / "beta", error);
+	write(skills / "alpha" / "SKILL.md", "edited");
+	std::vector<std::pair<std::string, std::string_view>> v2 = { { "alpha/SKILL.md", "a2" }, { "alpha/references/r.md", "r1" },
+		{ "beta/SKILL.md", "b2" }, { "gamma/SKILL.md", "g1" } };
+	CHECK((hub::install_bundled_skills(skills, state, v2) == std::vector<std::string>{ "gamma" }));
+	CHECK(!fs::exists(skills / "beta") && slurp(skills / "alpha" / "SKILL.md") == "edited");
+	// an untouched copy is updated to the new version
+	fs::remove_all(skills / "gamma", error);
+	fs::remove(state, error);
+	fs::remove_all(skills / "alpha", error);
+	CHECK((hub::install_bundled_skills(skills, state, v1) == std::vector<std::string>{ "alpha", "beta" }));
+	std::vector<std::pair<std::string, std::string_view>> v3 = { { "alpha/SKILL.md", "a3" }, { "alpha/references/r.md", "r1" },
+		{ "alpha/new.md", "n" }, { "beta/SKILL.md", "b1" } };
+	CHECK((hub::install_bundled_skills(skills, state, v3) == std::vector<std::string>{ "alpha" }));
+	CHECK(slurp(skills / "alpha" / "SKILL.md") == "a3" && slurp(skills / "alpha" / "new.md") == "n");
+}
+
 } // namespace
 
 int main() {
@@ -254,6 +291,7 @@ int main() {
 	test_skills(dir);
 	test_packs(dir);
 	test_previews();
+	test_bundled_skills(dir);
 	fs::remove_all(dir, error);
 	std::printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures == 0 ? 0 : 1;

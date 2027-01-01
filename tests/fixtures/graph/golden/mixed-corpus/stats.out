@@ -1,0 +1,20 @@
+Nodes: 22
+Edges: 38
+Communities: 4
+EXTRACTED: 50%
+INFERRED: 50%
+AMBIGUOUS: 0%
+
+=====
+God nodes (most connected):
+  1. _cross_file_surprises() - 7 edges
+  2. _cross_community_surprises() - 5 edges
+  3. _is_file_node() - 5 edges
+  4. _is_concept_node() - 4 edges
+  5. _node_community_map() - 4 edges
+  6. suggest_questions() - 4 edges
+  7. _surprise_score() - 4 edges
+  8. god_nodes() - 3 edges
+  9. surprising_connections() - 3 edges
+  10. cluster() - 2 edges
+=====

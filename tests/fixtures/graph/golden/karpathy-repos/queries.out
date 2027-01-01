@@ -1,0 +1,294 @@
+No matching nodes found.
+=====
+No matching nodes found.
+=====
+No matching nodes found.
+=====
+Traversal: BFS depth=3 | Start: ['CausalSelfAttention'] | 56 nodes found
+
+[i] Complete answer over budget: all 56 nodes and 93 edges shown (~5157 tokens vs the requested ~2000-token budget). Edges are never dropped once every node fits, so this is already the full answer — raising --budget further will not shrink it. Use a smaller traversal depth or get_node for a specific symbol to reduce size instead.
+
+NODE CausalSelfAttention [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L29 community=model.py]
+NODE model.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L1 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L96 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L31 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L52 community=model.py]
+NODE train.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L1 community=train.py]
+NODE torch [src= loc= community=adder.py]
+NODE GPT [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L118 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L120 community=model.py]
+NODE bench.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py loc=L1 community=train.py]
+NODE sample.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py loc=L1 community=train.py]
+NODE Block [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L94 community=model.py]
+NODE LayerNorm [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L18 community=model.py]
+NODE MLP [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L78 community=model.py]
+NODE mingpt_utils [src= loc= community=adder.py]
+NODE from_pretrained() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L207 community=model.py]
+NODE NewGELU [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L21 community=model.py]
+NODE math [src= loc= community=train.py]
+NODE get_default_config() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L99 community=model.py]
+NODE GPTConfig [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L109 community=model.py]
+NODE dataclasses [src= loc= community=model.py]
+NODE inspect [src= loc= community=model.py]
+NODE generate() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L306 community=model.py]
+NODE torch_nn [src= loc= community=model.py]
+NODE adder.py [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L1 community=adder.py]
+NODE chargpt.py [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L1 community=adder.py]
+NODE bpe.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L1 community=bpe.py]
+NODE utils.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L1 community=utils.py]
+NODE os [src= loc= community=train.py]
+NODE trainer.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py loc=L1 community=adder.py]
+NODE test_huggingface_import.py [src=/home/safi/graphify-benchmark/repos/minGPT/tests/test_huggingface_import.py loc=L1 community=adder.py]
+NODE numpy [src= loc= community=utils.py]
+NODE test_engine.py [src=/home/safi/graphify-benchmark/repos/micrograd/test/test_engine.py loc=L1 community=adder.py]
+NODE time [src= loc= community=train.py]
+NODE contextlib [src= loc= community=train.py]
+NODE .get_num_params() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L150 community=model.py]
+NODE pickle [src= loc= community=train.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L103 community=model.py]
+NODE .estimate_mfu() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L289 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L170 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L21 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L80 community=model.py]
+NODE tiktoken [src= loc= community=train.py]
+NODE estimate_loss() [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L216 community=train.py]
+NODE get_batch() [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L116 community=train.py]
+NODE get_batch() [src=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py loc=L37 community=train.py]
+NODE .configure_optimizers() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L263 community=model.py]
+NODE .crop_block_size() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L195 community=model.py]
+NODE ._init_weights() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L162 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L26 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L87 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L26 community=model.py]
+NODE torch_distributed [src= loc= community=train.py]
+NODE torch_nn_parallel [src= loc= community=train.py]
+NODE get_lr() [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L231 community=train.py]
+NODE wandb [src= loc= community=train.py]
+EDGE model.py --contains [EXTRACTED]--> CausalSelfAttention at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L29
+EDGE .__init__() --calls [INFERRED]--> CausalSelfAttention at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L99
+EDGE CausalSelfAttention --method [EXTRACTED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L31
+EDGE CausalSelfAttention --method [EXTRACTED]--> .forward() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L52
+EDGE model.py --contains [EXTRACTED]--> NewGELU at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L21
+EDGE model.py --contains [EXTRACTED]--> get_default_config() at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L99
+EDGE model.py --contains [EXTRACTED]--> GPTConfig at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L109
+EDGE model.py --contains [EXTRACTED]--> GPT at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L118
+EDGE model.py --contains [EXTRACTED]--> LayerNorm at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L18
+EDGE model.py --contains [EXTRACTED]--> from_pretrained() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L207
+EDGE model.py --contains [EXTRACTED]--> generate() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L306
+EDGE model.py --contains [EXTRACTED]--> MLP at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L78
+EDGE model.py --contains [EXTRACTED]--> Block at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L94
+EDGE model.py --imports [EXTRACTED]--> math at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L10
+EDGE model.py --imports [EXTRACTED]--> inspect at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L11
+EDGE model.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L14
+EDGE model.py --imports_from [EXTRACTED]--> mingpt_utils at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L17
+EDGE model.py --imports_from [EXTRACTED]--> dataclasses at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L12
+EDGE model.py --imports_from [EXTRACTED]--> torch_nn at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L16
+EDGE bench.py --imports_from [EXTRACTED]--> model.py at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L9
+EDGE sample.py --imports_from [EXTRACTED]--> model.py at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L9
+EDGE train.py --imports_from [EXTRACTED]--> model.py at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L30
+EDGE Block --method [EXTRACTED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L96
+EDGE .__init__() --calls [INFERRED]--> NewGELU at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L84
+EDGE .__init__() --calls [INFERRED]--> MLP at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L101
+EDGE .__init__() --calls [INFERRED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L97
+EDGE .__init__() --calls [INFERRED]--> LayerNorm at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L98
+EDGE .__init__() --calls [INFERRED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L32
+EDGE NewGELU --method [EXTRACTED]--> .forward() at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L26
+EDGE GPT --method [EXTRACTED]--> .get_num_params() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L150
+EDGE GPT --method [EXTRACTED]--> ._init_weights() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L162
+EDGE GPT --method [EXTRACTED]--> .forward() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L170
+EDGE GPT --method [EXTRACTED]--> .crop_block_size() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L195
+EDGE GPT --method [EXTRACTED]--> .configure_optimizers() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L263
+EDGE GPT --method [EXTRACTED]--> .estimate_mfu() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L289
+EDGE LayerNorm --method [EXTRACTED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L21
+EDGE LayerNorm --method [EXTRACTED]--> .forward() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L26
+EDGE .forward() --calls [INFERRED]--> MLP at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L105
+EDGE MLP --method [EXTRACTED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L80
+EDGE MLP --method [EXTRACTED]--> .forward() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L87
+EDGE Block --method [EXTRACTED]--> .forward() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L103
+EDGE .forward() --calls [INFERRED]--> Block at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L181
+EDGE adder.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py:L9
+EDGE chargpt.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py:L8
+EDGE test_engine.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/micrograd/test/test_engine.py:L1
+EDGE test_huggingface_import.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/minGPT/tests/test_huggingface_import.py:L6
+EDGE trainer.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py:L9
+EDGE bpe.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py:L16
+EDGE utils.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py:L9
+EDGE adder.py --imports_from [EXTRACTED]--> mingpt_utils at=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py:L15
+EDGE chargpt.py --imports_from [EXTRACTED]--> mingpt_utils at=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py:L14
+EDGE trainer.py --imports_from [EXTRACTED]--> mingpt_utils at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py:L11
+EDGE bench.py --contains [EXTRACTED]--> get_batch() at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L37
+EDGE bench.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L4
+EDGE bench.py --imports [EXTRACTED]--> numpy at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L6
+EDGE bench.py --imports [EXTRACTED]--> time at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L7
+EDGE bench.py --imports_from [EXTRACTED]--> contextlib at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L5
+EDGE sample.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L4
+EDGE sample.py --imports [EXTRACTED]--> pickle at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L5
+EDGE sample.py --imports [EXTRACTED]--> tiktoken at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L8
+EDGE sample.py --imports_from [EXTRACTED]--> contextlib at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L6
+EDGE train.py --contains [EXTRACTED]--> get_batch() at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L116
+EDGE train.py --contains [EXTRACTED]--> estimate_loss() at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L216
+EDGE train.py --contains [EXTRACTED]--> get_lr() at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L231
+EDGE train.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L19
+EDGE train.py --imports [EXTRACTED]--> time at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L20
+EDGE train.py --imports [EXTRACTED]--> pickle at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L22
+EDGE train.py --imports [EXTRACTED]--> wandb at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L246
+EDGE train.py --imports [EXTRACTED]--> numpy at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L25
+EDGE train.py --imports_from [EXTRACTED]--> contextlib at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L23
+EDGE train.py --imports_from [EXTRACTED]--> torch_nn_parallel at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L27
+EDGE train.py --imports_from [EXTRACTED]--> torch_distributed at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L28
+EDGE .__init__() --calls [INFERRED]--> .get_num_params() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L148
+EDGE .__init__() --calls [INFERRED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L22
+EDGE .__init__() --calls [INFERRED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L81
+EDGE adder.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py:L5
+EDGE bench.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L8
+EDGE bpe.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py:L11
+EDGE chargpt.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py:L5
+EDGE train.py --imports [EXTRACTED]--> math at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L21
+EDGE .__init__() --calls [INFERRED]--> Block at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L130
+EDGE from_pretrained() --calls [INFERRED]--> get_default_config() at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L184
+EDGE from_pretrained() --calls [INFERRED]--> GPTConfig at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L231
+EDGE from_pretrained() --calls [INFERRED]--> GPT at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L232
+EDGE GPT --method [EXTRACTED]--> .__init__() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L120
+EDGE .estimate_mfu() --calls [INFERRED]--> .get_num_params() at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L293
+EDGE .__init__() --calls [INFERRED]--> LayerNorm at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L131
+EDGE utils.py --imports [EXTRACTED]--> numpy at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py:L8
+EDGE utils.py --imports [EXTRACTED]--> os at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py:L2
+EDGE sample.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L7
+EDGE trainer.py --imports [EXTRACTED]--> time at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py:L6
+EDGE train.py --imports [EXTRACTED]--> torch at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L26
+EDGE estimate_loss() --calls [INFERRED]--> get_batch() at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L222
+=====
+No matching nodes found.
+=====
+Traversal: BFS depth=3 | Start: ['GPT', 'MLP', 'Value', 'model.py'] | 112 nodes found
+
+[!] TRUNCATED: showing 53 of 112 nodes (~2000-token budget). The answer may be among the 59 cut nodes — raise the token budget to 3493 to get all 112 (CLI: --budget 3493, MCP: token_budget=3493). To narrow the result, lower the traversal depth or get_node for a specific symbol.
+
+NODE Value [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L2 community=Value]
+NODE model.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L1 community=model.py]
+NODE GPT [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L118 community=model.py]
+NODE MLP [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L78 community=model.py]
+NODE engine.py [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L1 community=Value]
+NODE .__add__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L13 community=Value]
+NODE .backward() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L54 community=Value]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L5 community=Value]
+NODE .__mul__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L24 community=Value]
+NODE .__neg__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L72 community=Value]
+NODE .__pow__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L35 community=Value]
+NODE .__radd__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L75 community=Value]
+NODE .relu() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L45 community=Value]
+NODE .__repr__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L93 community=Value]
+NODE .__rmul__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L84 community=Value]
+NODE .__rsub__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L81 community=Value]
+NODE .__rtruediv__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L90 community=Value]
+NODE .__sub__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L78 community=Value]
+NODE .__truediv__() [src=/home/safi/graphify-benchmark/repos/micrograd/micrograd/engine.py loc=L87 community=Value]
+NODE bpe.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L1 community=bpe.py]
+NODE Encoder [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L62 community=bpe.py]
+NODE BPETokenizer [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L257 community=bpe.py]
+NODE get_encoder() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L223 community=bpe.py]
+NODE bytes_to_unicode() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L20 community=bpe.py]
+NODE get_file() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L216 community=bpe.py]
+NODE get_pairs() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L51 community=bpe.py]
+NODE NewGELU [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L21 community=model.py]
+NODE get_default_config() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L99 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L26 community=model.py]
+NODE trainer.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py loc=L1 community=adder.py]
+NODE Trainer [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py loc=L13 community=adder.py]
+NODE get_default_config() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py loc=L16 community=adder.py]
+NODE utils.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L1 community=utils.py]
+NODE CfgNode [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L31 community=utils.py]
+NODE setup_logging() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L19 community=utils.py]
+NODE set_seed() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L13 community=utils.py]
+NODE adder.py [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L1 community=adder.py]
+NODE AdditionDataset [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L43 community=AdditionDataset]
+NODE batch_end_callback() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L181 community=adder.py]
+NODE eval_split() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L145 community=adder.py]
+NODE get_config() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L19 community=adder.py]
+NODE get_default_config() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L69 community=adder.py]
+NODE chargpt.py [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L1 community=adder.py]
+NODE CharDataset [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L42 community=AdditionDataset]
+NODE get_config() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L18 community=adder.py]
+NODE get_default_config() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L48 community=adder.py]
+NODE batch_end_callback() [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L108 community=adder.py]
+NODE bench.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py loc=L1 community=train.py]
+NODE get_batch() [src=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py loc=L37 community=train.py]
+NODE finetune_shakespeare.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/config/finetune_shakespeare.py loc=L1 community=train.py]
+NODE prepare.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/data/shakespeare_char/prepare.py loc=L1 community=train.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L120 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L96 community=model.py]
+... (truncated — 59 more nodes cut by ~2000-token budget)
+=====
+Traversal: BFS depth=3 | Start: ['model.py'] | 96 nodes found
+
+[!] TRUNCATED: showing 65 of 96 nodes (~2000-token budget). The answer may be among the 31 cut nodes — raise the token budget to 2895 to get all 96 (CLI: --budget 2895, MCP: token_budget=2895). To narrow the result, lower the traversal depth or get_node for a specific symbol.
+
+NODE model.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L1 community=model.py]
+NODE GPT [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L118 community=model.py]
+NODE Block [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L94 community=model.py]
+NODE LayerNorm [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L18 community=model.py]
+NODE MLP [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L78 community=model.py]
+NODE CausalSelfAttention [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L29 community=model.py]
+NODE from_pretrained() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L207 community=model.py]
+NODE GPTConfig [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L109 community=model.py]
+NODE generate() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L306 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L120 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L96 community=model.py]
+NODE .get_num_params() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L150 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L103 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L31 community=model.py]
+NODE .estimate_mfu() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L289 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L170 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L21 community=model.py]
+NODE .__init__() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L80 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L52 community=model.py]
+NODE .configure_optimizers() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L263 community=model.py]
+NODE .crop_block_size() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L195 community=model.py]
+NODE ._init_weights() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L162 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L26 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/nanoGPT/model.py loc=L87 community=model.py]
+NODE NewGELU [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L21 community=model.py]
+NODE get_default_config() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L99 community=model.py]
+NODE .forward() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py loc=L26 community=model.py]
+NODE train.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L1 community=train.py]
+NODE torch [src= loc= community=adder.py]
+NODE bench.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py loc=L1 community=train.py]
+NODE sample.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py loc=L1 community=train.py]
+NODE mingpt_utils [src= loc= community=adder.py]
+NODE math [src= loc= community=train.py]
+NODE dataclasses [src= loc= community=model.py]
+NODE inspect [src= loc= community=model.py]
+NODE torch_nn [src= loc= community=model.py]
+NODE adder.py [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L1 community=adder.py]
+NODE chargpt.py [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L1 community=adder.py]
+NODE bpe.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L1 community=bpe.py]
+NODE utils.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L1 community=utils.py]
+NODE os [src= loc= community=train.py]
+NODE trainer.py [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py loc=L1 community=adder.py]
+NODE test_huggingface_import.py [src=/home/safi/graphify-benchmark/repos/minGPT/tests/test_huggingface_import.py loc=L1 community=adder.py]
+NODE numpy [src= loc= community=utils.py]
+NODE test_engine.py [src=/home/safi/graphify-benchmark/repos/micrograd/test/test_engine.py loc=L1 community=adder.py]
+NODE time [src= loc= community=train.py]
+NODE contextlib [src= loc= community=train.py]
+NODE pickle [src= loc= community=train.py]
+NODE tiktoken [src= loc= community=train.py]
+NODE estimate_loss() [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L216 community=train.py]
+NODE get_batch() [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L116 community=train.py]
+NODE get_batch() [src=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py loc=L37 community=train.py]
+NODE torch_distributed [src= loc= community=train.py]
+NODE torch_nn_parallel [src= loc= community=train.py]
+NODE get_lr() [src=/home/safi/graphify-benchmark/repos/nanoGPT/train.py loc=L231 community=train.py]
+NODE wandb [src= loc= community=train.py]
+NODE prepare.py [src=/home/safi/graphify-benchmark/repos/nanoGPT/data/shakespeare_char/prepare.py loc=L1 community=train.py]
+NODE AdditionDataset [src=/home/safi/graphify-benchmark/repos/minGPT/projects/adder/adder.py loc=L43 community=AdditionDataset]
+NODE Encoder [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L62 community=bpe.py]
+NODE CharDataset [src=/home/safi/graphify-benchmark/repos/minGPT/projects/chargpt/chargpt.py loc=L42 community=AdditionDataset]
+NODE CfgNode [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/utils.py loc=L31 community=utils.py]
+NODE Trainer [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/trainer.py loc=L13 community=adder.py]
+NODE BPETokenizer [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L257 community=bpe.py]
+NODE get_encoder() [src=/home/safi/graphify-benchmark/repos/minGPT/mingpt/bpe.py loc=L223 community=bpe.py]
+NODE sys [src= loc= community=utils.py]
+... (truncated — 31 more nodes cut by ~2000-token budget)
+=====
+No matching nodes found.
+=====

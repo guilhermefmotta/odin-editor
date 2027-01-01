@@ -1,6 +1,8 @@
 #include "session/mention_picker.hpp"
 
 #include "app/editor_app.hpp"
+#include "browser/design.hpp"
+#include "browser/links.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
 #include "editor/document_manager.hpp"
@@ -210,17 +212,30 @@ void MentionPicker::fill(const std::string& query) {
 		}
 	}
 	// the message's attachments and the recent ones: few, scored here
-	std::vector<Row> head, tail;
+	std::vector<Row> head, tail, page_rows;
 	if (attached) {
 		for (const std::string& name : attached())
 			if (fuzzy::score(query, match_text(name), fuzzy::Scheme::Path)) head.push_back({ RowKind::Attached, name });
+	}
+	// the browser's tabs: their title or address matched
+	shown_pages_.clear();
+	if (pages) {
+		std::vector<std::string> taken;
+		for (const Page& p : pages()) {
+			std::string token = browser::page_token(p.title, p.url);
+			for (int n = 2; std::find(taken.begin(), taken.end(), token) != taken.end(); ++n) token = browser::page_token(p.title, p.url) + "-" + std::to_string(n);
+			taken.push_back(token);
+			if (!query.empty() && !fuzzy::score(query, token) && !fuzzy::score(query, p.title) && !fuzzy::score(query, p.url)) continue;
+			page_rows.push_back({ RowKind::Page, token });
+			shown_pages_.emplace_back(token, p);
+		}
 	}
 	if (recent) {
 		std::vector<std::string> list = recent();
 		std::vector<std::string> ranked = rank(query, std::move(list), {});
 		for (size_t i = 0; i < ranked.size() && tail.size() < kMaxRecent; ++i) tail.push_back({ RowKind::Recent, ranked[i] });
 	}
-	auto show = [this, bot_rows = std::move(bot_rows), engine_rows = std::move(engine_rows), head = std::move(head), tail = std::move(tail)](std::vector<std::string> ranked) {
+	auto show = [this, bot_rows = std::move(bot_rows), engine_rows = std::move(engine_rows), head = std::move(head), page_rows = std::move(page_rows), tail = std::move(tail)](std::vector<std::string> ranked) {
 		std::vector<Row> rows;
 		if (!bot_rows.empty()) {
 			rows.push_back({ RowKind::Header, "Bots \xC2\xB7 straight to them, not through this session" });
@@ -234,8 +249,12 @@ void MentionPicker::fill(const std::string& query) {
 			rows.push_back({ RowKind::Header, "Attached" });
 			rows.insert(rows.end(), head.begin(), head.end());
 		}
+		if (!page_rows.empty()) {
+			rows.push_back({ RowKind::Header, "Browser tabs \xC2\xB7 their design goes with the message" });
+			rows.insert(rows.end(), page_rows.begin(), page_rows.end());
+		}
 		if (!ranked.empty()) {
-			if (!head.empty() || !tail.empty() || !bot_rows.empty() || !engine_rows.empty()) rows.push_back({ RowKind::Header, "Files" });
+			if (!head.empty() || !tail.empty() || !bot_rows.empty() || !engine_rows.empty() || !page_rows.empty()) rows.push_back({ RowKind::Header, "Files" });
 			for (std::string& p : ranked) rows.push_back({ RowKind::Path, std::move(p) });
 		}
 		if (!tail.empty()) {
@@ -297,6 +316,15 @@ void MentionPicker::show_rows(std::vector<Row> rows) {
 				hint = e.note;
 			}
 			break;
+		case RowKind::Page:
+			label = "@" + row.text;
+			for (const auto& [token, page] : shown_pages_) {
+				if (token != row.text) continue;
+				if (!page.title.empty()) label += "  " + page.title;
+				hint = browser::url_host(page.url);
+				if (hint.empty()) hint = page.url;
+			}
+			break;
 		case RowKind::Browse:
 			label = row.text;
 			hint = "any file on this computer";
@@ -345,6 +373,11 @@ void MentionPicker::show_rows(std::vector<Row> rows) {
 			continue;
 		}
 		if (row.kind == RowKind::Engine) continue;
+		if (row.kind == RowKind::Page) {
+			if (const Rid icon = app_.icons().get("monitor"); icon != R_INVALID_ID) Rtree_item_set_icon(item, icon, 0, 0, 1, 1);
+			Rtree_item_set_badge(item, "design", ar, ag, ab, 1.0f);
+			continue;
+		}
 		const bool folder = !row.text.empty() && row.text.back() == '/';
 		const std::string name = fs::path(folder ? row.text.substr(0, row.text.size() - 1) : row.text).filename().string();
 		if (folder) {
@@ -481,6 +514,16 @@ void MentionPicker::accept(int index) {
 	case RowKind::Bot:
 	case RowKind::Engine: write_token("@" + row.text + " ", false); return;
 	case RowKind::Attached: write_token("@" + row.text + " ", false); return;
+	case RowKind::Page: {
+		write_token("@" + row.text + " ", false);
+		for (const auto& [token, page] : shown_pages_)
+			if (token == row.text && pick_page) {
+				const Page chosen = page; // pick_page may refill the list
+				pick_page(chosen, row.text);
+				break;
+			}
+		return;
+	}
 	case RowKind::Recent: {
 		if (std::string t = attach_token(fs::path(row.text)); !t.empty()) write_token(t, false);
 		return;
@@ -516,7 +559,7 @@ void MentionPicker::accept(int index) {
 std::string MentionPicker::dump() const {
 	std::string out;
 	for (const Row& r : rows_) {
-		const char k = r.kind == RowKind::Header ? 'H' : r.kind == RowKind::Bot ? 'T' : r.kind == RowKind::Engine ? 'E' : r.kind == RowKind::Attached ? 'A' : r.kind == RowKind::Path ? 'P' : r.kind == RowKind::Recent ? 'R' : 'B';
+		const char k = r.kind == RowKind::Header ? 'H' : r.kind == RowKind::Bot ? 'T' : r.kind == RowKind::Engine ? 'E' : r.kind == RowKind::Attached ? 'A' : r.kind == RowKind::Page ? 'W' : r.kind == RowKind::Path ? 'P' : r.kind == RowKind::Recent ? 'R' : 'B';
 		out += std::string(1, k) + " " + r.text + "\n";
 	}
 	return out;

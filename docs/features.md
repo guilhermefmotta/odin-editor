@@ -295,6 +295,33 @@ You are Gito. Your only job is to commit and push finished work...
 Bots remember: each has a notes file it updates with the `remember` tool, read back in
 its next session.
 
+## Lean and Terse modes
+
+Two behaviors any session can have, on every engine, with no skill to install:
+
+- **Lean**: the smallest complete change. The bot reads what the task touches first, reuses what the
+  codebase, the standard library or an installed dependency already has, writes no speculative code
+  (options, wrappers, "for later" paths), still fixes every caller and test its change breaks, and ends its
+  reply with what it skipped or did not verify and the risks.
+- **Terse**: short replies without filler, the technical substance whole. Code, commands, paths, error
+  messages and technical terms stay exact, no negation is dropped, it replies in your language, and
+  what outlives the chat (commits, code comments, docs, PR and issue text) stays normal prose.
+
+Each has four levels: **Off**, **Lite** (Lean names the smaller option and lets you pick; Terse only drops
+filler), **Full**, **Ultra** (Lean also questions the request before building; Terse is as short as stays
+clear). They are set in three places, the first that says wins:
+
+1. the session: the **▾ beside Send** has *Lean: …* and *Terse: …* submenus (**Default** follows the bot,
+   else Settings), kept with the session;
+2. the bot: `lean:` / `terse:` in its definition's front matter, or the bot form's **Modes** row (for an
+   agent file Odin does not own, Odin's override in `looks.json`);
+3. **Settings › AI › Modes** (`[ai] lean`, `[ai] terse`), Off by default.
+
+Odin adds the text to the context it already gives each session (Claude Code: its system prompt; an ACP
+agent such as Codex, Antigravity, Kiro or OpenCode: the instructions before its first message), never to
+your CLAUDE.md or agent files. A change while a session runs is told with its next message. Maestro passes
+a session's own levels on to the bots it delegates to, and a flow's steps get their session's.
+
 ## Session names
 
 Sessions are named after what they are about, never after the folder they run in. The name is
@@ -492,6 +519,56 @@ History from before the log: Claude Code's transcripts (`~/.claude/projects`) ar
 before the log's first line, as **estimated** turns (no cost; the window guessed from the model; tool
 calls from the `tool_use` / `tool_result` blocks), marked "(estimated)". `editor_usage_tests
 --fixture <file>` writes a made-up month (several engines, bots, flows, compactions) to try it.
+
+## Condensed command output
+
+What a command prints goes back to the model whole: a `cargo build` with 300 `Compiling` lines, a
+`git status` with its hints, `npm install` with its funding notes, a test run listing every test that
+passed. Odin's condenser (`src/condense/`, the idea from [RTK](https://github.com/rtk-ai/rtk),
+re-implemented) keeps every error, failure, warning, `file:line` and summary line and drops the rest:
+progress bars and redrawn lines, ANSI codes, repeated lines, passing tests, download and compile
+chatter, git's hints and `index` lines, context beyond 3 lines around a change, lock files' diffs past
+20 lines, long listings and searches past a few hundred lines (with "... N more").
+
+- `odin-editor --condense -- <command...>` runs the command as it is (same folder, environment and
+  stdin; Windows: `.cmd` / `.bat` through cmd, as every program Odin starts), prints its output
+  condensed and exits with its exit code. When lines were left out the full output is kept in
+  `~/.config/odin/condense/<id>.log` (the last 200) and one last line says where:
+  `[odin: output condensed, 12 of 340 lines shown; full output: …]`. An output that would shrink by
+  less than that line costs comes back as it was.
+- Filters: `git status / diff / log / show`, `cargo build / check / test / clippy`, `go build / test
+  / vet`, `npm / pnpm / yarn` (install, test, `run` of a test / build / lint / check script; jest,
+  vitest, pytest, cargo or make output inside a script is recognized), `pytest` (also `python -m
+  pytest`, `uv run`), `jest`, `vitest`, `make`, `cmake`, `ninja`, `ctest`, `ls`, `find`, `tree`,
+  `grep`, `rg`, `docker` (build, pull, push, ps, images, logs, `compose up -d`, pull, build),
+  `kubectl` (get, describe, logs, apply, rollout status). Any other command passes through byte for
+  byte, and so do watchers, servers and followed logs (`npm run dev`, `docker compose up`, `logs -f`),
+  whose output would only come at their end.
+- **Claude Code**: the Odin plugin's PreToolUse hook on Bash (plugin 2.7.0) rewrites a command whose
+  program has a filter to `"<odin-editor>" --condense -- <command>`, in each part of a `&&` / `||`
+  / `;` chain and the last program of a pipeline. It leaves alone builtins (`cd`, `export`, `source`…),
+  redirections to files, heredocs, subshells, background jobs and `run_in_background` commands. Claude
+  Code checks its permission rules against the rewritten command, so the hook rewrites only what it
+  may approve itself: nothing a deny or ask rule names; in bypass mode, or when every part is allowed
+  by your rules or only reads (git status / diff / log / show, ls, find, tree, grep, rg). Everything
+  else runs as the model wrote it and asks as before.
+- **Codex and Gemini CLI**: while condensing is on, Odin adds the same hook to the engine's own hooks,
+  if the engine is installed: `~/.codex/hooks.json` (or `$CODEX_HOME`; PreToolUse on Bash) and
+  `~/.gemini/settings.json` (BeforeTool on `run_shell_command`). It keeps your own hooks and settings,
+  and it takes its entry out when you turn condensing off. Claude Code's permission rules mean nothing
+  to these engines, so there the hook rewrites only commands that only read (Codex in bypass mode: any
+  command with a filter). Gemini CLI still asks for confirmation as it would. Codex runs a new hook only
+  after you trust it (`/hooks` in the Codex CLI), and again each time Odin moves to another folder.
+  Kiro, OpenCode and Antigravity have no hook that can rewrite a command, so their output is not
+  condensed.
+- `[ai] condense = true` (Settings › AI, "Condense command output for the model") turns it on or off
+  everywhere. **Per session**: in the composer's Send ▾ menu, "Condense command output" turns it off
+  or back on for that session only, on all its engines, from the next command; no restart needed. The
+  switch is kept in `~/.config/odin/condense/off-sessions`. `ODIN_CONDENSE=0` in a session's
+  environment still turns it off too.
+- **Token Usage** shows "Saved by condensing: N tokens" for the period shown, from
+  `~/.config/odin/usage/condense.jsonl` (one line per condensed command: bytes and lines in and out,
+  tokens saved at about 4 bytes a token).
 
 ## Activity
 
@@ -983,6 +1060,17 @@ download page.
   Keys in the page: `Mod+Shift+C` pick, `Mod+R` reload, `Mod+L` URL, `Mod+[` / `Mod+]` history,
   `Mod+=` / `Mod+-` / `Mod+0` zoom; `Mod+C` / `Mod+V` go through the system clipboard; the
   editor's other shortcuts stay the editor's.
+- **A page's design with `@`** (`src/browser/design.*`): the `@` list of a session's composer
+  shows the browser's open tabs under *Browser tabs* (a Claude artifact, a Stitch screen, any
+  mockup). Choosing one writes `@name` and attaches the page's design as a chip. The chip holds
+  the design tokens counted over the visible elements (text, background and border colors, fonts,
+  sizes, weights, radii, shadows, gaps, paddings), the `:root` CSS variables, an outline of the
+  visible structure, and a picture of what the tab shows. The page's full HTML, without scripts and
+  with its linked stylesheets' rules, is written to the session's attachments folder for the agent
+  to read. The helper runs in the page's frames too: same-site ones from the page itself, cross-site
+  ones (an artifact's sandbox) in their own targets. Published artifacts
+  (`claude.ai/public/artifacts/…`, `claude.site/artifacts/…`) need no login, so they are not
+  sent to the system's browser by the *Always open in your browser* list.
 - **Element picker**: *⌖ Pick* (or `Mod+Shift+C`) puts the page in DevTools' inspect mode (the
   highlight follows the pointer); a click picks. The page reports the element (tag, classes,
   ancestors, text, trimmed HTML, the computed styles that matter, its box), a **selector**

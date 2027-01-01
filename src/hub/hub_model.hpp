@@ -197,4 +197,13 @@ enum class PreviewKind : uint8_t { None, Html, Table, Pdf, Office };
 // what a deliverable's extension previews as (.html .htm / .csv .tsv / .pdf / .xlsx .pptx .docx)
 PreviewKind preview_kind(const fs::path& path);
 
+// ---------------------------------------------------------------- bundled skills
+
+// The skills every copy of Odin comes with (bundled_skills/, compiled in) -> the editor's skills folder.
+// files: "<skill>/<path>" and their bytes. A skill is written once; one the user deleted stays deleted; a
+// new version replaces one the user has not edited; a folder of the user's with that name is never touched.
+// state: the file that keeps the installed versions. Returns the skills written or updated.
+std::vector<std::string> install_bundled_skills(const fs::path& skills_dir, const fs::path& state,
+	const std::vector<std::pair<std::string, std::string_view>>& files);
+
 } // namespace ed::hub

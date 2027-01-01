@@ -12,6 +12,7 @@
 #include "team/claude_config.hpp"
 #include "team/persona.hpp"
 #include "team/session_skills.hpp"
+#include "team/squads.hpp"
 #include "team/teammate.hpp"
 #include "team/workflow.hpp"
 
@@ -235,6 +236,23 @@ public:
 	// tests and screenshots (EDITOR_RUN "team:..."): the Team window's (team_window.hpp)
 	void test(const std::string& command);
 
+	// ---- teams of bots (team/squads, docs/plans/bot-teams.md) ----
+	// the user's teams (<config>/teammates/teams.json) and the selected one (nullptr: every bot). The selected
+	// team isolates its bots: the others are off the roster, the --agents file and the sidebar (their own
+	// on/off untouched), and the team's skills (when it names some) are the only ones Maestro is told of
+	const team::Squads& squads() const { return squads_; }
+	const team::Squad* squad() const { return squads_.current(); }
+	// saved, then the team read again (the roster and the sidebar follow)
+	bool set_squads(team::Squads squads, std::string& error);
+	// a bot left out by the selected team (it is on otherwise)
+	bool benched(const std::string& id) const { return benched_.contains(id); }
+	// why a call of it (delegate, message_agent, queue_task) is refused: it is out of the selected team; "" it is not
+	std::string bench_reason(const std::string& id) const;
+	// the skills out of the selected team (it names some): a Claude Code session started now disallows them
+	std::vector<std::string> benched_skills() const;
+	// the same as Claude Code's --disallowedTools rules: "Skill(<name>)"
+	std::vector<std::string> benched_skill_rules() const;
+
 	// told when the team changed (saved, removed, reloaded)
 	void listen(std::function<void()> fn) { listeners_.push_back(std::move(fn)); }
 	// the bots the enabled plugins bring (src/plugins/plugin_manager): listed as the editor's own after
@@ -256,6 +274,9 @@ private:
 	std::string agents_path_;
 	bool starter_pack_ = false; // off until the user turns it on: the roster is their own agents and Maestro
 	std::vector<team::Skill> skills_;
+	team::Squads squads_;
+	std::set<std::string> benched_; // on, but out of the selected team
+	std::vector<team::Skill> squad_skills(const std::vector<team::Skill>& all) const;
 	std::vector<std::string> mcp_servers_;
 	std::vector<team::EngineSkills> engine_skills_;
 	int skills_generation_ = 0;
@@ -294,6 +315,7 @@ private:
 		std::string model;  // the model the editor runs it with ("" its file's)
 		std::string persona; // its persona on other engines (team/persona.hpp; "" auto)
 		std::vector<std::pair<std::string, std::string>> models; // its models per engine ("default" the engine's)
+		std::string lean, terse; // its Lean / Terse levels (modes/modes.hpp; "" its file's)
 	};
 	std::map<std::string, LookEntry> looks_;
 	std::optional<team::WorkflowProfile> profile_;

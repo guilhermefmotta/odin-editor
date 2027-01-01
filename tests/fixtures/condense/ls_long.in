@@ -1,0 +1,9 @@
+total 48
+drwxr-xr-x   9 ana  staff    288 Jan  1 10:00 .
+drwxr-xr-x  12 ana  staff    384 Jan  1 09:00 ..
+-rw-r--r--   1 ana  staff   1834 Jan  1 10:00 CMakeLists.txt
+-rw-r--r--   1 ana  staff  24576 Jan  1 10:00 README.md
+-rwxr-xr-x   1 ana  staff    912 Jan  1 10:00 init.sh
+lrwxr-xr-x   1 ana  staff     11 Jan  1 10:00 latest -> build/odin
+drwxr-xr-x  30 ana  staff    960 Jan  1 10:00 src
+drwxr-xr-x  80 ana  staff   2560 Jan  1 10:00 tests

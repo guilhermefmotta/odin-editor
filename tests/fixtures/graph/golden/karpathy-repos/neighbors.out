@@ -1,0 +1,56 @@
+No node matching 'Client' found.
+=====
+No node matching 'send()' found.
+=====
+No node matching 'HTTPTransport' found.
+=====
+Neighbors of GPT:
+  --> .__init__() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L120
+  --> .get_num_params() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L150
+  --> ._init_weights() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L162
+  --> .forward() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L170
+  --> .crop_block_size() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L195
+  --> .configure_optimizers() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L263
+  --> .estimate_mfu() [method] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L289
+  <-- model.py [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L118
+  <-- from_pretrained() [calls] [INFERRED 0.55] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L232
+=====
+Neighbors of train.py:
+  --> get_batch() [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L116
+  --> estimate_loss() [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L216
+  --> get_lr() [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L231
+  --> os [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L19
+  --> time [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L20
+  --> math [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L21
+  --> pickle [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L22
+  --> wandb [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L246
+  --> numpy [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L25
+  --> torch [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L26
+  --> contextlib [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L23
+  --> torch_nn_parallel [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L27
+  --> torch_distributed [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L28
+  --> model.py [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L30
+=====
+No node matching 'nonexistent_xyz' found.
+=====
+Neighbors of model.py:
+  --> NewGELU [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L21
+  --> get_default_config() [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L99
+  --> GPTConfig [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L109
+  --> GPT [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L118
+  --> LayerNorm [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L18
+  --> from_pretrained() [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L207
+  --> CausalSelfAttention [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L29
+  --> generate() [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L306
+  --> MLP [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L78
+  --> Block [contains] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L94
+  --> math [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L10
+  --> inspect [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L11
+  --> torch [imports] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L14
+  --> mingpt_utils [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/minGPT/mingpt/model.py:L17
+  --> dataclasses [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L12
+  --> torch_nn [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/model.py:L16
+  <-- bench.py [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/bench.py:L9
+  <-- sample.py [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/sample.py:L9
+  <-- train.py [imports_from] [EXTRACTED] at=/home/safi/graphify-benchmark/repos/nanoGPT/train.py:L30
+=====

@@ -85,6 +85,20 @@ public:
 	// "Safari", "Google Chrome"... (the system's default browser), "Your Browser" when unknown
 	const std::string& system_browser_name();
 
+	// the tabs open (the "@" list of a session's composer offers them: session/mention_picker)
+	struct OpenPage {
+		uint64_t id = 0;
+		std::string title, url;
+	};
+	std::vector<OpenPage> open_pages() const;
+	// a tab's design (browser/design.hpp): the helper's reports of the page and of each of its
+	// frames, and the picture of what it shows; `done` on the UI thread (`error` set when it could not)
+	struct PageCapture {
+		std::string title, url, png, error;
+		std::vector<Json> docs;
+	};
+	void capture_page(uint64_t id, std::function<void(PageCapture)> done);
+
 private:
 	struct Tab;
 	struct Pipes;
@@ -111,6 +125,9 @@ private:
 	// user agent without "Headless" (browser/chrome.hpp: user_agent_override); null: none
 	Json ua_override_;
 	std::string system_browser_;
+	// the frames of another site each page has (Target.attachedToTarget, type iframe): the
+	// protocol session they were attached on -> theirs (capture_page runs the helper in them too)
+	std::map<std::string, std::vector<std::string>> child_frames_;
 
 	// the tabs by number, for Raven's callbacks (UI thread)
 	static std::map<uint64_t, std::weak_ptr<Tab>>& registry();

@@ -5,6 +5,7 @@
 // picker pipeline against a static page served by python3 (with an Angular-like `ng` global):
 // headless browser, inspect mode, a click, the element's report, its source in a workspace.
 #include "browser/cdp.hpp"
+#include "browser/design.hpp"
 #include "browser/chrome.hpp"
 #include "browser/frames.hpp"
 #include "browser/inspect.hpp"
@@ -429,6 +430,15 @@ void test_console() {
 }
 
 void test_links() {
+	CHECK(is_public_artifact("https://claude.ai/public/artifacts/0b1c-22") && is_public_artifact("https://claude.site/artifacts/abc"));
+	CHECK(!is_public_artifact("https://claude.ai/chat/123") && !is_public_artifact("https://example.com/public/artifacts/x"));
+	CHECK(route_link("https://claude.ai/public/artifacts/x", LinkMode::Auto, false, default_external_sites()) == LinkTarget::External); // a web page: the mode's rule
+	CHECK(route_link("https://claude.ai/public/artifacts/x", LinkMode::Internal, false, default_external_sites()) == LinkTarget::Internal);
+	CHECK(route_link("https://claude.ai/chat/1", LinkMode::Internal, false, default_external_sites()) == LinkTarget::External);
+	CHECK(page_token("Stitch - Home Screen", "https://stitch.withgoogle.com/") == "stitch-home-screen");
+	CHECK(page_token("", "https://claude.ai/public/artifacts/x") == "claude-ai-public-artifacts-x");
+	CHECK(page_token("  ", "") == "page");
+	CHECK(design_markdown({}, "x", "").empty() && design_docs({ Json::object() }).empty());
 	CHECK(is_local_url("http://localhost:4200/x") && is_local_url("http://127.0.0.1:8080") && is_local_url("https://app.localhost") &&
 		  is_local_url("http://[::1]:3000/") && !is_local_url("https://example.com") && !is_local_url("file:///x"));
 	CHECK(route_link("http://localhost:4200", LinkMode::Auto, false) == LinkTarget::Internal);
@@ -764,6 +774,33 @@ console.error('fixture error', 42);
 	// browser_dom_query's expression
 	const auto query = cdp->call("Runtime.evaluate", Json::object({ { "expression", dom_query_expression("h1.title", 5) }, { "returnByValue", true } }), error, session);
 	CHECK(query && (*query)["result"]["value"]["count"].as_int() == 1 && (*query)["result"]["value"]["matches"][0]["text"].as_string() == "Orders");
+
+	// the design helper ("@" a browser tab): the page and its same-origin frame, their tokens, the markdown
+	cdp->call("Runtime.evaluate", Json::object({ { "expression",
+		"new Promise(r => { const f = document.createElement('iframe'); f.style.cssText = 'width:300px;height:120px;border:0';"
+		" f.srcdoc = '<style>:root{--brand:#ff5500}button{background:var(--brand);color:#fff;border-radius:12px;padding:8px 16px;font:600 15px Georgia}</style><button>Buy now</button>';"
+		" f.onload = () => r(1); document.body.appendChild(f); })" }, { "awaitPromise", true } }), error, session);
+	const auto design = cdp->call("Runtime.evaluate", Json::object({ { "expression", design_expression() }, { "returnByValue", true } }), error, session);
+	CHECK(design.has_value());
+	if (design) {
+		const std::vector<Json> docs = design_docs({ (*design)["result"]["value"] });
+		CHECK(docs.size() == 2);
+		if (docs.size() == 2) {
+			CHECK(docs[0]["title"].as_string() == "Shop");
+			CHECK(docs[0]["outline"].as_string().find("h1.title.ng-star-inserted") != std::string::npos);
+			CHECK(docs[0]["html"].as_string().find("fixture error") == std::string::npos); // no scripts
+			CHECK(docs[1]["tokens"]["background"][0][0].as_string() == "#ff5500");
+			CHECK(docs[1]["tokens"]["radius"][0][0].as_string() == "12px");
+			CHECK(docs[1]["vars"][0][0].as_string() == "--brand");
+			const std::string md = design_markdown(docs, "shop", "/tmp/shop.html");
+			CHECK(md.find("@shop") != std::string::npos && md.find("@/tmp/shop.html") != std::string::npos);
+			CHECK(md.find("#ff5500") != std::string::npos && md.find("Embedded frame 1") != std::string::npos);
+			CHECK(md.find("\"Buy now\"") != std::string::npos);
+			CHECK(design_html(docs).find("<button>Buy now</button>") != std::string::npos);
+		} else {
+			std::fprintf(stderr, "design: %s\n", (*design).dump().substr(0, 400).c_str());
+		}
+	}
 
 	cdp->close();
 	browser.stop();

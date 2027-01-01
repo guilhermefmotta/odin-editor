@@ -4,6 +4,7 @@
 #include "app/layout.hpp"
 #include "app/settings_modal.hpp"
 #include "browser/cdp.hpp"
+#include "browser/design.hpp"
 #include "browser/chrome.hpp"
 #include "browser/frames.hpp"
 #include "browser/inspect.hpp"
@@ -532,6 +533,7 @@ void Browser::stop_chrome() {
 	// over, so that is at once), then the browser, on a thread of its own: closed by itself
 	// (Browser.close), else ended (its whole process tree), the UI thread never waiting for it
 	pipes_->clear();
+	child_frames_.clear();
 	for (auto& t : tabs_) {
 		if (t->pipe) t->pipe->reset();
 		t->acks.clear();
@@ -713,7 +715,21 @@ void Browser::free_texture(Tab& t) {
 }
 
 void Browser::on_event(const std::string& method, const Json& params, const std::string& session) {
-	if (method == "Target.attachedToTarget") return on_auto_attached(params);
+	if (method == "Target.attachedToTarget") {
+		// a frame of another site: its own target, attached on its page's (or its frame's) session
+		if (!session.empty() && params["targetInfo"]["type"].as_string() == "iframe" && !params["sessionId"].as_string().empty())
+			child_frames_[session].push_back(params["sessionId"].as_string());
+		return on_auto_attached(params);
+	}
+	if (method == "Target.detachedFromTarget" && !session.empty()) {
+		const std::string child = params["sessionId"].as_string();
+		if (auto it = child_frames_.find(session); it != child_frames_.end()) {
+			std::erase(it->second, child);
+			if (it->second.empty()) child_frames_.erase(it);
+		}
+		child_frames_.erase(child);
+		if (!tab_of_session(session)) return;
+	}
 	if (session.empty()) {
 		if (method == "Target.targetInfoChanged") {
 			const Json& info = params["targetInfo"];
@@ -2218,6 +2234,103 @@ void Browser::file_saved() {
 }
 
 // ---------------------------------------------------------------------------
+//  A tab's design, for the "@" list (browser/design.hpp)
+// ---------------------------------------------------------------------------
+
+std::vector<Browser::OpenPage> Browser::open_pages() const {
+	std::vector<OpenPage> out;
+	const TabPtr front = active_tab();
+	for (const TabPtr& t : tabs_) {
+		if (t->cdp_session.empty() || t->url.empty() || t->url == "about:blank") continue;
+		OpenPage p{ t->id, t->title, t->url };
+		if (t == front) out.insert(out.begin(), std::move(p)); // the one in front first
+		else out.push_back(std::move(p));
+	}
+	return out;
+}
+
+void Browser::capture_page(uint64_t id, std::function<void(PageCapture)> done) {
+	TabPtr tab;
+	for (const TabPtr& t : tabs_)
+		if (t->id == id) tab = t;
+	if (!tab || !cdp_ || tab->cdp_session.empty()) {
+		PageCapture c;
+		c.error = "That browser tab is not open any more.";
+		return done(std::move(c));
+	}
+	// the page's session, then its frames of other sites (theirs, and so on), breadth first
+	std::vector<std::string> sessions = { tab->cdp_session };
+	for (size_t i = 0; i < sessions.size() && sessions.size() < 12; ++i)
+		if (const auto it = child_frames_.find(sessions[i]); it != child_frames_.end())
+			for (const std::string& c : it->second)
+				if (sessions.size() < 12 && std::find(sessions.begin(), sessions.end(), c) == sessions.end()) sessions.push_back(c);
+	struct Pending {
+		std::mutex mutex;
+		std::vector<Json> results;
+		std::string png, error;
+		size_t left = 0;
+	};
+	auto pending = std::make_shared<Pending>();
+	pending->results.resize(sessions.size());
+	pending->left = sessions.size() + 1;
+	std::weak_ptr<bool> alive = alive_;
+	auto finish = [alive, pending, done, title = tab->title, url = tab->url] {
+		post_ui([alive, pending, done, title, url] {
+			if (alive.expired()) return;
+			PageCapture c;
+			c.title = title;
+			c.url = url;
+			{
+				std::lock_guard lock(pending->mutex);
+				c.docs = design_docs(pending->results);
+				c.png = std::move(pending->png);
+				if (c.docs.empty()) c.error = pending->error.empty() ? "The page has nothing visible to read yet." : pending->error;
+			}
+			if (c.png.size() > session::kMaxImageBytes) c.png.clear(); // the words go anyway
+			done(std::move(c));
+		});
+	};
+	// what the tab shows, once the page said where it is scrolled to (the clip is in the document's
+	// coordinates): at most 1600 CSS px wide in the picture
+	const double dsf = std::max(1.0, static_cast<double>(tab->dsf));
+	auto shoot = [cdp = cdp_, pending, finish, page = tab->cdp_session, dsf](const Json& main) {
+		const Json& viewport = main["docs"][size_t(0)]["viewport"];
+		const Json& scroll = main["docs"][size_t(0)]["scroll"];
+		const double w = std::max(1.0, viewport[size_t(0)].as_number(1280)), h = std::max(1.0, viewport[size_t(1)].as_number(800));
+		const double scale = std::min(1.0, 1600.0 / w);
+		Json clip = Json::object({ { "x", scroll[size_t(0)].as_number(0) }, { "y", scroll[size_t(1)].as_number(0) }, { "width", w }, { "height", std::min(h, 4000.0) }, { "scale", scale / dsf } });
+		cdp->send("Page.captureScreenshot", Json::object({ { "format", "png" }, { "clip", std::move(clip) } }),
+			[pending, finish](const Json& result, const std::string&) {
+				bool last = false;
+				{
+					std::lock_guard lock(pending->mutex);
+					if (auto bytes = session::base64_decode(result["data"].as_string())) pending->png = std::move(*bytes);
+					last = --pending->left == 0;
+				}
+				if (last) finish();
+			},
+			page);
+	};
+	const std::string expression = design_expression();
+	for (size_t i = 0; i < sessions.size(); ++i) {
+		cdp_->send("Runtime.evaluate", Json::object({ { "expression", expression }, { "returnByValue", true } }),
+			[pending, i, finish, shoot](const Json& result, const std::string& error) {
+				bool last = false;
+				const Json& value = result["result"]["value"];
+				{
+					std::lock_guard lock(pending->mutex);
+					if (value.is_object()) pending->results[i] = value;
+					else if (i == 0) pending->error = !error.empty() ? error : result["exceptionDetails"]["exception"]["description"].as_string_or("The page could not be read.");
+					last = --pending->left == 0;
+				}
+				if (i == 0) shoot(value);
+				if (last) finish();
+			},
+			sessions[i]);
+	}
+}
+
+// ---------------------------------------------------------------------------
 //  The agents' tools (MCP browser_*)
 // ---------------------------------------------------------------------------
 
@@ -2230,7 +2343,7 @@ Browser::TabPtr Browser::tool_tab(const Json& params) const { return tab_for(res
 void Browser::tool_open(const Json& params, std::function<void(Json)> reply) {
 	const std::string url = params["url"].as_string();
 	if (url.empty()) return reply(text_reply("browser_open needs a url.", true));
-	if (is_web_url(url) && matches_site(url, settings_.external_sites)) {
+	if (is_web_url(url) && matches_site(url, settings_.external_sites) && !is_public_artifact(url)) {
 		// the user's rule: that site opens in their own browser (its login, its bot check), never here
 		Ropen_url(url.c_str());
 		return reply(text_reply(std::format("{} opened in the user's own browser ({}): the user lists {} under Settings › Browser › Always open in your browser, "

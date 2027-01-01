@@ -67,6 +67,8 @@ struct Config {
 	bool ai_enforce_scope = true;
 	// [ai] keep_awake: the computer does not go to sleep on its own while a session works (core/power)
 	bool ai_keep_awake = true;
+	// [ai] condense: Claude Code's, Codex's and Gemini CLI's shell commands go through Odin's output condenser (src/condense, their hooks)
+	bool ai_condense = true;
 	// [remote] control_master: ssh shares one connection per host (ControlMaster=auto, its socket in
 	// <config>/remote/; not on Windows)
 	bool remote_control_master = false;
@@ -92,6 +94,9 @@ struct Config {
 	// [ai] busy_send: what Enter does with a message typed while the session works (session/fork):
 	// "parallel" (a fork of the chat starts now), "steer" (into the turn at work: Claude Code), "queue"
 	std::string ai_busy_send = "parallel";
+	// [ai] lean / terse: the Lean and Terse modes' level for every session ("off", "lite", "full", "ultra";
+	// modes/modes.hpp); a bot's own level and a session's (the composer's Send ▾) win
+	std::string ai_lean = "off", ai_terse = "off";
 	// [ai.engines.<id>]: a built-in engine changed (codex, gemini, opencode, kiro; claude: its model)
 	// or an agent of the user's that speaks the Agent Client Protocol (engine/engine_catalog.hpp)
 	struct AiEngine {
@@ -112,6 +117,10 @@ struct Config {
 	// .ignore files ignore (Settings > Files and search)
 	bool search_ripgrep = true;
 	bool search_respect_gitignore = true;
+	// [graph] enabled: each local workspace's code graph is built in the background when it opens and
+	// kept up to date on save (src/graph, docs/graph.md); max_files: the code files it reads at most
+	bool graph_enabled = true;
+	int graph_max_files = 200000;
 	// [sessions] show_in_explorer (the older [claude] read too): the explorer's sessions group (the projects sessions work in)
 	bool claude_show_in_explorer = true;
 	// [review] base_branches: what a branch / worktree is compared with in the Changes of a

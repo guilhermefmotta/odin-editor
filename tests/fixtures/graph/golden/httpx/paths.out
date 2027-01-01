@@ -1,0 +1,18 @@
+Ambiguous: 'Client' matches 2 nodes in worked/httpx/raw/client.py.
+  L1
+    id: client
+  L70
+    id: client_client
+Retry with the full node id.
+=====
+Ambiguous: 'send()' matches 2 nodes in different files.
+  worked/httpx/raw/transport.py
+    id: transport_httptransport_send
+  worked/httpx/raw/client.py
+    id: client_asyncclient_send
+Retry with path::symbol using one of the paths above (e.g. <path>::._send()) or the full node id.
+=====
+No node matching source 'GPT' found.
+=====
+No node matching source 'model' found.
+=====

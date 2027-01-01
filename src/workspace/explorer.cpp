@@ -817,6 +817,13 @@ void Explorer::set_section_count(const std::string& id, const std::string& count
 	}
 }
 
+void Explorer::set_section_title(const std::string& id, const std::string& title) {
+	if (ExtraSection* x = extra(id); x && x->title != title) {
+		x->title = title;
+		update_headers();
+	}
+}
+
 void Explorer::set_section_collapsed(const std::string& id, bool collapsed) {
 	if (ExtraSection* x = extra(id); x && x->collapsed != collapsed) {
 		x->collapsed = collapsed;

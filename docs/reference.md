@@ -141,6 +141,11 @@ keep_awake = true
 stall_minutes = 10
 auto_resume = true        # a session stopped by a usage limit goes on by itself once it resets
 resume_message = ""       # what it is told then ("" the default message)
+lean = "off"              # the Lean mode for every session: off, lite, full, ultra (a bot's lean: and a
+terse = "off"             # session's Send ▾ win); Terse the same (docs/features.md, "Lean and Terse modes")
+condense = true           # shell commands of Claude Code, Codex and Gemini CLI go through odin-editor --condense
+                          # (docs/features.md, "Condensed command output"); off for one session: its Send ▾
+                          # "Condense command output" (condense/off-sessions) or ODIN_CONDENSE=0 in its environment
 
 [ai.engines.codex]        # one engine's changes (Settings › AI, the Engines window)
 permission_mode = "plan"  # the mode its new sessions start in ("" the engine's default; never bypass)

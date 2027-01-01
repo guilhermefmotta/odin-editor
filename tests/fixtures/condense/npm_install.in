@@ -1,0 +1,13 @@
+npm warn deprecated inflight@1.0.6: This module is not supported, and leaks memory.
+npm warn deprecated glob@7.2.3: Glob versions prior to v9 are no longer supported
+npm notice
+npm notice New major version of npm available! 9.8.1 -> 10.5.0
+npm notice Run npm install -g npm@10.5.0 to update!
+npm notice
+
+added 312 packages, and audited 313 packages in 9s
+
+48 packages are looking for funding
+  run `npm fund` for details
+
+found 0 vulnerabilities

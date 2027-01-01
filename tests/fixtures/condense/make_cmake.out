@@ -1,0 +1,12 @@
+In file included from /work/src/core/files.cpp:3:
+/work/src/core/util.hpp:12:7: warning: unused variable 'k' [-Wunused-variable]
+   12 |   int k = 0;
+      |       ^
+In file included from /work/src/core/log.cpp:2:
+/work/src/main.cpp:40:3: error: use of undeclared identifier 'run'
+   40 |   run();
+      |   ^
+make[2]: *** [CMakeFiles/odin.dir/build.make:76: CMakeFiles/odin.dir/src/main.cpp.o] Error 1
+make[1]: *** [CMakeFiles/Makefile2:100: CMakeFiles/odin.dir/all] Error 2
+make: *** [Makefile:91: all] Error 2
+(1 repeated warning left out)

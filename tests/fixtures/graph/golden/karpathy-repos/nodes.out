@@ -1,0 +1,29 @@
+No node matching 'Client' found.
+=====
+No node matching 'send()' found.
+=====
+No node matching 'HTTPTransport' found.
+=====
+Node: GPT
+  ID: model_gpt
+  Source: /home/safi/graphify-benchmark/repos/nanoGPT/model.py L118
+  Type: code
+  Community: model.py
+  Degree: 9
+=====
+Node: train.py
+  ID: train
+  Source: /home/safi/graphify-benchmark/repos/nanoGPT/train.py L1
+  Type: code
+  Community: train.py
+  Degree: 14
+=====
+No node matching 'nonexistent_xyz' found.
+=====
+Node: model.py
+  ID: model
+  Source: /home/safi/graphify-benchmark/repos/nanoGPT/model.py L1
+  Type: code
+  Community: model.py
+  Degree: 19
+=====

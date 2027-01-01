@@ -1,0 +1,8 @@
+-- Looking for sys/inotify.h - not found
+-- Found Threads: TRUE
+CMake Warning at CMakeLists.txt:40 (message):
+  libgit2 not found: the bundled copy is used
+
+-- Configuring done (2.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: /work/build

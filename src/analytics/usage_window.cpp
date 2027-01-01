@@ -1,4 +1,5 @@
 #include "analytics/usage_window.hpp"
+#include "condense/run.hpp"
 
 #include "app/editor_app.hpp"
 #include "core/appearance.hpp"
@@ -280,9 +281,12 @@ void UsageWindow::recompute() {
 	std::weak_ptr<bool> alive = alive_;
 	run_async([this, alive, gen, q, n, turns] {
 		Report r = aggregate(*turns, q, n);
-		post_ui([this, alive, gen, r = std::move(r)]() mutable {
+		const condense::Saved saved = condense::read_saved(condense::stats_file(), q.start, q.end);
+		post_ui([this, alive, gen, r = std::move(r), saved]() mutable {
 			const auto a = alive.lock();
 			if (!a || !*a || gen != generation_) return;
+			condense_saved_ = saved.tokens;
+			condense_commands_ = saved.commands;
 			report_ = std::move(r);
 			have_report_ = true;
 			render();
@@ -413,6 +417,12 @@ void UsageWindow::render() {
 				std::format("{} per call \xC2\xB7 {} of input", tokens_label(static_cast<int64_t>(std::max(0.0, t.tokens_per_call()))), pct_or_dash(t.tool_share())));
 		xml += "</WrapBox>";
 		if (const Rid w = make(xml); w != R_INVALID_ID) Rwidget_add_child(body_, w);
+	}
+	// what the output condenser kept out of the engines' context (<config>/usage/condense.jsonl)
+	if (condense_commands_ > 0) {
+		const std::string line = std::format("Saved by condensing: {} tokens ({} command{} through odin-editor --condense)", tokens_label(condense_saved_),
+			condense_commands_, condense_commands_ == 1 ? "" : "s");
+		if (const Rid w = make(std::format(R"(<Label Class="dim" FontSize="12">{}</Label>)", esc(line))); w != R_INVALID_ID) Rwidget_add_child(body_, w);
 	}
 
 	// ---- the chart ----

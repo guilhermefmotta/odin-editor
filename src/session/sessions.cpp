@@ -121,6 +121,10 @@ void Sessions::init() {
 		for (const std::string& k : keys) apply_scope(k);
 		warm_scope_details(); // the map's lines read now, before the next session starts
 	});
+	// a bot saved (its `lean:` / `terse:`): its sessions' modes follow
+	app_.team().listen([this, alive = std::weak_ptr<bool>(alive_)] {
+		if (const auto a = alive.lock(); a && *a) modes_changed();
+	});
 	// the usage log's title and origin of a session (session/usage_log)
 	session::AgentSession::set_usage_describer([this](const session::AgentSession& s, std::string& title, std::string& origin) {
 		if (const SessionRecord* r = record(s.key()); r && !r->title.empty()) title = r->title;
@@ -3259,6 +3263,20 @@ bool Sessions::session_busy(const std::string& key) {
 	return st == session::AgentSession::State::Working || st == session::AgentSession::State::Waiting || st == session::AgentSession::State::Starting;
 }
 
+modes::ModeSettings Sessions::modes_of(const std::string& key, bool own) const {
+	const SessionRecord* r = find_record(key);
+	const team::Teammate* bot = r && !r->agent.empty() ? app_.team().find(r->agent) : nullptr;
+	modes::ModeChoice mine, theirs;
+	if (own && r) mine = { r->lean, r->terse };
+	if (bot) theirs = { bot->lean, bot->terse };
+	return modes::resolve(mine, theirs, { app_.config().ai_lean, app_.config().ai_terse });
+}
+
+void Sessions::modes_changed() {
+	for (const auto& v : views_)
+		if (v && v->valid()) v->apply_modes();
+}
+
 std::string Sessions::start_background(const fs::path& cwd, const std::string& prompt, const Background& how,
 	std::function<void(const std::string&, const std::string&, bool)> done) {
 	if (cwd.empty() || prompt.empty()) return {};
@@ -3269,6 +3287,8 @@ std::string Sessions::start_background(const fs::path& cwd, const std::string& p
 	fresh.cwd = files::generic(cwd);
 	fresh.started = fresh.updated = now_seconds();
 	fresh.agent = how.agent;
+	fresh.lean = how.lean;
+	fresh.terse = how.terse;
 	fresh.auto_title = how.title; // the routine's name for it (the user can rename it)
 	fresh.prompt = prompt.substr(0, 2000);
 	// pinned to the workspace of who started it (a flow of a session in the background, a routine of

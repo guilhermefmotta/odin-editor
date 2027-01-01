@@ -92,6 +92,9 @@ struct SessionRecord {
 	// every engine it runs on, the primary among them ("lane" lines); empty: one lane, the fields above
 	// (claude_id, model, mode, engine), which always are the primary's: an older Odin reads those
 	std::vector<LaneRecord> lanes;
+	// its own Lean / Terse mode level (modes/modes.hpp: "off", "lite", "full", "ultra"; "" its bot's, else
+	// Settings › AI's): the composer's Send ▾; "modes" line
+	std::string lean, terse;
 };
 // the record's lanes, the primary's from the old fields (never empty; one primary, one lane an engine)
 std::vector<LaneRecord> lanes_of(const SessionRecord& record);

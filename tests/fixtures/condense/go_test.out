@@ -1,0 +1,8 @@
+    render_test.go:12: rendering at width 120
+    render_test.go:20: got 80, want 40
+--- FAIL: TestRender (0.00s)
+    --- FAIL: TestRender/narrow (0.00s)
+FAIL
+FAIL	example.com/odin/render	0.512s
+ok  	example.com/odin/parse	0.003s
+FAIL

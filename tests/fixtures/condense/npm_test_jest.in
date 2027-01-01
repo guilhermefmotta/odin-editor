@@ -1,0 +1,31 @@
+
+> odin-web@1.2.0 test
+> jest
+
+PASS src/utils/format.test.js
+PASS src/utils/parse.test.js (5.2 s)
+FAIL src/components/Button.test.js
+  Button
+    ✓ renders (12 ms)
+    ✕ handles click (8 ms)
+    ○ skipped disabled state
+
+  ● Button › handles click
+
+    expect(jest.fn()).toHaveBeenCalled()
+
+    Expected number of calls: >= 1
+    Received number of calls:    0
+
+      12 |   fireEvent.click(button);
+    > 13 |   expect(onClick).toHaveBeenCalled();
+         |                   ^
+      14 | });
+
+      at Object.<anonymous> (src/components/Button.test.js:13:19)
+
+Test Suites: 1 failed, 2 passed, 3 total
+Tests:       1 failed, 1 skipped, 14 passed, 16 total
+Snapshots:   0 total
+Time:        6.1 s
+Ran all test suites.

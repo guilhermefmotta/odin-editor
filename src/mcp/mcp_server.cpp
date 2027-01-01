@@ -1,5 +1,6 @@
 #include "mcp/mcp_server.hpp"
 #include "agentmsg/agentmsg_tools.hpp"
+#include "graph/editor/graph_tools.hpp"
 #include "session/lanes_tools.hpp"
 #include "workspace/claims_tools.hpp"
 #include "core/brand.hpp"
@@ -472,6 +473,7 @@ Json Server::tools() {
 	agentmsg::add_tools(list); // agent-to-agent messages and queues (src/agentmsg)
 	claims::add_tools(list);   // the live file claims (src/workspace/claims_center)
 	session::lanes_tools::add_tools(list); // the session's other engines (src/session/lanes_mcp)
+	graph::add_tools(list);    // the workspace's code graph (src/graph, native graphify)
 	return Json::object({ { "tools", std::move(list) } });
 }
 
@@ -572,7 +574,8 @@ std::optional<std::string> Server::handle(std::string_view line) {
 					   { "serverInfo", Json::object({ { "name", kServerName }, { "version", kServerVersion } }) },
 					   { "instructions", "Odin is the editor the user is looking at. Tools to work with it: mark files for review, "
 										 "open a file at a range, show a status, ask a question in a dialog, search the workspace's code (search, "
-										 "find_files: only the folders in the user's search scope)." } }))
+										 "find_files: only the folders in the user's search scope), ask its code graph before reading many files "
+										 "(graph_query, graph_callers, graph_report)." } }))
 			.dump();
 	}
 	if (method == "ping") return response(id, Json::object()).dump();

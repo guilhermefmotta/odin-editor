@@ -1,0 +1,11 @@
+Test project /work/build
+ 3/4 Test  #3: unit_condense ....................***Failed    0.02 sec
+FAILED /work/tests/unit_condense.cpp:40: text == expected
+
+75% tests passed, 1 tests failed out of 4
+
+Total Test time (real) =   2.43 sec
+
+The following tests FAILED:
+	  3 - unit_condense (Failed)
+Errors while running CTest

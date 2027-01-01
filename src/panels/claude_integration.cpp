@@ -276,6 +276,12 @@ std::string redirect_hook_command(const fs::path& exe) {
 	return (quote ? "\"" + path + "\"" : path) + " --bot-redirect-hook";
 }
 
+std::string condense_hook_command(const fs::path& exe) {
+	const std::string path = files::generic(exe);
+	const bool quote = path.find_first_of(" \t'\"&;()") != std::string::npos;
+	return (quote ? "\"" + path + "\"" : path) + " --condense-hook";
+}
+
 std::string plugin_hooks_json(const fs::path& exe) {
 	auto entry = [](const char* event) {
 		return std::format("    \"{}\": [ {{ \"hooks\": [ {{ \"type\": \"command\", \"command\": {} }} ] }} ]", event, json_string(hook_command(event)));
@@ -284,8 +290,11 @@ std::string plugin_hooks_json(const fs::path& exe) {
 		json_string(hook_command("SessionStart", "session-start")));
 	// a bot assigned to another engine, called with Claude Code's own Task / Agent tool: denied, and the model
 	// told to delegate it through Odin (team/bot_move.hpp)
-	const std::string redirect = std::format("    \"PreToolUse\": [ {{ \"matcher\": \"Task|Agent\", \"hooks\": [ {{ \"type\": \"command\", \"timeout\": 10, \"command\": {} }} ] }} ]",
-		json_string(redirect_hook_command(exe)));
+	// and Bash commands with a filter through Odin's output condenser (condense/hook.hpp), while [ai] condense is on
+	const std::string redirect = std::format(
+		"    \"PreToolUse\": [ {{ \"matcher\": \"Task|Agent\", \"hooks\": [ {{ \"type\": \"command\", \"timeout\": 10, \"command\": {} }} ] }},\n"
+		"      {{ \"matcher\": \"Bash\", \"hooks\": [ {{ \"type\": \"command\", \"timeout\": 10, \"command\": {} }} ] }} ]",
+		json_string(redirect_hook_command(exe)), json_string(condense_hook_command(exe)));
 	return std::format("{{\n  \"hooks\": {{\n{},\n{},\n{},\n{},\n{}\n  }}\n}}\n", entry("Stop"), entry("SubagentStop"), entry("Notification"), session_start, redirect);
 }
 

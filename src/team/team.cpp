@@ -160,6 +160,8 @@ void Team::reload() {
 				e.engine = v["engine"].as_string();
 				e.model = v["model"].as_string();
 				e.persona = v["persona"].as_string();
+				e.lean = v["lean"].as_string();
+				e.terse = v["terse"].as_string();
 				for (const auto& [on, model] : v["models"].members())
 					if (!model.as_string().empty()) e.models.emplace_back(on, model.as_string());
 				looks_[id] = e;
@@ -192,6 +194,8 @@ void Team::reload() {
 				t.models.push_back(m);
 			}
 			if (!it->second.persona.empty()) t.persona = it->second.persona;
+			if (!look.lean.empty()) t.lean = look.lean == "default" ? std::string() : look.lean;
+			if (!look.terse.empty()) t.terse = look.terse == "default" ? std::string() : look.terse;
 		} else if (!own_keys) {
 			const team::Look look = team::assign_look(t.id, taken);
 			t.mascot = look.mascot;
@@ -211,9 +215,43 @@ void Team::reload() {
 			if (t.scope == team::Scope::BuiltIn && !t.orchestrator) t.enabled = false;
 		}
 	}
+	// the selected team: only its bots (Maestro always); their own on/off stays as it is (benched_)
+	squads_ = {};
+	if (std::string text; files::read(personal_dir() / "teams.json", text)) {
+		if (auto parsed = team::parse_squads(text)) squads_ = std::move(*parsed);
+	}
+	benched_.clear();
+	for (team::Teammate& t : list) {
+		if (t.enabled && !team::in_squad(squads_.current(), t.id, t.orchestrator)) {
+			t.enabled = false;
+			benched_.insert(t.id);
+		}
+	}
 	members_ = std::move(list);
 	changed();
 	refresh_engine_skills();
+}
+
+bool Team::set_squads(team::Squads squads, std::string& error) {
+	std::error_code ec;
+	fs::create_directories(personal_dir(), ec);
+	const fs::path file = personal_dir() / "teams.json";
+	// a file that no longer reads (edited by hand): kept aside, never lost to the new one
+	if (std::string text; files::read(file, text) && !text.empty() && !team::parse_squads(text)) fs::copy_file(file, personal_dir() / "teams.json.broken", fs::copy_options::overwrite_existing, ec);
+	if (!files::write(file, team::squads_json(squads))) {
+		error = "cannot write " + files::generic(personal_dir() / "teams.json");
+		return false;
+	}
+	agents_dirty_ = true; // the --agents file follows the team
+	reload();
+	return true;
+}
+
+std::vector<team::Skill> Team::squad_skills(const std::vector<team::Skill>& all) const {
+	std::vector<team::Skill> out;
+	for (const team::Skill& s : all)
+		if (team::squad_skill(squads_.current(), s.name)) out.push_back(s);
+	return out;
 }
 
 void Team::use_engine(const std::string& engine) const {
@@ -413,6 +451,7 @@ static std::optional<team::Teammate> file_agent(const team::Teammate& t) {
 
 bool Team::save(const team::Teammate& in, std::string& error, bool write_definition) {
 	team::Teammate t = in;
+	if (benched_.contains(t.id)) t.enabled = true; // off only while another team is selected: its own on/off is on
 	if (!owns_file(t)) {
 		// an agent the editor did not make: its face in the sidecar; its own file only when asked (never a
 		// plugin's). Its engine / model override stays as it is (set_engine_model changes it)
@@ -421,6 +460,14 @@ bool Team::save(const team::Teammate& in, std::string& error, bool write_definit
 		const std::string kept_model = before != looks_.end() ? before->second.model : std::string();
 		const auto kept_models = before != looks_.end() ? before->second.models : decltype(t.models){};
 		looks_[t.id] = LookEntry{ t.mascot, t.color, t.emoji, std::string(team::tone_key(t.tone)), t.enabled, kept_engine, kept_model, t.persona, kept_models };
+		// its modes: Odin's override when they differ from its file's ("default": the file names one, Odin clears it)
+		{
+			const auto own = file_agent(t);
+			LookEntry& look = looks_[t.id];
+			const std::string file_lean = own ? own->lean : std::string(), file_terse = own ? own->terse : std::string();
+			look.lean = t.lean == file_lean ? std::string() : t.lean.empty() ? std::string("default") : t.lean;
+			look.terse = t.terse == file_terse ? std::string() : t.terse.empty() ? std::string("default") : t.terse;
+		}
 		save_looks();
 		if (write_definition && t.scope != team::Scope::Plugin && !t.file.empty()) {
 			// Odin's override never goes into the agent's own file
@@ -683,8 +730,14 @@ bool Team::set_enabled(const std::string& id, bool enabled, std::string& error) 
 		error = "Maestro is always on the team";
 		return false;
 	}
+	if (enabled && benched_.contains(id)) {
+		const team::Squad* s = squads_.current();
+		error = std::format("{} is not in the team {}: add it to the team, or pick All bots", t->name, s ? s->name : std::string());
+		return false;
+	}
 	team::Teammate copy = *t;
 	copy.enabled = enabled;
+	benched_.erase(id); // the user's own on/off, whatever team is selected
 	return save(copy, error, false);
 }
 
@@ -701,6 +754,8 @@ void Team::save_looks() const {
 		if (!e.engine.empty()) entry.set("engine", Json(e.engine));
 		if (!e.model.empty()) entry.set("model", Json(e.model));
 		if (!e.persona.empty()) entry.set("persona", Json(e.persona));
+		if (!e.lean.empty()) entry.set("lean", Json(e.lean));
+		if (!e.terse.empty()) entry.set("terse", Json(e.terse));
 		if (!e.models.empty()) {
 			Json models = Json::object();
 			for (const auto& [on, model] : e.models) models.set(on, Json(model));
@@ -754,6 +809,12 @@ std::string Team::maestro_roster(std::string_view prefix, const std::string& ses
 	const engine::EngineProfile& session = setup->profile();
 	on.native_subagents = session.native_subagents;
 	on.instructions = team::setup_source(on.session_engine, on.session_name, session.instructions_files);
+	if (const team::Squad* squad = squads_.current(); squad && !squad->skills.empty()) {
+		// the selected team's skills only: less for Maestro to read, nothing of the other teams' work
+		std::vector<team::EngineSkills> engines = engine_skills_;
+		for (team::EngineSkills& e : engines) e.skills = squad_skills(e.skills);
+		return team::maestro_section(members_, squad_skills(skills_), mcp_servers_, prefix, engines, on);
+	}
 	return team::maestro_section(members_, skills_, mcp_servers_, prefix, engine_skills_, on);
 }
 

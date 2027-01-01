@@ -1,0 +1,6 @@
+[+] Running 3/3
+ ✔ Network app_default  Created
+ Container app-db-1  Created
+ Container app-web-1  Created
+ Container app-db-1  Started
+ Container app-web-1  Started

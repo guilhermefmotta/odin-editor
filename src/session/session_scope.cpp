@@ -7,6 +7,7 @@
 #include "core/config.hpp"
 #include "core/files.hpp"
 #include "editor/document_manager.hpp"
+#include "graph/editor/graph_service.hpp"
 #include "session/session_index.hpp"
 #include "workspace/file_index.hpp"
 #include "workspace/scope_reach.hpp"
@@ -113,6 +114,18 @@ std::optional<std::string> Sessions::scope_denial(const std::string& key, const 
 }
 
 std::string Sessions::workspace_map_of(const std::string& key) {
+	// the code graph of its folder, when one is built (src/graph): asked before grep on every engine
+	std::string graph_note;
+	if (const SessionRecord* r = find_record(key)) {
+		const std::string folder = r->cwd.empty() ? r->repo : r->cwd;
+		if (!folder.empty()) graph_note = graph::GraphService::of(app_).context_note(fs::path(folder));
+	}
+	std::string map = scope_map_of(key);
+	if (graph_note.empty()) return map;
+	return map.empty() ? graph_note : map + "\n" + graph_note;
+}
+
+std::string Sessions::scope_map_of(const std::string& key) {
 	const std::optional<ScopeOf> of = scope_of(key);
 	if (!of || !of->scope.active()) return {};
 	std::vector<scope::MapFolder> in;

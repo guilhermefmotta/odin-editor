@@ -1,0 +1,20 @@
+Nodes: 144
+Edges: 330
+Communities: 6
+EXTRACTED: 53%
+INFERRED: 47%
+AMBIGUOUS: 0%
+
+=====
+God nodes (most connected):
+  1. Client - 26 edges
+  2. AsyncClient - 25 edges
+  3. Response - 24 edges
+  4. Request - 21 edges
+  5. BaseClient - 18 edges
+  6. HTTPTransport - 17 edges
+  7. BaseTransport - 16 edges
+  8. AsyncHTTPTransport - 15 edges
+  9. Headers - 15 edges
+  10. Limits - 14 edges
+=====

@@ -1,0 +1,22 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.12.1, pytest-8.1.1, pluggy-1.4.0
+rootdir: /work/odin-py
+configfile: pyproject.toml
+plugins: cov-4.1.0, xdist-3.5.0
+collected 42 items
+
+tests/test_parse.py ...................                                  [ 45%]
+tests/test_render.py ......F.s.                                          [ 69%]
+tests/test_util.py .............                                         [100%]
+
+=================================== FAILURES ===================================
+_________________________________ test_wide ____________________________________
+
+    def test_wide():
+>       assert render(120) == 120
+E       assert 80 == 120
+
+tests/test_render.py:31: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_render.py::test_wide - assert 80 == 120
+=================== 1 failed, 40 passed, 1 skipped in 0.42s ====================

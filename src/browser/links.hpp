@@ -34,7 +34,11 @@ std::string normalize_site(std::string_view text);
 std::string url_host(std::string_view url);
 // the URL's host is one of `sites` or under one ("x.claude.ai" under "claude.ai")
 bool matches_site(std::string_view url, const std::vector<std::string>& sites);
-// route_link, a listed site outside whatever the mode (Mod+click: inside)
+// a published Claude artifact (claude.ai/public/artifacts/..., claude.site/artifacts/...): no login,
+// so it opens inside even though its site is listed (a mockup to pass to the agents with "@")
+bool is_public_artifact(std::string_view url);
+// route_link, a listed site outside whatever the mode (Mod+click: inside); a published artifact inside
+
 LinkTarget route_link(std::string_view url, LinkMode mode, bool mod_click, const std::vector<std::string>& external_sites);
 
 // A bot check's interstitial (Cloudflare's "Just a moment..." / "Verify you are human", its

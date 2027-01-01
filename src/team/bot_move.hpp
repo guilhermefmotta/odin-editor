@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -44,6 +45,7 @@ struct Redirect {
 	std::string id, name;         // the bot
 	std::vector<std::string> names; // what Claude Code calls it by (subagent_type): "reviewer-p2", "odin:reviewer-p2"
 	std::string engine, engine_name, model; // where it runs in Odin
+	std::string team; // not "": the bot is out of this team, selected in Odin (docs/plans/bot-teams.md): denied, no delegation
 };
 // the bots Claude Code must not run as its own sub-agents: enabled, not the orchestrator, assigned to an
 // engine other than Claude Code (its own `engine:` or Odin's override, already in Teammate::engine)
@@ -51,6 +53,9 @@ struct Redirect {
 // it from Claude Code gets now (team/bot_run.hpp): a bot whose engine is missing runs on Claude Code, no redirect
 std::vector<Redirect> redirects_for(const std::vector<Teammate>& team, const std::vector<std::pair<std::string, std::string>>& engine_names,
 	const std::function<std::pair<std::string, std::string>(const Teammate&)>& runs_on = {});
+// the bots out of the selected team (`benched`: their ids), named `team_name` in the reason: a native call of one
+// is denied, with no delegation (the team does not have it)
+std::vector<Redirect> benched_for(const std::vector<Teammate>& team, const std::set<std::string>& benched, std::string_view team_name);
 std::string redirects_json(const std::vector<Redirect>& list);
 std::vector<Redirect> parse_redirects(std::string_view json);
 // the redirect a Task / Agent call's subagent_type hits (nullptr none)

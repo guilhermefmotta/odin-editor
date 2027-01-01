@@ -1,4 +1,5 @@
 #include "app/editor_bridge.hpp"
+#include "graph/editor/graph_service.hpp"
 #include "workspace/claims_center.hpp"
 #include "activity/activity_hub.hpp"
 #include "workspace/workspace_changes.hpp"
@@ -319,6 +320,8 @@ void EditorBridge::dispatch(const std::string& method, const Json& given, ipc::S
 	if (app_.flows().dispatch(method, params, reply)) return;
 	// agent-to-agent messages and queues (src/agentmsg): message_agent, reply, inbox_agent, queue_task, queue_status
 	if (app_.agentmsg().dispatch(method, params, reply)) return;
+	// the code graph (src/graph/editor/graph_service): graph_*
+	if (graph::GraphService::of(app_).dispatch(method, params, reply)) return;
 	// the live file claims (src/workspace/claims_center): claims_list, claim_files
 	if (app_.claims().dispatch(method, params, reply)) return;
 	// the session's other engines (src/session/lanes_mcp): session_lanes, session_fanout

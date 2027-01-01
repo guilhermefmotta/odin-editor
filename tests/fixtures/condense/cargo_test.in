@@ -1,0 +1,31 @@
+   Compiling odin-tool v0.1.0 (/work/odin-tool)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.52s
+     Running unittests src/lib.rs (target/debug/deps/odin_tool-3f4ca61aafcd)
+
+running 5 tests
+test parse::tests::empty ... ok
+test parse::tests::one ... ok
+test parse::tests::two ... ok
+test render::tests::slow ... ignored
+test render::tests::wide ... FAILED
+
+failures:
+
+---- render::tests::wide stdout ----
+thread 'render::tests::wide' panicked at src/render.rs:42:9:
+assertion `left == right` failed
+  left: 80
+ right: 120
+
+failures:
+    render::tests::wide
+
+test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/debug/deps/odin_tool-aa11bb22cc33)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`

@@ -1,0 +1,15 @@
+collected 42 items
+
+tests/test_render.py ......F.s.
+
+=================================== FAILURES ===================================
+_________________________________ test_wide ____________________________________
+
+    def test_wide():
+>       assert render(120) == 120
+E       assert 80 == 120
+
+tests/test_render.py:31: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_render.py::test_wide - assert 80 == 120
+=================== 1 failed, 40 passed, 1 skipped in 0.42s ====================

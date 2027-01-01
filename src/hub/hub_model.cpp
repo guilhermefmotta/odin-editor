@@ -1215,4 +1215,89 @@ PreviewKind preview_kind(const fs::path& path) {
 	return PreviewKind::None;
 }
 
+// ---------------------------------------------------------------- bundled skills
+
+namespace {
+
+// FNV-1a over a skill's files (path, then bytes, sorted by path): its version
+uint64_t skill_hash(const std::map<std::string, std::string>& files) {
+	uint64_t h = 1469598103934665603ull;
+	auto mix = [&h](std::string_view text) {
+		for (const unsigned char c : text) h = (h ^ c) * 1099511628211ull;
+		h = (h ^ 0xff) * 1099511628211ull; // a separator: "ab"+"c" is not "a"+"bc"
+	};
+	for (const auto& [path, data] : files) {
+		mix(path);
+		mix(data);
+	}
+	return h;
+}
+
+bool write_bytes(const fs::path& file, std::string_view data) {
+	std::error_code error;
+	fs::create_directories(file.parent_path(), error);
+	std::ofstream out(file, std::ios::binary | std::ios::trunc);
+	out.write(data.data(), static_cast<std::streamsize>(data.size()));
+	return static_cast<bool>(out);
+}
+
+} // namespace
+
+std::vector<std::string> install_bundled_skills(const fs::path& skills_dir, const fs::path& state,
+	const std::vector<std::pair<std::string, std::string_view>>& files) {
+	// "<skill>/<path>" -> by skill
+	std::map<std::string, std::map<std::string, std::string>> skills;
+	for (const auto& [rel, data] : files) {
+		const size_t slash = rel.find('/');
+		if (slash == std::string::npos || slash == 0 || slash + 1 == rel.size()) continue;
+		const std::string name = rel.substr(0, slash), path = rel.substr(slash + 1);
+		if (name != skill_slug(name) || path.find("..") != std::string::npos) continue;
+		skills[name][path] = std::string(data);
+	}
+	// state: one line a skill, "<name> <version>" (the version installed last)
+	std::map<std::string, uint64_t> installed;
+	std::string text;
+	if (read_file(state, text, 1u << 20)) {
+		std::istringstream lines(text);
+		std::string name;
+		unsigned long long version = 0;
+		while (lines >> name >> std::hex >> version >> std::dec) installed[name] = version;
+	}
+	std::vector<std::string> written;
+	for (const auto& [name, content] : skills) {
+		if (!content.contains("SKILL.md")) continue;
+		const uint64_t version = skill_hash(content);
+		const fs::path dir = skills_dir / name;
+		std::error_code error;
+		const bool there = fs::exists(dir, error);
+		const auto known = installed.find(name);
+		if (known == installed.end()) {
+			if (there) continue; // the user's own skill of that name
+		} else {
+			if (!there || known->second == version) continue; // deleted by the user, or up to date
+			// an older version: replaced only when the copy on disk is still that version, untouched
+			std::map<std::string, std::string> disk;
+			for (const auto& [path, data] : content) {
+				(void)data;
+				std::string now;
+				if (read_file(dir / path, now)) disk[path] = std::move(now);
+			}
+			// shortcut: the disk is read at the new version's paths, so a file the new version drops makes the copy look
+			// edited and it stays as it is; keep each skill's file list in the state if a bundled skill ever drops one
+			if (skill_hash(disk) != known->second) continue; // edited by the user: theirs now
+		}
+		bool ok = true;
+		for (const auto& [path, data] : content) ok = write_bytes(dir / path, data) && ok;
+		if (!ok) continue;
+		installed[name] = version;
+		written.push_back(name);
+	}
+	if (!written.empty()) {
+		std::string out;
+		for (const auto& [name, version] : installed) out += std::format("{} {:x}\n", name, version);
+		write_bytes(state, out);
+	}
+	return written;
+}
+
 } // namespace ed::hub

@@ -1,0 +1,23 @@
+Consolidate compiler generated dependencies of target odin_core
+[  2%] Building CXX object CMakeFiles/odin_core.dir/src/core/json.cpp.o
+[  5%] Building CXX object CMakeFiles/odin_core.dir/src/core/files.cpp.o
+In file included from /work/src/core/files.cpp:3:
+/work/src/core/util.hpp:12:7: warning: unused variable 'k' [-Wunused-variable]
+   12 |   int k = 0;
+      |       ^
+[  8%] Building CXX object CMakeFiles/odin_core.dir/src/core/log.cpp.o
+In file included from /work/src/core/log.cpp:2:
+/work/src/core/util.hpp:12:7: warning: unused variable 'k' [-Wunused-variable]
+   12 |   int k = 0;
+      |       ^
+[ 50%] Linking CXX static library libodin_core.a
+[ 50%] Built target odin_core
+make[2]: Entering directory '/work/build'
+[ 75%] Building CXX object CMakeFiles/odin.dir/src/main.cpp.o
+/work/src/main.cpp:40:3: error: use of undeclared identifier 'run'
+   40 |   run();
+      |   ^
+make[2]: *** [CMakeFiles/odin.dir/build.make:76: CMakeFiles/odin.dir/src/main.cpp.o] Error 1
+make[2]: Leaving directory '/work/build'
+make[1]: *** [CMakeFiles/Makefile2:100: CMakeFiles/odin.dir/all] Error 2
+make: *** [Makefile:91: all] Error 2

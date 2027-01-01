@@ -234,6 +234,8 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	const fs::path cwd = record.cwd.empty() ? fs::path(record.repo) : fs::path(record.cwd);
 	// a record without an engine is Claude Code's (sessions.tsv leaves "claude" out), whatever the default is now
 	session_ = std::make_unique<AgentSession>(key_, cwd, record.engine.empty() ? std::string("claude") : record.engine);
+	// its Lean / Terse modes, before it is told it resumes (a change from now on is said with the next message)
+	session_->set_modes(modes::instructions(app_.sessions().modes_of(key_)));
 	init_lanes(record); // every engine it runs on (session/agent_view_lanes.cpp); session_ is the primary's
 	session_->set_resume_id(record.claude_id);
 	// the conversation the editor keeps of it (session/session_history), and what a new engine session
@@ -254,6 +256,7 @@ AgentView::AgentView(EditorApp& app, Host host, const SessionRecord& record)
 	}
 	// the team it can hand work to, and who it is (Maestro unless started as plain Claude)
 	session_->set_team(app_.team().agents_file(), record.agent);
+	session_->set_disallowed_tools(app_.team().benched_skill_rules()); // the skills out of the selected team
 	apply_persona(*session_, record.agent);
 	build();
 	wire_engine(); // slash commands, MCP servers, sign-in (session/agent_view_engine.cpp)

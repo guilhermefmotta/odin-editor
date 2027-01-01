@@ -112,6 +112,7 @@ private:
 	Rid form_ = R_INVALID_ID, f_name_ = R_INVALID_ID, f_role_ = R_INVALID_ID, f_description_ = R_INVALID_ID, f_color_ = R_INVALID_ID;
 	Rid f_instructions_ = R_INVALID_ID, f_preview_ = R_INVALID_ID, f_lint_ = R_INVALID_ID, f_title_ = R_INVALID_ID, f_status_ = R_INVALID_ID;
 	Rid f_ask_direct_ = R_INVALID_ID;
+	Rid f_lean_ = R_INVALID_ID, f_terse_ = R_INVALID_ID; // its Lean / Terse levels: Default (Settings'), Off, Lite, Full, Ultra
 	Rid f_all_tools_ = R_INVALID_ID, f_engine_ = R_INVALID_ID, f_model_ = R_INVALID_ID, f_model_custom_ = R_INVALID_ID, f_model_state_ = R_INVALID_ID;
 	Rid f_engine_note_ = R_INVALID_ID, menu_ = R_INVALID_ID, f_skills_ = R_INVALID_ID, f_skills_note_ = R_INVALID_ID;
 	std::vector<std::string> menu_values_;

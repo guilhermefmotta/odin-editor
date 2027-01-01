@@ -1,0 +1,32 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 312B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/node:20
+#2 DONE 1.2s
+
+#3 [1/4] FROM docker.io/library/node:20@sha256:abcdef
+#3 resolve docker.io/library/node:20@sha256:abcdef 0.0s done
+#3 sha256:1111 12.58MB / 48.49MB 0.6s
+#3 sha256:1111 48.49MB / 48.49MB 1.4s done
+#3 extracting sha256:1111 2.1s done
+#3 DONE 4.0s
+
+#4 [2/4] COPY package*.json ./
+#4 CACHED
+
+#5 [3/4] RUN npm ci
+#5 0.512 npm warn deprecated inflight@1.0.6: leaks memory
+#5 3.101 added 312 packages in 3s
+#5 DONE 3.4s
+
+#6 [4/4] COPY . .
+#6 DONE 0.1s
+
+#7 exporting to image
+#7 exporting layers 0.3s done
+#7 writing image sha256:9999 done
+#7 naming to docker.io/library/odin done
+#7 DONE 0.3s

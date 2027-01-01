@@ -3,6 +3,7 @@
 #include "account/account.hpp"
 #include "app/layout.hpp"
 #include "app/settings_modal.hpp"
+#include "core/assets.hpp"
 #include "core/crash.hpp"
 #include "core/brand.hpp"
 #include "session/skill_use.hpp"
@@ -172,6 +173,15 @@ fs::path Hub::editor_skills_dir() { return files::config_dir() / "skills"; }
 
 void Hub::init() {
 	g_window = app_.window();
+	// the skills every copy of Odin comes with (bundled_skills/): before anything lists the editor's skills
+	{
+		std::vector<std::pair<std::string, std::string_view>> bundled;
+		for (size_t i = 0; i < assets::bundled_skills::kFileCount; ++i) {
+			const assets::EmbeddedFile& f = assets::bundled_skills::kFiles[i];
+			bundled.emplace_back(f.path, std::string_view(reinterpret_cast<const char*>(f.data), f.size));
+		}
+		hub::install_bundled_skills(editor_skills_dir(), files::config_dir() / "bundled_skills.state", bundled);
+	}
 	CommandRegistry& c = app_.commands();
 	// every engine's MCP servers and skills in one view each (the Engines window keeps the per-engine
 	// one); the old claude.* ids still run (CommandRegistry::canonical)

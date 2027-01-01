@@ -1,0 +1,20 @@
+On branch feature/condense
+Your branch is ahead of 'origin/feature/condense' by 2 commits.
+  (use "git push" to publish your local commits)
+
+Changes to be committed:
+  (use "git restore --staged <file>..." to unstage)
+	modified:   src/condense/condense.cpp
+	new file:   src/condense/filters.cpp
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   src/main.cpp
+	deleted:    docs/old.md
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	tests/fixtures/condense/
+	(draft).txt
+

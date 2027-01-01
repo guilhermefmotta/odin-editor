@@ -587,6 +587,9 @@ void TeamWindow::build_form() {
 					<Button Name="scope.personal" Style="Flat" Tooltip="Yours, in Odin's settings (every project)">personal</Button><Button Name="scope.project" Style="Flat" Tooltip="In the project ({}): everyone on the repository gets it">project</Button>
 					<Label Name="f.kept.note" Class="dim" FontSize="11" Slot.VAlign="Center" Slot.Fill="1" Wrap="true"/></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Direct</Label><Checkbox Name="f.askdirect" Text="Ask before direct messages" Tooltip="&quot;@bot …&quot; typed in a chat goes straight to this bot; on: a small confirmation first"/></HBox>
+				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Modes</Label>
+					<Label Class="dim" Slot.VAlign="Center">Lean</Label><ComboBox Name="f.lean" Width="130" Slot.VAlign="Center" Tooltip="The smallest complete change, for its sessions (Default: Settings › AI's; a session's own level wins)"/>
+					<Label Class="dim" Slot.VAlign="Center">Terse</Label><ComboBox Name="f.terse" Width="130" Slot.VAlign="Center" Tooltip="Short replies, technical terms exact, for its sessions (Default: Settings › AI's; a session's own level wins)"/></HBox>
 				<HBox Spacing="8"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Tools</Label><Checkbox Name="t.all" Text="every tool"/>{}</HBox>
 				<HBox Spacing="8" Slot.Padding="68,0,0,0">{}</HBox>
 				<HBox Spacing="6"><Label Class="dim" Slot.VAlign="Center" MinWidth="60">Skills</Label>
@@ -623,6 +626,12 @@ void TeamWindow::build_form() {
 	f_skills_note_ = Rwidget_find(form_, "f.skills.note");
 	f_all_tools_ = Rwidget_find(form_, "t.all");
 	f_ask_direct_ = Rwidget_find(form_, "f.askdirect");
+	f_lean_ = Rwidget_find(form_, "f.lean");
+	f_terse_ = Rwidget_find(form_, "f.terse");
+	for (const Rid combo : { f_lean_, f_terse_ }) {
+		if (combo == R_INVALID_ID) continue;
+		for (const char* item : { "Default", "Off", "Lite", "Full", "Ultra" }) Rcombo_box_add_item(combo, item);
+	}
 	for (Rid input : { f_name_, f_role_, f_description_, f_color_, f_skills_ }) Rtext_input_set_changed_callback(input, &TeamWindow::on_text, this);
 	f_instructions_ = Rtext_editor_create(nullptr);
 	Rtext_editor_set_line_numbers(f_instructions_, R_FALSE);
@@ -769,6 +778,15 @@ void TeamWindow::fill_form(const team::Teammate& t) {
 	Rtext_editor_set_text(f_instructions_, t.instructions.c_str());
 	Rcheckbox_set_checked(f_all_tools_, t.tools.empty() ? R_TRUE : R_FALSE);
 	if (f_ask_direct_ != R_INVALID_ID) Rcheckbox_set_checked(f_ask_direct_, t.ask_direct ? R_TRUE : R_FALSE);
+	// its modes: Default (""), then off / lite / full / ultra
+	for (const auto& [combo, level] : { std::pair{ f_lean_, &t.lean }, std::pair{ f_terse_, &t.terse } }) {
+		if (combo == R_INVALID_ID) continue;
+		static const char* const kLevels[] = { "off", "lite", "full", "ultra" };
+		int at = 0;
+		for (int i = 0; i < 4; ++i)
+			if (*level == kLevels[i]) at = i + 1;
+		Rcombo_box_set_selected(combo, at);
+	}
 	for (auto& [name, box] : f_tools_)
 		Rcheckbox_set_checked(box, std::find(t.tools.begin(), t.tools.end(), name) != t.tools.end() ? R_TRUE : R_FALSE);
 	std::string skills;
@@ -902,6 +920,12 @@ team::Teammate TeamWindow::read_form() const {
 	const char* body = Rtext_editor_get_text(f_instructions_);
 	t.instructions = body ? body : "";
 	if (f_ask_direct_ != R_INVALID_ID) t.ask_direct = Rcheckbox_is_checked(f_ask_direct_) != R_FALSE;
+	for (const auto& [combo, level] : { std::pair{ f_lean_, &t.lean }, std::pair{ f_terse_, &t.terse } }) {
+		if (combo == R_INVALID_ID) continue;
+		static const char* const kLevels[] = { "", "off", "lite", "full", "ultra" };
+		const int at = Rcombo_box_get_selected(combo);
+		*level = at >= 0 && at < 5 ? kLevels[at] : std::string();
+	}
 	t.tools.clear();
 	if (!Rcheckbox_is_checked(f_all_tools_))
 		for (const auto& [name, box] : f_tools_) {

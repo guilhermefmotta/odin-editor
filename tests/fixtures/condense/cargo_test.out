@@ -1,0 +1,18 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.52s
+
+test render::tests::wide ... FAILED
+
+failures:
+
+---- render::tests::wide stdout ----
+thread 'render::tests::wide' panicked at src/render.rs:42:9:
+assertion `left == right` failed
+  left: 80
+ right: 120
+
+failures:
+    render::tests::wide
+
+test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--lib`

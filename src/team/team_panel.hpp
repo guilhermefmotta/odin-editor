@@ -5,7 +5,9 @@
 #pragma once
 
 #include "core/raven.hpp"
+#include "team/squads.hpp"
 #include "team/team_faces.hpp"
+#include "team/teammate.hpp"
 
 #include <Raven.h>
 
@@ -31,6 +33,20 @@ public:
 
 private:
 	int at(float x, float y) const;
+	// the header's Teams button (docs/plans/bot-teams.md): pick the team at work, make / rename / delete one,
+	// choose its bots and skills (team/squad_dialog)
+	void open_teams_menu();
+	static void on_menu_item(Rid item, void* user_data);
+	bool save_teams(team::Squads squads);
+	void select_team(const std::string& id);
+	void new_team();
+	void edit_team(const std::string& id);
+	void rename_team(const std::string& id);
+	void delete_team(const std::string& id);
+	std::vector<team::Teammate> team_bots() const;
+	std::vector<team::Skill> team_skills() const;
+	Rid header_ = R_INVALID_ID, menu_ = R_INVALID_ID;
+	std::vector<std::function<void()>> menu_actions_;
 	// the panel as high as the team needs (at most half of the sidebar), until the user drags its edge
 	void fit_height(float needed);
 	static void paint(Rid widget, RPainter* p, float width, float height, void* user_data);

@@ -62,6 +62,24 @@ list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/remote/(server_main|headless)\\.cp
 # odin-plugin-host's own sources (cmake/plugin_host.cmake): a program of its own
 list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/plugin_host/")
 
+# The code graph (src/graph/, the native port of graphify: docs/plans/native-intelligence.md N1):
+# pure code on tree-sitter, a library of its own the editor, odin-server and the tests link. Its
+# editor side (the background service, the MCP tools, the UI) lives in src/graph/editor/ and stays
+# in the editor's sources.
+list(FILTER EDITOR_SOURCES EXCLUDE REGEX "src/graph/[^/]+\\.(cpp|c)$")
+include(cmake/tree_sitter.cmake)
+file(GLOB ODIN_GRAPH_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/graph/*.cpp)
+add_library(odin_graph STATIC ${ODIN_GRAPH_SOURCES})
+target_include_directories(odin_graph PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(odin_graph PUBLIC odin_tree_sitter)
+set_target_properties(odin_graph PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(WIN32)
+	target_compile_definitions(odin_graph PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+endif()
+if(MSVC)
+	target_compile_options(odin_graph PRIVATE /W4 /utf-8 /permissive-)
+endif()
+
 # The version the remote server folder is named after (~/.odin-server/<version>/) and the
 # handshake compares (docs/remote.md, "Versions")
 find_package(Git QUIET)
@@ -145,9 +163,20 @@ add_custom_command(OUTPUT ${EDITOR_EMBEDDED_UI}
 	COMMENT "Embedding ui/"
 	VERBATIM)
 
-add_executable(editor ${EDITOR_SOURCES} ${EDITOR_EMBEDDED_UI})
+# bundled_skills/ compiled in too: the skills every copy of Odin comes with, installed into the
+# editor's skills folder at start (src/hub/hub_model.hpp, install_bundled_skills)
+file(GLOB_RECURSE EDITOR_BUNDLED_SKILL_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/bundled_skills/*)
+set(EDITOR_EMBEDDED_SKILLS ${CMAKE_CURRENT_BINARY_DIR}/generated/embedded_skills.cpp)
+add_custom_command(OUTPUT ${EDITOR_EMBEDDED_SKILLS}
+	COMMAND ${CMAKE_COMMAND} -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/bundled_skills -DOUT=${EDITOR_EMBEDDED_SKILLS}
+		-DNAMESPACE=bundled_skills "-DSKIP=^README\\.md$" -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_files.cmake
+	DEPENDS ${EDITOR_BUNDLED_SKILL_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_files.cmake
+	COMMENT "Embedding bundled_skills/"
+	VERBATIM)
+
+add_executable(editor ${EDITOR_SOURCES} ${EDITOR_EMBEDDED_UI} ${EDITOR_EMBEDDED_SKILLS})
 target_include_directories(editor PRIVATE src)
-target_link_libraries(editor PRIVATE raven::raven vterm editor_libgit2)
+target_link_libraries(editor PRIVATE raven::raven vterm editor_libgit2 odin_graph)
 # zlib (the one libgit2 bundles, in its static library): the workspaces' change baselines (src/workspace/workspace_changes)
 target_include_directories(editor SYSTEM PRIVATE ${libgit2_SOURCE_DIR}/deps/zlib)
 odin_link_account(editor) # Odin Cloud: the account, the license (src/account)

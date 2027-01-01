@@ -75,6 +75,7 @@ private:
 	size_t log_turns_ = 0, estimated_turns_ = 0;
 	analytics::Report report_;
 	bool have_report_ = false;
+	int64_t condense_saved_ = 0, condense_commands_ = 0; // the output condenser (src/condense) in the period shown
 	unsigned long long generation_ = 0;
 
 	analytics::Feedback feedback_;

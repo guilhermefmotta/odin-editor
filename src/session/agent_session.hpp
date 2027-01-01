@@ -90,6 +90,10 @@ public:
 	void set_extra_env(std::vector<std::string> env) { extra_env_ = std::move(env); }
 	// added to the engine's system prompt (an engine without one: before the first message)
 	void set_system_prompt(std::string prompt) { system_prompt_ = std::move(prompt); }
+	// its Lean / Terse modes' text (modes::instructions, "" none): with the system prompt on every engine
+	// (modes::engine_context); changed once its engine session began: the next message says so (changed_note)
+	void set_modes(std::string text);
+	const std::string& modes() const { return modes_; }
 	// MCP servers of this session only ({"mcpServers": {...}})
 	void set_mcp_config(std::string config) { mcp_config_ = std::move(config); }
 	// tools this session must not have ("mcp__server": all of a server's)
@@ -349,6 +353,8 @@ private:
 	std::function<std::string()> seed_; // set_seed
 	bool seed_pending_ = false;         // the next fresh send carries seed_()
 	std::string system_prompt_, mcp_config_;
+	std::string modes_;      // set_modes
+	bool modes_due_ = false; // changed after the engine got them: told with the next message
 	bool starts_fresh_ = false; // the process began a new session: its first send is a fresh one
 	std::vector<std::string> disallowed_tools_;
 	std::vector<std::string> add_dirs_;

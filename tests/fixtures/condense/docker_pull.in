@@ -1,0 +1,14 @@
+20: Pulling from library/node
+3f4ca61aafcd: Pulling fs layer
+5b2d8e1f0a9b: Pulling fs layer
+3f4ca61aafcd: Downloading [==>                                   ]  2.1MB/48.5MB
+3f4ca61aafcd: Verifying Checksum
+3f4ca61aafcd: Download complete
+5b2d8e1f0a9b: Downloading [=================>                     ]  11MB/24MB
+5b2d8e1f0a9b: Download complete
+3f4ca61aafcd: Extracting [==================================================>]  48.5MB/48.5MB
+3f4ca61aafcd: Pull complete
+5b2d8e1f0a9b: Pull complete
+Digest: sha256:0123456789abcdef
+Status: Downloaded newer image for node:20
+docker.io/library/node:20

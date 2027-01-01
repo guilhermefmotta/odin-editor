@@ -386,6 +386,10 @@ bool AgentMessages::dispatch(const std::string& method, const Json& params, ipc:
 			if (f.is_string()) files.push_back(f.as_string());
 		}
 		const std::string to = resolve(params["to"].as_string());
+		if (const std::string why = app_.team().bench_reason(to); !why.empty()) {
+			reply(text(why, true));
+			return true;
+		}
 		const auto sent = router_->send(session, me, to, params["text"].as_string(), files, params["expect_reply"].as_bool(false), cwd, mode, error);
 		if (!sent) {
 			reply(text(error, true));
@@ -424,6 +428,10 @@ bool AgentMessages::dispatch(const std::string& method, const Json& params, ipc:
 			return true;
 		}
 		const std::string to = resolve(params["to"].as_string());
+		if (const std::string why = app_.team().bench_reason(to); !why.empty()) {
+			reply(text(why, true));
+			return true;
+		}
 		const std::string id = router_->queue_task(session, me, to, params["task"].as_string(), *p, params["after"].as_string(), cwd, mode, error);
 		if (id.empty()) {
 			reply(text(error, true));

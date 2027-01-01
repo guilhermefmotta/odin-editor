@@ -21,6 +21,7 @@
 #include "session/stuck.hpp"
 #include "session/view_state.hpp"
 #include "hub/hub_model.hpp"
+#include "modes/modes.hpp"
 #include "core/power.hpp"
 #include "core/raven.hpp"
 
@@ -180,6 +181,13 @@ public:
 	void interrupt_lanes();       // the turns at work interrupted, every engine's
 	void stop_lanes();            // every process ended
 	void apply_engine_scope(const std::vector<std::string>& add_dirs, const std::string& system_prompt); // Sessions::apply_scope, every engine
+	// ---- Lean / Terse (modes/modes.hpp; session/agent_view_modes.cpp) ----
+	// its modes again, on every engine it runs on (they changed here, in its bot or in Settings › AI)
+	void apply_modes();
+	// its own level of a mode ("" its bot's / the settings'), kept in its record
+	void set_session_mode(modes::Mode mode, const std::string& level);
+	// the output condenser on / off for this session only (Send ▾; condense/engines.hpp)
+	void set_session_condense(bool on);
 	void test_lane(const std::string& what); // EDITOR_RUN lane:<what>
 	bool valid() const;
 	// shows the tab (adding it to the active pane when it is not in one)
@@ -223,6 +231,9 @@ public:
 	// a context block for the next message, as a chip above the composer (src/browser: an element
 	// picked in the page with its picture, the page's console errors): `markdown` goes after the text
 	void attach_context(const std::string& label, const std::string& markdown, const std::string& png);
+	// a browser tab chosen in the "@" list: its design (browser/design.hpp) read, then a chip;
+	// `token`: how the message names it ("stitch-home")
+	void attach_page(uint64_t tab, const std::string& token);
 	// the tab's widgets (src/browser fills the header's browser chip and the composer's strip)
 	Rid root() const { return root_; }
 	// the chat scrolled to a block whose text still starts with `start`
@@ -816,6 +827,9 @@ private:
 	LaneFolders fan_folders_ = LaneFolders::Auto; // where they work, for the message being sent
 	void wire_fanout();
 	void fanout_entries(const std::function<void(const std::string&, std::function<void()>)>& add);
+	// Send ▾'s "Lean: …" / "Terse: …" submenus, in `menu`
+	void mode_entries(Rid menu);
+	std::vector<std::function<void()>> mode_actions_;
 	bool test_fanout(const std::string& what);
 	void after_change(); // something new on screen: repaint, kept, the meters
 	bool owns(const AgentSession* s) const;

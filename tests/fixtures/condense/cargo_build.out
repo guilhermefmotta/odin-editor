@@ -1,0 +1,16 @@
+warning: unused variable: `x`
+ --> src/main.rs:4:9
+  |
+4 |     let x = 5;
+  |         ^ help: if this is intentional, prefix it with an underscore: `_x`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+error[E0308]: mismatched types
+ --> src/lib.rs:10:5
+   |
+10 |     "text"
+   |     ^^^^^^ expected `i32`, found `&str`
+
+warning: `odin-tool` (bin "odin-tool") generated 1 warning
+error: could not compile `odin-tool` (lib) due to 1 previous error

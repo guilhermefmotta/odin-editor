@@ -91,6 +91,8 @@ public:
 
 	virtual ~Process() = default;
 	virtual bool write(std::string_view data) = 0;
+	// its stdin ends (the program reads end of file); write() fails from then on
+	virtual void close_input() {}
 	virtual void terminate() = 0;
 	// terminate() that cannot be ignored (POSIX: SIGKILL to the tree's group; Windows: the job ends either way)
 	virtual void kill() { terminate(); }

@@ -80,8 +80,43 @@ bool Team::relayed(const std::string& id) const {
 	return std::any_of(list.begin(), list.end(), [&](const team::Redirect& r) { return r.id == id; });
 }
 
+std::string Team::bench_reason(const std::string& id) const {
+	if (!benched_.contains(id)) return {};
+	const team::Squad* s = squads_.current();
+	const team::Teammate* t = find(id);
+	return std::format("{} is not in the team {} selected in Odin: use a bot of the team, or ask the user to add it to the team "
+					   "(or to pick All bots).",
+		t && !t->name.empty() ? t->name : id, s ? s->name : std::string("selected"));
+}
+
+std::vector<std::string> Team::benched_skills() const {
+	std::vector<std::string> out;
+	const team::Squad* s = squads_.current();
+	if (!s || s->skills.empty()) return out;
+	std::vector<std::string> names;
+	for (const engine::SkillSource& k : skill_sources()) names.push_back(k.name);
+	for (const team::Skill& k : skills_) names.push_back(k.name);
+	for (const team::EngineSkills& e : engine_skills_)
+		for (const team::Skill& k : e.skills) names.push_back(k.name);
+	std::sort(names.begin(), names.end());
+	names.erase(std::unique(names.begin(), names.end()), names.end());
+	for (std::string& n : names)
+		if (!n.empty() && !team::squad_skill(s, n)) out.push_back(std::move(n));
+	return out;
+}
+
+std::vector<std::string> Team::benched_skill_rules() const {
+	std::vector<std::string> out;
+	for (const std::string& n : benched_skills()) out.push_back("Skill(" + n + ")");
+	return out;
+}
+
 void Team::write_redirects() {
-	const std::string text = team::redirects_json(redirects());
+	// the bots on other engines (delegated) and the ones out of the selected team (denied)
+	std::vector<team::Redirect> list = redirects();
+	const team::Squad* squad = squads_.current();
+	for (team::Redirect& r : team::benched_for(members_, benched_, squad ? squad->name : std::string())) list.push_back(std::move(r));
+	const std::string text = team::redirects_json(list);
 	if (text == redirects_written_) return;
 	std::error_code ec;
 	fs::create_directories(panels::bot_redirects_file().parent_path(), ec);

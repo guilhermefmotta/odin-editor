@@ -69,6 +69,8 @@ std::optional<AgentSession::AutoAnswer> decide_session_prompt(
 		const std::string odin = assistant::odin_tool(b.tool_name);
 		if (odin == "search" || odin == "find_files")
 			return AgentSession::AutoAnswer{ Block::Answer::Allowed, "Odin's index search: reads the workspace's in-scope files only" };
+		if (odin.starts_with("graph_"))
+			return AgentSession::AutoAnswer{ Block::Answer::Allowed, "Odin's code graph: read-only, the workspace's in-scope code" };
 	}
 	if (drafts.count(session.key()) && edits_files(b.tool_name))
 		return AgentSession::AutoAnswer{ Block::Answer::Denied, "the routine's draft mode (it proposes, the user applies)" };

@@ -1,5 +1,7 @@
 // Odin - a code editor on the Raven GUI library.
 #include "app/editor_app.hpp"
+#include "condense/hook.hpp"
+#include "condense/run.hpp"
 #include "core/brand.hpp"
 #include "core/crash.hpp"
 #include "core/files.hpp"
@@ -9,6 +11,7 @@
 #include "daemon/daemon.hpp"
 #include "daemon/daemon_client.hpp"
 #include "daemon/daemon_model.hpp"
+#include "graph/editor/graph_cli.hpp"
 #include "mcp/mcp_server.hpp"
 #include "panels/claude_integration.hpp"
 #include "remote/protocol.hpp"
@@ -29,12 +32,18 @@ int main(int argc, char** argv) {
 	// --daemon-stop / --daemon-install / --daemon-uninstall control it
 	// `odin-editor --remote-server`: the server of remote development, next to the files of a
 	// remote machine (docs/remote.md); frames on stdin / stdout, no window, no Raven
+	// `odin-editor graphify ...`: graphify's command line on the native code graph (src/graph/editor/graph_cli)
+	if (argc > 1 && (std::strcmp(argv[1], "graphify") == 0 || std::strcmp(argv[1], "--graphify") == 0)) return ed::graph::run_cli(argc, argv);
 	std::string open_inbox, plugin_dev;
 	std::vector<char*> rest = { argv[0] };
 	for (int i = 1; i < argc; ++i) {
 		if (std::strcmp(argv[i], "--mcp") == 0) return ed::mcp::run_stdio();
 		// Claude Code's PreToolUse hook on Task / Agent (Odin's plugin): a bot assigned to another engine is delegated
 		if (std::strcmp(argv[i], "--bot-redirect-hook") == 0) return ed::panels::run_bot_redirect_hook();
+		// `odin-editor --condense -- <cmd...>`: the command run as it is, its output condensed (src/condense), its exit code
+		if (std::strcmp(argv[i], "--condense") == 0) return ed::condense::run_main(std::vector<std::string>(argv + i + 1, argv + argc));
+		// Claude Code's PreToolUse hook on Bash (Odin's plugin): commands with a filter go through --condense
+		if (std::strcmp(argv[i], "--condense-hook") == 0) return ed::condense::run_hook();
 		if (std::strcmp(argv[i], "--remote-server") == 0) {
 			ed::crash_upload::start_process("server", "odin-server"); // crash reports, <config>/logs/odin-server.log
 			ed::remote::install_host_routines(); // daemon/*: the routines service of this host
@@ -49,6 +58,7 @@ int main(int argc, char** argv) {
 				"  --help, -h            this help\n"
 				"  --version             the version (and the remote protocol)\n"
 				"  --mcp                 the MCP server the AI engine starts (the editor's tools)\n"
+				"  --condense -- <cmd>   runs a command, its output condensed for an AI model (same exit code)\n"
 				"  --remote-server       the remote development server (on a host; stdin / stdout)\n"
 				"  --daemon              the routines' background service\n"
 				"  --daemon-status       whether it runs, its routines\n"
@@ -56,7 +66,9 @@ int main(int argc, char** argv) {
 				"  --daemon-install      starts it with your session (LaunchAgent, logon task, systemd unit)\n"
 				"  --daemon-uninstall    no longer at login\n"
 				"  --open-inbox <id>     the editor on an inbox item (odin://inbox/<id> too)\n"
-				"  --plugin-dev <folder> a plugin loaded from its source, again on every change (docs/plugins.md)\n\n"
+				"  --plugin-dev <folder> a plugin loaded from its source, again on every change (docs/plugins.md)\n"
+				"  graphify [path]       the code graph of a folder: graphify-out/graph.json + GRAPH_REPORT.md\n"
+				"  graphify query \"<q>\"  answer from that graph (also: path, explain, stats; graphify --help)\n\n"
 				"Settings: editor.toml in ~/.config/odin ($XDG_CONFIG_HOME/odin; %%APPDATA%%\\odin on Windows)\n",
 				ed::remote::version());
 			return 0;

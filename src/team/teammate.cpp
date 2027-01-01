@@ -169,6 +169,8 @@ std::string to_markdown(const Teammate& t, bool editor_keys) {
 	if (!t.persona.empty()) out += std::format("persona: {}\n", quote(t.persona));
 	if (!t.enabled) out += "enabled: false\n";
 	if (t.ask_direct) out += "ask-direct: true\n";
+	if (!t.lean.empty()) out += std::format("lean: {}\n", t.lean);
+	if (!t.terse.empty()) out += std::format("terse: {}\n", t.terse);
 	if (t.orchestrator) out += "orchestrator: true\n";
 	out += "---\n\n";
 	out += t.instructions;
@@ -237,6 +239,11 @@ std::optional<Teammate> parse_markdown(std::string_view text) {
 		else if (key == "orchestrator") t.orchestrator = truthy(value);
 		else if (key == "engine") t.engine = unquote(value);
 		else if (key == "persona") t.persona = unquote(value);
+		else if (key == "lean" || key == "terse") {
+			// off | lite | full | ultra (modes/modes.hpp); anything else: not set
+			std::string level = lower(trim(unquote(value)));
+			if (level == "off" || level == "lite" || level == "full" || level == "ultra") (key == "lean" ? t.lean : t.terse) = std::move(level);
+		}
 	}
 	if (t.id.empty()) return std::nullopt;
 	size_t start = body.find('\n', end + 1);

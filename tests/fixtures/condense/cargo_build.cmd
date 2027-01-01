@@ -1,0 +1,2 @@
+cargo build
+exit=101

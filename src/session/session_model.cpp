@@ -152,6 +152,10 @@ std::vector<SessionRecord> load_records(const fs::path& file) {
 			if (!l.engine.empty()) records.back().lanes.push_back(std::move(l));
 		} else if (f.size() >= 2 && f[0] == "ws" && !records.empty()) {
 			records.back().workspace = f[1];
+		} else if (f.size() >= 3 && f[0] == "modes" && !records.empty()) {
+			// modes <lean> <terse> ("" not set: the bot's, else the settings')
+			records.back().lean = f[1];
+			records.back().terse = f[2];
 		} else if (f.size() >= 2 && f[0] == "dir" && !records.empty()) {
 			if (!f[1].empty()) records.back().add_dirs.push_back(f[1]);
 		} else if (f.size() >= 2 && f[0] == "reviewed" && !records.empty()) {
@@ -251,6 +255,7 @@ std::string record_block(const SessionRecord& r) {
 	for (const auto& id : r.past_ids) out += "past\t" + escape(id) + "\n";
 	for (const auto& dir : r.add_dirs) out += "dir\t" + escape(dir) + "\n";
 	if (!r.workspace.empty()) out += "ws\t" + escape(r.workspace) + "\n";
+	if (!r.lean.empty() || !r.terse.empty()) out += "modes\t" + escape(r.lean) + "\t" + escape(r.terse) + "\n";
 	if (!r.lanes.empty()) {
 		for (const LaneRecord& l : lanes_of(r))
 			out += std::format("lane\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", escape(l.engine), escape(l.model), escape(l.mode), escape(l.session_id),

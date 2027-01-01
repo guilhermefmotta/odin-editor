@@ -1,0 +1,14 @@
+ ❯ src/render.test.ts (2 tests | 1 failed) 7ms
+   × renders wide
+     → expected 80 to be 120
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  src/render.test.ts > renders wide
+AssertionError: expected 80 to be 120
+ ❯ src/render.test.ts:14:22
+
+ Test Files  1 failed | 2 passed (3)
+      Tests  1 failed | 16 passed (17)
+   Start at  10:00:00
+   Duration  412ms

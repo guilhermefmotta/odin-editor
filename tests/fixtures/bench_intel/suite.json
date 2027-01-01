@@ -1,0 +1,123 @@
+{
+  "about": "Native intelligence A/B suite (docs/plans/native-intelligence-metrics.md). Read-only questions about Odin's own code at a pinned commit, each with the answer a correct run must contain. Arms add one native feature each; an arm whose 'requires' path does not exist is skipped. Arm files live in --arms-dir (default tests/fixtures/bench_intel/arms).",
+  "repo": {
+    "commit": "693f27985310125c7b3f01432bf1d9abaf8c178b"
+  },
+  "model": "sonnet",
+  "timeout_s": 600,
+  "tasks": [
+    {
+      "id": "def-usage-line",
+      "kind": "def",
+      "prompt": "Where is the function that builds the usage-log JSON line for a finished turn defined, and where is it called from? Answer with file:line for each, nothing else.",
+      "expect": [
+        "usage_log\\.cpp",
+        "agent_session\\.cpp"
+      ]
+    },
+    {
+      "id": "callers-project-name",
+      "kind": "callers",
+      "prompt": "List every caller of ed::analytics::project_name (code and tests) as file:line. Answer with the list only.",
+      "expect": [
+        "usage_model\\.cpp",
+        "unit_usage_model\\.cpp"
+      ]
+    },
+    {
+      "id": "tests-fuzzy",
+      "kind": "tests",
+      "prompt": "Which test and benchmark files exercise the fuzzy matcher used by quick open, and which source file implements it? Answer with paths only.",
+      "expect": [
+        "unit_fuzzy\\.cpp",
+        "bench_fuzzy\\.cpp",
+        "src/core/fuzzy\\.cpp"
+      ]
+    },
+    {
+      "id": "impact-usage-line",
+      "kind": "impact",
+      "prompt": "If the signature of usage_turn_line changes, which files (code and tests) must be edited? Answer with paths only.",
+      "expect": [
+        "usage_log\\.hpp",
+        "usage_log\\.cpp",
+        "agent_session\\.cpp",
+        "unit_usage_log\\.cpp"
+      ]
+    },
+    {
+      "id": "explain-mcp-tool",
+      "kind": "explain",
+      "prompt": "How does a new MCP tool become callable by bots in this editor? Name the files where a tool is registered and where the list of tools bots may call is kept, in at most 5 lines.",
+      "expect": [
+        "tool_registry",
+        "mcp_server\\.cpp"
+      ]
+    },
+    {
+      "id": "git-churn",
+      "kind": "output",
+      "prompt": "Using the git history, which 2 files under src/ were changed in the most of the last 200 commits reachable from HEAD? Answer each path with its commit count, nothing else.",
+      "expect": [
+        "src/app/editor_app\\.cpp",
+        "src/claude/agent_view\\.cpp"
+      ]
+    },
+    {
+      "id": "callers2-usage-append",
+      "kind": "callers",
+      "prompt": "Which functions call usage_append, and which functions call those in turn (two levels)? Answer as a short tree of function names with file:line.",
+      "expect": [
+        "log_turn",
+        "log_compactions",
+        "on_events",
+        "end_held_turn",
+        "agent_session\\.cpp"
+      ]
+    },
+    {
+      "id": "trace-usage",
+      "kind": "explain",
+      "prompt": "Trace how the token usage of one finished engine turn gets from the session to the numbers shown in the Token Usage window: list the functions in order, each with its file, at most 8 lines.",
+      "expect": [
+        "usage_turn_line",
+        "usage_append",
+        "read_log_dir",
+        "aggregate",
+        "usage_window"
+      ]
+    }
+  ],
+  "arms": [
+    {
+      "id": "baseline",
+      "label": "Baseline (no native features)",
+      "args": []
+    },
+    {
+      "id": "graph",
+      "label": "+ Code graph (N1/N2)",
+      "requires": "{arms_dir}/graph-mcp.json",
+      "args": [
+        "--mcp-config",
+        "{arms_dir}/graph-mcp.json"
+      ],
+      "append_system_prompt": "This workspace has a code graph: call the graph_* tools before grep or reading files."
+    },
+    {
+      "id": "condense",
+      "label": "+ Output condenser (N5)",
+      "requires": "{arms_dir}/condense-settings.json",
+      "args": [
+        "--settings",
+        "{arms_dir}/condense-settings.json"
+      ]
+    },
+    {
+      "id": "modes",
+      "label": "+ Lean + Terse (N6)",
+      "append_system_prompt_file": "{arms_dir}/modes.txt",
+      "requires": "{arms_dir}/modes.txt"
+    }
+  ]
+}

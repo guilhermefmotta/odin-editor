@@ -20,6 +20,7 @@
 #include "flow/flow_center.hpp"
 #include "flow/orchestrator.hpp"
 #include "hub/hub.hpp"
+#include "modes/modes.hpp"
 #include "session/sessions.hpp"
 #include "core/crash.hpp"
 #include "core/crash_upload.hpp"
@@ -33,6 +34,7 @@
 #include "editor/document_manager.hpp"
 #include "editor/keymap.hpp"
 #include "panels/claude_integration.hpp"
+#include "condense/engines.hpp"
 #include "remote/remote_ui.hpp"
 #include "remote/target.hpp"
 #include "workspace/workspace.hpp"
@@ -161,6 +163,7 @@ bool SettingsModal::build() {
 	Rtext_input_set_committed_callback(find("set.claude.resumemsg"), &SettingsModal::on_resume_committed, this);
 	bind_check("set.ai.bypass", kAiBypass);
 	bind_check("set.ai.scope", kAiScope);
+	bind_check("set.ai.condense", kAiCondense); // [ai] condense (src/condense)
 	// parallel work (workspace/claims_center, flow/orchestrator, agentmsg): applied live
 	bind_combo("set.ai.overlap", kAiOverlap,
 		{ "Automatic: bots wait, your sessions warn", "Warn both bots", "Ask me", "Wait until the other is done", "Allow (no check)" });
@@ -170,6 +173,9 @@ bool SettingsModal::build() {
 		{ "Ask when it names a file being edited", "Always (git folders)", "Never (claims only)" });
 	bind_combo("set.ai.busysend", kAiBusySend,
 		{ "Run in parallel (a fork starts now)", "Steer the turn at work (Claude Code)", "Queue it for the turn's end" });
+	// Lean / Terse (modes/modes.hpp): every open session is told at once
+	bind_combo("set.ai.lean", kAiLean, { "Off", "Lite: names the smaller option", "Full: the smallest complete change", "Ultra: also questions the request" });
+	bind_combo("set.ai.terse", kAiTerse, { "Off", "Lite: no filler, full sentences", "Full: short, fragments", "Ultra: as short as stays clear" });
 	bind_spin("set.ai.perfolder", kAiPerFolder, 0, 64, 1, 0);
 	bind_spin("set.ai.parallel", kAiParallel, 1, 16, 1, 0);
 	bind_spin("set.ai.queue", kAiQueue, 1, 16, 1, 0);
@@ -385,6 +391,7 @@ void SettingsModal::fill() {
 	Rtext_input_set_text(find("set.claude.resumemsg"), c.ai_resume_message.c_str());
 	Rcheckbox_set_checked(find("set.ai.bypass"), c.ai_bypass_permissions);
 	Rcheckbox_set_checked(find("set.ai.scope"), c.ai_enforce_scope);
+	Rcheckbox_set_checked(find("set.ai.condense"), c.ai_condense);
 	{
 		static const char* const kOverlap[] = { "auto", "warn", "ask", "hold", "off" };
 		int overlap = 0;
@@ -396,6 +403,8 @@ void SettingsModal::fill() {
 	Rcombo_box_set_selected(find("set.ai.conflicts"), c.agents_conflicts == "ask" ? 1 : 0);
 	Rcombo_box_set_selected(find("set.ai.worktree"), c.agents_worktree == "always" ? 1 : c.agents_worktree == "never" ? 2 : 0);
 	Rcombo_box_set_selected(find("set.ai.busysend"), c.ai_busy_send == "steer" ? 1 : c.ai_busy_send == "queue" ? 2 : 0);
+	for (const auto& [name, value] : { std::pair{ "set.ai.lean", &c.ai_lean }, std::pair{ "set.ai.terse", &c.ai_terse } })
+		Rcombo_box_set_selected(find(name), static_cast<int>(modes::parse_level(*value).value_or(modes::Level::Off)));
 	Rspin_box_set_value(find("set.ai.perfolder"), c.agents_max_per_folder);
 	Rspin_box_set_value(find("set.ai.parallel"), c.flows_max_parallel);
 	Rspin_box_set_value(find("set.ai.queue"), c.agents_queue_concurrency);
@@ -885,6 +894,15 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		app_.status(c.ai_enforce_scope ? "Agents are kept inside the search scope (their file tools outside it are denied)."
 									   : "Agents may read and search outside the search scope.");
 		break;
+	case kAiCondense:
+		// read by the plugin's hook at every Bash command: on from the next command
+		c.ai_condense = checked != 0;
+		write("ai", "condense", toml_edit::boolean(c.ai_condense));
+		// and Codex's / Gemini CLI's hooks, in or out (condense/engines.hpp)
+		condense::sync_engine_hooks(files::home(), panels::condense_hook_command(files::executable_path()), c.ai_condense);
+		app_.status(c.ai_condense ? "Command output is condensed before it reaches the engines (the full output one path away)."
+								  : "Command output reaches the engines as it is.");
+		break;
 	case kAiOverlap: {
 		static const char* const kOverlap[] = { "auto", "warn", "ask", "hold", "off" };
 		if (index < 0 || index > 4) break;
@@ -915,6 +933,17 @@ void SettingsModal::changed(Field field, double number, int checked, int index) 
 		if (index < 0 || index > 2) break;
 		c.ai_busy_send = kBusy[index];
 		write("ai", "busy_send", toml_edit::quote(c.ai_busy_send));
+		break;
+	}
+	case kAiLean:
+	case kAiTerse: {
+		if (index < 0 || index > 3) break;
+		const modes::Level level = static_cast<modes::Level>(index);
+		std::string& value = field == kAiLean ? c.ai_lean : c.ai_terse;
+		value = std::string(modes::level_key(level));
+		write("ai", field == kAiLean ? "lean" : "terse", toml_edit::quote(value));
+		app_.sessions().modes_changed();
+		app_.status("{} for every session: {} (a bot's or a session's own level wins).", field == kAiLean ? "Lean" : "Terse", modes::level_label(level));
 		break;
 	}
 	case kAiPerFolder:

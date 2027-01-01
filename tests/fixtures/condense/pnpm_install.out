@@ -1,0 +1,13 @@
+Lockfile is up to date, resolution step is skipped
+Packages: +280
+
+dependencies:
++ react 18.3.1
++ react-dom 18.3.1
+
+ WARN  Issues with peer dependencies found
+.
+└─┬ eslint-plugin-x 1.0.0
+  └── ✕ unmet peer eslint@^8: found 9.0.0
+
+Done in 4.2s

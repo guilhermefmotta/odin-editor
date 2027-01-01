@@ -29,7 +29,7 @@ inline constexpr const char* kLegacyMarketplace = "custom-editor";
 inline constexpr const char* kLegacyPlugin = "custom-editor-events";
 // raised whenever the plugin's files change, the MCP server's tool list included (unit_mcp pins
 // the list): an installed older version is updated at startup (quietly, through the claude CLI)
-inline constexpr const char* kPluginVersion = "2.6.0";
+inline constexpr const char* kPluginVersion = "2.8.0";
 // the MCP server's tools as Claude Code names them through the plugin (mcp__plugin_odin_odin__*):
 // what --disallowedTools takes to hide them when a session gets the running editor's own server
 inline constexpr const char* kPluginToolsPrefix = "mcp__plugin_odin_odin";
@@ -60,7 +60,10 @@ std::string redirect_hook_command(const fs::path& exe);
 // `odin-editor --bot-redirect-hook`: reads the hook's payload on stdin and prints the decision (a deny
 // with the reason for a redirected bot while an editor runs; nothing otherwise). Always exits 0.
 int run_bot_redirect_hook();
-// the plugin's hooks.json (Stop, SubagentStop, Notification, SessionStart and the PreToolUse redirect)
+// the PreToolUse hook on Bash: `<exe> --condense-hook` (condense/hook.hpp: commands with a filter go
+// through Odin's output condenser while [ai] condense is on)
+std::string condense_hook_command(const fs::path& exe);
+// the plugin's hooks.json (Stop, SubagentStop, Notification, SessionStart, the PreToolUse redirect and condenser)
 std::string plugin_hooks_json(const fs::path& exe);
 
 // the plugin's .mcp.json: the editor's own program as the MCP server (`<exe> --mcp`)

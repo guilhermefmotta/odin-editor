@@ -4,6 +4,8 @@
 #include "session/agent_view.hpp"
 
 #include "app/editor_app.hpp"
+#include "browser/browser.hpp"
+#include "browser/design.hpp"
 #include "core/crash.hpp"
 #include "core/files.hpp"
 #include "core/raven.hpp"
@@ -348,6 +350,12 @@ void AgentView::wire_attachments() {
 		}
 		return out;
 	};
+	mentions_->pages = [this] {
+		std::vector<MentionPicker::Page> out;
+		for (const auto& p : app_.browser().open_pages()) out.push_back({ p.id, p.title, p.url });
+		return out;
+	};
+	mentions_->pick_page = [this](const MentionPicker::Page& page, const std::string& token) { attach_page(page.id, token); };
 	mentions_->browse = [this] {
 		std::vector<fs::path> out;
 		RFileDialogDesc desc{};
@@ -364,6 +372,30 @@ void AgentView::wire_attachments() {
 		}
 		return out;
 	};
+}
+
+void AgentView::attach_page(uint64_t tab, const std::string& token) {
+	app_.status("Reading the design of @{}\xE2\x80\xA6", token);
+	std::weak_ptr<bool> alive = alive_;
+	app_.browser().capture_page(tab, [this, alive, token](browser::Browser::PageCapture capture) {
+		if (alive.expired()) return;
+		if (!capture.error.empty()) {
+			app_.toast().show(Toast::Kind::Error, std::format("@{}: {}", token, capture.error));
+			return;
+		}
+		// the full HTML where the engine reads the session's attachments (not for a remote session:
+		// its engine runs elsewhere, the chip's words and picture still go)
+		std::string html_path;
+		if (!files::is_remote(session_->cwd())) {
+			const std::string html = browser::design_html(capture.docs);
+			const fs::path path = session_attachments_dir(key_) / "pages" / content_hash(html) / (token + ".html");
+			std::error_code ec;
+			fs::create_directories(path.parent_path(), ec);
+			if (files::write(path, html)) html_path = files::generic(path);
+		}
+		attach_context("@" + token + " \xC2\xB7 design", browser::design_markdown(capture.docs, token, html_path), capture.png);
+		app_.status("@{}'s design goes with the message: say what to build with it and press Enter.", token);
+	});
 }
 
 bool AgentView::test_attach(const std::string& what) {
