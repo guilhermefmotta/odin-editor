@@ -648,6 +648,13 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 			if (same_content(path / fs::path(i.rel), repo / fs::path(i.rel)) && fs::remove(path / fs::path(i.rel), ec)) ++gone;
 		if (gone > 0) rm = git(repo, { "worktree", "remove", where });
 	}
+#ifdef _WIN32
+	// Windows: a process that just ended (the bot's engine, a tool it ran) may hold the folder a moment longer
+	for (int attempt = 0; rm.exit_code != 0 && (rm.err + rm.out).find("Permission denied") != std::string::npos && attempt < 5; ++attempt) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(200 << attempt));
+		rm = git(repo, { "worktree", "remove", where });
+	}
+#endif
 	if (rm.exit_code != 0) {
 		error = why(rm) + " (kept at " + files::generic(path) + ")";
 		return false;

@@ -1133,6 +1133,9 @@ struct ProcessHost : Host {
 		done(error);
 	}
 	void retire_worktree(const BranchTree& t, const std::string& applied) override {
+		// the branch's engine ends first, as the editor's sessions do (Windows keeps a folder a process runs in)
+		for (auto& [node, p] : procs)
+			if (p->request.cwd == t.path && p->process) p->process->terminate();
 		const std::string name = fs::path(t.path).filename().string();
 		std::string kept, error;
 		if (!flow::retire_worktree(t.cwd, t.path, worktrees, t.base, wtruns::keep_ref(name), kept, error)) refused.push_back(error);

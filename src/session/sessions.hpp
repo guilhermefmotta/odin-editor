@@ -122,6 +122,9 @@ public:
 	void bench_activity(int n) const;
 	// a workspace closed: its sessions stop
 	void close_sessions_of(const std::string& workspace);
+	// the idle sessions that run inside `folder` end (their engine processes with them): a worktree about to be
+	// removed (Windows cannot delete a folder a process runs in). How many ended
+	size_t end_sessions_in(const fs::path& folder);
 	// Stop Workspace: its sessions, bots, flow runs and queued launches; how many sessions stopped
 	size_t stop_sessions_of(const std::string& workspace);
 	// ... and its records are archived (wslist::archived: "closed:<id>"): listed in no workspace (not

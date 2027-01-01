@@ -267,6 +267,7 @@ void FlowCenter::retire(const std::string& name, bool applied, const std::string
 	if (!r) return;
 	const std::string cwd = r->cwd, top = r->top, base = r->base, ref = flow::wtruns::keep_ref(name);
 	const bool undoable = r->kind == "lane"; // applied: its copy stays, Undo takes nothing away for good
+	app_.sessions().end_sessions_in(fs::path(top)); // its bot's session ends first: Windows keeps a folder a process runs in
 	const int keep_days = app_.config().agents_worktree_keep_days, keep_max = app_.config().agents_worktree_keep_max;
 	wt_busy_.insert(name);
 	std::weak_ptr<bool> alive = alive_;

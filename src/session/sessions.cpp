@@ -829,6 +829,22 @@ session::AgentView* Sessions::open_view(SessionRecord& r, bool start, bool shown
 	return v;
 }
 
+size_t Sessions::end_sessions_in(const fs::path& folder) {
+	std::error_code ec;
+	const fs::path root = fs::weakly_canonical(folder, ec).lexically_normal();
+	auto inside = [&](const fs::path& p) {
+		std::error_code e2;
+		const fs::path real = fs::weakly_canonical(p, e2).lexically_normal();
+		const auto [end, at] = std::mismatch(root.begin(), root.end(), real.begin(), real.end());
+		return !root.empty() && end == root.end();
+	};
+	std::vector<std::string> keys;
+	for (const auto& v : views_)
+		if (v && !v->busy() && (inside(v->session().cwd()) || inside(v->session().run_cwd()))) keys.push_back(v->key());
+	for (const std::string& key : keys) close_view(key);
+	return keys.size();
+}
+
 void Sessions::close_view(const std::string& key) {
 	std::erase_if(views_, [&](const std::unique_ptr<session::AgentView>& v) { return v->key() == key; });
 	app_.activity().closed(key);
