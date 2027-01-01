@@ -15,6 +15,7 @@
 #include "terminal/pty.hpp"
 #include "workspace/file_index.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <random>
@@ -110,11 +111,12 @@ struct Stream {
 	std::thread reader, writer;
 	std::atomic<bool> ended{ false };
 
-	// waits for room in the window; false when the stream is being closed
-	bool wait_credit() {
+	// waits for room in the window: how many bytes may go now (at most `most`), 0 when the stream is being
+	// closed. A read never asks for more than that, so the bytes in flight stay within the window.
+	size_t wait_credit(size_t most = kStreamChunk) {
 		std::unique_lock lock(mutex);
 		cv.wait(lock, [this] { return quit || credit > 0; });
-		return !quit;
+		return quit ? 0 : std::min(most, static_cast<size_t>(credit));
 	}
 	void spend(size_t bytes) {
 		std::lock_guard lock(mutex);
@@ -563,8 +565,9 @@ private:
 		stream->reader = std::thread([this, raw] {
 			std::string buffer(kStreamChunk, '\0');
 			for (;;) {
-				if (!raw->wait_credit()) break;
-				const long n = net::recv_some(raw->socket, buffer.data(), buffer.size());
+				const size_t room = raw->wait_credit(buffer.size());
+				if (room == 0) break;
+				const long n = net::recv_some(raw->socket, buffer.data(), room);
 				if (n <= 0) break;
 				raw->spend(static_cast<size_t>(n));
 				send(Json::object({ { "stream", static_cast<double>(raw->id) } }), std::string_view(buffer.data(), static_cast<size_t>(n)));
@@ -752,8 +755,9 @@ private:
 			stream->reader = std::thread([this, raw, finish] {
 				std::string buffer(kStreamChunk, '\0');
 				for (;;) {
-					if (!raw->wait_credit()) break;
-					const Pty::ReadResult r = raw->pty->read(buffer.data(), buffer.size(), 1000);
+					const size_t room = raw->wait_credit(buffer.size());
+					if (room == 0) break;
+					const Pty::ReadResult r = raw->pty->read(buffer.data(), room, 1000);
 					if (r.bytes > 0) {
 						raw->spend(r.bytes);
 						send(Json::object({ { "stream", static_cast<double>(raw->id) } }), std::string_view(buffer.data(), r.bytes));
@@ -766,8 +770,8 @@ private:
 			Stream* raw = stream.get();
 			auto out = [this, raw](std::string_view chunk) {
 				while (!chunk.empty()) {
-					if (!raw->wait_credit()) return;
-					const size_t n = std::min(chunk.size(), kStreamChunk);
+					const size_t n = raw->wait_credit(chunk.size());
+					if (n == 0) return;
 					raw->spend(n);
 					send(Json::object({ { "stream", static_cast<double>(raw->id) } }), chunk.substr(0, n));
 					chunk.remove_prefix(n);
@@ -834,13 +838,16 @@ private:
 		pp->reader = std::thread([raw, session] {
 			std::string buffer(kStreamChunk, '\0');
 			for (;;) {
+				size_t room = buffer.size();
 				{
 					std::unique_lock lock(raw->mutex);
 					// detached: read on (into the ring) so the program never blocks on its output
 					raw->cv.wait(lock, [raw] { return raw->quit || !raw->attached() || raw->credit > 0; });
 					if (raw->quit) break;
+					// attached: no more than the window has room for
+					if (raw->attached()) room = std::min(room, static_cast<size_t>(std::max<int64_t>(raw->credit, 1)));
 				}
-				const Pty::ReadResult r = raw->pty->read(buffer.data(), buffer.size(), 1000);
+				const Pty::ReadResult r = raw->pty->read(buffer.data(), room, 1000);
 				if (r.bytes > 0) {
 					std::lock_guard lock(raw->mutex);
 					raw->keep(std::string_view(buffer.data(), r.bytes));

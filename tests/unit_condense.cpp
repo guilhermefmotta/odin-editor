@@ -432,10 +432,21 @@ void test_editor(const fs::path& tmp) {
 	// the hook: rewritten in bypass mode; nothing once [ai] condense is off
 	ed::ProcessResult h = ed::Process::run({ exe, "--condense-hook" }, tmp, payload("git status", "bypassPermissions"));
 	CHECK(h.exit_code == 0 && has(h.out, "--condense -- git status") && has(h.out, "\"allow\""));
-	write_file(ed::files::config_dir() / "editor.toml", "[ai]\ncondense = false\n");
+	// where that odin-editor reads it (Config::user_file): on Windows beside the exe when its folder is writable
+	// (the portable layout), else the config folder
+#ifdef _WIN32
+	const fs::path user_toml = fs::path(exe).parent_path() / "editor.toml";
+#else
+	const fs::path user_toml = ed::files::config_dir() / "editor.toml";
+#endif
+	const bool had_toml = fs::exists(user_toml);
+	std::string kept_toml;
+	if (had_toml) ed::files::read(user_toml, kept_toml);
+	write_file(user_toml, "[ai]\ncondense = false\n");
 	h = ed::Process::run({ exe, "--condense-hook" }, tmp, payload("git status", "bypassPermissions"));
 	CHECK(h.exit_code == 0 && h.out.empty());
-	fs::remove(ed::files::config_dir() / "editor.toml");
+	if (had_toml) write_file(user_toml, kept_toml);
+	else fs::remove(user_toml);
 #else
 	(void)tmp;
 #endif

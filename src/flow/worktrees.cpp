@@ -44,6 +44,32 @@ ProcessResult git(const fs::path& dir, std::vector<std::string> args, std::strin
 	return r;
 }
 
+} // namespace
+
+std::string registered_worktree(const fs::path& repo, const fs::path& path) {
+	// Windows spells one folder short or long (C:/Users/RUNNER~1/... and C:/Users/runneradmin/...), and
+	// neither weakly_canonical nor the spelling git recorded says which: the entry that is the same folder
+	const ProcessResult list = git(repo, { "worktree", "list", "--porcelain" });
+	if (list.exit_code == 0) {
+		size_t at = 0;
+		while (at < list.out.size()) {
+			size_t nl = list.out.find('\n', at);
+			if (nl == std::string::npos) nl = list.out.size();
+			std::string_view line(list.out.data() + at, nl - at);
+			if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+			if (line.rfind("worktree ", 0) == 0) {
+				const std::string known(line.substr(9));
+				std::error_code ec;
+				if (fs::equivalent(fs::path(known), path, ec) && !ec) return known;
+			}
+			at = nl + 1;
+		}
+	}
+	return files::generic(path);
+}
+
+namespace {
+
 // a patch `git apply` reads back whatever the user's git config says: diff.noprefix / diff.mnemonicPrefix
 // change its paths (a new file lands in the wrong folder), diff.external and textconv replace its text,
 // diff.context = 0 makes one `git apply` refuses, diff.submodule one it cannot read. No renames: every path it
@@ -366,12 +392,7 @@ WorktreeResult make_worktree(const fs::path& cwd, const fs::path& root_dir, cons
 			// the user's own new files would read as the bot's. Forced, the one place it is right: no bot ran in it,
 			// all it holds is the copies made a moment ago
 			out.error = "your untracked files could not be carried (" + why(commit) + ")";
-			// (made with `path` a moment ago: git knows it by that spelling; the real one if not)
-			if (git(repo, { "worktree", "remove", "--force", files::generic(path) }).exit_code != 0) {
-				std::error_code canon;
-				const fs::path real = fs::weakly_canonical(path, canon);
-				if (!canon) git(repo, { "worktree", "remove", "--force", files::generic(real) });
-			}
+			git(repo, { "worktree", "remove", "--force", registered_worktree(repo, path) });
 			git(repo, { "worktree", "prune" });
 			return out;
 		}
@@ -640,15 +661,10 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 		return false;
 	}
 	// no --force: git refuses a worktree that is still dirty (it is kept then). git knows a worktree by the path
-	// it was made with, and Windows may spell the same folder short or long (C:/Users/RUNNER~1/... or
-	// C:/Users/runneradmin/...): the path as given first, then the real one
+	// it was made with (registered_worktree: Windows spells one folder short or long)
 	unlink_shared(path, included);
-	std::string where = files::generic(path);
+	const std::string where = registered_worktree(repo, path);
 	ProcessResult rm = git(repo, { "worktree", "remove", where });
-	if (rm.exit_code != 0 && !canon && files::generic(real_path) != where && (rm.err + rm.out).find("not a working tree") != std::string::npos) {
-		where = files::generic(real_path);
-		rm = git(repo, { "worktree", "remove", where });
-	}
 	if (rm.exit_code != 0 && !included.empty()) {
 		// a file of .worktreeinclude the bot made git stop ignoring: the copy goes when it is as the user has it
 		size_t gone = 0;

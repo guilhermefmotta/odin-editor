@@ -59,6 +59,10 @@ bool apply_patch(const fs::path& cwd, const std::string& patch, std::string& err
 // back; nothing kept when it holds nothing past `base`, where it started); then `git worktree remove` WITHOUT --force (git refuses a worktree that is still dirty: it is
 // kept then, and false with `error`). `kept_ref` gets the ref when one was written ("" nothing to keep).
 // Only worktrees under root_dir; never reset, never forced.
+// how git names the worktree at `path` (`git worktree list`): the spelling it was made with, which on
+// Windows may be the folder's short (8.3) or long name; `path` when git lists none that is that folder
+std::string registered_worktree(const fs::path& repo, const fs::path& path);
+
 bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& root_dir, const std::string& base, const std::string& keep_ref, std::string& kept_ref,
 	std::string& error);
 // The files of a worktree a removal would lose: ignored by git (an .env the bot wrote, a local database), not
