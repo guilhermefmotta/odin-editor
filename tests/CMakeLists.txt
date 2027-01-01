@@ -1605,3 +1605,15 @@ if(MSVC)
 endif()
 add_test(NAME unit_native_plugin COMMAND editor_native_plugin_tests)
 set_tests_properties(unit_native_plugin PROPERTIES TIMEOUT 180)
+
+# Windows: the test programs run with UTF-8 as their code page, as odin-editor.exe does (its manifest), so a
+# narrow path with accents means the same file in a test and in the editor
+if(WIN32)
+	get_property(editor_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+	foreach(test_target IN LISTS editor_test_targets)
+		get_target_property(test_type ${test_target} TYPE)
+		if(test_type STREQUAL "EXECUTABLE")
+			target_sources(${test_target} PRIVATE ${PROJECT_SOURCE_DIR}/src/app/odin_editor.manifest)
+		endif()
+	endforeach()
+endif()

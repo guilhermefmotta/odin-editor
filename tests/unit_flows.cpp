@@ -1412,6 +1412,7 @@ steps:
 		CHECK(std::count(list.begin(), list.end(), '\n') == 1);
 		std::error_code e2;
 		CHECK(!fs::exists(host.worktrees / (id + "-change-claude"), e2));
+		if (fs::exists(host.worktrees / (id + "-change-claude"), e2) && o.run_info(id)) std::fprintf(stderr, "fan-out kept its worktree: %s\n", o.run_info(id)->note.c_str());
 		// what the user did not choose is not lost: claude's work is under its ref, codex's is in the folder
 		CHECK(host.refused.empty() && host.refs == std::vector<std::string>{ wtruns::keep_ref(id + "-change-claude") });
 		CHECK(Process::run({ "git", "-C", repo.string(), "show", wtruns::keep_ref(id + "-change-claude") + ":app.txt" }, repo).out.find("from-x") != std::string::npos);
@@ -1427,7 +1428,11 @@ steps:
 		CHECK(std::count(list2.begin(), list2.end(), '\n') == 3);
 		// cleanup the kept ones as the user would
 		std::string ref, why;
-		for (const char* b : { "claude", "codex" }) CHECK(flow::retire_worktree(repo, host.worktrees / (id2 + "-change-" + b), host.worktrees, {}, {}, ref, why));
+		for (const char* b : { "claude", "codex" }) {
+			const bool retired = flow::retire_worktree(repo, host.worktrees / (id2 + "-change-" + b), host.worktrees, {}, {}, ref, why);
+			if (!retired) std::fprintf(stderr, "retire_worktree(%s): %s\n", b, why.c_str());
+			CHECK(retired);
+		}
 		CHECK(!flow::retire_worktree(repo, repo, host.worktrees, {}, {}, ref, why)); // never outside its folder
 	}
 	// the graphs were saved

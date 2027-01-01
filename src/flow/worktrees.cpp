@@ -644,6 +644,20 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 			if (same_content(path / fs::path(i.rel), repo / fs::path(i.rel)) && fs::remove(path / fs::path(i.rel), ec)) ++gone;
 		if (gone > 0) rm = git(repo, { "worktree", "remove", files::generic(path) });
 	}
+#ifdef _WIN32
+	// Windows: a folder stays locked while a process that just ended (the bot's engine, its tools) still has it
+	// as its current folder or a file of it open: the removal is tried again a little later
+	// (only for a lock: a worktree git refuses because it is dirty is kept at once)
+	auto locked = [](const ProcessResult& r) {
+		const std::string text = r.err + r.out;
+		return text.find("Permission denied") != std::string::npos || text.find("failed to delete") != std::string::npos ||
+			text.find("Directory not empty") != std::string::npos || text.find("being used") != std::string::npos;
+	};
+	for (int attempt = 0; rm.exit_code != 0 && locked(rm) && attempt < 6 && fs::exists(path, ec); ++attempt) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(250 << std::min(attempt, 3)));
+		rm = git(repo, { "worktree", "remove", files::generic(path) });
+	}
+#endif
 	if (rm.exit_code != 0) {
 		error = why(rm) + " (kept at " + files::generic(path) + ")";
 		return false;
