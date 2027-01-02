@@ -46,7 +46,18 @@ ProcessResult git(const fs::path& dir, std::vector<std::string> args, std::strin
 
 } // namespace
 
+namespace {
+// the spelling of git's entry for the worktree at `path`; "" when git lists none that is that folder
+std::string listed_worktree(const fs::path& repo, const fs::path& path);
+} // namespace
+
 std::string registered_worktree(const fs::path& repo, const fs::path& path) {
+	const std::string known = listed_worktree(repo, path);
+	return known.empty() ? files::generic(path) : known;
+}
+
+namespace {
+std::string listed_worktree(const fs::path& repo, const fs::path& path) {
 	// Windows spells one folder short or long (C:/Users/RUNNER~1/... and C:/Users/runneradmin/...), and
 	// neither weakly_canonical nor the spelling git recorded says which: the entry that is the same folder
 	const ProcessResult list = git(repo, { "worktree", "list", "--porcelain" });
@@ -65,10 +76,8 @@ std::string registered_worktree(const fs::path& repo, const fs::path& path) {
 			at = nl + 1;
 		}
 	}
-	return files::generic(path);
+	return {};
 }
-
-namespace {
 
 // a patch `git apply` reads back whatever the user's git config says: diff.noprefix / diff.mnemonicPrefix
 // change its paths (a new file lands in the wrong folder), diff.external and textconv replace its text,
@@ -679,23 +688,18 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 		rm = git(repo, { "worktree", "remove", where });
 	}
 #endif
-	if (rm.exit_code != 0 && (rm.err + rm.out).find("not a working tree") != std::string::npos) {
-		// Git for Windows may not match a worktree it lists under either spelling of its folder (RUNNER~1 or
-		// runneradmin). Everything in it is committed and kept above and no ignored file is at risk, so
-		// what `git worktree remove` does by hand, when it is clean: its folder, its entry under .git/worktrees
-		const ProcessResult status = git(path, { "status", "--porcelain" });
-		const std::string admin = trimmed(git(path, { "rev-parse", "--absolute-git-dir" }).out);
-		const std::string common = trimmed(git(repo, { "rev-parse", "--absolute-git-dir" }).out);
-		if (status.exit_code == 0 && trimmed(status.out).empty() && !admin.empty() && !common.empty() &&
-			under(fs::path(admin), fs::path(common) / "worktrees")) {
+	if (rm.exit_code != 0 && (rm.err + rm.out).find("not a working tree") != std::string::npos && listed_worktree(repo, path).empty()) {
+		// an earlier attempt got halfway (Windows: a process still held a file of the folder): git forgot the
+		// worktree, its folder stayed. Everything in it is committed and kept above, no ignored file at risk:
+		// the rest of the folder goes, again while the lock lasts
+		for (int attempt = 0; attempt < 6; ++attempt) {
 			fs::remove_all(path, ec);
-			if (!fs::exists(path)) {
-				fs::remove_all(fs::path(admin), ec);
-				rm.exit_code = 0;
-			}
+			if (!fs::exists(path, ec)) break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(200 << attempt));
 		}
-		if (rm.exit_code != 0) rm.err += "\n(git worktree list: " + trimmed(git(repo, { "worktree", "list", "--porcelain" }).out) + ")";
+		if (!fs::exists(path, ec)) rm.exit_code = 0;
 	}
+	if (rm.exit_code != 0) rm.err += "\n(git worktree list: " + trimmed(git(repo, { "worktree", "list", "--porcelain" }).out) + ")";
 	if (rm.exit_code != 0) {
 		error = why(rm) + " (kept at " + files::generic(path) + ")";
 		return false;
