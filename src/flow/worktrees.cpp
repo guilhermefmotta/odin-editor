@@ -679,6 +679,23 @@ bool retire_worktree(const fs::path& cwd, const fs::path& path, const fs::path& 
 		rm = git(repo, { "worktree", "remove", where });
 	}
 #endif
+	if (rm.exit_code != 0 && (rm.err + rm.out).find("not a working tree") != std::string::npos) {
+		// Git for Windows may not match a worktree it lists under either spelling of its folder (RUNNER~1 or
+		// runneradmin). Everything in it is committed and kept above and no ignored file is at risk, so
+		// what `git worktree remove` does by hand, when it is clean: its folder, its entry under .git/worktrees
+		const ProcessResult status = git(path, { "status", "--porcelain" });
+		const std::string admin = trimmed(git(path, { "rev-parse", "--absolute-git-dir" }).out);
+		const std::string common = trimmed(git(repo, { "rev-parse", "--absolute-git-dir" }).out);
+		if (status.exit_code == 0 && trimmed(status.out).empty() && !admin.empty() && !common.empty() &&
+			under(fs::path(admin), fs::path(common) / "worktrees")) {
+			fs::remove_all(path, ec);
+			if (!fs::exists(path)) {
+				fs::remove_all(fs::path(admin), ec);
+				rm.exit_code = 0;
+			}
+		}
+		if (rm.exit_code != 0) rm.err += "\n(git worktree list: " + trimmed(git(repo, { "worktree", "list", "--porcelain" }).out) + ")";
+	}
 	if (rm.exit_code != 0) {
 		error = why(rm) + " (kept at " + files::generic(path) + ")";
 		return false;
